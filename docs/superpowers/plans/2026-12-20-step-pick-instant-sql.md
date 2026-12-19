@@ -1,0 +1,519 @@
+# Interactive Spine, Step + Output Split, and Live Query Inspection Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Make every Protocol spine item reactive across `Thin`, `List`, and `Graph` widths, open a live-editable Step + Output split (`CanvasHolds::Step`) backed by warm whole-table DuckDB previews and `arc sql rewrite`, add cursor-to-AST inspection with scoped SQL completions, and mark picked steps on the Protocol graph with an unfolded `Step` Inspector.
+
+**Architecture:** Extend `brightfield-protocol` (`SeamKind::Measure`, `EdgeRoute.vias`, `StepFacts`), `brightfield-engine` (`WarmPreview::open_from_protocol_db` + `sql_ast` over DuckDB 2.0 `json_serialize_sql`), `brightfield-render` (`AssetInk` part/edge highlight states in two passes), and `brightfield-keys` (`pick-step` bound to `s` in `BindingContext::Protocol`). In `brightfield-shell`, replace `ProtocolModel.selected` with exclusive `Pick { Asset | Step }`, remove the redundant `grid` sub-row, add `CanvasHolds::Step { step }` and `Place::Step(step)` with an early `reconcile_canvas_holds` guard, and build `step_editor.rs` + `window/step_pane.rs` with full `⌘S` / `Run ⌘↩` / `⌘W` / `Leaving` / trust-gate / lock-handoff lifecycles.
+
+**Tech Stack:** Rust workspace (`brightfield-protocol`, `brightfield-engine`, `brightfield-render`, `brightfield-keys`, `brightfield-shell`), DuckDB 2.0 (`duckdb = "=1.20001.0"`), `arc` (`arcform` rev `2116c288d29a8848e902fbc79f43afb3f3d3e274`), `egui` + `meridian_design` / `meridian_egui`, `vello` / `kurbo`, `cargo-nextest`.
+
+**Spec:** `docs/superpowers/specs/2026-12-19-step-pick-instant-sql-design.md`
+
+## Global Constraints
+
+- **Public repository hygiene:** No private planning identifiers, internal project IDs, or external product comparisons in code, comments, commit messages, PR text, or docs.
+- **Terminology:** Use "SQL completions" and "live query inspection" in UI copy and comments; never use "Intellisense".
+- **Chrome and tokens (`docs/chrome.md`):** Respect the seven declared chrome regions; keep the open header to two rows (one collapsed); never draw a keycap or hint for an unbound/unfed key; resolve all colours from `meridian_design::semantic(dark)` (never laundered through hex strings).
+- **Editor architecture (`crates/brightfield-shell/src/editor.rs`):** Build `step_editor.rs` on `egui::TextEdit::multiline` + custom `LayoutJob` layouter with no new code-editor crate dependency, using `Access::ReadOnly` styling (full-contrast selectable text, never `ui.disable()`) for read-only and untrusted steps.
+- **Key registry discipline (`crates/brightfield-keys`):** Declare `pick-step` (`s`) once in `BindingContext::Protocol` so it never collides with Grid's `s` (`split-column`).
+- **Preview safety boundaries (`crates/brightfield-engine/src/preview.rs`):** Enforce 256 MiB file limit (`PREVIEW_FILE_LIMIT_BYTES`), 2 GB memory limit with spilling disabled, 30 s query deadline (`PREVIEW_DEADLINE`), `enable_external_access = false` + `lock_configuration = true` before user SQL runs, and DuckDB file-lock handoff before `arc run`.
+- **Source layout and doc comments (`docs/source-layout.md`, `CLAUDE.md`):** Keep every source file under 5,000 lines (and `window/*.rs` under 3,500 lines), use parameter structs instead of `#[allow(clippy::too_many_arguments)]`, never insert items between a `///` doc block and its target item, and register every new `brightfield-shell` test file in `tests/shell.rs` or `tests/gpu.rs` (`docs/shell-tests.md`).
+- **One cargo build at a time:** Run `cargo xtask ci --step fmt`, `--step clippy`, and touched tests before committing, and `--step comment-citations` after committing.
+
+## Review Focus
+
+1. **Multi-statement self-referential prefix drift:** Typing inside statement `k` of a multi-statement script whose earlier statement mutates a table in place must run inside `BEGIN ... ROLLBACK` over a cached prefix so repeated previews never drift per keystroke (pinned in Task 2).
+2. **Untrusted hand-written Protocol isolation:** Clicking a SQL step in a restricted/untrusted Protocol must render `Access::ReadOnly` SQL, open no `WarmPreview`, attach no DuckDB, pre-load no local files, and disable `⌘S` until trusted (pinned in Task 7).
+3. **Document-swap buffer isolation (`documents_changed`):** Opening two Protocols that both define a step named `load` sequentially must clear all `StepSqlBuffer`s, `Pick::Step`, `WarmPreview` connections, and prefix caches so neither SQL nor cached rows leak across documents (pinned in Task 7).
+4. **Two-writer conflict flow on `⌘S` and `Run ⌘↩`:** Editing a SQL file externally while the editor buffer is dirty must arm conflict on first `⌘S` without touching disk, abort `Run ⌘↩` while armed, overwrite on a second consecutive `⌘S`, reset armed state on further typing, and restore disk contents on **Reload from disk** (pinned in Task 7).
+5. **Unrun manifest-only Protocol holding `CanvasHolds::Step`:** Clicking a step row on an unrun Protocol with no chart document must survive subsequent frames in `reconcile_canvas_holds`, render `StepFacts` in the Inspector (never `"Nothing selected"`), and keep `d d` / `remove-step` and `⌥⌘G` aligned with the picked step (pinned in Tasks 5 and 6).
+
+---
+
+### Task 1: Bump `arcform` pin, add `SeamKind::Measure`, `EdgeRoute.vias`, `StepFacts`, and `operation::rewrite_sql`
+
+**Files:**
+- Modify: `Cargo.toml` (`arc` git `rev` pin) and `Cargo.lock`
+- Modify: `crates/brightfield-protocol/src/graph.rs` (`SeamKind::Measure`, manifest & reading graph builders)
+- Modify: `crates/brightfield-protocol/src/contract_graph.rs` (`SeamKind::Measure` mapping)
+- Modify: `crates/brightfield-protocol/src/layout.rs` (`EdgeRoute.vias`)
+- Modify: `crates/brightfield-protocol/src/panel.rs` (`StepFacts`, `step_facts_for`)
+- Modify: `crates/brightfield-shell/src/operation.rs` (`rewrite_sql`)
+- Test: `crates/brightfield-protocol/src/panel.rs` (`mod tests`), `crates/brightfield-protocol/src/layout.rs` (`mod tests`), `crates/brightfield-shell/src/operation.rs` (`mod tests`)
+
+**Interfaces:**
+- Consumes: `arc` (`arcform` rev `2116c288d29a8848e902fbc79f43afb3f3d3e274`), existing `operation::arc_with_args` and `operation::refusal`.
+- Produces:
+  - `brightfield_protocol::graph::SeamKind::Measure { model: String }`
+  - `brightfield_protocol::layout::EdgeRoute { from, to, via: Option<StepId>, vias: Vec<StepId>, shield, points }`
+  - `brightfield_protocol::panel::{StepFacts, step_facts_for(graph: &AssetGraph, statuses: &BTreeMap<StepId, SeamStatus>, steps: &BTreeMap<StepId, StepView>, stale: bool, step: &StepId) -> Option<StepFacts>}` where `StepFacts` carries `step: StepId`, `kind: &'static str` (`"sql" | "op" | "check" | "measure" | "command" | "opaque"`), `reason: Option<String>`, `transform: Option<String>` (`name@version` for `Op`, model path for `Sql`/`Check`/`Measure`, never bare `"SQL model"`), `status: SeamStatus`, `step_state: Option<StepState>`, `skip_reason: Option<SkipReason>`, `stale: bool`, `reads: Vec<(AssetId, String)>`, `writes: Vec<(AssetId, String)>`, and no `address` field.
+  - `brightfield_shell::operation::rewrite_sql(runner: &Runner, dir: &Path, step: &str, sql: &str) -> Result<String, String>`
+
+- [ ] **Step 1: Bump `arc` rev in `Cargo.toml` and update `Cargo.lock`**
+
+Set `arc` in `[workspace.dependencies]` in `Cargo.toml` to `rev = "2116c288d29a8848e902fbc79f43afb3f3d3e274"` (verify `sqlparser = "0.64"` and `duckdb = "=1.20001.0"` stay identical; follow `README.md` §"The arcform dependency" if any transitive dep floats above the CI toolchain pin).
+
+Run: `cargo update -p arcform && cargo test -p brightfield-protocol --test roundtrip`
+Expected: PASS (no validator regressions across the hand-authored corpus).
+
+- [ ] **Step 2: Write failing tests for `SeamKind::Measure`, `EdgeRoute.vias`, `StepFacts`, and `operation::rewrite_sql`**
+
+Add unit tests:
+- In `crates/brightfield-protocol/src/layout.rs` (`mod tests`): `parallel_edges_between_two_assets_collect_all_vias_in_lane` building a graph with two distinct steps connecting `(a -> b)` and asserting the single routed `EdgeRoute` has `vias == vec!["step_a", "step_b"]` and `via == Some("step_a")`.
+- In `crates/brightfield-protocol/src/panel.rs` (`mod tests`): `step_facts_covers_offline_measure_sql_op_reads_writes_and_transform` asserting `SeamKind::Measure` offline and post-run both report `kind == "measure"` and `transform == Some("measures/m.sql")`, `SeamKind::Sql` reports its model path (never `"SQL model"`), `SeamKind::Op` reports `name@version`, `reads` and `writes` collect all linked `(AssetId, label)` pairs in deterministic order, and `step_facts_for` works offline with empty `statuses`/`steps`.
+- In `crates/brightfield-shell/src/operation.rs` (`mod tests`): `rewrite_sql_updates_sql_check_and_measure_steps_in_place` creating a temp Protocol with one `sql:`, one `check:`, and one `measure:` step and asserting `rewrite_sql` rewrites each file in place and returns `Err` cleanly on an unknown step name without modifying disk.
+
+- [ ] **Step 3: Run the new tests to verify they fail**
+
+Run: `cargo test -p brightfield-protocol parallel_edges_between_two_assets_collect_all_vias_in_lane step_facts_covers_offline`
+Expected: FAIL (missing `SeamKind::Measure`, `EdgeRoute.vias`, `StepFacts`).
+
+- [ ] **Step 4: Implement `SeamKind::Measure`, `EdgeRoute.vias`, `StepFacts`, and `operation::rewrite_sql`**
+
+- Add `SeamKind::Measure { model: String }` in `crates/brightfield-protocol/src/graph.rs`; emit it in `build_graph`, `build_graph_from_reading`, and `crates/brightfield-protocol/src/contract_graph.rs`; update all exhaustive `match` arms on `SeamKind` across the workspace (including `panel.rs`, `protocol/spine.rs`, `protocol/queries.rs`).
+- Add `pub vias: Vec<StepId>` on `EdgeRoute` in `crates/brightfield-protocol/src/layout.rs`, collecting every distinct non-empty `edge.via` folded into a `(from, to)` lane in deterministic order while preserving `via: Option<StepId>` as `vias.first().cloned()`.
+- Implement `StepFacts` and `step_facts_for` in `crates/brightfield-protocol/src/panel.rs`, reading `graph.seams`, `graph.edges`, `graph.nodes`, `statuses`, `steps`, and `stale: bool` (keeping `brightfield-protocol` decoupled from shell `EditOverlay`).
+- Implement `rewrite_sql(runner: &Runner, dir: &Path, step: &str, sql: &str) -> Result<String, String>` in `crates/brightfield-shell/src/operation.rs` invoking `arc_with_args(runner, dir, &["sql", "rewrite", "--step", step, "--", sql])` (omitting `--dir`, matching `record_sql`).
+
+- [ ] **Step 5: Run tests, fmt, clippy, and commit**
+
+Run: `cargo xtask ci --step fmt && cargo xtask ci --step clippy && cargo test -p brightfield-protocol && cargo test -p brightfield-shell --lib operation::tests::rewrite_sql`
+Expected: PASS across all tests and checks.
+
+```bash
+git add Cargo.toml Cargo.lock crates/brightfield-protocol/ crates/brightfield-shell/src/
+git commit -m "Bump arcform pin and add Measure seam, lane vias, StepFacts, and rewrite_sql"
+cargo xtask ci --step comment-citations
+```
+
+---
+
+### Task 2: Multi-step `WarmPreview::open_from_protocol_db`, prefix replay cache, in-place honesty, and schema introspection (`brightfield-engine`)
+
+**Files:**
+- Modify: `crates/brightfield-engine/src/preview.rs` (`ProtocolPreviewOpen`, `WarmPreview::open_from_protocol_db`, `WarmPreview::preview_step_script`, `WarmPreview::introspect_schema`, `WarmSchema`, `PreviewRefusal::InPlaceMutation`, `PreviewRefusal::RunInProgress`)
+- Modify: `crates/brightfield-engine/src/lib.rs` (re-export new public preview types)
+- Test: `crates/brightfield-engine/tests/warm_preview.rs`
+
+**Interfaces:**
+- Consumes: Existing `WarmPreview`, `PreviewStop`, `PreviewOp`, `FileReader`, `PreviewExtensions`, `PREVIEW_FILE_LIMIT_BYTES`, `PREVIEW_DEADLINE`, `PREVIEW_MEMORY_LIMIT`.
+- Produces:
+  - `pub struct ProtocolPreviewOpen<'a> { pub db_path: Option<&'a Path>, pub tables: &'a [String], pub protocol_dir: Option<&'a Path>, pub granted_paths: &'a [PathBuf], pub params: &'a BTreeMap<String, String>, pub step_sql: &'a str, pub upstream: &'a [(String, PreviewOp)], pub file_limit: u64, pub stop: &'a PreviewStop, pub extensions: PreviewExtensions<'a>, pub run_active: bool, pub snapshot_revision: u64 }`
+  - `pub struct WarmSchema { pub tables: Vec<(String, Vec<(String, String)>)>, pub functions: Vec<String> }`
+  - `PreviewRefusal::InPlaceMutation { table: String }` (human message: `"This step modifies `<table>` in place; Run to preview."`)
+  - `PreviewRefusal::RunInProgress` (human message: `"Run in progress."`)
+  - `WarmPreview::open_from_protocol_db(open: ProtocolPreviewOpen<'_>) -> Result<Self, PreviewRefusal>`
+  - `WarmPreview::preview_step_script(&mut self, prefix_statements: &[String], query_sql: &str, in_place_tables: &[String], limit: usize, stop: &PreviewStop) -> Result<WarmPage, PreviewRefusal>`
+  - `WarmPreview::introspect_schema(&self) -> WarmSchema`
+  - `WarmPreview::snapshot_revision(&self) -> u64` and `WarmPreview::loaded_tables(&self) -> &BTreeSet<String>`
+
+- [ ] **Step 1: Write failing integration tests in `crates/brightfield-engine/tests/warm_preview.rs`**
+
+Add tests exercising:
+1. `protocol_db_warm_preview_copies_tables_detaches_and_locks_external_access`: creates a DuckDB file with an upstream table, calls `open_from_protocol_db`, asserts `db_path` can immediately be opened read-write on another connection (proving detach succeeded), previews a `SELECT` returning exact whole-table aggregates, and asserts a query attempting `read_csv` on an ungranted file fails under `lock_configuration = true`.
+2. `protocol_db_warm_preview_preloads_local_files_and_substitutes_arc_params`: creates a Protocol folder containing a local CSV and a step SQL calling `read_csv('data/in.csv')` and `getenv('ARC_PARAM_LIMIT')`, asserts `open_from_protocol_db` + `preview_step_script` returns the exact rows using `params["LIMIT"]` while keeping external access locked for any new ungranted path.
+3. `multi_statement_self_referential_script_does_not_drift_across_repeated_previews`: builds a 3-statement script where statement 1 creates `a` with 3 rows, statement 2 runs `CREATE OR REPLACE TABLE a AS SELECT x + 1 AS x FROM a`, and statement 3 runs `SELECT sum(x) AS total FROM a`; previews statement 3 twice, then edits statement 3 to `SELECT sum(x) + 10 AS total FROM a`, and asserts the first two runs return identical values and the third is exactly `+ 10` (proving cached prefix replay + `BEGIN ... ROLLBACK` snapshot isolation).
+4. `single_self_referential_step_on_protocol_db_returns_in_place_refusal`: creates a `db_path` holding table `orders` and calls `preview_step_script` with `in_place_tables: &["orders"]` (with no earlier statement in the script creating `orders`), asserting `Err(PreviewRefusal::InPlaceMutation { table })` with `table == "orders"`.
+5. `warm_preview_introspect_schema_returns_tables_columns_and_functions`: asserts `introspect_schema()` returns warm table columns with DuckDB types and standard DuckDB functions (`coalesce`, `count`, `sum`).
+6. `protocol_db_warm_preview_reports_run_in_progress_when_db_locked_during_run`: with `run_active: true` and an exclusive writer holding `db_path`, asserts `Err(PreviewRefusal::RunInProgress)`.
+
+- [ ] **Step 2: Run the new tests to verify they fail**
+
+Run: `cargo test -p brightfield-engine --test warm_preview protocol_db_warm_preview`
+Expected: FAIL (missing `ProtocolPreviewOpen` and `open_from_protocol_db`).
+
+- [ ] **Step 3: Implement `open_from_protocol_db`, prefix replay cache, snapshot isolation, in-place guard, and `introspect_schema` in `crates/brightfield-engine/src/preview.rs`**
+
+Implementation approach:
+- Add `PreviewRefusal::InPlaceMutation { table: String }` and `PreviewRefusal::RunInProgress` with clear `Display` messages.
+- In `open_from_protocol_db`:
+  1. Check `stop.is_stopped()` and verify/load any requested `extensions` before locking.
+  2. When `db_path` exists: `ATTACH '<escaped>' AS __bf_src (READ_ONLY)`. If `ATTACH` fails with a lock error while `run_active` is true, return `Err(PreviewRefusal::RunInProgress)`. Copy each requested table in `tables` (`CREATE TABLE "<t>" AS SELECT * FROM __bf_src."<t>"`) inside a `Watchdog` enforcing `PREVIEW_DEADLINE` and `PREVIEW_MEMORY_LIMIT` (2 GB, spilling off), skipping tables absent in `__bf_src`, then unconditionally `DETACH __bf_src` (even on error/stop, using an explicit cleanup step before returning).
+  3. Inspect `step_sql` for literal local file-reader calls (`read_csv`, `read_parquet`, `read_json_auto`, including globs and options) whose resolved path sits inside `protocol_dir` or `granted_paths`, enforce cumulative `file_limit` (256 MiB), pre-load each into an internal in-memory table (`__bf_file_<n>`), and record its rewrite mapping on `WarmPreview` (`preloaded_files: Vec<(String, String)>` + `params: BTreeMap<String, String>`).
+  4. Apply `SET enable_external_access = false; SET lock_configuration = true;` and then run any `upstream` ops (matching `open_stoppable`).
+  5. Record `snapshot_revision`, pristine base table list, and an empty `prefix_cache: Option<(u64, Vec<String>, Vec<String>)>` (storing `(snapshot_revision, prefix_statements, created_tables)`).
+- In `preview_step_script`:
+  1. Apply pre-loaded file-reader and `getenv('ARC_PARAM_*')` substitutions to `prefix_statements` and `query_sql`.
+  2. Check `in_place_tables`: if any table in `in_place_tables` exists only in the copied `db_path` snapshot and is NOT created earlier in `prefix_statements`, return `Err(PreviewRefusal::InPlaceMutation { table })`.
+  3. Validate every statement in `prefix_statements` is an allowed DDL/session statement (`CREATE [OR REPLACE] [TEMP|TEMPORARY] {TABLE|VIEW|MACRO}`, `CREATE TYPE`, `SET VARIABLE`), refusing `COPY`, `ATTACH`, `EXPORT`, or other side-effecting statements cleanly.
+  4. If `prefix_cache` does not match `(self.snapshot_revision, prefix_statements)`: restore base tables from pristine shadows (saved as `__bf_base_<t>` whenever a prefix modifies a base table, or drop previously prefix-created tables and re-copy from `__bf_base_<t>`), execute `prefix_statements` inside `Watchdog`, and update `prefix_cache`.
+  5. Execute `query_sql` inside `BEGIN TRANSACTION` ... `ROLLBACK` (profiling `PREVIEW_STATISTICS` before rollback) so repeated previews never mutate the cached prefix state.
+- In `introspect_schema`: query `DESCRIBE "<t>"` for every non-internal warm table (excluding `__bf_*`) and cache `SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_type IN ('scalar', 'aggregate', 'table') ORDER BY function_name` once per `WarmPreview`.
+- Re-export `ProtocolPreviewOpen` and `WarmSchema` in `crates/brightfield-engine/src/lib.rs`.
+
+- [ ] **Step 4: Run tests, fmt, clippy, and commit**
+
+Run: `cargo xtask ci --step fmt && cargo xtask ci --step clippy && cargo test -p brightfield-engine --test warm_preview`
+Expected: PASS on all new and existing `warm_preview` tests.
+
+```bash
+git add crates/brightfield-engine/src/preview.rs crates/brightfield-engine/src/lib.rs crates/brightfield-engine/tests/warm_preview.rs
+git commit -m "Add WarmPreview::open_from_protocol_db, prefix replay cache, and schema introspection"
+cargo xtask ci --step comment-citations
+```
+
+---
+
+### Task 3: DuckDB 2.0 SQL lexer, `json_serialize_sql` span aligner, CTE rewriter, and scoped completions (`brightfield-engine::sql_ast`)
+
+**Files:**
+- Create: `crates/brightfield-engine/src/sql_ast.rs`
+- Modify: `crates/brightfield-engine/src/lib.rs` (`pub mod sql_ast;` and key re-exports)
+- Test: `crates/brightfield-engine/src/sql_ast.rs` (`mod tests`)
+
+**Interfaces:**
+- Consumes: `duckdb::Connection` (`json_serialize_sql`), `crate::preview::WarmSchema`.
+- Produces:
+  - `pub enum SqlTokenKind { Identifier, QuotedIdentifier, Keyword, Number, String, DollarString, LineComment, BlockComment, Punct, Operator }`
+  - `pub struct SqlToken { pub kind: SqlTokenKind, pub span: Range<usize> }`
+  - `pub fn lex_sql(sql: &str) -> Vec<SqlToken>`
+  - `pub fn split_statements(sql: &str) -> Vec<Range<usize>>`
+  - `pub struct CteSpan { pub name: String, pub span: Range<usize>, pub body_span: Range<usize> }`
+  - `pub enum CompletionScope { TableRef, QualifiedColumn { qualifier: String }, Expression { tables_in_scope: Vec<String>, ctes_in_scope: Vec<String> } }`
+  - `pub struct CursorAnalysis { pub active_statement_index: usize, pub prefix_statements: Vec<String>, pub active_select_span: Option<Range<usize>>, pub active_expr_span: Option<Range<usize>>, pub active_cte: Option<String>, pub ctes: Vec<CteSpan>, pub preview_sql: String, pub target_table: Option<String>, pub in_place_tables: Vec<String>, pub completion_scope: CompletionScope, pub prefix_span: Range<usize> }`
+  - `pub fn analyse_cursor(conn: &Connection, sql: &str, cursor_byte: usize) -> CursorAnalysis`
+  - `pub enum CompletionKind { Table, Cte, Column, Function, Keyword }`
+  - `pub struct SqlCompletionItem { pub label: String, pub kind: CompletionKind, pub detail: Option<String> }`
+  - `pub fn complete_sql(scope: &CompletionScope, prefix: &str, schema: &WarmSchema) -> Vec<SqlCompletionItem>`
+
+- [ ] **Step 1: Write failing unit tests in `crates/brightfield-engine/src/sql_ast.rs`**
+
+Add unit tests covering:
+1. `lex_sql_handles_duckdb_tokens_comments_and_dollar_strings`: asserts exact byte spans for single-quoted escaped strings, double-quoted identifiers, `$$...$$` / `$tag$...$tag$` dollar strings, `--` line comments, nested `/* /* */ */` block comments, numbers, and multi-char operators (`::`, `->`, `->>`, `!=`, `<>`).
+2. `analyse_cursor_maps_chained_ctes_and_rewrites_preview_sql`: parses a `WITH a AS (...), b AS (SELECT ... FROM a) SELECT * FROM b` query; asserts cursor inside `a` sets `active_cte == Some("a")` and `preview_sql` wraps `WITH a AS (...) SELECT * FROM a`; cursor inside `b` sets `active_cte == Some("b")` and includes both `a` and `b`; cursor in final `SELECT` sets `active_cte == None` and returns the full query.
+3. `analyse_cursor_handles_duckdb_2_idioms_and_create_table_wrapper`: verifies `CREATE OR REPLACE TABLE out AS FROM orders SELECT * EXCLUDE (raw), COLUMNS('amt_.*') GROUP BY ALL` maps `active_select_span` and `active_expr_span` back to exact byte offsets in the original buffer (accounting for the `CREATE OR REPLACE TABLE out AS` header), sets `target_table == Some("out")`, and flags `in_place_tables` when `orders` is both read and overwritten by `CREATE OR REPLACE TABLE orders AS ... FROM orders`.
+4. `analyse_cursor_isolates_active_statement_in_multi_statement_script`: splits a 3-statement script at top-level `;` (ignoring semicolons inside strings/comments), returns statements `0..k` as `prefix_statements`, and sets `active_statement_index == k` and `preview_sql` to statement `k`'s inner `SELECT`.
+5. `analyse_cursor_recovers_completion_scope_on_incomplete_sql`: tests incomplete typing (`SELECT o. FROM orders o`, `SELECT * FROM ord`, `WITH c AS (SELECT 1 AS x) SELECT  FROM c`) where `json_serialize_sql` returns a syntax error, verifying token-level fallback still returns `QualifiedColumn { qualifier: "o" }`, `TableRef`, and `Expression { tables_in_scope: ["c"], ctes_in_scope: ["c"] }`.
+6. `complete_sql_scopes_columns_tables_ctes_and_functions`: asserts `TableRef` ranks matching warm tables and CTEs (no columns), `QualifiedColumn` returns only columns of the resolved table/alias with their DuckDB types in `detail`, and `Expression` ranks in-scope columns above functions and keywords.
+
+- [ ] **Step 2: Run the tests to verify they fail**
+
+Run: `cargo test -p brightfield-engine sql_ast::tests`
+Expected: FAIL (module not yet implemented).
+
+- [ ] **Step 3: Implement `crates/brightfield-engine/src/sql_ast.rs` and export from `lib.rs`**
+
+Implementation approach:
+- Implement `lex_sql` as a single-pass UTF-8 byte scanner supporting DuckDB 2.0 nested block comments (`/* ... */`), line comments (`--`), dollar-quoted strings, doubled-quote escapes, and ASCII keyword classification.
+- Implement `split_statements` tracking parenthesis depth over non-comment/non-string tokens, splitting on top-level `;`.
+- Detect and strip leading `CREATE [OR REPLACE] [TEMP|TEMPORARY] {TABLE|VIEW} [IF NOT EXISTS] <target> AS` via tokens, recording `header_end` byte offset and `target_table`.
+- Run `SELECT json_serialize_sql(?)` on the inner query (using a cached prepared statement or direct query on the in-memory connection; never executes the user query).
+- Walk the returned JSON AST (`statements[0].node`, `cte_map.map`, `select_list`, `from_table`, `where_clause`, `group_expressions`, `modifiers`) using each node's `query_location` plus the lexer token stream to recover exact `(start, end)` byte ranges shifted by `header_end`:
+  - `active_select_span`: tightest `SELECT_NODE` / CTE body containing `cursor_byte`.
+  - `active_expr_span`: tightest expression / function / column / table-ref node inside `active_select_span` containing `cursor_byte`.
+  - `ctes`: each CTE's name, header+body span, and inner body span (used for chips and CTE-under-cursor rewriting).
+- When `json_serialize_sql` reports a syntax error (common mid-typing), fall back cleanly to token-level CTE/FROM/alias scanning so `completion_scope`, `ctes`, `prefix_span`, and `prefix_statements` still work smoothly without throwing away the user's completion popup.
+- Implement `complete_sql` performing case-insensitive prefix-first then substring matching over `WarmSchema` tables, in-scope CTEs, in-scope columns (resolving `FROM tbl alias` / `JOIN tbl AS alias` qualifiers), DuckDB functions, and core SQL keywords.
+
+- [ ] **Step 4: Run tests, fmt, clippy, and commit**
+
+Run: `cargo xtask ci --step fmt && cargo xtask ci --step clippy && cargo test -p brightfield-engine sql_ast::tests`
+Expected: PASS on all `sql_ast` unit tests.
+
+```bash
+git add crates/brightfield-engine/src/sql_ast.rs crates/brightfield-engine/src/lib.rs
+git commit -m "Add DuckDB 2.0 SQL lexer, AST span aligner, CTE rewriter, and scoped completions"
+cargo xtask ci --step comment-citations
+```
+
+---
+
+### Task 4: Protocol graph marking (`AssetInk`, two-pass picked edges) and `pick-step` key (`brightfield-render`, `brightfield-keys`)
+
+**Files:**
+- Modify: `crates/brightfield-render/src/asset_scene.rs` (`AssetInk::{part_border, part_plane, pick_edge}`, `render_asset_graph_with_marks` `picked_step` parameter and two-pass edge paint)
+- Modify: `crates/brightfield-keys/src/registry.rs` (`pick-step` bound to `s` in `BindingContext::Protocol`)
+- Modify: callers of `render_asset_graph_with_marks` across `crates/brightfield-render/` and `crates/brightfield-shell/` (passing `None` until Task 5 wires `picked_step`)
+- Test: `crates/brightfield-render/src/asset_scene.rs` (`mod tests`), `crates/brightfield-keys/src/registry.rs` (`mod tests`)
+
+**Interfaces:**
+- Consumes: `EdgeRoute.vias` from Task 1.
+- Produces:
+  - `AssetInk::part_border(self) -> Color` (`self.accent`, i.e. `borders.focus`)
+  - `AssetInk::part_plane(self, base: Color) -> Color` (`base` mixed 10% toward `self.accent`)
+  - `AssetInk::pick_edge(self) -> Color` (`self.accent`, i.e. `borders.focus`)
+  - `render_asset_graph_with_marks(scene, layout, graph, status, marks, showing, picked_step: Option<&StepId>, dark)`
+  - Registered command `pick-step` (`s`, `BindingContext::Protocol`, scores frequency `3`, mnemonic `5`, convention `3`).
+
+- [ ] **Step 1: Write failing tests in `brightfield-render` and `brightfield-keys`**
+
+- In `crates/brightfield-render/src/asset_scene.rs` (`mod tests`):
+  - `asset_ink_part_and_pick_states_resolve_in_light_and_dark`: asserts `part_border == accent`, `pick_edge == accent`, and `part_plane(node_fill)` differs from `node_fill` in both light and dark modes (10% mix toward `accent`).
+  - `picked_step_highlights_parallel_vias_in_second_pass_without_re_layout`: builds a graph with two steps sharing a lane and another unrelated step, renders with `picked_step = Some(&step)`, and asserts the picked lane's edges and part nodes render cleanly with distinct strokes/fills while layout coordinates remain unchanged and unrelated nodes stay at rest.
+- In `crates/brightfield-keys/src/registry.rs` (`mod tests`):
+  - `pick_step_binds_s_in_protocol_without_colliding_with_grid_split_column`: asserts `pick-step` is registered on `s` in `BindingContext::Protocol`, Grid's `s` (`split-column`) stays intact, and registry invariants (no conflicts, scores present) pass.
+
+- [ ] **Step 2: Run the tests to verify they fail**
+
+Run: `cargo test -p brightfield-render asset_ink_part_and_pick && cargo test -p brightfield-keys pick_step_binds_s`
+Expected: FAIL.
+
+- [ ] **Step 3: Implement `AssetInk` states, two-pass edge paint, and `pick-step` registration**
+
+- In `crates/brightfield-render/src/asset_scene.rs`:
+  - Add `pub fn part_border(self) -> Color`, `pub fn part_plane(self, base: Color) -> Color`, and `pub fn pick_edge(self) -> Color` on `AssetInk`.
+  - Add `picked_step: Option<&StepId>` to `render_asset_graph_with_marks` (update `render_asset_graph_with_status` to pass `None` and update existing call sites to pass `None` for now).
+  - Compute the picked step's part set (`BTreeSet<&AssetId>`): every `from` and `to` of any lane with `route.vias.iter().any(|s| s == step)`, plus every node whose `node.step.as_deref() == Some(step.as_str())`, plus endpoints of graph edges with `edge.via.as_deref() == Some(step.as_str())` (covering step-only check/measure steps).
+  - Pass 1: paint all non-picked lanes at rest. Pass 2: paint all picked lanes (`route.vias.iter().any(|s| s == step)`) with stroke width `2.0` in `palette.pick_edge()` and chevrons in `palette.pick_edge()`.
+  - When painting nodes, if `in_part`: use `palette.part_plane(base_fill)` and border `palette.part_border()` at stroke width `1.5`. Leave non-part nodes unchanged at rest.
+- In `crates/brightfield-keys/src/registry.rs`:
+  - Add `pick-step` bound to `s` in `BindingContext::Protocol` (frequency 3, mnemonic 5, convention 3, concise description: `"Pick the selected asset's step"`).
+
+- [ ] **Step 4: Run tests, fmt, clippy, and commit**
+
+Run: `cargo xtask ci --step fmt && cargo xtask ci --step clippy && cargo test -p brightfield-render --lib && cargo test -p brightfield-keys`
+Expected: PASS.
+
+```bash
+git add crates/brightfield-render/ crates/brightfield-keys/ crates/brightfield-shell/
+git commit -m "Add picked-step AssetInk states, two-pass edge paint, and Protocol pick-step key"
+cargo xtask ci --step comment-citations
+```
+
+---
+
+### Task 5: Exclusive `Pick { Asset | Step }`, zero-dead-click spine across all three widths, Graph part framing, and `s` / `S` / `d d` / drill navigation (`brightfield-shell`)
+
+**Files:**
+- Modify: `crates/brightfield-shell/src/protocol.rs` (`Pick`, `selected()`, `picked_step()`, `pick()`, `select_step()`, `has_selection()`, `StepsSheet` cursor sync)
+- Modify: `crates/brightfield-shell/src/protocol/queries.rs` (`selected_step()`, `removable_step()`, `inspected_operator_step()`, `step_target_asset()`, `step_target_table()`)
+- Modify: `crates/brightfield-shell/src/protocol/spine.rs` (remove redundant `SpineRole::View` `grid` sub-row, highlight every `SpineRow` matching `Pick::Step`)
+- Modify: `crates/brightfield-shell/src/protocol/outline_pane.rs` (`default_senses_click` -> `Asset | Step`, `List` clicks for table/step/dashboard/report/file, `Thin` clicks, `Graph` rail clicks + `picked_step` in `RailGraphKey`, `ModelDoc` `spine_override` step->table routing)
+- Modify: `crates/brightfield-shell/src/protocol/canvas_pane.rs` (`picked_step` in `CanvasKey` + `render_asset_graph_with_marks`, part bounding-box framing gated on `frame_gen`, `s step` in `graph_grammar_line`)
+- Modify: `crates/brightfield-shell/src/protocol/nav.rs` (`pick-step` `s`, `protocol-drill-in`/`out` on `Pick::Step`, `h/j/k/l` return to `Pick::Asset`, `y` no-op on `Pick::Step`)
+- Modify: `crates/brightfield-shell/src/window/boot.rs` (update `CanvasHolds::shows(View)` to match `SpineRole::Asset` row)
+- Modify: `crates/brightfield-shell/src/window/apply.rs` & `crates/brightfield-shell/src/window/keys.rs` (route `pick-step` on Graph canvas and focused Spine, handle `List`/`Thin`/`Graph` immediate-Grid and step-pick asks)
+- Modify existing tests that clicked/asserted on the removed `grid` sub-row: `crates/brightfield-shell/tests/{navigator_spine,spine_widths,dashboard_baseline,generated_any_operation,open_hand_written,text_ink_frame,move_to_node,grid_any_table,column_header_band,typed_sql_end_to_end,generated_reopen,palette_words,node_preview_run,spine_pick,typed_sql_save,inspector_contract,operation_from_the_cursor,typed_sql_keep}.rs` and `crates/brightfield-shell/tests/support/{operations,scenes}.rs`
+
+**Interfaces:**
+- Consumes: `SeamKind::Measure`, `EdgeRoute.vias` (Task 1); `render_asset_graph_with_marks(..., picked_step, dark)` and `pick-step` key (Task 4).
+- Produces:
+  - `pub enum Pick { Asset(AssetId), Step(StepId) }` in `crates/brightfield-shell/src/protocol.rs`
+  - `ProtocolModel::{pick, picked_step, select_step, step_part_nodes}`
+  - Updated `ProtocolModel::{selected, selected_step, removable_step, has_selection, inspected_operator_step}` working uniformly for `Pick::Asset` and `Pick::Step`
+  - `SpineRow` with no `grid` sub-row beneath tabular assets; `CanvasHolds::shows(View)` matching `SpineRole::Asset`.
+  - Note: Keep `#807`'s right-click **Edit step** menu on saved operator step rows in `outline_pane.rs` intact alongside left-click step picking.
+
+- [ ] **Step 1: Write failing tests for `Pick`, zero-dead-click spine, `d d` under `Pick::Step`, and `s` / drill / `StepsSheet` sync**
+
+Add tests in `crates/brightfield-shell/tests/navigator_spine.rs` and `crates/brightfield-shell/tests/spine_widths.rs`:
+1. `clicking_a_table_row_in_list_opens_grid_and_marks_asset_row_on_canvas`: clicks a tabular `Asset` row in `List` width, asserts canvas holds `View { node, Grid }`, asserts no `SpineRole::View` (`grid`) sub-row exists, and asserts the `Asset` row draws `on_canvas.is_some()`.
+2. `clicking_thin_step_dot_opens_output_grid_or_step_for_check`: clicks a tabular step dot in `Thin` width and asserts `Grid` opens immediately; clicks a step-only (`check:`/`measure:`) dot and asserts `Pick::Step` activates.
+3. `clicking_step_row_in_list_picks_all_its_rows_and_dd_drafts_removal`: clicks a removable step row in `List` width, asserts `Pick::Step` marks every spine row belonging to that step, presses `d d` with the Spine focused, and asserts removal is drafted and palette availability for `remove-step` agrees.
+4. `s_key_on_graph_picks_step_drills_part_and_syncs_steps_sheet`: opens Graph canvas, presses `s` on a node, asserts `Pick::Step` marks its producing step (or first reader on an external input), presses `Enter` to narrow `scope_graph` to the step's part, presses `Esc` to pop back, opens `S` (`StepsSheet`) and asserts cursor lands on `picked_step` and `j`/`k` keeps `picked_step` synced.
+
+- [ ] **Step 2: Run the new tests to verify they fail**
+
+Run: `cargo nextest run -p brightfield-shell --test shell -E 'test(/^navigator_spine::clicking_a_table_row_in_list_opens_grid/) | test(/^navigator_spine::clicking_step_row_in_list_picks/) | test(/^navigator_spine::s_key_on_graph_picks_step/)'`
+Expected: FAIL.
+
+- [ ] **Step 3: Implement `Pick`, spine reactivity across all three widths, Graph part framing, and `s`/`S`/`d d`/drill handling**
+
+- Replace `selected: Option<AssetId>` with `pick: Option<Pick>` on `ProtocolModel`; keep `selected(&self) -> Option<&AssetId>` returning `Some(id)` for `Pick::Asset(id)` only; add `picked_step(&self) -> Option<&StepId>`, `pick(&self) -> Option<&Pick>`, and `select_step(&mut self, step: StepId)` (clearing `on_column_row`).
+- Update `selected_step()` to return `Some(step)` directly under `Pick::Step(step)`; update `has_selection(canvas_node)` to return `true` when `Pick::Step(step)` names a seam in `graph_collapsed`/`graph_full` or a pending `TypedStep`; update `inspected_operator_step` to read `Pick::Step(step)` directly.
+- Remove the `SpineRole::View` (`grid`) emission in `spine_units` (`protocol/spine.rs`), update `CanvasHolds::shows` (`window/boot.rs`) so `Self::View { node, .. }` matches `SpineRole::Asset && row.id.as_ref() == Some(node)`, and mark every `SpineRole::Step` row with `label == *step` as `selected = true` under `Pick::Step(step)`.
+- Update `outline_pane.rs`:
+  - `default_senses_click`: `matches!(row.role, SpineRole::Asset | SpineRole::Step)`.
+  - `List` clicks: tabular `Asset` -> `Pick::Asset` + open `Grid`; `Dashboard`/`Report` -> existing; File/Source/Family/Opaque -> `Pick::Asset` (frame if on Graph, keep current canvas otherwise); `Step` -> `deselect_panel_tile_cleanly` + `Pick::Step(step)` (opening `CanvasHolds::Step` is wired in Task 6).
+  - `ModelDoc` (`spine_override`): route `Step` clicks to `step_target_table` (opening that table's Grid).
+  - `Thin` clicks (`draw_thin_spine`): resolve `step_target_asset` -> open Grid (tabular) / Dashboard / Report, or `Pick::Step(step)` for step-only marks (opening `CanvasHolds::Step` is wired in Task 6); highlight `Pick::Step` in `focused_thin_step`.
+  - `Graph` rail (`draw_rail_graph_over`): pass `picked_step` into `render_asset_graph_with_marks` and `RailGraphKey`; clicking tabular/Dashboard/Report nodes opens Grid/Dashboard/Report immediately.
+- Update `canvas_pane.rs` and `nav.rs`:
+  - Pass `picked_step` into `CanvasKey` and `render_asset_graph_with_marks`; compute part bounding box (`step_part_nodes`) and centre-scroll gated on `frame_gen`.
+  - Wire `pick-step` (`s`) on Graph canvas (`feed_events`) and focused Spine (`feed_column_chord`); add `s step` to `graph_grammar_line`; handle `Pick::Step` in `protocol-drill-in` (`Enter` -> induced subgraph of step's read/written assets), `protocol-drill-out` (`Esc`/`Backspace`), `h/j/k/l` (nearest neighbour -> `Pick::Asset`), and `y` (no-op); sync `StepsSheet` (`S`) open cursor and `j`/`k` with `Pick::Step`.
+- Update the existing shell tests and `tests/support/{scenes,operations}.rs` that clicked or asserted on the removed `grid` sub-row to click/assert on the table's `Asset` row instead.
+
+- [ ] **Step 4: Run touched tests, fmt, clippy, and commit**
+
+Run: `cargo xtask ci --step fmt && cargo xtask ci --step clippy && cargo nextest run -p brightfield-shell --test shell -E 'test(/^(navigator_spine|spine_widths|move_to_node|grid_any_table|spine_pick|inspector_contract|operator_step_edit|operation_from_the_cursor|typed_sql_keep|typed_sql_save|typed_sql_end_to_end|open_hand_written|generated_any_operation|generated_reopen|node_preview_run|palette_words|column_header_band|text_ink_frame)::/)'`
+Expected: PASS on all 18 touched test files.
+
+```bash
+git add crates/brightfield-shell/
+git commit -m "Add exclusive Pick, reactive three-width spine, Graph part framing, and pick-step keys"
+cargo xtask ci --step comment-citations
+```
+
+---
+
+### Task 6: `CanvasHolds::Step`, `Place::Step`, early reconcile, `node_in_focus`, ribbon/status, and unfolded Step Inspector (`brightfield-shell`)
+
+**Files:**
+- Modify: `crates/brightfield-shell/src/window/boot.rs` (`CanvasHolds::Step { step: StepId }`, `shows`, `node`, `view`)
+- Modify: `crates/brightfield-shell/src/spine.rs` (`Place::Step(StepId)`)
+- Modify: `crates/brightfield-shell/src/window.rs` (`reconcile_canvas_holds` early return + `graph_reached_from` round-trip)
+- Modify: `crates/brightfield-shell/src/window/canvas_panes.rs` (`node_in_focus` mapping `CanvasHolds::Step` to `FocusedNode::Table(active_output)` via shared helper `step_active_output`)
+- Modify: `crates/brightfield-shell/src/window/status.rs` (`status_lead` for `CanvasHolds::Step`)
+- Modify: `crates/brightfield-shell/src/window/ribbon.rs` (`Step · <step>` contextual tab)
+- Modify: `crates/brightfield-shell/src/window/places.rs` (open/focus/close `Place::Step`)
+- Modify: `crates/brightfield-shell/src/window/frame.rs` (`InspectorSelection` hiding chart/column sections on `Graph`/`Step`; auto-opening `Section::Step` on `Pick::Step` when no `Operation` form is active)
+- Modify: `crates/brightfield-shell/src/protocol/inspector_pane.rs` (`StepFacts` UI with clickable `Reads`/`Writes` pills, no `Address`/`y` hint, `#807`'s **Edit step** button on saved `op:` steps, updated empty-state copy)
+- Test: `crates/brightfield-shell/tests/navigator_spine.rs`, `crates/brightfield-shell/tests/inspector_contract.rs`
+
+**Interfaces:**
+- Consumes: `StepFacts`, `step_facts_for` (Task 1); `Pick::Step`, `ProtocolModel::has_selection`, `ProtocolModel::inspected_operator_step` (Task 5).
+- Produces:
+  - `CanvasHolds::Step { step: StepId }`
+  - `Place::Step(StepId)` (tab label `<step> · Step`, activity `"Step"`)
+  - `MeridianApp::step_active_output(&self, step: &str) -> Option<AssetId>` (single predicate shared by `node_in_focus()` and Task 7's `StepPane` header switcher)
+  - `InspectorPane` rendering `StepFacts` under `Pick::Step` with clickable `Reads`/`Writes` pills routing through `ProtocolDoc` asks.
+
+- [ ] **Step 1: Write failing end-to-end tests**
+
+Add tests in `crates/brightfield-shell/tests/navigator_spine.rs` and `crates/brightfield-shell/tests/inspector_contract.rs`:
+1. `unrun_manifest_only_protocol_keeps_step_canvas_across_frames`: opens an unrun manifest-only Protocol with no chart document, clicks a step row in `List` width, steps multiple frames, and asserts `canvas_holds == CanvasHolds::Step { step }` stays intact (and clicking the `graph` chip round-trips to `Graph` and stays there).
+2. `alt_cmd_g_on_step_canvas_opens_active_output_grid`: opens a `Step` canvas for a step with a tabular output, triggers `show-grid` (`⌥⌘G`), and asserts the canvas switches to `CanvasHolds::View { node: active_output, view: NodeView::Grid }`; on a step-only (`check:`) step with no tabular output, asserts `node_in_focus()` is `None` and `show-grid` is unavailable.
+3. `picking_a_step_unfolds_step_inspector_with_facts_and_clickable_pills`: picks a step in `List` width (and separately presses `s` on the `Graph` canvas) with the Inspector open (even after `Section::Step` was collapsed or a chart was open), asserts the Inspector shows the step's name, `Why`, transform (model path or `op@version`, never `"SQL model"`), `Reads`, and `Writes` (never `"Nothing selected"`, no `Address` row, no `y` yank hint), and clicking a `Writes` table pill switches the canvas to that table's Grid.
+
+- [ ] **Step 2: Run the new tests to verify they fail**
+
+Run: `cargo nextest run -p brightfield-shell --test shell -E 'test(/^navigator_spine::unrun_manifest_only_protocol_keeps_step_canvas/) | test(/^navigator_spine::alt_cmd_g_on_step_canvas/) | test(/^inspector_contract::picking_a_step_unfolds_step_inspector/)'`
+Expected: FAIL.
+
+- [ ] **Step 3: Implement `CanvasHolds::Step`, `Place::Step`, early reconcile, `node_in_focus`, and Step Inspector**
+
+- Add `CanvasHolds::Step { step: StepId }` (`shows` returns `row.role == SpineRole::Step && row.label == *step`; `node` returns `None`; `view` returns `None`) and `Place::Step(StepId)`, and route `List` step clicks, step-only `Thin` clicks, and focused-Spine `s` outside the Graph to open `CanvasHolds::Step { step }` (recording `Place::Step(step)` in `OpenPlaces`).
+- At the very top of `reconcile_canvas_holds` (beside `CanvasHolds::Report`, BEFORE `self.tiles.is_some()`, `graph_takes_the_canvas`, and `model.table().is_none()`), return early for `CanvasHolds::Step { step }` whenever `model.has_step(step)` (`graph_collapsed.seams.contains_key(step) || graph_full.seams.contains_key(step) || model.is_typed(step)`). Also allow `CanvasHolds::Step` in `still_there` and `self.tiles.is_some()` so `graph_reached_from` round-trips cleanly.
+- Implement `step_active_output(&self, step: &str) -> Option<AssetId>` (selected output tab for multi-output steps if still valid, else first tabular output written by `step`) and use it in `node_in_focus()` for `CanvasHolds::Step { step }`.
+- Update `status_lead`, `ribbon.rs`, and `places.rs` for `CanvasHolds::Step` / `Place::Step`.
+- In `window/frame.rs`: pass `chart: !self.charts.doc.is_empty() && !matches!(self.canvas_holds, CanvasHolds::Graph | CanvasHolds::Step { .. })` and `column: ... && !matches!(self.canvas_holds, CanvasHolds::Graph | CanvasHolds::Step { .. })` into `InspectorSelection`. When `Pick::Step` is set (and no `Operation` form is active), ensure `self.inspector_open.insert(Section::Step, true)`.
+- In `protocol/inspector_pane.rs`: branch `InspectorPane::ui` on `doc.model.pick()`: under `Pick::Step(step)` compute `step_facts_for` and render step name, kind, `Why`, transform, status/skip reason, clickable `Reads` and `Writes` pills (setting a `ProtocolDoc` jump ask handled in `apply.rs`), `step_values` + `#807`'s **Edit step** button for `SeamKind::Op`, and no `Address` / no `y` hint. Update empty-state copy to mention step rows alongside nodes and asset rows.
+
+- [ ] **Step 4: Run tests, fmt, clippy, and commit**
+
+Run: `cargo xtask ci --step fmt && cargo xtask ci --step clippy && cargo nextest run -p brightfield-shell --test shell -E 'test(/^(navigator_spine|inspector_contract|operator_step_edit|open_places|ribbon)::/)'`
+Expected: PASS.
+
+```bash
+git add crates/brightfield-shell/
+git commit -m "Add CanvasHolds::Step, Place::Step, early reconcile, node_in_focus, and StepFacts Inspector"
+cargo xtask ci --step comment-citations
+```
+
+---
+
+### Task 7: `StepPane` vertical split, `step_editor.rs`, live worker preview, scoped SQL completions, `⌘S` / `Run ⌘↩` / `⌘W` / `Leaving` / trust gate (`brightfield-shell`)
+
+**Files:**
+- Create: `crates/brightfield-shell/src/step_editor.rs` (`StepEditorWidget`, `sql_layout_job`, scoped completions popup, keyboard interception)
+- Create: `crates/brightfield-shell/src/window/step_pane.rs` (`StepPaneState`, `StepSqlBuffer`, background `WarmPreview` worker with `PreviewStop` + lock handoff, vertical split drawing, status strip, CTE chips, multi-output tabs, `op:` `step_values` view, `⌘S` two-writer guard + `arc sql rewrite`, Reload from disk)
+- Modify: `crates/brightfield-shell/src/lib.rs` (`pub mod step_editor;`)
+- Modify: `crates/brightfield-shell/src/window.rs` (`mod step_pane;`, `step_pane: StepPaneState` field on `MeridianApp`, clear all buffers/caches/connections in `documents_changed_inner`, include dirty SQL buffers in `has_unsaved_work`)
+- Modify: `crates/brightfield-shell/src/window/canvas_panes.rs` (render `StepPane` when `CanvasHolds::Step { step }` holds the canvas, with header breadcrumbs + segmented `Step` | `Grid ⌥⌘G` | `Chart ⌥⌘C` switcher)
+- Modify: `crates/brightfield-shell/src/window/save.rs` (`⌘S` saves all dirty SQL buffers via `save_dirty_step_sql_buffers` alongside `save_operator_edit`)
+- Modify: `crates/brightfield-shell/src/window/run.rs` (`Run ⌘↩` auto-saves dirty SQL buffers first, aborts on error/refusal/conflict, signals `PreviewStop` and waits for `db_path` detach before spawning `arc run`)
+- Modify: `crates/brightfield-shell/src/window/places.rs` (`⌘W` closes dirty `Step` tab silently while keeping buffer in memory; spine marks dirty steps)
+- Modify: `crates/brightfield-shell/src/window/closing.rs` (feed dirty SQL buffers into `Leaving` guard; Save writes them; Close without saving discards them without writing to chart Versions)
+- Modify: `crates/brightfield-shell/src/protocol/spine.rs` (show unsaved indicator on spine step rows with dirty `StepSqlBuffer`)
+- Test: `crates/brightfield-shell/src/step_editor.rs` (`mod tests`), `crates/brightfield-shell/tests/step_pane.rs` (declared in `crates/brightfield-shell/tests/shell.rs`)
+
+**Interfaces:**
+- Consumes: `operation::rewrite_sql` (Task 1); `WarmPreview::open_from_protocol_db`, `preview_step_script`, `introspect_schema`, `PreviewRefusal::{InPlaceMutation, RunInProgress}` (Task 2); `sql_ast::{lex_sql, analyse_cursor, complete_sql, CursorAnalysis, CompletionScope, SqlCompletionItem}` (Task 3); `CanvasHolds::Step`, `Place::Step`, `step_active_output` (Task 6).
+- Produces:
+  - `step_editor::draw_step_sql_editor(ui, state, input) -> StepEditorOutcome` (Meridian `LayoutJob` SQL highlighting, `active_select_span` wash, `active_expr_span` box, line gutter, `Access::ReadOnly` mode, scoped completions popup anchored to cursor rect with `Up`/`Down`/`Tab`/`Enter`/`Esc` handling).
+  - `StepSqlBuffer { saved: String, current: String, dirty: bool, conflict_armed: bool, writable: bool, path: Option<PathBuf> }`
+  - `MeridianApp` lifecycle methods in `window/step_pane.rs`: `draw_step_pane`, `save_dirty_step_sql_buffers`, `reload_step_sql_from_disk`, `has_dirty_step_sql`, `stop_step_preview_and_wait_detach`, `reset_step_pane_state`.
+
+- [ ] **Step 1: Write failing unit tests in `step_editor.rs` and end-to-end tests in `crates/brightfield-shell/tests/step_pane.rs` (add `mod step_pane;` to `crates/brightfield-shell/tests/shell.rs`)**
+
+In `crates/brightfield-shell/tests/step_pane.rs`, write end-to-end tests pinning every contract in the spec and Review Focus:
+1. `clicking_sql_step_opens_live_split_and_edits_preview_without_flashing_on_syntax_error`: opens a Protocol with a SQL step, clicks the step row in `List` width, verifies SQL loads in the top editor and live rows + `PREVIEW_STATISTICS` render in the bottom grid; types a valid `WHERE` edit and asserts rows update live; types invalid mid-edit SQL and asserts the last valid rows stay visible (faded) beneath one inline DuckDB error line.
+2. `cte_cursor_and_chips_preview_active_cte_and_restore_final_select`: opens a CTE-bearing SQL step, clicks a CTE chip (and moves cursor into the CTE), asserts bottom grid previews that CTE's rows and status lead shows the CTE name; clicks `final SELECT` chip and asserts final output returns.
+3. `cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict`: edits `sql:`, `check:`, and `measure:` step buffers and saves via `⌘S`, asserting each file updates on disk via `arc sql rewrite` and clears dirty; then externally modifies a SQL file on disk while the buffer is dirty, asserts first `⌘S` leaves disk untouched and shows the conflict notice, asserts `Run ⌘↩` aborts while conflict is armed, asserts second consecutive `⌘S` overwrites disk, and separately tests clicking **Reload from disk** restores disk content and clears dirty.
+4. `run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock`: edits a valid SQL step without pressing `⌘S` and presses `Run ⌘↩`, asserting the edit is saved first and `arc run` executes with no DuckDB lock failure; then types broken SQL and presses `Run ⌘↩`, asserting `arc run` does NOT start and the offending step focuses with the error.
+5. `cmd_w_keeps_dirty_sql_in_memory_and_leaving_guard_prompts_while_document_swap_clears`: edits a SQL step, presses `⌘W` to close the tab, re-clicks the step row and asserts edits are preserved; triggers Home/Open and asserts `Leaving` guard prompts (and "Close without saving" discards dirty SQL); then opens two different Protocols that both have a step named `load` sequentially and asserts the second Protocol's `StepPane` shows the second Protocol's SQL and zero leaked buffers.
+6. `untrusted_protocol_step_pane_is_read_only_with_no_preview_or_save`: opens an untrusted hand-written Protocol, clicks a SQL step row, asserts editor is `Access::ReadOnly`, no `WarmPreview` runs, `⌘S` is disabled, and the bottom pane shows the "needs trusting" prompt; trusts the Protocol and asserts editing, preview, and `⌘S` activate.
+7. `operator_step_renders_step_values_and_output_grid_and_check_zero_rows_passes`: clicks a saved `op:` step in `List` width and asserts `step_values` render in the top pane with its output grid below; clicks a passing `check:` step and asserts the `"0 failing rows · check passes"` calm state.
+8. `typed_step_opens_editable_in_step_pane_and_records_on_save`: creates an unsaved `TypedStep`, opens it in `StepPane`, edits SQL in memory, saves via `⌘S`, and asserts `arc sql record` writes it.
+
+- [ ] **Step 2: Run the new tests to verify they fail**
+
+Run: `cargo nextest run -p brightfield-shell --test shell step_pane::`
+Expected: FAIL.
+
+- [ ] **Step 3: Implement `crates/brightfield-shell/src/step_editor.rs`**
+
+- Build on `egui::TextEdit::multiline` inside a bounded scroll area (`egui::ScrollArea::both`) with a monospace line-number gutter, matching `editor.rs`'s `Access::ReadOnly` treatment (reading surface fill, full-contrast selectable/copyable text, `read-only` badge, never `ui.disable()`).
+- Implement `sql_layout_job(sql, tokens, active_select_span, active_expr_span, dark) -> LayoutJob` using `meridian_design::semantic(dark)` directly: syntax inks for keywords, strings, numbers, comments, operators, identifiers; pale focus wash over `active_select_span`; warm subtle highlight over `active_expr_span`.
+- Implement scoped SQL completions popup: opens automatically after 1+ identifier chars or `.`, or on `Ctrl+Space`; positioned below cursor screen rect (flipped above near bottom of top pane); displays label, kind glyph (`table`, `cte`, `col`, `fn`, `kw`), and DuckDB type leaf; consumes `Up`/`Down`/`Tab`/`Enter`/`Esc` cleanly before `TextEdit` processes them when open.
+
+- [ ] **Step 4: Implement `crates/brightfield-shell/src/window/step_pane.rs` and wire window lifecycles**
+
+- `StepPaneState`:
+  - `buffers: BTreeMap<StepId, StepSqlBuffer>` (clean buffers refresh on reload of same Protocol; cleared completely in `documents_changed_inner`).
+  - `split_ratio: f32` (default `0.42`, draggable horizontal divider, min `120.0` pt per pane, clamped to available height).
+  - `selected_output: BTreeMap<StepId, AssetId>` (for multi-output steps, auto-following cursor statement in multi-statement scripts).
+  - Background worker thread owning `Option<WarmPreview>` (reused only while `snapshot_revision`, required upstream tables, and granted file paths match; otherwise builds a fresh locked connection on the worker while keeping previous rows faded on screen).
+  - Debounce: 50 ms after text edits, 0 ms after cursor-only CTE changes, cancelling in-flight queries via `PreviewStop`.
+  - Expose `stop_step_preview_and_wait_detach()` using an `Arc<(Mutex<bool>, Condvar)>` (or channel ack) so `Run ⌘↩` waits for any `READ_ONLY` `db_path` attach to finish detaching before spawning `arc run`.
+  - Bottom output states: live `DataGrid` + `PREVIEW_STATISTICS` (with fade-don't-clear on syntax/binder error and compact multi-output table tabs auto-following the cursor statement in multi-statement scripts); `SeamKind::Check` renders `"0 failing rows · check passes"` when 0 rows return and failing rows otherwise; `SeamKind::Measure` previews its single result row alongside the previous comparison run's delta where available (`previous_measures`); unrun/missing upstream renders a calm notice naming the missing upstream step and `Run ⌘↩` while keeping the editor, AST highlights, and static completions live; `SeamKind::Op` renders `step_values` in the top pane; `SeamKind::Command` and `SeamKind::Opaque` render step kind, `Why`, reads/writes pills, and any degrade/issue explanation in the top pane.
+  - Recognition badge: run `arc sql recognise` (existing in-process / worker path) quietly on clean/valid statements to display `"Recognised: filter-rows"` when matched.
+- Wire `StepPane` into `canvas_panes.rs` (breadcrumbs `<step>` or `<step> › <active_output>`, segmented switcher `Step` + `Grid ⌥⌘G` / `Chart ⌥⌘C` only when `step_active_output` is `Some`, right-aligned `<model path or op@version> · <state/duration>` dropped cleanly before crowding on narrow viewports).
+- Wire `save.rs`: `save_dirty_step_sql_buffers` verifies path inside `manifest_dir`, checks disk bytes against `buffer.saved` for two-writer conflict (`conflict_armed` on 1st `⌘S`, overwrite on 2nd consecutive `⌘S`, cleared on any edit or **Reload from disk**), invokes `operation::rewrite_sql` for recorded `sql:`/`check:`/`measure:` steps and `operation::record_sql` for pending `TypedStep`s, bumps `step_values_revision`, reloads manifest/graph, and marks step + downstream stale via `EditOverlay`.
+- Wire `run.rs`: before spawning `arc run` (beside `#807`'s `save_edit_before_run`), if `has_dirty_step_sql()` is true and no run is in progress, auto-save dirty buffers (aborting and focusing the offending step on parse error, refusal, or armed conflict); call `stop_step_preview_and_wait_detach()` before starting `arc run`.
+- Wire `places.rs` (`⌘W` closes `Place::Step` silently keeping dirty buffer), `closing.rs` (`has_unsaved_work` + `Leaving` guard), `window.rs` (`documents_changed_inner` calls `reset_step_pane_state`), and `trust.rs` (untrusted Protocol renders `Access::ReadOnly`, starts no worker preview, disables `⌘S`, shows "needs trusting" prompt).
+
+- [ ] **Step 5: Run tests, fmt, clippy, and commit**
+
+Run: `cargo xtask ci --step fmt && cargo xtask ci --step clippy && cargo xtask ci --step shell-test-suites && cargo nextest run -p brightfield-shell --test shell step_pane::`
+Expected: PASS across all `step_pane` tests, `shell-test-suites`, `fmt`, and `clippy`.
+
+```bash
+git add crates/brightfield-shell/
+git commit -m "Add StepPane vertical split, SQL editor with completions, warm preview worker, and save/run/trust lifecycles"
+cargo xtask ci --step comment-citations
+```
+
+---
+
+### Task 8: GPU snapshots, docs fold, deferred nightly suite verification, and PR readiness
+
+**Files:**
+- Create: `crates/brightfield-shell/tests/step_pane_baseline.rs` (declared in `crates/brightfield-shell/tests/gpu.rs`)
+- Create/Update: `crates/brightfield-shell/tests/snapshots/` PNG baselines (generated on Mac Studio M5 Max only if needed, asserting facts before snapshot per `docs/shell-tests.md`)
+- Modify: `docs/chrome.md`, `docs/inspector.md`, `docs/open-places.md`, `docs/source-layout.md`, `docs/shell-tests.md`, `docs/hand-written-protocols.md` (fold durable design rulings; keep public-repo hygiene)
+- Delete: `docs/superpowers/specs/2026-12-19-step-pick-instant-sql-design.md` and `docs/superpowers/plans/2026-12-20-step-pick-instant-sql.md` (in the final doc-fold commit before PR ready, once implementation is verified)
+
+**Interfaces:**
+- Consumes: All functionality from Tasks 1 to 7.
+- Produces: Verified light/dark GPU baselines, updated repo `docs/`, clean `cargo xtask ci`, and green touched `shell` + `gpu` suites.
+
+- [ ] **Step 1: Add GPU snapshot tests in `crates/brightfield-shell/tests/step_pane_baseline.rs` and declare `mod step_pane_baseline;` in `crates/brightfield-shell/tests/gpu.rs`**
+
+Add light and dark tests (asserting facts first, taking snapshot last):
+1. `step_pane_sql_split_light_and_dark_baselines`: opens `StepPane` on a SQL step with CTE chips, active clause wash, and live output grid with `PREVIEW_STATISTICS`.
+2. `graph_picked_step_light_and_dark_baselines`: opens the Protocol graph, picks a step with `s`, asserts part nodes and edges are marked in `AssetInk` states, and captures light and dark baselines.
+
+- [ ] **Step 2: Run GPU suite tests (including existing `dashboard_baseline`, `workflow_graph_baseline`, `navigator_spine`, and new `step_pane_baseline`)**
+
+Run: `cargo nextest run -p brightfield-shell --test gpu --test-threads 1 -E 'test(/^(step_pane_baseline|dashboard_baseline|workflow_graph_baseline|navigator_spine)::/)'`
+Expected: Inspect any moved baseline (e.g. `grid_view_light`/`dark` reflecting the removed `grid` sub-row) and update baselines only on Apple M5 Max after verifying the visual diff matches the approved design.
+
+- [ ] **Step 3: Fold durable rulings into `docs/` and remove temporary spec and plan files**
+
+Update:
+- `docs/chrome.md`: three-width spine reactivity (removal of redundant `grid` sub-row, immediate Grid on table/`Thin`/`Graph` clicks, `List` step click opening `StepPane`, `s` key in `Protocol`).
+- `docs/inspector.md`: unfolded `Step` section under `Graph`/`Step`, `StepFacts` with clickable `Reads`/`Writes` pills and no `Address`/`y` on picked steps.
+- `docs/open-places.md`: `Place::Step` and `⌘W` preserving dirty SQL buffers in memory.
+- `docs/source-layout.md`: `window/step_pane.rs` and `step_editor.rs` entries.
+- `docs/shell-tests.md`: new `step_pane_baseline` PNG baselines in the audit table.
+- `docs/hand-written-protocols.md`: untrusted Protocol `StepPane` `Access::ReadOnly` + no-preview trust gate.
+
+Remove `docs/superpowers/specs/2026-12-19-step-pick-instant-sql-design.md` and `docs/superpowers/plans/2026-12-20-step-pick-instant-sql.md`.
+
+- [ ] **Step 4: Run full local verification and hygiene checks**
+
+Run:
+```bash
+cargo xtask ci
+cargo nextest run -p brightfield-shell --test shell -E 'test(/^(step_pane|navigator_spine|spine_widths|inspector_contract|operator_step_edit|open_places|ribbon|move_to_node|grid_any_table|spine_pick)::/)'
+cargo nextest run -p brightfield-shell --test gpu --test-threads 1 -E 'test(/^(step_pane_baseline|dashboard_baseline|workflow_graph_baseline)::/)'
+```
+Expected: All checks and tests PASS; zero em/en dashes or private planning IDs in git diff; `cargo xtask ci --step comment-citations` passes after committing.
+
+```bash
+git add docs/ crates/brightfield-shell/tests/
+git commit -m "Add StepPane and picked-step Graph baselines and document interactive spine"
+cargo xtask ci --step comment-citations
+```
