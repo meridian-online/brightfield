@@ -178,6 +178,30 @@ impl MeridianApp {
         self.protocols_folder_panel_active() || self.grant_ask.is_some()
     }
 
+    /// Register a full-viewport modal layer at `Order::Foreground` while a native folder-grant or
+    /// Protocols-folder sheet is active so egui hit-testing treats every underlying control as
+    /// strictly blocked without dismissing the sheet on outside clicks.
+    pub(super) fn draw_native_panel_modal_blocker(&self, ctx: &egui::Context) {
+        if !self.folder_panel_active() {
+            return;
+        }
+        let area = egui::Area::new(egui::Id::new("bf-native-folder-sheet-modal"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::Pos2::ZERO)
+            .interactable(true);
+        ctx.memory_mut(|mem| mem.set_modal_layer(area.layer()));
+        area.show(ctx, |ui| {
+            let rect = ui.ctx().content_rect();
+            let mut blocker = ui.new_child(
+                egui::UiBuilder::new()
+                    .sense(egui::Sense::CLICK | egui::Sense::DRAG)
+                    .max_rect(rect),
+            );
+            blocker.set_min_size(rect.size());
+            let _ = blocker.response();
+        });
+    }
+
     /// Whether this window has someone to answer the panel the Protocols folder would be asked
     /// for with: a person, where dialogs are allowed, or a test's stand-in for that panel. A
     /// folder chosen before but out of reach is asked for with the grant panel, and a first

@@ -2417,14 +2417,12 @@ impl MeridianApp {
     ///
     /// [`Boot::title`] is the same question answered before the window exists,
     /// and the two agree because both read [`graph_takes_the_canvas`] over the
-    /// same documents. It matters that they agree: `main` hands `Boot::title`'s
-    /// answer to `eframe::run_native`, and the runtime `ViewportCommand::Title`s
-    /// in the workspace — in `open_start` and `open_home` — re-title from this
-    /// same method, so a restored session that reaches neither keeps
-    /// `Boot::title`'s answer.
-    /// `a_restored_session_is_titled_for_the_surface_it_draws` asserts the
-    /// agreement rather than either answer, because a literal on both sides
-    /// would go on matching itself after either drifted.
+    /// same documents. `MeridianApp::draw` sends `ViewportCommand::Title` from
+    /// this method on frame 1 and whenever the title changes, so a restored
+    /// session still sets the OS window title to `Boot::title`'s answer while
+    /// `eframe::run_native` keeps `"Brightfield"` for the macOS application
+    /// menu. `a_restored_session_is_titled_for_the_surface_it_draws` asserts
+    /// both the agreement and the frame-1 `ViewportCommand::Title`.
     ///
     /// **It carries [`UNSAVED_MARK`] after the subject when the chart document
     /// holds an edit its file does not** — a tile's scale switch, shelf edit,

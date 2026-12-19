@@ -1797,12 +1797,10 @@ impl Boot {
     ///
     /// The same answer [`MeridianApp::title`] gives once the window exists,
     /// because both read [`graph_takes_the_canvas`] over the same documents.
-    /// It matters more here than it looks: `main` hands this string to
-    /// `eframe::run_native`, which is where the OS window's title comes from,
-    /// and a `ViewportCommand::Title` is sent afterwards by opening a start
-    /// (`open_start`) and by going home (`open_home`) — both private, both
-    /// re-titling from the documents they just changed. A title that is wrong
-    /// at this call stays wrong until one of those runs.
+    /// On frame 1 (and whenever the title changes), `MeridianApp::draw` sends
+    /// `ViewportCommand::Title` from `MeridianApp::title` so the OS window
+    /// title matches this value while `eframe::run_native` keeps the stable
+    /// application name `"Brightfield"` for the macOS application menu.
     #[must_use]
     pub fn title(&self) -> String {
         if let Some(panels) = &self.panels {
