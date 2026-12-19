@@ -100,7 +100,7 @@ impl OrganiseBuilder {
             .map_or(&[], |(_, cols)| cols.as_slice())
     }
 
-    /// Table names available on the `to` side (every materialised table except `from_table`).
+    /// Materialised table names available on the `to` side, excluding `from_table`.
     #[must_use]
     pub fn to_table_choices(&self) -> Vec<&str> {
         self.tables
