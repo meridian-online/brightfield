@@ -373,6 +373,10 @@ const NEEDS_PLACES: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::PlacesShown)),
 ];
 const NEEDS_MODEL_TABLE: &[Requirement] = &[Requirement::of(Need::Selected(Selected::ModelTable))];
+const NEEDS_MODEL_TWO_TABLES: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::Model)),
+    Requirement::of(Need::Condition(Condition::TwoModelTables)),
+];
 const NEEDS_MODEL_JOIN: &[Requirement] = &[Requirement::of(Need::Selected(Selected::ModelJoin))];
 // The node's activities. Grid and Chart look at a table or view; Relate is the
 // model's, and a model relates two sources or more. A node other than the held
@@ -2349,14 +2353,14 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "add-join",
             label: "Add join",
-            needs: NEEDS_MODEL_TABLE,
+            needs: NEEDS_MODEL_TWO_TABLES,
             tier: CommandTier::Data,
             binding_specs: vec![ws("shift-a")],
             scope_applicability: vec![Model],
             drives: D::SpecEdit,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Add a join from the selected table to another, choosing the columns on each side",
+            help: "Add a join between two tables in the model, choosing the columns on each side",
             scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 3, motor_note: "shift-a = add (vim A appends); bare a is the chart's add-mark; a drag from one card to another opens the same picker" }),
         },
         VerbEntry {

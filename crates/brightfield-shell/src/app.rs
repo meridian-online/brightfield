@@ -456,6 +456,11 @@ pub struct ChartDoc {
     /// is recorded on this step's table by the next Save. `None` otherwise,
     /// since a view recorded whole leaves the row.
     grid_condition_held: Option<String>,
+    /// Ephemeral diagnostic `WHERE` slice applied by the Join Profile Grid tabs
+    /// (`TabMode::SurvivingSlice`, bar/key cross-filters), kept outside
+    /// `grid_foot` and `PendingWork` on Save
+    /// (`diagnostic_subgrid_disables_shaping_and_chart_while_ephemeral_slice_clears_on_op`).
+    pub(crate) ephemeral_grid_condition: Option<String>,
     /// Set when the applied view has just become fully recorded, or a kept
     /// statement has been recorded, so the window takes on the Protocol the
     /// folder now holds; see [`Self::take_pending_settled`].
@@ -910,6 +915,7 @@ impl ChartDoc {
             grid_cursor_reveal: false,
             grid_view: brightfield_engine::RowsView::default(),
             grid_condition_held: None,
+            ephemeral_grid_condition: None,
             pending_settled: false,
             typed: Vec::new(),
             typed_stamps: Vec::new(),
@@ -1021,6 +1027,7 @@ impl ChartDoc {
             grid_cursor_reveal: false,
             grid_view: brightfield_engine::RowsView::default(),
             grid_condition_held: None,
+            ephemeral_grid_condition: None,
             pending_settled: false,
             typed: Vec::new(),
             typed_stamps: Vec::new(),
@@ -1203,6 +1210,7 @@ impl ChartDoc {
         self.grid_cursor_reveal = false;
         self.grid_view = brightfield_engine::RowsView::default();
         self.grid_condition_held = None;
+        self.ephemeral_grid_condition = None;
         self.views_are_steps = true;
         self.unread_chart = None;
         self.pending_settled = false;

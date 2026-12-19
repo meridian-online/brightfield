@@ -748,6 +748,8 @@ pub struct MeridianApp {
     report_view: crate::report_view::ReportViewState,
     /// Single-slot background worker rendering Report preview pages with chart PNG caching.
     report_worker: crate::report_view::ReportPreviewWorker,
+    /// Async Join Profile workbench state, diagnostic sub-grid worker, and Spine warnings.
+    join_workbench: join_workbench::JoinWorkbenchHost,
     /// Where the clickable failed-rows quarantine badge (or back link) drew in
     /// the Grid pane header on the last frame. Cleared at the head of each frame.
     quarantine_badge: Option<QuarantineBadgeDrawn>,
@@ -1734,6 +1736,7 @@ impl MeridianApp {
             step_values_mirrored: None,
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
+            join_workbench: join_workbench::JoinWorkbenchHost::default(),
             quarantine_badge: None,
             header_buttons_drawn: HeaderButtonsDrawn::default(),
             report_view_revision: 0,
@@ -2364,6 +2367,9 @@ impl MeridianApp {
         if clear_report_cache {
             self.report_worker.clear_cache();
         }
+        self.join_workbench
+            .reset_for_document_change(clear_report_cache);
+        self.charts.doc.ephemeral_grid_condition = None;
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
         // The explorer's cards, filter and scales were the last document's; the
@@ -3571,6 +3577,7 @@ mod frame;
 mod front_door;
 mod grants;
 mod grid_pane;
+mod join_workbench;
 mod keys;
 mod menus;
 mod model_pane;
@@ -3758,15 +3765,17 @@ mod tests {
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::ProtocolFolder)),
         ];
-        // The model pane's reshape verbs: three act on a join, the rest on a
-        // table.
+        // The model pane's reshape verbs: three act on a join, `add-join`
+        // needs at least two materialised tables, and the rest act on a table.
         for verb in crate::model_pane::RESHAPE_VERBS {
-            let on = if matches!(verb, "keep-join" | "drop-join" | "change-join-keys") {
-                Selected::ModelJoin
+            let need = if matches!(verb, "keep-join" | "drop-join" | "change-join-keys") {
+                Need::Selected(Selected::ModelJoin)
+            } else if verb == "add-join" {
+                Need::Condition(Condition::TwoModelTables)
             } else {
-                Selected::ModelTable
+                Need::Selected(Selected::ModelTable)
             };
-            pairs.push((verb, Need::Selected(on)));
+            pairs.push((verb, need));
         }
         for (verb, need) in pairs {
             let said = declared_sentence(verb, need);
@@ -3965,6 +3974,7 @@ mod tests {
                     mini_map_active: false,
                     quarantine: None,
                     buttons: &grid_pane::HeaderButtons::default(),
+                    join_overlay: None,
                 },
                 canvas_panes::PaneContext {
                     ws: &ws,

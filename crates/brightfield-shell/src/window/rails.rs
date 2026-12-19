@@ -829,11 +829,9 @@ impl MeridianApp {
     /// form, or Retype's picker.
     fn rail_still_asked(&self) -> bool {
         self.charts.doc.foot_asking().is_some()
-            || self
-                .charts
-                .doc
-                .making()
-                .is_some_and(|making| making.form().is_some())
+            || self.charts.doc.making().is_some_and(|making| {
+                making.form().is_some() && making.spec.long_name != "join-tables"
+            })
             || self.charts.doc.making_check().is_some()
             || self.charts.doc.making_by_example().is_some()
             || self.charts.doc.making_operator().is_some()

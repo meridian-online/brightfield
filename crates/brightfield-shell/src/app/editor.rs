@@ -567,6 +567,7 @@ impl ChartDoc {
         model: String,
         extensions: Vec<String>,
         patch: Option<crate::typed_sql::PatchStep>,
+        join_config: Option<crate::typed_sql::KeptJoinStep>,
     ) {
         let Some(at) = self.typed.iter().position(|s| s.name == name) else {
             return;
@@ -578,6 +579,7 @@ impl ChartDoc {
         step.operator = None;
         step.extensions = extensions;
         step.patch = patch;
+        step.join_config = join_config;
         for step in &mut self.typed[at..] {
             step.rows = None;
         }

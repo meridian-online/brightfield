@@ -711,12 +711,69 @@ impl MeridianApp {
                             let _ = std::fs::remove_file(&patch_path);
                             return Err(err);
                         }
+                    } else if let Some(join_step) = &step.join_config {
+                        let res = crate::join_sync::record_grid_join_with_cleaning(
+                            &runner,
+                            &dir,
+                            &step.name,
+                            &join_step.config,
+                        )?;
+                        if res.model_synced {
+                            self.reload_open_model_from_disk(&dir);
+                        } else if let Some(why) = res.sync_warning {
+                            self.notifications.raise(
+                                Notification::new(
+                                    NotificationId::new("sync-grid-join-model"),
+                                    Severity::Warning,
+                                    "Could not update model.ossie.yaml",
+                                )
+                                .body(format!(
+                                    "Saved {}, but model.ossie.yaml could not be updated: {why}",
+                                    step.name
+                                )),
+                            );
+                        }
                     } else if let Some(request) = &step.operation {
                         crate::operation::record_step(&runner, &dir, &step.name, request)?;
                     } else {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
                     self.charts.doc.mark_typed_recorded(&name);
+                    let is_join_step = step.join_config.is_none()
+                        && (step
+                            .operation
+                            .as_ref()
+                            .is_some_and(|r| r.long_name == "join-tables")
+                            || crate::join_sql::parse_brightfield_join_header(&step.statement)
+                                .is_some());
+                    if is_join_step {
+                        let header =
+                            crate::join_sql::parse_brightfield_join_header(&step.statement)
+                                .or_else(|| {
+                                    crate::join_sync::header_from_recorded_step(&dir, &step.name)
+                                });
+                        if let Some(header) = header {
+                            match crate::join_sync::sync_grid_join_to_model(
+                                &dir, &step.name, &header,
+                            ) {
+                                Ok(true) => self.reload_open_model_from_disk(&dir),
+                                Ok(false) => {}
+                                Err(why) => {
+                                    self.notifications.raise(
+                                        Notification::new(
+                                            NotificationId::new("sync-grid-join-model"),
+                                            Severity::Warning,
+                                            "Could not update model.ossie.yaml",
+                                        )
+                                        .body(format!(
+                                            "Saved {}, but model.ossie.yaml could not be updated: {why}",
+                                            step.name
+                                        )),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     // A step this edition cannot run is recorded as authored, and said so as it is
                     // added: the Protocol keeps it, and runs it in the full edition.
                     let beyond = if let Some(op) = &step.operator {

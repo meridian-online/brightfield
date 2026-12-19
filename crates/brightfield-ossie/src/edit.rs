@@ -4,7 +4,36 @@
 use std::fmt;
 
 use crate::merge::same_join;
-use crate::{DecidedBy, Evidence, Grade, Model, Relationship, RelationshipMeta, Role, Verified};
+use crate::{
+    DecidedBy, Evidence, Grade, KeyCleaning, Model, Relationship, RelationshipMeta, Role, Verified,
+};
+
+/// Payload for [`Edit::UpdateJoinMeta`], boxed so [`Edit`] stays compact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinMetaUpdate {
+    pub relationship: String,
+    pub join_kind: Option<String>,
+    pub prefix: Option<String>,
+    pub materialised_step: Option<String>,
+    pub left_clean_step: Option<String>,
+    pub right_clean_step: Option<String>,
+    pub key_cleaning: Option<KeyCleaning>,
+}
+
+/// Payload for [`Edit::SyncJoin`], boxed so [`Edit`] stays compact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinSync {
+    pub from: String,
+    pub to: String,
+    pub from_columns: Vec<String>,
+    pub to_columns: Vec<String>,
+    pub join_kind: Option<String>,
+    pub prefix: Option<String>,
+    pub materialised_step: Option<String>,
+    pub left_clean_step: Option<String>,
+    pub right_clean_step: Option<String>,
+    pub key_cleaning: Option<KeyCleaning>,
+}
 
 /// One change the analyst makes to the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +77,8 @@ pub enum Edit {
         field: String,
         finetype: String,
     },
+    UpdateJoinMeta(Box<JoinMetaUpdate>),
+    SyncJoin(Box<JoinSync>),
 }
 
 /// Why an edit was refused.
@@ -64,6 +95,20 @@ impl std::error::Error for EditError {}
 
 fn err<T>(message: String) -> Result<T, EditError> {
     Err(EditError(message))
+}
+
+fn empty_evidence() -> Evidence {
+    Evidence {
+        value_overlap: 0.0,
+        orphans: 0,
+        child_rows: 0,
+        child_type: None,
+        parent_type: None,
+        types_agree: false,
+        name_similarity: 0.0,
+        parent_duplicates: 0,
+        other: serde_json::Map::new(),
+    }
 }
 
 /// Apply one edit to a copy of `model`.
@@ -144,6 +189,12 @@ pub fn apply(model: &Model, edit: &Edit) -> Result<Model, EditError> {
                     verified: Verified::Unmeasured,
                     decided_by: DecidedBy::Analyst,
                     warning: None,
+                    materialised_step: None,
+                    join_kind: None,
+                    prefix: None,
+                    left_clean_step: None,
+                    right_clean_step: None,
+                    key_cleaning: None,
                     other: serde_json::Map::new(),
                 },
                 extras: Default::default(),
@@ -234,6 +285,149 @@ pub fn apply(model: &Model, edit: &Edit) -> Result<Model, EditError> {
             };
             f.meta.finetype = Some(finetype.clone());
             f.meta.decided_by = DecidedBy::Analyst;
+        }
+        Edit::UpdateJoinMeta(update) => {
+            let JoinMetaUpdate {
+                relationship,
+                join_kind,
+                prefix,
+                materialised_step,
+                left_clean_step,
+                right_clean_step,
+                key_cleaning,
+            } = update.as_ref();
+            let r = relationship_mut(&mut m, relationship)?;
+            r.meta.join_kind.clone_from(join_kind);
+            r.meta.prefix.clone_from(prefix);
+            r.meta.materialised_step.clone_from(materialised_step);
+            r.meta.left_clean_step.clone_from(left_clean_step);
+            r.meta.right_clean_step.clone_from(right_clean_step);
+            r.meta.key_cleaning = key_cleaning.clone().filter(|kc| !kc.is_empty());
+            r.meta.decided_by = DecidedBy::Analyst;
+        }
+        Edit::SyncJoin(sync) => {
+            let JoinSync {
+                from,
+                to,
+                from_columns,
+                to_columns,
+                join_kind,
+                prefix,
+                materialised_step,
+                left_clean_step,
+                right_clean_step,
+                key_cleaning,
+            } = sync.as_ref();
+            dataset_index(&m, from)?;
+            dataset_index(&m, to)?;
+            if from_columns.is_empty() || from_columns.len() != to_columns.len() {
+                return err(format!(
+                    "a join from {from} to {to} needs the same, non-zero number of columns on each side"
+                ));
+            }
+            let normalised_cleaning = key_cleaning.clone().filter(|kc| !kc.is_empty());
+            let cols_match = |a: &[String], b: &[String]| {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b.iter())
+                        .all(|(x, y)| x.eq_ignore_ascii_case(y))
+            };
+            let existing_idx = materialised_step
+                .as_deref()
+                .and_then(|step| {
+                    m.relationships.iter().position(|r| {
+                        r.meta
+                            .materialised_step
+                            .as_deref()
+                            .is_some_and(|s| s.eq_ignore_ascii_case(step))
+                    })
+                })
+                .or_else(|| {
+                    m.relationships.iter().position(|r| {
+                        let step_compatible = r.meta.materialised_step.is_none()
+                            || match (&r.meta.materialised_step, materialised_step) {
+                                (Some(existing), Some(target)) => {
+                                    existing.eq_ignore_ascii_case(target)
+                                }
+                                _ => false,
+                            };
+                        step_compatible
+                            && r.from.eq_ignore_ascii_case(from)
+                            && r.to.eq_ignore_ascii_case(to)
+                            && cols_match(&r.from_columns, from_columns)
+                            && cols_match(&r.to_columns, to_columns)
+                    })
+                });
+            if let Some(idx) = existing_idx {
+                let keys_changed = {
+                    let r = &m.relationships[idx];
+                    !r.from.eq_ignore_ascii_case(from)
+                        || !r.to.eq_ignore_ascii_case(to)
+                        || !cols_match(&r.from_columns, from_columns)
+                        || !cols_match(&r.to_columns, to_columns)
+                };
+                if keys_changed {
+                    let mut kept = m.relationships[idx].clone();
+                    kept.name = unique_name(&kept.name, &m.relationships, &m.meta.rejected);
+                    kept.meta.decided_by = DecidedBy::Analyst;
+                    m.meta.rejected.push(kept);
+
+                    let mut changed = m.relationships[idx].clone();
+                    changed.from.clone_from(from);
+                    changed.to.clone_from(to);
+                    changed.from_columns.clone_from(from_columns);
+                    changed.to_columns.clone_from(to_columns);
+                    m.meta.rejected.retain(|x| !same_join(x, &changed));
+                }
+                let r = &mut m.relationships[idx];
+                r.from.clone_from(from);
+                r.to.clone_from(to);
+                r.from_columns.clone_from(from_columns);
+                r.to_columns.clone_from(to_columns);
+                if keys_changed {
+                    r.meta.verified = Verified::Unmeasured;
+                    r.meta.evidence = empty_evidence();
+                }
+                r.meta.join_kind.clone_from(join_kind);
+                r.meta.prefix.clone_from(prefix);
+                r.meta.materialised_step.clone_from(materialised_step);
+                r.meta.left_clean_step.clone_from(left_clean_step);
+                r.meta.right_clean_step.clone_from(right_clean_step);
+                r.meta.key_cleaning = normalised_cleaning;
+                r.meta.decided_by = DecidedBy::Analyst;
+            } else {
+                m.meta.rejected.retain(|x| {
+                    !(x.from.eq_ignore_ascii_case(from)
+                        && x.to.eq_ignore_ascii_case(to)
+                        && cols_match(&x.from_columns, from_columns)
+                        && cols_match(&x.to_columns, to_columns))
+                });
+                let name = unique_name(&format!("{from}_{to}"), &m.relationships, &m.meta.rejected);
+                m.relationships.push(Relationship {
+                    name,
+                    from: from.clone(),
+                    to: to.clone(),
+                    from_columns: from_columns.clone(),
+                    to_columns: to_columns.clone(),
+                    meta: RelationshipMeta {
+                        grade: Grade::Possible,
+                        evidence: empty_evidence(),
+                        cardinality: "N:1".to_string(),
+                        verified: Verified::Unmeasured,
+                        decided_by: DecidedBy::Analyst,
+                        warning: None,
+                        materialised_step: materialised_step.clone(),
+                        join_kind: join_kind.clone(),
+                        prefix: prefix.clone(),
+                        left_clean_step: left_clean_step.clone(),
+                        right_clean_step: right_clean_step.clone(),
+                        key_cleaning: normalised_cleaning,
+                        other: serde_json::Map::new(),
+                    },
+                    extras: Default::default(),
+                    other_extensions: Vec::new(),
+                });
+            }
         }
     }
     refuse_new_strands(model, &m)?;
@@ -394,4 +588,429 @@ fn relationship_index(m: &Model, name: &str) -> Result<usize, EditError> {
 fn relationship_mut<'a>(m: &'a mut Model, name: &str) -> Result<&'a mut Relationship, EditError> {
     let i = relationship_index(m, name)?;
     Ok(&mut m.relationships[i])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::{
+        apply, read, write, Dataset, DatasetMeta, DecidedBy, Edit, JoinMetaUpdate, JoinSync,
+        KeyCleaning, KeyMapping, KeyNormalise, Model, ModelMeta, Role,
+    };
+
+    fn flights_airports_model() -> Model {
+        let dataset = |name: &str| Dataset {
+            name: name.to_string(),
+            description: None,
+            metrics: Vec::new(),
+            extras: BTreeMap::new(),
+            source: format!("{name}.csv"),
+            primary_key: Vec::new(),
+            fields: Vec::new(),
+            meta: DatasetMeta {
+                role: Role::Entity,
+                role_evidence: Vec::new(),
+                role_scores: None,
+                folded_into: None,
+                fold_column: None,
+                combined_into: None,
+                combination: None,
+                excluded: false,
+                decided_by: DecidedBy::Analyst,
+                source_file: format!("{name}.csv"),
+                source_part: None,
+                rows: Some(10),
+                other: serde_json::Map::new(),
+            },
+            other_extensions: Vec::new(),
+        };
+        Model {
+            name: "aviation".to_string(),
+            description: None,
+            metrics: Vec::new(),
+            extras: BTreeMap::new(),
+            datasets: vec![dataset("flights"), dataset("airports")],
+            relationships: Vec::new(),
+            meta: ModelMeta {
+                generator: "test".to_string(),
+                pass: None,
+                typing: None,
+                sample_rows: None,
+                rejected: Vec::new(),
+                skipped_sources: Vec::new(),
+                other: serde_json::Map::new(),
+            },
+            other_extensions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn key_cleaning_and_join_meta_roundtrip_and_legacy_yaml_reads_none() {
+        let legacy_yaml = include_str!("../fixtures/retail_extract/model.ossie.yaml");
+        let legacy = read(legacy_yaml).expect("legacy model reads");
+        for rel in &legacy.relationships {
+            assert_eq!(rel.meta.materialised_step, None);
+            assert_eq!(rel.meta.join_kind, None);
+            assert_eq!(rel.meta.prefix, None);
+            assert_eq!(rel.meta.left_clean_step, None);
+            assert_eq!(rel.meta.right_clean_step, None);
+            assert_eq!(rel.meta.key_cleaning, None);
+        }
+
+        let cleaning = KeyCleaning {
+            normalise: KeyNormalise {
+                trim_spaces: true,
+                ignore_case: true,
+                strip_accents: false,
+                ignore_whitespace: false,
+            },
+            left_mappings: vec![KeyMapping {
+                column: "origin".to_string(),
+                from: "NYC".to_string(),
+                to: "JFK".to_string(),
+            }],
+            right_mappings: Vec::new(),
+            left_exclude_values: BTreeMap::from([("origin".to_string(), vec!["XK".to_string()])]),
+            right_exclude_values: BTreeMap::new(),
+            left_exclude_nulls: false,
+            right_exclude_nulls: true,
+        };
+        let model = apply(
+            &flights_airports_model(),
+            &Edit::SyncJoin(Box::new(JoinSync {
+                from: "flights".to_string(),
+                to: "airports".to_string(),
+                from_columns: vec!["origin".to_string()],
+                to_columns: vec!["code".to_string()],
+                join_kind: Some("left".to_string()),
+                prefix: Some("orig_".to_string()),
+                materialised_step: Some("flights_joined_airports".to_string()),
+                left_clean_step: Some("flights_clean_keys".to_string()),
+                right_clean_step: Some("airports_clean_keys".to_string()),
+                key_cleaning: Some(cleaning.clone()),
+            })),
+        )
+        .expect("sync join applies");
+
+        let yaml = write(&model);
+        let reread = read(&yaml).expect("model with join metadata rereads");
+        let rel = &reread.relationships[0];
+        assert_eq!(
+            rel.meta.materialised_step.as_deref(),
+            Some("flights_joined_airports")
+        );
+        assert_eq!(rel.meta.join_kind.as_deref(), Some("left"));
+        assert_eq!(rel.meta.prefix.as_deref(), Some("orig_"));
+        assert_eq!(
+            rel.meta.left_clean_step.as_deref(),
+            Some("flights_clean_keys")
+        );
+        assert_eq!(
+            rel.meta.right_clean_step.as_deref(),
+            Some("airports_clean_keys")
+        );
+        assert_eq!(rel.meta.key_cleaning, Some(cleaning));
+    }
+
+    #[test]
+    fn sync_join_upserts_matching_join_and_appends_distinct_key_pairs() {
+        let base = apply(
+            &flights_airports_model(),
+            &Edit::AddJoin {
+                from: "flights".to_string(),
+                from_columns: vec!["origin".to_string()],
+                to: "airports".to_string(),
+                to_columns: vec!["code".to_string()],
+            },
+        )
+        .expect("add origin join");
+
+        // Upsert by matching (from, to, from_columns, to_columns).
+        let synced = apply(
+            &base,
+            &Edit::SyncJoin(Box::new(JoinSync {
+                from: "flights".to_string(),
+                to: "airports".to_string(),
+                from_columns: vec!["origin".to_string()],
+                to_columns: vec!["code".to_string()],
+                join_kind: Some("inner".to_string()),
+                prefix: Some("orig_".to_string()),
+                materialised_step: Some("flights_joined_airports".to_string()),
+                left_clean_step: None,
+                right_clean_step: None,
+                key_cleaning: None,
+            })),
+        )
+        .expect("sync existing origin join");
+        assert_eq!(synced.relationships.len(), 1);
+        assert_eq!(
+            synced.relationships[0].meta.materialised_step.as_deref(),
+            Some("flights_joined_airports")
+        );
+        assert_eq!(
+            synced.relationships[0].meta.join_kind.as_deref(),
+            Some("inner")
+        );
+
+        // Upsert by matching materialised_step updates keys and metadata in place.
+        let updated = apply(
+            &synced,
+            &Edit::SyncJoin(Box::new(JoinSync {
+                from: "flights".to_string(),
+                to: "airports".to_string(),
+                from_columns: vec!["origin".to_string()],
+                to_columns: vec!["code".to_string()],
+                join_kind: Some("left".to_string()),
+                prefix: None,
+                materialised_step: Some("flights_joined_airports".to_string()),
+                left_clean_step: Some("flights_clean_keys".to_string()),
+                right_clean_step: None,
+                key_cleaning: None,
+            })),
+        )
+        .expect("sync by materialised_step");
+        assert_eq!(updated.relationships.len(), 1);
+        assert_eq!(
+            updated.relationships[0].meta.join_kind.as_deref(),
+            Some("left")
+        );
+        assert_eq!(
+            updated.relationships[0].meta.left_clean_step.as_deref(),
+            Some("flights_clean_keys")
+        );
+
+        // Same (from, to) with distinct (from_columns, to_columns) appends a second relationship.
+        let both = apply(
+            &updated,
+            &Edit::SyncJoin(Box::new(JoinSync {
+                from: "flights".to_string(),
+                to: "airports".to_string(),
+                from_columns: vec!["dest".to_string()],
+                to_columns: vec!["code".to_string()],
+                join_kind: Some("left".to_string()),
+                prefix: Some("dest_".to_string()),
+                materialised_step: Some("flights_joined_airports_on_dest".to_string()),
+                left_clean_step: Some("flights_dest_clean_keys".to_string()),
+                right_clean_step: None,
+                key_cleaning: None,
+            })),
+        )
+        .expect("append dest join");
+        assert_eq!(both.relationships.len(), 2);
+        assert_eq!(both.relationships[0].from_columns, vec!["origin"]);
+        assert_eq!(both.relationships[1].from_columns, vec!["dest"]);
+        assert_eq!(
+            both.relationships[1].meta.materialised_step.as_deref(),
+            Some("flights_joined_airports_on_dest")
+        );
+        assert_ne!(both.relationships[0].name, both.relationships[1].name);
+    }
+
+    #[test]
+    fn update_join_meta_updates_fields_without_disturbing_other_metadata() {
+        let mut base = apply(
+            &flights_airports_model(),
+            &Edit::AddJoin {
+                from: "flights".to_string(),
+                from_columns: vec!["origin".to_string()],
+                to: "airports".to_string(),
+                to_columns: vec!["code".to_string()],
+            },
+        )
+        .expect("add join");
+        base.relationships[0].meta.cardinality = "N:1".to_string();
+        base.relationships[0].meta.evidence.value_overlap = 0.94;
+        base.relationships[0].meta.warning = Some("2 orphans".to_string());
+        base.relationships[0]
+            .meta
+            .other
+            .insert("custom_key".to_string(), serde_json::json!("keep"));
+        let rel_name = base.relationships[0].name.clone();
+
+        let cleaning = KeyCleaning {
+            normalise: KeyNormalise {
+                trim_spaces: true,
+                ..KeyNormalise::default()
+            },
+            ..KeyCleaning::default()
+        };
+        let updated = apply(
+            &base,
+            &Edit::UpdateJoinMeta(Box::new(JoinMetaUpdate {
+                relationship: rel_name,
+                join_kind: Some("full".to_string()),
+                prefix: Some("ap_".to_string()),
+                materialised_step: Some("flights_joined_airports".to_string()),
+                left_clean_step: Some("flights_clean_keys".to_string()),
+                right_clean_step: Some("airports_clean_keys".to_string()),
+                key_cleaning: Some(cleaning.clone()),
+            })),
+        )
+        .expect("update join meta");
+
+        let rel = &updated.relationships[0];
+        assert_eq!(rel.from, "flights");
+        assert_eq!(rel.to, "airports");
+        assert_eq!(rel.from_columns, vec!["origin"]);
+        assert_eq!(rel.to_columns, vec!["code"]);
+        assert_eq!(rel.meta.cardinality, "N:1");
+        assert_eq!(rel.meta.evidence.value_overlap, 0.94);
+        assert_eq!(rel.meta.warning.as_deref(), Some("2 orphans"));
+        assert_eq!(
+            rel.meta.other.get("custom_key"),
+            Some(&serde_json::json!("keep"))
+        );
+        assert_eq!(rel.meta.join_kind.as_deref(), Some("full"));
+        assert_eq!(rel.meta.prefix.as_deref(), Some("ap_"));
+        assert_eq!(
+            rel.meta.materialised_step.as_deref(),
+            Some("flights_joined_airports")
+        );
+        assert_eq!(
+            rel.meta.left_clean_step.as_deref(),
+            Some("flights_clean_keys")
+        );
+        assert_eq!(
+            rel.meta.right_clean_step.as_deref(),
+            Some("airports_clean_keys")
+        );
+        assert_eq!(rel.meta.key_cleaning, Some(cleaning));
+    }
+
+    #[test]
+    fn sync_join_rejects_empty_keys_even_for_cross_and_output_validates_against_schema() {
+        let err = apply(
+            &flights_airports_model(),
+            &Edit::SyncJoin(Box::new(JoinSync {
+                from: "flights".to_string(),
+                to: "airports".to_string(),
+                from_columns: Vec::new(),
+                to_columns: Vec::new(),
+                join_kind: Some("cross".to_string()),
+                prefix: None,
+                materialised_step: Some("flights_joined_airports".to_string()),
+                left_clean_step: None,
+                right_clean_step: None,
+                key_cleaning: None,
+            })),
+        )
+        .expect_err("empty columns must be rejected even for cross joins");
+        assert!(err.to_string().contains("non-zero"), "{err}");
+
+        let synced = apply(
+            &flights_airports_model(),
+            &Edit::SyncJoin(Box::new(JoinSync {
+                from: "flights".to_string(),
+                to: "airports".to_string(),
+                from_columns: vec!["origin".to_string()],
+                to_columns: vec!["code".to_string()],
+                join_kind: Some("left".to_string()),
+                prefix: Some("orig_".to_string()),
+                materialised_step: Some("flights_joined_airports".to_string()),
+                left_clean_step: None,
+                right_clean_step: None,
+                key_cleaning: None,
+            })),
+        )
+        .expect("valid sync join applies");
+        let issues = crate::validate(&write(&synced));
+        assert!(
+            issues.is_empty(),
+            "synced model must validate cleanly against Ossie schema: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn sync_join_guards_materialised_step_and_records_rejected_old_join_on_key_change() {
+        let first = apply(
+            &flights_airports_model(),
+            &Edit::SyncJoin(Box::new(JoinSync {
+                from: "flights".to_string(),
+                to: "airports".to_string(),
+                from_columns: vec!["origin".to_string()],
+                to_columns: vec!["code".to_string()],
+                join_kind: Some("left".to_string()),
+                prefix: Some("orig_".to_string()),
+                materialised_step: Some("flights_joined_airports".to_string()),
+                left_clean_step: None,
+                right_clean_step: None,
+                key_cleaning: None,
+            })),
+        )
+        .expect("sync first step");
+
+        // A second materialised step on the same key pair appends instead of clobbering the first.
+        let second = apply(
+            &first,
+            &Edit::SyncJoin(Box::new(JoinSync {
+                from: "flights".to_string(),
+                to: "airports".to_string(),
+                from_columns: vec!["origin".to_string()],
+                to_columns: vec!["code".to_string()],
+                join_kind: Some("inner".to_string()),
+                prefix: Some("orig2_".to_string()),
+                materialised_step: Some("flights_joined_airports_2".to_string()),
+                left_clean_step: None,
+                right_clean_step: None,
+                key_cleaning: None,
+            })),
+        )
+        .expect("sync second step on same keys");
+        assert_eq!(second.relationships.len(), 2);
+        assert_eq!(
+            second.relationships[0].meta.materialised_step.as_deref(),
+            Some("flights_joined_airports")
+        );
+        assert_eq!(
+            second.relationships[1].meta.materialised_step.as_deref(),
+            Some("flights_joined_airports_2")
+        );
+
+        // Changing keys on an existing materialised_step rejects the old join, resets evidence
+        // and verified status, and prevents merge_discovery from resurrecting the old join.
+        let mut measured = first.clone();
+        measured.relationships[0].meta.verified = crate::Verified::Full;
+        measured.relationships[0].meta.evidence.value_overlap = 0.95;
+        measured.relationships[0].meta.evidence.child_rows = 100;
+
+        let changed = apply(
+            &measured,
+            &Edit::SyncJoin(Box::new(JoinSync {
+                from: "flights".to_string(),
+                to: "airports".to_string(),
+                from_columns: vec!["dest".to_string()],
+                to_columns: vec!["code".to_string()],
+                join_kind: Some("left".to_string()),
+                prefix: Some("dest_".to_string()),
+                materialised_step: Some("flights_joined_airports".to_string()),
+                left_clean_step: None,
+                right_clean_step: None,
+                key_cleaning: None,
+            })),
+        )
+        .expect("key-changing sync join");
+
+        assert_eq!(changed.relationships.len(), 1);
+        assert_eq!(changed.relationships[0].from_columns, vec!["dest"]);
+        assert_eq!(
+            changed.relationships[0].meta.verified,
+            crate::Verified::Unmeasured
+        );
+        assert_eq!(changed.relationships[0].meta.evidence.value_overlap, 0.0);
+        assert_eq!(changed.relationships[0].meta.evidence.child_rows, 0);
+        assert_eq!(changed.meta.rejected.len(), 1);
+        assert_eq!(changed.meta.rejected[0].from_columns, vec!["origin"]);
+        assert_eq!(changed.meta.rejected[0].meta.decided_by, DecidedBy::Analyst);
+
+        let mut proposed = first;
+        proposed.relationships[0].meta.decided_by = DecidedBy::Dovetail;
+        let merged = crate::merge_discovery(&changed, &proposed);
+        assert_eq!(
+            merged.relationships.len(),
+            1,
+            "merge_discovery must not re-add the replaced origin join"
+        );
+        assert_eq!(merged.relationships[0].from_columns, vec!["dest"]);
+    }
 }
