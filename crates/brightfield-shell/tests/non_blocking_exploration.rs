@@ -824,8 +824,8 @@ fn explicit_click_on_unrun_node_over_unsaved_edits_completes_when_run_lands() {
 
 /// Leaving an unpicked draft that stands over an unrecorded grid order via
 /// `OpenReport` drops the draft and leaves the grid order live on the chart put
-/// back: it is the table's work, which the draft's swap carries, so there is
-/// nothing to keep in Versions and no version is recorded for it.
+/// back: it is the table's work, which the draft's swap carries, so no
+/// version is recorded for it.
 #[test]
 fn untouched_draft_with_grid_order_keeps_it_live_on_open_report() {
     let history_root =
