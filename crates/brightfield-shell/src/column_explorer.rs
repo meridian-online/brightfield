@@ -1904,6 +1904,16 @@ mod tests {
         assert!(from_first.lo > 0.0 && from_first.lo < edges[0]);
         assert_eq!(from_first.hi, edges[4]);
 
+        // Moments of an older read, over fewer rows than the picture: the
+        // picture's own edges are the wider, and they stand.
+        let narrower = numeric("price", 50.0, 9000.0);
+        let stale = narrower.moments.as_ref().expect("moments");
+        let over_stale = range(&rebin, stale, 0, DISPLAY_BINS - 1).expect("a range");
+        assert_eq!(
+            (over_stale.lo, over_stale.hi),
+            (edges[0], edges[DISPLAY_BINS])
+        );
+
         let one_value = NumericRebin {
             t_max: t_min,
             edges: [3.0; DISPLAY_BINS + 1],

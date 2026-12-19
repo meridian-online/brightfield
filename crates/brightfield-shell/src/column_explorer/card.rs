@@ -800,7 +800,9 @@ const LOG_EDGE_SLACK: f64 = 1e-9;
 /// A re-binned picture's edges come back through the scale's inverse, so its
 /// outer two are a rounding away from the column's extremes. A range that
 /// starts on the first bin or ends on the last takes the column's own
-/// extreme there, so the rows equal to it are kept as the bars count them. A
+/// extreme there, so the rows equal to it are kept as the bars count them,
+/// or the edge itself where that is the wider: the moments may be an older
+/// read's than the picture, over fewer rows. A
 /// `log` picture of a column with rows at or below zero starts just under
 /// its first edge instead: no value above zero lies below the smallest one,
 /// and the rows the picture leaves out stay out.
@@ -822,10 +824,10 @@ pub(super) fn numeric_bins_range(
             } else if r.scale == RebinScale::Log && moments.min <= 0.0 {
                 r.edges[0] * (1.0 - LOG_EDGE_SLACK)
             } else {
-                moments.min
+                moments.min.min(r.edges[0])
             };
             let hi = if closed {
-                moments.max
+                moments.max.max(r.edges[DISPLAY_BINS])
             } else {
                 r.edges[last + 1]
             };
