@@ -3372,7 +3372,8 @@ fn interval_predicate(
 /// A map's data area is wider than the globe whenever the plot's shape is not
 /// the projection's, so a sweep near a pole inverts to a latitude past 90°. A
 /// geographic bound is held to the globe (latitude within ±90°, longitude
-/// within ±180°): no row holds a coordinate past it, so the rows selected are
+/// within -180° to 360°, which takes in both the ±180° and the 0° to 360°
+/// conventions): no row holds a coordinate past it, so the rows selected are
 /// the same and the clause no longer names a place that does not exist.
 ///
 /// Each numeric bound is then cut to the digits one pixel can tell apart
@@ -3393,7 +3394,7 @@ fn axis_interval(
         (Some(Projection::Equirectangular | Projection::Mercator), Channel::Y) => {
             Some((-90.0, 90.0))
         }
-        (Some(Projection::Equirectangular | Projection::Mercator), _) => Some((-180.0, 180.0)),
+        (Some(Projection::Equirectangular | Projection::Mercator), _) => Some((-180.0, 360.0)),
         _ => None,
     };
     let invert = |p: f64| {

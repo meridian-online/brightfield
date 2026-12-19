@@ -293,8 +293,10 @@ fn sweep_reading_ink(win: &mut Window, from: egui::Pos2, via: &[egui::Pos2]) -> 
     ink
 }
 
-/// Each committed bound equals the same bound of `want` within a tenth of a
-/// pixel's worth of the hero's span on that axis.
+/// Each committed bound equals the same bound of `want`, give or take float
+/// noise inward and the brush's outward cut to a pixel's digits outward: the
+/// low bound may sit below `want`'s and the high bound above it, by less than
+/// a twentieth of the interval, and neither may sit inside it.
 fn assert_same_intervals(got: &[(String, f64, f64)], want: &[(String, f64, f64)], what: &str) {
     assert_eq!(
         got.iter().map(|c| &c.0).collect::<Vec<_>>(),
@@ -302,9 +304,13 @@ fn assert_same_intervals(got: &[(String, f64, f64)], want: &[(String, f64, f64)]
         "{what}: a different set of columns"
     );
     for ((column, lo_a, hi_a), (_, lo_b, hi_b)) in got.iter().zip(want) {
-        let tol = (hi_b - lo_b).abs().max(1e-9) * 2e-3;
+        let span = (hi_b - lo_b).abs().max(1e-9);
+        let (noise, cut) = (span * 2e-3, span * 5e-2);
         assert!(
-            (lo_a - lo_b).abs() <= tol && (hi_a - hi_b).abs() <= tol,
+            lo_a - lo_b <= noise
+                && lo_b - lo_a <= cut
+                && hi_b - hi_a <= noise
+                && hi_a - hi_b <= cut,
             "{what}: {column} is [{lo_a}, {hi_a}], expected [{lo_b}, {hi_b}]"
         );
     }
