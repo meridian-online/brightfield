@@ -443,7 +443,7 @@ impl MeridianApp {
                     .is_some_and(|source| source.dir == dir);
                 match run {
                     DeferredRun::Run if holds => {
-                        self.run_protocol(ctx);
+                        self.run_protocol_as_it_is(ctx);
                     }
                     DeferredRun::AsItStands if holds => {
                         self.run_as_it_stands(ctx);

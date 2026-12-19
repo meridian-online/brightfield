@@ -445,8 +445,9 @@ fn run_saves_a_valid_edit_first_and_refuses_an_invalid_one() {
         .insert("metric".to_string(), serde_json::json!("euclidean"));
     making.revalidate();
     win.settle();
+    // No frame is drawn between the run starting and the press below, so the
+    // run cannot land in between: a finished run is taken by a frame.
     win.app.run_protocol(&ctx);
-    win.settle();
     assert!(
         win.app.making_operator().is_none(),
         "Run saved the edit; said={:?}",
@@ -458,15 +459,27 @@ fn run_saves_a_valid_edit_first_and_refuses_an_invalid_one() {
     );
 
     // A press while that run is under way leaves a new edit open and unsaved,
-    // rather than rewriting the manifest under the run, and says so.
+    // rather than rewriting the manifest under the run, and says so. arc's
+    // description of the operator is held from the first edit, so the form
+    // opens at once.
     assert!(
         win.app.run_in_progress(),
-        "the run Run started is still under way"
+        "the run Run started is under way"
     );
     let during = manifest_text(&dir);
     assert!(win.app.start_edit_operator_step("project", &ctx));
-    win.wait_for_edit_form();
-    win.set_number("neighbors", 7);
+    let making = win
+        .app
+        .making_operator_mut()
+        .expect("the form opens at once");
+    making
+        .draft
+        .with
+        .insert("neighbors".to_string(), serde_json::json!(7));
+    making
+        .number_buffers
+        .insert("neighbors".to_string(), "7".to_string());
+    making.revalidate();
     assert!(win.app.run_protocol(&ctx), "the press is the run under way");
     assert!(win.app.run_in_full(&ctx), "Run in full is the same press");
     assert!(win.app.making_operator().is_some(), "the edit stays open");

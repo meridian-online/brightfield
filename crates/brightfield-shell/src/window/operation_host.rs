@@ -4646,19 +4646,21 @@ impl MeridianApp {
     /// Works on any `op:` step arc can describe, with or without a built
     /// [`crate::operator_ui::OperatorUi`] slot: the form is drawn from arc's
     /// schema, and a slot adds its own widgets to it. The manifest is written
-    /// by [`Self::save_operator_edit`] (`esc_discards_an_edit_and_leaves_the_manifest_untouched`
-    /// in `tests/operator_step_edit.rs`). Returns whether the form opened (or waits
+    /// by [`Self::save_operator_edit`] (`edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place`
+    /// in `tests/operator_step_edit.rs`). An edit already open on the same
+    /// step is kept as it is, and a refusal leaves any open form alone. Returns whether the form opened (or waits
     /// on arc's description of the operator); otherwise
     /// [`Self::operation_said`] holds why not: the Protocol is restricted,
     /// untrusted or read-only, the step is not a saved `op:` step, or arc does
     /// not know its operator.
     pub fn start_edit_operator_step(&mut self, step_name: &str, ctx: &egui::Context) -> bool {
-        self.drop_making_abandoned(ctx);
-        self.drop_check_form(ctx);
-        self.drop_by_example_form(ctx);
-        self.drop_operator_form(ctx);
-        self.end_pick(ctx);
-
+        if self.charts.doc.making_operator().is_some_and(|m| {
+            m.mode == crate::operator_form::OperatorFormMode::Edit && m.draft.step_name == step_name
+        }) {
+            self.open_rail_on_form();
+            ctx.request_repaint();
+            return true;
+        }
         if let Some(refusal) = self.edit_step_refusal() {
             self.say_operation(ctx, refusal);
             return false;
@@ -4710,6 +4712,7 @@ impl MeridianApp {
         let description = match self.operator_description_state(ctx, &op_ref) {
             Ok(Some(desc)) => desc,
             Ok(None) => {
+                self.close_forms_for_edit(ctx);
                 self.say_operation(
                     ctx,
                     format!("Reading arc's description of {op_ref}\u{2026}"),
@@ -4723,6 +4726,7 @@ impl MeridianApp {
             }
         };
 
+        self.close_forms_for_edit(ctx);
         let with: BTreeMap<String, serde_json::Value> = with
             .and_then(|yaml| serde_json::to_value(yaml).ok())
             .and_then(|value| match value {
@@ -4760,6 +4764,16 @@ impl MeridianApp {
         self.open_rail_on_form();
         ctx.request_repaint();
         true
+    }
+
+    /// Close every form and pick open in the Operation section, once **Edit
+    /// step** knows it opens, so a refused Edit step leaves the reader's form.
+    fn close_forms_for_edit(&mut self, ctx: &egui::Context) {
+        self.drop_making_abandoned(ctx);
+        self.drop_check_form(ctx);
+        self.drop_by_example_form(ctx);
+        self.drop_operator_form(ctx);
+        self.end_pick(ctx);
     }
 
     /// Write the open [`crate::operator_form::OperatorFormMode::Edit`] form

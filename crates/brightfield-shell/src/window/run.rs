@@ -431,6 +431,16 @@ impl MeridianApp {
         if let Some(answer) = self.save_edit_before_run(ctx) {
             return answer;
         }
+        self.run_protocol_as_it_is(ctx)
+    }
+
+    /// [`Self::run_protocol`] past its refusals and the save of an open step
+    /// edit: what a run deferred behind a preview starts once the preview
+    /// lands, so an edit the reader opened after pressing Run is left open.
+    pub(super) fn run_protocol_as_it_is(&mut self, ctx: &egui::Context) -> bool {
+        if self.run_is_refused(ctx) {
+            return false;
+        }
         if self.runs_through_model_pane() {
             return self.run_model_protocol(ctx);
         }
