@@ -958,8 +958,10 @@ impl MeridianApp {
                             let card_width = (width * 0.45).clamp(400.0, 460.0);
                             let left_width = (width - card_width - spacing::PANE_GAP).max(320.0);
                             ui.horizontal_top(|ui| {
+                                let saved_spacing_x = ui.spacing().item_spacing.x;
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.x = saved_spacing_x;
                                     ui.set_width(left_width);
                                     start_clicks = self.draw_door_welcome_and_start(
                                         ui,
@@ -974,6 +976,7 @@ impl MeridianApp {
                                 if !opening_protocols_sheet {
                                     ui.add_space(spacing::PANE_GAP);
                                     ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.x = saved_spacing_x;
                                         ui.set_width(card_width);
                                         self.draw_door_telemetry_card(ui, card_width);
                                     });
