@@ -1897,6 +1897,43 @@ fn load_saved_chart(
     };
     let mut parsed = brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
         .map_err(|e| format!("parse error: {e}"))?;
+    // A saved dashboard that layers marks from another table of the Protocol
+    // reads that table by name without a `data:` path on disk; bind any such
+    // table from the Protocol's last run so reopening draws every layer.
+    let extra_tables: Vec<String> = crate::protocol_panels::protocol_tables(&resolved.text)
+        .into_iter()
+        .filter(|name| {
+            !parsed
+                .spec
+                .data
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(name))
+        })
+        .collect();
+    if !extra_tables.is_empty() {
+        if let Some(proto_dir) = charts.parent() {
+            let into = proto_dir
+                .join(crate::model_inspector::GRID_DIR)
+                .join("chart-rows");
+            if std::fs::create_dir_all(&into).is_ok() {
+                if let Ok(crate::node_rows::NodeRows::Ready { tables, .. }) =
+                    crate::node_rows::rows_from_run_verbatim(proto_dir, &extra_tables, &into, false)
+                {
+                    for (name, path) in tables {
+                        parsed.spec.data.insert(
+                            name,
+                            brightfield_spec::ast::DataSource {
+                                kind: brightfield_spec::ast::DataSourceKind::File(
+                                    path.to_string_lossy().into_owned(),
+                                ),
+                                extras: Default::default(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
     parsed.base_dir = chart.parent().map(std::path::Path::to_path_buf);
     let base = saved_chart_base(&parsed.spec, data);
     let name = chart.file_name().map_or_else(

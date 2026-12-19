@@ -503,10 +503,22 @@ impl OneStepProtocol {
             manifest.name,
             self.name.to_lowercase()
         ));
-        inputs.add_chart_files(&crate::chart_files::chart_files_in(
-            &self.dir,
-            Some(&self.name),
-        ));
+        let mut chart_files = crate::chart_files::chart_files_in(&self.dir, Some(&self.name));
+        // If this table's own saved dashboard also layers marks from another
+        // table, attach those edges onto its already-held dashboard node
+        // without creating a second node.
+        if let Ok(text) = std::fs::read_to_string(self.chart_file()) {
+            let reads = crate::protocol_panels::protocol_tables(&text);
+            if !reads.is_empty() {
+                chart_files.push(brightfield_protocol::chart_file::ChartFile {
+                    kind: brightfield_protocol::chart_file::ChartFileKind::Dashboard,
+                    name: self.name.to_lowercase(),
+                    reads,
+                    names: crate::dashboard_file::chart_names(&text),
+                });
+            }
+        }
+        inputs.add_chart_files(&chart_files);
         inputs.attach_report_node(&self.dir);
         inputs.columns.clone_from(&self.columns);
         inputs.tiles.clone_from(&self.tiles);

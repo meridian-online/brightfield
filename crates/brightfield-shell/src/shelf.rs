@@ -122,8 +122,11 @@ use meridian_egui::{icons, key_chip};
 
 use crate::design::Mode;
 use crate::protocol::ui_font;
-use crate::shelf_edit::{column_of, marks_of, primary_mark, reads_selection};
-pub use crate::shelf_edit::{default_marks, offer_marks, ListMark, UNIMPLEMENTED_MARK_REASON};
+use crate::shelf_edit::{column_of, marks_of, primary_mark, reads_selection, shelf_layers};
+pub use crate::shelf_edit::{
+    default_marks, offer_marks, offer_marks_for_layer, ListMark, ShelfLayer,
+    UNIMPLEMENTED_MARK_REASON,
+};
 use crate::text_ink;
 pub use card::{floating_card_frame, CardDrawn, CARD_WIDTH};
 pub use list::{
@@ -209,29 +212,64 @@ impl ShelfChannels {
     /// the cell reads: `colour_is_read_from_the_layer_the_shelf_writes_it_on`.
     #[must_use]
     pub fn of_plot(plot: &PlotNode) -> Option<Self> {
+        Self::of_plot_layer(plot, 0)
+    }
+
+    /// The channels of `layer_index` in [`shelf_layers`] on `plot`, or `None`
+    /// when `plot` has no marks.
+    #[must_use]
+    pub fn of_plot_layer(plot: &PlotNode, layer_index: usize) -> Option<Self> {
         let marks = marks_of(plot);
         let first = marks.first()?;
+        let layers = shelf_layers(plot);
         let bound = |channel: &str, among: &[&Mark]| {
             among
                 .iter()
                 .find(|m| m.options.contains_key(channel))
                 .map_or(Binding::Unset, |m| binding(m, channel))
         };
-        let highlighted: Vec<&Mark> = marks
+        if layers.len() <= 1 && layer_index == 0 {
+            let highlighted: Vec<&Mark> = marks
+                .iter()
+                .copied()
+                .filter(|m| reads_selection(m))
+                .collect();
+            let painted: &[&Mark] = if highlighted.is_empty() {
+                &marks[..1]
+            } else {
+                &highlighted
+            };
+            let positioned = primary_mark(plot).unwrap_or(first);
+            return Some(Self {
+                mark: positioned.kind.wire_name().to_string(),
+                x: bound("x", &marks),
+                y: bound("y", &marks),
+                colour: bound(COLOUR_KEY, painted),
+            });
+        }
+        let layer = layers.get(layer_index).or_else(|| layers.first())?;
+        let layer_marks: Vec<&Mark> = layer
+            .mark_ordinals
+            .iter()
+            .filter_map(|&ord| marks.get(ord).copied())
+            .collect();
+        if layer_marks.is_empty() {
+            return None;
+        }
+        let highlighted: Vec<&Mark> = layer_marks
             .iter()
             .copied()
             .filter(|m| reads_selection(m))
             .collect();
         let painted: &[&Mark] = if highlighted.is_empty() {
-            &marks[..1]
+            &layer_marks[..1]
         } else {
             &highlighted
         };
-        let positioned = primary_mark(plot).unwrap_or(first);
         Some(Self {
-            mark: positioned.kind.wire_name().to_string(),
-            x: bound("x", &marks),
-            y: bound("y", &marks),
+            mark: layer.kind.wire_name().to_string(),
+            x: bound("x", &layer_marks),
+            y: bound("y", &layer_marks),
             colour: bound(COLOUR_KEY, painted),
         })
     }
@@ -278,6 +316,241 @@ fn binding(mark: &Mark, channel: &str) -> Binding {
             None | Some(ValueOrParamRef::Value(SpecValue::Null)) => Binding::Unset,
             Some(_) => Binding::Expression,
         },
+    }
+}
+
+/// Height in logical points of the shelf's layer strip drawn above the
+/// four-cell channel band when a chart has multiple layers or can add a layer
+/// from another table in the Protocol.
+pub const LAYER_STRIP_HEIGHT: f32 = 26.0;
+
+/// What the shelf's layer strip drew in one frame.
+#[derive(Clone, Debug)]
+pub struct LayerStripDrawn {
+    /// The whole layer strip rectangle.
+    pub rect: egui::Rect,
+    /// Clickable rectangles of each layer chip drawn, in layer order.
+    pub layers: Vec<egui::Rect>,
+    /// The layer chip clicked this frame, if any.
+    pub clicked_layer: Option<usize>,
+    /// The layer whose remove (`×`) button was clicked this frame, if any.
+    pub remove_layer: Option<usize>,
+    /// The `+ Add layer` button rectangle, when drawn.
+    pub add_layer: Option<egui::Rect>,
+    /// Whether `+ Add layer` was clicked this frame.
+    pub add_layer_clicked: bool,
+}
+
+/// Draw the shelf's layer strip: one chip per editable layer (`<table> · <mark>`)
+/// with a remove control on the active layer when more than one layer exists,
+/// and a trailing `+ Add layer` button when `can_add` is true.
+///
+/// The trailing `+ Add layer` control reserves its width first so it stays
+/// reachable on narrow panes; any layer chip that would clip past the remaining
+/// room is omitted without registering an off-screen hit rect.
+pub fn draw_layer_strip(
+    ui: &mut egui::Ui,
+    layers: &[ShelfLayer],
+    active: usize,
+    can_add: bool,
+    mode: Mode,
+) -> LayerStripDrawn {
+    let sem = semantic(mode.is_dark());
+    let (strip, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), LAYER_STRIP_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter().clone();
+    painter.rect_filled(strip, 0.0, chrome::colour(sem.surfaces.header));
+    painter.line_segment(
+        [
+            egui::pos2(strip.left(), strip.bottom() - 0.5),
+            egui::pos2(strip.right(), strip.bottom() - 0.5),
+        ],
+        egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
+    );
+
+    let font = egui::FontId::proportional(typography::UI_SIZE - 1.0);
+    let caption_font = egui::FontId::monospace(typography::UI_SIZE - 2.5);
+    let primary = chrome::colour(sem.text.primary);
+    let secondary = chrome::colour(sem.text.secondary);
+    let muted = chrome::colour(sem.text.muted);
+    let focus_ink = chrome::colour(sem.borders.focus);
+    let chip_pad_x = spacing::SPACE_3;
+    let chip_gap = spacing::SPACE_2;
+
+    // Reserve room at the trailing edge for `+ Add layer` when available.
+    let mut add_layer = None;
+    let mut add_layer_clicked = false;
+    let mut chips_right = strip.right() - PAD;
+    if can_add {
+        let add_galley = painter.layout_no_wrap("+ Add layer".to_string(), font.clone(), primary);
+        let add_w = add_galley.size().x + 2.0 * chip_pad_x;
+        let add_left = (strip.right() - PAD - add_w).max(strip.left() + PAD);
+        if add_left + add_w <= strip.right() - PAD + 0.5 {
+            let add_rect = egui::Rect::from_min_max(
+                egui::pos2(add_left, strip.top() + 3.0),
+                egui::pos2(strip.right() - PAD, strip.bottom() - 3.0),
+            );
+            let resp = ui.interact(
+                add_rect,
+                ui.id().with("shelf-add-layer"),
+                egui::Sense::click(),
+            );
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add layer")
+            });
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                painter.rect_filled(add_rect, 0.0, chrome::colour(sem.rows.hover_background));
+            }
+            painter.rect_stroke(
+                add_rect,
+                0.0,
+                egui::Stroke::new(1.0, chrome::colour(sem.borders.control)),
+                egui::StrokeKind::Inside,
+            );
+            let text_pos = egui::pos2(
+                add_rect.left() + chip_pad_x,
+                add_rect.center().y - add_galley.size().y / 2.0,
+            );
+            painter.galley(text_pos, add_galley, primary);
+            if resp.clicked() {
+                add_layer_clicked = true;
+            }
+            add_layer = Some(add_rect);
+            chips_right = add_rect.left() - spacing::SPACE_3;
+        }
+    }
+
+    let mut x = strip.left() + PAD;
+    let lead_galley = painter.layout_no_wrap("LAYERS".to_string(), caption_font, muted);
+    if x + lead_galley.size().x + spacing::SPACE_3 <= chips_right {
+        painter.galley(
+            egui::pos2(x, strip.center().y - lead_galley.size().y / 2.0),
+            lead_galley.clone(),
+            muted,
+        );
+        x += lead_galley.size().x + spacing::SPACE_3;
+    }
+
+    let mut drawn_layers = Vec::with_capacity(layers.len());
+    let mut clicked_layer = None;
+    let mut remove_layer = None;
+    let removable = layers.len() > 1;
+    let remove_w = 16.0;
+
+    for (index, layer) in layers.iter().enumerate() {
+        let is_active = index == active;
+        let label = match &layer.table {
+            Some(table) => format!("{table} \u{b7} {}", layer.kind.wire_name()),
+            None => format!("layer {} \u{b7} {}", index + 1, layer.kind.wire_name()),
+        };
+        let ink = if is_active { primary } else { secondary };
+        let show_remove = removable && is_active;
+        let extra_remove = if show_remove {
+            spacing::SPACE_1 + remove_w
+        } else {
+            0.0
+        };
+        let avail = (chips_right - x).max(0.0);
+        if avail < 28.0 + extra_remove {
+            break;
+        }
+        let max_text = (avail - 2.0 * chip_pad_x - extra_remove).max(0.0);
+        let galley = text_ink::fit(&painter, &label, font.clone(), max_text, ink);
+        let chip_w = (galley.size().x + 2.0 * chip_pad_x + extra_remove).min(avail);
+        let chip_rect = egui::Rect::from_min_max(
+            egui::pos2(x, strip.top() + 2.0),
+            egui::pos2(x + chip_w, strip.bottom() - 2.0),
+        );
+
+        let (select_rect, remove_rect) = if show_remove {
+            let rem = egui::Rect::from_min_max(
+                egui::pos2(chip_rect.right() - remove_w - 2.0, chip_rect.top()),
+                egui::pos2(chip_rect.right() - 2.0, chip_rect.bottom()),
+            );
+            let sel = egui::Rect::from_min_max(
+                chip_rect.left_top(),
+                egui::pos2(rem.left(), chip_rect.bottom()),
+            );
+            (sel, Some(rem))
+        } else {
+            (chip_rect, None)
+        };
+
+        let resp = ui.interact(
+            select_rect,
+            ui.id().with(("shelf-layer", index)),
+            egui::Sense::click(),
+        );
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, is_active, label.clone())
+        });
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if is_active {
+            painter.rect_filled(chip_rect, 0.0, chrome::colour(sem.rows.cursor_background));
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(chip_rect.left(), chip_rect.bottom() - 2.0),
+                chip_rect.right_bottom(),
+            );
+            painter.rect_filled(bar, 0.0, focus_ink);
+        } else if resp.hovered() {
+            painter.rect_filled(chip_rect, 0.0, chrome::colour(sem.rows.hover_background));
+        }
+        let text_pos = egui::pos2(
+            chip_rect.left() + chip_pad_x,
+            chip_rect.center().y - galley.size().y / 2.0,
+        );
+        painter.galley(text_pos, galley, ink);
+        if resp.clicked() {
+            clicked_layer = Some(index);
+        }
+
+        if let Some(rem) = remove_rect {
+            let rem_resp = ui.interact(
+                rem,
+                ui.id().with(("shelf-layer-remove", index)),
+                egui::Sense::click(),
+            );
+            rem_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    format!("Remove layer {label}"),
+                )
+            });
+            if rem_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                painter.rect_filled(rem, 0.0, chrome::colour(sem.rows.hover_background));
+            }
+            let x_galley = painter.layout_no_wrap("\u{d7}".to_string(), font.clone(), muted);
+            painter.galley(
+                egui::pos2(
+                    rem.center().x - x_galley.size().x / 2.0,
+                    rem.center().y - x_galley.size().y / 2.0,
+                ),
+                x_galley,
+                muted,
+            );
+            if rem_resp.clicked() {
+                remove_layer = Some(index);
+            }
+        }
+
+        drawn_layers.push(chip_rect);
+        x = chip_rect.right() + chip_gap;
+    }
+
+    LayerStripDrawn {
+        rect: strip,
+        layers: drawn_layers,
+        clicked_layer,
+        remove_layer,
+        add_layer,
+        add_layer_clicked,
     }
 }
 

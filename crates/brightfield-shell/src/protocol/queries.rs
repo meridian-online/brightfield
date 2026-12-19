@@ -915,6 +915,18 @@ impl ProtocolModel {
                 moments: c.moments.clone(),
             })
             .collect();
+        self.open_column_list_with_columns(tile, channel, channels, columns);
+    }
+
+    /// As [`Self::open_column_list`], offering an explicit column list (used
+    /// when the shelf's active layer reads a table other than the held one).
+    pub fn open_column_list_with_columns(
+        &mut self,
+        tile: &str,
+        channel: ShelfChannel,
+        channels: ShelfChannels,
+        columns: Vec<ListColumn>,
+    ) {
         self.column_list = Some(ColumnList::new(ColumnListRequest {
             tile: tile.to_string(),
             channel,

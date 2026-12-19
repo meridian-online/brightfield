@@ -406,6 +406,101 @@ vconcat:
     width: 300
 ";
 
+/// **Appending a second-table mark preserves existing comments and accepts
+/// subsequent channel rebinds on the appended mark.**
+#[test]
+fn appending_a_second_table_mark_keeps_comments_and_accepts_channel_edits() {
+    let source = "\
+# Sales over time
+plot:
+  # Primary layer
+  - mark: dot
+    data: { from: sales }
+    x: month
+    y: revenue
+width: 480
+";
+    let plot = ComponentPath("root".to_string());
+    let mark = brightfield_spec::ast::Mark {
+        kind: MarkKind::LineY,
+        status: MarkKind::LineY.status(),
+        data: Some(brightfield_spec::ast::MarkData::From {
+            source: "targets".to_string(),
+            filter_by: None,
+            extras: Default::default(),
+        }),
+        options: Default::default(),
+    };
+    let after_insert = write_chart_edit(
+        source,
+        &ChartEdit::InsertMark {
+            plot: plot.clone(),
+            mark_ordinal: 1,
+            mark: Box::new(mark),
+        },
+    )
+    .expect("appending mark succeeds");
+    assert!(
+        after_insert.contains("# Sales over time") && after_insert.contains("# Primary layer"),
+        "existing comments preserved:\n{after_insert}"
+    );
+    assert!(
+        after_insert.contains("from: targets"),
+        "second table present:\n{after_insert}"
+    );
+    let after_x = write_chart_edit(
+        &after_insert,
+        &ChartEdit::SetChannel {
+            plot: plot.clone(),
+            mark_ordinal: 1,
+            channel: "x".to_string(),
+            column: "period".to_string(),
+        },
+    )
+    .expect("set x on appended mark");
+    let after_y = write_chart_edit(
+        &after_x,
+        &ChartEdit::SetChannel {
+            plot,
+            mark_ordinal: 1,
+            channel: "y".to_string(),
+            column: "goal".to_string(),
+        },
+    )
+    .expect("set y on appended mark");
+    let parsed = parse_spec(&after_y, Format::Yaml)
+        .expect("result parses")
+        .spec;
+    let brightfield_spec::Component::Plot(p) = parsed.root.expect("root plot") else {
+        panic!("expected root plot");
+    };
+    assert_eq!(p.items.len(), 2);
+    let brightfield_spec::Component::Mark(first) = &p.items[0] else {
+        panic!("first mark");
+    };
+    let brightfield_spec::Component::Mark(second) = &p.items[1] else {
+        panic!("second mark");
+    };
+    assert_eq!(
+        first.options.get("x"),
+        Some(&brightfield_spec::ast::ValueOrParamRef::Value(
+            SpecValue::String("month".to_string())
+        ))
+    );
+    assert_eq!(
+        second.options.get("x"),
+        Some(&brightfield_spec::ast::ValueOrParamRef::Value(
+            SpecValue::String("period".to_string())
+        ))
+    );
+    assert_eq!(
+        second.options.get("y"),
+        Some(&brightfield_spec::ast::ValueOrParamRef::Value(
+            SpecValue::String("goal".to_string())
+        ))
+    );
+}
+
 /// **A mark taken out of a plot of two is written as that item gone**, the
 /// comment above it with it, and the comments on the items around it kept
 /// where they were; the text reads back as the edited spec.

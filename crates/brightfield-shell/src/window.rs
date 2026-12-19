@@ -2069,6 +2069,8 @@ impl MeridianApp {
         self.charts.four_square_activity_live = false;
         self.charts.draft_stash = None;
         self.charts.cell_picked = None;
+        self.charts.shelf.active_layer = 0;
+        self.charts.shelf.layer_strip = None;
         self.say_load_diagnostics();
     }
 
@@ -2358,6 +2360,8 @@ impl MeridianApp {
         self.protocol.doc.shelf_list_viewport = None;
         self.protocol.doc.shelf_list_needs_card = false;
         self.charts.shelf.opened_this_frame = false;
+        self.charts.shelf.active_layer = 0;
+        self.charts.shelf.layer_strip = None;
         self.teaching = None;
         // A document arriving holds the table it opened as. A preview under
         // way runs on, and lands on nothing.
@@ -3347,7 +3351,12 @@ impl MeridianApp {
         }
         let doc = &self.charts.doc;
         // The shelf band's cells sense a click, each named by the channel's
-        // word it draws.
+        // word it draws, and the layer strip's `+ Add layer` button when drawn.
+        if let Some(strip) = &self.charts.shelf.layer_strip {
+            if let Some(add_rect) = strip.add_layer {
+                controls.push(chrome::NamedControl::labelled(add_rect, "Add layer"));
+            }
+        }
         if let Some(band) = &self.charts.shelf.drawn {
             controls.extend(ShelfChannel::ALL.iter().map(|channel| {
                 chrome::NamedControl::labelled(band.cells[channel.index()], channel.word())
