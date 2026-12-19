@@ -97,26 +97,29 @@ cargo xtask ci --step comment-citations
 - Test: `crates/brightfield-engine/tests/warm_preview.rs`
 
 **Interfaces:**
-- Consumes: Existing `WarmPreview`, `PreviewStop`, `PreviewOp`, `FileReader`, `PreviewExtensions`, `PREVIEW_FILE_LIMIT_BYTES`, `PREVIEW_DEADLINE`, `PREVIEW_MEMORY_LIMIT`.
+- Consumes: Existing `WarmPreview`, `PreviewStop`, `PreviewOp`, `FileReader`, `PreviewExtensions`, `profile_of_table`, `ColumnProfile`, `PREVIEW_FILE_LIMIT_BYTES`, `PREVIEW_DEADLINE`, `PREVIEW_MEMORY_LIMIT`.
 - Produces:
-  - `pub struct ProtocolPreviewOpen<'a> { pub db_path: Option<&'a Path>, pub tables: &'a [String], pub protocol_dir: Option<&'a Path>, pub granted_paths: &'a [PathBuf], pub params: &'a BTreeMap<String, String>, pub step_sql: &'a str, pub upstream: &'a [(String, PreviewOp)], pub file_limit: u64, pub stop: &'a PreviewStop, pub extensions: PreviewExtensions<'a>, pub run_active: bool, pub snapshot_revision: u64 }`
+  - `pub struct ProtocolPreviewOpen<'a> { pub db_path: Option<&'a Path>, pub tables: &'a [String], pub later_in_place_tables: &'a BTreeSet<String>, pub protocol_dir: Option<&'a Path>, pub granted_paths: &'a [PathBuf], pub params: &'a BTreeMap<String, String>, pub step_sql: &'a str, pub upstream: &'a [(String, PreviewOp)], pub file_limit: u64, pub stop: &'a PreviewStop, pub extensions: PreviewExtensions<'a>, pub run_active: bool, pub snapshot_revision: u64 }`
+  - `pub struct PrefixStatement { pub sql: String, pub target_table: Option<String>, pub read_tables: BTreeSet<String> }`
+  - `pub struct StepPreviewResult { pub page: WarmPage, pub total_rows: u64, pub profiles: Vec<ColumnProfile> }`
   - `pub struct WarmSchema { pub tables: Vec<(String, Vec<(String, String)>)>, pub functions: Vec<String> }`
   - `PreviewRefusal::InPlaceMutation { table: String }` (human message: `"This step modifies `<table>` in place; Run to preview."`)
   - `PreviewRefusal::RunInProgress` (human message: `"Run in progress."`)
   - `WarmPreview::open_from_protocol_db(open: ProtocolPreviewOpen<'_>) -> Result<Self, PreviewRefusal>`
-  - `WarmPreview::preview_step_script(&mut self, prefix_statements: &[String], query_sql: &str, in_place_tables: &[String], limit: usize, stop: &PreviewStop) -> Result<WarmPage, PreviewRefusal>`
+  - `WarmPreview::preview_step_script(&mut self, prefix_statements: &[PrefixStatement], query_sql: &str, query_read_tables: &BTreeSet<String>, in_place_tables: &[String], limit: usize, stop: &PreviewStop) -> Result<StepPreviewResult, PreviewRefusal>`
   - `WarmPreview::introspect_schema(&self) -> WarmSchema`
-  - `WarmPreview::snapshot_revision(&self) -> u64` and `WarmPreview::loaded_tables(&self) -> &BTreeSet<String>`
+  - `WarmPreview::snapshot_revision(&self) -> u64`, `WarmPreview::loaded_tables(&self) -> &BTreeSet<String>`, and `WarmPreview::attached_databases(&self) -> Vec<String>` (for verifying detach via `duckdb_databases()`)
 
 - [ ] **Step 1: Write failing integration tests in `crates/brightfield-engine/tests/warm_preview.rs`**
 
 Add tests exercising:
-1. `protocol_db_warm_preview_copies_tables_detaches_and_locks_external_access`: creates a DuckDB file with an upstream table, calls `open_from_protocol_db`, asserts `db_path` can immediately be opened read-write on another connection (proving detach succeeded), previews a `SELECT` returning exact whole-table aggregates, and asserts a query attempting `read_csv` on an ungranted file fails under `lock_configuration = true`.
+1. `protocol_db_warm_preview_copies_tables_detaches_and_locks_external_access`: creates a DuckDB file with an upstream table, calls `open_from_protocol_db`, asserts `attached_databases()` (from `SELECT database_name FROM duckdb_databases()`) does NOT list `"__bf_src"` (directly proving `DETACH` ran), previews a `SELECT` returning exact whole-table aggregates plus `total_rows` and `ColumnProfile`s, and asserts a query attempting `read_csv` on an ungranted file fails under `lock_configuration = true`.
 2. `protocol_db_warm_preview_preloads_local_files_and_substitutes_arc_params`: creates a Protocol folder containing a local CSV and a step SQL calling `read_csv('data/in.csv')` and `getenv('ARC_PARAM_LIMIT')`, asserts `open_from_protocol_db` + `preview_step_script` returns the exact rows using `params["LIMIT"]` while keeping external access locked for any new ungranted path.
-3. `multi_statement_self_referential_script_does_not_drift_across_repeated_previews`: builds a 3-statement script where statement 1 creates `a` with 3 rows, statement 2 runs `CREATE OR REPLACE TABLE a AS SELECT x + 1 AS x FROM a`, and statement 3 runs `SELECT sum(x) AS total FROM a`; previews statement 3 twice, then edits statement 3 to `SELECT sum(x) + 10 AS total FROM a`, and asserts the first two runs return identical values and the third is exactly `+ 10` (proving cached prefix replay + `BEGIN ... ROLLBACK` snapshot isolation).
-4. `single_self_referential_step_on_protocol_db_returns_in_place_refusal`: creates a `db_path` holding table `orders` and calls `preview_step_script` with `in_place_tables: &["orders"]` (with no earlier statement in the script creating `orders`), asserting `Err(PreviewRefusal::InPlaceMutation { table })` with `table == "orders"`.
-5. `warm_preview_introspect_schema_returns_tables_columns_and_functions`: asserts `introspect_schema()` returns warm table columns with DuckDB types and standard DuckDB functions (`coalesce`, `count`, `sum`).
-6. `protocol_db_warm_preview_reports_run_in_progress_when_db_locked_during_run`: with `run_active: true` and an exclusive writer holding `db_path`, asserts `Err(PreviewRefusal::RunInProgress)`.
+3. `multi_statement_self_referential_script_does_not_drift_across_repeated_previews`: builds a 3-statement script where statement 1 non-self-referentially creates `a` with 3 rows, statement 2 runs `CREATE OR REPLACE TABLE a AS SELECT x + 1 AS x FROM a`, and statement 3 runs `SELECT sum(x) AS total FROM a`; previews statement 3 twice, then edits statement 3 to `SELECT sum(x) + 10 AS total FROM a`, and asserts the first two runs return identical values and the third is exactly `+ 10` (proving cached prefix replay + `BEGIN ... ROLLBACK` snapshot isolation).
+4. `single_self_referential_step_on_protocol_db_returns_in_place_refusal`: creates a `db_path` holding table `orders` and calls `preview_step_script` with `in_place_tables: &["orders"]` (with no non-self-referential earlier statement creating `orders`), asserting `Err(PreviewRefusal::InPlaceMutation { table })` with `table == "orders"`.
+5. `self_referential_prefix_or_later_step_mutation_returns_in_place_refusal`: tests two cases against `db_path` holding `orders`: (a) statement 1 in `prefix_statements` is `CREATE OR REPLACE TABLE orders AS SELECT ... FROM orders` (both targeting and reading `orders`, with no non-self-referential earlier creator) and cursor is in statement 2 (`SELECT * FROM orders`); and (b) `later_in_place_tables` contains `"orders"` and the active query reads `orders`. Asserts both return `Err(PreviewRefusal::InPlaceMutation { table })` with `table == "orders"`.
+6. `warm_preview_introspect_schema_returns_tables_columns_and_functions`: asserts `introspect_schema()` returns warm table columns with DuckDB types and standard DuckDB functions (`coalesce`, `count`, `sum`).
+7. `protocol_db_warm_preview_reports_run_in_progress_when_db_locked_by_child_process`: spawns a separate child process (via `std::env::current_exe()` running a `#[ignore]` lock-holder helper test that opens `db_path` read-write, writes a row inside an open transaction, prints `"LOCKED"` on stdout, and waits for stdin EOF so POSIX `fcntl` record locks genuinely contend across processes), then calls `open_from_protocol_db` with `run_active: true` and asserts `Err(PreviewRefusal::RunInProgress)`.
 
 - [ ] **Step 2: Run the new tests to verify they fail**
 
@@ -132,15 +135,17 @@ Implementation approach:
   2. When `db_path` exists: `ATTACH '<escaped>' AS __bf_src (READ_ONLY)`. If `ATTACH` fails with a lock error while `run_active` is true, return `Err(PreviewRefusal::RunInProgress)`. Copy each requested table in `tables` (`CREATE TABLE "<t>" AS SELECT * FROM __bf_src."<t>"`) inside a `Watchdog` enforcing `PREVIEW_DEADLINE` and `PREVIEW_MEMORY_LIMIT` (2 GB, spilling off), skipping tables absent in `__bf_src`, then unconditionally `DETACH __bf_src` (even on error/stop, using an explicit cleanup step before returning).
   3. Inspect `step_sql` for literal local file-reader calls (`read_csv`, `read_parquet`, `read_json_auto`, including globs and options) whose resolved path sits inside `protocol_dir` or `granted_paths`, enforce cumulative `file_limit` (256 MiB), pre-load each into an internal in-memory table (`__bf_file_<n>`), and record its rewrite mapping on `WarmPreview` (`preloaded_files: Vec<(String, String)>` + `params: BTreeMap<String, String>`).
   4. Apply `SET enable_external_access = false; SET lock_configuration = true;` and then run any `upstream` ops (matching `open_stoppable`).
-  5. Record `snapshot_revision`, pristine base table list, and an empty `prefix_cache: Option<(u64, Vec<String>, Vec<String>)>` (storing `(snapshot_revision, prefix_statements, created_tables)`).
+  5. Record `snapshot_revision`, `later_in_place_tables`, pristine base table list, and an empty `prefix_cache: Option<(u64, Vec<String>, Vec<String>)>` (storing `(snapshot_revision, prefix_sqls, created_tables)`).
 - In `preview_step_script`:
-  1. Apply pre-loaded file-reader and `getenv('ARC_PARAM_*')` substitutions to `prefix_statements` and `query_sql`.
-  2. Check `in_place_tables`: if any table in `in_place_tables` exists only in the copied `db_path` snapshot and is NOT created earlier in `prefix_statements`, return `Err(PreviewRefusal::InPlaceMutation { table })`.
+  1. Apply pre-loaded file-reader and `getenv('ARC_PARAM_*')` substitutions to each prefix statement's SQL and `query_sql`.
+  2. Enforce in-place mutation honesty walking `prefix_statements` in order with `freshly_created: BTreeSet<String>` (lowercased):
+     - For each prefix statement: if any table in `read_tables` is in `self.later_in_place_tables` and NOT in `freshly_created`, return `Err(PreviewRefusal::InPlaceMutation { table })`. If `target_table` is `Some(t)` where `read_tables` contains `t` and `!freshly_created.contains(&t)`, return `Err(PreviewRefusal::InPlaceMutation { table: t })`. Otherwise, if `target_table` is `Some(t)`, insert `t` into `freshly_created`.
+     - For the active query: if any table in `query_read_tables` is in `self.later_in_place_tables` and NOT in `freshly_created`, or any table in `in_place_tables` is NOT in `freshly_created`, return `Err(PreviewRefusal::InPlaceMutation { table })`.
   3. Validate every statement in `prefix_statements` is an allowed DDL/session statement (`CREATE [OR REPLACE] [TEMP|TEMPORARY] {TABLE|VIEW|MACRO}`, `CREATE TYPE`, `SET VARIABLE`), refusing `COPY`, `ATTACH`, `EXPORT`, or other side-effecting statements cleanly.
-  4. If `prefix_cache` does not match `(self.snapshot_revision, prefix_statements)`: restore base tables from pristine shadows (saved as `__bf_base_<t>` whenever a prefix modifies a base table, or drop previously prefix-created tables and re-copy from `__bf_base_<t>`), execute `prefix_statements` inside `Watchdog`, and update `prefix_cache`.
-  5. Execute `query_sql` inside `BEGIN TRANSACTION` ... `ROLLBACK` (profiling `PREVIEW_STATISTICS` before rollback) so repeated previews never mutate the cached prefix state.
+  4. If `prefix_cache` does not match `(self.snapshot_revision, prefix_sqls)`: restore base tables from pristine shadows (saved as `__bf_base_<t>` whenever a prefix modifies a base table, or drop previously prefix-created tables and re-copy from `__bf_base_<t>`), execute `prefix_sqls` inside `Watchdog`, and update `prefix_cache`.
+  5. Inside `BEGIN TRANSACTION`: materialize `CREATE TEMP TABLE __bf_preview_result AS <query_sql>`, read up to `limit` rows into a `WarmPage`, call the existing `profile_of_table(&self.conn, "__bf_preview_result", &refused_in)` inside the same transaction to compute exact `total_rows` and `Vec<ColumnProfile>`, then unconditionally `ROLLBACK` (dropping `__bf_preview_result` and rolling back any mutations) before returning `StepPreviewResult { page, total_rows, profiles }`.
 - In `introspect_schema`: query `DESCRIBE "<t>"` for every non-internal warm table (excluding `__bf_*`) and cache `SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_type IN ('scalar', 'aggregate', 'table') ORDER BY function_name` once per `WarmPreview`.
-- Re-export `ProtocolPreviewOpen` and `WarmSchema` in `crates/brightfield-engine/src/lib.rs`.
+- Re-export `PrefixStatement`, `ProtocolPreviewOpen`, `StepPreviewResult`, and `WarmSchema` in `crates/brightfield-engine/src/lib.rs`.
 
 - [ ] **Step 4: Run tests, fmt, clippy, and commit**
 
@@ -163,7 +168,7 @@ cargo xtask ci --step comment-citations
 - Test: `crates/brightfield-engine/src/sql_ast.rs` (`mod tests`)
 
 **Interfaces:**
-- Consumes: `duckdb::Connection` (`json_serialize_sql`), `crate::preview::WarmSchema`.
+- Consumes: `duckdb::Connection`, `crate::sql_gate::{serialized_sql, probe_statement_count}`, `crate::preview::{PrefixStatement, WarmSchema}`.
 - Produces:
   - `pub enum SqlTokenKind { Identifier, QuotedIdentifier, Keyword, Number, String, DollarString, LineComment, BlockComment, Punct, Operator }`
   - `pub struct SqlToken { pub kind: SqlTokenKind, pub span: Range<usize> }`
@@ -171,7 +176,7 @@ cargo xtask ci --step comment-citations
   - `pub fn split_statements(sql: &str) -> Vec<Range<usize>>`
   - `pub struct CteSpan { pub name: String, pub span: Range<usize>, pub body_span: Range<usize> }`
   - `pub enum CompletionScope { TableRef, QualifiedColumn { qualifier: String }, Expression { tables_in_scope: Vec<String>, ctes_in_scope: Vec<String> } }`
-  - `pub struct CursorAnalysis { pub active_statement_index: usize, pub prefix_statements: Vec<String>, pub active_select_span: Option<Range<usize>>, pub active_expr_span: Option<Range<usize>>, pub active_cte: Option<String>, pub ctes: Vec<CteSpan>, pub preview_sql: String, pub target_table: Option<String>, pub in_place_tables: Vec<String>, pub completion_scope: CompletionScope, pub prefix_span: Range<usize> }`
+  - `pub struct CursorAnalysis { pub active_statement_index: usize, pub prefix_statements: Vec<PrefixStatement>, pub active_select_span: Option<Range<usize>>, pub active_expr_span: Option<Range<usize>>, pub active_cte: Option<String>, pub ctes: Vec<CteSpan>, pub preview_sql: String, pub target_table: Option<String>, pub query_read_tables: BTreeSet<String>, pub in_place_tables: Vec<String>, pub completion_scope: CompletionScope, pub prefix_span: Range<usize> }`
   - `pub fn analyse_cursor(conn: &Connection, sql: &str, cursor_byte: usize) -> CursorAnalysis`
   - `pub enum CompletionKind { Table, Cte, Column, Function, Keyword }`
   - `pub struct SqlCompletionItem { pub label: String, pub kind: CompletionKind, pub detail: Option<String> }`
@@ -183,8 +188,8 @@ Add unit tests covering:
 1. `lex_sql_handles_duckdb_tokens_comments_and_dollar_strings`: asserts exact byte spans for single-quoted escaped strings, double-quoted identifiers, `$$...$$` / `$tag$...$tag$` dollar strings, `--` line comments, nested `/* /* */ */` block comments, numbers, and multi-char operators (`::`, `->`, `->>`, `!=`, `<>`).
 2. `analyse_cursor_maps_chained_ctes_and_rewrites_preview_sql`: parses a `WITH a AS (...), b AS (SELECT ... FROM a) SELECT * FROM b` query; asserts cursor inside `a` sets `active_cte == Some("a")` and `preview_sql` wraps `WITH a AS (...) SELECT * FROM a`; cursor inside `b` sets `active_cte == Some("b")` and includes both `a` and `b`; cursor in final `SELECT` sets `active_cte == None` and returns the full query.
 3. `analyse_cursor_handles_duckdb_2_idioms_and_create_table_wrapper`: verifies `CREATE OR REPLACE TABLE out AS FROM orders SELECT * EXCLUDE (raw), COLUMNS('amt_.*') GROUP BY ALL` maps `active_select_span` and `active_expr_span` back to exact byte offsets in the original buffer (accounting for the `CREATE OR REPLACE TABLE out AS` header), sets `target_table == Some("out")`, and flags `in_place_tables` when `orders` is both read and overwritten by `CREATE OR REPLACE TABLE orders AS ... FROM orders`.
-4. `analyse_cursor_isolates_active_statement_in_multi_statement_script`: splits a 3-statement script at top-level `;` (ignoring semicolons inside strings/comments), returns statements `0..k` as `prefix_statements`, and sets `active_statement_index == k` and `preview_sql` to statement `k`'s inner `SELECT`.
-5. `analyse_cursor_recovers_completion_scope_on_incomplete_sql`: tests incomplete typing (`SELECT o. FROM orders o`, `SELECT * FROM ord`, `WITH c AS (SELECT 1 AS x) SELECT  FROM c`) where `json_serialize_sql` returns a syntax error, verifying token-level fallback still returns `QualifiedColumn { qualifier: "o" }`, `TableRef`, and `Expression { tables_in_scope: ["c"], ctes_in_scope: ["c"] }`.
+4. `analyse_cursor_isolates_active_statement_in_multi_statement_script_and_agrees_with_duckdb`: splits a 3-statement script (plus fixtures with dollar strings and nested comments) at top-level `;`, asserts `split_statements(sql).len()` agrees with `crate::sql_gate::probe_statement_count(sql, "script")`, returns statements `0..k` as `prefix_statements` (with each statement's `target_table` and `read_tables` populated), and sets `active_statement_index == k` and `preview_sql` to statement `k`'s inner `SELECT`.
+5. `analyse_cursor_recovers_completion_scope_on_incomplete_sql`: tests incomplete typing (`SELECT o. FROM orders o`, `SELECT * FROM ord`, `WITH c AS (SELECT 1 AS x) SELECT  FROM c`) where `serialized_sql` returns a syntax error, verifying token-level fallback still returns `QualifiedColumn { qualifier: "o" }`, `TableRef`, and `Expression { tables_in_scope: ["c"], ctes_in_scope: ["c"] }`.
 6. `complete_sql_scopes_columns_tables_ctes_and_functions`: asserts `TableRef` ranks matching warm tables and CTEs (no columns), `QualifiedColumn` returns only columns of the resolved table/alias with their DuckDB types in `detail`, and `Expression` ranks in-scope columns above functions and keywords.
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -196,9 +201,9 @@ Expected: FAIL (module not yet implemented).
 
 Implementation approach:
 - Implement `lex_sql` as a single-pass UTF-8 byte scanner supporting DuckDB 2.0 nested block comments (`/* ... */`), line comments (`--`), dollar-quoted strings, doubled-quote escapes, and ASCII keyword classification.
-- Implement `split_statements` tracking parenthesis depth over non-comment/non-string tokens, splitting on top-level `;`.
-- Detect and strip leading `CREATE [OR REPLACE] [TEMP|TEMPORARY] {TABLE|VIEW} [IF NOT EXISTS] <target> AS` via tokens, recording `header_end` byte offset and `target_table`.
-- Run `SELECT json_serialize_sql(?)` on the inner query (using a cached prepared statement or direct query on the in-memory connection; never executes the user query).
+- Implement `split_statements` tracking parenthesis depth over non-comment/non-string tokens, splitting on top-level `;`, and cross-checking statement count against `crate::sql_gate::probe_statement_count` in tests.
+- Detect and strip leading `CREATE [OR REPLACE] [TEMP|TEMPORARY] {TABLE|VIEW} [IF NOT EXISTS] <target> AS` via tokens, recording `header_end` byte offset and `target_table`, and populate `PrefixStatement { sql, target_table, read_tables }` for each statement `0..k` (collecting `read_tables` from the AST or token fallback so Task 2's in-place honesty guard catches self-referential prefixes and `later_in_place_tables`).
+- Parse the inner query via the existing `crate::sql_gate::serialized_sql(conn, inner_sql)` helper instead of duplicating `json_serialize_sql` plumbing (never executes the user query).
 - Walk the returned JSON AST (`statements[0].node`, `cte_map.map`, `select_list`, `from_table`, `where_clause`, `group_expressions`, `modifiers`) using each node's `query_location` plus the lexer token stream to recover exact `(start, end)` byte ranges shifted by `header_end`:
   - `active_select_span`: tightest `SELECT_NODE` / CTE body containing `cursor_byte`.
   - `active_expr_span`: tightest expression / function / column / table-ref node inside `active_select_span` containing `cursor_byte`.
@@ -297,7 +302,7 @@ cargo xtask ci --step comment-citations
 
 - [ ] **Step 1: Write failing tests for `Pick`, zero-dead-click spine, `d d` under `Pick::Step`, and `s` / drill / `StepsSheet` sync**
 
-Add tests in `crates/brightfield-shell/tests/navigator_spine.rs` and `crates/brightfield-shell/tests/spine_widths.rs`:
+Add non-pixel end-to-end tests in `crates/brightfield-shell/tests/spine_widths.rs` (in the `shell` suite, so they run fast without a GPU device):
 1. `clicking_a_table_row_in_list_opens_grid_and_marks_asset_row_on_canvas`: clicks a tabular `Asset` row in `List` width, asserts canvas holds `View { node, Grid }`, asserts no `SpineRole::View` (`grid`) sub-row exists, and asserts the `Asset` row draws `on_canvas.is_some()`.
 2. `clicking_thin_step_dot_opens_output_grid_or_step_for_check`: clicks a tabular step dot in `Thin` width and asserts `Grid` opens immediately; clicks a step-only (`check:`/`measure:`) dot and asserts `Pick::Step` activates.
 3. `clicking_step_row_in_list_picks_all_its_rows_and_dd_drafts_removal`: clicks a removable step row in `List` width, asserts `Pick::Step` marks every spine row belonging to that step, presses `d d` with the Spine focused, and asserts removal is drafted and palette availability for `remove-step` agrees.
@@ -305,8 +310,9 @@ Add tests in `crates/brightfield-shell/tests/navigator_spine.rs` and `crates/bri
 
 - [ ] **Step 2: Run the new tests to verify they fail**
 
-Run: `cargo nextest run -p brightfield-shell --test shell -E 'test(/^navigator_spine::clicking_a_table_row_in_list_opens_grid/) | test(/^navigator_spine::clicking_step_row_in_list_picks/) | test(/^navigator_spine::s_key_on_graph_picks_step/)'`
-Expected: FAIL.
+First verify the filter lists all 4 new tests: `cargo nextest list -p brightfield-shell --test shell -E 'test(/^spine_widths::(clicking_a_table_row_in_list_opens_grid|clicking_thin_step_dot_opens_output_grid|clicking_step_row_in_list_picks|s_key_on_graph_picks_step)/)'`
+Then run: `cargo nextest run -p brightfield-shell --test shell -E 'test(/^spine_widths::(clicking_a_table_row_in_list_opens_grid|clicking_thin_step_dot_opens_output_grid|clicking_step_row_in_list_picks|s_key_on_graph_picks_step)/)'`
+Expected: 4 tests listed and FAIL on assertions/compile.
 
 - [ ] **Step 3: Implement `Pick`, spine reactivity across all three widths, Graph part framing, and `s`/`S`/`d d`/drill handling**
 
@@ -324,10 +330,16 @@ Expected: FAIL.
   - Wire `pick-step` (`s`) on Graph canvas (`feed_events`) and focused Spine (`feed_column_chord`); add `s step` to `graph_grammar_line`; handle `Pick::Step` in `protocol-drill-in` (`Enter` -> induced subgraph of step's read/written assets), `protocol-drill-out` (`Esc`/`Backspace`), `h/j/k/l` (nearest neighbour -> `Pick::Asset`), and `y` (no-op); sync `StepsSheet` (`S`) open cursor and `j`/`k` with `Pick::Step`.
 - Update the existing shell tests and `tests/support/{scenes,operations}.rs` that clicked or asserted on the removed `grid` sub-row to click/assert on the table's `Asset` row instead.
 
-- [ ] **Step 4: Run touched tests, fmt, clippy, and commit**
+- [ ] **Step 4: Run touched tests across both `shell` (16 files) and `gpu` (`navigator_spine`, `dashboard_baseline`), fmt, clippy, and commit**
 
-Run: `cargo xtask ci --step fmt && cargo xtask ci --step clippy && cargo nextest run -p brightfield-shell --test shell -E 'test(/^(navigator_spine|spine_widths|move_to_node|grid_any_table|spine_pick|inspector_contract|operator_step_edit|operation_from_the_cursor|typed_sql_keep|typed_sql_save|typed_sql_end_to_end|open_hand_written|generated_any_operation|generated_reopen|node_preview_run|palette_words|column_header_band|text_ink_frame)::/)'`
-Expected: PASS on all 18 touched test files.
+Run:
+```bash
+cargo xtask ci --step fmt
+cargo xtask ci --step clippy
+cargo nextest run -p brightfield-shell --test shell -E 'test(/^(spine_widths|move_to_node|grid_any_table|spine_pick|inspector_contract|operator_step_edit|operation_from_the_cursor|typed_sql_keep|typed_sql_save|typed_sql_end_to_end|open_hand_written|generated_any_operation|generated_reopen|node_preview_run|palette_words|column_header_band|text_ink_frame)::/)'
+cargo nextest run -p brightfield-shell --test gpu --test-threads 1 -E 'test(/^(navigator_spine|dashboard_baseline)::/)'
+```
+Expected: PASS on all 16 `shell`-suite files and both `gpu`-suite files (note any `grid_view_light`/`dark` baseline pixel delta from removing the `grid` sub-row for Task 8 baseline update if on M5 Max).
 
 ```bash
 git add crates/brightfield-shell/
@@ -349,7 +361,7 @@ cargo xtask ci --step comment-citations
 - Modify: `crates/brightfield-shell/src/window/places.rs` (open/focus/close `Place::Step`)
 - Modify: `crates/brightfield-shell/src/window/frame.rs` (`InspectorSelection` hiding chart/column sections on `Graph`/`Step`; auto-opening `Section::Step` on `Pick::Step` when no `Operation` form is active)
 - Modify: `crates/brightfield-shell/src/protocol/inspector_pane.rs` (`StepFacts` UI with clickable `Reads`/`Writes` pills, no `Address`/`y` hint, `#807`'s **Edit step** button on saved `op:` steps, updated empty-state copy)
-- Test: `crates/brightfield-shell/tests/navigator_spine.rs`, `crates/brightfield-shell/tests/inspector_contract.rs`
+- Test: `crates/brightfield-shell/tests/spine_widths.rs` (`shell` suite), `crates/brightfield-shell/tests/inspector_contract.rs` (`shell` suite)
 
 **Interfaces:**
 - Consumes: `StepFacts`, `step_facts_for` (Task 1); `Pick::Step`, `ProtocolModel::has_selection`, `ProtocolModel::inspected_operator_step` (Task 5).
@@ -361,15 +373,16 @@ cargo xtask ci --step comment-citations
 
 - [ ] **Step 1: Write failing end-to-end tests**
 
-Add tests in `crates/brightfield-shell/tests/navigator_spine.rs` and `crates/brightfield-shell/tests/inspector_contract.rs`:
+Add tests in `crates/brightfield-shell/tests/spine_widths.rs` and `crates/brightfield-shell/tests/inspector_contract.rs` (both in the `shell` suite):
 1. `unrun_manifest_only_protocol_keeps_step_canvas_across_frames`: opens an unrun manifest-only Protocol with no chart document, clicks a step row in `List` width, steps multiple frames, and asserts `canvas_holds == CanvasHolds::Step { step }` stays intact (and clicking the `graph` chip round-trips to `Graph` and stays there).
 2. `alt_cmd_g_on_step_canvas_opens_active_output_grid`: opens a `Step` canvas for a step with a tabular output, triggers `show-grid` (`⌥⌘G`), and asserts the canvas switches to `CanvasHolds::View { node: active_output, view: NodeView::Grid }`; on a step-only (`check:`) step with no tabular output, asserts `node_in_focus()` is `None` and `show-grid` is unavailable.
 3. `picking_a_step_unfolds_step_inspector_with_facts_and_clickable_pills`: picks a step in `List` width (and separately presses `s` on the `Graph` canvas) with the Inspector open (even after `Section::Step` was collapsed or a chart was open), asserts the Inspector shows the step's name, `Why`, transform (model path or `op@version`, never `"SQL model"`), `Reads`, and `Writes` (never `"Nothing selected"`, no `Address` row, no `y` yank hint), and clicking a `Writes` table pill switches the canvas to that table's Grid.
 
 - [ ] **Step 2: Run the new tests to verify they fail**
 
-Run: `cargo nextest run -p brightfield-shell --test shell -E 'test(/^navigator_spine::unrun_manifest_only_protocol_keeps_step_canvas/) | test(/^navigator_spine::alt_cmd_g_on_step_canvas/) | test(/^inspector_contract::picking_a_step_unfolds_step_inspector/)'`
-Expected: FAIL.
+First verify the filter lists all 3 new tests: `cargo nextest list -p brightfield-shell --test shell -E 'test(/^spine_widths::unrun_manifest_only_protocol_keeps_step_canvas/) | test(/^spine_widths::alt_cmd_g_on_step_canvas/) | test(/^inspector_contract::picking_a_step_unfolds_step_inspector/)'`
+Then run: `cargo nextest run -p brightfield-shell --test shell -E 'test(/^spine_widths::unrun_manifest_only_protocol_keeps_step_canvas/) | test(/^spine_widths::alt_cmd_g_on_step_canvas/) | test(/^inspector_contract::picking_a_step_unfolds_step_inspector/)'`
+Expected: 3 tests listed and FAIL.
 
 - [ ] **Step 3: Implement `CanvasHolds::Step`, `Place::Step`, early reconcile, `node_in_focus`, and Step Inspector**
 
@@ -382,7 +395,13 @@ Expected: FAIL.
 
 - [ ] **Step 4: Run tests, fmt, clippy, and commit**
 
-Run: `cargo xtask ci --step fmt && cargo xtask ci --step clippy && cargo nextest run -p brightfield-shell --test shell -E 'test(/^(navigator_spine|inspector_contract|operator_step_edit|open_places|ribbon)::/)'`
+Run:
+```bash
+cargo xtask ci --step fmt
+cargo xtask ci --step clippy
+cargo nextest run -p brightfield-shell --test shell -E 'test(/^(spine_widths|inspector_contract|operator_step_edit|open_places|ribbon)::/)'
+cargo nextest run -p brightfield-shell --test gpu --test-threads 1 -E 'test(/^navigator_spine::/)'
+```
 Expected: PASS.
 
 ```bash
@@ -409,7 +428,7 @@ cargo xtask ci --step comment-citations
 - Test: `crates/brightfield-shell/src/step_editor.rs` (`mod tests`), `crates/brightfield-shell/tests/step_pane.rs` (declared in `crates/brightfield-shell/tests/shell.rs`)
 
 **Interfaces:**
-- Consumes: `operation::rewrite_sql` (Task 1); `WarmPreview::open_from_protocol_db`, `preview_step_script`, `introspect_schema`, `PreviewRefusal::{InPlaceMutation, RunInProgress}` (Task 2); `sql_ast::{lex_sql, analyse_cursor, complete_sql, CursorAnalysis, CompletionScope, SqlCompletionItem}` (Task 3); `CanvasHolds::Step`, `Place::Step`, `step_active_output` (Task 6).
+- Consumes: `operation::rewrite_sql` (Task 1); `ProtocolPreviewOpen`, `PrefixStatement`, `StepPreviewResult`, `WarmPreview::open_from_protocol_db`, `preview_step_script`, `introspect_schema`, `PreviewRefusal::{InPlaceMutation, RunInProgress}` (Task 2); `sql_ast::{lex_sql, analyse_cursor, complete_sql, CursorAnalysis, CompletionScope, SqlCompletionItem}` (Task 3); `CanvasHolds::Step`, `Place::Step`, `step_active_output` (Task 6).
 - Produces:
   - `step_editor::draw_step_sql_editor(ui, state, input) -> StepEditorOutcome` (Meridian `LayoutJob` SQL highlighting, `active_select_span` wash, `active_expr_span` box, line gutter, `Access::ReadOnly` mode, scoped completions popup anchored to cursor rect with `Up`/`Down`/`Tab`/`Enter`/`Esc` handling).
   - `StepSqlBuffer { saved: String, current: String, dirty: bool, conflict_armed: bool, writable: bool, path: Option<PathBuf> }`
@@ -444,7 +463,7 @@ Expected: FAIL.
   - `buffers: BTreeMap<StepId, StepSqlBuffer>` (clean buffers refresh on reload of same Protocol; cleared completely in `documents_changed_inner`).
   - `split_ratio: f32` (default `0.42`, draggable horizontal divider, min `120.0` pt per pane, clamped to available height).
   - `selected_output: BTreeMap<StepId, AssetId>` (for multi-output steps, auto-following cursor statement in multi-statement scripts).
-  - Background worker thread owning `Option<WarmPreview>` (reused only while `snapshot_revision`, required upstream tables, and granted file paths match; otherwise builds a fresh locked connection on the worker while keeping previous rows faded on screen).
+  - Background worker thread owning `Option<WarmPreview>` (reused only while `snapshot_revision`, required upstream tables, `later_in_place_tables` computed from downstream steps in the Protocol graph, and granted file paths match; otherwise builds a fresh locked connection on the worker while keeping previous rows faded on screen). Feeds `CursorAnalysis.{prefix_statements, preview_sql, query_read_tables, in_place_tables}` into `preview_step_script` and passes the returned `StepPreviewResult { page, total_rows, profiles }` to `DataGrid` and its column statistics header band.
   - Debounce: 50 ms after text edits, 0 ms after cursor-only CTE changes, cancelling in-flight queries via `PreviewStop`.
   - Expose `stop_step_preview_and_wait_detach()` using an `Arc<(Mutex<bool>, Condvar)>` (or channel ack) so `Run ⌘↩` waits for any `READ_ONLY` `db_path` attach to finish detaching before spawning `arc run`.
   - Bottom output states: live `DataGrid` + `PREVIEW_STATISTICS` (with fade-don't-clear on syntax/binder error and compact multi-output table tabs auto-following the cursor statement in multi-statement scripts); `SeamKind::Check` renders `"0 failing rows · check passes"` when 0 rows return and failing rows otherwise; `SeamKind::Measure` previews its single result row alongside the previous comparison run's delta where available (`previous_measures`); unrun/missing upstream renders a calm notice naming the missing upstream step and `Run ⌘↩` while keeping the editor, AST highlights, and static completions live; `SeamKind::Op` renders `step_values` in the top pane; `SeamKind::Command` and `SeamKind::Opaque` render step kind, `Why`, reads/writes pills, and any degrade/issue explanation in the top pane.
@@ -507,8 +526,8 @@ Remove `docs/superpowers/specs/2026-12-19-step-pick-instant-sql-design.md` and `
 Run:
 ```bash
 cargo xtask ci
-cargo nextest run -p brightfield-shell --test shell -E 'test(/^(step_pane|navigator_spine|spine_widths|inspector_contract|operator_step_edit|open_places|ribbon|move_to_node|grid_any_table|spine_pick)::/)'
-cargo nextest run -p brightfield-shell --test gpu --test-threads 1 -E 'test(/^(step_pane_baseline|dashboard_baseline|workflow_graph_baseline)::/)'
+cargo nextest run -p brightfield-shell --test shell -E 'test(/^(step_pane|spine_widths|inspector_contract|operator_step_edit|open_places|ribbon|move_to_node|grid_any_table|spine_pick)::/)'
+cargo nextest run -p brightfield-shell --test gpu --test-threads 1 -E 'test(/^(step_pane_baseline|dashboard_baseline|workflow_graph_baseline|navigator_spine)::/)'
 ```
 Expected: All checks and tests PASS; zero em/en dashes or private planning IDs in git diff; `cargo xtask ci --step comment-citations` passes after committing.
 
