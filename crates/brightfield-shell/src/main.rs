@@ -1688,10 +1688,10 @@ fn main() -> Result<(), String> {
     // On macOS the window draws under a hidden title bar, and the title band takes its place:
     // the close, minimise and zoom buttons float over the band's left corner, which the band
     // leaves clear, and the band moves and zooms the window as the title bar did. The OS window's
-    // own title is pushed on frame 1 (and on every document change) by
+    // own title is pushed on frame 1 (and on document changes) by
     // `MeridianApp::retitle_if_changed`, because the Window menu and Mission Control read it,
     // while `eframe::run_native` keeps `APP_NAME` ("Brightfield") so eframe's macOS app-menu title
-    // setter never overwrites the bold application menu with a Protocol name.
+    // setter does not overwrite the bold application menu with a Protocol name.
     if cfg!(target_os = "macos") {
         viewport = viewport
             .with_fullsize_content_view(true)

@@ -676,9 +676,10 @@ pub enum NotRaised {
 /// no modal loop inside the frame that asked. `answer` is called on the main thread with the path
 /// chosen, or `None` for a cancel.
 ///
-/// Unlike [`begin_open_panel`], this never falls back to a modeless `beginWithCompletionHandler:`
-/// panel: if no host window is ready yet it returns [`NotRaised::NoWindow`] so the caller retries
-/// once the window is mapped, keeping the sheet strictly window-modal.
+/// Unlike [`begin_open_panel`], this does not fall back to a modeless
+/// `beginWithCompletionHandler:` panel: if no host window is ready yet it returns
+/// [`NotRaised::NoWindow`] so the caller retries once the window is mapped, keeping the sheet
+/// strictly window-modal.
 ///
 /// A modal loop run from inside a frame is the one thing this avoids: while a drag that dropped
 /// files is still being tracked, AppKit runs winit's queued events inside that loop, and winit,
