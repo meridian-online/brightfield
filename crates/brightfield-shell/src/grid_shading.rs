@@ -259,7 +259,7 @@ pub fn resolve_column_wash(
 /// Effective vertical column wash for `(family, role)` in `mode`, flattening a
 /// quiet [`STRIPE_TINT_ALPHA`] layer of `rows.hover_background` onto odd
 /// (`striped = true`) rows so zebra striping remains visible under opaque
-/// column washes while keeping >= 4.5:1 contrast for every cell ink.
+/// column washes (`striped_column_wash_differs_from_plain_wash_in_both_modes`).
 #[must_use]
 pub fn resolve_column_wash_for_row(
     family: ColumnTypeFamily,
