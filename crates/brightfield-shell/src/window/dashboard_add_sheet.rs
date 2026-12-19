@@ -122,8 +122,10 @@ impl MeridianApp {
     ///
     /// # Errors
     ///
-    /// Why the chart could not be added, why nothing on the canvas can be, or
-    /// [`super::FOLDER_GONE_TITLE`] when the Protocol's folder has gone.
+    /// Why the chart could not be added, the sentence of a canvas that holds
+    /// no saved chart, or [`super::FOLDER_GONE_TITLE`] when the Protocol's
+    /// folder has gone
+    /// (`a_protocol_whose_folder_has_gone_is_not_made_again`).
     pub fn add_chart_to_dashboard(
         &mut self,
         ctx: &egui::Context,
