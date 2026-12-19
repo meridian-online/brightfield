@@ -231,7 +231,10 @@ fn opened_over_the_kept_edit(win: &scenes::Window, file: &std::path::Path, store
         "a refusal banner was raised"
     );
     assert!(
-        !drew(win, "Save or discard your changes before starting a new chart."),
+        !drew(
+            win,
+            "Save or discard your changes before starting a new chart."
+        ),
         "the old refusal was drawn"
     );
 }
@@ -257,6 +260,31 @@ fn new_chart_by_key_over_an_edited_chart_keeps_the_edit_and_opens_the_four_squar
     win.settle();
     assert_eq!(win.answered, [NEW_CHART], "{}", win.said());
     opened_over_the_kept_edit(&win, &file, &store);
+}
+
+#[test]
+fn closing_the_draft_puts_the_edited_chart_back_still_edited() {
+    let (mut win, _, _) = edited_chart("ncedited-back");
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(win.app.draft().is_some(), "no draft opened: {}", win.said());
+    win.press("cmd-w");
+    win.settle();
+    assert!(win.app.draft().is_none(), "cmd-w left the draft open");
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "the canvas holds {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(
+        win.app.chart_doc().has_unsaved_work(),
+        "the chart put back draws its edit but does not read Edited"
+    );
+    assert_eq!(
+        win.app.chart_doc().unsaved_edits().len(),
+        1,
+        "the chart put back lost its edit"
+    );
 }
 
 #[test]

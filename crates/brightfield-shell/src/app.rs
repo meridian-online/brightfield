@@ -292,6 +292,12 @@ pub(crate) struct ChartStash {
     protocol_tables: Vec<String>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
     active_selections: Vec<(String, ComponentPath)>,
+    /// The edits the stashed chart draws and its file does not hold, with
+    /// their undo, so the chart put back reads Edited as it draws.
+    pending_edits: Vec<ChartEdit>,
+    stepped_back: Option<SteppedBack>,
+    shelf_undo: ShelfUndo,
+    plot_edit_undo: Vec<PlotEditSnapshot>,
 }
 
 /// What the grid's band reads while a `where` holds: the condition, the
@@ -1269,8 +1275,9 @@ impl ChartDoc {
     }
 
     /// **Take this document's chart out**, so a draft can be drawn in its place
-    /// and the chart put back as it was by [`Self::unstash`]. The document is
-    /// left empty, for [`ChartDoc::open`] to fill.
+    /// and the chart put back as it was by [`Self::unstash`], its unsaved
+    /// edits and their undo with it. The document is left empty, for
+    /// [`ChartDoc::open`] to fill.
     pub(crate) fn stash(&mut self) -> ChartStash {
         // A column kept while its page loads is the stashed chart's edit.
         self.settle_shelf_keep();
@@ -1285,6 +1292,10 @@ impl ChartDoc {
             protocol_tables: std::mem::take(&mut self.protocol_tables),
             drawn_over: self.drawn_over.take(),
             active_selections: std::mem::take(&mut self.active_selections),
+            pending_edits: std::mem::take(&mut self.pending_edits),
+            stepped_back: self.stepped_back.take(),
+            shelf_undo: std::mem::take(&mut self.shelf_undo),
+            plot_edit_undo: std::mem::take(&mut self.plot_edit_undo),
         }
     }
 
@@ -1299,6 +1310,10 @@ impl ChartDoc {
         self.protocol_tables = stash.protocol_tables;
         self.drawn_over = stash.drawn_over;
         self.active_selections = stash.active_selections;
+        self.pending_edits = stash.pending_edits;
+        self.stepped_back = stash.stepped_back;
+        self.shelf_undo = stash.shelf_undo;
+        self.plot_edit_undo = stash.plot_edit_undo;
         self.wire_watch();
     }
 
