@@ -129,3 +129,25 @@ fn add_chart_files_twice_adds_nothing_the_second_time() {
     assert_eq!(g, once);
     assert!(again.is_empty());
 }
+
+#[test]
+fn add_chart_files_appends_new_table_edges_to_an_existing_node() {
+    let mut g = graph(&["widgets", "orders"]);
+    add_chart_files(&mut g, P, &[chart("x", &["widgets"])]);
+    assert_eq!(
+        edge_pairs(&g),
+        vec![("asset.demo.widgets".into(), "chart.demo.x".into())]
+    );
+    let added = add_chart_files(&mut g, P, &[chart("x", &["widgets", "orders"])]);
+    assert!(
+        added.is_empty(),
+        "existing node is not reported as newly added"
+    );
+    assert_eq!(
+        edge_pairs(&g),
+        vec![
+            ("asset.demo.widgets".into(), "chart.demo.x".into()),
+            ("asset.demo.orders".into(), "chart.demo.x".into()),
+        ]
+    );
+}

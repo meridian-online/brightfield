@@ -623,7 +623,7 @@ impl MeridianApp {
             &self.protocol.doc.model,
             &self.charts.inspector_table,
         );
-        if self.charts.draft.is_some() {
+        if self.charts.draft.is_some() || self.charts.doc.drawn_over.is_some() {
             self.charts.doc.set_tile_columns(Vec::new());
         }
     }

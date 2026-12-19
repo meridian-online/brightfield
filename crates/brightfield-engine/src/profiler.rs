@@ -102,6 +102,14 @@ impl Session {
         (profiles, tally)
     }
 
+    /// Profile a single queryable `data:` source by name without scanning the
+    /// session's other sources. Read-only and non-`&mut`, as
+    /// [`Self::profile_sources`] is.
+    #[must_use]
+    pub fn profile_source(&self, name: &str) -> ProfileOutcome {
+        self.profile_one_source(name)
+    }
+
     /// DESCRIBE + one aggregate pass for a single queryable view. Any DuckDB
     /// error (e.g. a source whose backing file vanished) becomes a
     /// [`ProfileOutcome::Failed`] so one bad source never takes the sidebar

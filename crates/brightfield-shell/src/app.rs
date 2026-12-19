@@ -290,6 +290,7 @@ pub(crate) struct ChartStash {
     stacked_tiles: Option<usize>,
     unread_chart: Option<std::path::PathBuf>,
     protocol_tables: Vec<String>,
+    layer_profiles: std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
     active_selections: Vec<(String, ComponentPath)>,
     /// The edits the stashed chart draws and its file does not hold, with
@@ -704,6 +705,10 @@ pub struct ChartDoc {
     /// added, which [`Self::save_chart_at`] takes out of what it writes. Empty
     /// for every other document; cleared by [`ChartDoc::open`].
     pub protocol_tables: Vec<String>,
+    /// Cached column profiles for secondary layer tables read by this chart,
+    /// keyed by lowercase table name. Cleared by [`ChartDoc::open`].
+    pub(crate) layer_profiles:
+        std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
     /// What this document is drawn over, when it is a chart or dashboard read
     /// from its own file in a Protocol's `charts/` or `dashboards/` folder:
     /// what its versions and an outside edit are read with. Set where such a
@@ -966,6 +971,7 @@ impl ChartDoc {
             bench_focused_tile: None,
             spec_path: None,
             protocol_tables: Vec::new(),
+            layer_profiles: std::collections::BTreeMap::new(),
             drawn_over: None,
             draft_text: None,
             moved_spec_text: None,
@@ -1077,6 +1083,7 @@ impl ChartDoc {
             bench_focused_tile: None,
             spec_path: None,
             protocol_tables: Vec::new(),
+            layer_profiles: std::collections::BTreeMap::new(),
             drawn_over: None,
             draft_text: None,
             moved_spec_text: None,
@@ -1171,6 +1178,7 @@ impl ChartDoc {
         self.authored = None;
         self.spec_path = None;
         self.protocol_tables.clear();
+        self.layer_profiles.clear();
         self.drawn_over = None;
         self.draft_text = None;
         self.moved_spec_text = None;
@@ -1315,6 +1323,7 @@ impl ChartDoc {
             stacked_tiles: self.stacked_tiles.take(),
             unread_chart: self.unread_chart.take(),
             protocol_tables: std::mem::take(&mut self.protocol_tables),
+            layer_profiles: std::mem::take(&mut self.layer_profiles),
             drawn_over: self.drawn_over.take(),
             active_selections: std::mem::take(&mut self.active_selections),
             pending_edits: std::mem::take(&mut self.pending_edits),
@@ -1346,6 +1355,7 @@ impl ChartDoc {
         self.stacked_tiles = stash.stacked_tiles;
         self.unread_chart = stash.unread_chart;
         self.protocol_tables = stash.protocol_tables;
+        self.layer_profiles = stash.layer_profiles;
         self.drawn_over = stash.drawn_over;
         self.active_selections = stash.active_selections;
         self.pending_edits = stash.pending_edits;

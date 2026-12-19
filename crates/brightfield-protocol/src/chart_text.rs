@@ -343,10 +343,25 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                 })
             };
         }
-        ChartEdit::InsertMark { .. } => {
-            vec![vec![rewrite_plot_list(
+        ChartEdit::InsertMark { mark, .. } => {
+            let mut splices = Vec::with_capacity(2);
+            if let Some(appended) = plot_at_path(&parsed, &plot.0)
+                .zip(plot_at_path(&edited, &plot.0))
+                .filter(|(before, after)| {
+                    after.items.len() == before.items.len() + 1
+                        && after.items[..before.items.len()] == before.items[..]
+                })
+                .and_then(|_| {
+                    let item = component_text(Component::Mark((**mark).clone())).ok()?;
+                    append_legend_item(text, &parsed, &plot.0, route.clone(), &item).ok()
+                })
+            {
+                splices.push(vec![appended]);
+            }
+            splices.push(vec![rewrite_plot_list(
                 text, &parsed, &edited, &plot.0, route,
-            )?]]
+            )?]);
+            splices
         }
         ChartEdit::ChangeMarkType {
             mark_ordinal,

@@ -54,11 +54,13 @@ pub fn saved_dashboard_id(proto: &str, name: &str) -> AssetId {
 /// A table matches by its node's label, ignoring case, among the nodes whose
 /// content is rows, because DuckDB names ignore case. A table no node matches
 /// gives no edge and the file's node is kept. A file whose node is already in
-/// the graph adds nothing, so the pass can run again over the same files.
+/// the graph is not added again, while any edge it now reads that the graph
+/// lacks is appended without duplicating existing edges.
 pub fn add_chart_files(graph: &mut AssetGraph, proto: &str, files: &[ChartFile]) -> Vec<AssetId> {
     // Every node goes in before any edge, so a dashboard listed ahead of the
     // chart it names still hangs off it.
-    let mut added: Vec<(&ChartFile, AssetId)> = Vec::new();
+    let mut added: Vec<AssetId> = Vec::new();
+    let mut resolved: Vec<(&ChartFile, AssetId)> = Vec::new();
     for file in files {
         let (id, kind) = match file.kind {
             ChartFileKind::Chart => (chart_node_id(proto, &file.name), AssetKind::Chart),
@@ -66,24 +68,29 @@ pub fn add_chart_files(graph: &mut AssetGraph, proto: &str, files: &[ChartFile])
                 (saved_dashboard_id(proto, &file.name), AssetKind::Dashboard)
             }
         };
-        if graph.nodes.contains_key(&id) {
-            continue;
+        if !graph.nodes.contains_key(&id) {
+            graph.nodes.insert(
+                id.clone(),
+                AssetNode {
+                    id: id.clone(),
+                    kind,
+                    label: file.name.clone(),
+                    step: None,
+                    family_count: None,
+                    issue: None,
+                },
+            );
+            added.push(id.clone());
         }
-        graph.nodes.insert(
-            id.clone(),
-            AssetNode {
-                id: id.clone(),
-                kind,
-                label: file.name.clone(),
-                step: None,
-                family_count: None,
-                issue: None,
-            },
-        );
-        added.push((file, id));
+        resolved.push((file, id));
     }
-    for (file, id) in &added {
-        let mut seen = BTreeSet::new();
+    for (file, id) in &resolved {
+        let mut seen: BTreeSet<AssetId> = graph
+            .edges
+            .iter()
+            .filter(|e| &e.to == id)
+            .map(|e| e.from.clone())
+            .collect();
         for read in &file.reads {
             let wanted = read.to_lowercase();
             let table = graph
@@ -102,7 +109,7 @@ pub fn add_chart_files(graph: &mut AssetGraph, proto: &str, files: &[ChartFile])
             }
         }
     }
-    added.into_iter().map(|(_, id)| id).collect()
+    added
 }
 
 fn push_edge(graph: &mut AssetGraph, from: AssetId, to: &AssetId) {

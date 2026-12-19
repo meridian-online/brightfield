@@ -1,0 +1,485 @@
+//! Layering marks from a second table onto a chart from the shelf: adding a
+//! layer via the shelf's table picker, editing each layer's own table columns
+//! and mark kind independently, removing and undoing layers, saving without
+//! injected paths, gaining an edge from the second table in the Protocol graph,
+//! and reopening with every layer live.
+
+use std::path::{Path, PathBuf};
+
+use brightfield_shell::app::CHART;
+use brightfield_shell::design::Mode;
+use brightfield_shell::shelf::Binding;
+use brightfield_shell::startup::default_layout;
+use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_workbench::channel::ShelfChannel;
+use brightfield_workbench::PaneKey;
+
+use crate::support::harness::{button, key_down};
+
+struct MultiTableFixture {
+    dir: PathBuf,
+    csv: PathBuf,
+}
+
+impl MultiTableFixture {
+    /// A Protocol folder with three tabular assets in its manifest and a
+    /// DuckDB database holding `stores` and `benchmarks` (plus an optional
+    /// unrun `pending_table` or geometry table `regions`).
+    fn create(stem: &str, with_regions: bool, with_unrun: bool) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "bf-second-table-layer-{}-{stem}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("models")).expect("models dir");
+
+        let csv = dir.join("stores.csv");
+        std::fs::write(
+            &csv,
+            "month,revenue,store_name\n1,120.5,North\n3,145.0,South\n6,160.2,West\n12,180.0,East\n",
+        )
+        .expect("stores csv");
+
+        // Let Brightfield write its canonical first-step manifest and load model,
+        // then append a SQL step (`benchmarks`) and optional unrun step so the
+        // folder opens as a real multi-table Protocol both on open and on
+        // `adopt_saved_protocol`.
+        let seed_boot = Boot::data_file(csv.to_str().expect("utf-8")).expect("seed boot");
+        let source = seed_boot.protocol.source.expect("one-step source");
+        source.save_to(&dir).expect("save_to");
+
+        std::fs::write(
+            dir.join("models/benchmarks.sql"),
+            "CREATE OR REPLACE TABLE \"benchmarks\" AS\nSELECT month AS period, revenue + 10.0 AS goal, store_name AS tier FROM \"stores\"\n",
+        )
+        .expect("benchmarks sql");
+
+        let mut manifest =
+            std::fs::read_to_string(dir.join("arcform.yaml")).expect("read manifest");
+        manifest = manifest.replacen("steps:\n", "db: local.duckdb\nsteps:\n", 1);
+        manifest.push_str(
+            "  - name: benchmarks\n    sql: models/benchmarks.sql\n    depends_on:\n      - stores\n",
+        );
+
+        let conn = duckdb::Connection::open(dir.join("local.duckdb")).expect("duckdb");
+        conn.execute_batch(
+            "CREATE TABLE stores (month INTEGER, revenue DOUBLE, store_name VARCHAR);\n\
+             INSERT INTO stores VALUES (1, 120.5, 'North'), (3, 145.0, 'South'), (6, 160.2, 'West'), (12, 180.0, 'East');\n\
+             CREATE TABLE benchmarks (period INTEGER, goal DOUBLE, tier VARCHAR);\n\
+             INSERT INTO benchmarks VALUES (1, 130.0, 'A'), (3, 150.0, 'A'), (6, 155.0, 'B'), (12, 175.0, 'B');",
+        )
+        .expect("populate duckdb");
+
+        if with_regions {
+            std::fs::write(
+                dir.join("models/regions.sql"),
+                "CREATE OR REPLACE TABLE \"regions\" AS\nSELECT month AS rx, revenue AS ry FROM \"stores\"\n",
+            )
+            .expect("regions sql");
+            manifest.push_str(
+                "  - name: regions\n    sql: models/regions.sql\n    depends_on:\n      - stores\n",
+            );
+            conn.execute_batch(
+                "CREATE TABLE regions AS SELECT 1 AS rx, 100.0 AS ry, 'r1' AS region_name;",
+            )
+            .expect("regions table");
+        }
+
+        if with_unrun {
+            std::fs::write(
+                dir.join("models/future_targets.sql"),
+                "CREATE OR REPLACE TABLE \"future_targets\" AS\nSELECT month AS p, revenue AS g FROM \"stores\"\n",
+            )
+            .expect("future_targets sql");
+            manifest.push_str(
+                "  - name: future_targets\n    sql: models/future_targets.sql\n    depends_on:\n      - stores\n",
+            );
+        }
+
+        std::fs::write(dir.join("arcform.yaml"), manifest).expect("manifest");
+        Self { dir, csv }
+    }
+
+    fn write_chart(&self, name: &str, yaml: &str) {
+        let dir = self.dir.join("charts");
+        std::fs::create_dir_all(&dir).expect("charts dir");
+        std::fs::write(dir.join(format!("{name}.yaml")), yaml).expect("chart yaml");
+    }
+}
+
+impl Drop for MultiTableFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Window {
+    app: MeridianApp,
+    ctx: egui::Context,
+    screen: egui::Rect,
+}
+
+impl Window {
+    fn open_data(path: &Path) -> Self {
+        let boot = Boot::data_file(path.to_str().expect("utf-8")).expect("data_file opens");
+        let mut win = Self {
+            app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light),
+            ctx: egui::Context::default(),
+            screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+        };
+        win.settle();
+        win
+    }
+
+    fn run(&mut self, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(self.screen),
+            events,
+            ..Default::default()
+        };
+        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.run(Vec::new());
+        }
+    }
+
+    fn click(&mut self, pos: egui::Pos2) {
+        self.run(vec![
+            egui::Event::PointerMoved(pos),
+            button(pos, true),
+            button(pos, false),
+        ]);
+        self.settle();
+    }
+
+    fn press(&mut self, key: egui::Key) {
+        self.run(vec![key_down(key)]);
+        self.settle();
+    }
+
+    fn table_id(&self, label: &str) -> String {
+        self.app
+            .protocol_model()
+            .tables()
+            .into_iter()
+            .find(|(_, l, _)| l.eq_ignore_ascii_case(label))
+            .map(|(id, _, _)| id)
+            .unwrap_or_else(|| panic!("no table named {label}"))
+    }
+}
+
+#[test]
+fn single_table_protocol_draws_no_layer_strip() {
+    let dir = std::env::temp_dir().join(format!("bf-single-layer-strip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let csv = dir.join("solo.csv");
+    std::fs::write(&csv, "price,beds\n10,1\n20,2\n30,4\n").expect("csv");
+
+    let mut win = Window::open_data(&csv);
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert!(win.app.shelf_drawn().is_some(), "shelf band draws");
+    assert!(
+        win.app.shelf_layer_strip_drawn().is_none(),
+        "single-table Protocol must not draw a layer strip"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn add_layer_from_second_table_edit_per_layer_save_and_gain_graph_edge() {
+    let fx = MultiTableFixture::create("full_flow", false, false);
+    let mut win = Window::open_data(&fx.csv);
+
+    let stores_id = win.table_id("stores");
+    let benchmarks_id = win.table_id("benchmarks");
+
+    // Start a new draft chart over `stores` and pick the first chart suggestion.
+    assert!(win.app.open_draft(&win.ctx, &stores_id), "open draft");
+    win.settle();
+    let chart_cell = win
+        .app
+        .four_square_specs()
+        .expect("four square")
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|y| !y.contains("vconcat:")))
+        .expect("a chart suggestion");
+    assert!(
+        win.app.pick_suggestion(&win.ctx, chart_cell),
+        "pick suggestion"
+    );
+    win.settle();
+
+    // The layer strip is visible because the Protocol has two tables.
+    let strip = win
+        .app
+        .shelf_layer_strip_drawn()
+        .expect("layer strip drawn on multi-table Protocol")
+        .clone();
+    let add_rect = strip.add_layer.expect("+ Add layer button drawn");
+    assert_eq!(win.app.shelf_layers().len(), 1);
+
+    // Click `+ Add layer`: opens the Add layer modal listing `benchmarks` first.
+    win.click(add_rect.center());
+    assert_eq!(win.app.open_overlay(), Some("add-layer"));
+    let choices = win.app.add_layer_choices().expect("add-layer choices");
+    assert!(
+        choices[0].starts_with("benchmarks"),
+        "second table should lead choices: {choices:?}"
+    );
+    assert!(
+        choices
+            .iter()
+            .any(|c| c.contains("stores") && c.contains("on chart")),
+        "existing table marked on chart: {choices:?}"
+    );
+
+    // Confirm with Enter -> adds a layer from `benchmarks` and activates layer 1.
+    win.press(egui::Key::Enter);
+    assert_eq!(win.app.open_overlay(), None);
+    let layers = win.app.shelf_layers();
+    assert_eq!(layers.len(), 2, "two editable layers: {layers:?}");
+    assert_eq!(layers[1].0.as_deref(), Some("benchmarks"));
+    assert_eq!(win.app.shelf_active_layer(), 1);
+
+    // Clicking the x cell on layer 1 opens `benchmarks`'s columns, NOT `stores`'s.
+    let x_cell = win.app.shelf_drawn().expect("shelf band").cells[ShelfChannel::X.index()];
+    win.click(x_cell.center());
+    let list = win
+        .app
+        .protocol_model()
+        .column_list()
+        .expect("column list open");
+    let col_names = list.display();
+    assert!(
+        col_names.contains(&"period") && col_names.contains(&"goal"),
+        "layer 1 must list benchmarks columns: {col_names:?}"
+    );
+    assert!(
+        !col_names.contains(&"revenue") && !col_names.contains(&"store_name"),
+        "layer 1 must not mix stores columns into benchmarks mark: {col_names:?}"
+    );
+
+    // Bind `period` on x and `goal` on y for layer 1.
+    let band_before_l0 = {
+        win.app.select_shelf_layer(0);
+        win.settle();
+        win.app.shelf_band().expect("band").channels().clone()
+    };
+    win.app.select_shelf_layer(1);
+    win.settle();
+
+    // Bind via UI clicks on x and y cells. When a channel is unset, the list
+    // opens with no row highlighted, so ArrowDown lands on row 0 (`period`).
+    let x_cell = win.app.shelf_drawn().expect("band").cells[ShelfChannel::X.index()];
+    win.click(x_cell.center());
+    win.press(egui::Key::ArrowDown);
+    win.press(egui::Key::Enter);
+    assert_eq!(
+        win.app.shelf_band().expect("band").channels().x,
+        Binding::Column("period".to_string())
+    );
+
+    let y_cell = win.app.shelf_drawn().expect("band").cells[ShelfChannel::Y.index()];
+    win.click(y_cell.center());
+    // Row 0 is `period`, row 1 is `goal`.
+    win.press(egui::Key::ArrowDown);
+    win.press(egui::Key::ArrowDown);
+    win.press(egui::Key::Enter);
+    assert_eq!(
+        win.app.shelf_band().expect("band").channels().y,
+        Binding::Column("goal".to_string())
+    );
+
+    // Layer 0 stayed completely untouched.
+    win.app.select_shelf_layer(0);
+    win.settle();
+    assert_eq!(
+        win.app.shelf_band().expect("band").channels(),
+        &band_before_l0,
+        "editing layer 1 must leave layer 0's bindings untouched"
+    );
+
+    // Save the draft chart -> writes `charts/<name>.yaml` reading both tables by
+    // name (no absolute data paths), and the chart node gains edges from BOTH
+    // `stores` and `benchmarks` in the Protocol graph!
+    let saved_path = win
+        .app
+        .save_draft(&win.ctx)
+        .expect("save_draft returns Some")
+        .expect("save_draft succeeds");
+    win.settle();
+
+    let yaml = std::fs::read_to_string(&saved_path).expect("read saved chart yaml");
+    assert!(
+        yaml.contains("from: stores"),
+        "saved yaml reads stores:\n{yaml}"
+    );
+    assert!(
+        yaml.contains("from: benchmarks"),
+        "saved yaml reads benchmarks:\n{yaml}"
+    );
+    assert!(
+        !yaml.contains(".parquet") && !yaml.contains("stores.csv"),
+        "saved yaml must not embed absolute or injected file paths:\n{yaml}"
+    );
+
+    let chart_stem = saved_path
+        .file_stem()
+        .expect("stem")
+        .to_string_lossy()
+        .into_owned();
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_node = format!("chart.{proto}.{chart_stem}");
+
+    let tables_read = win.app.protocol_model().tables_read_by(&chart_node);
+    assert!(
+        tables_read.contains(&&stores_id) && tables_read.contains(&&benchmarks_id),
+        "chart node must have edges from both stores and benchmarks, got: {tables_read:?}"
+    );
+    assert!(
+        win.app
+            .protocol_model()
+            .charts_reading(&benchmarks_id)
+            .contains(&chart_node),
+        "benchmarks' charts_reading must include the layered chart"
+    );
+
+    // The reopened chart holds both layers live and editable on the shelf.
+    assert_eq!(win.app.shelf_layers().len(), 2);
+}
+
+#[test]
+fn editing_a_saved_chart_to_add_a_second_table_layer_updates_graph_edges_on_save() {
+    let fx = MultiTableFixture::create("saved_chart_edge", false, false);
+    fx.write_chart(
+        "rev",
+        "plot:\n  - mark: dot\n    data: { from: stores }\n    x: month\n    y: revenue\nwidth: 480\nheight: 300\n",
+    );
+
+    let mut win = Window::open_data(&fx.csv);
+    let stores_id = win.table_id("stores");
+    let benchmarks_id = win.table_id("benchmarks");
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_node = format!("chart.{proto}.rev");
+
+    // Before adding a layer: only `stores` feeds `chart.layered_demo.rev`.
+    assert_eq!(
+        win.app.protocol_model().tables_read_by(&chart_node),
+        vec![&stores_id]
+    );
+
+    // Focus `stores`'s Grid so `show-chart` asks Which chart (`stores · dashboard`
+    // vs `rev · chart`), then pick `rev`.
+    win.app.open_queue().ask_verb("show-grid");
+    win.settle();
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    let choices = win.app.which_chart_choices().expect("which-chart choices");
+    let rev_row = choices
+        .iter()
+        .position(|c| c.starts_with("rev "))
+        .unwrap_or_else(|| panic!("no rev choice in {choices:?}"));
+    for _ in 0..rev_row {
+        win.press(egui::Key::ArrowDown);
+    }
+    win.press(egui::Key::Enter);
+    assert_eq!(win.app.open_overlay(), None);
+    let _ = win.app.focus_pane(PaneKey::new(CHART));
+    win.settle();
+    assert_eq!(win.app.shelf_layers().len(), 1);
+
+    // Add a layer from `benchmarks`.
+    assert!(
+        win.app.add_layer_from_table(&win.ctx, &benchmarks_id),
+        "add layer from benchmarks"
+    );
+    win.settle();
+    assert_eq!(win.app.shelf_layers().len(), 2);
+
+    // Save the saved chart -> file gains `from: benchmarks`, graph gains edge from `benchmarks`!
+    win.app
+        .save_protocol(&win.ctx)
+        .expect("save_protocol returns Some")
+        .expect("save_protocol succeeds");
+    win.settle();
+
+    let yaml = std::fs::read_to_string(fx.dir.join("charts/rev.yaml")).expect("read rev.yaml");
+    assert!(
+        yaml.contains("from: benchmarks"),
+        "rev.yaml now contains benchmarks layer:\n{yaml}"
+    );
+    let tables_after = win.app.protocol_model().tables_read_by(&chart_node);
+    assert!(
+        tables_after.contains(&&stores_id) && tables_after.contains(&&benchmarks_id),
+        "saved chart node must gain edge from benchmarks after Save, got: {tables_after:?}"
+    );
+}
+
+#[test]
+fn remove_layer_and_undo_and_unrun_table_refusal() {
+    let fx = MultiTableFixture::create("undo_and_unrun", false, true);
+    let mut win = Window::open_data(&fx.csv);
+    let stores_id = win.table_id("stores");
+    let benchmarks_id = win.table_id("benchmarks");
+    let unrun_id = win.table_id("future_targets");
+
+    assert!(win.app.open_draft(&win.ctx, &stores_id));
+    win.settle();
+    let chart_cell = win
+        .app
+        .four_square_specs()
+        .expect("four square")
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|y| !y.contains("vconcat:")))
+        .expect("chart suggestion");
+    assert!(win.app.pick_suggestion(&win.ctx, chart_cell));
+    win.settle();
+
+    // Trying to add an unrun table refuses cleanly without altering the chart.
+    assert!(
+        !win.app.add_layer_from_table(&win.ctx, &unrun_id),
+        "unrun table must be refused"
+    );
+    assert_eq!(win.app.shelf_layers().len(), 1);
+
+    // Cannot remove the sole remaining layer.
+    assert!(
+        !win.app.remove_shelf_layer(&win.ctx, 0),
+        "cannot remove sole layer"
+    );
+
+    // Add `benchmarks`, then remove it, then undo the removal, then undo the add.
+    assert!(win.app.add_layer_from_table(&win.ctx, &benchmarks_id));
+    win.settle();
+    assert_eq!(win.app.shelf_layers().len(), 2);
+
+    assert!(win.app.remove_shelf_layer(&win.ctx, 1));
+    win.settle();
+    assert_eq!(win.app.shelf_layers().len(), 1);
+    assert_eq!(win.app.shelf_active_layer(), 0);
+
+    // Undo restores the removed layer.
+    assert!(win.app.focus_pane(PaneKey::new(CHART)));
+    win.settle();
+    win.press(egui::Key::E);
+    win.press(egui::Key::U);
+    assert_eq!(
+        win.app.shelf_layers().len(),
+        2,
+        "u must restore the removed layer"
+    );
+
+    // Second undo takes back adding the layer.
+    win.press(egui::Key::U);
+    assert_eq!(
+        win.app.shelf_layers().len(),
+        1,
+        "second u must undo adding the layer"
+    );
+}

@@ -103,6 +103,15 @@ While any shelf cell's list (columns, marks, or settings) is open in the navigat
 - **Every Mosaic mark is listed.** Marks the shelf's current columns, types and projection can draw lead the list, with the plot's current mark tagged `now`. Marks that cannot draw on the plot as it stands (because of a map projection, binned or aggregated axes, missing channels, incompatible column types, an explicit continuous scale on a band axis, or because Brightfield does not draw that Mosaic mark yet) follow below a subtle divider in muted ink with a plain reason.
 - **Preview, keep, undo and save.** Moving the cursor onto an available mark previews it through `ChartDoc::preview_shelf_mark` without marking the window unsaved; moving onto a greyed-out mark drops any standing preview and prints its reason in the foot, and `Enter` or a click on a greyed-out mark does nothing. Keeping an available mark applies `ChartEdit::ChangeMarkType` across every non-backdrop layer carrying the plot's primary mark kind (`shelf_edit::put_mark`), records the change for `u` undo, and rewrites the `mark:` line in place on Save (`brightfield_protocol::chart_text::write_chart_edit`) while preserving surrounding comments.
 
+## Layering marks from a second table
+
+A plot in Mosaic may hold marks that each read a different table (`data: { from: <table> }`), and the engine resolves each mark's `from:` separately. Combining columns from two tables inside a single mark stays a join step upstream.
+
+- **The shelf's layer strip.** Whenever a Protocol has at least two tabular nodes (or a plot already holds more than one editable layer), a compact layer strip (`LAYER_STRIP_HEIGHT` = 26 pt) sits directly above the shelf's four channel cells. Single-table Protocols with one editable layer draw no strip, leaving their shelf height unchanged.
+- **Editable layers.** `shelf_edit::shelf_layers` groups a plot's non-backdrop marks into editable layers, keeping an adjacent ghost-and-highlighted pair over the same table and mark kind as one layer and treating each other mark as its own layer. Each chip in the strip reads `<table> · <mark>`; the active layer carries a remove (`×`) button whenever more than one layer exists.
+- **Adding a layer.** Clicking `+ Add layer` opens the Add layer sheet listing every table and view in the Protocol (tables not yet on the chart first, followed by tables already on the chart). Choosing a table loads its rows from the held table, the Protocol's opening source, or the Protocol's last run (`rows_of_other_tables`), profiles its columns, appends a new mark via `ChartEdit::InsertMark` (`geo` when the table carries a `GEOMETRY` column, a coordinate-bound `dot` on a projected plot with a coordinate pair, a name-matched `dot` when both `x` and `y` names match, or an unbound `dot` otherwise), and switches the shelf to the new layer. If no run has produced that table yet, the window refuses with a toast and leaves the chart unchanged.
+- **Per-layer editing, undo, save, and graph edges.** Switching layers on the shelf updates the four channel cells and opens each column picker (`x`, `y`, `colour`) over that layer's own table's columns, so edits (`put_column_layer`, `put_colour_layer`, `put_mark_layer`) change only the active layer's mark(s). Adding and removing layers join the shelf undo stack (`u`) and Save's pending edits (`ChartEdit::InsertMark` / `ChartEdit::RemoveMark`). Saving writes the marks reading each table by name (with no absolute file path in `data:`), refreshes the Protocol graph (`add_chart_files`) so the chart or dashboard node gains an edge from every table its marks read, and reopening binds every layered table from the Protocol's last run.
+
 ## Rename chart
 
 Rename chart (`rename-chart`, ⇧F2, File menu) renames a draft, or a saved chart or dashboard file other than the opened table's own. It needs `Condition::ChartToRename`: *Rename chart needs a new or saved chart on the canvas.*
@@ -133,5 +142,4 @@ A bare Mosaic `.yaml` spec opened directly (such as `examples/scatter.yaml` or `
 - Holding several nodes live at once.
 - arc's side of the folders.
 - Moving an existing `panels/` folder.
-- A layer from another table on one chart.
 - The Panel.

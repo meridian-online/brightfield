@@ -1094,7 +1094,9 @@ impl MeridianApp {
             .charts
             .doc
             .save_chart_at(&source.chart_file(), self.history.as_ref());
-        let _ = self.say_chart_saved(saved);
+        if self.say_chart_saved(saved).is_ok() && !self.charts.doc.protocol_tables.is_empty() {
+            self.adopt_saved_protocol();
+        }
     }
 
     /// What a chart Save came to, said: the chart banner for a chart that was

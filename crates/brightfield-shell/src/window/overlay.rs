@@ -74,6 +74,9 @@ pub(super) enum Overlay {
     /// The question Chart asks over a table several charts read: which to
     /// open, or a new chart.
     WhichChart(chart_choice::WhichChartSheet),
+    /// The sheet the shelf's `+ Add layer` button opens: pick a table from the
+    /// Protocol to layer marks onto the chart.
+    AddLayer(super::shelf_host::AddLayerSheet),
     /// The name field Rename chart opens over the chart on the canvas.
     RenameChart(chart_rename_sheet::RenameChartSheet),
     /// The sources browser, adding files, folders and databases to the open Protocol.
@@ -627,6 +630,7 @@ impl MeridianApp {
         let mut make_in: Option<NewProtocolPlace> = None;
         let mut which_open: Option<(PathBuf, crate::telemetry::events::OpenHow)> = None;
         let mut which_chart = None;
+        let mut add_layer_table = None;
         let mut preferences_action = None;
         // The folders the Preferences sheet listed as trusted this frame, which its Remove names
         // by place in the list.
@@ -899,6 +903,11 @@ impl MeridianApp {
                 let (closes, answer) = self.which_chart_ui(ctx, sheet);
                 close = closes;
                 which_chart = answer;
+            }
+            Overlay::AddLayer(sheet) => {
+                let (closes, answer) = self.add_layer_ui(ctx, sheet);
+                close = closes;
+                add_layer_table = answer;
             }
             Overlay::RenameChart(sheet) => {
                 close = self.rename_chart_ui(ctx, sheet);
@@ -1194,6 +1203,9 @@ impl MeridianApp {
         if let Some(answer) = which_chart {
             self.answer_which_chart(ctx, answer);
         }
+        if let Some(table) = add_layer_table {
+            self.add_layer_from_table(ctx, &table);
+        }
         if let Some((path, how)) = which_open {
             if path.is_dir() {
                 self.open_known(ctx, path, how);
@@ -1281,6 +1293,7 @@ impl MeridianApp {
             Overlay::Preferences(_) => "preferences",
             Overlay::WhichProtocol(_) => "which-protocol",
             Overlay::WhichChart(_) => "which-chart",
+            Overlay::AddLayer(_) => "add-layer",
             Overlay::RenameChart(_) => "rename-chart",
             Overlay::SourcesBrowser(_) => "sources-browser",
             Overlay::OrganiseJoins(_) => "organise-joins",

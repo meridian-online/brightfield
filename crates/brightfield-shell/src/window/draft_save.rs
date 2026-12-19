@@ -65,7 +65,11 @@ impl MeridianApp {
     pub(super) fn save_the_saved_chart(&mut self) -> Option<Result<(), String>> {
         let file = self.saved_chart_file()?;
         let saved = self.charts.doc.save_chart_at(&file, self.history.as_ref());
-        Some(self.say_chart_saved(saved))
+        let outcome = self.say_chart_saved(saved);
+        if outcome.is_ok() {
+            self.adopt_saved_protocol();
+        }
+        Some(outcome)
     }
 
     /// **The file the picked draft's Save writes**: `<name>.yaml` in its
