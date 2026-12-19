@@ -149,10 +149,6 @@ impl MeridianApp {
             ctx.request_repaint();
             return true;
         }
-        if !self.keep_work_a_draft_replaces() {
-            ctx.request_repaint();
-            return false;
-        }
         let Some((file, profiles)) = self.held_rows() else {
             return false;
         };
@@ -168,6 +164,14 @@ impl MeridianApp {
                 return false;
             }
         };
+        // The draft's inputs are worked out before the work it replaces is
+        // kept, and the YAML editor's buffer goes only once the draft opens,
+        // so a New chart that cannot open leaves the editor as it was.
+        let editor_work = self.editor_unsaved();
+        if !self.keep_work_a_draft_replaces() {
+            ctx.request_repaint();
+            return false;
+        }
         let stash = match self.charts.draft_stash.take() {
             Some(stash) => stash,
             None => self.charts.doc.stash(),
@@ -177,6 +181,9 @@ impl MeridianApp {
             self.put_back_the_stashed_chart();
             self.say_draft_unopened(&e);
             return false;
+        }
+        if editor_work {
+            self.drop_editor_buffer();
         }
         self.charts.draft = Some(ChartDraft {
             kind: DraftKind::Chart,
@@ -631,8 +638,12 @@ impl MeridianApp {
         if self.charts.draft.is_none() {
             return true;
         }
+        let editor_work = self.editor_unsaved();
         if !self.keep_work_a_draft_replaces() {
             return false;
+        }
+        if editor_work {
+            self.drop_editor_buffer();
         }
         self.put_back_the_stashed_chart();
         true
@@ -640,9 +651,9 @@ impl MeridianApp {
 
     /// **Keep the work a draft is about to replace in Versions**, as switching
     /// views does: the chart document's and the YAML editor's work no file
-    /// holds is recorded as an unsaved version and the editor's buffer goes,
-    /// since the draft's opening or leaving replaces the document. Nothing is
-    /// kept when there is no such work. When Versions cannot record it, the
+    /// holds is recorded as an unsaved version. The caller drops the editor's
+    /// buffer once the move that replaces the document has gone through.
+    /// Nothing is kept when there is no such work. When Versions cannot record it, the
     /// "Could not keep unsaved edits in Versions" banner is raised, the work
     /// stays held, and the answer is false.
     fn keep_work_a_draft_replaces(&mut self) -> bool {
@@ -661,7 +672,6 @@ impl MeridianApp {
                 );
                 return false;
             }
-            self.drop_editor_buffer();
         }
         self.notifications.dismiss(banner);
         true
@@ -781,7 +791,11 @@ impl MeridianApp {
                 // so the draft's work is kept in Versions here and the draft
                 // goes, putting back the chart it took the place of. It stays,
                 // under the banner, only when Versions cannot keep the work.
+                let editor_work = self.editor_unsaved();
                 if self.keep_work_a_draft_replaces() {
+                    if editor_work {
+                        self.drop_editor_buffer();
+                    }
                     self.drop_the_draft();
                 } else {
                     self.canvas_holds = CanvasHolds::Draft { table };
