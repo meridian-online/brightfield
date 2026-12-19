@@ -362,10 +362,12 @@ pub fn step_facts_for(
             continue;
         }
         if let Some(node) = graph.nodes.get(&edge.from) {
-            reads_map.insert(node.id.clone(), node.label.clone());
+            if node.kind != AssetKind::Opaque {
+                reads_map.insert(node.id.clone(), node.label.clone());
+            }
         }
         if let Some(node) = graph.nodes.get(&edge.to) {
-            if node.kind != AssetKind::Source {
+            if !matches!(node.kind, AssetKind::Source | AssetKind::Opaque) {
                 writes_map.insert(node.id.clone(), node.label.clone());
             }
         }
@@ -373,12 +375,16 @@ pub fn step_facts_for(
     if let Some(view) = step_view {
         for id in &view.reads {
             if let Some(node) = graph.nodes.get(id) {
-                reads_map.insert(node.id.clone(), node.label.clone());
+                if node.kind != AssetKind::Opaque {
+                    reads_map.insert(node.id.clone(), node.label.clone());
+                }
             }
         }
     }
     for node in graph.nodes.values() {
-        if node.step.as_deref() == Some(step.as_str()) && node.kind != AssetKind::Source {
+        if node.step.as_deref() == Some(step.as_str())
+            && !matches!(node.kind, AssetKind::Source | AssetKind::Opaque)
+        {
             writes_map.insert(node.id.clone(), node.label.clone());
         }
     }
@@ -698,5 +704,117 @@ steps:
             ),
             None
         );
+    }
+
+    #[test]
+    fn step_facts_excludes_opaque_diagnostic_chips() {
+        let yaml = r"
+name: p
+steps:
+  - name: notify
+    command: 'echo ok'
+  - name: missing_sql
+    sql: models/missing.sql
+    depends_on: [orders]
+  - name: partial_sql
+    sql: models/partial.sql
+";
+        let manifest = parse_manifest_str(yaml).expect("parse");
+        let sources: BTreeMap<StepId, Result<String, String>> = [
+            (
+                "missing_sql".to_string(),
+                Err("absent: models/missing.sql".to_string()),
+            ),
+            (
+                "partial_sql".to_string(),
+                Ok(
+                    "WITH bad AS (SELECT FROM) CREATE TABLE out_tbl AS SELECT * FROM bad;"
+                        .to_string(),
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let mut graph = build_graph(&manifest, &sources);
+        // Ensure a partial-parse chip feeding a real target node is present
+        // (matching `build_graph_from_irs`'s `stmt.{proto}.{step}#{index}!partial` shape).
+        let target_id = "asset.p.out_tbl".to_string();
+        graph
+            .nodes
+            .entry(target_id.clone())
+            .or_insert(crate::graph::AssetNode {
+                id: target_id.clone(),
+                kind: AssetKind::Table,
+                label: "out_tbl".to_string(),
+                step: Some("partial_sql".to_string()),
+                family_count: None,
+                issue: None,
+            });
+        let partial_chip = "stmt.p.partial_sql#0!partial".to_string();
+        graph.nodes.insert(
+            partial_chip.clone(),
+            crate::graph::AssetNode {
+                id: partial_chip.clone(),
+                kind: AssetKind::Opaque,
+                label: "statement 1 (partial)".to_string(),
+                step: Some("partial_sql".to_string()),
+                family_count: None,
+                issue: Some("partial lineage".to_string()),
+            },
+        );
+        graph.edges.push(crate::graph::Edge {
+            from: partial_chip,
+            to: target_id.clone(),
+            via: Some("partial_sql".to_string()),
+            shield: false,
+        });
+        // Confirm all three synthetic opaque chips exist in the fixture graph.
+        assert_eq!(
+            graph
+                .nodes
+                .values()
+                .filter(|n| n.kind == AssetKind::Opaque)
+                .count(),
+            3
+        );
+
+        let empty_statuses = BTreeMap::new();
+        let empty_steps = BTreeMap::new();
+
+        let notify = step_facts_for(
+            &graph,
+            &empty_statuses,
+            &empty_steps,
+            false,
+            &"notify".to_string(),
+        )
+        .expect("notify facts");
+        assert!(notify.reads.is_empty());
+        assert!(notify.writes.is_empty());
+
+        let missing = step_facts_for(
+            &graph,
+            &empty_statuses,
+            &empty_steps,
+            false,
+            &"missing_sql".to_string(),
+        )
+        .expect("missing_sql facts");
+        assert_eq!(
+            missing.reads,
+            vec![("asset.p.orders".to_string(), "orders".to_string())]
+        );
+        assert!(missing.writes.is_empty());
+
+        let partial = step_facts_for(
+            &graph,
+            &empty_statuses,
+            &empty_steps,
+            false,
+            &"partial_sql".to_string(),
+        )
+        .expect("partial_sql facts");
+        assert!(partial.reads.is_empty());
+        assert_eq!(partial.writes, vec![(target_id, "out_tbl".to_string())]);
     }
 }
