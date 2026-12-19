@@ -3366,6 +3366,20 @@ fn interval_predicate(
 ///
 /// The inversion runs BEFORE the bounds are ordered, because `reflect-y`'s
 /// inverse decreases: ordering first would name a `lo` above its `hi`.
+///
+/// # Bounds a reader can read
+///
+/// A map's data area is wider than the globe whenever the plot's shape is not
+/// the projection's, so a sweep near a pole inverts to a latitude past 90°. A
+/// geographic bound is held to the globe (latitude within ±90°, longitude
+/// within ±180°): no row holds a coordinate past it, so the rows selected are
+/// the same and the clause no longer names a place that does not exist.
+///
+/// Each numeric bound is then cut to the digits one pixel can tell apart
+/// ([`snap_to_pixel`]), `lo` down and `hi` up, so the clause covers every row
+/// the ink covers and at most a pixel's worth more. The rounding happens here,
+/// before the clause is stored, so the status band's readout is still the
+/// string DuckDB runs, only without the sixteen digits no pointer chose.
 fn axis_interval(
     field: &ChannelField,
     scale: &Scale,
@@ -3374,24 +3388,75 @@ fn axis_interval(
     p0: f64,
     p1: f64,
 ) -> Option<SqlPredicate> {
-    let (v0, v1) = (scale.inverse_f64(p0)?, scale.inverse_f64(p1)?);
-    let unproject = |v: f64| match (projection, axis) {
-        (None, _) => Some(v),
-        (Some(p), Channel::Y) => p.invert_lat(v),
-        (Some(p), _) => p.invert_lon(v),
+    let globe = match (projection, axis) {
+        (Some(Projection::Equirectangular | Projection::Mercator), Channel::Y) => {
+            Some((-90.0, 90.0))
+        }
+        (Some(Projection::Equirectangular | Projection::Mercator), _) => Some((-180.0, 180.0)),
+        _ => None,
     };
-    let (v0, v1) = (unproject(v0)?, unproject(v1)?);
-    let (lo, hi) = min_max(v0, v1);
-    let bound = |v: f64| match scale {
+    let invert = |p: f64| {
+        let v = scale.inverse_f64(p)?;
+        let v = match (projection, axis) {
+            (None, _) => Some(v),
+            (Some(proj), Channel::Y) => proj.invert_lat(v),
+            (Some(proj), _) => proj.invert_lon(v),
+        }?;
+        Some(globe.map_or(v, |(lo, hi)| v.clamp(lo, hi)))
+    };
+    let (v0, v1) = (invert(p0)?, invert(p1)?);
+    let ((lo, lo_px), (hi, hi_px)) = if v0 <= v1 {
+        ((v0, p0), (v1, p1))
+    } else {
+        ((v1, p1), (v0, p0))
+    };
+    // What one pixel spans in the column's units at each end: a log or a
+    // Mercator axis spans a different amount at each.
+    let pixel_at = |p: f64| match (invert(p - 0.5), invert(p + 0.5)) {
+        (Some(a), Some(b)) => (b - a).abs(),
+        _ => f64::NAN,
+    };
+    let bound = |v: f64, px: f64, up: bool| match scale {
         Scale::Time { .. } => ScalarValue::TimestampMicros(v.round() as i64),
-        _ => ScalarValue::Float(v),
+        _ => ScalarValue::Float(snap_to_pixel(v, pixel_at(px), up)),
     };
     Some(SqlPredicate::Interval {
         column: field.clause(crate::sql_ident::quote),
-        lo: bound(lo),
-        hi: bound(hi),
+        lo: bound(lo, lo_px, false),
+        hi: bound(hi, hi_px, true),
         meta: None,
     })
+}
+
+/// `v` cut to the decimal digits a pixel spanning `pixel` (in `v`'s units) can
+/// tell apart: down when `up` is false, up when it is true, so a bound only
+/// ever widens, and by less than one pixel. The result is parsed from its
+/// decimal spelling, so it prints as those digits and no float noise after
+/// them (`117.6`, not `117.60000000000001`). `v` is returned as it was when
+/// `pixel` is not a finite, positive span.
+fn snap_to_pixel(v: f64, pixel: f64, up: bool) -> f64 {
+    if !(v.is_finite() && pixel.is_finite() && pixel > 0.0) {
+        return v;
+    }
+    // The fewest digits whose last place is no wider than a pixel. Held under
+    // f64's own precision, past which there is nothing left to cut.
+    let digits = ((-pixel.log10()).ceil() as i32).min(15);
+    let scaled = v * 10f64.powi(digits);
+    if !scaled.is_finite() {
+        return v;
+    }
+    // A bound already on a digit, give or take the inversion's float noise,
+    // stays on it rather than stepping a whole place outward. `+ 0.0` turns a
+    // `-0` into `0`, so a bound at zero does not print as `-0`.
+    let near = scaled.round();
+    let whole = if (scaled - near).abs() < 1e-6 {
+        near
+    } else if up {
+        scaled.ceil()
+    } else {
+        scaled.floor()
+    } + 0.0;
+    format!("{whole}e{}", -digits).parse().unwrap_or(v)
 }
 
 /// The structured point clause a click at `p` (raster-local) means: the
@@ -3666,9 +3731,11 @@ mod tests {
         };
         // Pixels 80 and 20 on a flipped 100→0 range are `v = 0.2·v_top` and
         // `v = 0.8·v_top`; through the Gudermannian those are latitudes.
+        // Each bound is cut to a pixel's digits, outward, so it lies within one
+        // pixel's worth of latitude outside the exact one (under a degree here).
         let (want_lo, want_hi) = (gudermannian(0.2 * v_top), gudermannian(0.8 * v_top));
         assert!(
-            (lo - want_lo).abs() < 1e-9 && (hi - want_hi).abs() < 1e-9,
+            lo <= want_lo && want_lo - lo < 1.0 && hi >= want_hi && hi - want_hi < 1.0,
             "the clause must name latitudes [{want_lo}, {want_hi}]; got [{lo}, {hi}]"
         );
         // And the control that makes this a real inversion rather than a
@@ -3678,6 +3745,86 @@ mod tests {
             hi > 4.0 * (0.8 * v_top),
             "the planar `v` and the latitude must be far apart at this span"
         );
+    }
+
+    /// **A map brush swept past a pole names the pole, in a pixel's digits.**
+    ///
+    /// An equirectangular plot whose data area runs from 140°S to 140°N (a map
+    /// drawn into a plot taller than the globe) inverts a sweep at its top edge
+    /// to a latitude past 90°, and a raw inversion names it to sixteen digits.
+    /// Both bounds must land on the globe, and each must print as a short
+    /// decimal, as the status band reads it.
+    #[test]
+    fn a_map_brush_past_a_pole_is_held_to_the_globe_in_a_pixels_digits() {
+        let mut scales = ScaleSet::new();
+        scales.insert(Channel::X, linear((0.0, 100.0), (-250.0, 250.0)));
+        scales.insert(Channel::Y, linear((100.0, 0.0), (-140.0, 140.0)));
+        scales.set_projection(Projection::Equirectangular, None);
+        let plot = plot(scales, BrushKind::IntervalXY);
+        let binding = plot.gesture.clone().expect("bound");
+        // From the top-left corner to a point inside: x from -250°, past 180°W,
+        // and y from 140°, past 90°N.
+        let predicate = interval_predicate(
+            &binding,
+            &plot,
+            kurbo::Point::new(0.0, 0.0),
+            kurbo::Point::new(63.0, 41.0),
+        )
+        .expect("inverts");
+        let SqlPredicate::And(clauses) = &predicate else {
+            panic!("an XY sweep is a conjunction, got {predicate:?}");
+        };
+        let bounds = |c: &SqlPredicate| {
+            let SqlPredicate::Interval { lo, hi, .. } = c else {
+                panic!("structured clause");
+            };
+            let (ScalarValue::Float(lo), ScalarValue::Float(hi)) = (lo, hi) else {
+                panic!("linear bounds are floats");
+            };
+            (*lo, *hi)
+        };
+        let (lon_lo, lon_hi) = bounds(&clauses[0]);
+        let (lat_lo, lat_hi) = bounds(&clauses[1]);
+        assert_eq!(lon_lo, -180.0, "a longitude past 180°W is 180°W");
+        assert_eq!(lat_hi, 90.0, "a latitude past the pole is the pole");
+        // Exact: x 63 is 65°, y 41 is 25.2°. At 5° and 2.8° a pixel, both are
+        // cut to whole degrees outward.
+        assert_eq!(lon_hi, 65.0);
+        assert_eq!(lat_lo, 25.0);
+        let text = predicate.to_string();
+        assert!(
+            !text.contains("250") && !text.contains("140"),
+            "no bound past the globe is named: {text}"
+        );
+        for token in text.split(|c: char| c.is_whitespace() || c == '(' || c == ')') {
+            if let Ok(value) = token.parse::<f64>() {
+                assert!(
+                    token.trim_start_matches('-').len() <= 6,
+                    "bound {value} prints to more digits than a pixel tells apart: {text}"
+                );
+            }
+        }
+    }
+
+    /// The pixel cut: digits enough that one place is no wider than a pixel,
+    /// down for a low bound and up for a high one, and a bound already on a
+    /// digit left there rather than stepped outward by float noise.
+    #[test]
+    fn a_bound_is_cut_outward_to_the_digits_a_pixel_tells_apart() {
+        assert_eq!(snap_to_pixel(117.528_753_5, 0.28, true), 117.6);
+        assert_eq!(snap_to_pixel(117.528_753_5, 0.28, false), 117.5);
+        assert_eq!(snap_to_pixel(-33.871_234_5, 0.004, false), -33.872);
+        assert_eq!(snap_to_pixel(8.600_000_000_000_001, 0.1, false), 8.6);
+        assert_eq!(snap_to_pixel(4.999_999_999_9, 0.1, false), 5.0);
+        assert_eq!(snap_to_pixel(12_345.0, 250.0, true), 12_400.0);
+        assert_eq!(snap_to_pixel(-0.04, 0.1, true).to_string(), "0");
+        assert_eq!(
+            snap_to_pixel(1.234, f64::NAN, true),
+            1.234,
+            "no span, no cut"
+        );
+        assert_eq!(snap_to_pixel(1.234, 0.0, true), 1.234, "no span, no cut");
+        assert_eq!(snap_to_pixel(0.1 + 0.2, 0.01, true).to_string(), "0.3");
     }
 
     /// A brush over a plot whose axes do NOT invert separately builds no clause

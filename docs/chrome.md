@@ -126,6 +126,7 @@ A band that is always drawn over an open document.
 - **The left end** names the focused node, the activity and the selected column.
 - **The centre** teaches. After a command is chosen with the pointer, from the ribbon, a menu, the activity switcher, an open place or the inspector, it shows the command's name and "next time, press" with its key for four seconds, the length of the window's toasts. A command run from its key or from the palette teaches nothing, and neither does one that was refused. While the graph holds the canvas, the centre carries the graph's key grammar, and a teaching message takes its place for its four seconds.
 - **The right end** carries the count for what the canvas holds (`19,028 rows`, or `12 of 19,028 rows` under a selection) and whether the engine is idle or working.
+- **When the left end is wider than its room**, the right end keeps its whole width and the widest left-end line gives way first, cut short with an ellipsis (no shorter than a word), then the next widest. A brush's condition is the usual long line, so it is shortened before the selected count and `Keep as filter` after it are pushed out of the band, and no left-end line runs into the row count. The whole line is the cut line's hover text.
 
 ### The palette
 

@@ -4877,6 +4877,23 @@ impl Item<ChartDoc> for DataGridItem {
         }
         let outcome = foot_band(ui, foot_rect, doc, &mut foot, counts, None, mode);
         doc.grid_foot = foot;
+        if let Some(clear) = doc
+            .grid_foot
+            .drawn
+            .as_ref()
+            .map(|d| d.clear_rect)
+            .filter(|r| r.is_positive())
+        {
+            doc.controls.push(chrome::NamedControl::labelled(
+                clear,
+                crate::grid_foot::CLEAR_SELECTION_WORDS,
+            ));
+        }
+        if outcome.clear_selection {
+            cx.request_by_pointer(brightfield_workbench::subject::Verb::new(
+                crate::window::CLEAR_SELECTION,
+            ));
+        }
         if outcome.take_focus {
             cx.take_focus();
         }

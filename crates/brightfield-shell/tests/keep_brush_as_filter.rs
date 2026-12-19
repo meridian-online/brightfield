@@ -994,3 +994,120 @@ fn count_and_share_then_a_shelf_undo_keep_the_hero_alone() {
     assert!(!win.app.chart_doc().selection_active());
     assert_eq!(win.app.chart_doc().brush_filter_sql(), None);
 }
+
+/// **A map brush reads short and on the globe, clear of the row count, and the
+/// full-width grid offers a visible way out of it.**
+///
+/// California Housing's hero is a point map. A sweep from the data area's
+/// top-left corner reaches as far north and west as the map is drawn, which on
+/// a plot wider than the projection's shape can be past the globe. Every bound
+/// the status band names must be a real latitude or longitude, printed in the
+/// few digits a pixel tells apart; the condition must end before the trailing
+/// row count starts; and in the full-width grid, where the chart and its
+/// toolbar are not drawn, the foot band must carry `Clear selection`, whose
+/// click retracts the brush.
+#[test]
+fn a_map_brush_reads_short_and_the_full_width_grid_offers_clear_selection() {
+    let mut win = Window::open_housing("map-brush-clear");
+    win.show("show-chart");
+    let hero = win.app.composed_plot_rects()[0];
+    win.drag(
+        hero.lerp_inside(egui::vec2(0.0, 0.0)) + egui::vec2(1.0, 1.0),
+        hero.lerp_inside(egui::vec2(0.55, 0.55)),
+    );
+    let readout = win
+        .app
+        .chart_doc()
+        .selection_sql()
+        .expect("the brush on the map holds a condition");
+    let mut bounds = 0;
+    for token in readout.split(|c: char| c.is_whitespace() || c == '(' || c == ')') {
+        let Ok(value) = token.parse::<f64>() else {
+            continue;
+        };
+        bounds += 1;
+        assert!(
+            (-180.0..=180.0).contains(&value),
+            "{value} is no latitude or longitude: {readout}"
+        );
+        let decimals = token.split_once('.').map_or(0, |(_, d)| d.len());
+        assert!(
+            decimals <= 4,
+            "{token} has more digits than a pixel tells apart: {readout}"
+        );
+    }
+    assert_eq!(bounds, 4, "a map brush bounds two columns: {readout}");
+    let latitudes: Vec<f64> = readout
+        .split("\"latitude\"")
+        .skip(1)
+        .filter_map(|rest| rest.split_whitespace().nth(1))
+        .filter_map(|t| t.trim_end_matches(')').parse().ok())
+        .collect();
+    assert_eq!(latitudes.len(), 2, "two latitude bounds: {readout}");
+    assert!(
+        latitudes.iter().all(|v| (-90.0..=90.0).contains(v)),
+        "a latitude bound is past a pole: {readout}"
+    );
+
+    win.show("show-grid");
+    let rail = win.app.rail();
+    let rect_of = |id: &str| {
+        rail.rects
+            .iter()
+            .find(|(drawn, _)| *drawn == id)
+            .map(|(_, r)| *r)
+    };
+    let readout_rect = rect_of(PREDICATE_READOUT).expect("the condition is in the status band");
+    let trailing = rail
+        .rects
+        .iter()
+        .filter(|(id, _)| *id == "chart-idle")
+        .map(|(_, r)| *r)
+        .next()
+        .expect("the row count is in the status band");
+    assert!(
+        readout_rect.right() < trailing.left(),
+        "the condition {readout_rect:?} runs into the row count {trailing:?}"
+    );
+
+    let foot = win
+        .app
+        .chart_doc()
+        .foot_drawn()
+        .expect("the grid's foot band drew")
+        .clone();
+    assert!(
+        foot.count.contains("under the current selection"),
+        "fixture check: the brush narrows the grid's rows: {}",
+        foot.count
+    );
+    assert!(
+        foot.clear_rect.is_positive() && SCREEN.contains_rect(foot.clear_rect),
+        "the full-width grid offers no visible Clear selection: {:?}",
+        foot.clear_rect
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .controls
+            .iter()
+            .any(|c| c.name == "Clear selection" && c.rect == foot.clear_rect),
+        "the foot band's Clear selection is not among the controls the window drew"
+    );
+    win.click(foot.clear_rect.center());
+    assert!(
+        !win.app.chart_doc().selection_active(),
+        "Clear selection left the brush standing"
+    );
+    let foot = win
+        .app
+        .chart_doc()
+        .foot_drawn()
+        .expect("the grid's foot band drew");
+    assert_eq!(
+        foot.clear_rect,
+        egui::Rect::NOTHING,
+        "with nothing selected, the foot band offers nothing to clear"
+    );
+    assert!(!foot.count.contains("under the current selection"));
+}
