@@ -162,7 +162,6 @@ pub struct LiveDashboard {
     /// and a whole-table read on every gesture would slow the page; emptied
     /// when the spec is reloaded, as the tables may have been made again.
     unmatched: HashMap<String, Option<brightfield_engine::Unmatched>>,
-    /// Whether the dashboard names saved charts, whose plots it does not edit.
     /// Component paths of `chart:` entries resolved when this dashboard was
     /// loaded. Plots at or inside these paths come from saved chart files and
     /// take no edits here.

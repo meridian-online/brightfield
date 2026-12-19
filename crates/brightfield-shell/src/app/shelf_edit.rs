@@ -1600,7 +1600,12 @@ impl ChartDoc {
         };
         let before = live.spec().clone();
         let before_named_chart_paths = live.named_chart_paths().to_vec();
-        let (spec, applied) = match Self::axis_row_written(&before, &path, edit) {
+        let (spec, applied) = match Self::axis_row_written(
+            &before,
+            &path,
+            edit,
+            !before_named_chart_paths.is_empty(),
+        ) {
             Ok(Some(written)) => written,
             Ok(None) => return false,
             Err(refusal) => {
@@ -1692,7 +1697,10 @@ impl ChartDoc {
             self.drop_shelf_preview();
             return false;
         }
-        match Self::axis_row_written(&kept_spec, &path, edit) {
+        let has_named_charts = self
+            .shelf_kept_page()
+            .is_some_and(|(live, _)| live.names_charts());
+        match Self::axis_row_written(&kept_spec, &path, edit, has_named_charts) {
             Ok(Some((spec, applied))) => self.install_shelf_preview(
                 spec,
                 0,
@@ -1723,6 +1731,7 @@ impl ChartDoc {
         before: &brightfield_spec::ast::Spec,
         path: &ComponentPath,
         edit: &RowEdit,
+        has_named_charts: bool,
     ) -> Result<
         Option<(brightfield_spec::ast::Spec, Vec<ChartEdit>)>,
         crate::shelf_edit::ShelfRefusal,
@@ -1824,13 +1833,36 @@ impl ChartDoc {
                 return Ok(None);
             }
             let mut spec = before.clone();
+            let mut edits = Vec::new();
+            // When moving an unnamed inline plot's legend below on a dashboard
+            // with `chart:` entries, pin the fresh name chosen against the
+            // resolved spec (which sees plot names inside named charts) before
+            // `PlaceColourLegend` runs, so `write_chart_edit` writes that exact
+            // name rather than re-picking `chart` against stand-in entries.
+            let needs_pinned_name = has_named_charts
+                && at == edit::LegendPlacement::Below
+                && edit::colour_legends_below(before, &path.0).is_none()
+                && edit::plot_at_path(before, &path.0).is_some_and(|p| {
+                    !matches!(p.attributes.get("name"), Some(SpecValue::String(_)))
+                });
+            if needs_pinned_name {
+                let name_edit = ChartEdit::SetPlotAttribute {
+                    plot: path.clone(),
+                    key: "name".to_string(),
+                    value: SpecValue::String(edit::fresh_plot_name(before)),
+                };
+                edit::apply_for_fresh_load(&mut spec, &name_edit)
+                    .map_err(crate::shelf_edit::ShelfRefusal::Edit)?;
+                edits.push(name_edit);
+            }
             let placed = ChartEdit::PlaceColourLegend {
                 plot: path.clone(),
                 at,
             };
             edit::apply_for_fresh_load(&mut spec, &placed)
                 .map_err(crate::shelf_edit::ShelfRefusal::Edit)?;
-            return Ok(Some((spec, vec![placed])));
+            edits.push(placed);
+            return Ok(Some((spec, edits)));
         }
         let Some(key) = crate::shelf::row_key(edit.channel, edit.row) else {
             return Ok(None);

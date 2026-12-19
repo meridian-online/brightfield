@@ -538,6 +538,114 @@ vconcat:
 }
 
 #[test]
+fn moving_unnamed_inline_legend_below_avoids_colliding_with_named_charts_plot_name() {
+    // A saved chart whose legend sits below it carries `name: chart` (the first
+    // pick of `fresh_plot_name`). Moving an unnamed inline plot's legend below
+    // beside it must write the same collision-free name (`chart-2`) to disk
+    // that the live page chose.
+    let named_chart_uses_default_name = BELOW_CHART.replace("saved_below", "chart");
+    let dashboard = "\
+data:
+  own:
+    - { a: 1, b: 2, c: 10 }
+    - { a: 3, b: 4, c: 20 }
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: own }
+        x: a
+        y: b
+        fill: c
+      - legend: color
+    width: 300
+    height: 240
+  - chart: below_default
+";
+    let root = TempDir::new();
+    let folder = root.0.join("data");
+    std::fs::create_dir_all(&folder).expect("the data file's folder");
+    saved_protocol(&folder);
+    let file = folder
+        .join("dashboards")
+        .join("california_housing_sample.yaml");
+    std::fs::write(&file, dashboard).expect("the dashboard is written");
+    let charts = folder.join("charts");
+    std::fs::create_dir_all(&charts).expect("the charts folder");
+    std::fs::write(
+        charts.join("below_default.yaml"),
+        &named_chart_uses_default_name,
+    )
+    .expect("the chart is written");
+
+    let manifest = folder.join("arcform.yaml");
+    let boot = Boot::open(manifest.to_str().expect("utf-8"), Flow::Vertical, None)
+        .unwrap_or_else(|e| panic!("reopen {}: {e}", manifest.display()));
+    let mut app = MeridianApp::headless(boot, Mode::Light);
+    app.set_shelf_band_drawn(true);
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+
+    let to_below = brightfield_shell::shelf::RowEdit {
+        channel: brightfield_workbench::channel::ShelfChannel::Colour,
+        row: "legend",
+        value: brightfield_shell::shelf::SettingValue::Word("below".to_string()),
+    };
+    assert!(
+        app.chart_doc_mut().set_axis_row(0, &to_below),
+        "moving unnamed inline plot's legend below succeeds"
+    );
+
+    let live_name = app
+        .chart_doc()
+        .live_spec()
+        .and_then(|spec| brightfield_spec::edit::plot_at_path(spec, "root/hconcat[0]/vconcat[0]"))
+        .and_then(|plot| plot.attributes.get("name"))
+        .cloned();
+    assert_eq!(
+        live_name,
+        Some(brightfield_spec::ast::SpecValue::String(
+            "chart-2".to_string()
+        )),
+        "live page avoids colliding with named chart's `name: chart`"
+    );
+
+    app.chart_doc_mut()
+        .save_chart_at(&file, None)
+        .expect("saving below move succeeds");
+    let saved = std::fs::read_to_string(&file).expect("saved dashboard reads");
+    assert!(saved.contains("name: chart-2"), "{saved}");
+    assert!(saved.contains("for: chart-2"), "{saved}");
+    assert!(saved.contains("  - chart: below_default\n"), "{saved}");
+
+    // Reopening the saved dashboard yields distinct plot names for both plots.
+    let reopened = Boot::open(manifest.to_str().expect("utf-8"), Flow::Vertical, None)
+        .unwrap_or_else(|e| panic!("reopen {}: {e}", manifest.display()));
+    let app2 = MeridianApp::headless(reopened, Mode::Light);
+    let reopened_spec = app2.chart_doc().live_spec().expect("live spec");
+    let names: Vec<Option<&brightfield_spec::ast::SpecValue>> = app2
+        .chart_doc()
+        .composed
+        .plots
+        .iter()
+        .map(|p| {
+            brightfield_spec::edit::plot_at_path(reopened_spec, &p.path)
+                .and_then(|plot| plot.attributes.get("name"))
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            Some(&brightfield_spec::ast::SpecValue::String(
+                "chart-2".to_string()
+            )),
+            Some(&brightfield_spec::ast::SpecValue::String(
+                "chart".to_string()
+            )),
+        ]
+    );
+}
+
+#[test]
 fn a_missing_chart_draws_its_sentence_without_a_mark_fault() {
     let (app, _ctx, _keep) = window_over("hconcat:\n  - chart: pick\n  - chart: gone\n");
     let doc = app.chart_doc();
