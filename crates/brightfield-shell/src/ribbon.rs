@@ -268,8 +268,9 @@ impl RibbonState {
     }
 
     /// Select the stage tab `stage` for what the canvas now shows, as the
-    /// window does when it opens onto the model: unlike [`Self::pick`], a
-    /// collapsed ribbon drops nothing, since the analyst asked for no row.
+    /// window does when it opens onto the model. Unlike [`Self::pick`], a
+    /// collapsed ribbon drops no row of commands under its tabs, since the
+    /// analyst asked for none (`showing_a_stage_selects_it_and_drops_no_row`).
     pub fn show_stage(&mut self, stage: Stage) {
         self.selected = RibbonPick::Stage(stage);
         self.dropdown = false;
