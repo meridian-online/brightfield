@@ -178,6 +178,11 @@ pub(super) fn classify_protocol_run_outcome(
     )
 }
 
+/// What the status band says when Run is pressed with a step's edit open
+/// while a run of the Protocol is under way: the edit stays open and unsaved.
+pub const EDIT_WAITS_FOR_RUN: &str = "A run is under way with this step as it was saved. Save the \
+     edit (\u{2318}S) or press Run again once it finishes.";
+
 impl MeridianApp {
     /// The run state **this window** was last seen in — what a Protocols row
     /// draws beside the name.
@@ -423,6 +428,19 @@ impl MeridianApp {
         if self.run_is_refused(ctx) {
             return false;
         }
+        if let Some(answer) = self.save_edit_before_run(ctx) {
+            return answer;
+        }
+        self.run_protocol_as_it_is(ctx)
+    }
+
+    /// [`Self::run_protocol`] past its refusals and the save of an open step
+    /// edit: what a run deferred behind a preview starts once the preview
+    /// lands, so an edit the reader opened after pressing Run is left open.
+    pub(super) fn run_protocol_as_it_is(&mut self, ctx: &egui::Context) -> bool {
+        if self.run_is_refused(ctx) {
+            return false;
+        }
         if self.runs_through_model_pane() {
             return self.run_model_protocol(ctx);
         }
@@ -468,6 +486,63 @@ impl MeridianApp {
             return refused(self, e);
         }
         self.start_run(ctx, source)
+    }
+
+    /// **Run in full**, as the reader asked for it over a sampled node: an
+    /// open edit of a saved operator step is saved first, as Run saves it, so
+    /// the folder [`Self::run_as_it_stands`] runs holds what the form shows;
+    /// one that cannot be saved holds the run, its first fault on the status
+    /// band. A run the window starts for its own reasons, such as a preview's
+    /// filter box over an unrun step, calls `run_as_it_stands` and leaves an
+    /// open edit unsaved. Answers whether a run is under way.
+    pub fn run_in_full(&mut self, ctx: &egui::Context) -> bool {
+        if self.run_is_refused(ctx) {
+            return false;
+        }
+        // Work no file holds yet refuses Run in full; the edit is left open
+        // rather than written by a press that then runs nothing.
+        if self.protocol.doc.model.source().is_some()
+            && !self.charts.doc.pending_in_order().is_empty()
+        {
+            return self.run_as_it_stands(ctx);
+        }
+        if let Some(answer) = self.save_edit_before_run(ctx) {
+            return answer;
+        }
+        self.run_as_it_stands(ctx)
+    }
+
+    /// Before a run the reader asked for, with an edit of a saved operator
+    /// step open: save it, so the run runs what the form shows. `None` lets
+    /// the run go on (saved, or no edit open). `Some(false)` holds it, the
+    /// edit's first fault or arc's refusal on the status band and the form
+    /// open. `Some(true)` is a press while a run of this Protocol is under
+    /// way, which is the same press: the edit stays open and unsaved rather
+    /// than rewriting the manifest under that run, and the status band says so
+    /// (`run_saves_a_valid_edit_first_and_refuses_an_invalid_one`).
+    fn save_edit_before_run(&mut self, ctx: &egui::Context) -> Option<bool> {
+        if self
+            .charts
+            .doc
+            .making_operator()
+            .is_none_or(|m| m.mode != crate::operator_form::OperatorFormMode::Edit)
+        {
+            return None;
+        }
+        let busy = self.run_in_progress()
+            || self
+                .editable_protocol_dir()
+                .is_some_and(|dir| self.runs_folder(&dir));
+        if busy {
+            self.say_operation(ctx, EDIT_WAITS_FOR_RUN.to_string());
+            return Some(true);
+        }
+        if self.save_operator_edit(ctx) {
+            None
+        } else {
+            self.note_run_not_started();
+            Some(false)
+        }
     }
 
     /// **Run the Protocol as its folder holds it**: what *Run in full* takes
