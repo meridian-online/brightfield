@@ -432,12 +432,16 @@ fn pill_sizes(ui: &egui::Ui, pill: &HeaderPill<'_>) -> (egui::Vec2, Option<egui:
     (label_size, key_size)
 }
 
-/// Width required by the pane header's buttons (each with its trailing gap),
-/// or `0.0` when it carries none.
+/// Width the pane header holds back from its title for its buttons (each
+/// with its trailing gap), or `0.0` when it holds none. Only Step back is
+/// counted: New chart is always one key away, so the title keeps its room and
+/// New chart takes what is left, dropping its keycap and then itself.
 pub(super) fn header_buttons_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f32 {
     buttons
-        .pills()
-        .map(|pill| {
+        .step_back
+        .iter()
+        .map(|control| {
+            let pill = control.pill();
             let (label, key) = pill_sizes(ui, &pill);
             let key_w = key.map_or(0.0, |k| spacing::SPACE_2 + k.x);
             (spacing::SPACE_2 * 2.0 + label.x + key_w + spacing::SPACE_3).ceil()
