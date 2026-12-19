@@ -26,6 +26,7 @@ mod profiler;
 mod reactive;
 mod rows;
 mod sql_gate;
+mod step_preview;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -69,6 +70,10 @@ pub use semantic::{SemanticType, TypeSource, ValueCheck};
 pub use sql_gate::{
     condition_statement_count, order_statement_count, plain_select, read_only_statement,
     statement_reading, PlainSelect, StatementReading,
+};
+pub use step_preview::{
+    PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen, ProtocolRunGuard, StepPreviewResult,
+    WarmSchema,
 };
 
 use crate::error::EngineError;

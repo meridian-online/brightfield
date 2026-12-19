@@ -3542,6 +3542,16 @@ impl GridPreview {
                 "This step cannot be previewed",
                 format!("{}. {way_on}", msg.trim_end_matches('.')),
             ),
+            brightfield_engine::PreviewRefusal::InPlaceMutation { table } => EmptyState::new(
+                ICON_DATA,
+                "This step modifies a table in place",
+                format!("This step modifies `{table}` in place; {run} to preview."),
+            ),
+            brightfield_engine::PreviewRefusal::RunInProgress => EmptyState::new(
+                ICON_DATA,
+                "Run in progress",
+                format!("{refusal} Previews resume when the run finishes."),
+            ),
         }
     }
 }
