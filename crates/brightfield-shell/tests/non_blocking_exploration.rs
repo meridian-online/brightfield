@@ -823,9 +823,11 @@ fn explicit_click_on_unrun_node_over_unsaved_edits_completes_when_run_lands() {
 }
 
 /// Leaving an unpicked draft that stands over an unrecorded grid order via
-/// `OpenReport` preserves the grid edit in Versions before dropping the draft.
+/// `OpenReport` drops the draft and leaves the grid order live on the chart put
+/// back: it is the table's work, which the draft's swap carries, so there is
+/// nothing to keep in Versions and no version is recorded for it.
 #[test]
-fn untouched_draft_with_grid_order_preserves_version_on_open_report() {
+fn untouched_draft_with_grid_order_keeps_it_live_on_open_report() {
     let history_root =
         scenes::scratch().join(format!("nonblock-untouched-report-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&history_root);
@@ -875,14 +877,16 @@ fn untouched_draft_with_grid_order_preserves_version_on_open_report() {
         win.app.draft().is_none(),
         "OpenReport should drop the unpicked draft"
     );
+    assert!(
+        win.app.chart_doc().grid_view_unrecorded(),
+        "the grid order did not stay live on the chart put back"
+    );
 
     let history = LocalHistory::at_root(history_root);
-    let entries = history
-        .entries_for_file(&chart_file)
-        .expect("read Versions for draft's underlying chart file");
+    let entries = history.entries_for_file(&chart_file).unwrap_or_default();
     assert!(
-        entries.iter().any(|e| e.kind == HistoryKind::Unsaved),
-        "grid order over an untouched draft was not kept in Versions: {entries:?}"
+        !entries.iter().any(|e| e.kind == HistoryKind::Unsaved),
+        "a version was recorded for work leaving the draft drops nothing of: {entries:?}"
     );
 }
 

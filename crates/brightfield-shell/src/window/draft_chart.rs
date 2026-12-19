@@ -670,13 +670,16 @@ impl MeridianApp {
         true
     }
 
-    /// Whether the draft holds work no file does, or stands over evictable
-    /// chart or YAML-editor work that leaving it would drop: a cell was picked
-    /// or a column put on it, or the chart document or editor holds unsaved
-    /// work. Leaving such a draft routes through [`MeridianApp::leave`] so
-    /// uncommitted edits are kept in Versions before the draft is dropped.
+    /// Whether leaving the draft would drop work no file holds: a cell was
+    /// picked or a column put on it, or the YAML editor holds unsaved edits.
+    /// The table's own work (a grid view, kept statements, steps being
+    /// removed) is not counted, since it stays live on the chart put back
+    /// (`the_tables_own_work_stays_live_under_the_draft_and_after_it`).
+    /// Leaving such a draft routes through [`MeridianApp::leave`] so the work
+    /// is kept in Versions before the draft is dropped.
     pub(super) fn draft_holds_work(&self) -> bool {
-        self.charts.draft.is_some() && self.has_evictable_chart_or_editor_work()
+        self.charts.draft.is_some()
+            && (self.charts.doc.has_unsaved_chart_edit() || self.editor_unsaved())
     }
 
     /// **Drop the draft**, as a way out of it goes once the close question is

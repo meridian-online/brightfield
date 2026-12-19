@@ -427,6 +427,35 @@ fn an_edited_chart_over_a_moved_to_node_can_still_be_kept_after_its_draft_closes
 }
 
 #[test]
+fn an_untouched_draft_over_the_tables_work_closes_with_nothing_to_keep() {
+    let mut win = scenes::data_file();
+    win.app.set_history(None);
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: None,
+            order: Some("median_income".into()),
+        });
+    assert!(win.app.chart_doc().grid_view_unrecorded());
+    win.settle();
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(win.app.draft().is_some(), "no draft opened: {}", win.said());
+    win.press("cmd-w");
+    win.settle();
+    assert!(
+        win.app.draft().is_none(),
+        "closing an untouched draft was refused: {}",
+        win.said()
+    );
+    assert!(
+        !win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "a refusal banner was raised over work closing drops nothing of"
+    );
+    assert!(win.app.chart_doc().grid_view_unrecorded());
+}
+
+#[test]
 fn new_chart_over_an_edit_versions_cannot_keep_stays_on_the_chart_and_says_why() {
     let (mut win, _, _) = edited_chart("ncedited-nostore");
     win.app.set_history(None);
