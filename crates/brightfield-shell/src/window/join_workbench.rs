@@ -791,6 +791,8 @@ fn apply_state_edit_action(state: &mut JoinWorkbenchState, action: &JoinWorkbenc
         }
         JoinWorkbenchAction::SetNormalise(flags) => {
             state.cleaning.normalise = *flags;
+            state.bar_filter = None;
+            state.key_filter = None;
             true
         }
         JoinWorkbenchAction::AddMapping { side, mapping } => {
@@ -806,6 +808,8 @@ fn apply_state_edit_action(state: &mut JoinWorkbenchState, action: &JoinWorkbenc
                 from: mapping.from.clone(),
                 to: mapping.to.clone(),
             });
+            state.bar_filter = None;
+            state.key_filter = None;
             true
         }
         JoinWorkbenchAction::RemoveMapping { side, column, from } => {
@@ -814,6 +818,8 @@ fn apply_state_edit_action(state: &mut JoinWorkbenchState, action: &JoinWorkbenc
                 CleanSide::Right => &mut state.cleaning.right_mappings,
             };
             list.retain(|m| !(m.column.eq_ignore_ascii_case(column) && m.from == *from));
+            state.bar_filter = None;
+            state.key_filter = None;
             true
         }
         JoinWorkbenchAction::ExcludeValue {
@@ -829,6 +835,8 @@ fn apply_state_edit_action(state: &mut JoinWorkbenchState, action: &JoinWorkbenc
             if !entry.iter().any(|v| v == value) {
                 entry.push(value.clone());
             }
+            state.bar_filter = None;
+            state.key_filter = None;
             true
         }
         JoinWorkbenchAction::RemoveExcludedValue {
@@ -846,6 +854,8 @@ fn apply_state_edit_action(state: &mut JoinWorkbenchState, action: &JoinWorkbenc
                     map.remove(column);
                 }
             }
+            state.bar_filter = None;
+            state.key_filter = None;
             true
         }
         JoinWorkbenchAction::SetExcludeNulls { side, exclude } => {
@@ -853,10 +863,14 @@ fn apply_state_edit_action(state: &mut JoinWorkbenchState, action: &JoinWorkbenc
                 CleanSide::Left => state.cleaning.left_exclude_nulls = *exclude,
                 CleanSide::Right => state.cleaning.right_exclude_nulls = *exclude,
             }
+            state.bar_filter = None;
+            state.key_filter = None;
             true
         }
         JoinWorkbenchAction::UndoAllCleaning => {
             state.cleaning = JoinCleaningSpec::default();
+            state.bar_filter = None;
+            state.key_filter = None;
             true
         }
         _ => false,
@@ -1054,6 +1068,79 @@ fn apply_bar_filter_toggle(state: &mut JoinWorkbenchState, slice: Option<BarSlic
     }
 }
 
+/// Whether `kf` corresponds to a duplicating key on the multiplying side of the
+/// current profile (`matched_non_duplicate_key_leaves_duplicates_tab_for_matched`).
+fn key_is_duplicated_for_tab(state: &JoinWorkbenchState, kf: &KeyFilter) -> bool {
+    let Some(profile) = state.profile.as_ref() else {
+        return false;
+    };
+    let Some(val) = kf.value.as_deref() else {
+        return false;
+    };
+    if profile.top_duplicate_keys.iter().any(|d| {
+        d.display_value == val || (!kf.key_values.is_empty() && d.key_values == kf.key_values)
+    }) {
+        return true;
+    }
+    profile.matched_keys.iter().any(|m| {
+        let same =
+            m.display_value == val || (!kf.key_values.is_empty() && m.key_values == kf.key_values);
+        if !same {
+            return false;
+        }
+        match state.kind {
+            JoinKind::Right => m.left_rows > 1,
+            JoinKind::Left | JoinKind::Inner | JoinKind::Full => m.right_rows > 1,
+            JoinKind::Semi | JoinKind::Anti | JoinKind::Cross => false,
+        }
+    })
+}
+
+/// Shared compatibility rule telling whether `tab` can display rows matching
+/// `kf` (`select_tab_clears_incompatible_key_filter_on_all_and_live_slices`).
+fn key_filter_fits_tab(state: &JoinWorkbenchState, kf: &KeyFilter, tab: JoinGridTab) -> bool {
+    if state.effective_tab_mode(tab) == TabMode::Hidden {
+        return false;
+    }
+    if kf.matched {
+        match tab {
+            JoinGridTab::Matched => true,
+            JoinGridTab::DuplicateKeys => key_is_duplicated_for_tab(state, kf),
+            JoinGridTab::All => {
+                state.effective_tab_mode(JoinGridTab::Matched) == TabMode::SurvivingSlice
+            }
+            JoinGridTab::LeftUnmatched | JoinGridTab::RightUnmatched => false,
+        }
+    } else {
+        let target = match kf.side {
+            CleanSide::Left => JoinGridTab::LeftUnmatched,
+            CleanSide::Right => JoinGridTab::RightUnmatched,
+        };
+        if tab == target {
+            true
+        } else if tab == JoinGridTab::All {
+            kf.value.is_some() && state.effective_tab_mode(target) == TabMode::SurvivingSlice
+        } else {
+            false
+        }
+    }
+}
+
+/// Switch `state.active_tab` to `tab`, clearing `bar_filter` and dropping any
+/// `key_filter` that `tab` cannot honour
+/// (`select_tab_clears_incompatible_key_filter_on_all_and_live_slices`).
+fn apply_select_tab(state: &mut JoinWorkbenchState, tab: JoinGridTab) {
+    state.active_tab = tab;
+    state.bar_filter = None;
+    let keep = state
+        .key_filter
+        .as_ref()
+        .is_some_and(|kf| key_filter_fits_tab(state, kf, tab));
+    if !keep {
+        state.key_filter = None;
+    }
+}
+
 /// Apply a key-value click from Columns 2 or 3 to `state`, returning `true`
 /// when any read-only sub-grid cache needs to be reset
 /// (`key_filter_toggle_routes_matched_and_unmatched_keys_without_dead_highlight`).
@@ -1063,45 +1150,23 @@ fn apply_key_filter_toggle(state: &mut JoinWorkbenchState, kf: Option<KeyFilter>
         state.key_filter = None;
         return was_subgrid;
     };
-    if filter.matched {
-        let matched_mode = state.effective_tab_mode(JoinGridTab::Matched);
-        if matched_mode == TabMode::Hidden {
-            state.key_filter = None;
-            return false;
-        }
-        let stay_here = matches!(
-            state.active_tab,
-            JoinGridTab::Matched | JoinGridTab::DuplicateKeys
-        ) || (state.active_tab == JoinGridTab::All
-            && matched_mode == TabMode::SurvivingSlice);
-        if !stay_here {
-            state.active_tab = JoinGridTab::Matched;
-        }
-        state.bar_filter = None;
-        state.key_filter = Some(filter);
-    } else {
-        let target = match filter.side {
-            CleanSide::Left => JoinGridTab::LeftUnmatched,
-            CleanSide::Right => JoinGridTab::RightUnmatched,
+    if !key_filter_fits_tab(state, &filter, state.active_tab) {
+        let target = if filter.matched {
+            JoinGridTab::Matched
+        } else {
+            match filter.side {
+                CleanSide::Left => JoinGridTab::LeftUnmatched,
+                CleanSide::Right => JoinGridTab::RightUnmatched,
+            }
         };
-        let target_mode = state.effective_tab_mode(target);
-        if target_mode == TabMode::Hidden {
+        if !key_filter_fits_tab(state, &filter, target) {
             state.key_filter = None;
-            return false;
+            return was_subgrid;
         }
-        // Switch to the target Unmatched tab when it runs as a ReadOnlySubGrid
-        // (dropped rows or USING joins), when clicking a NULL-key row (so
-        // right-side NULL padding on All is not mistaken for source NULLs), or
-        // when the current tab excludes those rows.
-        let stay_on_all = state.active_tab == JoinGridTab::All
-            && target_mode == TabMode::SurvivingSlice
-            && filter.value.is_some();
-        if state.active_tab != target && !stay_on_all {
-            state.active_tab = target;
-        }
-        state.bar_filter = None;
-        state.key_filter = Some(filter);
+        state.active_tab = target;
     }
+    state.bar_filter = None;
+    state.key_filter = Some(filter);
     was_subgrid || state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid
 }
 
@@ -1114,15 +1179,7 @@ fn build_subgrid_key_filter_where(state: &JoinWorkbenchState) -> Option<String> 
     }
     let kf = state.key_filter.as_ref()?;
     let source_side = subgrid_source_side(state.kind, state.active_tab)?;
-    let side_compatible = if kf.matched {
-        matches!(
-            state.active_tab,
-            JoinGridTab::Matched | JoinGridTab::DuplicateKeys
-        )
-    } else {
-        kf.side == source_side && state.active_tab != JoinGridTab::Matched
-    };
-    if !side_compatible || state.clauses.is_empty() {
+    if !key_filter_fits_tab(state, kf, state.active_tab) || state.clauses.is_empty() {
         return None;
     }
     fn col_for(source_side: CleanSide, clause: &JoinClause) -> &str {
@@ -2972,6 +3029,9 @@ impl MeridianApp {
                         }
                         _ => {}
                     }
+                    self.join_workbench.subgrid_last_key = None;
+                    self.join_workbench.subgrid_page = None;
+                    self.join_workbench.subgrid_error = None;
                     ctx.request_repaint();
                 }
                 JoinWorkbenchAction::ToggleBarFilter(slice) => {
@@ -3008,21 +3068,7 @@ impl MeridianApp {
                 }
                 JoinWorkbenchAction::SelectTab(tab) => {
                     if let Some(state) = self.join_workbench.state.as_mut() {
-                        state.active_tab = tab;
-                        state.bar_filter = None;
-                        if state.effective_tab_mode(tab) == TabMode::ReadOnlySubGrid {
-                            let keep = state.key_filter.as_ref().is_some_and(|kf| {
-                                if kf.matched {
-                                    matches!(tab, JoinGridTab::Matched | JoinGridTab::DuplicateKeys)
-                                } else {
-                                    tab != JoinGridTab::Matched
-                                        && subgrid_source_side(state.kind, tab) == Some(kf.side)
-                                }
-                            });
-                            if !keep {
-                                state.key_filter = None;
-                            }
-                        }
+                        apply_select_tab(state, tab);
                     }
                     self.join_workbench.subgrid_last_key = None;
                     self.join_workbench.subgrid_page = None;
@@ -3686,5 +3732,184 @@ mod tests {
         );
         assert_eq!(bar_conflict.bar_filter, None);
         assert!(bar_conflict.key_filter.is_some());
+    }
+
+    #[test]
+    fn select_tab_clears_incompatible_key_filter_on_all_and_live_slices() {
+        // ON-layout LEFT join: clicking right NULL key opens RightUnmatched,
+        // then clicking `All` clears `key_filter` so left-join NULL padding is
+        // not mistaken for right-table NULLs.
+        let mut state = JoinWorkbenchState::new(
+            "world_cities",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "name")],
+        );
+        apply_key_filter_toggle(
+            &mut state,
+            Some(KeyFilter {
+                side: CleanSide::Right,
+                value: None,
+                key_values: Vec::new(),
+                matched: false,
+            }),
+        );
+        assert_eq!(state.active_tab, JoinGridTab::RightUnmatched);
+        assert!(state.key_filter.is_some());
+
+        apply_select_tab(&mut state, JoinGridTab::All);
+        assert_eq!(state.active_tab, JoinGridTab::All);
+        assert!(
+            state.key_filter.is_none(),
+            "switching from RightUnmatched NULL key to All must clear key_filter"
+        );
+
+        // Unmatched right value carried from RightUnmatched to Matched clears too.
+        apply_key_filter_toggle(
+            &mut state,
+            Some(KeyFilter {
+                side: CleanSide::Right,
+                value: Some("JP".into()),
+                key_values: vec!["JP".into()],
+                matched: false,
+            }),
+        );
+        apply_select_tab(&mut state, JoinGridTab::Matched);
+        assert!(state.key_filter.is_none());
+    }
+
+    #[test]
+    fn cleaning_edits_clear_key_filter_and_bar_filter() {
+        let mut state = JoinWorkbenchState::new(
+            "world_cities",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "name")],
+        );
+        state.key_filter = Some(KeyFilter {
+            side: CleanSide::Left,
+            value: Some("U.S.A.".into()),
+            key_values: vec!["U.S.A.".into()],
+            matched: false,
+        });
+        state.bar_filter = Some(BarSlice::LeftExcluded);
+        assert!(apply_state_edit_action(
+            &mut state,
+            &JoinWorkbenchAction::AddMapping {
+                side: CleanSide::Left,
+                mapping: JoinKeyMapping {
+                    column: "country".into(),
+                    from: "U.S.A.".into(),
+                    to: "USA".into(),
+                },
+            }
+        ));
+        assert!(state.key_filter.is_none());
+        assert!(state.bar_filter.is_none());
+
+        state.key_filter = Some(KeyFilter {
+            side: CleanSide::Left,
+            value: Some("uk".into()),
+            key_values: vec!["uk".into()],
+            matched: false,
+        });
+        assert!(apply_state_edit_action(
+            &mut state,
+            &JoinWorkbenchAction::SetNormalise(
+                brightfield_engine::join_profile::JoinNormaliseFlags {
+                    ignore_case: true,
+                    ..Default::default()
+                }
+            )
+        ));
+        assert!(state.key_filter.is_none());
+    }
+
+    #[test]
+    fn matched_non_duplicate_key_leaves_duplicates_tab_for_matched() {
+        use brightfield_engine::join_profile::{DuplicateKeyEntry, MatchedKeyEntry};
+
+        let mut state = JoinWorkbenchState::new(
+            "orders",
+            "codes",
+            JoinKind::Left,
+            vec![JoinClause::new("code", "code")],
+        );
+        state.profile = Some(JoinProfile {
+            kind: JoinKind::Left,
+            scope: ProfileScope::VerifiedFullData,
+            cardinality: ObservedCardinality::ManyToMany,
+            left_total_rows: 3,
+            left_matched_rows: 3,
+            left_unmatched_rows: 0,
+            left_null_key_rows: 0,
+            right_total_rows: 3,
+            right_matched_rows: 3,
+            right_unmatched_rows: 0,
+            right_null_key_rows: 0,
+            matched_output_rows: 4,
+            output_rows: 4,
+            left_extra_rows: 1,
+            right_extra_rows: 1,
+            matched_fanout_ratio: 4.0 / 3.0,
+            left_duplicate_keys: 0,
+            right_duplicate_keys: 1,
+            left_unmatched_distinct: 0,
+            right_unmatched_distinct: 0,
+            left_unmatched: Vec::new(),
+            right_unmatched: Vec::new(),
+            matched_keys: vec![
+                MatchedKeyEntry {
+                    display_value: "US".into(),
+                    key_values: vec!["US".into()],
+                    left_rows: 1,
+                    right_rows: 2,
+                    output_rows: 2,
+                },
+                MatchedKeyEntry {
+                    display_value: "FR".into(),
+                    key_values: vec!["FR".into()],
+                    left_rows: 1,
+                    right_rows: 1,
+                    output_rows: 1,
+                },
+            ],
+            top_duplicate_keys: vec![DuplicateKeyEntry {
+                display_value: "US".into(),
+                key_values: vec!["US".into()],
+                multiplicity: 2,
+                other_side_rows: 1,
+                extra_rows: 1,
+            }],
+            normalise_recovery_rows: 0,
+            is_custom_condition: false,
+        });
+
+        // Clicking duplicated key 'US' stays on DuplicateKeys.
+        state.active_tab = JoinGridTab::DuplicateKeys;
+        apply_key_filter_toggle(
+            &mut state,
+            Some(KeyFilter {
+                side: CleanSide::Left,
+                value: Some("US".into()),
+                key_values: vec!["US".into()],
+                matched: true,
+            }),
+        );
+        assert_eq!(state.active_tab, JoinGridTab::DuplicateKeys);
+        assert!(build_subgrid_key_filter_where(&state).is_some());
+
+        // Clicking 1:1 matched key 'FR' leaves DuplicateKeys for Matched.
+        apply_key_filter_toggle(
+            &mut state,
+            Some(KeyFilter {
+                side: CleanSide::Left,
+                value: Some("FR".into()),
+                key_values: vec!["FR".into()],
+                matched: true,
+            }),
+        );
+        assert_eq!(state.active_tab, JoinGridTab::Matched);
+        assert!(build_subgrid_key_filter_where(&state).is_some());
     }
 }
