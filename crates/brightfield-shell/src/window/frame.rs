@@ -2554,9 +2554,15 @@ impl MeridianApp {
         // raised there hangs until something kills it. Without a dialog the
         // ask is still taken and counted, so a headless test can assert that
         // Cmd+O, the palette or the door's Open asked.
-        // The export's save dialog, on the same terms as the picker below it.
-        if let Some(picture) = self.picture_to_save.take() {
-            if self.dialogs_allowed {
+        // The export's save dialog, on the same terms as the picker below it,
+        // once the frames that clear the menu that asked for it are drawn
+        // (`SAVE_DIALOG_WAIT_FRAMES`).
+        if let Some(mut picture) = self.picture_to_save.take() {
+            if picture.wait > 0 {
+                picture.wait -= 1;
+                self.picture_to_save = Some(picture);
+                ctx.request_repaint();
+            } else if self.dialogs_allowed {
                 if let Some(path) = crate::chart_picture::ask_save_path(
                     picture.dir.as_deref(),
                     &format!("{}.png", picture.stem),
@@ -2565,8 +2571,12 @@ impl MeridianApp {
                 }
             }
         }
-        if let Some(rows) = self.rows_to_save.take() {
-            if self.dialogs_allowed {
+        if let Some(mut rows) = self.rows_to_save.take() {
+            if rows.wait > 0 {
+                rows.wait -= 1;
+                self.rows_to_save = Some(rows);
+                ctx.request_repaint();
+            } else if self.dialogs_allowed {
                 let (title, filter, ext) = match rows.format {
                     crate::export::DataFormat::Xlsx => {
                         ("Save table as Excel", "Excel workbook", ["xlsx"].as_slice())

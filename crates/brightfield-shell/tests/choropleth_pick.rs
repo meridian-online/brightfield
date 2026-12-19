@@ -157,6 +157,89 @@ fn picking_the_map_joins_the_countries_and_a_save_keeps_the_chart_and_its_join()
     );
 }
 
+/// A map renamed and exported as a picture is offered under its own name, and
+/// the picture holds its heading and its colour legend at a balanced shape: the
+/// space a portrait pane leaves above and below a map is not handed over.
+#[test]
+fn a_named_maps_picture_has_its_title_and_legend_and_not_the_panes_empty_space() {
+    let (mut win, at) = drafted("picture");
+    pick(&mut win, at);
+    let ctx = win.ctx.clone();
+    let name = "returned_orders_by_country";
+    win.app
+        .rename_chart(&ctx, name)
+        .unwrap_or_else(|why| panic!("the draft was not renamed: {why}"));
+    win.settle();
+    let exports = scenes::scratch().join(format!("map-picture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&exports);
+    let held = std::mem::replace(
+        &mut win.app,
+        brightfield_shell::window::MeridianApp::headless(
+            brightfield_shell::window::Boot::empty(),
+            brightfield_shell::design::Mode::Light,
+        ),
+    );
+    win.app = held.exporting_files_to(exports.clone());
+    win.settle();
+
+    let (rect, band, title, (top, bottom)) = {
+        let plot = &win.app.chart_doc().composed.plots[0];
+        (
+            plot.rect,
+            plot.legend_right
+                .expect("the map draws its colour legend at its right"),
+            plot.title_box
+                .unwrap_or_else(|| panic!("the map draws no heading: {}", win.said())),
+            brightfield_shell::legend::map_span(&plot.scales).expect("the map has rows it spans"),
+        )
+    };
+    // The fixture's point: the map's box is taller than the map, as a pane
+    // beside the grid gives it, so the picture has empty space to leave out.
+    let empty = rect.height - (bottom - top);
+    assert!(
+        empty > 0.4 * rect.height,
+        "fixture check: the map {top}..{bottom} fills most of its {}-point box",
+        rect.height
+    );
+    let (box_w, box_h) = (band.x + band.width - rect.x, rect.height);
+
+    win.choose("export-chart-picture");
+    let path = exports.join(format!("{name}.png"));
+    let picture = image::open(&path)
+        .unwrap_or_else(|e| panic!("no {} was written: {e} {}", path.display(), win.said()))
+        .to_rgba8();
+    let (w, h) = picture.dimensions();
+    let scale = f64::from(brightfield_shell::chart_picture::PICTURE_SCALE);
+    assert!(
+        f64::from(h) < 0.75 * box_h * scale,
+        "the picture {w}x{h} keeps the empty space of its {box_w}x{box_h}-point box"
+    );
+    assert!(
+        w > h,
+        "a world map's picture is wider than it is tall, not {w}x{h}"
+    );
+    // The legend's ink is in the picture: the band's columns hold more than
+    // the page's background.
+    let ground = *picture.get_pixel(0, 0);
+    let band_x0 = ((band.x - rect.x) * scale) as u32;
+    let inked = (band_x0..w)
+        .flat_map(|x| (0..h).map(move |y| (x, y)))
+        .filter(|&(x, y)| *picture.get_pixel(x, y) != ground)
+        .count();
+    assert!(
+        inked > 200,
+        "the picture's legend band is empty ({inked} pixels)"
+    );
+    // So is the heading's: the rows above the map, which start no further
+    // down than the heading's foot and the gap under it, hold ink.
+    let heading = ((title.y1 - rect.y) * scale).ceil() as u32
+        + (f64::from(brightfield_shell::chart_picture::MAP_PICTURE_GAP) * scale) as u32;
+    assert!(
+        (0..heading.min(h)).any(|y| (0..w).any(|x| *picture.get_pixel(x, y) != ground)),
+        "the picture's first {heading} rows, where its heading is, are empty"
+    );
+}
+
 #[test]
 fn a_map_closed_without_saving_takes_its_countries_back() {
     let (mut win, at) = drafted("discard");

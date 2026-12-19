@@ -826,6 +826,14 @@ impl MarkRenderer for GeoRenderer {
                 && !channel_map.fill_reads_data()
                 && x_have.is_some()
                 && y_have.is_some();
+            // The box this layer frames the plot round, read once, and kept on
+            // the scales so the map's place in its box is known after the fit.
+            let bbox = (!behind_the_data && (!unprojected || !scales.navigated()))
+                .then(|| geo_projected_bbox(batch, projection))
+                .flatten();
+            if let Some(bbox) = bbox {
+                scales.widen_shape_frame(bbox);
+            }
             let fitted = if behind_the_data {
                 None
             } else if unprojected && scales.navigated() {
@@ -837,12 +845,12 @@ impl MarkRenderer for GeoRenderer {
                 let union = |(lo, hi): (f64, f64), have: Option<(f64, f64)>| {
                     have.map_or((lo, hi), |(a, b)| (lo.min(a), hi.max(b)))
                 };
-                geo_projected_bbox(batch, projection).map(|(u0, u1, v0, v1)| {
+                bbox.map(|(u0, u1, v0, v1)| {
                     let ((x0, x1), (y0, y1)) = (union((u0, u1), x_have), union((v0, v1), y_have));
                     (x0, x1, y0, y1)
                 })
             } else {
-                if let Some(bbox) = geo_projected_bbox(batch, projection) {
+                if let Some(bbox) = bbox {
                     let ((x0, x1), (y0, y1)) = aspect_fit_domains(bbox, x_range, y_range);
                     merge_linear_scale(scales, Channel::X, x0, x1, x_range);
                     merge_linear_scale(scales, Channel::Y, y0, y1, y_range);
