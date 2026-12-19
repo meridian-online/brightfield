@@ -486,8 +486,9 @@ pub fn canvas_pane_rects(body: egui::Rect, split: f32) -> CanvasPaneRects {
 ///
 /// A chart with no tile column to name it by, such as a new scatter, is called
 /// by `own`, the name it is or will be saved under, so its pane and the
-/// Outline's heading do not call two measures a map. Only a picture with
-/// neither, a shipped start, is called `Map`.
+/// Outline's heading do not call two measures a map
+/// (`a_new_scatter_is_headed_by_its_own_name_and_not_map`). A picture with
+/// neither, such as a shipped start, is called `Map`.
 pub(crate) fn map_pane_title(
     hero: Option<&crate::one_step::ColumnFacts>,
     mapping: Option<&ShelfChannels>,

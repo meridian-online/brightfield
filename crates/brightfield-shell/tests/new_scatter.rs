@@ -3,8 +3,8 @@
 //! Two measures that are not a coordinate pair are no map, so a scatter picked
 //! from the suggestion four-square starts with `regions: off`, drawing its dots
 //! and no outlines, and keeps the switch that turns them on. Its pane and the
-//! Outline's heading name the chart by the name it would be saved under, never
-//! `Map`, which is the name of a point map's pane.
+//! Outline's heading name the chart by the name it would be saved under, and
+//! not `Map`, which is the name of a point map's pane.
 //!
 //! The table is `airport_altitudes.csv`: an airport's name, its altitude and its
 //! latitude, eighty rows, which is past the fewest rows a plot finds regions
