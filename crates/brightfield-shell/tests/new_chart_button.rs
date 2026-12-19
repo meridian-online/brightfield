@@ -304,6 +304,38 @@ fn closing_the_draft_puts_the_edited_chart_back_still_edited() {
 }
 
 #[test]
+fn the_tables_own_work_stays_live_under_the_draft_and_after_it() {
+    let (mut win, _, _) = edited_chart("ncedited-work");
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: None,
+            order: Some("price".into()),
+        });
+    assert!(win.app.chart_doc().grid_view_unrecorded());
+    win.settle();
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(win.app.draft().is_some(), "no draft opened: {}", win.said());
+    assert!(
+        win.app.chart_doc().grid_view_unrecorded(),
+        "the draft dropped the table's grid view"
+    );
+    win.press("cmd-w");
+    win.settle();
+    assert!(win.app.draft().is_none(), "cmd-w left the draft open");
+    assert!(
+        win.app.chart_doc().grid_view_unrecorded(),
+        "the chart put back dropped the table's grid view"
+    );
+    assert_eq!(
+        win.app.chart_doc().unsaved_edits().len(),
+        1,
+        "the chart put back lost its edit"
+    );
+}
+
+#[test]
 fn new_chart_over_an_edit_versions_cannot_keep_stays_on_the_chart_and_says_why() {
     let (mut win, _, _) = edited_chart("ncedited-nostore");
     win.app.set_history(None);

@@ -23,13 +23,8 @@ use crate::four_square::{suggestions, Cell, FourSquare};
 use crate::node_activity::NodeActivity;
 
 use super::{
-    wire_columns, AssetId, CanvasHolds, Leaving, MeridianApp, Notification, NotificationId,
-    PaneKey, Severity, Toast, CHART,
+    wire_columns, AssetId, CanvasHolds, Leaving, MeridianApp, PaneKey, Severity, Toast, CHART,
 };
-
-/// The banner a draft raises when Versions cannot keep the work it would
-/// take the place of, the one switching views raises.
-const UNSAVED_BANNER: &str = "internal-move-unsaved";
 
 /// What is said when an unsaved map's countries could not all be taken back.
 pub(super) fn choropleth_kept_sentence(why: &str) -> String {
@@ -550,7 +545,11 @@ impl MeridianApp {
         let draft = self.charts.draft.take();
         let square = self.charts.four_square.take();
         let stash = self.charts.draft_stash.take();
+        // The draft is over the same table, so the table's work stays live
+        // under it rather than going with the replaced chart.
+        let work = self.charts.doc.take_protocol_work();
         self.open_chart(composed);
+        self.charts.doc.put_protocol_work(work);
         self.charts.draft = draft;
         self.charts.four_square = square;
         self.charts.draft_stash = stash;
@@ -607,7 +606,9 @@ impl MeridianApp {
         self.charts.four_square = None;
         self.charts.four_square_worker.withdraw();
         if let Some(stash) = self.charts.draft_stash.take() {
+            let work = self.charts.doc.take_protocol_work();
             self.charts.doc.unstash(stash);
+            self.charts.doc.put_protocol_work(work);
             self.wire_chart_columns();
         }
     }
@@ -650,30 +651,22 @@ impl MeridianApp {
     }
 
     /// **Keep the work a draft is about to replace in Versions**, as switching
-    /// views does: the chart document's and the YAML editor's work no file
-    /// holds is recorded as an unsaved version. The caller drops the editor's
-    /// buffer once the move that replaces the document has gone through.
-    /// Nothing is kept when there is no such work. When Versions cannot record it, the
-    /// "Could not keep unsaved edits in Versions" banner is raised, the work
-    /// stays held, and the answer is false.
+    /// views does: the chart's edits, a picked draft, and the YAML editor's
+    /// buffer, which the swap drops, are recorded as an unsaved version. The
+    /// table's own work (a grid view, kept statements, steps being removed)
+    /// stays live across the swap ([`crate::app::ChartDoc::take_protocol_work`])
+    /// and is not what this keeps. The caller drops the editor's buffer once the
+    /// swap has gone through. Nothing is kept when nothing would be dropped.
+    /// When Versions cannot record it, the banner switching views raises says
+    /// why, the work stays held, and the answer is false.
     fn keep_work_a_draft_replaces(&mut self) -> bool {
-        let banner = NotificationId::new(UNSAVED_BANNER);
-        if self.has_evictable_chart_or_editor_work() {
+        if self.charts.doc.has_unsaved_chart_edit() || self.editor_unsaved() {
             if let Err(why) = self.keep_unsaved_chart_and_editor() {
-                self.notifications.raise(
-                    Notification::new(
-                        banner,
-                        Severity::Warning,
-                        "Could not keep unsaved edits in Versions",
-                    )
-                    .body(format!(
-                        "{why} Save with Cmd+S or Step back before switching."
-                    )),
-                );
+                self.say_unsaved_not_kept(&why);
                 return false;
             }
         }
-        self.notifications.dismiss(banner);
+        self.unsaved_kept();
         true
     }
 

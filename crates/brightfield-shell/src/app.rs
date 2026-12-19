@@ -303,6 +303,23 @@ pub(crate) struct ChartStash {
     chart_moves: Vec<ExploratoryMove>,
 }
 
+/// **The work a document holds for the Protocol rather than for its chart**:
+/// the grid view not yet recorded, the statements kept from the palette, the
+/// steps being removed, and their Step back moves. It belongs to the table,
+/// not to the chart drawn over it, so [`ChartDoc::take_protocol_work`] and
+/// [`ChartDoc::put_protocol_work`] carry it across a draft's swap of the
+/// chart over the same table, which [`ChartDoc::open`] would otherwise clear.
+pub(crate) struct ProtocolWork {
+    grid_view: brightfield_engine::RowsView,
+    grid_condition_held: Option<String>,
+    views_are_steps: bool,
+    typed: Vec<crate::typed_sql::TypedStep>,
+    typed_stamps: Vec<u64>,
+    removing: Vec<(String, u64)>,
+    grid_view_stamp: u64,
+    moves: Vec<ExploratoryMove>,
+}
+
 /// What the grid's band reads while a `where` holds: the condition, the
 /// table's facts measured over the rows it keeps, and those rows' profiles.
 type GridRowsFacts = (
@@ -1330,6 +1347,49 @@ impl ChartDoc {
         self.plot_edit_undo = stash.plot_edit_undo;
         self.exploratory_moves = stash.chart_moves;
         self.wire_watch();
+    }
+
+    /// **Take out the work this document holds for the Protocol**, its grid
+    /// view, kept statements, steps being removed and their Step back moves,
+    /// to be put on the document that replaces this one over the same table
+    /// with [`Self::put_protocol_work`].
+    pub(crate) fn take_protocol_work(&mut self) -> ProtocolWork {
+        let (moves, chart_moves) = std::mem::take(&mut self.exploratory_moves)
+            .into_iter()
+            .partition(|mv| {
+                matches!(
+                    mv,
+                    ExploratoryMove::GridFilter { .. }
+                        | ExploratoryMove::GridSort { .. }
+                        | ExploratoryMove::KeptStep { .. }
+                )
+            });
+        self.exploratory_moves = chart_moves;
+        ProtocolWork {
+            grid_view: std::mem::take(&mut self.grid_view),
+            grid_condition_held: self.grid_condition_held.take(),
+            views_are_steps: self.views_are_steps,
+            typed: std::mem::take(&mut self.typed),
+            typed_stamps: std::mem::take(&mut self.typed_stamps),
+            removing: std::mem::take(&mut self.removing),
+            grid_view_stamp: self.grid_view_stamp,
+            moves,
+        }
+    }
+
+    /// **Put back the work [`Self::take_protocol_work`] took out**, after
+    /// [`Self::open`] or [`Self::unstash`] filled this document. Its Step back
+    /// moves go after the chart's own, so Step back peels the Protocol's work
+    /// first.
+    pub(crate) fn put_protocol_work(&mut self, work: ProtocolWork) {
+        self.grid_view = work.grid_view;
+        self.grid_condition_held = work.grid_condition_held;
+        self.views_are_steps = work.views_are_steps;
+        self.typed = work.typed;
+        self.typed_stamps = work.typed_stamps;
+        self.removing = work.removing;
+        self.grid_view_stamp = work.grid_view_stamp;
+        self.exploratory_moves.extend(work.moves);
     }
 
     /// Put a live, session-holding dashboard behind this document — the boot
