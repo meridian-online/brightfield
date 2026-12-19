@@ -293,6 +293,11 @@ pub enum SeamKind {
         /// Check query path as written in the manifest.
         model: String,
     },
+    /// A SQL measure step computing scalar summary metrics.
+    Measure {
+        /// Measure query path as written in the manifest.
+        model: String,
+    },
     /// An opaque-by-design shell step.
     Command,
     /// A step with none of op/sql/command (renders like command).
@@ -741,7 +746,7 @@ fn decode_step(
             model: model.clone(),
         }
     } else if let Some(model) = &step.measure {
-        SeamKind::Sql {
+        SeamKind::Measure {
             model: model.clone(),
         }
     } else if step.command.is_some() {
@@ -837,6 +842,10 @@ fn decode_step_from_reading(
         SeamKind::Op { name, version }
     } else if let Some(model) = &step.check {
         SeamKind::Check {
+            model: model.clone(),
+        }
+    } else if let Some(model) = &step.measure {
+        SeamKind::Measure {
             model: model.clone(),
         }
     } else if let Some(model) = sql_model {
@@ -1594,7 +1603,9 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
             let (class, detail) =
                 tagged(error).unwrap_or((Degradation::ModelUnavailable, error.as_str()));
             let model = match &ir.seam.kind {
-                SeamKind::Sql { model } | SeamKind::Check { model } => model.clone(),
+                SeamKind::Sql { model }
+                | SeamKind::Check { model }
+                | SeamKind::Measure { model } => model.clone(),
                 _ => String::new(),
             };
             let chip = b.ensure_node(AssetNode {

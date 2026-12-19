@@ -761,6 +761,7 @@ fn step_kind_name(graph: &AssetGraph, step: &StepId) -> Option<String> {
         Some(SeamKind::Op { name, .. }) => Some(name.clone()),
         Some(SeamKind::Sql { .. }) => Some("sql".to_string()),
         Some(SeamKind::Check { .. }) => Some("check".to_string()),
+        Some(SeamKind::Measure { .. }) => Some("measure".to_string()),
         Some(SeamKind::Command | SeamKind::Opaque) | None => None,
     }
 }
@@ -772,6 +773,7 @@ pub(super) fn seam_kind_word(graph: &AssetGraph, step: &StepId) -> &'static str 
         Some(SeamKind::Op { .. }) => "op",
         Some(SeamKind::Sql { .. }) => "sql",
         Some(SeamKind::Check { .. }) => "check",
+        Some(SeamKind::Measure { .. }) => "measure",
         Some(SeamKind::Command) => "command",
         Some(SeamKind::Opaque) | None => "?",
     }
@@ -788,6 +790,7 @@ pub(super) fn synth_sheet_rows(graph: &AssetGraph) -> Vec<StepRow> {
                 SeamKind::Op { name, .. } => ("op", name.clone()),
                 SeamKind::Sql { model } => ("sql", model.clone()),
                 SeamKind::Check { model } => ("check", model.clone()),
+                SeamKind::Measure { model } => ("measure", model.clone()),
                 SeamKind::Command => ("command", String::new()),
                 SeamKind::Opaque => ("?", String::new()),
             };

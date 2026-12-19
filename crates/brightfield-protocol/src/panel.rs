@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::contract::{SkipReason, StepState};
 use crate::contract_graph::{AssetMeta, SeamStatus, StepView};
-use crate::graph::{AssetGraph, AssetId, AssetKind, StepId};
+use crate::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 
 /// One row of the outline tree — an asset placed in topological order, or a
 /// column listed beneath the asset that carries it.
@@ -307,6 +307,95 @@ pub fn inspector_for(
     }
 }
 
+/// The inspector facts for one selected step, derived from the graph seam,
+/// linked assets, and (when a run exists) contract step detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepFacts {
+    /// The manifest step name.
+    pub step: StepId,
+    /// Step class tag: `"sql"`, `"op"`, `"check"`, `"measure"`, `"command"`, or `"opaque"`.
+    pub kind: &'static str,
+    /// Why the step is in the Protocol, as its author wrote it.
+    pub reason: Option<String>,
+    /// `name@version` for `Op`, model path for `Sql`/`Check`/`Measure`, `None` otherwise.
+    pub transform: Option<String>,
+    /// Execution status of the step (`NotRun` offline).
+    pub status: SeamStatus,
+    /// Recorded terminal state from the run contract (`None` offline).
+    pub step_state: Option<StepState>,
+    /// Typed skip reason from the run contract, when recorded.
+    pub skip_reason: Option<SkipReason>,
+    /// Whether this step is marked stale by the caller (e.g. pending edits).
+    pub stale: bool,
+    /// All assets read by this step, as `(AssetId, label)` pairs in deterministic order.
+    pub reads: Vec<(AssetId, String)>,
+    /// All assets written by this step, as `(AssetId, label)` pairs in deterministic order.
+    pub writes: Vec<(AssetId, String)>,
+}
+
+/// Derive [`StepFacts`] for `step` from `graph` and optional run-contract maps.
+///
+/// Works offline with empty `statuses` and `steps`. Returns `None` when `step`
+/// is not present in `graph.seams`.
+#[must_use]
+pub fn step_facts_for(
+    graph: &AssetGraph,
+    statuses: &BTreeMap<StepId, SeamStatus>,
+    steps: &BTreeMap<StepId, StepView>,
+    stale: bool,
+    step: &StepId,
+) -> Option<StepFacts> {
+    let seam = graph.seams.get(step)?;
+    let (kind, transform) = match &seam.kind {
+        SeamKind::Op { name, version } => ("op", Some(format!("{name}@{version}"))),
+        SeamKind::Sql { model } => ("sql", Some(model.clone())),
+        SeamKind::Check { model } => ("check", Some(model.clone())),
+        SeamKind::Measure { model } => ("measure", Some(model.clone())),
+        SeamKind::Command => ("command", None),
+        SeamKind::Opaque => ("opaque", None),
+    };
+    let step_view = steps.get(step);
+    let mut reads_map: BTreeMap<AssetId, String> = BTreeMap::new();
+    let mut writes_map: BTreeMap<AssetId, String> = BTreeMap::new();
+    for edge in &graph.edges {
+        if edge.via.as_deref() != Some(step.as_str()) {
+            continue;
+        }
+        if let Some(node) = graph.nodes.get(&edge.from) {
+            reads_map.insert(node.id.clone(), node.label.clone());
+        }
+        if let Some(node) = graph.nodes.get(&edge.to) {
+            if node.kind != AssetKind::Source {
+                writes_map.insert(node.id.clone(), node.label.clone());
+            }
+        }
+    }
+    if let Some(view) = step_view {
+        for id in &view.reads {
+            if let Some(node) = graph.nodes.get(id) {
+                reads_map.insert(node.id.clone(), node.label.clone());
+            }
+        }
+    }
+    for node in graph.nodes.values() {
+        if node.step.as_deref() == Some(step.as_str()) && node.kind != AssetKind::Source {
+            writes_map.insert(node.id.clone(), node.label.clone());
+        }
+    }
+    Some(StepFacts {
+        step: seam.step.clone(),
+        kind,
+        reason: seam.description.clone(),
+        transform,
+        status: statuses.get(step).copied().unwrap_or(SeamStatus::NotRun),
+        step_state: step_view.map(|s| s.state),
+        skip_reason: step_view.and_then(StepView::skip_reason_kind),
+        stale,
+        reads: reads_map.into_iter().collect(),
+        writes: writes_map.into_iter().collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,5 +530,173 @@ mod tests {
         // surface to label with, never re-derived.
         assert_eq!(facts.step_state, Some(StepState::Success));
         assert_eq!(facts.skip_reason, None);
+    }
+
+    #[test]
+    fn step_facts_covers_offline_measure_sql_op_reads_writes_and_transform() {
+        let yaml = r"
+name: p
+steps:
+  - name: fetch_data
+    op: http_fetch@1
+    description: '  Download input  '
+    with: { url: 'https://example.org/data.csv', out: build/data.csv }
+  - name: build_orders
+    sql: models/orders.sql
+    depends_on: [build/data.csv]
+  - name: order_metrics
+    measure: measures/m.sql
+    depends_on: [orders]
+";
+        let manifest = parse_manifest_str(yaml).expect("parse");
+        let sources: BTreeMap<StepId, Result<String, String>> = [
+            (
+                "build_orders".to_string(),
+                Ok(
+                    "CREATE TABLE orders AS SELECT 1 AS id FROM read_csv('build/data.csv');"
+                        .to_string(),
+                ),
+            ),
+            (
+                "order_metrics".to_string(),
+                Ok("SELECT COUNT(*) AS n FROM orders;".to_string()),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let graph = build_graph(&manifest, &sources);
+        assert!(matches!(
+            graph.seams.get("order_metrics").map(|s| &s.kind),
+            Some(crate::graph::SeamKind::Measure { model }) if model == "measures/m.sql"
+        ));
+
+        let empty_statuses = BTreeMap::new();
+        let empty_steps = BTreeMap::new();
+
+        // Offline: Measure, Sql, and Op all populate cleanly with empty maps.
+        let measure_offline = step_facts_for(
+            &graph,
+            &empty_statuses,
+            &empty_steps,
+            false,
+            &"order_metrics".to_string(),
+        )
+        .expect("measure step facts offline");
+        assert_eq!(measure_offline.step, "order_metrics");
+        assert_eq!(measure_offline.kind, "measure");
+        assert_eq!(measure_offline.transform.as_deref(), Some("measures/m.sql"));
+        assert_eq!(measure_offline.status, SeamStatus::NotRun);
+        assert_eq!(measure_offline.step_state, None);
+        assert_eq!(measure_offline.skip_reason, None);
+        assert!(!measure_offline.stale);
+        // Targetless SELECT statements in `build_graph` emit no asset node or
+        // edge, so offline `measure:` steps have empty reads/writes until a run
+        // contract records `consumed_by` in `StepView::reads`.
+        assert!(measure_offline.reads.is_empty());
+        assert!(measure_offline.writes.is_empty());
+
+        let sql_offline = step_facts_for(
+            &graph,
+            &empty_statuses,
+            &empty_steps,
+            true,
+            &"build_orders".to_string(),
+        )
+        .expect("sql step facts offline");
+        assert_eq!(sql_offline.kind, "sql");
+        assert_eq!(sql_offline.transform.as_deref(), Some("models/orders.sql"));
+        assert_ne!(sql_offline.transform.as_deref(), Some("SQL model"));
+        assert!(sql_offline.stale);
+        assert_eq!(
+            sql_offline.reads,
+            vec![(
+                "file.p.build/data.csv".to_string(),
+                "build/data.csv".to_string()
+            )]
+        );
+        assert_eq!(
+            sql_offline.writes,
+            vec![("asset.p.orders".to_string(), "orders".to_string())]
+        );
+
+        let op_offline = step_facts_for(
+            &graph,
+            &empty_statuses,
+            &empty_steps,
+            false,
+            &"fetch_data".to_string(),
+        )
+        .expect("op step facts offline");
+        assert_eq!(op_offline.kind, "op");
+        assert_eq!(op_offline.transform.as_deref(), Some("http_fetch@1"));
+        assert_eq!(op_offline.reason.as_deref(), Some("Download input"));
+        assert_eq!(
+            op_offline.reads,
+            vec![(
+                "source.p.https://example.org/data.csv".to_string(),
+                "example.org".to_string()
+            )]
+        );
+        assert_eq!(
+            op_offline.writes,
+            vec![(
+                "file.p.build/data.csv".to_string(),
+                "build/data.csv".to_string()
+            )]
+        );
+
+        // Post-run: build a real ContractView so `contract_graph::seam_kind`
+        // maps `StepKind::Measure` to `SeamKind::Measure`, and `StepView::reads`
+        // supplies the measured table.
+        let contract_json = r#"{
+            "contract_version": "b5/1",
+            "run": { "run_id": "r1", "protocol": { "name": "p" }, "outcome": "success" },
+            "assets": [
+                { "id": "table:orders", "kind": "table", "name": "orders",
+                  "produced_by": "build_orders", "consumed_by": ["order_metrics"] }
+            ],
+            "steps": [
+                { "name": "build_orders", "kind": "sql",
+                  "sql": { "model_path": "models/orders.sql" },
+                  "status": { "state": "success" } },
+                { "name": "order_metrics", "kind": "measure",
+                  "sql": { "model_path": "measures/m.sql" },
+                  "status": { "state": "skipped", "skip_reason": "precondition_fresh" } }
+            ]
+        }"#;
+        let view = crate::contract_graph::build_contract_view(
+            &crate::contract::parse_contract(contract_json.as_bytes()).expect("contract parses"),
+        );
+        let run_statuses = view.seam_statuses();
+        let measure_run = step_facts_for(
+            &view.graph,
+            &run_statuses,
+            &view.steps,
+            true,
+            &"order_metrics".to_string(),
+        )
+        .expect("measure step facts post-run");
+        assert_eq!(measure_run.kind, "measure");
+        assert_eq!(measure_run.transform.as_deref(), Some("measures/m.sql"));
+        assert_eq!(measure_run.status, SeamStatus::Skipped);
+        assert_eq!(measure_run.step_state, Some(StepState::Skipped));
+        assert_eq!(measure_run.skip_reason, Some(SkipReason::PreconditionFresh));
+        assert!(measure_run.stale);
+        assert_eq!(
+            measure_run.reads,
+            vec![("asset.p.orders".to_string(), "orders".to_string())]
+        );
+
+        // Unknown step returns None.
+        assert_eq!(
+            step_facts_for(
+                &graph,
+                &empty_statuses,
+                &empty_steps,
+                false,
+                &"missing".to_string(),
+            ),
+            None
+        );
     }
 }

@@ -781,6 +781,25 @@ pub fn record_sql(runner: &Runner, dir: &Path, sql: &str, name: &str) -> Result<
     }
 }
 
+/// Rewrite the SQL model file for an existing `sql:`, `check:`, or `measure:`
+/// step named `step` in the Protocol in `dir`, as `arc sql rewrite` writes it.
+/// arc runs nothing.
+///
+/// # Errors
+///
+/// arc's stderr without its `error: ` prefix when it refuses (with the folder
+/// untouched), or why the runner could not be started.
+pub fn rewrite_sql(runner: &Runner, dir: &Path, step: &str, sql: &str) -> Result<String, String> {
+    // No `--dir`, for the reason `record` gives. The statement follows `--`,
+    // so text that opens with `-` is not read as a flag.
+    let out = arc_with_args(runner, dir, &["sql", "rewrite", "--step", step, "--", sql]);
+    if out.succeeded {
+        Ok(out.stdout.trim().to_string())
+    } else {
+        Err(refusal(&out.stderr))
+    }
+}
+
 /// Record an operator step (`op: <op_ref>`) named `name` with `with:` JSON into
 /// the Protocol in `dir` through `arc operator record`. Runs nothing.
 ///
