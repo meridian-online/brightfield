@@ -257,6 +257,15 @@ pub enum Effect {
     Close,
 }
 
+/// Widget rects recorded while drawing [`Organise`], for end-to-end pointer tests.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OrganiseDrawn {
+    /// Where each row's `Inspect profile` button was laid out, in row order.
+    pub inspect_buttons: Vec<egui::Rect>,
+    /// Where the inline builder's `Add` button was laid out, when present.
+    pub add_button: Option<egui::Rect>,
+}
+
 /// The organise sheet: its rows, the cursor among them, and the inline `+ Add join` builder.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Organise {
@@ -269,6 +278,8 @@ pub struct Organise {
     pub builder: Option<OrganiseBuilder>,
     /// Protocol folder for live overlap sampling in the inline builder, when open over a run.
     pub protocol_dir: Option<PathBuf>,
+    /// Button geometry drawn on the last frame.
+    pub drawn: OrganiseDrawn,
 }
 
 impl Organise {
@@ -329,6 +340,7 @@ impl Organise {
             cursor: 0,
             builder,
             protocol_dir: dir.map(Path::to_path_buf),
+            drawn: OrganiseDrawn::default(),
         })
     }
 
@@ -392,7 +404,8 @@ impl Organise {
 
     /// The edits that turn the model's joins into the sheet's, in row order: Keep for each row
     /// ticked since it opened, Drop for each unticked.
-    fn changes(&self) -> Vec<ModelAction> {
+    #[must_use]
+    pub fn changes(&self) -> Vec<ModelAction> {
         self.rows
             .iter()
             .filter_map(|r| match (r.was_kept, r.kept) {

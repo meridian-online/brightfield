@@ -506,6 +506,15 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// The organise sheet's drawn button geometry while it is open: a test hook.
+    #[must_use]
+    pub fn organise_joins_drawn(&self) -> Option<&crate::organise_joins::OrganiseDrawn> {
+        match &self.overlay {
+            Some(Overlay::OrganiseJoins(sheet)) => Some(&sheet.drawn),
+            _ => None,
+        }
+    }
+
     /// The organise sheet's rows while it is open, each as it reads and whether it is ticked: a
     /// test hook.
     #[must_use]

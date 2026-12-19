@@ -33,6 +33,8 @@ pub fn show(ui: &mut egui::Ui, sheet: &mut Organise, mode: Mode) -> Effect {
     let t = ui.tokens();
     let mut clicked: Option<usize> = None;
     let mut action_effect = Effect::None;
+    let mut inspect_buttons = Vec::with_capacity(sheet.rows.len());
+    let mut add_button = None;
 
     if sheet.rows.is_empty() {
         ui.label(
@@ -49,6 +51,7 @@ pub fn show(ui: &mut egui::Ui, sheet: &mut Organise, mode: Mode) -> Effect {
                 for (at, row) in sheet.rows.iter().enumerate() {
                     let word = if row.kept { "kept" } else { "proposed" };
                     let mut inspect_clicked = false;
+                    let mut inspect_rect = egui::Rect::NOTHING;
                     let drawn_row =
                         list_row(
                             ui,
@@ -95,16 +98,17 @@ pub fn show(ui: &mut egui::Ui, sheet: &mut Organise, mode: Mode) -> Effect {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui
-                                            .add(egui::Button::new("Inspect profile").small())
-                                            .clicked()
-                                        {
+                                        let resp =
+                                            ui.add(egui::Button::new("Inspect profile").small());
+                                        inspect_rect = resp.rect;
+                                        if resp.clicked() {
                                             inspect_clicked = true;
                                         }
                                     },
                                 );
                             },
                         );
+                    inspect_buttons.push(inspect_rect);
                     if inspect_clicked {
                         action_effect = sheet.inspect(at);
                     } else if drawn_row.clicked() {
@@ -126,11 +130,14 @@ pub fn show(ui: &mut egui::Ui, sheet: &mut Organise, mode: Mode) -> Effect {
         ui.add_space(t.section_gap);
         ui.separator();
         ui.add_space(spacing::SPACE_1);
-        let added = draw_builder(ui, builder, dir, mode);
+        let (added, add_rect) = draw_builder(ui, builder, dir, mode);
+        add_button = Some(add_rect);
         if added != Effect::None && action_effect == Effect::None {
             action_effect = added;
         }
     }
+    sheet.drawn.inspect_buttons = inspect_buttons;
+    sheet.drawn.add_button = add_button;
 
     ui.add_space(t.section_gap);
     ui.label(
@@ -153,7 +160,7 @@ fn draw_builder(
     builder: &mut OrganiseBuilder,
     dir: Option<&std::path::Path>,
     mode: Mode,
-) -> Effect {
+) -> (Effect, egui::Rect) {
     let sem = semantic(mode.is_dark());
     ui.label(
         egui::RichText::new("+ Add join")
@@ -163,6 +170,7 @@ fn draw_builder(
     ui.add_space(spacing::SPACE_1);
 
     let mut effect = Effect::None;
+    let mut add_rect = egui::Rect::NOTHING;
     let all_tables: Vec<String> = builder.tables.iter().map(|(t, _)| t.clone()).collect();
     let to_tables: Vec<String> = builder
         .to_table_choices()
@@ -226,17 +234,24 @@ fn draw_builder(
             } else {
                 sem.text.muted
             };
+            let formatted = crate::model_pane::format_overlap_pct(pct, pct >= 100.0);
             ui.label(
-                egui::RichText::new(format!("{pct:.0}% overlap"))
+                egui::RichText::new(format!("{formatted} overlap"))
                     .small()
                     .color(to_color32(ink)),
             );
         }
-        if ui.button("Add").clicked() && builder.can_submit() {
+        let add_resp = ui.button("Add");
+        add_rect = add_resp.rect;
+        if add_resp.clicked() && builder.can_submit() {
             effect = builder.submit();
         }
     });
 
+    let changed = next_from_table != builder.from_table
+        || next_to_table != builder.to_table
+        || next_from_col != builder.from_col
+        || next_to_col != builder.to_col;
     if next_from_table != builder.from_table {
         builder.set_from_table(next_from_table);
     } else if next_to_table != builder.to_table {
@@ -249,10 +264,13 @@ fn draw_builder(
             builder.set_to_col(next_to_col);
         }
     }
-    if let Some(d) = dir {
-        builder.refresh_overlap(d);
+    if changed {
+        if let Some(d) = dir {
+            builder.refresh_overlap(d);
+        }
+        ui.ctx().request_repaint();
     }
-    effect
+    (effect, add_rect)
 }
 
 /// Answer the frame's keystrokes, in the order they were pressed, and take each one answered out

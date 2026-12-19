@@ -984,14 +984,21 @@ impl ModelPane {
         });
         let default_keys = match prefill {
             Some((Some(fc), Some(tc))) => Some((Some(fc), Some(tc))),
-            Some((fc, tc)) => {
-                let sampled = target
+            Some((Some(fc), None)) => {
+                let sampled_partner = target
                     .as_deref()
-                    .and_then(|t| self.sample_best_join_keys(from, t));
-                let (sf, st) = sampled.unzip();
-                Some((fc.or(sf), tc.or(st)))
+                    .and_then(|t| self.sample_best_join_keys(from, t))
+                    .and_then(|(sf, st)| (sf == fc).then_some(st));
+                Some((Some(fc), sampled_partner))
             }
-            None => target
+            Some((None, Some(tc))) => {
+                let sampled_partner = target
+                    .as_deref()
+                    .and_then(|t| self.sample_best_join_keys(from, t))
+                    .and_then(|(sf, st)| (st == tc).then_some(sf));
+                Some((sampled_partner, Some(tc)))
+            }
+            Some((None, None)) | None => target
                 .as_deref()
                 .and_then(|t| self.sample_best_join_keys(from, t))
                 .map(|(fc, tc)| (Some(fc), Some(tc))),
@@ -1800,7 +1807,7 @@ impl ModelPane {
 
                 // Start a drag before updating hover, so a port visible on press still hit-tests
                 // cleanly on the first drag motion frame.
-                if response.drag_started() {
+                if response.drag_started_by(egui::PointerButton::Primary) {
                     if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                         let local = origin - rect.min;
                         match hit_at(origin, &next_hover, None) {
@@ -2179,7 +2186,9 @@ impl ModelPane {
                             primary
                         };
                         let ink = if lit { base_ink } else { dimmed };
-                        let clipped = ui.painter().with_clip_rect(click_rect);
+                        let clipped = ui
+                            .painter()
+                            .with_clip_rect(ui.clip_rect().intersect(click_rect));
                         clipped.text(
                             egui::pos2(rect.left() + spacing::SPACE_2, rect.center().y),
                             egui::Align2::LEFT_CENTER,
@@ -2317,7 +2326,9 @@ impl ModelPane {
                     } else {
                         0.0
                     };
-                    let clipped = ui.painter().with_clip_rect(click_rect);
+                    let clipped = ui
+                        .painter()
+                        .with_clip_rect(ui.clip_rect().intersect(click_rect));
                     clipped.text(
                         egui::pos2(
                             rect.left() + gutter + spacing::SPACE_2 + indent,
@@ -2387,6 +2398,23 @@ impl ModelPane {
     }
 }
 
+/// Format a percentage (`0.0..=100.0`) using the same rounding rule as diagram edge pills:
+/// incomplete matches (`!complete`) cap at `99.9%` rather than falsely rounding up to `100%`.
+#[must_use]
+pub(crate) fn format_overlap_pct(pct: f64, complete: bool) -> String {
+    let clamped = pct.clamp(0.0, 100.0);
+    let rounded = if complete {
+        (clamped * 10.0).round() / 10.0
+    } else {
+        ((clamped * 10.0).round() / 10.0).min(99.9)
+    };
+    if (rounded - rounded.round()).abs() < 0.05 {
+        format!("{rounded:.0}%")
+    } else {
+        format!("{rounded:.1}%")
+    }
+}
+
 /// Format a relationship's measured match percentage using the same rounding rule as diagram edge
 /// pills: never falsely rounds up to `100%` when orphans exist or `value_overlap < 1.0`.
 #[must_use]
@@ -2398,16 +2426,7 @@ pub(crate) fn format_relationship_match_pct(r: &brightfield_ossie::Relationship)
     }
     let pct = (r.meta.evidence.value_overlap * 100.0).clamp(0.0, 100.0);
     let complete = r.meta.evidence.value_overlap >= 1.0 && r.meta.evidence.orphans == 0;
-    let rounded = if complete {
-        (pct * 10.0).round() / 10.0
-    } else {
-        ((pct * 10.0).round() / 10.0).min(99.9)
-    };
-    if (rounded - rounded.round()).abs() < 0.05 {
-        Some(format!("{rounded:.0}%"))
-    } else {
-        Some(format!("{rounded:.1}%"))
-    }
+    Some(format_overlap_pct(pct, complete))
 }
 
 /// One join row's text in the List view's `Joins (N)` section.
@@ -2937,5 +2956,14 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_overlap_pct_caps_incomplete_values_below_hundred() {
+        assert_eq!(format_overlap_pct(99.8, false), "99.8%");
+        assert_eq!(format_overlap_pct(99.96, false), "99.9%");
+        assert_eq!(format_overlap_pct(100.0, false), "99.9%");
+        assert_eq!(format_overlap_pct(100.0, true), "100%");
+        assert_eq!(format_overlap_pct(0.0, false), "0%");
     }
 }

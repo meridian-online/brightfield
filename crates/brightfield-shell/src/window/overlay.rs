@@ -941,9 +941,17 @@ impl MeridianApp {
                         to,
                         to_col,
                     } => {
+                        let pending = sheet.changes();
+                        if !pending.is_empty() {
+                            organise_apply = Some(pending);
+                        }
                         organise_add_join = Some((from, from_col, to, to_col));
                     }
                     crate::organise_joins::Effect::InspectProfile(rel) => {
+                        let pending = sheet.changes();
+                        if !pending.is_empty() {
+                            organise_apply = Some(pending);
+                        }
                         organise_inspect = Some(rel);
                     }
                     crate::organise_joins::Effect::None | crate::organise_joins::Effect::Close => {}

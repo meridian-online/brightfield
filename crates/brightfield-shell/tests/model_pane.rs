@@ -1029,10 +1029,141 @@ fn sample_best_join_keys_prefers_overlapping_key_over_same_name_trap() {
         sources: brightfield_engine::sources::SourceSet::default(),
         profiles: Vec::new(),
     };
-    let pane = ModelPane::open(protocol, runner()).expect("open model pane");
+    let mut pane = ModelPane::open(protocol, runner()).expect("open model pane");
     assert_eq!(
         pane.sample_best_join_keys("orders", "countries"),
         Some(("country_code".into(), "iso2".into())),
         "overlap-aware ranker must choose country_code = iso2 over zero-overlap name = name"
+    );
+
+    // Clicking a pinned column `+` port on `orders.name` must NOT splice `countries.iso2` from the
+    // unrelated sampled pair (`country_code`, `iso2`); it falls back cleanly to exact-name `name`.
+    use brightfield_render::model_scene::{card_port_point, PortSide};
+    use brightfield_shell::model_inspector::ModelPicker;
+
+    let ctx = egui::Context::default();
+    let step = |pane: &mut ModelPane, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| pane.ui(ui, Mode::Light));
+    };
+    step(&mut pane, Vec::new());
+    let origin = pane.drawn().diagram.expect("diagram laid out").min;
+    let orders = pane
+        .layout()
+        .cards
+        .iter()
+        .find(|c| c.dataset == "orders")
+        .expect("orders card")
+        .clone();
+
+    let (nx, ny) = card_port_point(&orders, Some("name"), PortSide::Right);
+    let name_mid = origin + egui::vec2((orders.x + orders.width / 2.0) as f32, ny as f32);
+    let name_port = origin + egui::vec2(nx as f32, ny as f32);
+    step(&mut pane, vec![egui::Event::PointerMoved(name_mid)]);
+    step(
+        &mut pane,
+        vec![
+            egui::Event::PointerMoved(name_port),
+            button(name_port, true),
+        ],
+    );
+    step(&mut pane, vec![button(name_port, false)]);
+    let Some(ModelPicker::AddJoin {
+        from,
+        to,
+        from_column,
+        to_column,
+        ..
+    }) = pane.picker().cloned()
+    else {
+        panic!("clicking orders.name port should open AddJoin picker");
+    };
+    assert_eq!(
+        (
+            from.as_str(),
+            from_column.as_str(),
+            to.as_str(),
+            to_column.as_str()
+        ),
+        ("orders", "name", "countries", "name"),
+        "pinned orders.name port must not splice unrelated sampled partner iso2"
+    );
+
+    // Conversely, clicking `orders.country_code` port matches the sampled left column and adopts `iso2`.
+    // Re-read the diagram origin after the status line appeared above the view.
+    step(&mut pane, Vec::new());
+    let origin = pane.drawn().diagram.expect("diagram laid out").min;
+    let (cx, cy) = card_port_point(&orders, Some("country_code"), PortSide::Right);
+    let code_mid = origin + egui::vec2((orders.x + orders.width / 2.0) as f32, cy as f32);
+    let code_port = origin + egui::vec2(cx as f32, cy as f32);
+    step(&mut pane, vec![egui::Event::PointerMoved(code_mid)]);
+    step(
+        &mut pane,
+        vec![
+            egui::Event::PointerMoved(code_port),
+            button(code_port, true),
+        ],
+    );
+    step(&mut pane, vec![button(code_port, false)]);
+    let Some(ModelPicker::AddJoin {
+        from_column,
+        to_column,
+        ..
+    }) = pane.picker().cloned()
+    else {
+        panic!("clicking orders.country_code port should open AddJoin picker");
+    };
+    assert_eq!(
+        (from_column.as_str(), to_column.as_str()),
+        ("country_code", "iso2"),
+        "pinned orders.country_code port adopts its matching sampled partner iso2"
+    );
+
+    // A secondary-button (right-click) drag between cards must not start a join drag wire.
+    let countries = pane
+        .layout()
+        .cards
+        .iter()
+        .find(|c| c.dataset == "countries")
+        .expect("countries card")
+        .clone();
+    pane.focus.selected = None;
+    let start = origin
+        + egui::vec2(
+            (orders.x + orders.width / 2.0) as f32,
+            (orders.y + orders.height / 2.0) as f32,
+        );
+    let end = origin
+        + egui::vec2(
+            (countries.x + countries.width / 2.0) as f32,
+            (countries.y + countries.height / 2.0) as f32,
+        );
+    let secondary = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    step(
+        &mut pane,
+        vec![egui::Event::PointerMoved(start), secondary(start, true)],
+    );
+    step(
+        &mut pane,
+        vec![egui::Event::PointerMoved(start + (end - start) / 2.0)],
+    );
+    step(&mut pane, vec![egui::Event::PointerMoved(end)]);
+    step(&mut pane, vec![secondary(end, false)]);
+    assert_eq!(
+        pane.picker(),
+        None,
+        "secondary-button drag must not open the add-join picker"
     );
 }

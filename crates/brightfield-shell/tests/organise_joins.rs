@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::support::harness::{key_down, runner};
+use crate::support::harness::{button, key_down, runner};
 use brightfield_ossie::{DecidedBy, Model};
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -139,6 +139,12 @@ impl Window {
     /// Press `key` and let the frame after run.
     fn key(&mut self, key: egui::Key) {
         self.frame(vec![key_down(key)]);
+        self.frame(Vec::new());
+    }
+
+    fn click(&mut self, at: egui::Pos2) {
+        self.frame(vec![egui::Event::PointerMoved(at), button(at, true)]);
+        self.frame(vec![button(at, false)]);
         self.frame(Vec::new());
     }
 
@@ -363,4 +369,90 @@ fn organise_sheet_opens_over_zero_join_model_with_builder() {
     assert_eq!(win.rows(), Vec::<(String, bool)>::new());
     win.key(egui::Key::Escape);
     assert_eq!(win.app.open_overlay(), None);
+}
+
+#[test]
+fn ticking_proposal_and_clicking_inspect_profile_or_add_applies_pending_ticks() {
+    use brightfield_render::model_scene::Selection;
+
+    // 1. Tick a proposal, then click Inspect profile on another join: the tick is preserved.
+    let mut win = Window::over_retail();
+    win.o();
+    win.cursor_to(PROPOSAL);
+    win.key(egui::Key::Space);
+    let likely_idx = win
+        .model()
+        .relationships
+        .iter()
+        .position(|r| r.name == LIKELY)
+        .expect("likely join present");
+    let inspect_rect = win
+        .app
+        .organise_joins_drawn()
+        .expect("organise sheet drew")
+        .inspect_buttons[likely_idx];
+    win.click(inspect_rect.center());
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(
+        relationship(win.model(), PROPOSAL).map(|r| r.meta.decided_by),
+        Some(DecidedBy::Analyst),
+        "ticking a proposal before clicking Inspect profile must keep the proposal"
+    );
+    assert_eq!(
+        win.app.model_pane().expect("model open").focus.selected,
+        Some(Selection::Relationship(LIKELY.to_string())),
+        "Inspect profile selects the clicked join"
+    );
+
+    // 2. Tick a proposal, then click Add in the inline builder: both the tick and the new join land.
+    let mut win = Window::over_retail();
+    // Ensure the default first two materialised tables have no existing join so Add succeeds.
+    let first_two: Vec<String> = win
+        .model()
+        .datasets
+        .iter()
+        .filter(|d| brightfield_shell::model_inspector::materialised(win.model(), &d.name))
+        .take(2)
+        .map(|d| d.name.clone())
+        .collect();
+    let existing: Vec<String> = win
+        .model()
+        .relationships
+        .iter()
+        .filter(|r| {
+            r.name != PROPOSAL
+                && ((r.from == first_two[0] && r.to == first_two[1])
+                    || (r.from == first_two[1] && r.to == first_two[0]))
+        })
+        .map(|r| r.name.clone())
+        .collect();
+    for rel in existing {
+        win.app.perform_model_action(
+            &win.ctx.clone(),
+            brightfield_shell::model_inspector::ModelAction::Drop(rel),
+        );
+    }
+    win.frame(Vec::new());
+    let before_count = win.model().relationships.len();
+    win.o();
+    win.cursor_to(PROPOSAL);
+    win.key(egui::Key::Space);
+    let add_rect = win
+        .app
+        .organise_joins_drawn()
+        .expect("organise sheet drew")
+        .add_button
+        .expect("inline builder Add button drew");
+    win.click(add_rect.center());
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(
+        relationship(win.model(), PROPOSAL).map(|r| r.meta.decided_by),
+        Some(DecidedBy::Analyst),
+        "ticking a proposal before clicking Add must keep the proposal"
+    );
+    assert_eq!(
+        win.model().relationships.len(),
+        before_count + 1,
+        "inline builder Add creates the new join"
+    );
 }
