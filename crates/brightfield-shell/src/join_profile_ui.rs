@@ -78,6 +78,9 @@ pub struct KeyFilter {
     pub value: Option<String>,
     /// Raw per-clause key values when non-NULL.
     pub key_values: Vec<String>,
+    /// Whether this filter was picked from the `Matched keys` section (rather
+    /// than unmatched keys or NULL keys).
+    pub matched: bool,
 }
 
 /// Open state of the inline key-mapping / exclusion popover.
@@ -155,14 +158,29 @@ impl JoinWorkbenchState {
                 .all(|c| c.left_column.eq_ignore_ascii_case(&c.right_column))
     }
 
-    /// Effective Grid tab mode for `tab`, routing `USING`-layout non-`All`
-    /// tabs through exact `SEMI`/`ANTI` read-only sub-grids so key-only right
-    /// tables and matched rows with NULL payload columns stay accurate
+    /// Effective Grid tab mode for `tab`, routing `USING`-layout tabs that
+    /// would need a NULL-probe column through exact `SEMI`/`ANTI` read-only
+    /// sub-grids so key-only right tables and matched rows with NULL payload
+    /// columns stay accurate, while keeping whole-output tabs (`INNER`/`SEMI`
+    /// `Matched`, `ANTI` `LeftUnmatched`) as live `SurvivingSlice` views
     /// (`using_layout_non_all_tabs_route_to_exact_subgrid`).
     #[must_use]
     pub fn effective_tab_mode(&self, tab: JoinGridTab) -> TabMode {
         let base = tab_mode(self.kind, tab);
-        if base == TabMode::SurvivingSlice && tab != JoinGridTab::All && self.uses_using_layout() {
+        let needs_probe = matches!(
+            (self.kind, tab),
+            (
+                JoinKind::Left,
+                JoinGridTab::Matched | JoinGridTab::LeftUnmatched
+            ) | (
+                JoinKind::Right,
+                JoinGridTab::Matched | JoinGridTab::RightUnmatched
+            ) | (
+                JoinKind::Full,
+                JoinGridTab::Matched | JoinGridTab::LeftUnmatched | JoinGridTab::RightUnmatched
+            )
+        );
+        if base == TabMode::SurvivingSlice && needs_probe && self.uses_using_layout() {
             TabMode::ReadOnlySubGrid
         } else {
             base
@@ -2477,6 +2495,7 @@ fn draw_key_column(
                         side,
                         value: Some(mk.display_value.clone()),
                         key_values: mk.key_values.clone(),
+                        matched: true,
                     };
                     let selected = state.key_filter.as_ref() == Some(&filter_candidate);
                     let row_fill = if selected {
@@ -2554,6 +2573,7 @@ fn draw_unmatched_key_row(
         side: row.side,
         value: Some(row.entry.display_value.clone()),
         key_values: row.entry.key_values.clone(),
+        matched: false,
     };
     let selected = state.key_filter.as_ref() == Some(&filter_candidate);
     let border = if selected {
@@ -2786,6 +2806,7 @@ fn draw_null_key_row(
         side,
         value: None,
         key_values: Vec::new(),
+        matched: false,
     };
     let selected = state.key_filter.as_ref() == Some(&filter_candidate);
     let (fill, border, ink) = if exclude_nulls {
@@ -4557,6 +4578,7 @@ mod tests {
             side: CleanSide::Left,
             value: Some("U.S.A.".into()),
             key_values: vec!["U.S.A.".into()],
+            matched: false,
         });
 
         let left_cols = vec!["country".to_string()];

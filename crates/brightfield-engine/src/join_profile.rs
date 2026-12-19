@@ -529,7 +529,8 @@ fn quote_literal(value: &str) -> String {
 /// Wrap `base_expr` in enabled symmetric normalisation functions in fixed order:
 /// `CAST(... AS VARCHAR)` -> `trim` -> `lower` -> `strip_accents` ->
 /// `regexp_replace(..., '\s+', '', 'g')`.
-fn normalised_key_expr(base_expr: &str, flags: JoinNormaliseFlags) -> String {
+#[must_use]
+pub fn normalised_key_expr(base_expr: &str, flags: JoinNormaliseFlags) -> String {
     if !flags.any() {
         return base_expr.to_string();
     }
