@@ -1058,47 +1058,51 @@ fn apply_bar_filter_toggle(state: &mut JoinWorkbenchState, slice: Option<BarSlic
 /// when any read-only sub-grid cache needs to be reset
 /// (`key_filter_toggle_routes_matched_and_unmatched_keys_without_dead_highlight`).
 fn apply_key_filter_toggle(state: &mut JoinWorkbenchState, kf: Option<KeyFilter>) -> bool {
+    let was_subgrid = state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid;
     let Some(filter) = kf else {
         state.key_filter = None;
-        return state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid;
+        return was_subgrid;
     };
-    let on_subgrid = state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid;
     if filter.matched {
-        if on_subgrid
-            && !matches!(
-                state.active_tab,
-                JoinGridTab::Matched | JoinGridTab::DuplicateKeys
-            )
-        {
-            if state.effective_tab_mode(JoinGridTab::Matched) != TabMode::Hidden {
-                state.active_tab = JoinGridTab::Matched;
-                state.bar_filter = None;
-            } else {
-                state.key_filter = None;
-                return false;
-            }
+        let matched_mode = state.effective_tab_mode(JoinGridTab::Matched);
+        if matched_mode == TabMode::Hidden {
+            state.key_filter = None;
+            return false;
+        }
+        let stay_here = matches!(
+            state.active_tab,
+            JoinGridTab::Matched | JoinGridTab::DuplicateKeys
+        ) || (state.active_tab == JoinGridTab::All
+            && matched_mode == TabMode::SurvivingSlice);
+        if !stay_here {
+            state.active_tab = JoinGridTab::Matched;
+            state.bar_filter = None;
         }
         state.key_filter = Some(filter);
     } else {
-        if on_subgrid
-            && (state.active_tab == JoinGridTab::Matched
-                || subgrid_source_side(state.kind, state.active_tab) != Some(filter.side))
-        {
-            let target = match filter.side {
-                CleanSide::Left => JoinGridTab::LeftUnmatched,
-                CleanSide::Right => JoinGridTab::RightUnmatched,
-            };
-            if state.effective_tab_mode(target) != TabMode::Hidden {
-                state.active_tab = target;
-                state.bar_filter = None;
-            } else {
-                state.key_filter = None;
-                return false;
-            }
+        let target = match filter.side {
+            CleanSide::Left => JoinGridTab::LeftUnmatched,
+            CleanSide::Right => JoinGridTab::RightUnmatched,
+        };
+        let target_mode = state.effective_tab_mode(target);
+        if target_mode == TabMode::Hidden {
+            state.key_filter = None;
+            return false;
+        }
+        // Switch to the target Unmatched tab when it runs as a ReadOnlySubGrid
+        // (dropped rows or USING joins), when clicking a NULL-key row (so
+        // right-side NULL padding on All is not mistaken for source NULLs), or
+        // when the current tab excludes those rows.
+        let stay_on_all = state.active_tab == JoinGridTab::All
+            && target_mode == TabMode::SurvivingSlice
+            && filter.value.is_some();
+        if state.active_tab != target && !stay_on_all {
+            state.active_tab = target;
+            state.bar_filter = None;
         }
         state.key_filter = Some(filter);
     }
-    state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid
+    was_subgrid || state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid
 }
 
 /// Build a source-table `WHERE` predicate for `state.key_filter` when viewing a
@@ -1249,13 +1253,20 @@ fn build_key_filter_predicate(
     } else {
         Vec::new()
     };
+    let use_normalised = kf.matched && state.cleaning.normalise.any();
     for (clause, val) in state.clauses.iter().zip(vals.iter()) {
         if let Some(col) = resolve_key_col(clause) {
-            checks.push(format!(
-                "CAST({} AS VARCHAR) = {}",
-                quote_ident(&col),
-                quote_sql_str(val)
-            ));
+            let col_expr = format!("CAST({} AS VARCHAR)", quote_ident(&col));
+            let val_expr = quote_sql_str(val);
+            if use_normalised {
+                checks.push(format!(
+                    "{} = {}",
+                    normalised_key_expr(&col_expr, state.cleaning.normalise),
+                    normalised_key_expr(&val_expr, state.cleaning.normalise),
+                ));
+            } else {
+                checks.push(format!("{col_expr} = {val_expr}"));
+            }
         }
     }
     (!checks.is_empty()).then(|| checks.join(" AND "))
@@ -3587,5 +3598,71 @@ mod tests {
             })
         ));
         assert_eq!(cross.active_tab, JoinGridTab::All);
+        assert!(cross.key_filter.is_none());
+
+        // 6. ON-layout LEFT join starting on All: clicking an unmatched right
+        //    key or right NULL row opens the Right Unmatched sub-grid rather
+        //    than filtering the left-joined output on All.
+        let mut on_left_all = JoinWorkbenchState::new(
+            "world_cities",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "name")],
+        );
+        on_left_all.active_tab = JoinGridTab::All;
+        assert!(apply_key_filter_toggle(
+            &mut on_left_all,
+            Some(KeyFilter {
+                side: CleanSide::Right,
+                value: Some("JP".into()),
+                key_values: vec!["JP".into()],
+                matched: false,
+            })
+        ));
+        assert_eq!(on_left_all.active_tab, JoinGridTab::RightUnmatched);
+        assert!(build_subgrid_key_filter_where(&on_left_all).is_some());
+
+        on_left_all.active_tab = JoinGridTab::All;
+        assert!(apply_key_filter_toggle(
+            &mut on_left_all,
+            Some(KeyFilter {
+                side: CleanSide::Right,
+                value: None,
+                key_values: Vec::new(),
+                matched: false,
+            })
+        ));
+        assert_eq!(on_left_all.active_tab, JoinGridTab::RightUnmatched);
+        assert_eq!(
+            build_subgrid_key_filter_where(&on_left_all).as_deref(),
+            Some("\"name\" IS NULL")
+        );
+
+        // 7. ON-layout LEFT join on All with `ignore_case`: clicking matched
+        //    key 'UK' applies `lower(...)` on the live slice predicate too.
+        let mut norm_live = JoinWorkbenchState::new(
+            "world_cities",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "name")],
+        );
+        norm_live.cleaning.normalise.ignore_case = true;
+        norm_live.active_tab = JoinGridTab::All;
+        norm_live.key_filter = Some(KeyFilter {
+            side: CleanSide::Left,
+            value: Some("UK".into()),
+            key_values: vec!["UK".into()],
+            matched: true,
+        });
+        let live_pred = build_key_filter_predicate(
+            &norm_live,
+            norm_live.key_filter.as_ref().unwrap(),
+            &["city".into(), "country".into(), "countries_name".into()],
+        )
+        .expect("live normalised predicate");
+        assert!(
+            live_pred.contains("lower("),
+            "expected lower(...) in live normalised key filter predicate, got: {live_pred}"
+        );
     }
 }
