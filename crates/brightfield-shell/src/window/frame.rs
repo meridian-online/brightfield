@@ -1009,8 +1009,15 @@ impl MeridianApp {
             let (model_join_left_cols, model_join_right_cols) = if show_model_join_wb {
                 self.join_workbench
                     .state
-                    .clone()
-                    .map(|s| self.join_workbench_table_columns(&s))
+                    .as_ref()
+                    .map(|s| {
+                        (
+                            s.left_table.clone(),
+                            s.right_table.clone(),
+                            s.clauses.clone(),
+                        )
+                    })
+                    .map(|(l, r, c)| self.join_workbench_table_columns(&l, &r, &c))
                     .unwrap_or_default()
             } else {
                 (Vec::new(), Vec::new())
@@ -1627,8 +1634,15 @@ impl MeridianApp {
             let (grid_join_left_cols, grid_join_right_cols) = if show_grid_join_wb {
                 self.join_workbench
                     .state
-                    .clone()
-                    .map(|s| self.join_workbench_table_columns(&s))
+                    .as_ref()
+                    .map(|s| {
+                        (
+                            s.left_table.clone(),
+                            s.right_table.clone(),
+                            s.clauses.clone(),
+                        )
+                    })
+                    .map(|(l, r, c)| self.join_workbench_table_columns(&l, &r, &c))
                     .unwrap_or_default()
             } else {
                 (Vec::new(), Vec::new())

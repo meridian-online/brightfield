@@ -71,6 +71,22 @@ impl JoinProfileCacheKey {
             db_len,
         }
     }
+    /// Fold fallback source-file paths, modification times, and byte lengths
+    /// into [`Self::sql_hash`] when no Protocol database exists yet
+    /// (`db_len.is_none()`), so editing a raw CSV or Parquet file before the
+    /// first run invalidates the cached profile
+    /// (`cache_key_invalidates_when_unrun_fallback_source_file_changes`).
+    #[must_use]
+    pub(crate) fn with_fallback_sources(mut self, fallback: Option<&TypedSource>) -> Self {
+        if self.db_len.is_some() {
+            return self;
+        }
+        let Some(src) = fallback else {
+            return self;
+        };
+        self.sql_hash = fold_fallback_source_hash(self.sql_hash, src);
+        self
+    }
 }
 
 /// Cache key for a read-only diagnostic sub-grid page.
@@ -202,6 +218,70 @@ pub fn hash_join_request(req: &JoinProfileRequest) -> u64 {
     h.write_bool(clean.right_exclude_nulls);
     h.write_u64(req.top_limit as u64);
     h.0
+}
+
+fn fold_fnv_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    const PRIME: u64 = 0x0100_0000_01b3;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash ^= 0xff;
+    hash.wrapping_mul(PRIME)
+}
+
+fn fold_path_stat(mut hash: u64, path: &Path) -> u64 {
+    hash = fold_fnv_bytes(hash, path.to_string_lossy().as_bytes());
+    let (mtime, len) = file_stat(path);
+    let nanos = mtime
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0u128, |d| d.as_nanos());
+    hash = fold_fnv_bytes(hash, &nanos.to_le_bytes());
+    hash = fold_fnv_bytes(hash, &len.unwrap_or(0).to_le_bytes());
+    hash
+}
+
+fn fold_fallback_source_hash(mut hash: u64, src: &TypedSource) -> u64 {
+    hash = fold_path_stat(hash, &src.data);
+    let mut roots: Vec<(&str, &Path)> = src
+        .file_roots
+        .iter()
+        .map(|(name, p)| (name.as_str(), p.as_path()))
+        .collect();
+    roots.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+    for (name, path) in roots {
+        hash = fold_fnv_bytes(hash, name.as_bytes());
+        hash = fold_path_stat(hash, path);
+    }
+    for step in &src.steps {
+        hash = fold_fnv_bytes(hash, step.name.as_bytes());
+        hash = fold_fnv_bytes(hash, step.argument.as_bytes());
+        if let Some(read_path) = extract_single_quoted_file_path(&step.argument) {
+            let resolved = if read_path.is_absolute() {
+                read_path
+            } else {
+                src.data
+                    .parent()
+                    .map_or(read_path.clone(), |p| p.join(&read_path))
+            };
+            if resolved.is_file() {
+                hash = fold_path_stat(hash, &resolved);
+            }
+        }
+    }
+    hash
+}
+
+fn extract_single_quoted_file_path(sql: &str) -> Option<PathBuf> {
+    let start = sql.find('\'')?;
+    let rest = &sql[start + 1..];
+    let end = rest.find('\'')?;
+    let candidate = &rest[..end];
+    if candidate.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(candidate))
+    }
 }
 
 fn file_stat(path: &Path) -> (Option<SystemTime>, Option<u64>) {
@@ -468,6 +548,10 @@ enum WorkerAsk {
         hooks: PreviewHooks,
         wake: Arc<dyn Fn() + Send + Sync>,
     },
+    /// Synchronously purge any queued asks targeting `dir` and confirm no
+    /// read-only DuckDB connection to `dir` remains open before `arc run`
+    /// acquires a write lock on the Protocol database.
+    DrainDir { dir: PathBuf, done: Sender<()> },
 }
 
 enum WorkerReply {
@@ -750,6 +834,39 @@ impl JoinProfileWorker {
             || !self.in_flight_background.is_empty()
     }
 
+    /// Block briefly until any in-flight query on the worker thread has closed
+    /// its read-only DuckDB connection and drop queued queries targeting `dir`,
+    /// so an imminent `arc run` can acquire an exclusive write lock cleanly.
+    pub fn drain_dir(&mut self, dir: &Path) {
+        self.in_flight_background.retain(|k, _| k.dir != dir);
+        if self
+            .in_flight_profile
+            .as_ref()
+            .is_some_and(|(_, k)| k.dir == dir)
+        {
+            self.in_flight_profile = None;
+        }
+        if self
+            .in_flight_subgrid
+            .as_ref()
+            .is_some_and(|(_, k)| k.profile_key.dir == dir)
+        {
+            self.in_flight_subgrid = None;
+        }
+        if let Some(tx) = &self.tx {
+            let (done_tx, done_rx) = channel();
+            if tx
+                .send(WorkerAsk::DrainDir {
+                    dir: dir.to_path_buf(),
+                    done: done_tx,
+                })
+                .is_ok()
+            {
+                let _ = done_rx.recv();
+            }
+        }
+    }
+
     /// Invalidate all cached profiles and sub-grids belonging to `dir`.
     pub fn invalidate_dir(&mut self, dir: &Path) {
         self.profile_cache.retain(|k, _| k.dir != dir);
@@ -794,11 +911,13 @@ fn worker_loop(ask_rx: Receiver<WorkerAsk>, rep_tx: Sender<WorkerReply>) {
     let mut pending_bg: Vec<WorkerAsk> = Vec::new();
     let mut latest_profile: Option<WorkerAsk> = None;
     let mut latest_subgrid: Option<WorkerAsk> = None;
+    let mut drain_barriers: Vec<(PathBuf, Sender<()>)> = Vec::new();
 
     let classify = |ask: WorkerAsk,
                     latest_profile: &mut Option<WorkerAsk>,
                     latest_subgrid: &mut Option<WorkerAsk>,
-                    pending_bg: &mut Vec<WorkerAsk>| {
+                    pending_bg: &mut Vec<WorkerAsk>,
+                    drain_barriers: &mut Vec<(PathBuf, Sender<()>)>| {
         match ask {
             WorkerAsk::Profile {
                 background: false, ..
@@ -813,17 +932,25 @@ fn worker_loop(ask_rx: Receiver<WorkerAsk>, rep_tx: Sender<WorkerReply>) {
             WorkerAsk::SubGrid { .. } => {
                 *latest_subgrid = Some(ask);
             }
+            WorkerAsk::DrainDir { dir, done } => {
+                drain_barriers.push((dir, done));
+            }
         }
     };
 
     loop {
-        if latest_profile.is_none() && latest_subgrid.is_none() && pending_bg.is_empty() {
+        if latest_profile.is_none()
+            && latest_subgrid.is_none()
+            && pending_bg.is_empty()
+            && drain_barriers.is_empty()
+        {
             match ask_rx.recv() {
                 Ok(ask) => classify(
                     ask,
                     &mut latest_profile,
                     &mut latest_subgrid,
                     &mut pending_bg,
+                    &mut drain_barriers,
                 ),
                 Err(_) => return,
             }
@@ -836,10 +963,30 @@ fn worker_loop(ask_rx: Receiver<WorkerAsk>, rep_tx: Sender<WorkerReply>) {
                     &mut latest_profile,
                     &mut latest_subgrid,
                     &mut pending_bg,
+                    &mut drain_barriers,
                 ),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
+        }
+
+        // Satisfy any DrainDir barriers between jobs (when no DuckDB connection is open).
+        for (drain_dir, done) in drain_barriers.drain(..) {
+            if let Some(WorkerAsk::Profile { key, .. }) = &latest_profile {
+                if key.dir == drain_dir {
+                    latest_profile = None;
+                }
+            }
+            if let Some(WorkerAsk::SubGrid { key, .. }) = &latest_subgrid {
+                if key.profile_key.dir == drain_dir {
+                    latest_subgrid = None;
+                }
+            }
+            pending_bg.retain(|ask| match ask {
+                WorkerAsk::Profile { key, .. } => key.dir != drain_dir,
+                _ => true,
+            });
+            let _ = done.send(());
         }
 
         // Priority: foreground profile -> foreground sub-grid -> background Spine badge.
@@ -852,6 +999,7 @@ fn worker_loop(ask_rx: Receiver<WorkerAsk>, rep_tx: Sender<WorkerReply>) {
         };
 
         match job {
+            WorkerAsk::DrainDir { .. } => {}
             WorkerAsk::Profile {
                 seq,
                 background,
@@ -1110,6 +1258,66 @@ mod tests {
         assert_eq!(dup_cols, vec!["code", "label"]);
         assert_eq!(dup_page.rows.len(), 2);
         assert!(dup_page.rows.iter().all(|row| row[0].full() == "US"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_key_invalidates_when_unrun_fallback_source_file_changes() {
+        let dir =
+            std::env::temp_dir().join(format!("bf-join-worker-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let left_csv = dir.join("orders.csv");
+        let right_csv = dir.join("countries.csv");
+        std::fs::write(&left_csv, "order_id,country\n1,US\n").expect("write left csv");
+        std::fs::write(&right_csv, "code,label\nUS,United States\n").expect("write right csv");
+
+        let fallback = TypedSource {
+            data: left_csv.clone(),
+            reader: brightfield_engine::FileReader::Csv,
+            root_table: "orders".to_string(),
+            steps: vec![crate::generated::GeneratedStep {
+                name: "countries".to_string(),
+                effect: crate::generated::StepEffect::Sql,
+                on: String::new(),
+                reads: Vec::new(),
+                argument: format!(
+                    "SELECT * FROM read_csv_auto('{}')",
+                    right_csv.to_string_lossy()
+                ),
+                extensions: Vec::new(),
+            }],
+            order: None,
+            runner: None,
+            shown: Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: crate::extensions_ensure::PreviewExtensionConfig::default(),
+        };
+        let req = JoinProfileRequest::new(
+            "orders",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "code")],
+        );
+        let key_before = JoinProfileCacheKey::for_request(&dir, "orders_countries", &req)
+            .with_fallback_sources(Some(&fallback));
+        assert!(key_before.db_len.is_none());
+
+        // Edit the right-side CSV file before the first run -> sql_hash must change.
+        std::fs::write(
+            &right_csv,
+            "code,label\nUS,United States\nGB,United Kingdom\n",
+        )
+        .expect("update right csv");
+        let key_after = JoinProfileCacheKey::for_request(&dir, "orders_countries", &req)
+            .with_fallback_sources(Some(&fallback));
+        assert_ne!(
+            key_before.sql_hash, key_after.sql_hash,
+            "editing an unrun fallback source file must invalidate the join profile cache key"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

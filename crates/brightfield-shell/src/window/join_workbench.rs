@@ -1521,7 +1521,11 @@ impl MeridianApp {
             .as_ref()
             .map(|a| a.page.columns.iter().map(|c| c.name.clone()).collect())
             .unwrap_or_default();
-        let (left_cols, right_cols) = self.join_workbench_table_columns(&state);
+        let (left_cols, right_cols) = self.join_workbench_table_columns(
+            &state.left_table,
+            &state.right_table,
+            &state.clauses,
+        );
         let slice_where = build_ephemeral_where(&state, &output_cols, &left_cols, &right_cols);
         let subgrid_sql = if tab_mode(state.kind, state.active_tab) == TabMode::ReadOnlySubGrid {
             diagnostic_subgrid_query(&profile_req, state.active_tab, SUBGRID_ROW_LIMIT)
@@ -1647,6 +1651,7 @@ impl MeridianApp {
                 } => {
                     if let Ok(p) = &profile {
                         let is_clean_committed_foreground = !is_spine_probe
+                            && self.join_workbench.profile_last_key.as_ref() == Some(&key)
                             && matches!(
                                 &self.join_workbench.context_key,
                                 Some(JoinWorkbenchContextKey::GridCommitted { dir, step_name })
@@ -1809,6 +1814,8 @@ impl MeridianApp {
             .model
             .manifest_dir()
             .map(Path::to_path_buf)
+            .or_else(|| self.protocol.doc.model.source().map(|s| s.dir.clone()))
+            .filter(|dir| !dir.as_os_str().is_empty())
     }
 
     fn preview_hooks(&self) -> crate::data_grid::PreviewHooks {
@@ -1816,6 +1823,9 @@ impl MeridianApp {
     }
 
     fn queue_spine_join_probes(&mut self, ctx: &egui::Context, dir: &Path) {
+        if self.runs_folder(dir) || self.node_preview.runs_in(dir) {
+            return;
+        }
         let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
         let meta = std::fs::metadata(&manifest_path).ok();
         let mtime = meta.as_ref().and_then(|m| m.modified().ok());
@@ -1854,7 +1864,16 @@ impl MeridianApp {
         let hooks = self.preview_hooks();
         for (step_name, header) in joins {
             let req = profile_request_from_header(&header);
-            let cache_key = JoinProfileCacheKey::for_request(dir, &step_name, &req);
+            let mut cache_key = JoinProfileCacheKey::for_request(dir, &step_name, &req);
+            let fb = if cache_key.db_len.is_none() {
+                let src = fallback
+                    .get_or_insert_with(|| self.typed_source(None))
+                    .clone();
+                cache_key = cache_key.with_fallback_sources(src.as_ref());
+                src
+            } else {
+                None
+            };
             if let Some(hit) = self.join_workbench.worker.cached_profile(&cache_key) {
                 if let Ok(cached) = hit {
                     let map_key = (dir.to_path_buf(), step_name.to_ascii_lowercase());
@@ -1866,9 +1885,6 @@ impl MeridianApp {
                 }
                 continue;
             }
-            let fb = fallback
-                .get_or_insert_with(|| self.typed_source(None))
-                .clone();
             let wake_ctx = ctx.clone();
             let _ = self.join_workbench.worker.ensure_step_profile(
                 cache_key,
@@ -1942,49 +1958,53 @@ impl MeridianApp {
             .as_ref()
             .map(build_profile_request);
         if let Some(req) = req_opt {
-            let cache_key = JoinProfileCacheKey::for_request(&dir, &rel_name, &req);
-            if self.join_workbench.profile_last_key.as_ref() != Some(&cache_key) {
-                self.join_workbench.profile_last_key = Some(cache_key.clone());
-                let hooks = self.preview_hooks();
+            if !self.runs_folder(&dir) && !self.node_preview.runs_in(&dir) {
+                let mut cache_key = JoinProfileCacheKey::for_request(&dir, &rel_name, &req);
                 let fallback = if cache_key.db_len.is_none() {
-                    self.model_warm_preview_fallback(&req.left_table, &req.right_table)
+                    let src = self.model_warm_preview_fallback(&req.left_table, &req.right_table);
+                    cache_key = cache_key.with_fallback_sources(src.as_ref());
+                    src
                 } else {
                     None
                 };
-                let wake_ctx = ctx.clone();
-                let cached_res = self.join_workbench.worker.request_profile(
-                    cache_key,
-                    req,
-                    fallback,
-                    hooks,
-                    move || wake_ctx.request_repaint(),
-                );
-                let mut project_profile = None;
-                if let Some(state) = self.join_workbench.state.as_mut() {
-                    if let Some(res) = cached_res {
-                        state.loading = false;
-                        match res {
-                            Ok(cached) => {
-                                project_profile = Some(cached.clone());
-                                state.profile = Some(cached);
-                                state.error = None;
+                if self.join_workbench.profile_last_key.as_ref() != Some(&cache_key) {
+                    self.join_workbench.profile_last_key = Some(cache_key.clone());
+                    let hooks = self.preview_hooks();
+                    let wake_ctx = ctx.clone();
+                    let cached_res = self.join_workbench.worker.request_profile(
+                        cache_key,
+                        req,
+                        fallback,
+                        hooks,
+                        move || wake_ctx.request_repaint(),
+                    );
+                    let mut project_profile = None;
+                    if let Some(state) = self.join_workbench.state.as_mut() {
+                        if let Some(res) = cached_res {
+                            state.loading = false;
+                            match res {
+                                Ok(cached) => {
+                                    project_profile = Some(cached.clone());
+                                    state.profile = Some(cached);
+                                    state.error = None;
+                                }
+                                Err(err) => {
+                                    state.error = Some(err);
+                                }
                             }
-                            Err(err) => {
-                                state.error = Some(err);
-                            }
+                        } else {
+                            state.loading = true;
                         }
-                    } else {
-                        state.loading = true;
                     }
-                }
-                if let (Some(live_profile), Some(model_doc)) =
-                    (project_profile, self.model.as_mut())
-                {
-                    if model_doc
-                        .doc
-                        .project_live_join_profile(&rel_name, &live_profile)
+                    if let (Some(live_profile), Some(model_doc)) =
+                        (project_profile, self.model.as_mut())
                     {
-                        ctx.request_repaint();
+                        if model_doc
+                            .doc
+                            .project_live_join_profile(&rel_name, &live_profile)
+                        {
+                            ctx.request_repaint();
+                        }
                     }
                 }
             }
@@ -2115,6 +2135,7 @@ impl MeridianApp {
                             .clone()
                             .or_else(|| self.model.as_ref().map(|m| m.doc.runner().clone()));
                         if let (Some(runner), Some(model_doc)) = (runner, self.model.as_mut()) {
+                            self.join_workbench.worker.drain_dir(&dir);
                             match rewrite_committed_join(
                                 &runner,
                                 &dir,
@@ -2209,6 +2230,7 @@ impl MeridianApp {
                     .or_else(|| self.model.as_ref().map(|m| m.doc.runner().clone()));
                 let dir = self.model.as_ref().map(|m| m.doc.protocol.dir.clone());
                 if let (Some(runner), Some(dir)) = (runner, dir) {
+                    self.join_workbench.worker.drain_dir(&dir);
                     if let Err(err) = remove_materialised_join_steps(&runner, &dir, &confirm.plan) {
                         self.toasts.push(Toast::new(Severity::Error, err));
                         ctx.request_repaint();
@@ -2337,7 +2359,14 @@ impl MeridianApp {
                 }?;
                 (dir, step_name)
             } else {
-                let dir = self.protocol.doc.model.manifest_dir()?.to_path_buf();
+                let dir = self
+                    .protocol
+                    .doc
+                    .model
+                    .manifest_dir()
+                    .map(Path::to_path_buf)
+                    .or_else(|| self.protocol.doc.model.source().map(|s| s.dir.clone()))
+                    .filter(|d| !d.as_os_str().is_empty())?;
                 let step_name = match self.canvas_holds() {
                     CanvasHolds::View {
                         node,
@@ -2440,8 +2469,16 @@ impl MeridianApp {
             .as_ref()
             .map(|s| (build_profile_request(s), s.kind, s.active_tab));
         if let Some((req, kind, active_tab)) = req_and_tab {
-            let cache_key = JoinProfileCacheKey::for_request(&dir, &step_name, &req);
-            if self.join_workbench.profile_last_key.as_ref() != Some(&cache_key) {
+            let mut cache_key = JoinProfileCacheKey::for_request(&dir, &step_name, &req);
+            let run_busy = self.runs_folder(&dir) || self.node_preview.runs_in(&dir);
+            let fallback = if !run_busy && cache_key.db_len.is_none() {
+                let src = self.typed_source(None);
+                cache_key = cache_key.with_fallback_sources(src.as_ref());
+                src
+            } else {
+                None
+            };
+            if !run_busy && self.join_workbench.profile_last_key.as_ref() != Some(&cache_key) {
                 self.join_workbench.profile_last_key = Some(cache_key.clone());
                 let cached_hit = self
                     .join_workbench
@@ -2451,13 +2488,12 @@ impl MeridianApp {
                 let res_opt = if let Some(hit) = cached_hit {
                     Some(hit)
                 } else {
-                    let fallback = self.typed_source(None);
                     let hooks = self.preview_hooks();
                     let wake_ctx = ctx.clone();
                     self.join_workbench.worker.request_profile(
                         cache_key.clone(),
                         req.clone(),
-                        fallback,
+                        fallback.clone(),
                         hooks,
                         move || wake_ctx.request_repaint(),
                     )
@@ -2491,7 +2527,9 @@ impl MeridianApp {
                     tab: active_tab,
                     limit: SUBGRID_ROW_LIMIT,
                 };
-                if self.join_workbench.subgrid_last_key.as_ref() != Some(&subgrid_cache_key) {
+                if !run_busy
+                    && self.join_workbench.subgrid_last_key.as_ref() != Some(&subgrid_cache_key)
+                {
                     self.join_workbench.subgrid_last_key = Some(subgrid_cache_key.clone());
                     self.join_workbench.subgrid_error = None;
                     let cached_hit = self
@@ -2502,7 +2540,6 @@ impl MeridianApp {
                     let res_opt = if let Some(hit) = cached_hit {
                         Some(hit)
                     } else {
-                        let fallback = self.typed_source(None);
                         let hooks = self.preview_hooks();
                         let wake_ctx = ctx.clone();
                         self.join_workbench.worker.request_subgrid(
@@ -2531,34 +2568,44 @@ impl MeridianApp {
             } else {
                 self.join_workbench.subgrid_last_key = None;
                 let output_cols = self.charts.doc.grid_foot().columns.clone();
-                let state_snapshot = self.join_workbench.state.clone();
-                let (left_cols, right_cols) = state_snapshot
+                let table_info = self.join_workbench.state.as_ref().map(|s| {
+                    (
+                        s.left_table.clone(),
+                        s.right_table.clone(),
+                        s.clauses.clone(),
+                    )
+                });
+                let (left_cols, right_cols) = table_info
                     .as_ref()
-                    .map(|s| self.join_workbench_table_columns(s))
+                    .map(|(l, r, c)| self.join_workbench_table_columns(l, r, c))
                     .unwrap_or_default();
-                let pred = state_snapshot
-                    .as_ref()
-                    .and_then(|s| build_ephemeral_where(s, &output_cols, &left_cols, &right_cols));
+                let pred =
+                    self.join_workbench.state.as_ref().and_then(|s| {
+                        build_ephemeral_where(s, &output_cols, &left_cols, &right_cols)
+                    });
                 self.charts.doc.ephemeral_grid_condition = pred;
             }
         }
         self.join_workbench.state.is_some()
     }
 
-    /// Return `(left_columns, right_columns)` for the tables named in `state`.
+    /// Return `(left_columns, right_columns)` for the tables and equality
+    /// clauses named by the active Join Profile workbench.
     pub(super) fn join_workbench_table_columns(
         &mut self,
-        state: &JoinWorkbenchState,
+        left_table: &str,
+        right_table: &str,
+        clauses: &[JoinClause],
     ) -> (Vec<String>, Vec<String>) {
-        let mut left = self.columns_for_table_name(&state.left_table);
-        let mut right = self.columns_for_table_name(&state.right_table);
+        let mut left = self.columns_for_table_name(left_table);
+        let mut right = self.columns_for_table_name(right_table);
         if left.is_empty() {
             if let Some(making) = self.charts.doc.making() {
                 if making
                     .draft
                     .on
                     .as_deref()
-                    .is_some_and(|t| t.eq_ignore_ascii_case(&state.left_table))
+                    .is_some_and(|t| t.eq_ignore_ascii_case(left_table))
                 {
                     left = making.with.columns.clone();
                 }
@@ -2571,13 +2618,13 @@ impl MeridianApp {
                     .taken
                     .iter()
                     .chain(making.with.other_tables.iter())
-                    .find(|(t, _)| t.eq_ignore_ascii_case(&state.right_table))
+                    .find(|(t, _)| t.eq_ignore_ascii_case(right_table))
                 {
                     right = cols.clone();
                 }
             }
         }
-        for c in &state.clauses {
+        for c in clauses {
             if !left.iter().any(|x| x.eq_ignore_ascii_case(&c.left_column)) {
                 left.push(c.left_column.clone());
             }
@@ -2840,6 +2887,7 @@ impl MeridianApp {
             return;
         };
         let model_opt = self.model.as_ref().map(|m| m.doc.model.clone());
+        self.join_workbench.worker.drain_dir(&dir);
         match rewrite_committed_join(&runner, &dir, model_opt.as_ref(), &step_name, &cfg) {
             Ok((updated_model, _res)) => {
                 if let (Some(updated), Some(model_doc)) = (updated_model, self.model.as_mut()) {

@@ -307,6 +307,12 @@ impl MeridianApp {
         kind: asset_gate::RunKind,
         once: secret_gate::OnceSecrets,
     ) {
+        if self.runner.is_none() {
+            return;
+        }
+        // Ensure no background JoinProfileWorker query holds a read-only lock
+        // on this Protocol's DuckDB file before `arc run` opens it for writing.
+        self.join_workbench.worker.drain_dir(&dir);
         let Some(runner) = self.runner.as_ref() else {
             return;
         };

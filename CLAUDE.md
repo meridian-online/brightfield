@@ -47,6 +47,8 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/operation-forms.md` says how arc's operations are started, made, previewed, kept and saved in the window, what each needs and why; read it before changing an operation, its slot or key, the shared preview and keep path, or adding one.
 
+`docs/model-joins.md` says how Model relationships and Protocol join steps stay synced, how direct Model-view join creation works across Diagram, List and Organise, how the collapsible 3-column Join Profile workbench and diagnostic Grid tabs work, and how inline pre-join key cleaning and schema-guarded in-place rewrites record explicit steps; read it before changing Model join creation, `join_sql.rs`, `join_sync.rs`, `join_profile.rs`, `join_profile_ui.rs`, `join_profile_worker.rs`, or `window/join_workbench.rs`.
+
 `docs/palette-search.md` says how the palette finds an operation by its title, long name or another tool's word, where those words come from, its six ranking tiers, what a row's detail reads, its frecency and history file, and the rulings behind them; read it before changing the palette's matching or ranking, a row's detail, its history, or how the window names an operation.
 
 `docs/ribbon.md` says what the ribbon's tabs list, how a command reads against the window, and how a greyed command or its refused key says why; read it before changing the ribbon or a Global key handler's refusal.

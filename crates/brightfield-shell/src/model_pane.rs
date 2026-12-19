@@ -1571,7 +1571,27 @@ impl ModelPane {
         else {
             return false;
         };
-        let value_overlap = if profile.left_total_rows > 0 {
+        // Preserve `Evidence::value_overlap`'s distinct-key semantics (matching
+        // `brightfield_ossie::verify`): compute exact distinct-key overlap when
+        // `matched_keys` covers every matched row, keep existing verified
+        // `value_overlap` when truncated, and fall back to row overlap only
+        // when unmeasured.
+        let matched_rows_covered: u64 = profile.matched_keys.iter().map(|k| k.left_rows).sum();
+        let exact_distinct =
+            !profile.is_custom_condition && matched_rows_covered == profile.left_matched_rows;
+        let value_overlap = if exact_distinct {
+            let matched_distinct = profile.matched_keys.len() as u64;
+            let total_distinct = matched_distinct.saturating_add(profile.left_unmatched_distinct);
+            if total_distinct > 0 {
+                (matched_distinct as f64 / total_distinct as f64).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        } else if existing.meta.verified != brightfield_ossie::Verified::Unmeasured
+            && existing.meta.evidence.value_overlap > 0.0
+        {
+            existing.meta.evidence.value_overlap
+        } else if profile.left_total_rows > 0 {
             (profile.left_matched_rows as f64 / profile.left_total_rows as f64).clamp(0.0, 1.0)
         } else {
             0.0
