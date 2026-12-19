@@ -525,13 +525,18 @@ impl OpenTypeSource for OpenSampleDigestWithThreads {
     fn open(&self, conn: &Connection) -> Result<Box<dyn TypeSource>, String> {
         conn.execute_batch(&format!("SET threads = {};", self.0))
             .map_err(|e| e.to_string())?;
+        if self.0 > 1 {
+            conn.execute_batch("PRAGMA verify_parallelism;")
+                .map_err(|e| e.to_string())?;
+        }
         Ok(Box::new(SampleDigest))
     }
 }
 
 /// A materialised CSV carrying a user `VARCHAR` column named `rowid` (which
-/// hides DuckDB's `rowid` pseudocolumn) still profiles cleanly via whole-row
-/// hashing and produces the exact same sample at `threads = 1` and `threads = 16`.
+/// hides DuckDB's `rowid` pseudocolumn) still profiles cleanly via chunk-column
+/// hashing and produces the exact same sample at `threads = 1` and
+/// `threads = 16`.
 #[test]
 fn materialised_csv_with_varchar_rowid_column_profiles_deterministically() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -587,4 +592,178 @@ fn materialised_csv_with_varchar_rowid_column_profiles_deterministically() {
         );
     }
     assert_eq!(profile_with_threads(16), single);
+}
+
+struct SampleKeyProbe;
+
+impl TypeSource for SampleKeyProbe {
+    fn name(&self) -> &str {
+        "sample-key-probe"
+    }
+
+    fn needs_sample_key(&self) -> bool {
+        true
+    }
+
+    fn typing_expr(&self, column: &str, duckdb_type: &str) -> Result<String, String> {
+        Ok(brightfield_engine::semantic::FinetypeBundle::sample_sql(
+            column,
+            duckdb_type,
+        ))
+    }
+
+    fn read_and_check(
+        &self,
+        _conn: &Connection,
+        _view: &str,
+        _column: &str,
+        _cell: &dyn Array,
+        _row: usize,
+    ) -> SemanticType {
+        SemanticType::Unlabelled
+    }
+
+    fn read_and_check_with_context(
+        &self,
+        _conn: &Connection,
+        _view: &str,
+        _column: &str,
+        _duckdb_type: &str,
+        cell: &dyn Array,
+        row: usize,
+        ctx: brightfield_engine::semantic::TypingContext,
+    ) -> SemanticType {
+        let Some(st) = cell
+            .as_any()
+            .downcast_ref::<duckdb::arrow::array::StructArray>()
+        else {
+            return SemanticType::Unanswered {
+                reason: format!("expected StructArray, got {:?}", cell.data_type()),
+            };
+        };
+        let len = st
+            .column(0)
+            .as_any()
+            .downcast_ref::<duckdb::arrow::array::ListArray>()
+            .map_or(0, |list| {
+                if list.is_null(row) {
+                    0
+                } else {
+                    list.value(row).len()
+                }
+            });
+        let keys = st
+            .column(1)
+            .as_any()
+            .downcast_ref::<duckdb::arrow::array::Int64Array>()
+            .map_or(0, |a| a.value(row));
+        SemanticType::Labelled {
+            label: format!(
+                "pos={};keys={keys};len={len};distinct={}",
+                ctx.row_position_keyed, ctx.distinct_estimate
+            ),
+            confidence: 1.0,
+            check: ValueCheck::NoConstraint,
+        }
+    }
+}
+
+struct OpenSampleKeyProbe;
+
+impl OpenTypeSource for OpenSampleKeyProbe {
+    fn open(&self, _conn: &Connection) -> Result<Box<dyn TypeSource>, String> {
+        Ok(Box::new(SampleKeyProbe))
+    }
+}
+
+/// On a 65-column CSV view whose 65th column is skewed and low-cardinality on
+/// distinct rows, balanced chunking (33 + 32) and narrow-subset hash padding
+/// keep `distinct_keys == SAMPLE_ROWS` for both full profiling and single-column
+/// `profile_columns_with`, preventing spurious duplicate-key reservoir fallbacks.
+#[test]
+fn wide_view_and_narrow_subset_avoid_spurious_reservoir_fallback() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let csv = dir.path().join("wide.csv");
+    let mut text = String::new();
+    for c in 0..64 {
+        text.push_str(&format!("c{c},"));
+    }
+    text.push_str("status\n");
+    for i in 0..5_000usize {
+        for c in 0..64 {
+            // Put distinct per-row values in both chunks so balanced chunking
+            // (33 + 32) has distinct rows in chunk 1 as well as chunk 0.
+            let val = if c == 0 || c == 33 { i } else { i % 17 };
+            text.push_str(&format!("{val},"));
+        }
+        let status = match i % 100 {
+            0 => "inactive",
+            1 => "pending",
+            _ => "active",
+        };
+        text.push_str(status);
+        text.push('\n');
+    }
+    std::fs::write(&csv, text).expect("write wide.csv");
+
+    let spec_yaml = format!(
+        "data:\n  wide:\n    file: '{}'\n",
+        csv.to_string_lossy().replace('\'', "''")
+    );
+    let parsed = parse_spec(&spec_yaml, Format::Yaml).expect("parse");
+    let analysis = analyse_spec(&parsed.spec).expect("analyse");
+    let options = LoadOptions {
+        type_source: Some(TypeSourceSpec::Other(Arc::new(OpenSampleKeyProbe))),
+        ..LoadOptions::default()
+    };
+    let mut session = Engine::new()
+        .load_spec_with(parsed.spec, analysis, None, &options)
+        .expect("load")
+        .session;
+
+    let expected_view = format!(
+        "pos=false;keys={};len={};distinct=3",
+        brightfield_engine::semantic::SAMPLE_ROWS,
+        brightfield_engine::semantic::SAMPLE_ROWS
+    );
+
+    // Full 65-column view profile: balanced 33 + 32 chunks keep distinct keys
+    // at 100 on column 65 (`status`) instead of collapsing to 1.
+    let full = match session
+        .profile_sources()
+        .into_iter()
+        .find(|p| p.name == "wide")
+        .expect("wide source")
+        .outcome
+    {
+        ProfileOutcome::Profiled { columns, .. } => columns,
+        other => panic!("expected profiled wide view, got {other:?}"),
+    };
+    assert_eq!(full.len(), 65);
+    assert_eq!(full[64].name, "status");
+    assert_eq!(full[64].semantic.label(), Some(expected_view.as_str()));
+
+    // Narrow 1-column subset request (`profile_columns_with`) on the same view:
+    // pads hashed columns from the source schema up to 64 so `status` still
+    // sees 100 distinct keys rather than collapsing on `hash(status)`.
+    let (subset, _) = session
+        .profile_columns_with("wide", &["status".to_string()], &[])
+        .expect("subset profile");
+    assert_eq!(subset.len(), 1);
+    assert_eq!(subset[0].name, "status");
+    assert_eq!(subset[0].semantic.label(), Some(expected_view.as_str()));
+
+    // Once materialised, the same table switches to `rowid` position keys.
+    session
+        .materialise_source("wide", 128 * 1024 * 1024)
+        .expect("materialise");
+    let (mat_subset, _) = session
+        .profile_columns_with("wide", &["status".to_string()], &[])
+        .expect("materialised subset profile");
+    let expected_mat = format!(
+        "pos=true;keys={};len={};distinct=3",
+        brightfield_engine::semantic::SAMPLE_ROWS,
+        brightfield_engine::semantic::SAMPLE_ROWS
+    );
+    assert_eq!(mat_subset[0].semantic.label(), Some(expected_mat.as_str()));
 }

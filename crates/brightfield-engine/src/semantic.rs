@@ -200,8 +200,8 @@ impl ValueCheck {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TypingContext {
     /// `true` when Pass 2 derived [`SAMPLE_KEY_COLUMN`] from a unique per-row
-    /// position (`rowid`), and `false` when it fell back to a whole-row hash
-    /// where identical rows share a key.
+    /// position (`rowid`), and `false` when it fell back to a chunk-column
+    /// hash where rows matching on the chunk's hashed columns share a key.
     pub row_position_keyed: bool,
     /// Pass 2's distinct-count estimate for this column (`count(DISTINCT)` for
     /// numeric columns, `approx_count_distinct` otherwise).
@@ -1461,13 +1461,15 @@ impl FinetypeBundle {
         )
     }
 
-    /// Whether a view-level whole-row hash sample collapsed on repeated rows
-    /// and should be replaced with a bounded repeatable reservoir sample.
+    /// Whether a view-level chunk-column hash sample collapsed on rows sharing
+    /// the same hashed column values and should be replaced with a bounded
+    /// repeatable reservoir sample.
     ///
     /// Decisions look at `distinct_keys` (distinct row keys among the sampled
     /// rows) rather than distinct column values, so a skewed column on a
-    /// distinct-row view (where `distinct_keys == sample_len`) never triggers
-    /// an extra read (`skewed_distinct_row_view_triggers_no_reservoir_fallback`).
+    /// distinct-row view (where `distinct_keys == sample_len`) does not
+    /// trigger an extra read
+    /// (`skewed_distinct_row_view_triggers_no_reservoir_fallback`).
     fn should_fallback_to_reservoir(
         sample_len: usize,
         distinct_keys: usize,
@@ -1480,8 +1482,11 @@ impl FinetypeBundle {
     }
 
     /// Bounded repeatable seeded reservoir sample for a single column, used
-    /// only when a whole-row hash sample on a view without `rowid` collapsed
-    /// because whole rows repeated heavily.
+    /// when a chunk-column hash sample on a view without `rowid` collapsed
+    /// because rows matching on the chunk's hashed columns repeated heavily.
+    ///
+    /// Samples from the first [`RESERVOIR_FALLBACK_LIMIT`] qualifying rows in
+    /// scan order so view fallback latency stays bounded.
     fn repeatable_reservoir_sample(
         conn: &Connection,
         view: &str,
@@ -1687,10 +1692,12 @@ impl TypeSource for FinetypeBundle {
         if samples.is_empty() {
             return SemanticType::Unlabelled;
         }
-        // On views without `rowid`, whole-row hashing gives identical rows the
-        // same key. When the sample's own distinct row-key count shows genuine
-        // duplicate-row collapse (not merely skewed values on distinct rows),
-        // fall back to a bounded seeded repeatable reservoir for this column.
+        // On views without `rowid`, chunk-column hashing gives rows matching
+        // on the chunk's hashed columns the same key. When the sample's own
+        // distinct row-key count shows duplicate-key collapse (not merely
+        // skewed values on distinct rows), fall back to a bounded seeded
+        // repeatable reservoir over the first RESERVOIR_FALLBACK_LIMIT
+        // qualifying rows for this column.
         if Self::should_fallback_to_reservoir(samples.len(), distinct_keys, ctx) {
             match Self::repeatable_reservoir_sample(conn, view, column, duckdb_type) {
                 Ok(reservoir) if !reservoir.is_empty() => samples = reservoir,
@@ -2156,18 +2163,37 @@ mod tests {
 
     #[test]
     fn sample_sql_escapes_identifiers_and_skips_blanks_on_strings_only() {
-        let text_sql = FinetypeBundle::sample_sql("col\"name", "VARCHAR");
-        assert!(text_sql.contains("\"col\"\"name\""), "{text_sql}");
-        assert!(text_sql.contains(SAMPLE_KEY_COLUMN), "{text_sql}");
-        assert!(
-            text_sql.contains(&format!(", {SAMPLE_ROWS})")),
-            "{text_sql}"
-        );
-        assert!(text_sql.contains("trim("), "{text_sql}");
+        let conn = Connection::open_in_memory().expect("in-memory duckdb");
+        conn.execute_batch(
+            "CREATE TABLE quoted_cols (\"col\"\"name\" VARCHAR, amount DOUBLE); \
+             INSERT INTO quoted_cols VALUES \
+                 ('alpha', 1.5), \
+                 ('   ', NULL), \
+                 (concat(chr(9), chr(10)), 2.5), \
+                 (NULL, 3.5), \
+                 ('beta', 0.0);",
+        )
+        .expect("seed quoted_cols");
 
-        let num_sql = FinetypeBundle::sample_sql("amount", "DOUBLE");
-        assert!(num_sql.contains("\"amount\" IS NOT NULL"), "{num_sql}");
-        assert!(!num_sql.contains("trim("), "{num_sql}");
+        let sql = format!(
+            "SELECT {}, {} FROM (SELECT *, {} FROM quoted_cols)",
+            FinetypeBundle::sample_sql("col\"name", "VARCHAR"),
+            FinetypeBundle::sample_sql("amount", "DOUBLE"),
+            sample_rowid_key_sql()
+        );
+        let mut stmt = conn.prepare(&sql).expect("prepare");
+        let batches: Vec<_> = stmt.query_arrow([]).expect("query").collect();
+        let (mut text_vals, text_keys) =
+            read_sample_cell(batches[0].column(0).as_ref(), 0).expect("read text sample");
+        text_vals.sort();
+        assert_eq!(text_vals, vec!["alpha", "beta"]);
+        assert_eq!(text_keys, 2);
+
+        let (mut num_vals, num_keys) =
+            read_sample_cell(batches[0].column(1).as_ref(), 0).expect("read numeric sample");
+        num_vals.sort();
+        assert_eq!(num_vals, vec!["0.0", "1.5", "2.5", "3.5"]);
+        assert_eq!(num_keys, 4);
     }
 
     #[test]
@@ -2265,6 +2291,10 @@ mod tests {
             );
             if label == "row_hash_parquet" {
                 assert!(
+                    explain_json.contains("\"id\"") && explain_json.contains("\"name\""),
+                    "Parquet EXPLAIN JSON must list projected chunk columns so pruning check is non-vacuous: {explain_json}"
+                );
+                assert!(
                     !explain_json.contains("sparse") && !explain_json.contains("all_blank"),
                     "chunk-scoped hash on a Parquet view must preserve column pruning: {explain_json}"
                 );
@@ -2321,7 +2351,8 @@ mod tests {
             "repeatable reservoir over a 3-value duplicate CSV view must keep all 3 values: {res_distinct:?}"
         );
 
-        conn.execute_batch("SET threads = 16;").expect("threads=16");
+        conn.execute_batch("SET threads = 16; PRAGMA verify_parallelism;")
+            .expect("threads=16 + verify_parallelism");
         for attempt in 0..10 {
             assert_eq!(
                 run(&name_rowid_sql),

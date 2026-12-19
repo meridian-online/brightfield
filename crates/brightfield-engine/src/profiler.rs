@@ -146,10 +146,11 @@ impl Session {
             .iter()
             .any(|(column, _)| column.eq_ignore_ascii_case("rowid"));
         let described: Vec<(String, String)> = all_columns
-            .into_iter()
+            .iter()
             .filter(|(column, _)| columns.contains(column))
+            .cloned()
             .collect();
-        match profiler.profile_described(name, &described, extra, has_user_rowid)? {
+        match profiler.profile_described(name, &described, &all_columns, extra, has_user_rowid)? {
             (ProfileOutcome::Profiled { columns, .. }, extras) => Ok((columns, extras)),
             (ProfileOutcome::Failed(reason), _) => Err(reason),
             (ProfileOutcome::Unsupported, _) => Err("the source cannot be profiled".to_string()),
@@ -623,10 +624,31 @@ impl<'a> Profiler<'a> {
         let has_user_rowid = columns
             .iter()
             .any(|(column, _)| column.eq_ignore_ascii_case("rowid"));
-        match self.profile_described(name, &columns, &[], has_user_rowid) {
+        match self.profile_described(name, &columns, &columns, &[], has_user_rowid) {
             Ok((outcome, _)) => outcome,
             Err(e) => ProfileOutcome::Failed(e),
         }
+    }
+
+    /// Split `items` into balanced chunks of at most `max_per_chunk` elements
+    /// so wide tables avoid a narrow trailing chunk (for example 65 columns
+    /// splits 33 + 32 rather than 64 + 1; covered by
+    /// `wide_view_and_narrow_subset_avoid_spurious_reservoir_fallback`).
+    fn balanced_chunks<T>(items: &[T], max_per_chunk: usize) -> Vec<&[T]> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let chunk_count = items.len().div_ceil(max_per_chunk);
+        let base = items.len() / chunk_count;
+        let remainder = items.len() % chunk_count;
+        let mut chunks = Vec::with_capacity(chunk_count);
+        let mut start = 0;
+        for idx in 0..chunk_count {
+            let len = base + usize::from(idx < remainder);
+            chunks.push(&items[start..start + len]);
+            start += len;
+        }
+        chunks
     }
 
     /// The aggregate pass over `columns` of `name` with `extra` riding it, then
@@ -636,6 +658,7 @@ impl<'a> Profiler<'a> {
         &self,
         name: &str,
         columns: &[(String, String)],
+        all_columns: &[(String, String)],
         extra: &[String],
         has_user_rowid: bool,
     ) -> Result<(ProfileOutcome, Vec<Option<String>>), String> {
@@ -644,16 +667,20 @@ impl<'a> Profiler<'a> {
         // execute as one aggregate pass and one follow-up pass.
         const PROFILE_CHUNK_COLUMNS: usize = 64;
         let (mut outcome, extras, aux) = if columns.len() <= PROFILE_CHUNK_COLUMNS {
-            let pass = self.aggregate_source(name, columns, extra, has_user_rowid)?;
+            let pass = self.aggregate_source(name, columns, all_columns, extra, has_user_rowid)?;
             (pass.outcome, pass.extras, pass.aux)
         } else {
             let mut combined = Vec::with_capacity(columns.len());
             let mut combined_aux = Vec::with_capacity(columns.len());
             let mut row_count = 0;
             let mut extras_out = Vec::new();
-            for (chunk_idx, chunk) in columns.chunks(PROFILE_CHUNK_COLUMNS).enumerate() {
+            for (chunk_idx, chunk) in Self::balanced_chunks(columns, PROFILE_CHUNK_COLUMNS)
+                .into_iter()
+                .enumerate()
+            {
                 let chunk_extra = if chunk_idx == 0 { extra } else { &[] };
-                let pass = self.aggregate_source(name, chunk, chunk_extra, has_user_rowid)?;
+                let pass =
+                    self.aggregate_source(name, chunk, all_columns, chunk_extra, has_user_rowid)?;
                 match pass.outcome {
                     ProfileOutcome::Profiled {
                         row_count: rc,
@@ -781,6 +808,7 @@ impl<'a> Profiler<'a> {
         &self,
         name: &str,
         columns: &[(String, String)],
+        all_columns: &[(String, String)],
         extra: &[String],
         has_user_rowid: bool,
     ) -> Result<AggregatePass, String> {
@@ -902,11 +930,39 @@ impl<'a> Profiler<'a> {
         let source_ident = escape_ident(name);
         let (from_clause, row_position_keyed) = if needs_sample_key {
             let chunk_hash_from = || {
-                let chunk_cols: Vec<&str> = columns.iter().map(|(c, _)| c.as_str()).collect();
+                // Full-table chunks of wide sources are balanced to 32..=64
+                // columns so each chunk hashes only its own columns and keeps
+                // Parquet column pruning intact. Narrow subset requests
+                // (`profile_columns_with` on fewer than 32 columns) pad with
+                // leading columns from `all_columns` up to 64 columns in
+                // DESCRIBE order so a single low-cardinality requested column
+                // does not collapse keys across distinct rows.
+                const HASH_COLUMN_CAP: usize = 64;
+                const NARROW_SUBSET_THRESHOLD: usize = HASH_COLUMN_CAP / 2;
+                let hash_cols: Vec<&str> = if columns.len() < NARROW_SUBSET_THRESHOLD
+                    && all_columns.len() > columns.len()
+                {
+                    let mut extra_budget = HASH_COLUMN_CAP.saturating_sub(columns.len());
+                    all_columns
+                        .iter()
+                        .filter_map(|(col, _)| {
+                            if columns.iter().any(|(c, _)| c == col) {
+                                Some(col.as_str())
+                            } else if extra_budget > 0 {
+                                extra_budget -= 1;
+                                Some(col.as_str())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    columns.iter().map(|(c, _)| c.as_str()).collect()
+                };
                 (
                     format!(
                         "(SELECT *, {} FROM \"{source_ident}\")",
-                        crate::semantic::sample_row_hash_key_sql(&chunk_cols)
+                        crate::semantic::sample_row_hash_key_sql(&hash_cols)
                     ),
                     false,
                 )
