@@ -2741,7 +2741,7 @@ mod tests {
         let runner = test_runner();
         let model = seed_world_cities_protocol(tmp.path(), &runner);
 
-        // Left-side value map ONLY (no symmetric normalise chips) -> Tier-1
+        // Left-side value map without symmetric normalise chips -> Tier-1
         // `arc operation record join-tables` reading `world_cities_clean_keys`.
         let mut cfg = JoinCommitConfig::from_relationship(&model.relationships[0]);
         cfg.key_cleaning = KeyCleaning {
@@ -2821,7 +2821,7 @@ mod tests {
         crate::discovery::write_model_file(tmp.path(), &brightfield_ossie::write(&on_disk))
             .expect("write model with foreign relationship");
 
-        // 1. `materialise_model_join` acting on `model` (which holds only in-model
+        // 1. `materialise_model_join` acting on `model` (holding in-model
         //    relationships, as `ModelPane` does) must preserve `world_cities_boundaries`.
         let cfg = JoinCommitConfig::from_relationship(&model.relationships[0]);
         let (updated, res) =

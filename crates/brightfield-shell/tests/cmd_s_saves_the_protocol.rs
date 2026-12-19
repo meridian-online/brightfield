@@ -1759,7 +1759,7 @@ fn reopening_a_materialised_join_after_change_keys_rewrites_step_and_updates_row
     assert_eq!(count_matched(&win.dir(), &step_name), 60);
 
     // Return to model and change the join key from `store_id` to `order_id`
-    // (only orders 1..=5 match stores.store_id 1..=5).
+    // (orders 1..=5 match stores.store_id 1..=5).
     assert!(win.app.back_to_model(), "{}", win.said());
     win.settle();
     let ctx = win.ctx.clone();
