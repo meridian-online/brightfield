@@ -1311,6 +1311,7 @@ pub struct ScaleSet {
     ink: ChartInk,
     projection: Option<crate::mark::Projection>,
     geo_extent: Option<crate::mark::GeoExtent>,
+    shape_frame: Option<(f64, f64, f64, f64)>,
     navigated: bool,
     hex_lattice: Option<HexLattice>,
 }
@@ -1379,6 +1380,7 @@ impl ScaleSet {
             ink,
             projection: None,
             geo_extent: None,
+            shape_frame: None,
             navigated: false,
             hex_lattice: None,
         }
@@ -1410,6 +1412,28 @@ impl ScaleSet {
     #[must_use]
     pub fn geo_extent(&self) -> Option<crate::mark::GeoExtent> {
         self.geo_extent
+    }
+
+    /// The box, in projected units `(u_min, u_max, v_min, v_max)`, that the
+    /// `geo` layers framing the plot cover between them: the shapes its
+    /// x and y domains were fitted round, keeping their aspect. `None` for a
+    /// plot no `geo` layer framed.
+    ///
+    /// [`Self::geo_extent`] is the same thing for a plot of projected
+    /// longitudes and latitudes; this is it for a plot of shapes, such as a
+    /// choropleth, whose map sits centred in a box taller or wider than it.
+    #[must_use]
+    pub fn shape_frame(&self) -> Option<(f64, f64, f64, f64)> {
+        self.shape_frame
+    }
+
+    /// Widen [`Self::shape_frame`] by the box of one more `geo` layer, in
+    /// projected units. Called by the geo renderer as it fits the plot.
+    pub fn widen_shape_frame(&mut self, (u0, u1, v0, v1): (f64, f64, f64, f64)) {
+        self.shape_frame = Some(match self.shape_frame {
+            None => (u0, u1, v0, v1),
+            Some((a0, a1, b0, b1)) => (a0.min(u0), a1.max(u1), b0.min(v0), b1.max(v1)),
+        });
     }
 
     /// Record the plot's projection and the geographic extent its projected

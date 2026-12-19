@@ -42,6 +42,10 @@ pub fn anchor_scales(launch: &ScaleSet, fresh: ScaleSet) -> ScaleSet {
             launch.geo_extent().or_else(|| fresh.geo_extent()),
         );
     }
+    // The shapes' frame is the launch frame's too, for the same reason.
+    if let Some(frame) = launch.shape_frame().or_else(|| fresh.shape_frame()) {
+        anchored.widen_shape_frame(frame);
+    }
     // The lattice is the current batch's, so the fresh set's: a hexgrid over a
     // navigated hexbin draws on the lattice the hexbin is drawn on now.
     if let Some(lattice) = fresh.hex_lattice() {

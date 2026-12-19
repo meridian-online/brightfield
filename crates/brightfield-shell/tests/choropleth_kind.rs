@@ -201,6 +201,8 @@ const MOSAIC_KEYS: &[&str] = &[
     "colorScheme",
     "colorScale",
     "projectionType",
+    "legend",
+    "title",
     "hconcat",
     "params",
     "sel",
@@ -298,7 +300,15 @@ fn choosing_it_writes_the_sources_the_join_and_a_plain_mosaic_plot() {
     assert!(layers[1].get("geometry").is_none(), "the default geometry");
     assert_eq!(layers[2]["select"], "toggle");
     assert_eq!(layers[2]["as"], "$sel");
+    assert_eq!(
+        layers[3]["legend"], "color",
+        "the map names what its shades stand for\n{block}"
+    );
     let plot = &yaml["hconcat"][0];
+    assert_eq!(
+        plot["title"], "Rows by country",
+        "the map says what it counts\n{block}"
+    );
     assert_eq!(plot["colorScheme"], "blues");
     assert_eq!(plot["colorScale"], "linear");
     assert_eq!(plot["projectionType"], "equirectangular");
@@ -315,6 +325,11 @@ fn choosing_it_writes_the_sources_the_join_and_a_plain_mosaic_plot() {
     assert!(
         summed.block.contains("fill: { sum: 'amount' }"),
         "{}",
+        summed.block
+    );
+    assert!(
+        summed.block.contains("title: 'amount by country'"),
+        "a summed map's title names its measure\n{}",
         summed.block
     );
     assert!(
