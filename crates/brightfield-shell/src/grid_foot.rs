@@ -1142,7 +1142,9 @@ pub fn foot_band(
     // grid included, where the chart and its toolbar are not drawn. It keeps
     // its whole word and the count gives way to it; in a band too narrow for
     // it beside the fields, it is not drawn.
-    let clear = (fixed.is_none() && narrowed).then(|| {
+    // Drawn exactly when the count says the selection narrows the rows: a
+    // typed `where`'s preview is read apart from the selection.
+    let clear = (fixed.is_none() && state.typed.is_none() && narrowed).then(|| {
         let accent = chrome::tone_colour(brightfield_workbench::subject::Tone::Accent, mode);
         painter.layout_no_wrap(CLEAR_SELECTION_WORDS.to_owned(), font.clone(), accent)
     });

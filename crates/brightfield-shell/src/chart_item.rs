@@ -3389,9 +3389,12 @@ fn interval_predicate(
 /// the same and the clause no longer names a place that does not exist.
 ///
 /// Each numeric bound is then cut to the digits one pixel can tell apart
-/// ([`snap_to_pixel`]), `lo` down and `hi` up, so the clause covers the rows
-/// the ink covers and at most a pixel's worth more
-/// (`a_bound_is_cut_outward_to_the_digits_a_pixel_tells_apart`). The rounding happens here,
+/// ([`snap_to_pixel`]), as `cut` says. A fresh sweep cuts `lo` down and `hi`
+/// up, so the clause covers the rows the ink covers and at most a pixel's
+/// worth more (`a_bound_is_cut_outward_to_the_digits_a_pixel_tells_apart`).
+/// A move cuts each bound to its nearest digit, which can leave it up to half
+/// a pixel inside the ink, so the brush keeps its width however often it is
+/// moved (`a_brush_moved_there_and_back_keeps_its_width_and_its_bounds`). The rounding happens here,
 /// before the clause is stored, so the status band's readout is still the
 /// string DuckDB runs, only without the sixteen digits no pointer chose.
 fn axis_interval(
