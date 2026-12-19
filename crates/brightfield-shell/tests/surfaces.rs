@@ -1580,6 +1580,15 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          its scrim and width are the layer's; what it has is no baseline of its own",
     ),
     (
+        "bf-overlay-add-to-dashboard",
+        "the Add to dashboard list, opened by ⇧⌘D. It opens only over a saved \
+         chart file of a Protocol folder, while an OverlayCase presses a key over \
+         a booted chart or contract fixture with no Protocol folder behind it. \
+         Its behaviour is add_chart_to_dashboard.rs's. It is shown through \
+         ModalLayer, so its scrim and width are the layer's; what it has is no \
+         baseline of its own",
+    ),
+    (
         "bf-overlay-export-report-confirm",
         "the failed-premise-check confirmation modal raised by `export-report-pdf` \
          (unbound) over a Protocol whose bound report contains failing or unrun \

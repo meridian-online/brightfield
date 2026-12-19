@@ -84,6 +84,10 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "cmd-shift-b" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::B))
         }
+        // Add to dashboard.
+        "cmd-shift-d" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::D))
+        }
         "cmd-b" => ctx.input_mut(|i| {
             !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::B)
         }),

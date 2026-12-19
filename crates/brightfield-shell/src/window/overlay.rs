@@ -20,8 +20,8 @@ use crate::typed_sql::{TypedAnswer, TypedReads};
 
 use super::closing::Leaving;
 use super::{
-    archive_file_name, chart_choice, chart_rename_sheet, credentials_state, display_name,
-    downloaded_assets_state, protocols_dir_override, ArchiveToSave, CanvasHolds,
+    archive_file_name, chart_choice, chart_rename_sheet, credentials_state, dashboard_add_sheet,
+    display_name, downloaded_assets_state, protocols_dir_override, ArchiveToSave, CanvasHolds,
     ExportReportConfirmSheet, GrantAsk, GrantThen, MeridianApp, ModelDoc,
 };
 
@@ -76,6 +76,8 @@ pub(super) enum Overlay {
     WhichChart(chart_choice::WhichChartSheet),
     /// The name field Rename chart opens over the chart on the canvas.
     RenameChart(chart_rename_sheet::RenameChartSheet),
+    /// Add to dashboard's list of dashboards over the saved chart on the canvas.
+    AddToDashboard(dashboard_add_sheet::AddToDashboardSheet),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
     /// The organise sheet over the Protocol's joins, opened by `o`: tick the ones to keep,
@@ -903,6 +905,9 @@ impl MeridianApp {
             Overlay::RenameChart(sheet) => {
                 close = self.rename_chart_ui(ctx, sheet);
             }
+            Overlay::AddToDashboard(sheet) => {
+                close = self.add_to_dashboard_ui(ctx, sheet);
+            }
             Overlay::SourcesBrowser(open) => {
                 // A viewport-sized sheet for its three columns, through ModalLayer's sheet rung
                 // (scrim, card frame, and click-outside dismissal); its keys, Esc among them, are
@@ -1282,6 +1287,7 @@ impl MeridianApp {
             Overlay::WhichProtocol(_) => "which-protocol",
             Overlay::WhichChart(_) => "which-chart",
             Overlay::RenameChart(_) => "rename-chart",
+            Overlay::AddToDashboard(_) => "add-to-dashboard",
             Overlay::SourcesBrowser(_) => "sources-browser",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",

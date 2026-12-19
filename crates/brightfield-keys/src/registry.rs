@@ -429,6 +429,12 @@ const NEEDS_RENAME_CHART: &[Requirement] = &[Requirement::new(
     Need::Condition(Condition::ChartToRename),
     "Rename chart needs a new or saved chart on the canvas.",
 )];
+// A dashboard names a chart by its file in `charts/`, so only a saved chart
+// can be added to one: a draft has no name a dashboard could read yet.
+const NEEDS_ADD_TO_DASHBOARD: &[Requirement] = &[Requirement::new(
+    Need::Condition(Condition::ChartToPlace),
+    "Add to dashboard needs a saved chart on the canvas.",
+)];
 // Split pairs a chart with the rows it reads, so it waits while the canvas
 // holds nothing a second pane could show: the graph, the model, the panels, or
 // a table no chart reads.
@@ -2074,6 +2080,24 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Rename the chart on the canvas, and the dashboards that arrange it follow",
             scores: Some(Scores { frequency: 1, mnemonic: 2, convention: 3, motor_note: "shift-f2, beside f2's rename of the Protocol" }),
         },
+        // Add the saved chart on the canvas to a dashboard: one the window has
+        // open, another of the Protocol's, or a new one. It writes a chart or
+        // dashboard file and no step, so View, as rename-chart is. Global, as
+        // the chart's other window keys are; ⇧⌘D is a browser's add of the
+        // open tabs to its bookmarks, and ⌥⌘D the Mac's Dock.
+        VerbEntry {
+            longname: "add-chart-to-dashboard",
+            label: "Add to dashboard",
+            needs: NEEDS_ADD_TO_DASHBOARD,
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-shift-d")],
+            scope_applicability: vec![Dashboard, View],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Add the saved chart on the canvas to a dashboard, as a row at the foot of its page",
+            scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 2, motor_note: "cmd-shift-d, d for dashboard; cmd-alt-d is the Mac's Dock" }),
+        },
         VerbEntry {
             longname: "relate",
             label: "Relate",
@@ -3093,6 +3117,7 @@ mod tests {
             "show-chart",
             "new-chart",
             "rename-chart",
+            "add-chart-to-dashboard",
             "relate",
             "quick-open",
             "toggle-inspector-rail",
