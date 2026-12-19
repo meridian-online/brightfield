@@ -1090,11 +1090,17 @@ impl MeridianApp {
         if self.holds_a_moved_node() || self.charts.draft.is_some() {
             return;
         }
+        let chart_file = source.chart_file();
+        let tables_before = super::draft_save::chart_file_read_tables(&chart_file);
         let saved = self
             .charts
             .doc
-            .save_chart_at(&source.chart_file(), self.history.as_ref());
-        let _ = self.say_chart_saved(saved);
+            .save_chart_at(&chart_file, self.history.as_ref());
+        if self.say_chart_saved(saved).is_ok()
+            && super::draft_save::chart_file_read_tables(&chart_file) != tables_before
+        {
+            self.adopt_saved_protocol();
+        }
     }
 
     /// What a chart Save came to, said: the chart banner for a chart that was

@@ -51,6 +51,7 @@ mod chart_save_reopens_chart;
 mod chart_save_reopens_relative;
 mod chart_save_unsaved_mark;
 mod chart_save_writes_chart;
+mod chart_second_table_layer;
 mod check_form;
 mod chip_geometry;
 mod choropleth_interaction;
