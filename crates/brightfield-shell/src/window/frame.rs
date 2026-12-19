@@ -2954,7 +2954,7 @@ impl MeridianApp {
     /// availability the palette, the ribbon and ⌥⌘N read, and the suggestion
     /// four-square is not already on the canvas.
     fn new_chart_header_control(&self) -> Option<NewChartHeaderControl> {
-        if self.front_door_is_live() || self.charts.four_square.is_some() {
+        if self.front_door_is_live() || self.four_square_shown().is_some() {
             return None;
         }
         if !matches!(

@@ -47,6 +47,29 @@ fn the_grid_header_carries_new_chart_and_it_opens_the_four_square() {
 }
 
 #[test]
+fn new_chart_comes_back_once_the_canvas_leaves_the_four_square() {
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    win.press("cmd-alt-n");
+    assert!(matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }));
+    assert!(win.app.new_chart_button_drawn().is_none());
+    // Back to the grid: the draft is kept, but the four-square is off the
+    // canvas, so New chart can act here and its button is drawn.
+    win.press("cmd-alt-g");
+    win.settle();
+    assert!(
+        !matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }),
+        "the canvas holds {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(
+        win.app.new_chart_button_drawn().is_some(),
+        "New chart's button is missing off the four-square: {}",
+        win.said()
+    );
+}
+
+#[test]
 fn a_chart_header_carries_new_chart_too() {
     let mut win = scenes::two_tables("ncbutton", &[("charts/a.yaml", PLOT_OVER_PRICES)]);
     win.press("cmd-alt-c");
