@@ -187,8 +187,7 @@ pub(crate) fn mark_source_table(mark: &Mark) -> Option<&str> {
 /// after existing marks stays visible and editable. Marks reading the same
 /// table (such as a ghost-and-highlighted pair, or `lineY` + `dot` over one
 /// table) share one layer so single-table multi-mark plots keep whole-plot
-/// shelf editing, and only marks reading a different table form separate
-/// layers.
+/// shelf editing, while marks reading a different table form separate layers.
 #[must_use]
 pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
     let marks = marks_of(plot);
