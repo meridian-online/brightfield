@@ -112,6 +112,7 @@ mod grid_fast_scroll;
 mod grid_filter_selection;
 mod grid_foot;
 mod grid_spot;
+mod grid_widen;
 mod hand_written_fixtures;
 mod hero_only_compose;
 mod hero_pane_bound;

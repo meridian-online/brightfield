@@ -394,11 +394,6 @@ pub struct ChartDoc {
     /// `the_grid_as_the_canvas_view_draws_the_full_band` read the two, and
     /// `a_table_with_no_column_facts_draws_the_plain_header` reads the third.
     pub grid_density: Option<crate::column_header::GridDensity>,
-    /// Explicit per-column role wash overrides (for example Column Explorer
-    /// filters or test-driven Source/Preview highlights); merged with active
-    /// `where` and operation-form roles when the grid draws and cleared when
-    /// the document or table changes.
-    grid_column_roles: crate::data_grid::ColumnRoles,
     /// **Where the grid's cursor is** — one cell of the table, so a row and a
     /// column at once — or `None` before a press has put it on a cell.
     ///
@@ -880,7 +875,6 @@ impl ChartDoc {
             table_drawn: None,
             tables_filed: 0,
             grid_density: None,
-            grid_column_roles: crate::data_grid::ColumnRoles::new(),
             grid_cursor: None,
             grid_cursor_reveal: false,
             grid_view: brightfield_engine::RowsView::default(),
@@ -992,7 +986,6 @@ impl ChartDoc {
             table_drawn: None,
             tables_filed: 0,
             grid_density: None,
-            grid_column_roles: crate::data_grid::ColumnRoles::new(),
             grid_cursor: None,
             grid_cursor_reveal: false,
             grid_view: brightfield_engine::RowsView::default(),
@@ -1175,7 +1168,6 @@ impl ChartDoc {
         self.table_drawn = None;
         self.tables_filed = 0;
         self.grid_density = None;
-        self.grid_column_roles.clear();
         self.grid_cursor = None;
         self.grid_cursor_reveal = false;
         self.grid_view = brightfield_engine::RowsView::default();
@@ -1721,37 +1713,6 @@ impl ChartDoc {
     pub fn set_column_facts(&mut self, columns: &[ColumnFacts]) {
         self.column_facts = std::rc::Rc::new(crate::column_header::ColumnBandFacts::new(columns));
         self.grid_rows_facts = None;
-        self.grid_column_roles.clear();
-    }
-
-    /// Explicit per-column role wash overrides currently held for the grid.
-    #[must_use]
-    pub fn column_roles(&self) -> &crate::data_grid::ColumnRoles {
-        &self.grid_column_roles
-    }
-
-    /// Replace explicit per-column role wash overrides for the grid.
-    pub fn set_column_roles(&mut self, roles: crate::data_grid::ColumnRoles) {
-        self.grid_column_roles = roles;
-    }
-
-    /// Set or clear an explicit role wash override on one grid column.
-    pub fn set_column_role(
-        &mut self,
-        column: impl Into<String>,
-        role: crate::data_grid::ColumnRoleWash,
-    ) {
-        let name = column.into();
-        if role == crate::data_grid::ColumnRoleWash::None {
-            self.grid_column_roles.remove(&name);
-        } else {
-            self.grid_column_roles.insert(name, role);
-        }
-    }
-
-    /// Clear all explicit per-column role wash overrides.
-    pub fn clear_column_roles(&mut self) {
-        self.grid_column_roles.clear();
     }
 
     /// **What the grid's header band describes**: [`Self::column_facts`]

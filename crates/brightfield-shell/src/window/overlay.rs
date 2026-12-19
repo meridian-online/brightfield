@@ -404,6 +404,9 @@ impl MeridianApp {
     /// commands [`crate::menu_bar::Sheet::stops`] leaves live.
     pub(super) fn sheet(&self) -> crate::menu_bar::Sheet {
         use crate::menu_bar::Sheet;
+        if self.folder_panel_active() {
+            return Sheet::Up;
+        }
         match self.overlay {
             None
             | Some(

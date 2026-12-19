@@ -6,16 +6,23 @@
 //! (verified >= 4.5:1 text contrast in both Light and Dark modes by the design
 //! crate's chrome gate). This module carries no raw colour literals.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use arrow::datatypes::DataType;
 use brightfield_engine::semantic::SchemaCatalogue;
 use brightfield_workbench::chrome;
+use meridian_design::colour::Rgba;
 use meridian_design::semantic;
 
 use crate::column_header::ColumnBandFacts;
 use crate::data_grid::CellInk;
 use crate::design::Mode;
+
+/// Blend weight of `rows.hover_background` flattened over a column's wash on
+/// odd (striped) rows so zebra striping stays visible while preserving the
+/// column's hue family and clearing >= 4.5:1 contrast for every cell ink.
+pub const STRIPE_TINT_ALPHA: f32 = 0.25;
 
 /// Broad storage-type family that decides a column's resting cell ink,
 /// resting vertical column wash, and 2 pt header top accent rule.
@@ -112,17 +119,24 @@ impl ColumnTypeFamily {
         }
     }
 
+    /// The resting vertical column background wash token in `mode`, or `None`
+    /// for [`Self::Other`].
+    #[must_use]
+    pub const fn resting_wash_rgba(self, mode: Mode) -> Option<Rgba> {
+        let shade = semantic(mode.is_dark()).column_shading;
+        match self {
+            Self::Numeric => Some(shade.numeric_wash),
+            Self::Text => Some(shade.text_wash),
+            Self::Temporal => Some(shade.temporal_wash),
+            Self::Other => None,
+        }
+    }
+
     /// The subtle resting vertical column background wash in `mode`, or `None`
     /// for [`Self::Other`].
     #[must_use]
     pub fn resting_wash(self, mode: Mode) -> Option<egui::Color32> {
-        let shade = semantic(mode.is_dark()).column_shading;
-        match self {
-            Self::Numeric => Some(chrome::colour(shade.numeric_wash)),
-            Self::Text => Some(chrome::colour(shade.text_wash)),
-            Self::Temporal => Some(chrome::colour(shade.temporal_wash)),
-            Self::Other => None,
-        }
+        self.resting_wash_rgba(mode).map(chrome::colour)
     }
 
     /// The resting 2 pt header top accent rule colour in `mode`, or `None` for
@@ -148,22 +162,28 @@ pub enum ColumnRoleWash {
     None,
     /// Column currently targeted as an input by an open operation form.
     Source,
-    /// Column carrying an active filter (grid `where` or Column Explorer filter).
+    /// Column carrying an active filter (grid `where`).
     Filtered,
     /// Newly derived, extracted, or transformed column being previewed before save.
     Preview,
 }
 
 impl ColumnRoleWash {
-    /// The active vertical column wash in `mode`, or `None` for [`Self::None`].
+    /// The active vertical column wash token in `mode`, or `None` for [`Self::None`].
     #[must_use]
-    pub fn cell_wash(self, mode: Mode) -> Option<egui::Color32> {
+    pub const fn cell_wash_rgba(self, mode: Mode) -> Option<Rgba> {
         let shade = semantic(mode.is_dark()).column_shading;
         match self {
             Self::None => None,
-            Self::Source | Self::Filtered => Some(chrome::colour(shade.source_wash)),
-            Self::Preview => Some(chrome::colour(shade.preview_wash)),
+            Self::Source | Self::Filtered => Some(shade.source_wash),
+            Self::Preview => Some(shade.preview_wash),
         }
+    }
+
+    /// The active vertical column wash in `mode`, or `None` for [`Self::None`].
+    #[must_use]
+    pub fn cell_wash(self, mode: Mode) -> Option<egui::Color32> {
+        self.cell_wash_rgba(mode).map(chrome::colour)
     }
 
     /// The active top header bar colour in `mode`, or `None` for [`Self::None`].
@@ -192,15 +212,19 @@ impl ColumnRoleWash {
 /// Per-column role wash overrides keyed by column name.
 pub type ColumnRoles = BTreeMap<String, ColumnRoleWash>;
 
-/// Literal strings that sources write in place of missing values, styled in the
-/// grid with amber sentinel ink and pill fill without altering underlying data.
-const GRID_SENTINELS: [&str; 7] = ["\\N", "NA", "N/A", "NULL", "null", "None", "NaN"];
-
-/// Whether `s` is a known literal sentinel string (`\N`, `NA`, `N/A`, `NULL`,
-/// `null`, `None`, `NaN`). Matched exactly so ordinary text is never flagged.
+/// Whether `s` is a literal missing-value token styled as an amber pill in
+/// grid cells (`\N`, `NA`, `N/A`, `NULL`, `null`, `None`, `NaN`).
+///
+/// Built on the canonical sentinel list in
+/// [`crate::column_explorer::is_known_sentinel`], deliberately excluding the
+/// empty string `""` (which carries no glyph inside a pill box) and bare `"-"`
+/// (common as ordinary table punctuation) so grid cells do not draw empty or
+/// noisy amber pills. Header band top-value bars use
+/// [`crate::column_explorer::is_known_sentinel`] directly so they match the
+/// Column Explorer rail.
 #[must_use]
 pub fn is_known_sentinel(s: &str) -> bool {
-    GRID_SENTINELS.contains(&s)
+    !s.is_empty() && s != "-" && crate::column_explorer::is_known_sentinel(s)
 }
 
 /// Resolve a [`CellInk`] against `mode`'s semantic tokens.
@@ -220,15 +244,41 @@ pub fn resolve_cell_ink(ink: CellInk, mode: Mode) -> egui::Color32 {
     chrome::colour(token)
 }
 
-/// Effective vertical column wash for `(family, role)` in `mode`: an active
-/// role wash overrides the resting storage-type wash.
+/// Effective vertical column wash for `(family, role)` in `mode` on an even
+/// (plain) row or header cell: an active role wash overrides the resting
+/// storage-type wash.
 #[must_use]
 pub fn resolve_column_wash(
     family: ColumnTypeFamily,
     role: ColumnRoleWash,
     mode: Mode,
 ) -> Option<egui::Color32> {
-    role.cell_wash(mode).or_else(|| family.resting_wash(mode))
+    resolve_column_wash_for_row(family, role, false, mode)
+}
+
+/// Effective vertical column wash for `(family, role)` in `mode`, flattening a
+/// quiet [`STRIPE_TINT_ALPHA`] layer of `rows.hover_background` onto odd
+/// (`striped = true`) rows so zebra striping remains visible under opaque
+/// column washes while keeping >= 4.5:1 contrast for every cell ink.
+#[must_use]
+pub fn resolve_column_wash_for_row(
+    family: ColumnTypeFamily,
+    role: ColumnRoleWash,
+    striped: bool,
+    mode: Mode,
+) -> Option<egui::Color32> {
+    let base = role
+        .cell_wash_rgba(mode)
+        .or_else(|| family.resting_wash_rgba(mode))?;
+    let colour = if striped {
+        let sem = semantic(mode.is_dark());
+        sem.rows
+            .hover_background
+            .flattened_over(STRIPE_TINT_ALPHA, base)
+    } else {
+        base
+    };
+    Some(chrome::colour(colour))
 }
 
 /// Effective top header accent or role bar colour for `(family, role)` in
@@ -379,30 +429,25 @@ pub fn referenced_columns_in_sql(sql: &str, columns: &[String]) -> Vec<String> {
     matched
 }
 
-/// Operations whose draft preview transforms an existing column in place rather
-/// than introducing a new column name.
-const IN_PLACE_PREVIEW_OPS: [&str; 8] = [
+/// Real `OperationUi` operations whose draft preview transforms an existing
+/// column in place rather than introducing a new column name.
+const IN_PLACE_PREVIEW_OPS: [&str; 5] = [
     "cast-column",
     "scale-column",
     "encode-column",
     "fill-nulls",
     "patch-rows",
-    "normalise-column",
-    "trim-column",
-    "replace-values",
 ];
 
 /// Compute effective per-column [`ColumnRoleWash`] assignments from the active
-/// grid `where` condition, an open operation form (`making`), an optional draft
-/// preview column list, and any explicit overrides (such as Column Explorer
-/// filters).
+/// grid `where` condition, an open operation form (`making`), and an optional
+/// draft preview column list.
 #[must_use]
 pub fn derive_column_roles(
     table_columns: &[String],
     condition: Option<&str>,
     making: Option<&crate::app::Making>,
     preview_columns: Option<&[String]>,
-    explicit: &ColumnRoles,
 ) -> ColumnRoles {
     let mut roles = ColumnRoles::new();
 
@@ -459,28 +504,49 @@ pub fn derive_column_roles(
         }
     }
 
-    for (col, role) in explicit {
-        if *role == ColumnRoleWash::None {
-            roles.remove(col);
-        } else {
-            roles.insert(col.clone(), *role);
+    roles
+}
+
+/// Normalise an Arrow `cast(.., Utf8)` cell string into the text spelling
+/// DuckDB's `CAST(col AS VARCHAR)` hands to `finetype_validate_text`: Arrow
+/// formats timestamps with an ISO `'T'` separator (`2024-01-15T10:00:00`),
+/// while DuckDB uses a space (`2024-01-15 10:00:00`).
+#[must_use]
+pub fn normalize_duckdb_text<'a>(storage: Option<&str>, raw_value: &'a str) -> Cow<'a, str> {
+    let is_timestamp = storage.is_some_and(|s| {
+        let upper = s.trim().to_ascii_uppercase();
+        upper.starts_with("TIMESTAMP")
+    });
+    if is_timestamp {
+        let bytes = raw_value.as_bytes();
+        if bytes.len() >= 19
+            && bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && bytes[10] == b'T'
+            && bytes[13] == b':'
+        {
+            let mut owned = raw_value.to_owned();
+            // Safe: index 10 is ASCII `b'T'`, replaced with ASCII `b' '`.
+            owned.replace_range(10..11, " ");
+            return Cow::Owned(owned);
         }
     }
-
-    roles
+    Cow::Borrowed(raw_value)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SchemaValueKind {
     Integer,
     Number,
-    Boolean,
     String,
 }
 
 struct CompiledSchema {
     schema_text: String,
     validator: jsonschema::Validator,
+    /// Case-folded string `enum` members stripped from `validator` so enum
+    /// membership matches FineType's case-insensitive `finetype_validate_text`.
+    enum_folded: Option<BTreeSet<String>>,
     value_kind: SchemaValueKind,
 }
 
@@ -518,8 +584,33 @@ impl CellValidatorCache {
             if self.entries.contains_key(&col) {
                 continue;
             }
-            let Ok(schema_val) = serde_json::from_str::<serde_json::Value>(schema_str) else {
+            let Ok(mut schema_val) = serde_json::from_str::<serde_json::Value>(schema_str) else {
                 continue;
+            };
+            // Mirror FineType's `table_validator`: strip string `enum` before
+            // compiling `jsonschema::Validator` and match enum membership
+            // case-insensitively while keeping patterns exact.
+            let enum_folded = if let Some(map) = schema_val.as_object_mut() {
+                match map.remove("enum") {
+                    Some(serde_json::Value::Array(members))
+                        if !members.is_empty() && members.iter().all(|m| m.is_string()) =>
+                    {
+                        Some(
+                            members
+                                .iter()
+                                .filter_map(|m| m.as_str())
+                                .map(str::to_lowercase)
+                                .collect(),
+                        )
+                    }
+                    Some(other) => {
+                        map.insert("enum".to_owned(), other);
+                        None
+                    }
+                    None => None,
+                }
+            } else {
+                None
             };
             let Ok(validator) = jsonschema::validator_for(&schema_val) else {
                 continue;
@@ -527,7 +618,6 @@ impl CellValidatorCache {
             let value_kind = match schema_val.get("type").and_then(|v| v.as_str()) {
                 Some("integer") => SchemaValueKind::Integer,
                 Some("number") => SchemaValueKind::Number,
-                Some("boolean") => SchemaValueKind::Boolean,
                 _ => SchemaValueKind::String,
             };
             self.entries.insert(
@@ -535,6 +625,7 @@ impl CellValidatorCache {
                 CompiledSchema {
                     schema_text: schema_str.to_owned(),
                     validator,
+                    enum_folded,
                     value_kind,
                 },
             );
@@ -546,33 +637,35 @@ impl CellValidatorCache {
         self.entries.clear();
     }
 
-    /// Whether `raw_value` fails the cached FineType schema for `column`.
+    /// Whether `raw_value` fails the cached FineType schema for `column`,
+    /// normalised to DuckDB's `CAST(col AS VARCHAR)` spelling for `storage`.
     /// Returns `false` when `column` has no active validator.
     #[must_use]
-    pub fn is_invalid(&self, column: &str, raw_value: &str) -> bool {
+    pub fn is_invalid(&self, column: &str, storage: Option<&str>, raw_value: &str) -> bool {
         let Some(compiled) = self.entries.get(column) else {
             return false;
         };
+        let text = normalize_duckdb_text(storage, raw_value);
+        if let Some(folded) = &compiled.enum_folded {
+            if !folded.contains(&text.to_lowercase()) {
+                return true;
+            }
+        }
         let instance = match compiled.value_kind {
-            SchemaValueKind::Integer => raw_value.trim().parse::<i64>().map_or_else(
-                |_| serde_json::Value::String(raw_value.to_owned()),
-                Into::into,
-            ),
-            SchemaValueKind::Number => raw_value
+            SchemaValueKind::Integer => text
+                .trim()
+                .parse::<i64>()
+                .map_or_else(|_| serde_json::Value::String(text.into_owned()), Into::into),
+            SchemaValueKind::Number => text
                 .trim()
                 .parse::<f64>()
                 .ok()
                 .and_then(serde_json::Number::from_f64)
                 .map_or_else(
-                    || serde_json::Value::String(raw_value.to_owned()),
+                    || serde_json::Value::String(text.into_owned()),
                     serde_json::Value::Number,
                 ),
-            SchemaValueKind::Boolean => match raw_value.trim() {
-                "true" => serde_json::Value::Bool(true),
-                "false" => serde_json::Value::Bool(false),
-                _ => serde_json::Value::String(raw_value.to_owned()),
-            },
-            SchemaValueKind::String => serde_json::Value::String(raw_value.to_owned()),
+            SchemaValueKind::String => serde_json::Value::String(text.into_owned()),
         };
         !compiled.validator.is_valid(&instance)
     }
@@ -629,6 +722,32 @@ mod tests {
     }
 
     #[test]
+    fn striped_column_wash_differs_from_plain_wash_in_both_modes() {
+        for mode in [Mode::Light, Mode::Dark] {
+            for family in [
+                ColumnTypeFamily::Numeric,
+                ColumnTypeFamily::Text,
+                ColumnTypeFamily::Temporal,
+            ] {
+                for role in [
+                    ColumnRoleWash::None,
+                    ColumnRoleWash::Source,
+                    ColumnRoleWash::Preview,
+                ] {
+                    let plain =
+                        resolve_column_wash_for_row(family, role, false, mode).expect("plain wash");
+                    let striped = resolve_column_wash_for_row(family, role, true, mode)
+                        .expect("striped wash");
+                    assert_ne!(
+                        plain, striped,
+                        "{mode:?} {family:?} {role:?}: striped row must remain distinct from plain row"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sql_column_reference_scanner_ignores_string_literals_and_comments() {
         let cols = vec![
             "iata".to_owned(),
@@ -646,23 +765,27 @@ mod tests {
     }
 
     #[test]
-    fn validator_cache_flags_values_failing_finetype_schema() {
+    fn validator_cache_matches_duckdb_timestamp_text_and_case_insensitive_enums() {
         let cat = brightfield_engine::semantic::parse_schema_catalogue(
-            r#"[{"x-finetype-label": "identity.person.email", "type": "string", "pattern": "^.+@.+$"}]"#,
+            r#"[
+              {"x-finetype-label": "identity.person.email", "type": "string", "pattern": "^.+@.+$"},
+              {"x-finetype-label": "datetime.timestamp.iso", "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"},
+              {"x-finetype-label": "technology.internet.http_method", "type": "string", "enum": ["GET", "POST"]}
+            ]"#,
         )
         .expect("valid catalogue");
-        let facts = ColumnBandFacts::new(&[crate::one_step::ColumnFacts {
-            column: "email".to_owned(),
-            label: Some("identity.person.email".to_owned()),
-            leaf: "email".to_owned(),
-            storage: "VARCHAR".to_owned(),
+        let make_col = |name: &str, label: &str, storage: &str| crate::one_step::ColumnFacts {
+            column: name.to_owned(),
+            label: Some(label.to_owned()),
+            leaf: label.rsplit('.').next().unwrap_or(label).to_owned(),
+            storage: storage.to_owned(),
             tile: None,
             because: String::new(),
             paired: None,
             coordinate: false,
             rows: 10,
             nulls: 0,
-            invalid: 2,
+            invalid: 1,
             min: None,
             max: None,
             moments: None,
@@ -670,14 +793,29 @@ mod tests {
             distinct_approximate: false,
             top_values: Vec::new(),
             temporal: None,
-            title: Some("Email Address".to_owned()),
+            title: None,
             icon: None,
             representation: crate::representation::Representation::default(),
-        }]);
+        };
+        let facts = ColumnBandFacts::new(&[
+            make_col("email", "identity.person.email", "VARCHAR"),
+            make_col("ts", "datetime.timestamp.iso", "TIMESTAMP"),
+            make_col("method", "technology.internet.http_method", "VARCHAR"),
+        ]);
         let mut cache = CellValidatorCache::default();
         cache.sync(&facts, Some(&cat));
-        assert!(!cache.is_invalid("email", "ada@example.com"));
-        assert!(cache.is_invalid("email", "not-an-email"));
-        assert!(!cache.is_invalid("other", "anything"));
+
+        assert!(!cache.is_invalid("email", Some("VARCHAR"), "ada@example.com"));
+        assert!(cache.is_invalid("email", Some("VARCHAR"), "not-an-email"));
+
+        // Arrow casts TIMESTAMP with 'T'; DuckDB casts with ' '. Only genuinely bad rows fail.
+        assert!(!cache.is_invalid("ts", Some("TIMESTAMP"), "2024-01-15T10:00:00"));
+        assert!(!cache.is_invalid("ts", Some("TIMESTAMP"), "2024-01-15 10:00:00"));
+        assert!(cache.is_invalid("ts", Some("TIMESTAMP"), "not-a-timestamp"));
+
+        // Enum membership is case-insensitive, matching FineType's validator.
+        assert!(!cache.is_invalid("method", Some("VARCHAR"), "get"));
+        assert!(!cache.is_invalid("method", Some("VARCHAR"), "POST"));
+        assert!(cache.is_invalid("method", Some("VARCHAR"), "DELETE"));
     }
 }

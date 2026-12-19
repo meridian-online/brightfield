@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::support::operations::OpWindow;
 use brightfield_engine::RowsView;
 use brightfield_shell::column_header::{
     column_header_frame, draw_column_band_with_role, CategoryBarKind, ColumnBandFacts, GridDensity,
@@ -14,6 +15,7 @@ use brightfield_shell::data_grid::{
     ColumnTypeFamily, ColumnWidths, GridColumn, HeaderStyle, RowSource, SetWidths, TableOptions,
 };
 use brightfield_shell::design::Mode;
+use brightfield_shell::grid_shading::resolve_column_wash_for_row;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_workbench::chrome;
 use meridian_design::semantic;
@@ -168,6 +170,33 @@ fn cells_take_storage_type_ink_and_resting_wash_in_light_and_dark() {
         assert_ne!(num_cell.ink_colour, text_cell.ink_colour);
         assert_ne!(text_cell.ink_colour, temp_cell.ink_colour);
         assert_ne!(num_cell.ink_colour, temp_cell.ink_colour);
+
+        // Odd (striped) rows in typed columns stay visually distinct from even
+        // (plain) rows so zebra striping is not erased by opaque column washes.
+        let num_row1 = drawn.cell_shading_at(1, 0).expect("row 1 altitude cell");
+        let text_row1 = drawn.cell_shading_at(1, 1).expect("row 1 iata cell");
+        let temp_row1 = drawn.cell_shading_at(1, 2).expect("row 1 opened cell");
+        assert_eq!(
+            num_row1.wash,
+            resolve_column_wash_for_row(
+                ColumnTypeFamily::Numeric,
+                ColumnRoleWash::None,
+                true,
+                mode
+            )
+        );
+        assert_ne!(
+            num_cell.wash, num_row1.wash,
+            "{mode:?}: odd row numeric wash must differ from even row"
+        );
+        assert_ne!(
+            text_cell.wash, text_row1.wash,
+            "{mode:?}: odd row text wash must differ from even row"
+        );
+        assert_ne!(
+            temp_cell.wash, temp_row1.wash,
+            "{mode:?}: odd row temporal wash must differ from even row"
+        );
 
         // Find the \N sentinel cell and SQL NULL cell across the 4 rows (total order may
         // reorder rows deterministically, so locate by ink rather than raw CSV line).
@@ -595,4 +624,137 @@ fn compact_categorical_grid_header_draws_top_value_bar_instead_of_blank_box() {
         notes_drawn.category_bars.is_empty(),
         "all-null column must not draw a fake category bar"
     );
+
+    // Header top-value sentinel tinting shares the Column Explorer's sentinel
+    // list (including `-`), so a column dominated by `-` gets `sentinel_fill`.
+    let mut dash_facts = code_facts.clone();
+    dash_facts.column = "dash".to_owned();
+    dash_facts.rows = 10;
+    dash_facts.nulls = 0;
+    dash_facts.distinct = 3;
+    dash_facts.top_values = vec![brightfield_engine::TopValue {
+        value: "-".to_owned(),
+        count: 5,
+    }];
+    let dash_drawn = draw_column_band_with_role(
+        &painter,
+        cell,
+        6,
+        &dash_facts,
+        0,
+        ColumnRoleWash::None,
+        &frame,
+    );
+    assert_eq!(dash_drawn.category_bars[0].kind, CategoryBarKind::TopValue);
+    assert_eq!(
+        dash_drawn.category_bars[0].fill,
+        chrome::colour(shade.sentinel_fill)
+    );
+}
+
+#[test]
+fn operation_form_and_preview_apply_source_and_preview_role_washes() {
+    let mut win = OpWindow::on_copy_of("with_nulls.csv");
+    win.cursor_on("house_age");
+    for _ in 0..600 {
+        win.press("=");
+        if win.making().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.key(egui::Key::Escape);
+    }
+    assert!(
+        win.making().is_some(),
+        "derive-column draft never started: {:?}",
+        win.said()
+    );
+    win.settle_reads();
+    let shade = semantic(false).column_shading;
+
+    // While the operation form is open on `house_age`, `house_age` takes
+    // `ColumnRoleWash::Source` (`source_wash` + `source_bar`).
+    let open_drawn = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("grid drew while operation form open")
+        .clone();
+    let src_col = open_drawn
+        .column_shading_named("house_age")
+        .expect("house_age column shading");
+    assert_eq!(src_col.role, ColumnRoleWash::Source);
+    assert_eq!(src_col.wash, Some(chrome::colour(shade.source_wash)));
+    assert_eq!(src_col.header_bar, Some(chrome::colour(shade.source_bar)));
+    let untouched = open_drawn
+        .column_shading_named("city")
+        .expect("city column shading");
+    assert_eq!(untouched.role, ColumnRoleWash::None);
+
+    // Typing an expression produces a draft preview whose derived column
+    // `house_age_2` wears `ColumnRoleWash::Preview` (`preview_wash` +
+    // `preview_bar`), while `house_age` stays `ColumnRoleWash::Source`.
+    win.type_text("house_age * 2");
+    win.settle_reads();
+    win.wait_for_preview();
+
+    let preview_drawn = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("grid drew draft preview")
+        .clone();
+    let preview_src = preview_drawn
+        .column_shading_named("house_age")
+        .expect("source column in preview");
+    assert_eq!(preview_src.role, ColumnRoleWash::Source);
+    assert_eq!(preview_src.wash, Some(chrome::colour(shade.source_wash)));
+    assert_eq!(
+        preview_src.header_bar,
+        Some(chrome::colour(shade.source_bar))
+    );
+    let derived = preview_drawn
+        .column_shading_named("house_age_2")
+        .expect("house_age_2 column shading");
+    assert_eq!(derived.role, ColumnRoleWash::Preview);
+    assert_eq!(derived.wash, Some(chrome::colour(shade.preview_wash)));
+    assert_eq!(derived.header_bar, Some(chrome::colour(shade.preview_bar)));
+}
+
+#[test]
+fn timestamp_column_with_finetype_schema_tints_only_genuinely_invalid_cells() {
+    // Regression: Arrow casts TIMESTAMP as `YYYY-MM-DDTHH:MM:SS` whereas DuckDB's
+    // `CAST(col AS VARCHAR)` used by `finetype_validate_text` uses a space.
+    // A valid timestamp must not wear `invalid_wash`; only genuinely bad rows do.
+    let cat = brightfield_engine::semantic::parse_schema_catalogue(
+        r#"[{"x-finetype-label": "datetime.timestamp.iso", "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"}]"#,
+    )
+    .expect("catalogue");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let csv = write_csv(
+        &dir,
+        "timestamps.csv",
+        "ts\n2024-01-15 10:00:00\n2024-02-20 12:30:00\n",
+    );
+    let (mut app, ctx, _) = open_settled(&csv, Mode::Light);
+    app.chart_doc_mut()
+        .set_catalogue(Some(std::sync::Arc::new(cat)));
+    let mut facts: Vec<_> = app.chart_doc().column_facts().columns().cloned().collect();
+    facts[0].label = Some("datetime.timestamp.iso".to_owned());
+    facts[0].leaf = "iso".to_owned();
+    facts[0].invalid = 1;
+    app.chart_doc_mut().set_column_facts(&facts);
+    let _ = render_frame(&mut app, &ctx);
+    let drawn = app.chart_doc().grid_drawn().expect("drawn");
+    assert!(
+        !drawn.cell_shading.is_empty(),
+        "expected visible timestamp cells"
+    );
+    for cell in &drawn.cell_shading {
+        assert_eq!(
+            cell.invalid_wash, None,
+            "valid Arrow-cast timestamp cell at row {} was falsely tinted invalid",
+            cell.row
+        );
+    }
 }

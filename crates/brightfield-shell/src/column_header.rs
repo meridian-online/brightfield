@@ -44,9 +44,10 @@ use meridian_design::{control, semantic, spacing, typography, viz};
 use brightfield_engine::{Bars, ColumnMoments};
 use brightfield_workbench::chrome;
 
+use crate::column_explorer::is_known_sentinel;
 use crate::design::Mode;
 use crate::grid_shading::{
-    is_known_sentinel, resolve_column_wash, resolve_header_bar, ColumnRoleWash, ColumnTypeFamily,
+    resolve_column_wash, resolve_header_bar, ColumnRoleWash, ColumnTypeFamily,
 };
 use crate::one_step::ColumnFacts;
 use crate::text_ink;
