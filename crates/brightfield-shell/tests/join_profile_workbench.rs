@@ -849,15 +849,13 @@ fn kept_cleaned_grid_join_previews_before_save() {
         },
     ]);
     let dragged_down = egui::pos2(bottom_handle.x, bottom_handle.y + 110.0);
-    win.run(vec![
-        egui::Event::PointerMoved(dragged_down),
-        egui::Event::PointerButton {
-            pos: dragged_down,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        },
-    ]);
+    win.run(vec![egui::Event::PointerMoved(dragged_down)]);
+    win.run(vec![egui::Event::PointerButton {
+        pos: dragged_down,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
     win.settle();
 
     let drawn = win.app.join_workbench_drawn().expect("workbench drew");
@@ -949,5 +947,186 @@ fn running_protocol_refreshes_committed_join_workbench_profile() {
         "running Protocol in {} must invalidate join profile cache and refresh to 100% matched; drawn={:?}",
         proto_dir.display(),
         win.app.join_workbench_drawn()
+    );
+}
+
+#[test]
+fn saving_cleaned_grid_join_with_corrupt_model_yaml_records_once_clears_draft_and_warns() {
+    let orders_csv = concat!(
+        "order_id,country_code,amount\n",
+        "1,AU,100\n",
+        "2,GB,200\n",
+        "3,jp,300\n",
+    );
+    let countries_csv = concat!(
+        "country_code,country_name\n",
+        "AU,Australia\n",
+        "GB,United Kingdom\n",
+        "JP,Japan\n",
+    );
+    let mut win = OpWindow::on_inline_csv_prepared("orders.csv", orders_csv, |dir| {
+        let opened = data_file::open(&dir.join("orders.csv").to_string_lossy()).expect("open");
+        opened.protocol.save_to(dir).expect("save");
+        std::fs::write(dir.join("countries.csv"), countries_csv).expect("write countries");
+        let req = StepRequest {
+            long_name: "read-file".to_string(),
+            on: None,
+            reads: Vec::new(),
+            args: vec![("path".to_string(), "./countries.csv".to_string())],
+        };
+        operation::record_step(&runner(), dir, "countries", &req).expect("record countries");
+        // Write an invalid model.ossie.yaml so post-record model sync fails.
+        std::fs::write(dir.join("model.ossie.yaml"), ":\n  - [\n")
+            .expect("write corrupt model.ossie.yaml");
+    })
+    .with_height(1200.0);
+
+    win.cursor_on("country_code");
+    for _ in 0..600 {
+        win.press("&");
+        if win.app.spine_pick().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while win
+        .app
+        .spine_pick()
+        .is_some_and(|p| p.candidates().iter().any(|c| c.columns.is_none()))
+    {
+        assert!(Instant::now() < deadline, "spine pick columns never loaded");
+        std::thread::sleep(Duration::from_millis(5));
+        win.run(Vec::new());
+    }
+    win.settle();
+    win.key(egui::Key::Enter);
+    win.settle_reads();
+    win.wait_for_preview();
+
+    let wb_rect = win.app.join_workbench_drawn().expect("workbench drew").rect;
+    let bottom_handle = egui::pos2(wb_rect.center().x, wb_rect.bottom() - 2.0);
+    win.run(vec![
+        egui::Event::PointerMoved(bottom_handle),
+        egui::Event::PointerButton {
+            pos: bottom_handle,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let dragged_down = egui::pos2(bottom_handle.x, bottom_handle.y + 110.0);
+    win.run(vec![egui::Event::PointerMoved(dragged_down)]);
+    win.run(vec![egui::Event::PointerButton {
+        pos: dragged_down,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    win.settle();
+
+    let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+    let chip_rect = drawn
+        .normalise_chips
+        .iter()
+        .find(|(label, _)| label.contains("Ignore case"))
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| {
+            panic!(
+                "Ignore case normalise chip drew; rect={:?}, title={:?}, chips={:?}, making={:?}",
+                drawn.rect,
+                drawn.title,
+                drawn.normalise_chips,
+                win.making().map(|d| (
+                    d.value("using").map(str::to_string),
+                    d.value("condition").map(str::to_string),
+                ))
+            )
+        });
+    win.click(chip_rect.center());
+    win.settle_reads();
+    win.wait_for_preview();
+
+    // Keep the cleaned join draft, then Save (Cmd+S).
+    win.key(egui::Key::Enter);
+    let kept = win.kept();
+    assert_eq!(kept.len(), 1, "cleaned join draft kept");
+    let kept_cfg = &kept[0]
+        .join_config
+        .as_ref()
+        .expect("kept cleaned join carries join_config")
+        .config;
+    assert_eq!(
+        kept_cfg.left_columns,
+        vec!["country_code"],
+        "kept join config left_columns: {kept_cfg:?}"
+    );
+    assert!(
+        !win.app.chart_doc().pending_in_order().is_empty(),
+        "draft is pending before Save"
+    );
+
+    let saved_manifest = win
+        .save()
+        .expect("Save succeeds even with corrupt model.ossie.yaml");
+    assert!(
+        saved_manifest
+            .parent()
+            .expect("manifest parent")
+            .join("model.ossie.yaml")
+            .is_file(),
+        "corrupt model.ossie.yaml must exist alongside {}",
+        saved_manifest.display()
+    );
+    win.settle();
+
+    // Pending draft is cleared after recording the steps.
+    assert!(
+        win.app.chart_doc().pending_in_order().is_empty(),
+        "pending draft must clear even when model.ossie.yaml sync fails"
+    );
+    // Warning notification is raised for the model sync failure.
+    assert!(
+        win.app.notifications().iter().any(|n| {
+            n.severity == meridian_egui::Severity::Warning
+                && n.title == "Could not update model.ossie.yaml"
+        }),
+        "expected non-fatal Warning notification for model.ossie.yaml sync failure; got: {:?}",
+        win.app
+            .notifications()
+            .iter()
+            .map(|n| (&n.severity, &n.title, &n.body))
+            .collect::<Vec<_>>()
+    );
+
+    let proto_dir = win.dir().to_path_buf();
+    let steps_after_first: Vec<String> = arc::spec::Manifest::load(&proto_dir)
+        .expect("manifest after first save")
+        .steps
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert!(
+        steps_after_first.iter().any(|n| n.contains("_clean")),
+        "clean step recorded once: {steps_after_first:?}"
+    );
+    assert!(
+        steps_after_first.iter().any(|n| n.contains("_joined_")),
+        "join step recorded once: {steps_after_first:?}"
+    );
+
+    // A second Save must record nothing new (no duplicate `_2` clean steps or collision).
+    win.save().expect("second Save succeeds cleanly");
+    win.settle();
+    let steps_after_second: Vec<String> = arc::spec::Manifest::load(&proto_dir)
+        .expect("manifest after second save")
+        .steps
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(
+        steps_after_second, steps_after_first,
+        "second Save must not record duplicate steps"
     );
 }

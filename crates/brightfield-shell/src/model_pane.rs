@@ -1647,7 +1647,7 @@ impl ModelPane {
         };
         if !plan.downstream_readers.is_empty() {
             return Ok(Some(format!(
-                "kept step {step} because downstream steps read it ({})",
+                "kept step {step} because downstream steps or charts read it ({})",
                 plan.downstream_readers.join(", ")
             )));
         }

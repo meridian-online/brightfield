@@ -712,8 +712,20 @@ impl MeridianApp {
                             &step.name,
                             &join_step.config,
                         )?;
-                        if res.relationship_name.is_some() {
+                        if res.model_synced {
                             self.reload_open_model_from_disk(&dir);
+                        } else if let Some(why) = res.sync_warning {
+                            self.notifications.raise(
+                                Notification::new(
+                                    NotificationId::new("sync-grid-join-model"),
+                                    Severity::Warning,
+                                    "Could not update model.ossie.yaml",
+                                )
+                                .body(format!(
+                                    "Saved {}, but model.ossie.yaml could not be updated: {why}",
+                                    step.name
+                                )),
+                            );
                         }
                     } else if let Some(request) = &step.operation {
                         crate::operation::record_step(&runner, &dir, &step.name, request)?;

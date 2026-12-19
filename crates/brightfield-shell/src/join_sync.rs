@@ -8,7 +8,7 @@ use brightfield_engine::join_profile::{
     describe_query_columns, JoinCleaningSpec, JoinKeyMapping, JoinKind, JoinNormaliseFlags,
 };
 use brightfield_model::panel_capture::{
-    dashboard_file, table_dashboard_file, CHARTS_DIR, DASHBOARDS_DIR,
+    dashboard_file, join_dashboard_file, table_dashboard_file, CHARTS_DIR, DASHBOARDS_DIR,
 };
 use brightfield_ossie::{
     apply, Edit, JoinMetaUpdate, JoinSync, KeyCleaning, KeyMapping, KeyNormalise, Model,
@@ -217,6 +217,15 @@ pub struct MaterialiseResult {
     pub left_clean_step: Option<String>,
     pub right_clean_step: Option<String>,
     pub relationship_name: Option<String>,
+}
+
+/// Outcome of recording a Grid join step (with optional pre-join key-cleaning
+/// steps) and attempting to sync the relationship back into `model.ossie.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GridJoinRecordResult {
+    pub materialised: MaterialiseResult,
+    pub model_synced: bool,
+    pub sync_warning: Option<String>,
 }
 
 /// Result of checking whether rewriting a committed join step breaks
@@ -848,43 +857,69 @@ fn yaml_data_mentions_step(text: &str, step_name: &str) -> bool {
     })
 }
 
-fn scan_affected_charts(dir: &Path, step_name: &str, removed_columns: &[String]) -> Vec<String> {
-    let mut affected = Vec::new();
+fn relative_chart_label(dir: &Path, folder: &str, path: &Path) -> String {
+    path.strip_prefix(dir)
+        .ok()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .map_or_else(|| folder.to_string(), |n| format!("{folder}/{n}"))
+        })
+}
+
+/// Return `(relative_label, yaml_text)` for every saved chart or dashboard
+/// under `charts/` or `dashboards/` that reads `step_name`.
+fn step_chart_readers(dir: &Path, step_name: &str) -> Vec<(String, String)> {
+    let mut readers = Vec::new();
     let expected_table_dash = table_dashboard_file(dir, step_name);
     let expected_dash = dashboard_file(dir, step_name);
+    let expected_join_dash = join_dashboard_file(dir, step_name);
     for folder in [CHARTS_DIR, DASHBOARDS_DIR] {
         let mut paths = Vec::new();
         collect_yaml_files(&dir.join(folder), &mut paths);
         for path in paths {
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
+            let path_matches =
+                path == expected_table_dash || path == expected_dash || path == expected_join_dash;
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(_) if path_matches => String::new(),
+                Err(_) => continue,
             };
             let reads = crate::protocol_panels::protocol_tables(&text);
-            let targets_step = reads.iter().any(|t| t.eq_ignore_ascii_case(step_name))
-                || yaml_data_mentions_step(&text, step_name)
-                || path == expected_table_dash
-                || path == expected_dash;
-            if !targets_step {
-                continue;
-            }
-            if removed_columns
-                .iter()
-                .any(|col| text_mentions_ident(&text, col))
-            {
-                let label = path
-                    .strip_prefix(dir)
-                    .ok()
-                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_else(|| {
-                        path.file_name()
-                            .and_then(|n| n.to_str())
-                            .map_or_else(|| folder.to_string(), |n| format!("{folder}/{n}"))
-                    });
-                affected.push(label);
+            let targets_step = path_matches
+                || reads.iter().any(|t| t.eq_ignore_ascii_case(step_name))
+                || yaml_data_mentions_step(&text, step_name);
+            if targets_step {
+                readers.push((relative_chart_label(dir, folder, &path), text));
             }
         }
     }
-    affected
+    readers
+}
+
+fn step_downstream_readers(
+    dir: &Path,
+    manifest: &arc::spec::Manifest,
+    step_name: &str,
+) -> Vec<String> {
+    let mut readers = step_readers_in_manifest(dir, manifest, step_name);
+    for (rel_path, _) in step_chart_readers(dir, step_name) {
+        readers.push(format!("chart/dashboard {rel_path}"));
+    }
+    readers
+}
+
+fn scan_affected_charts(dir: &Path, step_name: &str, removed_columns: &[String]) -> Vec<String> {
+    step_chart_readers(dir, step_name)
+        .into_iter()
+        .filter(|(_, text)| {
+            removed_columns
+                .iter()
+                .any(|col| text_mentions_ident(text, col))
+        })
+        .map(|(label, _)| label)
+        .collect()
 }
 
 /// Check whether rewriting `step_name` with `cfg` drops columns referenced by
@@ -1559,16 +1594,19 @@ pub fn recorded_step_matches_relationship(dir: &Path, step_name: &str, rel: &Rel
 /// Record a Grid join step (with optional pre-join clean steps), and sync it
 /// into `model.ossie.yaml` when both source tables belong to the model.
 ///
+/// A failure while syncing `model.ossie.yaml` after `arc` has already recorded
+/// the steps is reported in [`GridJoinRecordResult::sync_warning`] rather than
+/// returning `Err`, so callers still mark the recorded draft complete.
+///
 /// # Errors
 ///
-/// Returns an error if `arc` refuses to record any step or `model.ossie.yaml`
-/// sync fails.
+/// Returns an error if validation fails or `arc` refuses to record any step.
 pub fn record_grid_join_with_cleaning(
     runner: &Runner,
     dir: &Path,
     step_name: &str,
     cfg: &JoinCommitConfig,
-) -> Result<MaterialiseResult, String> {
+) -> Result<GridJoinRecordResult, String> {
     cfg.validate()?;
     let manifest = load_manifest(dir)?;
     let mut taken = manifest_step_names(&manifest);
@@ -1620,8 +1658,11 @@ pub fn record_grid_join_with_cleaning(
     }
 
     let header = cfg.to_join_header(left_clean_step.clone(), right_clean_step.clone());
-    let synced = sync_grid_join_to_model(dir, step_name, &header)?;
-    let relationship_name = if synced {
+    let (model_synced, sync_warning) = match sync_grid_join_to_model(dir, step_name, &header) {
+        Ok(synced) => (synced, None),
+        Err(why) => (false, Some(why)),
+    };
+    let relationship_name = if model_synced {
         std::fs::read_to_string(dir.join(crate::discovery::MODEL_FILE))
             .ok()
             .and_then(|text| brightfield_ossie::read(&text).ok())
@@ -1641,16 +1682,21 @@ pub fn record_grid_join_with_cleaning(
         None
     };
 
-    Ok(MaterialiseResult {
-        step_name: step_name.to_string(),
-        left_clean_step,
-        right_clean_step,
-        relationship_name,
+    Ok(GridJoinRecordResult {
+        materialised: MaterialiseResult {
+            step_name: step_name.to_string(),
+            left_clean_step,
+            right_clean_step,
+            relationship_name,
+        },
+        model_synced,
+        sync_warning,
     })
 }
 
-/// Inspect which Protocol steps and downstream readers belong to `rel_name`
-/// before dropping a materialised model join.
+/// Inspect which Protocol steps and downstream readers (manifest steps and
+/// saved charts/dashboards) belong to `rel_name` before dropping a materialised
+/// model join.
 #[must_use]
 pub fn drop_model_join_plan(dir: &Path, model: &Model, rel_name: &str) -> DropJoinPlan {
     let Some(rel) = model.relationships.iter().find(|r| r.name == rel_name) else {
@@ -1675,10 +1721,22 @@ pub fn drop_model_join_plan(dir: &Path, model: &Model, rel_name: &str) -> DropJo
             .any(|s| s.name.eq_ignore_ascii_case(step))
     });
 
-    let downstream_readers = materialised_step
+    let mut downstream_readers = materialised_step
         .as_deref()
-        .map(|step| step_readers_in_manifest(dir, &manifest, step))
+        .map(|step| step_downstream_readers(dir, &manifest, step))
         .unwrap_or_default();
+    if materialised_step.is_some() {
+        let legacy_join_dash = join_dashboard_file(dir, rel_name);
+        if legacy_join_dash.is_file() {
+            let label = format!(
+                "chart/dashboard {}",
+                relative_chart_label(dir, DASHBOARDS_DIR, &legacy_join_dash)
+            );
+            if !downstream_readers.contains(&label) {
+                downstream_readers.push(label);
+            }
+        }
+    }
 
     let mut clean_steps = Vec::new();
     let mut seen = BTreeSet::new();
@@ -1704,7 +1762,7 @@ pub fn drop_model_join_plan(dir: &Path, model: &Model, rel_name: &str) -> DropJo
             materialised_step
                 .as_deref()
                 .is_none_or(|mat| !reader.eq_ignore_ascii_case(mat))
-        });
+        }) || !step_chart_readers(dir, candidate).is_empty();
         if !shared {
             clean_steps.push(candidate.to_string());
         }
@@ -1731,16 +1789,16 @@ pub fn remove_materialised_join_steps(
     if !plan.downstream_readers.is_empty() {
         let name = plan.materialised_step.as_deref().unwrap_or("the join step");
         return Err(format!(
-            "cannot remove {name} while downstream steps read it: {}",
+            "cannot remove {name} while downstream steps or charts read it: {}",
             plan.downstream_readers.join(", ")
         ));
     }
     if let Some(step) = &plan.materialised_step {
         let manifest = load_manifest(dir)?;
-        let current_readers = step_readers_in_manifest(dir, &manifest, step);
+        let current_readers = step_downstream_readers(dir, &manifest, step);
         if !current_readers.is_empty() {
             return Err(format!(
-                "cannot remove {step} while downstream steps read it: {}",
+                "cannot remove {step} while downstream steps or charts read it: {}",
                 current_readers.join(", ")
             ));
         }
@@ -1753,7 +1811,7 @@ pub fn remove_materialised_join_steps(
     }
     for clean_step in &plan.clean_steps {
         let manifest = load_manifest(dir)?;
-        if !step_readers_in_manifest(dir, &manifest, clean_step).is_empty() {
+        if !step_downstream_readers(dir, &manifest, clean_step).is_empty() {
             continue;
         }
         match remove_step(runner, dir, clean_step)? {
@@ -2872,5 +2930,85 @@ mod tests {
             disk_after_sync.relationships
         );
         let _ = model;
+    }
+
+    #[test]
+    fn drop_model_join_plan_treats_saved_dashboards_and_charts_as_downstream_readers() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let runner = test_runner();
+        let model = seed_world_cities_protocol(tmp.path(), &runner);
+
+        let cfg = JoinCommitConfig::from_relationship(&model.relationships[0]);
+        let (model, res) =
+            materialise_model_join(&runner, tmp.path(), &model, "world_cities_countries", &cfg)
+                .expect("materialise join");
+        assert_eq!(res.step_name, "world_cities_joined_countries");
+
+        // Save a table dashboard under `dashboards/tables/<step>.yaml`.
+        let table_dash = table_dashboard_file(tmp.path(), "world_cities_joined_countries");
+        std::fs::create_dir_all(table_dash.parent().expect("tables dir")).expect("mkdir tables");
+        std::fs::write(
+            &table_dash,
+            "data:\n  opened:\n    file: .grid/world_cities_joined_countries.parquet\nplot:\n  - mark: barY\n    data:\n      from: opened\n    x: countries_region\n    y: count\n",
+        )
+        .expect("write table dashboard");
+
+        let plan = drop_model_join_plan(tmp.path(), &model, "world_cities_countries");
+        assert_eq!(
+            plan.materialised_step.as_deref(),
+            Some("world_cities_joined_countries")
+        );
+        assert!(
+            plan.downstream_readers.iter().any(|r| {
+                r == "chart/dashboard dashboards/tables/world_cities_joined_countries.yaml"
+            }),
+            "expected saved table dashboard in downstream_readers: {:?}",
+            plan.downstream_readers
+        );
+        assert!(
+            remove_materialised_join_steps(&runner, tmp.path(), &plan).is_err(),
+            "must refuse removing step while saved dashboard reads it"
+        );
+    }
+
+    #[test]
+    fn record_grid_join_with_cleaning_warns_without_failing_when_model_yaml_is_corrupt() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let runner = test_runner();
+        let model = seed_world_cities_protocol(tmp.path(), &runner);
+        let mut cfg = JoinCommitConfig::from_relationship(&model.relationships[0]);
+        cfg.key_cleaning = KeyCleaning {
+            normalise: KeyNormalise {
+                ignore_case: true,
+                ..KeyNormalise::default()
+            },
+            ..KeyCleaning::default()
+        };
+
+        // Corrupt `model.ossie.yaml` so `sync_grid_join_to_model` fails.
+        std::fs::write(tmp.path().join(crate::discovery::MODEL_FILE), ":\n  - [\n")
+            .expect("write corrupt model.ossie.yaml");
+
+        let rec = record_grid_join_with_cleaning(
+            &runner,
+            tmp.path(),
+            "world_cities_joined_countries",
+            &cfg,
+        )
+        .expect("recording steps must succeed even when model.ossie.yaml is corrupt");
+        assert!(!rec.model_synced, "corrupt model.ossie.yaml was not synced");
+        assert!(
+            rec.sync_warning.is_some(),
+            "expected non-fatal sync warning when model.ossie.yaml is corrupt"
+        );
+        assert_eq!(rec.materialised.step_name, "world_cities_joined_countries");
+        assert!(rec.materialised.left_clean_step.is_some());
+        assert!(rec.materialised.right_clean_step.is_some());
+
+        let manifest = arc::spec::Manifest::load(tmp.path()).expect("manifest");
+        assert!(manifest
+            .steps
+            .iter()
+            .any(|s| s.name == "world_cities_joined_countries"));
     }
 }

@@ -1113,7 +1113,7 @@ pub(super) fn draw_drop_confirm_bar(
         )
     } else {
         format!(
-            "Drop relationship {}? Materialised step {} stays in the Protocol because downstream steps read it ({}).",
+            "Drop relationship {}? Materialised step {} stays in the Protocol because downstream steps or charts read it ({}).",
             confirm.rel_name,
             step_name,
             readers.join(", ")

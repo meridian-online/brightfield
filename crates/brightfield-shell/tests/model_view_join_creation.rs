@@ -768,3 +768,109 @@ fn grid_join_syncs_base_tables_to_model_appends_distinct_keys_and_skips_derived(
     .expect("parse model.ossie after derived skip");
     assert_eq!(m4.relationships.len(), 2);
 }
+
+#[test]
+fn dropping_materialised_join_with_saved_table_dashboard_keeps_step_and_sql() {
+    let dir = fresh_dir("drop-join-guarded-by-dashboard");
+    write_world_cities_countries_folder(&dir);
+    let mut win = TestWin::open_model_folder(&dir);
+    let proto_dir = win.app.model_pane().unwrap().protocol.dir.clone();
+
+    // Ensure a materialised join exists between world_cities and countries.
+    let rel_name = if let Some(existing) = win
+        .app
+        .model_pane()
+        .unwrap()
+        .model
+        .relationships
+        .first()
+        .map(|r| r.name.clone())
+    {
+        existing
+    } else {
+        let pane = win.app.model_pane_mut().expect("model pane open");
+        let updated = brightfield_ossie::apply(
+            &pane.model,
+            &brightfield_ossie::Edit::AddJoin {
+                from: "world_cities".into(),
+                to: "countries".into(),
+                from_columns: vec!["country".into()],
+                to_columns: vec!["name".into()],
+            },
+        )
+        .expect("add world_cities -> countries relationship");
+        let name = updated
+            .relationships
+            .last()
+            .expect("added relationship")
+            .name
+            .clone();
+        pane.adopt_model_update(updated)
+            .expect("persist added relationship");
+        win.frame(Vec::new());
+        name
+    };
+
+    assert!(
+        win.app
+            .open_model_in_grid(&win.ctx.clone(), &Selection::Relationship(rel_name.clone()),),
+        "materialise join and open in grid"
+    );
+    let step_name = win
+        .app
+        .model_grid_table()
+        .expect("materialised join step name")
+        .to_string();
+    assert!(win.app.back_to_model());
+    win.frame(Vec::new());
+
+    // Save a dashboard for the materialised join under `dashboards/tables/<step>.yaml`.
+    let table_dash = brightfield_model::panel_capture::table_dashboard_file(&proto_dir, &step_name);
+    std::fs::create_dir_all(table_dash.parent().expect("tables dir")).expect("mkdir tables");
+    std::fs::write(
+        &table_dash,
+        format!(
+            "data:\n  opened:\n    file: .grid/{step_name}.parquet\nplot:\n  - mark: barY\n    data:\n      from: opened\n    x: country\n    y: count\n"
+        ),
+    )
+    .expect("write table dashboard");
+
+    let manifest_before = arc::spec::Manifest::load(&proto_dir).expect("manifest before drop");
+    let sql_rel = manifest_before
+        .steps
+        .iter()
+        .find(|s| s.name == step_name)
+        .and_then(|s| s.sql.clone())
+        .expect("materialised join step has SQL path");
+    let sql_path = proto_dir.join(&sql_rel);
+    assert!(sql_path.is_file(), "join SQL file exists before drop");
+
+    // Drop the join via ModelPane (as List view / Organise Drop does).
+    win.app.perform_model_action(
+        &win.ctx.clone(),
+        brightfield_shell::model_inspector::ModelAction::Drop(rel_name.clone()),
+    );
+    win.frame(Vec::new());
+
+    // 1. Relationship is removed from model.ossie.yaml.
+    let disk_model = brightfield_ossie::read(
+        &std::fs::read_to_string(proto_dir.join("model.ossie.yaml")).expect("read model.ossie"),
+    )
+    .expect("parse model.ossie after drop");
+    assert!(
+        !disk_model.relationships.iter().any(|r| r.name == rel_name),
+        "dropped relationship must be removed from model.ossie.yaml"
+    );
+
+    // 2. Materialised step remains in arcform.yaml and its SQL file stays intact.
+    let manifest_after = arc::spec::Manifest::load(&proto_dir).expect("manifest after drop");
+    assert!(
+        manifest_after.steps.iter().any(|s| s.name == step_name),
+        "materialised join step {step_name} must remain in arcform.yaml when a saved dashboard reads it"
+    );
+    assert!(
+        sql_path.is_file(),
+        "materialised join SQL file {} must stay intact",
+        sql_path.display()
+    );
+}
