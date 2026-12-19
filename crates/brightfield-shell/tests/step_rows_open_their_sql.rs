@@ -138,4 +138,40 @@ fn a_click_on_a_row_of_the_steps_sheet_moves_its_cursor_and_opens_the_steps_sql(
         win.said()
     );
     assert_the_editor_shows_the_bands_sql(&win);
+
+    // A click on a row that is not the last lands on that row: the first, whose
+    // step makes the table the file opened as.
+    assert!(
+        win.graph_to_canvas(),
+        "the graph did not come back to the canvas"
+    );
+    if !win.app.protocol_model().show_sheet() {
+        win.app.open_queue().ask_verb("open-steps-sheet");
+        win.settle();
+    }
+    let at = win
+        .drawn
+        .iter()
+        .find(|(_, t)| t == "models/load.sql")
+        .map(|(r, _)| r.center())
+        .unwrap_or_else(|| panic!("the Steps sheet drew no row for load: {}", win.said()));
+    win.click(at);
+    win.settle();
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .sheet()
+            .selected()
+            .map(|r| r.name.as_str()),
+        Some("load"),
+        "a click on the first row did not move the sheet's cursor onto it"
+    );
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            CanvasHolds::View { node, view: NodeView::Grid } if node == scenes::TWO_TABLES_OPENED
+        ),
+        "the click on the first row did not put its table's grid on the canvas: {:?}",
+        win.app.canvas_holds()
+    );
 }

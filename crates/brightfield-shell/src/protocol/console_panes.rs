@@ -62,11 +62,17 @@ impl Item<ProtocolDoc> for StepsPane {
         );
         // **A click on a row puts the cursor on it** and selects what its step
         // makes, as `j` and `k` move the cursor and a click on the step's row in
-        // the spine selects. Each row is sensed over the part of it the table
-        // drew in view, so a row scrolled under the header takes no click.
-        let clicked = drawn.row_cells.iter().find_map(|&(row, _, clip)| {
+        // the spine selects. Each row is sensed over the part of its own rect
+        // that its clip leaves in view, so a row scrolled under the header takes
+        // no click. The clip alone is the whole body's, the same for every row
+        // (`a_click_on_a_row_of_the_steps_sheet_moves_its_cursor_and_opens_the_steps_sql`).
+        let clicked = drawn.row_cells.iter().find_map(|&(row, rect, clip)| {
+            let shown = rect.intersect(clip);
+            if !shown.is_positive() {
+                return None;
+            }
             let sense = ui.interact(
-                clip,
+                shown,
                 ui.id().with(("proto-steps-row", row)),
                 egui::Sense::click(),
             );
