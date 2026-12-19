@@ -64,6 +64,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             }
             doc.spine_drawn.clear();
             doc.spine_curves.clear();
+            doc.new_chart_chip = None;
             doc.thin_marks.clear();
             doc.shelf_list_viewport = None;
             doc.shelf_list_needs_card = false;
@@ -242,6 +243,8 @@ impl Item<ProtocolDoc> for OutlinePane {
         // The step rows that are controls: those whose step makes a node to select.
         let makers = steps_that_make_a_node(&doc.model.spine_graph());
         let mut graph_picked = false;
+        let mut new_chart_picked = false;
+        let mut new_chart_chip = None;
         let mut fold_family: Option<AssetId> = None;
         // The list a shelf cell opens takes the columns' place while it is open.
         // It is taken out of the model for the frame, because drawing it moves
@@ -290,10 +293,17 @@ impl Item<ProtocolDoc> for OutlinePane {
             // The spine's caption shares its row with the graph chip at the
             // trailing end; the outline's caption below has the row to
             // itself.
+            // New chart's chip stands on the document's own spine while it
+            // can act, and not while the spine picks a table for an operation.
+            let new_chart = doc
+                .new_chart_offer
+                .as_deref()
+                .filter(|_| overridden.is_none() && picking.is_none());
             let style = SpineListStyle {
                 caption: &spine_caption,
                 holds_graph,
                 chip_live,
+                new_chart,
                 shows: &|row| match &overridden {
                     Some(o) => o.tables.table(row) == Some(o.selected_table.as_str()),
                     None => holds.shows(row),
@@ -341,6 +351,8 @@ impl Item<ProtocolDoc> for OutlinePane {
                 .edit_asked
                 .and_then(|i| spine.rows.get(i))
                 .map(|row| row.label.clone());
+            new_chart_picked = listed.new_chart_picked;
+            new_chart_chip = listed.new_chart_chip;
             // A fold control folds the spine's own list, the one list that
             // draws it. While the spine picks, a family's row is not a
             // table, so it is drawn disabled and its control with it.
@@ -506,6 +518,11 @@ impl Item<ProtocolDoc> for OutlinePane {
             doc.graph_pick = true;
             cx.request_repaint();
         }
+        doc.new_chart_chip = new_chart_chip;
+        if new_chart_picked {
+            doc.new_chart_pick = true;
+            cx.request_repaint();
+        }
         if let Some(family) = fold_family {
             doc.model.toggle_spine_fold(&family);
             cx.request_repaint();
@@ -631,6 +648,10 @@ pub struct SpineListDrawn {
     /// The index, into the `Spine::rows` passed in, of the step row whose
     /// menu's **Edit step** was chosen.
     pub edit_asked: Option<usize>,
+    /// Where the head row's New chart chip was drawn, when it was.
+    pub new_chart_chip: Option<egui::Rect>,
+    /// The head row's New chart chip was clicked.
+    pub new_chart_picked: bool,
 }
 
 /// How one spine list is dressed: its caption and chip, and which rows carry
@@ -641,6 +662,9 @@ pub struct SpineListStyle<'a> {
     /// The head row's on-canvas bar.
     pub holds_graph: bool,
     pub chip_live: bool,
+    /// What hovering the head row's New chart chip says, when the chip is
+    /// drawn: only where `new-chart` can act.
+    pub new_chart: Option<&'a str>,
     /// The on-canvas bar, per row.
     pub shows: &'a dyn Fn(&SpineRow) -> bool,
     /// Which rows are controls: a click on one is answered, and a click on
@@ -731,6 +755,9 @@ pub(crate) fn spine_list_ui(
     let (record, graph_picked) =
         spine_head_row(ui, style.caption, style.holds_graph, style.chip_live, mode);
     rows.push(record);
+    let (new_chart_chip, new_chart_picked) = style
+        .new_chart
+        .map_or((None, false), |hint| new_chart_row(ui, hint, mode));
     let first = rows.len();
     for (i, row) in spine.rows.iter().enumerate() {
         if row.role == SpineRole::Unjoined {
@@ -778,6 +805,8 @@ pub(crate) fn spine_list_ui(
         fold_clicked,
         graph_picked,
         edit_asked,
+        new_chart_chip,
+        new_chart_picked,
     }
 }
 
@@ -1011,8 +1040,56 @@ fn spine_head_row(
     )
 }
 
+/// The **New chart row** under the spine's head: one `+ new chart` chip at
+/// the leading edge, drawn while `new-chart` can act on the table or view in
+/// focus, taking the verb ⌥⌘N takes. `hint` is what hovering it says.
+///
+/// # Why a row of its own
+///
+/// The chip acts on the focus, which the spine's bar marks, and not on any
+/// one row, so it sits with the head, the one row that addresses no single
+/// member. It is not on the head row itself because the head's caption and
+/// graph chip fill it at the rail's default width, and the caption's step
+/// count would be cut to make room.
+///
+/// Returns where the chip was drawn and whether it was clicked.
+fn new_chart_row(ui: &mut egui::Ui, hint: &str, mode: Mode) -> (Option<egui::Rect>, bool) {
+    let b = control::binding(spacing::ROW_DENSE);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), b.row),
+        egui::Sense::hover(),
+    );
+    let font = caption_font();
+    let width = chrome::chip_width(ui, NEW_CHART_CHIP, font.clone());
+    let chip = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left() + spacing::SPACE_4,
+            rect.center().y - control::HEIGHT_XS / 2.0,
+        ),
+        egui::vec2(width, control::HEIGHT_XS),
+    );
+    if chip.right() > rect.right() - spacing::SPACE_4 || !ui.clip_rect().contains_rect(chip) {
+        return (None, false);
+    }
+    let response = chrome::chip(
+        ui,
+        chip,
+        NEW_CHART_CHIP,
+        font,
+        false,
+        egui::Sense::click(),
+        mode,
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .on_hover_text(hint);
+    (Some(chip), response.clicked())
+}
+
 /// The word on the chip in the spine's head.
 const GRAPH_CHIP: &str = "graph";
+
+/// The words on the spine head's New chart chip.
+pub const NEW_CHART_CHIP: &str = "+ new chart";
 
 /// What hovering the graph chip says. One sentence for both of the chip's
 /// states, because the same box puts the graph on the canvas and puts back

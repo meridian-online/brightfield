@@ -310,6 +310,7 @@ pub(super) fn draw_model_navigator_rail(
                             caption: &caption,
                             holds_graph: false,
                             chip_live: false,
+                            new_chart: None,
                             shows: &|row| row.role == SpineRole::Model,
                             senses_click: &|row| tables.table(row).is_some(),
                             muted: &|_| false,

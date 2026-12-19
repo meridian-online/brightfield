@@ -82,20 +82,35 @@ pub fn groups(sections: &[ShareSection]) -> Vec<Vec<RibbonEntry>> {
 }
 
 /// How a row reads in the menu, from the command's own `label`: a row that
-/// opens a dialog or the save panel ends in an ellipsis, and a row that opens
-/// the early-access page in the browser ends in ↗.
+/// writes a file names the file's format, a row that opens a dialog or the
+/// save panel ends in an ellipsis, and a row that opens the early-access page
+/// in the browser ends in ↗.
+///
+/// The format is the menu's alone: the palette and the ribbon keep the
+/// command's own label, which is what the palette's search reads and ranks.
 #[must_use]
 pub fn menu_label(longname: &str, label: &str) -> String {
     if crate::share_door::Want::from_verb(longname).is_some() {
         format!("{label} \u{2197}")
-    } else if matches!(
-        longname,
-        "export-chart-picture" | "save-rows-excel" | "save-rows-csv" | "share-protocol"
-    ) {
-        format!("{label}\u{2026}")
+    } else if let Some(named) = file_label(longname) {
+        format!("{named}\u{2026}")
     } else {
         label.to_owned()
     }
+}
+
+/// The menu's own words for a row that writes a file, naming the format it
+/// writes, or `None` for another row, such as Copy chart as picture, as
+/// `file_rows_name_their_format` holds.
+#[must_use]
+pub const fn file_label(longname: &str) -> Option<&'static str> {
+    Some(match longname.as_bytes() {
+        b"export-chart-picture" => "Export chart as PNG",
+        b"save-rows-excel" => "Save rows as Excel (.xlsx)",
+        b"save-rows-csv" => "Save rows as CSV (.csv)",
+        b"share-protocol" => "Save a copy (.zip)",
+        _ => return None,
+    })
 }
 
 /// The open Share menu: where its cursor is among all its rows, top to bottom.
@@ -201,12 +216,43 @@ mod tests {
         );
         assert_eq!(
             menu_label("share-protocol", "Save a copy to share"),
-            "Save a copy to share\u{2026}"
+            "Save a copy (.zip)\u{2026}"
         );
         assert_eq!(
             menu_label("copy-chart-picture", "Copy chart as picture"),
             "Copy chart as picture"
         );
+    }
+
+    #[test]
+    fn file_rows_name_their_format() {
+        let registry = brightfield_keys::registry();
+        let label = |longname: &str| {
+            let verb = registry
+                .iter()
+                .find(|v| v.longname == longname)
+                .expect("registered");
+            menu_label(longname, verb.label)
+        };
+        assert_eq!(label("export-chart-picture"), "Export chart as PNG\u{2026}");
+        assert_eq!(
+            label("save-rows-excel"),
+            "Save rows as Excel (.xlsx)\u{2026}"
+        );
+        assert_eq!(label("save-rows-csv"), "Save rows as CSV (.csv)\u{2026}");
+        assert_eq!(label("share-protocol"), "Save a copy (.zip)\u{2026}");
+        // The early-access rows keep their own words and carry no price.
+        assert_eq!(label("early-access-publish"), "Keep it published \u{2197}");
+        assert_eq!(
+            label("early-access-schedule"),
+            "Send it on a schedule \u{2197}"
+        );
+        assert_eq!(
+            label("early-access-collaborate"),
+            "Hosted protocols \u{2197}"
+        );
+        // The copy row writes no file, so it names no format.
+        assert_eq!(label("copy-chart-picture"), "Copy chart as picture");
     }
 
     #[test]

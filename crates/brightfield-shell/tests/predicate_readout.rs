@@ -10,8 +10,10 @@
 //! Everything here is TEXT, read through the same `Item::subject` the window
 //! rails from, and GPU-free. Five failures are worth a section each:
 //!
-//! - **The readout paraphrases.** A `temp >= 8.600000000000001` rounded to
-//!   `8.6` on the way to the screen reads better and is a different predicate.
+//! - **The readout paraphrases.** A bound rounded on its way to the screen,
+//!   and not in the stored clause, reads better and is a different predicate.
+//!   (The brush cuts its bounds to a pixel's digits before storing them, so
+//!   the stored clause and the shown one are both short.)
 //!   Held by comparing the shown string against the store, and by handing the
 //!   shown string back to DuckDB.
 //! - **The readout goes stale.** A line that renders once and then stops
@@ -312,10 +314,9 @@ fn rows_selected_by(fixture: &Path, clause: &str, selection: &str, mark: usize) 
 /// shown clause — cut out of the rail text and handed back to the engine on its
 /// own — resolves exactly the rows the filtered mark drew.
 ///
-/// The float noise is the reason this is one test rather than two assertions
-/// side by side. A brush bound is an inverted pixel, so it lands on values like
-/// `8.600000000000001`; a readout that rounded to `8.6` would still look
-/// right, still parse, and still very nearly select the same rows.
+/// Rounding is the reason this is one test rather than two assertions side by
+/// side: a readout that rounded a bound the store holds in full would still
+/// look right, still parse, and still very nearly select the same rows.
 #[test]
 fn the_predicate_shown_is_the_predicate_executed() {
     let path = example("crossfilter.yaml");
@@ -411,10 +412,10 @@ fn the_readout_carries_the_stores_bounds_unrounded() {
         format!("$brush = ({held})"),
         "the readout is not `compile_selection`'s value of the selection"
     );
-    // The digits themselves: an inverted pixel is not a round number, and a
-    // readout that tidied it would be showing a predicate nothing ran. This
-    // asserts the property (full f64 precision) rather than a literal, which
-    // would pin the fixture's pixel geometry into an unrelated test.
+    // The digits themselves: a readout that tidied a bound would be showing a
+    // predicate nothing ran. This asserts the property (each bound prints as
+    // the f64 the store holds) rather than a literal, which would pin the
+    // fixture's pixel geometry into an unrelated test.
     for token in held.split_whitespace() {
         if let Ok(value) = token.parse::<f64>() {
             assert_eq!(

@@ -149,6 +149,7 @@ mod multi_table_join_run;
 mod multi_table_onboarding;
 mod named_controls;
 mod navigation_facts_cache;
+mod new_chart_button;
 mod new_protocol;
 mod new_scatter;
 mod node_preview_run;

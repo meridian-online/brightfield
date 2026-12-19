@@ -15,10 +15,10 @@
 //! (`Scale::map_f64`) and then, on release, inverted back
 //! (`Scale::inverse_f64`) — a round trip that is exact algebraically but not
 //! bit-exact in IEEE floating point, while a fresh sweep inverts its raw
-//! pixels once. The two committed values therefore agree to double precision
-//! rather than to the bit, so the comparisons below hold to `1e-6` — the same
-//! tolerance `tests/equal_aspect_resize.rs` uses for a domain comparison with
-//! the identical shape of concern, and many orders tighter than a pixel.
+//! pixels once. Both are then cut to the digits a pixel tells apart, a fresh
+//! sweep outward (low down, high up) and a move to the nearest digit, so a
+//! moved brush keeps its width. The two committed values therefore agree to
+//! one place of those digits, which is under a pixel, rather than to the bit.
 
 use brightfield_engine::SqlPredicate;
 use brightfield_shell::design::Mode;
@@ -216,8 +216,9 @@ fn intervals(p: &SqlPredicate) -> Vec<(String, f64, f64)> {
     }
 }
 
-/// Two predicates hold the same clauses to `1e-6` — see the module doc for
-/// why a tolerance and not `assert_eq!`.
+/// Two predicates hold the same clauses to one place of the digits their
+/// bounds are cut to, which is under a pixel — see the module doc for why a
+/// tolerance and not `assert_eq!`.
 fn assert_same_interval(a: &SqlPredicate, b: &SqlPredicate, where_: &str) {
     let mut xa = intervals(a);
     let mut xb = intervals(b);
@@ -228,14 +229,23 @@ fn assert_same_interval(a: &SqlPredicate, b: &SqlPredicate, where_: &str) {
         xb.len(),
         "{where_}: different clause shape: {xa:?} vs {xb:?}"
     );
+    // One place of the finer of the two bounds' printed digits.
+    let place = |a: f64, b: f64| {
+        let decimals = |v: f64| {
+            v.to_string()
+                .split_once('.')
+                .map_or(0, |(_, d)| d.len() as i32)
+        };
+        10f64.powi(-decimals(a).max(decimals(b))) + 1e-9
+    };
     for ((ca, lo_a, hi_a), (cb, lo_b, hi_b)) in xa.iter().zip(xb.iter()) {
         assert_eq!(ca, cb, "{where_}: different column ({xa:?} vs {xb:?})");
         assert!(
-            (lo_a - lo_b).abs() < 1e-6,
+            (lo_a - lo_b).abs() <= place(*lo_a, *lo_b),
             "{where_}: {ca}'s low bound is {lo_a} vs {lo_b}"
         );
         assert!(
-            (hi_a - hi_b).abs() < 1e-6,
+            (hi_a - hi_b).abs() <= place(*hi_a, *hi_b),
             "{where_}: {ca}'s high bound is {hi_a} vs {hi_b}"
         );
     }

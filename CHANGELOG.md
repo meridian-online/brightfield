@@ -8,6 +8,9 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
+- A brush's bounds read in the digits one pixel tells apart, cut outward on a sweep so the clause still covers the ink, and to the nearest digit on a move so a moved brush keeps its width. A map brush names no latitude past ±90° or longitude outside -180° to 360°.
+- The status band shortens its widest left-end line with an ellipsis, so a brush's condition no longer runs into the row count.
+- While a chart's selection narrows the grid's rows, the grid's foot band offers `Clear selection` beside the count, so a brush can be cleared from the full-width grid.
 - On macOS the window's title bar gives way to Brightfield's own title band: the close, minimise and zoom buttons sit at its left, the band moves the window when dragged and zooms it on a double-click, and the open Protocol's Name and Location fields move up into it from the locator band.
 - The macOS download and Homebrew cask take their own bundle identifier, `online.meridian.brightfield.direct`, so Finder's Open With lists them apart from the Mac App Store edition, which keeps `online.meridian.brightfield`. After upgrading, macOS asks again for access to the folders Brightfield reads, and the default app for CSV, Parquet and DuckDB files is chosen again, from Preferences (`⌘,`). Recents, trusted Protocols and window layout are kept.
 - A data file's grid lives on the canvas beside its chart, shown and hidden by Split (⌘\). The ledger rail no longer has a Rows panel, and ⌘J, which moved the grid into it, is free.
@@ -17,7 +20,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - A `where` over a model's table or join opened in the grid narrows the header band to the rows it keeps, as it does over any table, where it was left on whole-table figures before.
 - The dashboard generated behind an opened table composes its hero chart alone, since nothing draws its other tiles. A dashboard picked from New chart's suggestions draws its whole page, hero and tiles, as it does once saved and opened again.
 - Brushing a column from the column lists is not available for now: a column is brushed on a chart, and `Keep as filter` keeps that brush as the grid's `where`.
-- A brush commits exactly what its ink covers, so a filter never takes rows the reader cannot see. A brush moved against a plot's edge and released narrows there, and a drag that leaves no width on a swept axis commits nothing, a sweep made wholly in a plot's margin and a level drag on a two-axis brush included.
+- A brush commits what its ink covers, so a filter never takes rows the reader cannot see. A brush moved against a plot's edge and released narrows there, and a drag that leaves no width on a swept axis commits nothing, a sweep made wholly in a plot's margin and a level drag on a two-axis brush included.
 - A chart error's banner says the engine's first line, and how many more marks did not run, with the whole error in the log.
 
 ## [0.1.9] - 2026-11-21
