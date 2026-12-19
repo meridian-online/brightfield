@@ -168,6 +168,9 @@ pub enum Condition {
     /// sort, summary/kept step, or chart tweak) that `Step back` can peel off
     /// without touching the saved Protocol.
     ExploratoryMove,
+    /// The open model holds at least two materialised datasets that can be
+    /// joined.
+    TwoModelTables,
 }
 
 impl Need {
@@ -294,6 +297,7 @@ impl Need {
             Need::Condition(Condition::EditableProtocol) => {
                 "{command} needs an editable Protocol: open a data file or a trusted Protocol folder."
             }
+            Need::Condition(Condition::TwoModelTables) => "{command} needs at least two tables.",
         }
     }
 }
@@ -750,5 +754,29 @@ mod tests {
         };
         assert!(!differs.has_missing());
         assert!(differs.detected_type_differs());
+    }
+
+    #[test]
+    fn add_join_needs_model_and_two_model_tables() {
+        let add_join = verb("add-join");
+        let two_tables_no_selection = Situation {
+            selected: vec![Selected::Model],
+            conditions: vec![Condition::TwoModelTables],
+            ..Situation::default()
+        };
+        assert_eq!(
+            availability(&add_join, &two_tables_no_selection),
+            Availability::Available
+        );
+
+        let one_table = Situation {
+            selected: vec![Selected::Model],
+            conditions: Vec::new(),
+            ..Situation::default()
+        };
+        assert_eq!(
+            availability(&add_join, &one_table),
+            Availability::Missing("Add join needs at least two tables.".into())
+        );
     }
 }

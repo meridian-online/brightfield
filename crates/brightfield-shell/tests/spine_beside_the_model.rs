@@ -1162,10 +1162,10 @@ fn the_spine_picks_among_the_models_tables_while_one_is_in_the_grid() {
     assert!(!page.rows.is_empty(), "the saved step's grid shows no rows");
 }
 
-/// Over a join's rows the rail does not draw the model's spine, so an operation that reads a
-/// second table is told it needs one, and no pick opens over tables the rail does not list.
+/// Opening a Model join materialises it as a first-class Protocol step on the model's spine,
+/// so an operation that reads a second table can pick another model table from the spine.
 #[test]
-fn over_a_joins_rows_the_spine_offers_no_model_table() {
+fn over_a_joins_rows_the_spine_offers_other_model_tables() {
     let mut win = Window::over_fixture();
     let join = win
         .pane()
@@ -1178,7 +1178,7 @@ fn over_a_joins_rows_the_spine_offers_no_model_table() {
     win.app.perform_model_action(
         &win.ctx.clone(),
         ModelAction::OpenInGrid(brightfield_render::model_scene::Selection::Relationship(
-            join,
+            join.clone(),
         )),
     );
     win.frame(Vec::new());
@@ -1187,23 +1187,34 @@ fn over_a_joins_rows_the_spine_offers_no_model_table() {
         win.app.is_model_behind_grid(),
         "the join's rows did not open"
     );
-    assert_eq!(win.app.model_grid_table(), None);
+    let step_name = win
+        .pane()
+        .model
+        .relationships
+        .iter()
+        .find(|r| r.name == join)
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("opening a model join materialises a Protocol step");
+    assert_eq!(win.app.model_grid_table(), Some(step_name.as_str()));
     let ctx = win.ctx.clone();
     let from = brightfield_shell::operation_ui::Start::Spine { role: "other" };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
-        assert!(!win
+        if win
             .app
-            .start_operation_spec(&ctx, &pick::JOIN_LIKE, from, None));
-        let said = win.app.operation_said().unwrap_or_default().to_string();
-        if !said.starts_with("Reading arc's description") {
-            assert!(win.app.spine_pick().is_none());
-            assert_eq!(
-                said,
-                "Join tables on a key needs a second table in the Protocol."
+            .start_operation_spec(&ctx, &pick::JOIN_LIKE, from, None)
+        {
+            assert!(
+                win.app.spine_pick().is_some(),
+                "joining over a materialised join step opens the spine pick over model tables"
             );
             break;
         }
+        let said = win.app.operation_said().unwrap_or_default().to_string();
+        assert!(
+            said.starts_with("Reading arc's description"),
+            "unexpected refusal starting join over materialised join step: {said}"
+        );
         assert!(
             std::time::Instant::now() < deadline,
             "arc never described the join"
@@ -1411,9 +1422,9 @@ fn unsaved_grid_edits_hold_a_place_and_its_close() {
     );
 }
 
-/// **A join's rows are a place too**, drawn above the grid's own spine, since the rail lists no
-/// model spine over a join's rows: its tab goes back to the model, and the join's tab opens the
-/// same rows again without adding a second place.
+/// **A materialised join's rows are a first-class table place**, drawn above the model's spine:
+/// its tab goes back to the model, and the join step's tab opens the same rows again without
+/// adding a second place.
 #[test]
 fn a_joins_rows_opened_from_the_model_are_a_place_and_its_tab_reopens_them() {
     use brightfield_shell::spine::ModelPlace;
@@ -1438,14 +1449,22 @@ fn a_joins_rows_opened_from_the_model_are_a_place_and_its_tab_reopens_them() {
         win.app.is_model_behind_grid(),
         "the join's rows did not open"
     );
-    let listed = vec![ModelPlace::Model, ModelPlace::Join(join.clone())];
+    let step_name = win
+        .pane()
+        .model
+        .relationships
+        .iter()
+        .find(|r| r.name == join)
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("opening a model join materialises a Protocol step");
+    let listed = vec![ModelPlace::Model, ModelPlace::Table(step_name.clone())];
     let places = |win: &Window| win.app.open_model_places().map(|p| p.places().to_vec());
     assert_eq!(places(&win), Some(listed.clone()));
     assert_eq!(
         place_labels(&win),
         [
             "Protocol \u{b7} Model".to_string(),
-            format!("{join} \u{b7} Grid")
+            format!("{step_name} \u{b7} Grid")
         ]
     );
     click_place(&mut win, 0);
@@ -1456,8 +1475,12 @@ fn a_joins_rows_opened_from_the_model_are_a_place_and_its_tab_reopens_them() {
     click_place(&mut win, 1);
     assert!(
         win.app.is_model_behind_grid(),
-        "the join's tab opened no rows"
+        "the join step's tab opened no rows"
     );
-    assert_eq!(win.app.model_grid_table(), None, "a table's rows opened");
+    assert_eq!(
+        win.app.model_grid_table(),
+        Some(step_name.as_str()),
+        "the materialised join step's rows opened"
+    );
     assert_eq!(places(&win), Some(listed), "a place was added twice");
 }

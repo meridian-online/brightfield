@@ -532,7 +532,8 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::CanvasSplits
             | Condition::RowsFitASheet
             | Condition::ReportToExport
-            | Condition::WhereEditable => true,
+            | Condition::WhereEditable
+            | Condition::TwoModelTables => true,
             Condition::ChartToRename => open_a_draft(win),
             Condition::ChartToPlace => save_a_chart(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
@@ -897,6 +898,7 @@ fn preferred_scene_for_verb(
         .iter()
         .find_map(|r| match r.need {
             Need::Selected(Selected::Model | Selected::ModelTable | Selected::ModelJoin)
+            | Need::Condition(Condition::TwoModelTables)
             | Need::Sources(2..) => Some(SceneKind::OwnFiles),
             Need::Selected(Selected::Graph) => Some(SceneKind::Crosswalk),
             Need::Condition(Condition::SelectionHeld) => Some(SceneKind::LiveChart),
