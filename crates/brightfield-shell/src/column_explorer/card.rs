@@ -1499,6 +1499,9 @@ fn draw_temporal(
     }
 }
 
+/// What a SQL NULL row says of itself on hover.
+const NULL_ROW_HOVER: &str = "Rows with no value (SQL NULL)";
+
 fn draw_categories(
     ui: &mut egui::Ui,
     clip: egui::Rect,
@@ -1557,11 +1560,21 @@ fn draw_categories(
             .is_some_and(|c| filter.holds(column.name(), c.as_deref()));
         let row_hit = rect.intersect(clip);
         let mut clickable = false;
+        // One widget answers the pointer over a value's row, so its hover
+        // carries what the label's own would say: the whole value, or that
+        // the row is SQL NULL, beside what a click does or why it does none.
+        let mut answered = false;
         if let Some(choice) = choice.filter(|_| row_hit.width() > 0.0 && row_hit.height() > 0.0) {
+            answered = true;
             let id = egui::Id::new(("column-explorer-value-row", column.name(), i));
+            let said = if matches!(value, CategoryValue::Null) {
+                NULL_ROW_HOVER
+            } else {
+                label.as_str()
+            };
             if let Some(why) = filter.refusal {
                 ui.interact(row_hit, id, egui::Sense::hover())
-                    .on_hover_text(why);
+                    .on_hover_text(format!("{said}\n{why}"));
             } else {
                 clickable = true;
                 let name = if selected {
@@ -1569,9 +1582,14 @@ fn draw_categories(
                 } else {
                     format!("Filter {} to {label}", column.name())
                 };
+                let hover = if matches!(value, CategoryValue::Null) {
+                    format!("{name}\n{NULL_ROW_HOVER}")
+                } else {
+                    name.clone()
+                };
                 let response = ui
                     .interact(row_hit, id, egui::Sense::click())
-                    .on_hover_text(name.clone());
+                    .on_hover_text(hover);
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::WidgetType::Checkbox,
@@ -1692,7 +1710,8 @@ fn draw_categories(
             paint(label_ink),
         );
         let hover = match &value {
-            CategoryValue::Null => Some("Rows with no value (SQL NULL)".to_owned()),
+            _ if answered => None,
+            CategoryValue::Null => Some(NULL_ROW_HOVER.to_owned()),
             _ if cut => Some(label.clone()),
             _ => None,
         };

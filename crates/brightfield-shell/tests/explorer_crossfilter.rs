@@ -565,6 +565,65 @@ fn a_filter_reads_nothing_while_neither_the_grid_nor_the_columns_tab_is_drawn() 
     assert_eq!(value_row(&win.app, "country", "Papua New Guinea").count, 15);
 }
 
+/// **A filter the engine refuses is taken back and the refusal stays for the
+/// window's banner**, though taking it back is itself a publish that lands.
+#[test]
+fn a_refused_filter_is_taken_back_and_its_fault_is_kept() {
+    let mut win = airports("crossfilter-refused");
+    assert!(win.app.chart_doc().chart_fault().is_none());
+    assert!(!win.app.chart_doc_mut().set_explorer_range(
+        "no_such_column",
+        brightfield_shell::explorer_filter::numeric_range("no_such_column", 0.0, 1.0, true),
+    ));
+    assert!(win.app.chart_doc().explorer_filter().is_empty());
+    assert!(
+        win.app.chart_doc().chart_fault().is_some(),
+        "the refusal is kept for the banner"
+    );
+    win.settle();
+    assert_eq!(grid_rows(&win), ROWS);
+    // A filter that lands afterwards is a new picture, and clears it.
+    toggle_card(&mut win, "iata");
+    click_value(&mut win, "iata", "LHR");
+    assert!(win.app.chart_doc().chart_fault().is_none());
+    assert_eq!(grid_rows(&win), 12);
+}
+
+/// **Each filtered column's card is re-binned under the condition its listed
+/// profile was read under**: with two columns filtered, each under the
+/// other's.
+#[test]
+fn a_filtered_columns_card_is_rebinned_under_the_other_columns_filter() {
+    let mut win = airports("crossfilter-own");
+    toggle_card(&mut win, "iata");
+    click_value(&mut win, "iata", "LHR");
+    assert_eq!(
+        win.app.explorer_card_conditions(),
+        &[("iata".to_owned(), None)],
+        "nothing else narrows iata, so its card is the whole table's"
+    );
+    assert!(win.app.chart_doc_mut().set_explorer_range(
+        "altitude",
+        brightfield_shell::explorer_filter::numeric_range("altitude", 0.0, 5000.0, true),
+    ));
+    await_rows(&mut win);
+    let conditions = win.app.explorer_card_conditions().to_vec();
+    assert_eq!(conditions.len(), 2, "{conditions:?}");
+    let under = |column: &str| {
+        conditions
+            .iter()
+            .find(|(name, _)| name == column)
+            .and_then(|(_, condition)| condition.clone())
+            .unwrap_or_else(|| panic!("{column} has no condition: {conditions:?}"))
+    };
+    assert_eq!(under("altitude"), "\"iata\" = 'LHR'");
+    assert!(
+        under("iata").starts_with("\"altitude\" >= "),
+        "{}",
+        under("iata")
+    );
+}
+
 /// **The filter bar's own `Keep as filter` does what the key does.**
 #[test]
 fn the_filter_bar_keeps_the_filter_by_a_click() {
@@ -750,6 +809,18 @@ fn preview_limit_shows_explicit_whole_table_notice() {
     );
     assert_eq!(grid_rows(&win), NO_CODE, "the grid still narrows");
     assert!(value_row(&win.app, "iata", "\\N").selected);
+    // A second filtered column's card is drawn from the whole table's
+    // profile too, so its `log` picture is read over the whole table, not
+    // over the rows the first filter keeps.
+    assert!(win.app.chart_doc_mut().set_explorer_range(
+        "altitude",
+        brightfield_shell::explorer_filter::numeric_range("altitude", 0.0, 5000.0, true),
+    ));
+    await_rows(&mut win);
+    assert_eq!(win.app.column_explorer_said(), Some(WHOLE_TABLE_NOTICE));
+    assert_eq!(win.app.explorer_card_conditions(), &[]);
+    assert!(win.app.chart_doc_mut().clear_explorer_column("altitude"));
+    await_rows(&mut win);
     toggle_card(&mut win, "iata");
     toggle_card(&mut win, "country");
     assert_eq!(

@@ -80,8 +80,12 @@ impl ChartDoc {
             return false;
         }
         if !self.publish_explorer_filter() {
+            // Taking the refused condition back out is a publish that lands,
+            // and one that lands clears the fault: keep it for the banner.
+            let fault = self.interaction_fault.take();
             self.explorer_filter = before;
             self.publish_explorer_filter();
+            self.interaction_fault = fault;
             return false;
         }
         true
@@ -104,6 +108,8 @@ impl ChartDoc {
             .combined_sql(None, None)
             .map(brightfield_engine::SqlPredicate::Expr);
         let mut taken = true;
+        // The first refusal, kept past a later selection's publish landing.
+        let mut fault = None;
         for name in names {
             let contributor = ComponentPath(EXPLORER_CONTRIBUTOR.to_string());
             let held = self
@@ -121,7 +127,15 @@ impl ChartDoc {
                 },
                 None => Interaction::ClearSelect { name, contributor },
             };
-            taken &= self.apply_interaction(interaction);
+            if !self.apply_interaction(interaction) {
+                taken = false;
+                if fault.is_none() {
+                    fault = self.interaction_fault.take();
+                }
+            }
+        }
+        if fault.is_some() {
+            self.interaction_fault = fault;
         }
         taken
     }

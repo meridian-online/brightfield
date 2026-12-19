@@ -1153,11 +1153,6 @@ impl MeridianApp {
             let ledger_collapsed = self.collapsed.contains(&ledger.id);
             let navigator_collapsed = self.collapsed.contains(&navigator.id);
             let inspector_collapsed = self.collapsed.contains(&inspector.id);
-            // The rows a condition keeps are profiled for the grid's header
-            // band and the Columns tab, so only while one of them is drawn.
-            let figures_drawn = self.tab_seen_now().grid
-                || (!inspector_collapsed && self.explorer.tab == RightRailTab::Columns);
-            self.follow_grid_condition(ui.ctx(), figures_drawn);
 
             // The Versions panel reads the store when it is shown after not
             // being shown, and after a Save; the rest of the time this is a
@@ -1193,9 +1188,16 @@ impl MeridianApp {
             // The right rail's tab, chosen against what the canvas holds now,
             // before anything below reads which tab is shown.
             let tab_seen = self.tab_seen_now();
+            let grid_drawn = tab_seen.grid;
             self.explorer
                 .follow(tab_seen, self.rail_before_ask.is_some());
             let rail_tab = self.explorer.tab;
+            // The rows a condition keeps are profiled for the grid's header
+            // band and the Columns tab, so only while one of them is drawn,
+            // by the tab this frame shows.
+            let figures_drawn =
+                grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
+            self.follow_grid_condition(ui.ctx(), figures_drawn);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
             let inspector_sections = {

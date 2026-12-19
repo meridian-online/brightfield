@@ -267,6 +267,9 @@ pub(super) struct ExplorerRail {
     pub(super) filter_status: FilterProfileStatus,
     /// The rows the tab lists while a condition holds and its rows are read.
     pub(super) shown: Option<ShownRows>,
+    /// Each filtered column with the condition the last frame's feed had its
+    /// card re-binned under: what a test reads.
+    pub(super) own_fed: Vec<(String, Option<String>)>,
     /// What the explorer drew on the last frame; `None` on a frame the
     /// Columns tab did not draw it.
     pub(super) drawn: Option<ColumnExplorerDrawn>,
@@ -415,6 +418,15 @@ impl MeridianApp {
         self.explorer.drawn.as_ref()
     }
 
+    /// Each column the explorer filters whose card is drawn over rows other
+    /// than the listed ones, with the condition its `log` picture is read
+    /// under, as the last frame's feed gave them.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn explorer_card_conditions(&self) -> &[(String, Option<String>)] {
+        &self.explorer.own_fed
+    }
+
     /// The line the Columns tab drew over or in place of the explorer on the
     /// last frame: its notice, its reading line or its empty state's headline.
     #[must_use]
@@ -467,6 +479,7 @@ impl MeridianApp {
         ctx: &egui::Context,
         inputs: &FeedInputs<'_>,
     ) -> (ExplorerTable, ExplorerFeed) {
+        self.explorer.own_fed.clear();
         // A panel Protocol's gallery holds the canvas as a chart with no
         // tile open; its table's own grid is a grid like any other.
         let tiles_gallery = matches!(self.canvas_holds, CanvasHolds::Chart)
@@ -644,15 +657,23 @@ impl MeridianApp {
             // say, is not one the bar's controls keep or clear.
             chart_selection: doc.chart_brush_sql().is_some(),
             status,
-            own: doc.rows_conditions_excluding(),
+            own: Vec::new(),
             keep_refusal: doc.explorer_keep_refusal(),
         };
         // The rows the profiles shown describe, kept by the condition they
-        // were measured under, or the whole table.
+        // were measured under, or the whole table. Each filtered column's
+        // card is re-binned under the condition its listed profile was read
+        // under, so its picture and its figures describe the same rows: no
+        // condition while the whole table's are listed.
         let listed = match (&mut self.explorer.shown, doc.grid_rows_profiles()) {
-            (Some(shown), Some(_)) if filtered => Some(shown.listed(inputs.held)),
+            (Some(shown), Some(_)) if filtered => {
+                Some((shown.listed(inputs.held), shown.excluding.clone()))
+            }
             _ => None,
         };
+        let (listed, own) = listed.map_or((None, Vec::new()), |(rows, own)| (Some(rows), own));
+        self.explorer.own_fed.clone_from(&own);
+        let filter = FilterFeed { own, ..filter };
         let feed = match listed {
             Some(profiles) => ExplorerFeed::Columns {
                 profiles,
