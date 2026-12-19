@@ -323,12 +323,24 @@ impl TypeSource for SampleDigest {
         cell: &dyn Array,
         row: usize,
     ) -> SemanticType {
-        let Some(list) = cell
+        let Some(st) = cell
+            .as_any()
+            .downcast_ref::<duckdb::arrow::array::StructArray>()
+        else {
+            return SemanticType::Unanswered {
+                reason: format!("expected StructArray, got {:?}", cell.data_type()),
+            };
+        };
+        let Some(list) = st
+            .column(0)
             .as_any()
             .downcast_ref::<duckdb::arrow::array::ListArray>()
         else {
             return SemanticType::Unanswered {
-                reason: format!("expected ListArray, got {:?}", cell.data_type()),
+                reason: format!(
+                    "expected ListArray in struct field 0, got {:?}",
+                    st.column(0).data_type()
+                ),
             };
         };
         if list.is_null(row) {
@@ -505,4 +517,74 @@ fn sample_keyed_type_source_is_deterministic_across_opens_and_within_scan_bound(
         3,
         "materialised duplicate-row sample must preserve all 3 values: {distinct:?}"
     );
+}
+
+struct OpenSampleDigestWithThreads(u32);
+
+impl OpenTypeSource for OpenSampleDigestWithThreads {
+    fn open(&self, conn: &Connection) -> Result<Box<dyn TypeSource>, String> {
+        conn.execute_batch(&format!("SET threads = {};", self.0))
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(SampleDigest))
+    }
+}
+
+/// A materialised CSV carrying a user `VARCHAR` column named `rowid` (which
+/// hides DuckDB's `rowid` pseudocolumn) still profiles cleanly via whole-row
+/// hashing and produces the exact same sample at `threads = 1` and `threads = 16`.
+#[test]
+fn materialised_csv_with_varchar_rowid_column_profiles_deterministically() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let csv = dir.path().join("with_rowid.csv");
+    let mut text = String::from("rowid,label\n");
+    for i in 0..5_000usize {
+        text.push_str(&format!("row-{i:05},item-{}\n", i % 500));
+    }
+    std::fs::write(&csv, text).expect("write with_rowid.csv");
+
+    let spec_yaml = format!(
+        "data:\n  t:\n    file: '{}'\n",
+        csv.to_string_lossy().replace('\'', "''")
+    );
+    let profile_with_threads = |threads: u32| {
+        let parsed = parse_spec(&spec_yaml, Format::Yaml).expect("parse");
+        let analysis = analyse_spec(&parsed.spec).expect("analyse");
+        let options = LoadOptions {
+            type_source: Some(TypeSourceSpec::Other(Arc::new(
+                OpenSampleDigestWithThreads(threads),
+            ))),
+            ..LoadOptions::default()
+        };
+        let mut session = Engine::new()
+            .load_spec_with(parsed.spec, analysis, None, &options)
+            .expect("load")
+            .session;
+        session
+            .materialise_source("t", 128 * 1024 * 1024)
+            .expect("materialise");
+        match session
+            .profile_sources()
+            .into_iter()
+            .find(|p| p.name == "t")
+            .expect("source")
+            .outcome
+        {
+            ProfileOutcome::Profiled { columns, .. } => columns
+                .into_iter()
+                .map(|c| (c.name, c.semantic))
+                .collect::<Vec<_>>(),
+            other => panic!("expected profiled source with VARCHAR rowid column, got {other:?}"),
+        }
+    };
+
+    let single = profile_with_threads(1);
+    assert_eq!(single.len(), 2);
+    for (col, sem) in &single {
+        let label = sem.label().unwrap_or_else(|| panic!("{col} got no sample"));
+        assert_eq!(
+            label.split('\x1f').count(),
+            brightfield_engine::semantic::SAMPLE_ROWS
+        );
+    }
+    assert_eq!(profile_with_threads(16), single);
 }

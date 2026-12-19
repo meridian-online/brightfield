@@ -53,7 +53,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use duckdb::arrow::array::{
-    Array, Float64Array, LargeListArray, LargeStringArray, ListArray, StringArray, StructArray,
+    Array, Float64Array, Int64Array, LargeListArray, LargeStringArray, ListArray, StringArray,
+    StructArray,
 };
 use duckdb::Connection;
 
@@ -606,6 +607,10 @@ pub const SAMPLE_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 /// Maximum number of non-empty values sampled per column for semantic
 /// classification, matching FineType's 100-value column classifier cap.
 pub const SAMPLE_ROWS: usize = 100;
+
+/// Maximum non-empty rows scanned by the duplicate-row view fallback before
+/// drawing a repeatable reservoir sample, bounding read cost on huge views.
+pub const RESERVOIR_FALLBACK_LIMIT: u64 = 100_000;
 
 /// SQL expression projecting [`SAMPLE_KEY_COLUMN`] from a base or materialised
 /// table's built-in `rowid`.
@@ -1427,6 +1432,12 @@ impl FinetypeBundle {
     /// Deterministic bottom-K sample aggregate for one scalar column, riding
     /// the profiling pass's single table scan.
     ///
+    /// Returns `STRUCT(v VARCHAR[], k BIGINT)`: `v` holds up to [`SAMPLE_ROWS`]
+    /// non-empty values ordered by [`SAMPLE_KEY_COLUMN`], and `k` is the count
+    /// of distinct sample keys among those sampled rows so view-level duplicate
+    /// collapse can be distinguished from skewed values on distinct rows
+    /// (`skewed_distinct_row_view_triggers_no_reservoir_fallback`).
+    ///
     /// Running `finetype_profile` directly as an unordered parallel DuckDB
     /// aggregate lets worker-thread partitioning and combine order change
     /// which 100-value reservoir reaches the classifier across identical cold
@@ -1439,14 +1450,34 @@ impl FinetypeBundle {
         let c = crate::escape_ident(column);
         let filter = sample_value_filter(column, duckdb_type);
         format!(
-            "CAST(arg_min(\"{c}\", \"{SAMPLE_KEY_COLUMN}\", {SAMPLE_ROWS}) \
-             FILTER (WHERE {filter}) AS VARCHAR[])"
+            "{{'v': CAST(arg_min(\"{c}\", \"{SAMPLE_KEY_COLUMN}\", {SAMPLE_ROWS}) \
+             FILTER (WHERE {filter}) AS VARCHAR[]), \
+             'k': CAST(coalesce(len(list_distinct(min(\"{SAMPLE_KEY_COLUMN}\", {SAMPLE_ROWS}) \
+             FILTER (WHERE {filter}))), 0) AS BIGINT)}}"
         )
     }
 
-    /// Repeatable seeded reservoir sample for a single column, used only when
-    /// a whole-row hash sample on a view without `rowid` collapsed because
-    /// whole rows repeated heavily.
+    /// Whether a view-level whole-row hash sample collapsed on repeated rows
+    /// and should be replaced with a bounded repeatable reservoir sample.
+    ///
+    /// Decisions look at `distinct_keys` (distinct row keys among the sampled
+    /// rows) rather than distinct column values, so a skewed column on a
+    /// distinct-row view (where `distinct_keys == sample_len`) never triggers
+    /// an extra read (`skewed_distinct_row_view_triggers_no_reservoir_fallback`).
+    fn should_fallback_to_reservoir(
+        sample_len: usize,
+        distinct_keys: usize,
+        ctx: TypingContext,
+    ) -> bool {
+        !ctx.row_position_keyed
+            && sample_len == SAMPLE_ROWS
+            && ctx.distinct_estimate >= 2
+            && distinct_keys < sample_len / 2
+    }
+
+    /// Bounded repeatable seeded reservoir sample for a single column, used
+    /// only when a whole-row hash sample on a view without `rowid` collapsed
+    /// because whole rows repeated heavily.
     fn repeatable_reservoir_sample(
         conn: &Connection,
         view: &str,
@@ -1459,7 +1490,7 @@ impl FinetypeBundle {
         let seed = SAMPLE_SEED & (i64::MAX as u64);
         let sql = format!(
             "SELECT CAST(\"{c}\" AS VARCHAR) \
-             FROM (SELECT \"{c}\" FROM \"{v}\" WHERE {filter}) \
+             FROM (SELECT \"{c}\" FROM \"{v}\" WHERE {filter} LIMIT {RESERVOIR_FALLBACK_LIMIT}) \
              USING SAMPLE reservoir({SAMPLE_ROWS} ROWS) REPEATABLE ({seed})"
         );
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -1542,23 +1573,30 @@ impl FinetypeBundle {
     }
 }
 
-/// Read the ordered sample list produced by [`FinetypeBundle::sample_sql`],
-/// preserving duplicates and element order.
-fn read_sample_list(cell: &dyn Array, row: usize) -> Result<Vec<String>, String> {
-    let values = if let Some(list) = cell.as_any().downcast_ref::<ListArray>() {
+/// Read the `(samples, distinct_keys)` struct produced by
+/// [`FinetypeBundle::sample_sql`], preserving duplicates and element order.
+fn read_sample_cell(cell: &dyn Array, row: usize) -> Result<(Vec<String>, usize), String> {
+    let Some(st) = cell.as_any().downcast_ref::<StructArray>() else {
+        return Err(format!(
+            "deterministic sample returned {:?}, not the STRUCT(v VARCHAR[], k BIGINT) it documents",
+            cell.data_type()
+        ));
+    };
+    let list_col = st.column(0);
+    let values = if let Some(list) = list_col.as_any().downcast_ref::<ListArray>() {
         if list.is_null(row) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         }
         list.value(row)
-    } else if let Some(list) = cell.as_any().downcast_ref::<LargeListArray>() {
+    } else if let Some(list) = list_col.as_any().downcast_ref::<LargeListArray>() {
         if list.is_null(row) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         }
         list.value(row)
     } else {
         return Err(format!(
-            "deterministic sample returned {:?}, not the VARCHAR[] list it documents",
-            cell.data_type()
+            "deterministic sample v field returned {:?}, not VARCHAR[]",
+            list_col.data_type()
         ));
     };
     let mut out = Vec::with_capacity(values.len());
@@ -1580,7 +1618,14 @@ fn read_sample_list(cell: &dyn Array, row: usize) -> Result<Vec<String>, String>
             values.data_type()
         ));
     }
-    Ok(out)
+    let distinct_keys = st
+        .column(1)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .filter(|a| !a.is_null(row))
+        .and_then(|a| usize::try_from(a.value(row)).ok())
+        .unwrap_or(0);
+    Ok((out, distinct_keys))
 }
 
 impl TypeSource for FinetypeBundle {
@@ -1631,30 +1676,22 @@ impl TypeSource for FinetypeBundle {
         row: usize,
         ctx: TypingContext,
     ) -> SemanticType {
-        let mut samples = match read_sample_list(cell, row) {
-            Ok(samples) => samples,
+        let (mut samples, distinct_keys) = match read_sample_cell(cell, row) {
+            Ok(pair) => pair,
             Err(reason) => return SemanticType::Unanswered { reason },
         };
         if samples.is_empty() {
             return SemanticType::Unlabelled;
         }
         // On views without `rowid`, whole-row hashing gives identical rows the
-        // same key. When a full 100-value sample collapses to far fewer distinct
-        // values than Pass 2 saw in the column, fall back to DuckDB's seeded
-        // repeatable reservoir for this column so frequencies remain faithful.
-        if !ctx.row_position_keyed && samples.len() == SAMPLE_ROWS && ctx.distinct_estimate >= 2 {
-            let unique_in_sample = samples
-                .iter()
-                .map(String::as_str)
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            let floor = usize::try_from(ctx.distinct_estimate.min(5)).unwrap_or(5);
-            if unique_in_sample < floor {
-                match Self::repeatable_reservoir_sample(conn, view, column, duckdb_type) {
-                    Ok(reservoir) if !reservoir.is_empty() => samples = reservoir,
-                    Ok(_) => return SemanticType::Unlabelled,
-                    Err(reason) => return SemanticType::Unanswered { reason },
-                }
+        // same key. When the sample's own distinct row-key count shows genuine
+        // duplicate-row collapse (not merely skewed values on distinct rows),
+        // fall back to a bounded seeded repeatable reservoir for this column.
+        if Self::should_fallback_to_reservoir(samples.len(), distinct_keys, ctx) {
+            match Self::repeatable_reservoir_sample(conn, view, column, duckdb_type) {
+                Ok(reservoir) if !reservoir.is_empty() => samples = reservoir,
+                Ok(_) => return SemanticType::Unlabelled,
+                Err(reason) => return SemanticType::Unanswered { reason },
             }
         }
         let (label, confidence) = match Self::classify_sample(conn, column, &samples) {
@@ -2172,7 +2209,9 @@ mod tests {
         let run = |sql: &str| -> Vec<String> {
             let mut stmt = conn.prepare(sql).expect("prepare");
             let batches: Vec<_> = stmt.query_arrow([]).expect("query").collect();
-            read_sample_list(batches[0].column(0).as_ref(), 0).expect("read list")
+            read_sample_cell(batches[0].column(0).as_ref(), 0)
+                .expect("read sample cell")
+                .0
         };
 
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -2300,6 +2339,64 @@ mod tests {
                 "repeatable reservoir fallback diverged on multi-threaded attempt {attempt}"
             );
         }
+    }
+
+    #[test]
+    fn skewed_distinct_row_view_triggers_no_reservoir_fallback() {
+        let conn = Connection::open_in_memory().expect("in-memory duckdb");
+        conn.execute_batch(
+            "CREATE TABLE skewed AS \
+             SELECT i AS id, \
+                    CASE \
+                        WHEN i % 100 < 98 THEN 'a' \
+                        WHEN i % 100 = 98 THEN 'b' \
+                        ELSE 'c' \
+                    END AS flag \
+             FROM range(10000) t(i); \
+             CREATE VIEW skewed_view AS SELECT * FROM skewed; \
+             CREATE TABLE dup_only AS \
+             SELECT CASE i % 3 WHEN 0 THEN 'active' WHEN 1 THEN 'inactive' ELSE 'pending' END AS status \
+             FROM range(10000) t(i); \
+             CREATE VIEW dup_view AS SELECT * FROM dup_only;",
+        )
+        .expect("seed skewed and duplicate views");
+
+        let sample = |view: &str, col: &str| {
+            let sql = format!(
+                "SELECT {} FROM (SELECT {SAMPLE_SOURCE_ALIAS}.*, {} FROM {view} AS {SAMPLE_SOURCE_ALIAS})",
+                FinetypeBundle::sample_sql(col, "VARCHAR"),
+                sample_row_hash_key_sql()
+            );
+            let mut stmt = conn.prepare(&sql).expect("prepare");
+            let batches: Vec<_> = stmt.query_arrow([]).expect("query").collect();
+            read_sample_cell(batches[0].column(0).as_ref(), 0).expect("read sample cell")
+        };
+
+        let (skew_vals, skew_keys) = sample("skewed_view", "flag");
+        assert_eq!(skew_vals.len(), SAMPLE_ROWS);
+        assert_eq!(
+            skew_keys, SAMPLE_ROWS,
+            "distinct-row skewed view must report {SAMPLE_ROWS} distinct sample keys"
+        );
+        let view_ctx = TypingContext {
+            row_position_keyed: false,
+            distinct_estimate: 3,
+        };
+        assert!(
+            !FinetypeBundle::should_fallback_to_reservoir(skew_vals.len(), skew_keys, view_ctx),
+            "skewed column on a distinct-row view must not trigger a reservoir fallback scan"
+        );
+
+        let (dup_vals, dup_keys) = sample("dup_view", "status");
+        assert_eq!(dup_vals.len(), SAMPLE_ROWS);
+        assert_eq!(
+            dup_keys, 1,
+            "single-column duplicate-row view must report 1 distinct sample key"
+        );
+        assert!(
+            FinetypeBundle::should_fallback_to_reservoir(dup_vals.len(), dup_keys, view_ctx),
+            "collapsed duplicate-row view must trigger the reservoir fallback"
+        );
     }
 
     #[test]

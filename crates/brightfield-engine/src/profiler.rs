@@ -141,12 +141,15 @@ impl Session {
         extra: &[String],
     ) -> Result<(Vec<ColumnProfile>, Vec<Option<String>>), String> {
         let profiler = self.profiler();
-        let described: Vec<(String, String)> = profiler
-            .describe_columns(name)?
+        let all_columns = profiler.describe_columns(name)?;
+        let has_user_rowid = all_columns
+            .iter()
+            .any(|(column, _)| column.eq_ignore_ascii_case("rowid"));
+        let described: Vec<(String, String)> = all_columns
             .into_iter()
             .filter(|(column, _)| columns.contains(column))
             .collect();
-        match profiler.profile_described(name, &described, extra)? {
+        match profiler.profile_described(name, &described, extra, has_user_rowid)? {
             (ProfileOutcome::Profiled { columns, .. }, extras) => Ok((columns, extras)),
             (ProfileOutcome::Failed(reason), _) => Err(reason),
             (ProfileOutcome::Unsupported, _) => Err("the source cannot be profiled".to_string()),
@@ -617,7 +620,10 @@ impl<'a> Profiler<'a> {
             Ok(c) => c,
             Err(e) => return ProfileOutcome::Failed(e),
         };
-        match self.profile_described(name, &columns, &[]) {
+        let has_user_rowid = columns
+            .iter()
+            .any(|(column, _)| column.eq_ignore_ascii_case("rowid"));
+        match self.profile_described(name, &columns, &[], has_user_rowid) {
             Ok((outcome, _)) => outcome,
             Err(e) => ProfileOutcome::Failed(e),
         }
@@ -631,13 +637,14 @@ impl<'a> Profiler<'a> {
         name: &str,
         columns: &[(String, String)],
         extra: &[String],
+        has_user_rowid: bool,
     ) -> Result<(ProfileOutcome, Vec<Option<String>>), String> {
         // Bound per-statement column count so very wide tables avoid recursive
         // SQL parser/binder stack pressure in DuckDB while small tables still
         // execute as one aggregate pass and one follow-up pass.
         const PROFILE_CHUNK_COLUMNS: usize = 64;
         let (mut outcome, extras, aux) = if columns.len() <= PROFILE_CHUNK_COLUMNS {
-            let pass = self.aggregate_source(name, columns, extra)?;
+            let pass = self.aggregate_source(name, columns, extra, has_user_rowid)?;
             (pass.outcome, pass.extras, pass.aux)
         } else {
             let mut combined = Vec::with_capacity(columns.len());
@@ -646,7 +653,7 @@ impl<'a> Profiler<'a> {
             let mut extras_out = Vec::new();
             for (chunk_idx, chunk) in columns.chunks(PROFILE_CHUNK_COLUMNS).enumerate() {
                 let chunk_extra = if chunk_idx == 0 { extra } else { &[] };
-                let pass = self.aggregate_source(name, chunk, chunk_extra)?;
+                let pass = self.aggregate_source(name, chunk, chunk_extra, has_user_rowid)?;
                 match pass.outcome {
                     ProfileOutcome::Profiled {
                         row_count: rc,
@@ -775,6 +782,7 @@ impl<'a> Profiler<'a> {
         name: &str,
         columns: &[(String, String)],
         extra: &[String],
+        has_user_rowid: bool,
     ) -> Result<AggregatePass, String> {
         let mut selects: Vec<String> = vec!["CAST(count(*) AS BIGINT)".to_string()];
         // Per column: whether it contributed min/max cells, and what the type
@@ -893,24 +901,37 @@ impl<'a> Profiler<'a> {
             && typed.iter().any(Result::is_ok);
         let source_ident = escape_ident(name);
         let (from_clause, row_position_keyed) = if needs_sample_key {
-            if let Some(backing) = self.session.and_then(|s| s.plain_materialised_table(name)) {
-                let backing_ident = escape_ident(&backing);
-                (
-                    format!(
-                        "(SELECT *, {} FROM \"{backing_ident}\")",
-                        crate::semantic::sample_rowid_key_sql()
-                    ),
-                    true,
-                )
-            } else if is_base_table(self.conn, name) {
-                (
-                    format!(
-                        "(SELECT *, {} FROM \"{source_ident}\")",
-                        crate::semantic::sample_rowid_key_sql()
-                    ),
-                    true,
-                )
+            if !has_user_rowid {
+                if let Some(backing) = self.session.and_then(|s| s.plain_materialised_table(name)) {
+                    let backing_ident = escape_ident(&backing);
+                    (
+                        format!(
+                            "(SELECT *, {} FROM \"{backing_ident}\")",
+                            crate::semantic::sample_rowid_key_sql()
+                        ),
+                        true,
+                    )
+                } else if is_base_table(self.conn, name) {
+                    (
+                        format!(
+                            "(SELECT *, {} FROM \"{source_ident}\")",
+                            crate::semantic::sample_rowid_key_sql()
+                        ),
+                        true,
+                    )
+                } else {
+                    let alias = crate::semantic::SAMPLE_SOURCE_ALIAS;
+                    (
+                        format!(
+                            "(SELECT {alias}.*, {} FROM \"{source_ident}\" AS {alias})",
+                            crate::semantic::sample_row_hash_key_sql()
+                        ),
+                        false,
+                    )
+                }
             } else {
+                // A user column named `rowid` hides DuckDB's `rowid`
+                // pseudocolumn, so fall back to whole-row hashing.
                 let alias = crate::semantic::SAMPLE_SOURCE_ALIAS;
                 (
                     format!(
