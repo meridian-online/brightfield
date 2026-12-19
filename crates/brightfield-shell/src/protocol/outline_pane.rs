@@ -215,6 +215,16 @@ impl Item<ProtocolDoc> for OutlinePane {
         }
         let spine = spine;
         let mut pick_clicked: Option<String> = None;
+        let mut row_clicked = false;
+        // The second press of the double click whose first took a table for the pick: the pick
+        // has closed, and the press is not a click on the row under it.
+        // The mark is kept until the spine's next click, which comes frames after the first.
+        let second_press = doc.spine_pick_took_on_click
+            && picking.is_none()
+            && ui.input(|i| {
+                i.pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+            });
         let holds = doc.canvas_holds.clone();
         let spine_caption = match &overridden {
             Some(o) => o.caption.clone(),
@@ -320,8 +330,12 @@ impl Item<ProtocolDoc> for OutlinePane {
             }
             *drawn = listed.rows;
             curves = listed.curves;
-            if let Some(pick) = &picking {
-                // A click puts the cursor on the table: Enter takes it.
+            row_clicked = listed.clicked.is_some();
+            if second_press {
+                // Answered by the first press.
+            } else if let Some(pick) = &picking {
+                // A click puts the cursor on the table, and a click on the table under the
+                // cursor takes it, as Enter does.
                 pick_clicked = listed
                     .clicked
                     .and_then(|i| spine.rows.get(i))
@@ -443,6 +457,9 @@ impl Item<ProtocolDoc> for OutlinePane {
         }
         doc.spine_drawn = drawn;
         doc.spine_curves = curves;
+        if row_clicked {
+            doc.spine_pick_took_on_click = false;
+        }
         if ask.is_some() {
             doc.spine_ask = ask;
             cx.request_repaint();

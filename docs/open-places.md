@@ -20,6 +20,8 @@ The model swaps the window's documents to open a table's rows in the grid: the g
 - `ModelPlace::Table(name)` is a model table's rows in the grid, `<table> · Grid`.
 - `ModelPlace::Join(name)` is a join's joined rows in the grid, `<join> · Grid`.
 
+Rows opened from the model land on their Grid, under the Grid and Chart switcher, whatever the size or shape of the table: the place and the status band call them Grid, and the operations that start from the grid (Join tables on a key among them) need its rows. The rows' generated chart is a press of Chart away. A chart saved for those rows is what the analyst last made of them, so it opens instead.
+
 The rows are one place whichever of their own activities the grid's document shows: a click on their spine row, the rows' chart and the grid's graph are still that table's rows over the model. A click on a model place goes the model's own ways, as a click on its spine does: back to the pane (`MeridianApp::back_to_model`), then on to the rows it names (`MeridianApp::open_model_in_grid`). Unsaved edits in the grid's dashboard are kept in Versions on the way back so a click on another place, or ⌘W on the rows, moves at once; if Versions cannot record them, the way back raises the `Could not keep unsaved edits in Versions` banner and leaves the canvas and the list as they were, and the rows' tab carries the dot while they remain unsaved.
 
 The list goes with the model, when another document is opened over it. A place whose table or join the model no longer has is closed. The Protocol's own list is not opened while the window holds the model.

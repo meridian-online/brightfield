@@ -3064,7 +3064,8 @@ impl MeridianApp {
     }
 
     /// **The spine pick's frame**: the columns read since the last are noted,
-    /// a click on a table's row puts the cursor on it, and the spine is told
+    /// a click on a table's row puts the cursor on it (or, on the table
+    /// already under the cursor, takes it), and the spine is told
     /// what to show. The pick closes, beginning nothing, once the grid it
     /// opened over is no longer on the canvas, another pane has taken the keys
     /// or the rail has been put away: its keys are the rail's, and the table
@@ -3089,8 +3090,17 @@ impl MeridianApp {
                 return;
             }
         }
+        // A click on the table already under the cursor takes it, as Enter does; a click on
+        // another puts the cursor there.
+        let mut take = false;
         if let Some(table) = clicked {
-            picking.pick.put_cursor_on(&table);
+            take = picking
+                .pick
+                .under_cursor()
+                .is_some_and(|c| c.table.eq_ignore_ascii_case(&table));
+            if !take {
+                picking.pick.put_cursor_on(&table);
+            }
         }
         let began_over = picking.began_over.clone();
         let moved = began_over != *self.canvas_holds()
@@ -3103,6 +3113,13 @@ impl MeridianApp {
         if moved {
             self.end_pick(ctx);
             return;
+        }
+        if take {
+            self.take_pick(ctx);
+            if self.operation.picking.is_none() {
+                self.protocol.doc.spine_pick_took_on_click = true;
+                return;
+            }
         }
         let Some(picking) = self.operation.picking.as_ref() else {
             return;

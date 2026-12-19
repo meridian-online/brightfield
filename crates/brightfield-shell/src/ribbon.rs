@@ -215,9 +215,10 @@ pub enum RibbonPick {
 /// The ribbon as the analyst left it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RibbonState {
-    /// The selected tab. It opens on Shape and moves only when the analyst
-    /// moves it: switching the canvas renames the contextual tab and leaves
-    /// this where it was.
+    /// The selected tab. It opens on Shape, and on Model when the window
+    /// opens onto the model; otherwise it moves only when the analyst moves
+    /// it: switching the canvas renames the contextual tab and leaves this
+    /// where it was.
     pub selected: RibbonPick,
     /// Whether the ribbon shows its tabs alone.
     pub collapsed: bool,
@@ -264,6 +265,15 @@ impl RibbonState {
             self.dropdown = !(self.dropdown && self.selected == pick);
         }
         self.selected = pick;
+    }
+
+    /// Select the stage tab `stage` for what the canvas now shows, as the
+    /// window does when it opens onto the model. Unlike [`Self::pick`], a
+    /// collapsed ribbon drops no row of commands under its tabs, since the
+    /// analyst asked for none (`showing_a_stage_selects_it_and_drops_no_row`).
+    pub fn show_stage(&mut self, stage: Stage) {
+        self.selected = RibbonPick::Stage(stage);
+        self.dropdown = false;
     }
 
     /// Put a dropped row of commands away, leaving the ribbon collapsed.
@@ -416,6 +426,18 @@ mod tests {
         assert!(state.perform(SHOW_CONTEXT_TAB));
         assert_eq!(state.selected, RibbonPick::Context);
         assert!(!state.collapsed);
+    }
+
+    #[test]
+    fn showing_a_stage_selects_it_and_drops_no_row() {
+        let mut state = RibbonState::default();
+        state.show_stage(Stage::Model);
+        assert_eq!(state.selected, RibbonPick::Stage(Stage::Model));
+        assert!(state.collapsed && !state.dropdown);
+        state.perform(SHOW_CONNECT_TAB);
+        assert!(state.dropdown);
+        state.show_stage(Stage::Model);
+        assert!(!state.dropdown, "a dropped row is put away");
     }
 
     #[test]
