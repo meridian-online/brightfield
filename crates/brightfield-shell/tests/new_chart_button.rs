@@ -336,6 +336,48 @@ fn the_tables_own_work_stays_live_under_the_draft_and_after_it() {
 }
 
 #[test]
+fn a_grid_filter_stepped_back_under_the_draft_is_gone_from_the_chart_put_back() {
+    let (mut win, _, _) = edited_chart("ncedited-filter");
+    let rows = |win: &scenes::Window| {
+        let rows = win
+            .app
+            .chart_doc()
+            .composed
+            .rows
+            .expect("the chart counts rows");
+        (rows.selected, rows.total)
+    };
+    assert_eq!(rows(&win), (3, 3));
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("price > 15".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert_eq!(
+        rows(&win),
+        (2, 3),
+        "the grid's where did not reach the chart"
+    );
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(win.app.draft().is_some(), "no draft opened: {}", win.said());
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView::default());
+    win.settle();
+    win.press("cmd-w");
+    win.settle();
+    assert!(win.app.draft().is_none(), "cmd-w left the draft open");
+    assert_eq!(
+        rows(&win),
+        (3, 3),
+        "the chart put back still draws the filter the grid no longer holds"
+    );
+}
+
+#[test]
 fn new_chart_over_an_edit_versions_cannot_keep_stays_on_the_chart_and_says_why() {
     let (mut win, _, _) = edited_chart("ncedited-nostore");
     win.app.set_history(None);

@@ -549,7 +549,6 @@ impl MeridianApp {
         // under it rather than going with the replaced chart.
         let work = self.charts.doc.take_protocol_work();
         self.open_chart(composed);
-        self.charts.doc.put_protocol_work(work);
         self.charts.draft = draft;
         self.charts.four_square = square;
         self.charts.draft_stash = stash;
@@ -557,6 +556,7 @@ impl MeridianApp {
             .into_iter()
             .any(crate::pipeline::is_countries_backdrop);
         self.charts.doc.attach_live(live);
+        self.charts.doc.put_protocol_work(work);
         // A Save writes the text the draft was loaded from, without the entry
         // that gave it the node's rows: the file reads the table by name.
         self.charts.doc.draft_text = Some(text.to_string());
@@ -629,12 +629,12 @@ impl MeridianApp {
     }
 
     /// **Close the draft**, as its place is closed: the chart it took the
-    /// place of comes back. Work the draft or the document holds and no file
-    /// does (a picked cell, a column put on the shelf, a grid view, a kept
-    /// statement, a step being removed, an edited YAML buffer) is kept in
-    /// Versions first, since putting the chart back drops it; the draft stays
-    /// only when Versions cannot record it, and a banner says why. Answers
-    /// whether it went.
+    /// place of comes back. The draft's own work (a picked cell, a column put
+    /// on the shelf) and an edited YAML buffer, which putting the chart back
+    /// drops, are kept in Versions first; the table's own work (a grid view, a
+    /// kept statement, a step being removed) stays live on the chart put back.
+    /// The draft stays only when Versions cannot record what would be dropped,
+    /// and a banner says why. Answers whether it went.
     pub(super) fn close_draft(&mut self) -> bool {
         if self.charts.draft.is_none() {
             return true;

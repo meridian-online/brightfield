@@ -1378,9 +1378,10 @@ impl ChartDoc {
     }
 
     /// **Put back the work [`Self::take_protocol_work`] took out**, after
-    /// [`Self::open`] or [`Self::unstash`] filled this document. Its Step back
-    /// moves go after the chart's own, so Step back peels the Protocol's work
-    /// first.
+    /// [`Self::open`] or [`Self::unstash`] filled this document and its live
+    /// session is attached, and send the grid view's condition to that
+    /// session. Its Step back moves go after the chart's own, so Step back
+    /// peels the Protocol's work first.
     pub(crate) fn put_protocol_work(&mut self, work: ProtocolWork) {
         self.grid_view = work.grid_view;
         self.grid_condition_held = work.grid_condition_held;
@@ -1390,6 +1391,9 @@ impl ChartDoc {
         self.removing = work.removing;
         self.grid_view_stamp = work.grid_view_stamp;
         self.exploratory_moves.extend(work.moves);
+        // The session behind this document holds the clause it was last
+        // given, which a grid view changed under another document is not.
+        self.publish_grid_condition();
     }
 
     /// Put a live, session-holding dashboard behind this document — the boot
