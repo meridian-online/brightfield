@@ -298,6 +298,9 @@ pub(crate) struct ChartStash {
     stepped_back: Option<SteppedBack>,
     shelf_undo: ShelfUndo,
     plot_edit_undo: Vec<PlotEditSnapshot>,
+    /// The chart's own Step back moves, its tweaks and plot edits, in order;
+    /// the grid's moves go with the grid state [`ChartDoc::open`] clears.
+    chart_moves: Vec<ExploratoryMove>,
 }
 
 /// What the grid's band reads while a `where` holds: the condition, the
@@ -1276,7 +1279,7 @@ impl ChartDoc {
 
     /// **Take this document's chart out**, so a draft can be drawn in its place
     /// and the chart put back as it was by [`Self::unstash`], its unsaved
-    /// edits and their undo with it. The document is left empty, for
+    /// edits, their undo and their Step back moves with it. The document is left empty, for
     /// [`ChartDoc::open`] to fill.
     pub(crate) fn stash(&mut self) -> ChartStash {
         // A column kept while its page loads is the stashed chart's edit.
@@ -1296,6 +1299,17 @@ impl ChartDoc {
             stepped_back: self.stepped_back.take(),
             shelf_undo: std::mem::take(&mut self.shelf_undo),
             plot_edit_undo: std::mem::take(&mut self.plot_edit_undo),
+            chart_moves: self
+                .exploratory_moves
+                .iter()
+                .filter(|mv| {
+                    matches!(
+                        mv,
+                        ExploratoryMove::ChartTweak { .. } | ExploratoryMove::PlotEdit { .. }
+                    )
+                })
+                .cloned()
+                .collect(),
         }
     }
 
@@ -1314,6 +1328,7 @@ impl ChartDoc {
         self.stepped_back = stash.stepped_back;
         self.shelf_undo = stash.shelf_undo;
         self.plot_edit_undo = stash.plot_edit_undo;
+        self.exploratory_moves = stash.chart_moves;
         self.wire_watch();
     }
 

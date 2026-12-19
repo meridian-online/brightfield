@@ -10,6 +10,7 @@ use crate::support::scenes;
 use brightfield_keys::activity::NEW_CHART;
 use brightfield_protocol::chart_history::HistoryKind;
 use brightfield_protocol::HistoryStore;
+use brightfield_shell::app::ExploratoryMove;
 use brightfield_shell::shelf::{RowEdit, SettingValue, TITLE_ROW};
 use brightfield_shell::window::{CanvasHolds, NEW_CHART_LABEL};
 use brightfield_workbench::channel::ShelfChannel;
@@ -284,6 +285,21 @@ fn closing_the_draft_puts_the_edited_chart_back_still_edited() {
         win.app.chart_doc().unsaved_edits().len(),
         1,
         "the chart put back lost its edit"
+    );
+    assert!(
+        matches!(
+            win.app.chart_doc().top_exploratory_move(),
+            Some(ExploratoryMove::ChartTweak { .. } | ExploratoryMove::PlotEdit { .. })
+        ),
+        "Step back offers {:?} over the chart put back",
+        win.app.chart_doc().top_exploratory_move()
+    );
+    let ctx = win.ctx.clone();
+    assert!(win.app.step_back(&ctx), "Step back did nothing");
+    win.settle();
+    assert!(
+        !win.app.chart_doc().has_unsaved_work(),
+        "Step back left the edit"
     );
 }
 
