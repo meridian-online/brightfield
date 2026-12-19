@@ -173,6 +173,74 @@ fn widening_the_data_grid_pane_reveals_adjacent_columns_instead_of_stretching_on
             "column {label} should be visible after widening the pane: rect={rect:?}, clip={clip:?}"
         );
     }
+
+    // Verify text cells preserve both left and right `pad_x` insets and that a
+    // value wider than `NATURAL_MAX_COLUMN_WIDTH` truncates with an ellipsis
+    // inside its column instead of overflowing into the next column.
+    let pad_x = meridian_design::control::binding(meridian_design::spacing::ROW_DENSE).pad_x;
+    let painted_texts = collect_painted_texts(&harness.output().shapes);
+    let short_cell = painted_texts
+        .iter()
+        .find(|(text, rect)| text == "Nagurskoye" && wide_name.x_range().contains(rect.center().x))
+        .expect("short name cell painted inside name column");
+    assert!(
+        (short_cell.1.left() - (wide_name.left() + pad_x)).abs() <= 1.0,
+        "text cell left edge ({}) should keep pad_x ({pad_x}) from column left ({})",
+        short_cell.1.left(),
+        wide_name.left()
+    );
+    let long_cell = painted_texts
+        .iter()
+        .find(|(text, rect)| {
+            text.starts_with("[Duplicate] Illertissen") && wide_name.x_range().contains(rect.left())
+        })
+        .expect("long name cell painted inside name column");
+    assert!(
+        (long_cell.1.left() - (wide_name.left() + pad_x)).abs() <= 1.0,
+        "truncated text cell left edge ({}) should keep pad_x ({pad_x}) from column left ({})",
+        long_cell.1.left(),
+        wide_name.left()
+    );
+    assert!(
+        long_cell.1.right() <= wide_name.right() - pad_x + 1.0,
+        "truncated text cell right edge ({}) should stay clear of column right ({}) by pad_x ({pad_x})",
+        long_cell.1.right(),
+        wide_name.right()
+    );
+    assert!(
+        long_cell.0.contains('\u{2026}'),
+        "long text cell should draw truncated with an ellipsis, got {:?}",
+        long_cell.0
+    );
+}
+
+/// Flatten painted text galleys and their bounding rects from a frame's shapes.
+fn collect_painted_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::epaint::Shape::Text(t) => {
+                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                let rendered: String = t
+                    .galley
+                    .rows
+                    .iter()
+                    .flat_map(|r| r.glyphs.iter().map(|g| g.chr))
+                    .collect();
+                out.push((rendered, rect));
+            }
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    walk(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
 }
 
 /// Write a temporary CSV and boot a headless `MeridianApp` at 1440x900 inside

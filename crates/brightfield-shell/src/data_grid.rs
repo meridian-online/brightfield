@@ -1329,19 +1329,35 @@ impl MeridianTableDelegate<'_> {
                     .font(cell_font())
                     .color(chrome::colour(ink)),
             );
-            if !numeric {
-                let max_w = (ui.available_width() - self.binding.pad_x).max(0.0);
-                ui.set_max_width(max_w);
-                label = label.truncate();
-            }
             // When the cell itself is a click/double-click target, keep the
             // text non-selectable so clicks on the words reach `"cell-press"`
             // instead of starting label text selection.
-            ui.add(if self.pointable {
-                label.selectable(false)
+            if self.pointable {
+                label = label.selectable(false);
+            }
+            if numeric {
+                ui.add(label);
             } else {
-                label
-            });
+                // Scope truncation to a child rect starting at the post-pad
+                // cursor so the left `pad_x` inset from `cell_layout` is kept
+                // and trailing `pad_x` stays clear before the next column.
+                let avail = ui.available_rect_before_wrap();
+                let inner = egui::Rect::from_min_max(
+                    avail.min,
+                    egui::pos2(
+                        (avail.max.x - self.binding.pad_x).max(avail.min.x),
+                        avail.max.y,
+                    ),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(inner)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.add(label.truncate());
+                    },
+                );
+            }
         });
     }
 }
