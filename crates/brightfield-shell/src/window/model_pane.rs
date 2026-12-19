@@ -915,8 +915,8 @@ impl MeridianApp {
                     crate::one_step::ModelGrid::Table
                 });
                 // The chart saved for these rows, when one was, from the file a Save writes. One
-                // that will not be read does not keep the rows from opening: they open on their
-                // generated dashboard, and a warning names the file. The document remembers it was
+                // that will not be read does not keep the rows from opening: they open on their grid,
+                // with their generated chart under Chart, and a warning names the file. The document remembers it was
                 // not adopted, so a Save replaces it with what is shown, keeping its text as a
                 // version, and nothing is placed into it.
                 let chart = opened.protocol.chart_file();
@@ -963,8 +963,8 @@ impl MeridianApp {
                                 "The saved chart for these rows could not be read",
                             )
                             .body(format!(
-                                "{} could not be read, so these rows show their generated \
-                                 dashboard. Saving replaces it; the old chart is kept in \
+                                "{} could not be read, so these rows open on their grid, \
+                                 with their generated chart under Chart. Saving replaces it; the old chart is kept in \
                                  Versions. {e}",
                                 tried.display()
                             )),
