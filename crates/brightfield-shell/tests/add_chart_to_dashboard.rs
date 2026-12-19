@@ -307,3 +307,38 @@ fn add_to_dashboard_is_greyed_over_the_tables_own_dashboard_and_a_dashboard() {
         "over a saved dashboard"
     );
 }
+
+#[test]
+fn a_protocol_whose_folder_has_gone_is_not_made_again() {
+    let mut win = chart_a_open(
+        "addgone",
+        &[("dashboards/d.yaml", "vconcat:\n  - chart: b\n")],
+    );
+    let dir = folder(&win);
+    let elsewhere = dir.with_file_name(format!(
+        "{}-moved",
+        dir.file_name().and_then(|n| n.to_str()).expect("a name")
+    ));
+    std::fs::rename(&dir, &elsewhere).expect("the folder moves");
+    let ctx = win.ctx.clone();
+    let refused = win
+        .app
+        .add_chart_to_dashboard(&ctx, None)
+        .expect_err("a gone folder is refused");
+    assert_eq!(refused, brightfield_shell::window::FOLDER_GONE_TITLE);
+    assert!(
+        win.app.add_chart_to_dashboard(&ctx, Some("d")).is_err(),
+        "an existing dashboard of a gone folder is refused too"
+    );
+    win.settle();
+    assert!(!dir.exists(), "the folder was made again");
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == brightfield_shell::window::FOLDER_GONE_TITLE),
+        "the window does not say the folder is gone: {}",
+        win.said()
+    );
+    let _ = std::fs::rename(&elsewhere, &dir);
+}

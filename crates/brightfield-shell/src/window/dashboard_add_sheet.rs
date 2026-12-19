@@ -36,6 +36,9 @@ pub(super) struct AddToDashboardSheet {
     pub(super) selected: usize,
     /// Why the last row taken was refused, said under the list.
     pub(super) refused: Option<String>,
+    /// Whether the arrows moved the choice this frame, so the list scrolls
+    /// to it.
+    pub(super) scroll_to_selected: bool,
 }
 
 impl MeridianApp {
@@ -90,6 +93,7 @@ impl MeridianApp {
             open,
             selected: 0,
             refused: None,
+            scroll_to_selected: false,
         }));
     }
 
@@ -118,7 +122,8 @@ impl MeridianApp {
     ///
     /// # Errors
     ///
-    /// Why the chart could not be added, or why nothing on the canvas can be.
+    /// Why the chart could not be added, why nothing on the canvas can be, or
+    /// [`super::FOLDER_GONE_TITLE`] when the Protocol's folder has gone.
     pub fn add_chart_to_dashboard(
         &mut self,
         ctx: &egui::Context,
@@ -126,6 +131,11 @@ impl MeridianApp {
     ) -> Result<String, String> {
         let refuse = || "Add to dashboard needs a saved chart on the canvas.".to_string();
         let chart = self.chart_to_place().ok_or_else(refuse)?;
+        // A folder moved or deleted while open is not made again by a write
+        // into it, a new `dashboards/` least of all.
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return Err(super::FOLDER_GONE_TITLE.to_string());
+        }
         let model = &self.protocol.doc.model;
         let dir = model.source().map(|s| s.dir.clone()).ok_or_else(refuse)?;
         let tables = model.tables();
@@ -211,6 +221,7 @@ impl MeridianApp {
         if up {
             sheet.selected = sheet.selected.saturating_sub(1);
         }
+        sheet.scroll_to_selected |= down || up;
         let chrome = ModalChrome::new()
             .title("Add to dashboard")
             .enter_hint("add")
@@ -278,11 +289,25 @@ fn add_to_dashboard_body(ui: &mut egui::Ui, sheet: &mut AddToDashboardSheet) -> 
     ui.label(egui::RichText::new(said).color(chrome::colour(sem.text.secondary)));
     ui.add_space(gap);
     let rows = rows_of(sheet);
-    for (at, label) in rows.iter().enumerate() {
-        if chrome::selectable_row(ui, sheet.selected == at, label).clicked() {
-            sheet.selected = at;
-        }
-    }
+    // The rows scroll within a share of the window, so a Protocol of many
+    // dashboards keeps the refusal and Add on screen.
+    let list_max_height = (ui.ctx().content_rect().height() * 0.4).max(120.0);
+    egui::ScrollArea::vertical()
+        .id_salt("add-to-dashboard-rows")
+        .max_height(list_max_height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (at, label) in rows.iter().enumerate() {
+                let row = chrome::selectable_row(ui, sheet.selected == at, label);
+                if row.clicked() {
+                    sheet.selected = at;
+                }
+                if sheet.scroll_to_selected && sheet.selected == at {
+                    row.scroll_to_me(None);
+                }
+            }
+        });
+    sheet.scroll_to_selected = false;
     if let Some(why) = &sheet.refused {
         ui.add_space(gap);
         ui.label(egui::RichText::new(why).color(chrome::colour(sem.text.secondary)));

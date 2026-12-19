@@ -2319,6 +2319,11 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::Statement(_))) {
             self.overlay = None;
         }
+        // Add to dashboard's list names the chart and dashboards of the
+        // document it opened over, so it goes with that document.
+        if matches!(self.overlay, Some(Overlay::AddToDashboard(_))) {
+            self.overlay = None;
+        }
         self.refresh_credentials_protocol_context();
         if clear_report_cache {
             if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {
