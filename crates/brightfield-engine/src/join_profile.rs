@@ -2940,7 +2940,7 @@ mod tests {
             .collect();
         assert_eq!(unmatched, vec!["XX"]);
 
-        // Even when the matched right row carries NULL in its only non-key column,
+        // Even when the matched right row carries NULL in its non-key column,
         // `Matched` still includes it and `LeftUnmatched` excludes it.
         let label_req = JoinProfileRequest::new(
             "orders",

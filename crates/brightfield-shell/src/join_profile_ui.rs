@@ -142,6 +142,33 @@ impl JoinWorkbenchState {
         }
     }
 
+    /// Whether this join uses DuckDB's `USING` layout (equality clauses with
+    /// matching left and right column names, merging the join keys into one
+    /// output column).
+    #[must_use]
+    pub fn uses_using_layout(&self) -> bool {
+        self.advanced_condition.is_none()
+            && !self.clauses.is_empty()
+            && self
+                .clauses
+                .iter()
+                .all(|c| c.left_column.eq_ignore_ascii_case(&c.right_column))
+    }
+
+    /// Effective Grid tab mode for `tab`, routing `USING`-layout non-`All`
+    /// tabs through exact `SEMI`/`ANTI` read-only sub-grids so key-only right
+    /// tables and matched rows with NULL payload columns stay accurate
+    /// (`using_layout_non_all_tabs_route_to_exact_subgrid`).
+    #[must_use]
+    pub fn effective_tab_mode(&self, tab: JoinGridTab) -> TabMode {
+        let base = tab_mode(self.kind, tab);
+        if base == TabMode::SurvivingSlice && tab != JoinGridTab::All && self.uses_using_layout() {
+            TabMode::ReadOnlySubGrid
+        } else {
+            base
+        }
+    }
+
     /// Whether a non-empty custom SQL `ON` condition is currently active.
     #[must_use]
     pub fn is_custom_condition_active(&self) -> bool {
@@ -3235,7 +3262,7 @@ pub fn draw_join_grid_tabs(
 
     let mut total_rect = strip_resp.response.rect;
 
-    if tab_mode(state.kind, effective_tab) == TabMode::ReadOnlySubGrid {
+    if state.effective_tab_mode(effective_tab) == TabMode::ReadOnlySubGrid {
         drawn.read_only_subgrid = true;
         let source_table = match effective_tab {
             JoinGridTab::Matched | JoinGridTab::LeftUnmatched => state.left_table.clone(),
@@ -3250,6 +3277,9 @@ pub fn draw_join_grid_tabs(
         let banner_text = match effective_tab {
             JoinGridTab::DuplicateKeys => format!(
                 "Read-only diagnostic view: duplicate join keys in {source_table} multiply joined rows."
+            ),
+            _ if tab_mode(state.kind, effective_tab) != TabMode::ReadOnlySubGrid => format!(
+                "Read-only diagnostic view: exact {source_table} rows for this join slice."
             ),
             _ => format!(
                 "Read-only diagnostic view: these rows from {source_table} are excluded by {}.",
