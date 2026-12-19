@@ -1006,6 +1006,24 @@ fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
             )
         });
     assert!(row.control, "the step row does not answer a click");
+    // A step that makes no node of its own, as this upsert into the table the
+    // step before it created, has nothing for a click to select.
+    let upsert = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "upsert_orders")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "no step row for upsert_orders: {:?}",
+                spine_step_names(&win)
+            )
+        });
+    assert!(
+        !upsert.control,
+        "a step row with nothing to select is drawn as a control"
+    );
     win.click(row.rect.center());
     win.settle();
     assert_eq!(
@@ -1019,6 +1037,39 @@ fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
         win.app.chart_doc().step_sql(),
         Some(&("create_orders".to_string(), want)),
         "the Editor is not given the hand-written step's SQL"
+    );
+}
+
+/// **A click on a step's row never selects the next step's input.** In
+/// `two_creators` the row under `load_orders` can be the file `replace_orders`
+/// reads; a click on `load_orders` selects what `load_orders` makes, or
+/// nothing, and never that file.
+#[test]
+fn a_step_rows_click_never_selects_the_next_steps_input() {
+    let (_held, _root) = isolate("step_row_next_input");
+    let dir = hand_written::fixture("two_creators");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    let rows = win.app.spine_rows().to_vec();
+    let at = rows
+        .iter()
+        .position(|r| r.role == SpineRole::Step && r.label == "load_orders")
+        .unwrap_or_else(|| panic!("no step row for load_orders: {:?}", spine_step_names(&win)));
+    let row = rows[at].clone();
+    if row.control {
+        win.click(row.rect.center());
+        win.settle();
+    }
+    let selected = win.app.protocol_model().selected().cloned();
+    assert!(
+        selected
+            .as_deref()
+            .is_none_or(|id| !id.contains("orders_revised")),
+        "a click on load_orders selected the next step's input: {selected:?} (rows {:?})",
+        rows.iter()
+            .map(|r| format!("{:?} {}", r.role, r.label))
+            .collect::<Vec<_>>()
     );
 }
 

@@ -229,6 +229,8 @@ impl Item<ProtocolDoc> for OutlinePane {
         // and every other chart or dashboard node of the graph that reads a
         // table or view.
         let pages = doc.model.row_pages();
+        // The step rows that are controls: those whose step makes a node to select.
+        let makers = steps_that_make_a_node(&doc.model.spine_graph());
         let mut graph_picked = false;
         let mut fold_family: Option<AssetId> = None;
         // The list a shelf cell opens takes the columns' place while it is open.
@@ -290,7 +292,10 @@ impl Item<ProtocolDoc> for OutlinePane {
                                 .table(row)
                                 .is_some_and(|table| table != o.selected_table)
                     }
-                    None => default_senses_click(row),
+                    None => {
+                        default_senses_click(row)
+                            || (row.role == SpineRole::Step && makers.contains(&row.label))
+                    }
                 },
                 muted: &|row| {
                     picking.as_ref().is_some_and(|pick| {
@@ -605,14 +610,13 @@ pub struct SpineListStyle<'a> {
     pub folds: bool,
 }
 
-/// The rule the outline pane uses for which spine rows are controls: an asset,
-/// a view or a step row answers a click, and a caption is a readout. A step
-/// row's click selects what the step makes, so its SQL can be read.
+/// The rule the outline pane uses for which spine rows are controls: an asset
+/// or a view row answers a click, and a step or a caption is a readout. The
+/// outline pane's own spine also makes a control of each step row whose step
+/// makes a node ([`steps_that_make_a_node`]), whose click selects that node so
+/// its SQL can be read.
 pub(crate) fn default_senses_click(row: &SpineRow) -> bool {
-    matches!(
-        row.role,
-        SpineRole::Asset | SpineRole::View | SpineRole::Step
-    )
+    matches!(row.role, SpineRole::Asset | SpineRole::View)
 }
 
 /// Draws the spine as a list: the head row, each spine row (an `Unjoined` one as
@@ -1673,12 +1677,19 @@ pub(super) fn step_target_asset(
     graph: &AssetGraph,
 ) -> Option<AssetId> {
     let step = spine.rows.get(step_idx)?;
+    // Only a node the step makes: an asset row under a step that makes nothing can be the
+    // next step's input, such as a file it reads.
+    let made = |id: &AssetId| {
+        graph.nodes.get(id).is_some_and(|n| {
+            n.kind != AssetKind::Source && n.step.as_deref() == Some(step.label.as_str())
+        })
+    };
     for row in spine.rows.iter().skip(step_idx + 1) {
         if matches!(row.role, SpineRole::Step | SpineRole::Model) {
             break;
         }
         if row.role == SpineRole::Asset {
-            if let Some(id) = row.id.as_ref() {
+            if let Some(id) = row.id.as_ref().filter(|id| made(id)) {
                 return Some(id.clone());
             }
         }
@@ -1686,10 +1697,19 @@ pub(super) fn step_target_asset(
     graph
         .nodes
         .iter()
-        .find(|(_, n)| {
-            n.kind != AssetKind::Source && n.step.as_deref() == Some(step.label.as_str())
-        })
+        .find(|(id, _)| made(id))
         .map(|(id, _)| id.clone())
+}
+
+/// The names of the steps in `graph` that make a node that is not a source: the step rows
+/// a click on selects something, and so the step rows the spine draws as controls.
+pub(super) fn steps_that_make_a_node(graph: &AssetGraph) -> std::collections::BTreeSet<String> {
+    graph
+        .nodes
+        .values()
+        .filter(|n| n.kind != AssetKind::Source)
+        .filter_map(|n| n.step.clone())
+        .collect()
 }
 
 /// The model table opened by clicking step row `step_idx` in an overridden
