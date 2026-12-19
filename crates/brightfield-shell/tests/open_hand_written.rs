@@ -1041,7 +1041,7 @@ fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
 }
 
 /// **A click on a step's row does not select the next step's input.** In
-/// `two_creators`, `load_orders` makes nothing of its own, since the later
+/// `two_creators`, the graph gives `load_orders` no node, since the later
 /// `replace_orders` is the table's creator, and the row under it is the file
 /// `replace_orders` reads. The step row is no control, and a click on it
 /// leaves the selection where it was rather than putting it on that file.
