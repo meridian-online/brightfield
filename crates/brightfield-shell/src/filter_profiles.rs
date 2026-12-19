@@ -211,6 +211,9 @@ impl FilterProfiles {
             self.waiting = None;
             self.start(key, source, hooks.clone(), wake.cloned());
         } else {
+            // The read under way is of an older ask than the one waiting:
+            // it stops now, not when the pause ends.
+            self.stop_reading();
             self.waiting = Some(Waiting { key, due });
             if let Some(ctx) = wake {
                 ctx.request_repaint_after(due - now);

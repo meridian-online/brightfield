@@ -624,6 +624,38 @@ fn a_filtered_columns_card_is_rebinned_under_the_other_columns_filter() {
     );
 }
 
+/// **A filter that keeps no rows is a filter, not a refusal**: it stays
+/// applied, the grid shows no rows, and no fault is raised.
+#[test]
+fn a_filter_that_keeps_no_rows_stays_applied() {
+    let mut win = airports("crossfilter-empty");
+    toggle_card(&mut win, "iata");
+    click_value(&mut win, "iata", "LHR");
+    assert_eq!(grid_rows(&win), 12);
+    // No airport with a code is above 800 feet.
+    assert!(win.app.chart_doc_mut().set_explorer_range(
+        "altitude",
+        brightfield_shell::explorer_filter::numeric_range("altitude", 1000.0, 1400.0, false),
+    ));
+    await_rows(&mut win);
+    assert!(win.app.chart_doc().explorer_filter().filters("altitude"));
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "{:?}",
+        win.app.chart_doc().chart_fault()
+    );
+    assert_eq!(grid_rows(&win), 0);
+    // And a range in a gap of the column's values, alone.
+    assert!(win.app.chart_doc_mut().clear_explorer_column("iata"));
+    assert!(win.app.chart_doc_mut().set_explorer_range(
+        "altitude",
+        brightfield_shell::explorer_filter::numeric_range("altitude", 900.0, 1400.0, false),
+    ));
+    await_rows(&mut win);
+    assert!(win.app.chart_doc().chart_fault().is_none());
+    assert_eq!(grid_rows(&win), 0);
+}
+
 /// **The filter bar's own `Keep as filter` does what the key does.**
 #[test]
 fn the_filter_bar_keeps_the_filter_by_a_click() {
