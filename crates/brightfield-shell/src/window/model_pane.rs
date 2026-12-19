@@ -621,6 +621,10 @@ impl MeridianApp {
             places: crate::spine::OpenPlaces::default(),
             spine: None,
         });
+        // The canvas shows the model, so the ribbon shows the Model stage's commands rather
+        // than Shape's, which a model with no grid open cannot take.
+        self.ribbon
+            .show_stage(brightfield_keys::ribbon::Stage::Model);
         self.discard_replaced_staged(prev_staged);
         self.remember_own_protocol(&dir, false);
         if record_open {
@@ -704,6 +708,8 @@ impl MeridianApp {
             self.open_doc_id.clone(),
             self.canvas_holds.clone(),
         );
+        // A reload is no new open: the ribbon keeps the tab the analyst left it on.
+        let ribbon = self.ribbon;
         let reloaded = match crate::own_files::reload_multi_table(&dir, &runner) {
             Ok(reloaded) => reloaded,
             Err(e) => {
@@ -783,6 +789,7 @@ impl MeridianApp {
                 self.settled_canvas = self.canvas_holds.clone();
             }
         }
+        self.ribbon = ribbon;
         self.collapsed = preserved_chrome.0;
         self.spine_width = preserved_chrome.1;
         self.inspector_open = preserved_chrome.2;
@@ -922,6 +929,18 @@ impl MeridianApp {
                     boot.opening = super::OpeningSurface::AuthoredDashboard;
                 }
                 self.adopt_boot(boot);
+                // The rows open in the grid, as the status band and the crumbs name them, with
+                // the generated chart a press of Chart away. A chart saved for them is what the
+                // analyst last made of them, and opens instead.
+                if !has_saved_chart {
+                    if let Some(node) = self.protocol.doc.model.table().cloned() {
+                        self.canvas_holds = super::CanvasHolds::View {
+                            node,
+                            view: crate::protocol::NodeView::Grid,
+                        };
+                        self.settled_canvas = self.canvas_holds.clone();
+                    }
+                }
                 let id = remembered_id(
                     &model
                         .doc

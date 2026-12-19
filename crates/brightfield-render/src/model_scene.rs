@@ -418,14 +418,7 @@ fn draw_card(scene: &mut Scene, model: &Model, c: &Card, sel: Option<&Selection>
     draw_heading(scene, &name, name_x, c.y + 21.0, NAME_SIZE, name_ink);
 
     let fields = d.fields.len();
-    let counts = match d.meta.rows {
-        Some(rows) => format!(
-            "{rows} rows \u{b7} {fields} {}",
-            if fields == 1 { "field" } else { "fields" }
-        ),
-        None => format!("{fields} {}", if fields == 1 { "field" } else { "fields" }),
-    };
-    let mut lines = vec![counts];
+    let mut lines = vec![counts_line(d.meta.rows, fields)];
     let mut folded: Vec<&str> = model
         .datasets
         .iter()
@@ -470,4 +463,29 @@ pub fn hit_test(layout: &ModelLayout, x: f64, y: f64) -> Option<Selection> {
                 .find(|c| card_rect(c).contains(at))
                 .map(|c| Selection::Dataset(c.dataset.clone()))
         })
+}
+
+/// A dataset card's first line: its rows, grouped in thousands as the spine
+/// prints them, and its fields.
+fn counts_line(rows: Option<u64>, fields: usize) -> String {
+    let fields = format!("{fields} {}", if fields == 1 { "field" } else { "fields" });
+    match rows {
+        Some(rows) => format!(
+            "{} rows \u{b7} {fields}",
+            crate::sample_notice::thousands(rows)
+        ),
+        None => fields,
+    }
+}
+
+#[cfg(test)]
+mod counts_tests {
+    use super::counts_line;
+
+    #[test]
+    fn a_cards_row_count_is_grouped_in_thousands() {
+        assert_eq!(counts_line(Some(33_237), 4), "33,237 rows \u{b7} 4 fields");
+        assert_eq!(counts_line(Some(12), 1), "12 rows \u{b7} 1 field");
+        assert_eq!(counts_line(None, 3), "3 fields");
+    }
 }
