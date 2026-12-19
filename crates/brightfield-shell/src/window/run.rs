@@ -491,6 +491,12 @@ impl MeridianApp {
         if self.run_is_refused(ctx) {
             return false;
         }
+        // An open edit of a saved operator step is saved first, as Run saves
+        // it, so the folder this runs as it stands holds what the form shows.
+        if !self.save_operator_edit(ctx) {
+            self.note_run_not_started();
+            return false;
+        }
         let Some(source) = self.protocol.doc.model.source().cloned() else {
             return self.run_protocol(ctx);
         };
