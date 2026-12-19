@@ -2476,7 +2476,7 @@ impl MeridianApp {
         }
         self.apply(&ctx, graph_on_canvas, requests);
         if run_in_full {
-            self.run_as_it_stands(&ctx);
+            self.run_in_full(&ctx);
         }
         // A type chosen in the Column section's retype picker: the model behind the grid
         // takes it, after the panes have drawn, as the pane's own picker's choice is taken.

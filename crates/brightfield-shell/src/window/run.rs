@@ -477,6 +477,21 @@ impl MeridianApp {
         self.start_run(ctx, source)
     }
 
+    /// **Run in full**, as the reader asked for it over a sampled node: an
+    /// open edit of a saved operator step is saved first, as Run saves it, so
+    /// the folder [`Self::run_as_it_stands`] runs holds what the form shows;
+    /// one that cannot be saved holds the run, its first fault on the status
+    /// band. A run the window starts for its own reasons, such as a preview's
+    /// filter box over an unrun step, calls `run_as_it_stands` and leaves an
+    /// open edit unsaved. Answers whether a run is under way.
+    pub fn run_in_full(&mut self, ctx: &egui::Context) -> bool {
+        if !self.save_operator_edit(ctx) {
+            self.note_run_not_started();
+            return false;
+        }
+        self.run_as_it_stands(ctx)
+    }
+
     /// **Run the Protocol as its folder holds it**: what *Run in full* takes
     /// over a node whose rows are a sample, or that a sample could not show.
     ///
@@ -489,12 +504,6 @@ impl MeridianApp {
     /// discarded. Answers whether a run of this document is under way.
     pub fn run_as_it_stands(&mut self, ctx: &egui::Context) -> bool {
         if self.run_is_refused(ctx) {
-            return false;
-        }
-        // An open edit of a saved operator step is saved first, as Run saves
-        // it, so the folder this runs as it stands holds what the form shows.
-        if !self.save_operator_edit(ctx) {
-            self.note_run_not_started();
             return false;
         }
         let Some(source) = self.protocol.doc.model.source().cloned() else {
