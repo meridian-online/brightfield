@@ -96,6 +96,9 @@ pub struct SubGridCacheKey {
     pub profile_key: JoinProfileCacheKey,
     pub tab: JoinGridTab,
     pub limit: u64,
+    /// Optional source-table `WHERE` predicate (for example a clicked key row
+    /// in Columns 2 or 3) applied ahead of `limit`.
+    pub filter_where: Option<String>,
 }
 
 const fn tab_rank(tab: JoinGridTab) -> u8 {
@@ -114,6 +117,7 @@ impl Ord for SubGridCacheKey {
             .cmp(&other.profile_key)
             .then_with(|| tab_rank(self.tab).cmp(&tab_rank(other.tab)))
             .then_with(|| self.limit.cmp(&other.limit))
+            .then_with(|| self.filter_where.cmp(&other.filter_where))
     }
 }
 
@@ -367,6 +371,31 @@ fn is_numeric_duckdb_type(ty: &str) -> bool {
         || upper.starts_with("INT")
 }
 
+/// Build the executable read-only sub-grid SQL for `(req, tab, limit)` with an
+/// optional source-table `WHERE` predicate applied before `LIMIT`.
+#[must_use]
+pub fn build_subgrid_sql(
+    req: &JoinProfileRequest,
+    tab: JoinGridTab,
+    limit: u64,
+    filter_where: Option<&str>,
+) -> Option<String> {
+    let filter = filter_where.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(pred) = filter {
+        let base = diagnostic_subgrid_query_for_tab(req, tab, 0)?;
+        let limit_clause = if limit > 0 {
+            format!(" LIMIT {limit}")
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "SELECT * FROM ({base}) AS __bf_sg WHERE ({pred}){limit_clause}"
+        ))
+    } else {
+        diagnostic_subgrid_query_for_tab(req, tab, limit)
+    }
+}
+
 /// Execute `diagnostic_subgrid_query(req, tab, limit)` read-only against
 /// `db_path` and convert the resulting Arrow batches into a [`GridPage`].
 ///
@@ -380,7 +409,7 @@ pub fn query_subgrid_in_db(
     tab: JoinGridTab,
     limit: u64,
 ) -> Result<GridPage, String> {
-    let sql = diagnostic_subgrid_query_for_tab(req, tab, limit)
+    let sql = build_subgrid_sql(req, tab, limit, None)
         .ok_or_else(|| "this tab does not use a read-only diagnostic sub-grid".to_string())?;
     let conn = attach_read_only_db(db_path)?;
     query_sql_page_on_conn(&conn, &sql)
@@ -523,6 +552,7 @@ fn query_subgrid_with_fallback(
     req: &JoinProfileRequest,
     tab: JoinGridTab,
     limit: u64,
+    filter_where: Option<&str>,
     fallback: Option<&TypedSource>,
     hooks: &PreviewHooks,
     stop: &PreviewStop,
@@ -531,7 +561,7 @@ fn query_subgrid_with_fallback(
     if stop.is_stopped() {
         return Err("sub-grid query cancelled".to_string());
     }
-    let sql = diagnostic_subgrid_query_for_tab(req, tab, limit)
+    let sql = build_subgrid_sql(req, tab, limit, filter_where)
         .ok_or_else(|| "this tab does not use a read-only diagnostic sub-grid".to_string())?;
     let db_path = db_override
         .map(Path::to_path_buf)
@@ -1244,6 +1274,7 @@ fn worker_loop(
                     &req,
                     tab,
                     limit,
+                    key.filter_where.as_deref(),
                     fallback.as_deref(),
                     &hooks,
                     &stop,
@@ -1426,6 +1457,7 @@ mod tests {
             profile_key: prof_key.clone(),
             tab: JoinGridTab::RightUnmatched,
             limit: DEFAULT_SUBGRID_LIMIT,
+            filter_where: None,
         };
         assert!(worker
             .request_subgrid_with_db(
@@ -1448,6 +1480,7 @@ mod tests {
             profile_key: prof_key,
             tab: JoinGridTab::DuplicateKeys,
             limit: DEFAULT_SUBGRID_LIMIT,
+            filter_where: None,
         };
         assert!(worker
             .request_subgrid_with_db(

@@ -4683,4 +4683,39 @@ mod tests {
             state.height
         );
     }
+
+    #[test]
+    fn using_layout_grid_tabs_draw_readonly_banner_and_open_source_button() {
+        let ctx = egui::Context::default();
+        let mut state = JoinWorkbenchState::new(
+            "orders",
+            "codes",
+            JoinKind::Left,
+            vec![JoinClause::new("code", "code")],
+        );
+        state.active_tab = JoinGridTab::Matched;
+        let (_, drawn) = run_frame_with_events(&ctx, egui::vec2(1280.0, 200.0), Vec::new(), |ui| {
+            draw_join_grid_tabs(ui, &mut state, Mode::Light)
+        });
+        assert!(
+            drawn.read_only_subgrid,
+            "USING-layout Matched tab must mark read_only_subgrid"
+        );
+        assert!(
+            drawn
+                .readonly_banner_text
+                .as_deref()
+                .is_some_and(|t| t.contains("exact orders rows")),
+            "expected USING-layout exact banner, got {:?}",
+            drawn.readonly_banner_text
+        );
+        assert!(
+            drawn
+                .banner_buttons
+                .iter()
+                .any(|(label, _)| label == "Open orders in Grid"),
+            "expected Open orders in Grid button, got {:?}",
+            drawn.banner_buttons
+        );
+    }
 }

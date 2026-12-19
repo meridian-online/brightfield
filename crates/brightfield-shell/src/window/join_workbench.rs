@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use brightfield_engine::join_profile::{
-    diagnostic_subgrid_query_for_tab, surviving_slice_predicate, tab_mode, JoinClause,
-    JoinCleaningSpec, JoinGridTab, JoinKeyMapping, JoinKind, JoinProfile, JoinProfileRequest,
-    TabMode,
+    surviving_slice_predicate, tab_mode, JoinClause, JoinCleaningSpec, JoinGridTab, JoinKeyMapping,
+    JoinKind, JoinProfile, JoinProfileRequest, TabMode,
 };
 use brightfield_ossie::{apply, DecidedBy, Edit, Grade, JoinMetaUpdate, Relationship};
 use brightfield_protocol::graph::StepId;
@@ -993,6 +992,113 @@ fn resolve_probe_columns(
     (left_probes, right_probes)
 }
 
+const fn bar_slice_to_tab(slice: BarSlice) -> JoinGridTab {
+    match slice {
+        BarSlice::LeftIncluded | BarSlice::RightIncluded => JoinGridTab::Matched,
+        BarSlice::LeftExcluded => JoinGridTab::LeftUnmatched,
+        BarSlice::RightExcluded => JoinGridTab::RightUnmatched,
+    }
+}
+
+const fn subgrid_source_side(kind: JoinKind, tab: JoinGridTab) -> Option<CleanSide> {
+    match tab {
+        JoinGridTab::Matched | JoinGridTab::LeftUnmatched => Some(CleanSide::Left),
+        JoinGridTab::RightUnmatched => Some(CleanSide::Right),
+        JoinGridTab::DuplicateKeys => match kind {
+            JoinKind::Right => Some(CleanSide::Left),
+            _ => Some(CleanSide::Right),
+        },
+        JoinGridTab::All => None,
+    }
+}
+
+/// Apply a summary bar click to `state`, returning `true` when any read-only
+/// sub-grid cache needs to be reset
+/// (`bar_slice_routes_readonly_tabs_across_both_on_and_using_layouts`).
+fn apply_bar_filter_toggle(state: &mut JoinWorkbenchState, slice: Option<BarSlice>) -> bool {
+    match slice {
+        Some(bar_slice) => {
+            let mapped = bar_slice_to_tab(bar_slice);
+            match state.effective_tab_mode(mapped) {
+                TabMode::ReadOnlySubGrid => {
+                    state.bar_filter = Some(bar_slice);
+                    state.active_tab = mapped;
+                    true
+                }
+                TabMode::SurvivingSlice => {
+                    state.bar_filter = Some(bar_slice);
+                    if state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid {
+                        state.active_tab = JoinGridTab::All;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                TabMode::Hidden => {
+                    state.bar_filter = None;
+                    false
+                }
+            }
+        }
+        None => {
+            state.bar_filter = None;
+            if state.active_tab != JoinGridTab::All
+                && state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid
+            {
+                state.active_tab = JoinGridTab::All;
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+/// Build a source-table `WHERE` predicate for `state.key_filter` when viewing a
+/// read-only diagnostic sub-grid whose source table matches `kf.side`
+/// (`subgrid_key_filter_wraps_source_query_and_filters_matching_rows`).
+fn build_subgrid_key_filter_where(state: &JoinWorkbenchState) -> Option<String> {
+    if state.effective_tab_mode(state.active_tab) != TabMode::ReadOnlySubGrid {
+        return None;
+    }
+    let kf = state.key_filter.as_ref()?;
+    let source_side = subgrid_source_side(state.kind, state.active_tab)?;
+    if kf.side != source_side || state.clauses.is_empty() {
+        return None;
+    }
+    fn col_for(source_side: CleanSide, clause: &JoinClause) -> &str {
+        match source_side {
+            CleanSide::Left => clause.left_column.as_str(),
+            CleanSide::Right => clause.right_column.as_str(),
+        }
+    }
+    let mut checks = Vec::new();
+    if kf.value.is_none() {
+        for clause in &state.clauses {
+            checks.push(format!(
+                "{} IS NULL",
+                quote_ident(col_for(source_side, clause))
+            ));
+        }
+        return (!checks.is_empty()).then(|| checks.join(" OR "));
+    }
+    let vals: Vec<&str> = if !kf.key_values.is_empty() {
+        kf.key_values.iter().map(String::as_str).collect()
+    } else if let Some(v) = kf.value.as_deref() {
+        vec![v]
+    } else {
+        Vec::new()
+    };
+    for (clause, val) in state.clauses.iter().zip(vals.iter()) {
+        checks.push(format!(
+            "CAST({} AS VARCHAR) = {}",
+            quote_ident(col_for(source_side, clause)),
+            quote_sql_str(val)
+        ));
+    }
+    (!checks.is_empty()).then(|| checks.join(" AND "))
+}
+
 /// Build the ephemeral `WHERE` predicate for a surviving-output tab, stacked
 /// bar slice, and/or key-value cross-filter.
 fn build_ephemeral_where(
@@ -1533,9 +1639,15 @@ impl MeridianApp {
             &state.clauses,
         );
         let slice_where = build_ephemeral_where(&state, &output_cols, &left_cols, &right_cols);
+        let subgrid_filter = build_subgrid_key_filter_where(&state);
         let subgrid_sql = if state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid
         {
-            diagnostic_subgrid_query_for_tab(&profile_req, state.active_tab, SUBGRID_ROW_LIMIT)
+            crate::join_profile_worker::build_subgrid_sql(
+                &profile_req,
+                state.active_tab,
+                SUBGRID_ROW_LIMIT,
+                subgrid_filter.as_deref(),
+            )
         } else {
             None
         };
@@ -2488,9 +2600,10 @@ impl MeridianApp {
                 build_profile_request(s),
                 s.effective_tab_mode(s.active_tab),
                 s.active_tab,
+                build_subgrid_key_filter_where(s),
             )
         });
-        if let Some((req, active_mode, active_tab)) = req_and_tab {
+        if let Some((req, active_mode, active_tab, subgrid_filter)) = req_and_tab {
             let mut cache_key = JoinProfileCacheKey::for_request(&dir, &step_name, &req);
             let run_busy = self.runs_folder(&dir) || self.node_preview.runs_in(&dir);
             let fallback = if !run_busy && cache_key.db_len.is_none() {
@@ -2548,6 +2661,7 @@ impl MeridianApp {
                     profile_key: cache_key,
                     tab: active_tab,
                     limit: SUBGRID_ROW_LIMIT,
+                    filter_where: subgrid_filter,
                 };
                 if !run_busy
                     && self.join_workbench.subgrid_last_key.as_ref() != Some(&subgrid_cache_key)
@@ -2785,23 +2899,15 @@ impl MeridianApp {
                     ctx.request_repaint();
                 }
                 JoinWorkbenchAction::ToggleBarFilter(slice) => {
-                    if let Some(state) = self.join_workbench.state.as_mut() {
-                        if state.uses_using_layout() {
-                            state.bar_filter = None;
-                            state.active_tab = match slice {
-                                Some(BarSlice::LeftIncluded | BarSlice::RightIncluded) => {
-                                    JoinGridTab::Matched
-                                }
-                                Some(BarSlice::LeftExcluded) => JoinGridTab::LeftUnmatched,
-                                Some(BarSlice::RightExcluded) => JoinGridTab::RightUnmatched,
-                                None => JoinGridTab::All,
-                            };
-                            self.join_workbench.subgrid_last_key = None;
-                            self.join_workbench.subgrid_page = None;
-                            self.join_workbench.subgrid_error = None;
-                        } else {
-                            state.bar_filter = slice;
-                        }
+                    let reset_subgrid = self
+                        .join_workbench
+                        .state
+                        .as_mut()
+                        .is_some_and(|state| apply_bar_filter_toggle(state, slice));
+                    if reset_subgrid {
+                        self.join_workbench.subgrid_last_key = None;
+                        self.join_workbench.subgrid_page = None;
+                        self.join_workbench.subgrid_error = None;
                     }
                     if self.making_uses_join_workbench() {
                         self.send_draft();
@@ -2809,8 +2915,31 @@ impl MeridianApp {
                     ctx.request_repaint();
                 }
                 JoinWorkbenchAction::ToggleKeyFilter(kf) => {
+                    let mut reset_subgrid = false;
                     if let Some(state) = self.join_workbench.state.as_mut() {
-                        state.key_filter = kf;
+                        state.key_filter = kf.clone();
+                        if state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid {
+                            if let Some(ref filter) = kf {
+                                if subgrid_source_side(state.kind, state.active_tab)
+                                    != Some(filter.side)
+                                {
+                                    let matching_tab = match filter.side {
+                                        CleanSide::Left => JoinGridTab::LeftUnmatched,
+                                        CleanSide::Right => JoinGridTab::RightUnmatched,
+                                    };
+                                    if state.effective_tab_mode(matching_tab) != TabMode::Hidden {
+                                        state.active_tab = matching_tab;
+                                        state.bar_filter = None;
+                                    }
+                                }
+                            }
+                            reset_subgrid = true;
+                        }
+                    }
+                    if reset_subgrid {
+                        self.join_workbench.subgrid_last_key = None;
+                        self.join_workbench.subgrid_page = None;
+                        self.join_workbench.subgrid_error = None;
                     }
                     if self.making_uses_join_workbench() {
                         self.send_draft();
@@ -2820,6 +2949,14 @@ impl MeridianApp {
                 JoinWorkbenchAction::SelectTab(tab) => {
                     if let Some(state) = self.join_workbench.state.as_mut() {
                         state.active_tab = tab;
+                        state.bar_filter = None;
+                        if state.effective_tab_mode(tab) == TabMode::ReadOnlySubGrid {
+                            if let Some(ref kf) = state.key_filter {
+                                if subgrid_source_side(state.kind, tab) != Some(kf.side) {
+                                    state.key_filter = None;
+                                }
+                            }
+                        }
                     }
                     self.join_workbench.subgrid_last_key = None;
                     self.join_workbench.subgrid_page = None;
@@ -3132,5 +3269,89 @@ mod tests {
             on_state.effective_tab_mode(JoinGridTab::LeftUnmatched),
             TabMode::SurvivingSlice
         );
+    }
+
+    #[test]
+    fn bar_slice_routes_readonly_tabs_across_both_on_and_using_layouts() {
+        // ON-layout LEFT JOIN: RightExcluded maps to RightUnmatched (ReadOnlySubGrid),
+        // keeping `bar_filter` set so the bar stays selected and toggles off cleanly.
+        let mut on_state = JoinWorkbenchState::new(
+            "world_cities",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "name")],
+        );
+        assert!(apply_bar_filter_toggle(
+            &mut on_state,
+            Some(BarSlice::RightExcluded)
+        ));
+        assert_eq!(on_state.active_tab, JoinGridTab::RightUnmatched);
+        assert_eq!(on_state.bar_filter, Some(BarSlice::RightExcluded));
+
+        // Second click toggles off and returns to `All`.
+        assert!(apply_bar_filter_toggle(&mut on_state, None));
+        assert_eq!(on_state.active_tab, JoinGridTab::All);
+        assert_eq!(on_state.bar_filter, None);
+
+        // USING-layout LEFT JOIN: LeftExcluded also opens LeftUnmatched sub-grid
+        // and toggles cleanly back to `All`.
+        let mut using_state = JoinWorkbenchState::new(
+            "orders",
+            "codes",
+            JoinKind::Left,
+            vec![JoinClause::new("code", "code")],
+        );
+        assert!(apply_bar_filter_toggle(
+            &mut using_state,
+            Some(BarSlice::LeftExcluded)
+        ));
+        assert_eq!(using_state.active_tab, JoinGridTab::LeftUnmatched);
+        assert_eq!(using_state.bar_filter, Some(BarSlice::LeftExcluded));
+
+        assert!(apply_bar_filter_toggle(&mut using_state, None));
+        assert_eq!(using_state.active_tab, JoinGridTab::All);
+        assert_eq!(using_state.bar_filter, None);
+    }
+
+    #[test]
+    fn subgrid_key_filter_wraps_source_query_and_filters_matching_rows() {
+        let mut state = JoinWorkbenchState::new(
+            "orders",
+            "codes",
+            JoinKind::Left,
+            vec![JoinClause::new("code", "code")],
+        );
+        state.active_tab = JoinGridTab::LeftUnmatched;
+        state.key_filter = Some(KeyFilter {
+            side: CleanSide::Left,
+            value: Some("UK".to_string()),
+            key_values: vec!["UK".to_string()],
+        });
+
+        let pred = build_subgrid_key_filter_where(&state).expect("subgrid filter predicate");
+        let req = build_profile_request(&state);
+        let sql = crate::join_profile_worker::build_subgrid_sql(
+            &req,
+            JoinGridTab::LeftUnmatched,
+            100,
+            Some(&pred),
+        )
+        .expect("filtered subgrid sql");
+
+        let conn = duckdb::Connection::open_in_memory().expect("open duckdb");
+        conn.execute_batch(
+            "CREATE TABLE orders (id INT, code VARCHAR); \
+             INSERT INTO orders VALUES (1, 'US'), (2, 'UK'), (3, 'UK'), (4, 'DE'); \
+             CREATE TABLE codes (code VARCHAR); \
+             INSERT INTO codes VALUES ('US');",
+        )
+        .expect("seed tables");
+        let mut stmt = conn.prepare(&sql).expect("prepare");
+        let ids: Vec<i32> = stmt
+            .query_map([], |r| r.get::<_, i32>(0))
+            .expect("query")
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(ids, vec![2, 3]);
     }
 }
