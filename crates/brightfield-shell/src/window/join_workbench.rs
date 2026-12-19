@@ -3638,8 +3638,8 @@ mod tests {
             Some("\"name\" IS NULL")
         );
 
-        // 7. ON-layout LEFT join on All with `ignore_case`: clicking matched
-        //    key 'UK' applies `lower(...)` on the live slice predicate too.
+        // 7. ON-layout LEFT join on `JoinGridTab::All` with `ignore_case`: clicking
+        //    matched key 'UK' applies `lower(...)` on the live slice predicate too.
         let mut norm_live = JoinWorkbenchState::new(
             "world_cities",
             "countries",
