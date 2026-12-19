@@ -368,7 +368,9 @@ impl MeridianApp {
                 }
                 // `OpenReport` leaves `charts.doc` and any YAML editor buffer
                 // in place when no draft is open, and dismisses an open draft
-                // after keeping evictable chart or editor work in Versions.
+                // after keeping the draft's own work and an edited YAML buffer
+                // in Versions; the table's own work stays live on the chart
+                // put back.
                 Leaving::OpenReport { node } => {
                     if self.draft_holds_work() {
                         if let Err(why) = self.keep_unsaved_chart_and_editor() {

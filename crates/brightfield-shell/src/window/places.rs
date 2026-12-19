@@ -466,9 +466,11 @@ impl MeridianApp {
             self.close_model_place(ctx, index);
             return;
         }
-        // A draft's place closes with the draft. A draft that holds evictable
-        // work routes through `leave(Leaving::CloseDraft)` so uncommitted edits
-        // are kept in Versions before closing.
+        // A draft's place closes with the draft. A draft holding its own work
+        // (a picked cell, a column on the shelf) or an edited YAML buffer
+        // routes through `leave(Leaving::CloseDraft)` so that work is kept in
+        // Versions before closing; the table's own work stays live on the
+        // chart put back.
         let draft = matches!(
             self.places.places().get(index),
             Some(crate::spine::Place::Draft { .. })
