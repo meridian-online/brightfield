@@ -958,6 +958,7 @@ impl MeridianApp {
                             let card_width = (width * 0.45).clamp(400.0, 460.0);
                             let left_width = (width - card_width - spacing::PANE_GAP).max(320.0);
                             ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
                                 ui.vertical(|ui| {
                                     ui.set_width(left_width);
                                     start_clicks = self.draw_door_welcome_and_start(

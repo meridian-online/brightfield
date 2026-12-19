@@ -1735,20 +1735,78 @@ fn welcome_screen_with_telemetry_card_and_three_line_recent_has_zero_vertical_cl
                 "{mode:?} @ {size:?}: 3-line recent Protocol title {:?} extends outside {screen:?}",
                 recent_galley.2
             );
-            // Every painted Welcome text galley must stay vertically unclipped by its clip rect
-            // and inside the window.
+            // Every painted Welcome text galley must stay vertically and horizontally unclipped
+            // by its clip rect and inside the window.
             for (text, _, rect, clip) in &texts2 {
                 assert!(
                     rect.min.y >= clip.min.y - 0.5 && rect.max.y <= clip.max.y + 0.5,
                     "{mode:?} @ {size:?}: Welcome text {text:?} at {rect:?} clipped vertically by {clip:?}"
                 );
                 assert!(
+                    rect.min.x >= clip.min.x - 0.5 && rect.max.x <= clip.max.x + 0.5,
+                    "{mode:?} @ {size:?}: Welcome text {text:?} at {rect:?} clipped horizontally by {clip:?}"
+                );
+                assert!(
                     rect.min.y >= screen.min.y && rect.max.y <= screen.max.y,
                     "{mode:?} @ {size:?}: Welcome text {text:?} at {rect:?} extends outside {screen:?}"
+                );
+                assert!(
+                    rect.min.x >= screen.min.x && rect.max.x <= screen.max.x,
+                    "{mode:?} @ {size:?}: Welcome text {text:?} at {rect:?} extends horizontally outside {screen:?}"
                 );
             }
             returning.shutdown_telemetry();
         }
+
+        // Also check a mid-width viewport (1120x820, where the front-door column fills the
+        // ScrollArea width between TELEMETRY_BESIDE_MIN_WIDTH and DOOR_COLUMN_WIDTH) so the
+        // side-by-side telemetry card and its right-aligned "See what's sent ›" link stay
+        // aligned inside the column with zero horizontal clipping.
+        let config = scratch().join("config");
+        let _ = std::fs::remove_file(config.join(protocols_dir::PREFERENCES_FILE));
+        let _ = std::fs::remove_dir_all(config.join("telemetry"));
+        let mid_size = egui::vec2(1120.0, 820.0);
+        let mid_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, mid_size);
+        let mut mid_app = MeridianApp::headless_with_layout(
+            Boot::empty(),
+            brightfield_shell::startup::default_layout(),
+            mode,
+        )
+        .with_telemetry(make_telemetry(&config));
+        let mid_ctx = egui::Context::default();
+        let _ = mid_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(mid_screen),
+                ..Default::default()
+            },
+            |ui| mid_app.draw(ui),
+        );
+        let mid_out = mid_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(mid_screen),
+                ..Default::default()
+            },
+            |ui| mid_app.draw(ui),
+        );
+        assert!(
+            mid_app.door_telemetry_rects().is_some(),
+            "{mode:?} @ {mid_size:?}: telemetry card visible at mid-width viewport"
+        );
+        let mut mid_texts = Vec::new();
+        for clipped in &mid_out.shapes {
+            collect_clipped_texts(clipped.clip_rect, &clipped.shape, &mut mid_texts);
+        }
+        let see_link = mid_texts
+            .iter()
+            .find(|(text, _, _, _)| text == telemetry::ui::SEE_WHATS_SENT_LABEL)
+            .expect("See what's sent link painted on telemetry card");
+        assert!(
+            see_link.2.max.x <= see_link.3.max.x + 0.5 && see_link.2.max.x <= mid_screen.max.x,
+            "{mode:?} @ {mid_size:?}: telemetry link {:?} clipped horizontally by {:?} / {mid_screen:?}",
+            see_link.2,
+            see_link.3
+        );
+        mid_app.shutdown_telemetry();
     }
     std::env::remove_var(protocols_dir::PROTOCOLS_DIR_VAR);
 }
