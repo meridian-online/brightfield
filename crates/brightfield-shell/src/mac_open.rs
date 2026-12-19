@@ -268,52 +268,127 @@ fn register_for_life(queue: OpenQueue, wake: impl Fn() + Send + Sync + 'static) 
     std::mem::forget(handler);
 }
 
+/// The macOS application menu's title, and the app name shown in its About, Hide and Quit items.
+pub const APP_MENU_TITLE: &str = "Brightfield";
+
+/// **Normalise the macOS application menu's title and standard items** inside `main_menu`:
+/// keep the top-left application menu titled [`APP_MENU_TITLE`] (`Brightfield`) and capitalise
+/// `About Brightfield`, `Hide Brightfield` and `Quit Brightfield` in place of the lowercase
+/// executable name winit reads from `NSProcessInfo.processName`.
+///
+/// # Safety
+///
+/// `main_menu` must be an `NSMenu` whose items and submenus are `NSMenuItem` / `NSMenu` objects.
+unsafe fn normalize_app_menu(main_menu: &AnyObject) {
+    // SAFETY: `numberOfItems`, `itemAtIndex:`, `submenu`, `action` and `setTitle:` are NSMenu's
+    // and NSMenuItem's, called with the types AppKit declares.
+    unsafe {
+        let count: isize = msg_send![main_menu, numberOfItems];
+        if count <= 0 {
+            return;
+        }
+        let app_item: Option<Retained<AnyObject>> = msg_send![main_menu, itemAtIndex: 0_isize];
+        let Some(app_item) = app_item else {
+            return;
+        };
+        let app_title = NSString::from_str(APP_MENU_TITLE);
+        let () = msg_send![&*app_item, setTitle: &*app_title];
+        let app_menu: Option<Retained<AnyObject>> = msg_send![&*app_item, submenu];
+        let Some(app_menu) = app_menu else {
+            return;
+        };
+        let () = msg_send![&*app_menu, setTitle: &*app_title];
+        let entries: isize = msg_send![&*app_menu, numberOfItems];
+        for j in 0..entries {
+            let entry: Option<Retained<AnyObject>> = msg_send![&*app_menu, itemAtIndex: j];
+            let Some(entry) = entry else {
+                continue;
+            };
+            let action: Option<Sel> = msg_send![&*entry, action];
+            let replacement = if action == Some(sel!(orderFrontStandardAboutPanel:)) {
+                Some("About Brightfield")
+            } else if action == Some(sel!(hide:)) {
+                Some("Hide Brightfield")
+            } else if action == Some(sel!(terminate:)) || action == Some(sel!(quitFromMenu:)) {
+                Some("Quit Brightfield")
+            } else {
+                None
+            };
+            if let Some(words) = replacement {
+                let title = NSString::from_str(words);
+                let () = msg_send![&*entry, setTitle: &*title];
+            }
+        }
+    }
+}
+
 /// **Have the app menu's Quit ask the window to quit on `queue`** rather than end the process, so
 /// Cmd+Q asks the close question over a draft. Call it on the main thread, which `_main` proves,
 /// once the event loop has made the menu: the first frame is late enough. Answers whether a Quit
 /// item was found and routed; a menu without one is left as it is.
 ///
 /// The item is the one whose action is `terminate:`, in any of the main menu's submenus, which is
-/// where winit's default menu puts it. That submenu is the app menu, and Preferences… on Cmd+, is
-/// added to it after its first item, About, between separators as the Mac lays it out, unless an
-/// item already has that action.
+/// where winit's default menu puts it. That submenu is the app menu: its title is normalised to
+/// [`APP_MENU_TITLE`] with capitalised `About Brightfield`, `Hide Brightfield` and
+/// `Quit Brightfield`, and Preferences… on Cmd+,, Downloaded Assets… and Credentials… are added
+/// after About unless already present.
 pub fn route_menu_quit(
     _main: MainThreadMarker,
     queue: OpenQueue,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> bool {
-    // SAFETY: `sharedApplication`, `mainMenu`, `numberOfItems`, `itemAtIndex:`, `submenu` and
-    // `action` are NSApplication's, NSMenu's and NSMenuItem's, called with the types they declare
-    // on the main thread; each object returned is retained for as long as it is used here.
-    let quit_item = unsafe {
+    // SAFETY: `sharedApplication` and `mainMenu` are NSApplication's, called on the main thread.
+    let menu: Option<Retained<AnyObject>> = unsafe {
         let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
-        let menu: Option<Retained<AnyObject>> = match &app {
+        match &app {
             Some(app) => msg_send![&**app, mainMenu],
             None => None,
-        };
+        }
+    };
+    let Some(menu) = menu else {
+        return false;
+    };
+    // SAFETY: `menu` is `NSApplication.mainMenu`, a valid `NSMenu` on the main thread.
+    unsafe { route_app_menu_in(&menu, queue, wake) }
+}
+
+/// Route Quit and normalise the application menu inside `menu`. Split from [`route_menu_quit`] so
+/// tests can verify real `NSMenu` title and item normalisation without relying on `NSApplication`'s
+/// process-global menu bar.
+///
+/// # Safety
+///
+/// `menu` must be an `NSMenu` whose items and submenus are `NSMenuItem` / `NSMenu` objects.
+unsafe fn route_app_menu_in(
+    menu: &AnyObject,
+    queue: OpenQueue,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> bool {
+    // SAFETY: `numberOfItems`, `itemAtIndex:`, `submenu` and `action` are NSMenu's and
+    // NSMenuItem's, called with the types they declare; each object returned is retained for as
+    // long as it is used here.
+    let quit_item = unsafe {
+        let items: isize = msg_send![menu, numberOfItems];
         let mut found: Option<(Retained<AnyObject>, Retained<AnyObject>)> = None;
-        if let Some(menu) = menu {
-            let items: isize = msg_send![&*menu, numberOfItems];
-            'menus: for i in 0..items {
-                let item: Option<Retained<AnyObject>> = msg_send![&*menu, itemAtIndex: i];
-                let sub: Option<Retained<AnyObject>> = match &item {
-                    Some(item) => msg_send![&**item, submenu],
-                    None => None,
-                };
-                let Some(sub) = sub else {
+        'menus: for i in 0..items {
+            let item: Option<Retained<AnyObject>> = msg_send![menu, itemAtIndex: i];
+            let sub: Option<Retained<AnyObject>> = match &item {
+                Some(item) => msg_send![&**item, submenu],
+                None => None,
+            };
+            let Some(sub) = sub else {
+                continue;
+            };
+            let entries: isize = msg_send![&*sub, numberOfItems];
+            for j in 0..entries {
+                let entry: Option<Retained<AnyObject>> = msg_send![&*sub, itemAtIndex: j];
+                let Some(entry) = entry else {
                     continue;
                 };
-                let entries: isize = msg_send![&*sub, numberOfItems];
-                for j in 0..entries {
-                    let entry: Option<Retained<AnyObject>> = msg_send![&*sub, itemAtIndex: j];
-                    let Some(entry) = entry else {
-                        continue;
-                    };
-                    let action: Option<Sel> = msg_send![&*entry, action];
-                    if action == Some(sel!(terminate:)) {
-                        found = Some((entry, sub.clone()));
-                        break 'menus;
-                    }
+                let action: Option<Sel> = msg_send![&*entry, action];
+                if action == Some(sel!(terminate:)) {
+                    found = Some((entry, sub.clone()));
+                    break 'menus;
                 }
             }
         }
@@ -325,8 +400,8 @@ pub fn route_menu_quit(
     let handler = OpenHandler::new(queue, Box::new(wake));
     // SAFETY: `numberOfItems`, `itemAtIndex:`, `action`, `separatorItem`, `insertItem:atIndex:`,
     // and NSMenuItem's `new`, `setTitle:`, `setAction:`, `setKeyEquivalent:` and `setTarget:` are
-    // AppKit's, called with the types they declare on the main thread; the menu retains what is
-    // inserted, and the handler is kept for the life of the process below.
+    // AppKit's, called with the types they declare; the menu retains what is inserted, and the
+    // handler is kept for the life of the process below.
     unsafe {
         let entries: isize = msg_send![&*app_menu, numberOfItems];
         let mut prefs_index: Option<isize> = None;
@@ -413,6 +488,7 @@ pub fn route_menu_quit(
     unsafe {
         let () = msg_send![&*item, setTarget: &*handler];
         let () = msg_send![&*item, setAction: sel!(quitFromMenu:)];
+        normalize_app_menu(menu);
     }
     std::mem::forget(handler);
     true
@@ -485,41 +561,85 @@ pub fn begin_open_panel(
     true
 }
 
-/// Show `panel`, an open or save panel, without a modal loop: as a sheet on the key window, else
-/// on the main window, else on its own. `done` is called with its response once it is answered.
+/// Find the host `NSWindow` to attach a modal sheet to: the key window when it can be a main
+/// window, else the main window, else the first visible main-capable window in AppKit's ordered
+/// window list or window list (so a sheet raised before activation completes still attaches to the
+/// app window instead of floating modelessly).
+///
+/// # Safety
+///
+/// Must be called on the main thread.
+unsafe fn host_window() -> Option<Retained<AnyObject>> {
+    // SAFETY: `sharedApplication`, `keyWindow`, `mainWindow`, `orderedWindows`, `windows`,
+    // `canBecomeMainWindow`, `isVisible`, `count` and `objectAtIndex:` are AppKit/Foundation
+    // selectors called on the main thread with the types they declare.
+    unsafe {
+        let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
+        let app = app?;
+        let key: Option<Retained<AnyObject>> = msg_send![&*app, keyWindow];
+        if let Some(key) = key {
+            let can_main: bool = msg_send![&*key, canBecomeMainWindow];
+            if can_main {
+                return Some(key);
+            }
+        }
+        let main: Option<Retained<AnyObject>> = msg_send![&*app, mainWindow];
+        if let Some(main) = main {
+            return Some(main);
+        }
+        let ordered: Option<Retained<AnyObject>> = msg_send![&*app, orderedWindows];
+        let all: Option<Retained<AnyObject>> = msg_send![&*app, windows];
+        for list in [ordered, all].into_iter().flatten() {
+            let count: usize = msg_send![&*list, count];
+            for i in 0..count {
+                let win: Option<Retained<AnyObject>> = msg_send![&*list, objectAtIndex: i];
+                let Some(win) = win else {
+                    continue;
+                };
+                let visible: bool = msg_send![&*win, isVisible];
+                let can_main: bool = msg_send![&*win, canBecomeMainWindow];
+                if visible && can_main {
+                    return Some(win);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Whether `window` already has an attached AppKit sheet.
+///
+/// # Safety
+///
+/// Must be called on the main thread with `window` an `NSWindow`.
+unsafe fn has_attached_sheet(window: &AnyObject) -> bool {
+    // SAFETY: `attachedSheet` is NSWindow's, returning `NSWindow *` or nil.
+    let sheet: Option<Retained<AnyObject>> = unsafe { msg_send![window, attachedSheet] };
+    sheet.is_some()
+}
+
+/// Show `panel`, an open or save panel, without a modal loop: as a sheet on the host window when
+/// one is available, else on its own for standalone open panels. `done` is called with its
+/// response once it is answered.
 ///
 /// # Safety
 ///
 /// Called on the main thread, with `panel` an `NSSavePanel` or a subclass of it.
 unsafe fn present(panel: &AnyObject, done: &block2::Block<dyn Fn(isize)>) {
-    // SAFETY: NSApplication's `keyWindow` and `mainWindow`, and NSSavePanel's two begin methods,
-    // each sent with the argument types AppKit declares, on the main thread the caller is on.
+    // SAFETY: `host_window` and NSSavePanel's two begin methods are called on the main thread with
+    // the argument types AppKit declares.
     unsafe {
-        let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
-        let window: Option<Retained<AnyObject>> = match &app {
-            Some(app) => {
-                let key: Option<Retained<AnyObject>> = msg_send![&**app, keyWindow];
-                match key {
-                    Some(key) => Some(key),
-                    // A file dropped from the Finder arrives while the app is not active, when
-                    // there is no key window.
-                    None => msg_send![&**app, mainWindow],
-                }
-            }
-            None => None,
-        };
-        match window {
-            Some(window) => {
+        if let Some(window) = host_window() {
+            if !has_attached_sheet(&window) {
                 let () = msg_send![
                     panel,
                     beginSheetModalForWindow: &*window,
                     completionHandler: done
                 ];
-            }
-            None => {
-                let () = msg_send![panel, beginWithCompletionHandler: done];
+                return;
             }
         }
+        let () = msg_send![panel, beginWithCompletionHandler: done];
     }
 }
 
@@ -544,14 +664,22 @@ pub enum Panel<'a> {
 pub enum NotRaised {
     /// This is not the main thread, where AppKit's panels belong.
     OffMainThread,
-    /// Another of this module's panels is up.
+    /// Another of this module's panels (or an attached sheet on the host window) is up.
     PanelUp,
+    /// No host `NSWindow` is ready yet to attach a window-modal sheet to; callers retry on a later
+    /// frame instead of falling back to a modeless floating panel.
+    NoWindow,
 }
 
-/// **Raise a folder or save panel showing `message`, and return at once**, as
+/// **Raise a window-modal folder or save sheet showing `message`, and return at once**, as
 /// [`begin_open_panel`] does: AppKit runs it from the event loop the window's frames run in, with
 /// no modal loop inside the frame that asked. `answer` is called on the main thread with the path
 /// chosen, or `None` for a cancel.
+///
+/// Unlike [`begin_open_panel`], this does not fall back to a modeless
+/// `beginWithCompletionHandler:` panel: if no host window is ready yet it returns
+/// [`NotRaised::NoWindow`] so the caller retries once the window is mapped, keeping the sheet
+/// strictly window-modal.
 ///
 /// A modal loop run from inside a frame is the one thing this avoids: while a drag that dropped
 /// files is still being tracked, AppKit runs winit's queued events inside that loop, and winit,
@@ -572,10 +700,18 @@ pub fn begin_panel(
     if PANEL_UP.swap(true, Ordering::SeqCst) {
         return Err(NotRaised::PanelUp);
     }
-    // SAFETY: each message below is NSOpenPanel's, NSSavePanel's or NSURL's, sent on the main
-    // thread (checked above) with the argument types AppKit declares: `BOOL` setters, an
-    // `NSString`, an `NSURL` and a block taking an `NSModalResponse`.
+    // SAFETY: each message below is NSOpenPanel's, NSSavePanel's, NSWindow's or NSURL's, sent on
+    // the main thread (checked above) with the argument types AppKit declares: `BOOL` setters, an
+    // `NSString`, an `NSURL`, an `NSWindow` and a block taking an `NSModalResponse`.
     unsafe {
+        let Some(window) = host_window() else {
+            PANEL_UP.store(false, Ordering::SeqCst);
+            return Err(NotRaised::NoWindow);
+        };
+        if has_attached_sheet(&window) {
+            PANEL_UP.store(false, Ordering::SeqCst);
+            return Err(NotRaised::PanelUp);
+        }
         let (made, on): (Option<Retained<AnyObject>>, &std::path::Path) = match panel {
             Panel::Folder { on, .. } => (msg_send![class!(NSOpenPanel), openPanel], on),
             Panel::Save { on, .. } => (msg_send![class!(NSSavePanel), savePanel], on),
@@ -622,7 +758,11 @@ pub fn begin_panel(
             };
             answer(path);
         });
-        present(&made, &done);
+        let () = msg_send![
+            &*made,
+            beginSheetModalForWindow: &*window,
+            completionHandler: &*done
+        ];
     }
     Ok(())
 }
@@ -1071,5 +1211,227 @@ mod tests {
             !proc_translated(),
             "a native arm64 process must not report sysctl.proc_translated == 1"
         );
+    }
+
+    /// Build a real AppKit `mainMenu` shaped like winit's `menu::initialize` (lowercase
+    /// `brightfield` items from `NSProcessInfo.processName`) and pre-mutated with `menu_title`
+    /// (simulating eframe's `AppTitleIconSetter` overwriting the app menu title with a Protocol
+    /// name).
+    fn winit_like_main_menu(menu_title: &str) -> (Retained<AnyObject>, Retained<AnyObject>) {
+        // SAFETY: NSMenu and NSMenuItem constructors and setters are AppKit's, called with the
+        // argument types AppKit declares.
+        unsafe {
+            let main_menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
+            let app_item: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
+            let app_menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
+            let initial_title = NSString::from_str(menu_title);
+            let () = msg_send![&*app_menu, setTitle: &*initial_title];
+
+            let add_item = |title: &str, action: Option<Sel>, key: &str| {
+                let item: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
+                let t = NSString::from_str(title);
+                let k = NSString::from_str(key);
+                let () = msg_send![&*item, setTitle: &*t];
+                if let Some(sel) = action {
+                    let () = msg_send![&*item, setAction: sel];
+                }
+                let () = msg_send![&*item, setKeyEquivalent: &*k];
+                let () = msg_send![&*app_menu, addItem: &*item];
+            };
+
+            add_item(
+                "About brightfield",
+                Some(sel!(orderFrontStandardAboutPanel:)),
+                "",
+            );
+            let sep1: Retained<AnyObject> = msg_send![class!(NSMenuItem), separatorItem];
+            let () = msg_send![&*app_menu, addItem: &*sep1];
+            add_item("Services", None, "");
+            add_item("Hide brightfield", Some(sel!(hide:)), "h");
+            add_item("Hide Others", Some(sel!(hideOtherApplications:)), "h");
+            add_item("Show All", Some(sel!(unhideAllApplications:)), "");
+            let sep2: Retained<AnyObject> = msg_send![class!(NSMenuItem), separatorItem];
+            let () = msg_send![&*app_menu, addItem: &*sep2];
+            add_item("Quit brightfield", Some(sel!(terminate:)), "q");
+
+            let () = msg_send![&*app_item, setSubmenu: &*app_menu];
+            let () = msg_send![&*main_menu, addItem: &*app_item];
+            (main_menu, app_menu)
+        }
+    }
+
+    fn menu_title(menu: &AnyObject) -> String {
+        // SAFETY: `title` is NSMenu's / NSMenuItem's getter returning `NSString *`.
+        let title: Retained<NSString> = unsafe { msg_send![menu, title] };
+        title.to_string()
+    }
+
+    fn app_menu_item_titles(app_menu: &AnyObject) -> Vec<String> {
+        // SAFETY: `numberOfItems`, `itemAtIndex:`, `isSeparatorItem` and `title` are NSMenu's and
+        // NSMenuItem's selectors.
+        unsafe {
+            let count: isize = msg_send![app_menu, numberOfItems];
+            let mut titles = Vec::new();
+            for i in 0..count {
+                let item: Option<Retained<AnyObject>> = msg_send![app_menu, itemAtIndex: i];
+                let Some(item) = item else {
+                    continue;
+                };
+                let sep: bool = msg_send![&*item, isSeparatorItem];
+                if !sep {
+                    titles.push(menu_title(&item));
+                }
+            }
+            titles
+        }
+    }
+
+    #[test]
+    fn app_menu_stays_titled_brightfield_with_capitalised_items_across_welcome_and_protocol_switches(
+    ) {
+        let (main_menu, app_menu) = winit_like_main_menu("Protocol · Palmer Penguins");
+        let queue = OpenQueue::default();
+        let (_woken, wake) = counter();
+        let routed = unsafe { route_app_menu_in(&main_menu, queue, wake) };
+        assert!(routed, "Quit item was found and routed");
+
+        let assert_menu_clean = |stage: &str| {
+            let top_item: Retained<AnyObject> =
+                unsafe { msg_send![&*main_menu, itemAtIndex: 0_isize] };
+            assert_eq!(
+                menu_title(&top_item),
+                APP_MENU_TITLE,
+                "{stage}: top-level app menu holder must be titled Brightfield"
+            );
+            assert_eq!(
+                menu_title(&app_menu),
+                APP_MENU_TITLE,
+                "{stage}: macOS application menu title must stay Brightfield"
+            );
+            let titles = app_menu_item_titles(&app_menu);
+            assert!(
+                titles.iter().any(|t| t == "About Brightfield"),
+                "{stage}: expected capitalised About Brightfield, got {titles:?}"
+            );
+            assert!(
+                titles.iter().any(|t| t == "Hide Brightfield"),
+                "{stage}: expected capitalised Hide Brightfield, got {titles:?}"
+            );
+            assert!(
+                titles.iter().any(|t| t == "Quit Brightfield"),
+                "{stage}: expected capitalised Quit Brightfield, got {titles:?}"
+            );
+            assert!(
+                titles.iter().all(|t| !t.contains("brightfield")),
+                "{stage}: no app menu item may contain lowercase brightfield, got {titles:?}"
+            );
+        };
+
+        assert_menu_clean("initial route");
+
+        // Drive a window through Welcome -> Protocol -> Home -> different CSV, collecting every
+        // ViewportCommand::Title so we prove the window retitles across switches while the macOS
+        // application menu title and items stay invariant.
+        let scratch =
+            std::env::temp_dir().join(format!("bf-mac-menu-title-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).expect("scratch dir");
+        let csv_path = scratch.join("airports_check.csv");
+        std::fs::write(&csv_path, "code,flights\nSYD,42\nMEL,37\n").expect("sample CSV");
+
+        let ctx = egui::Context::default();
+        let mut app = crate::window::MeridianApp::headless(
+            crate::window::Boot::empty(),
+            crate::design::Mode::Light,
+        );
+        let run_frames = |app: &mut crate::window::MeridianApp, count: usize| -> Vec<String> {
+            let mut emitted = Vec::new();
+            for _ in 0..count {
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+                for viewport in out.viewport_output.values() {
+                    for cmd in &viewport.commands {
+                        if let egui::ViewportCommand::Title(t) = cmd {
+                            emitted.push(t.clone());
+                        }
+                    }
+                }
+            }
+            emitted
+        };
+
+        // 1. Welcome screen.
+        let welcome_titles = run_frames(&mut app, 2);
+        assert_eq!(
+            welcome_titles.last().map(String::as_str),
+            Some("Brightfield")
+        );
+        assert_menu_clean("Welcome");
+
+        // 2. Open a Protocol (crosswalk start, as a restored session or start open does).
+        let crosswalk = crate::startup::opening_boot(
+            None,
+            Some(crate::starts::CROSSWALK),
+            brightfield_protocol::Flow::Vertical,
+            None,
+        )
+        .expect("crosswalk start loads");
+        let protocol_title = crosswalk.title();
+        assert!(
+            protocol_title.starts_with("Protocol · "),
+            "expected Protocol · window title, got {protocol_title:?}"
+        );
+        let mut protocol_app =
+            crate::window::MeridianApp::headless(crosswalk, crate::design::Mode::Light);
+        let protocol_titles = run_frames(&mut protocol_app, 2);
+        assert_eq!(protocol_titles.last(), Some(&protocol_title));
+        assert_menu_clean("Protocol open");
+
+        // 3. Return to File -> Home via the menu verb.
+        protocol_app.open_queue().ask_verb("open-home");
+        let home_titles = run_frames(&mut protocol_app, 3);
+        assert!(
+            protocol_app.front_door_is_live(),
+            "File -> Home returned to Welcome"
+        );
+        assert_eq!(home_titles.last().map(String::as_str), Some("Brightfield"));
+        assert_menu_clean("after File -> Home");
+
+        // 4. Open a different CSV (generates its own window title).
+        let csv_boot = crate::window::Boot::open(
+            &csv_path.to_string_lossy(),
+            brightfield_protocol::Flow::Vertical,
+            None,
+        )
+        .expect("CSV opens");
+        let csv_title = csv_boot.title();
+        assert_ne!(csv_title, protocol_title);
+        let mut csv_app =
+            crate::window::MeridianApp::headless(csv_boot, crate::design::Mode::Light);
+        let csv_titles = run_frames(&mut csv_app, 2);
+        assert_eq!(csv_titles.last(), Some(&csv_title));
+        assert_menu_clean("after opening different CSV");
+
+        // Normalisation is also idempotent after Quit has already been retargeted to quitFromMenu:.
+        unsafe { normalize_app_menu(&main_menu) };
+        assert_menu_clean("idempotent normalize");
+
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn begin_panel_is_not_raised_off_the_main_thread() {
+        let dir = std::env::temp_dir();
+        assert_eq!(
+            begin_panel(
+                "Choose Protocols folder",
+                Panel::Save {
+                    on: &dir,
+                    name: "Protocols",
+                },
+                |_| {},
+            ),
+            Err(NotRaised::OffMainThread)
+        );
+        assert!(!PANEL_UP.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

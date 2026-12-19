@@ -181,6 +181,12 @@ impl MeridianApp {
                 }
             } else {
                 self.keep_making(ctx);
+                // A draft whose read is still out is kept once it is read, and the save
+                // follows it, so the step is saved with the rest.
+                if self.operation.pending_keep.is_some() {
+                    self.operation.pending_keep_save = true;
+                    return;
+                }
             }
         }
         self.save_everything_after_making(ctx);
@@ -194,6 +200,14 @@ impl MeridianApp {
         }
         if self.charts.doc.making_by_example().is_some() {
             self.keep_by_example_form(ctx);
+        }
+        if self
+            .charts
+            .doc
+            .making_operator()
+            .is_some_and(|m| m.mode == crate::operator_form::OperatorFormMode::Create)
+        {
+            self.keep_operator_draft(ctx);
         }
         if !self.anything_to_save() {
             return;

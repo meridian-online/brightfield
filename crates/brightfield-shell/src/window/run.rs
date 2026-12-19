@@ -843,6 +843,8 @@ impl MeridianApp {
         self.bump_step_values_revision();
         // A run may have updated tables, checks, measures, or run outcome backing a bound report.
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
+        // A step's SQL file is read again for the Editor after a run.
+        self.step_sql_read = None;
         let dir = pending.run.dir().to_path_buf();
         self.join_workbench.invalidate_dir(&dir);
         self.record_telemetry_protocol_run(&dir, &finished);

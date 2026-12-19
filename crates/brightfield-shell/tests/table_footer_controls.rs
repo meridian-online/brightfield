@@ -21,9 +21,33 @@ use egui_kittest::Harness;
 const VIEWPORT: egui::Vec2 = egui::vec2(1440.0, 900.0);
 
 fn open_housing() -> Harness<'static, MeridianApp> {
-    let path = housing();
-    let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("housing sample opens");
-    let app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    open_file(&housing(), Mode::Light)
+}
+
+/// A 14-column airports-style CSV written into a fresh temporary folder, in
+/// the shape of the first-hour exploration the footer must serve. The folder
+/// is removed when the returned guard drops.
+fn airports_csv() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("airports.csv");
+    let mut csv = String::from(
+        "id,ident,type,name,latitude_deg,longitude_deg,elevation_ft,continent,iso_country,iso_region,municipality,scheduled_service,gps_code,home_link\n",
+    );
+    for i in 0..240 {
+        csv.push_str(&format!(
+            "{i},A{i:03},small_airport,Airport {i},{}.5,{}.25,{},NA,US,US-CA,Town {i},no,K{i:03},https://example.org/{i}\n",
+            i % 80,
+            i % 170,
+            i * 7 % 3000
+        ));
+    }
+    std::fs::write(&path, csv).expect("write csv");
+    (dir, path)
+}
+
+fn open_file(path: &std::path::Path, mode: Mode) -> Harness<'static, MeridianApp> {
+    let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("sample opens");
+    let app = MeridianApp::headless_with_layout(boot, default_layout(), mode);
     let mut harness = Harness::builder()
         .with_size(VIEWPORT)
         .with_pixels_per_point(1.0)
@@ -682,4 +706,45 @@ fn sort_rows_from_ribbon_accepts_immediate_typing_and_renders_clean_inspector_he
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **On a 14-column CSV in dark mode and dashboard split view**, clicking the
+/// `order by` word and the `where` word directly, with no toolbar button,
+/// focuses a working sort and filter input.
+#[test]
+fn wide_csv_split_view_direct_footer_label_clicks_focus_inputs() {
+    let (_dir, csv) = airports_csv();
+    let mut harness = open_file(&csv, Mode::Dark);
+    harness.state().open_queue().ask_verb("show-chart");
+    settle(&mut harness);
+    assert!(harness.state().split_partner().is_some());
+
+    let foot = foot_drawn(&harness);
+    assert!(foot.where_interactive && foot.order_interactive);
+    click_at(&mut harness, foot.order_word_rect.center());
+    assert_eq!(
+        harness.state().chart_doc().foot_asking(),
+        Some((FootField::OrderBy, "")),
+        "clicking the order by label must open the sort input"
+    );
+    assert!(harness.state().chart_doc().grid_foot().holds_keys());
+    type_and_enter(&mut harness, "elevation_ft desc");
+    assert_eq!(
+        harness.state().chart_doc().grid_view().order.as_deref(),
+        Some("elevation_ft desc")
+    );
+
+    let foot = foot_drawn(&harness);
+    click_at(&mut harness, foot.where_word_rect.center());
+    assert_eq!(
+        harness.state().chart_doc().foot_asking(),
+        Some((FootField::Where, "")),
+        "clicking the where label must open the filter input"
+    );
+    assert!(harness.state().chart_doc().grid_foot().holds_keys());
+    type_and_enter(&mut harness, "elevation_ft > 1000");
+    assert_eq!(
+        harness.state().chart_doc().grid_view().condition.as_deref(),
+        Some("elevation_ft > 1000")
+    );
 }

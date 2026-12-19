@@ -2903,7 +2903,10 @@ fn list_line(row: &ListRow) -> String {
         } => {
             let mut text = format!("{} · {name}", model_inspector::role_label(*role));
             if let Some(rows) = rows {
-                text.push_str(&format!(" · {rows} rows"));
+                text.push_str(&format!(
+                    " · {} rows",
+                    brightfield_model::profile_model::thousands(*rows)
+                ));
             }
             if !key.is_empty() {
                 text.push_str(&format!(" · key {}", key.join(", ")));

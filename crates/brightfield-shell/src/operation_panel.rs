@@ -203,10 +203,11 @@ impl Item<ChartDoc> for OperationPane {
     /// Empty while no operation is in hand: it names the keys that put one
     /// there.
     fn empty_state(&self, doc: &ChartDoc) -> Option<EmptyState> {
-        // An operation, check, or derive-by-example form is in hand too.
+        // An operation, check, derive-by-example, or operator form is in hand too.
         if doc.making().is_some_and(|making| making.form().is_some())
             || doc.making_check().is_some()
             || doc.making_by_example().is_some()
+            || doc.making_operator().is_some()
         {
             return None;
         }
@@ -235,6 +236,14 @@ impl Item<ChartDoc> for OperationPane {
         if let Some(making) = doc.making_by_example_mut() {
             let event = crate::by_example::draw_by_example_form(making, ui, cx.mode);
             if event != crate::by_example::ByExampleEvent::None {
+                making.event = event;
+                cx.request_repaint();
+            }
+            return;
+        }
+        if let Some(making) = doc.making_operator_mut() {
+            let event = crate::operator_form::draw_operator_form(making, ui, cx.mode);
+            if event != crate::operator_form::OperatorFormEvent::None {
                 making.event = event;
                 cx.request_repaint();
             }

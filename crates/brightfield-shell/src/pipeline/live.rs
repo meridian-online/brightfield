@@ -183,6 +183,10 @@ pub struct LiveDashboard {
 pub enum PlotPlacement {
     /// Compose at the spec's hero rect with full appearance.
     Hero,
+    /// Compose at mini-card dimensions with axes, titles, legends, and
+    /// dense-region overlays stripped while preserving data marks and
+    /// geographic backdrops.
+    MiniHero,
     /// Drawn nowhere: skip query and composition, emitting a zero-sized stub
     /// [`PlotHandle`].
     Skip,
@@ -198,6 +202,17 @@ pub(crate) fn hero_placements(plot_len: usize, has_hero: bool) -> Vec<PlotPlacem
     let mut placements = vec![PlotPlacement::Skip; plot_len];
     if has_hero && plot_len > 0 {
         placements[0] = PlotPlacement::Hero;
+    }
+    placements
+}
+
+/// Placements that compose a generated dashboard's first plot at mini-card
+/// dimensions with stripped chrome and skip every remaining plot.
+#[must_use]
+pub(crate) fn mini_hero_placements(plot_len: usize) -> Vec<PlotPlacement> {
+    let mut placements = vec![PlotPlacement::Skip; plot_len];
+    if plot_len > 0 {
+        placements[0] = PlotPlacement::MiniHero;
     }
     placements
 }
@@ -645,6 +660,14 @@ impl LiveDashboard {
         self.plot_placements.as_deref()
     }
 
+    /// Whether the current placements compose only a stripped mini-hero plot.
+    #[must_use]
+    pub(crate) fn is_mini_hero(&self) -> bool {
+        self.plot_placements.as_deref().is_some_and(|ps| {
+            ps.contains(&PlotPlacement::MiniHero) && !ps.contains(&PlotPlacement::Hero)
+        })
+    }
+
     /// Set per-plot placement instructions, returning whether any placement
     /// changed and the page needs re-composing.
     pub(crate) fn set_plot_placements(&mut self, next: Option<Vec<PlotPlacement>>) -> bool {
@@ -950,9 +973,12 @@ impl LiveDashboard {
             composed = composed.with_diagnostics(LoadDiagnostics::from_composition(&dead));
         }
         // The rows each plot is drawn over now, so an answer found over other
-        // rows (before a parameter moved) is not drawn over these.
-        self.regions
-            .note_shown(self.coordinator.session(), &self.spec, &composed.plots);
+        // rows (before a parameter moved) is not drawn over these. Mini-map
+        // previews omit dense-region overlays.
+        if !self.is_mini_hero() {
+            self.regions
+                .note_shown(self.coordinator.session(), &self.spec, &composed.plots);
+        }
         composed.bare = Some(composed.scene.clone());
         self.ink_overlays(&mut composed);
         composed.timings.duckdb_query_ms = duckdb_query_ms;
@@ -984,9 +1010,12 @@ impl LiveDashboard {
 
     /// The overlays [`Self::present`] and [`Self::reink`] draw over the bare
     /// page, in the one order both keep: the regions, then the committed
-    /// selections over them.
+    /// selections over them. Mini-map previews omit dense-region labels and
+    /// contours while keeping committed selections live.
     fn ink_overlays(&self, composed: &mut Composed) {
-        ink_regions(composed, &self.regions, self.coordinator.session());
+        if !self.is_mini_hero() {
+            ink_regions(composed, &self.regions, self.coordinator.session());
+        }
         ink_committed_selections(composed, self.coordinator.session());
     }
 

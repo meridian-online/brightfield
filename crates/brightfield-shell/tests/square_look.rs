@@ -519,13 +519,15 @@ fn a_row_of_the_spine_is_flat_at_rest_and_fills_under_the_pointer() {
             }
         }
 
-        // A step row is not a control yet, so a click on it does nothing; the
-        // step row component draws its hover fill all the same.
+        // A step row is a control: a click on it selects what the step makes.
         let step = rows
             .iter()
             .find(|r| r.role == SpineRole::Step)
             .unwrap_or_else(|| panic!("{mode:?}: the spine drew no step row"));
-        assert!(!step.control, "{mode:?}: the step row answers a click");
+        assert!(
+            step.control,
+            "{mode:?}: the step row does not answer a click"
+        );
     }
 }
 

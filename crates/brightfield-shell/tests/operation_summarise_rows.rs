@@ -1,6 +1,6 @@
 //! `summarise-rows` in the window: the rows grouped by a column and counted at
 //! once, then shaped in the form the inspector's Operation section draws.
-//! `shift-f` on a cell, or "Summarise by this column" on a header's menu,
+//! `shift-f` on a cell, or "Count each value" at the head of a header's menu,
 //! begins a count of each of the column's values; *+ group* and *+ value* add
 //! to it, each edit previews arc's model, and Enter keeps the step.
 //!
@@ -9,10 +9,15 @@
 
 use crate::support::operations;
 
+use brightfield_shell::operation_ui::header::COUNT_EACH_VALUE;
 use brightfield_shell::operation_ui::summarise_rows::{AGGREGATES_FIELD, GROUP_BY_FIELD};
+use brightfield_shell::window::KEEPING_ONCE_READ;
 use operations::OpWindow;
 
 const SAMPLE: &str = "california_housing_sample.csv";
+
+/// A table of 47 columns, wider than a menu of its values is tall.
+const WIDE: &str = "epoch-ai-models-synthetic.csv";
 
 /// The rows of the housing sample.
 const SAMPLE_ROWS: u64 = 240;
@@ -211,4 +216,285 @@ fn the_select_lists_are_typed_as_text_and_a_constant_is_refused() {
     win.key(egui::Key::Enter);
     assert!(win.kept().is_empty(), "a refused draft keeps nothing");
     assert!(win.making().is_some(), "the form stays open on a refusal");
+}
+
+#[test]
+fn count_each_value_heads_the_header_menu_and_begins_the_frequency_table() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    win.header(
+        "house_age",
+        brightfield_shell::operation_ui::HeaderPart::Menu,
+        brightfield_shell::operation_ui::header::Gesture::Secondary,
+    );
+    let drawn = win.app.chart_doc().header_drawn().clone();
+    let pinned = drawn.pinned.expect("the menu pins a count of each value");
+    assert_eq!(pinned.words, COUNT_EACH_VALUE);
+    assert_eq!(pinned.key.as_deref(), Some("shift-f"));
+    assert_eq!(pinned.sentence, None);
+    // The pinned row is drawn above every row of the list, in a window of
+    // ordinary height, so it is in reach without scrolling.
+    let top_of = |win: &OpWindow, text: &str| {
+        win.text_rects
+            .iter()
+            .rev()
+            .find(|(drawn, _)| drawn.starts_with(text))
+            .unwrap_or_else(|| panic!("no text {text:?} was drawn: {:?}", win.texts))
+            .1
+    };
+    let pinned_at = top_of(&win, COUNT_EACH_VALUE);
+    let first_listed = top_of(&win, &drawn.menu[0].words);
+    assert!(
+        pinned_at.bottom() <= first_listed.top(),
+        "the pinned row {pinned_at:?} is above the list's first {first_listed:?}"
+    );
+    assert!(pinned_at.bottom() < 900.0, "{pinned_at:?}");
+
+    // One click begins the frequency table on that column.
+    until_making(&mut win, |win| {
+        if !win.texts.iter().any(|t| t.starts_with(COUNT_EACH_VALUE)) {
+            win.header(
+                "house_age",
+                brightfield_shell::operation_ui::HeaderPart::Menu,
+                brightfield_shell::operation_ui::header::Gesture::Secondary,
+            );
+        }
+        win.click_text(COUNT_EACH_VALUE);
+        win.settle();
+    });
+    answered(&mut win);
+    let draft = win.making().expect("the pinned row began it");
+    assert_eq!(draft.long_name, "summarise-rows");
+    assert_eq!(draft.value("group_by"), Some("house_age"));
+    assert_eq!(draft.value("aggregates"), Some("count(*) AS n"));
+    assert_eq!(win.preview_columns(), ["house_age", "n"]);
+    assert_eq!(sum_of(&win, "n"), SAMPLE_ROWS);
+}
+
+/// Add the value `call` from *+ value* in one frame, with no frame after it,
+/// so its read is still out when the next event comes.
+fn add_value_at_once(win: &mut OpWindow, call: &str) {
+    win.click_text("+ value");
+    win.settle();
+    let at = win
+        .text_rects
+        .iter()
+        .find(|(drawn, _)| drawn == call)
+        .unwrap_or_else(|| panic!("no offer {call:?} was drawn: {:?}", win.texts))
+        .1
+        .center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    win.run(vec![
+        egui::Event::PointerMoved(at),
+        button(true),
+        button(false),
+    ]);
+}
+
+/// A key press, as one frame's event.
+fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn a_value_added_and_kept_at_once_is_kept_once_read() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    summarise_with_key(&mut win, "house_age");
+    // Enter at once, as a person adding a value and keeping it does, with the
+    // value's read still out: the window says it will keep it.
+    add_value_at_once(&mut win, "avg(median_income)");
+    win.run(vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)]);
+    assert_eq!(win.said().as_deref(), Some(KEEPING_ONCE_READ));
+    assert!(win.kept().is_empty(), "nothing is kept before the read");
+    win.settle_reads();
+    win.settle();
+    let kept = win.kept();
+    assert_eq!(kept.len(), 1, "the Enter was kept to: {:?}", win.said());
+    assert!(win.making().is_none(), "the form closes once kept");
+    assert_ne!(
+        win.said().as_deref(),
+        Some(KEEPING_ONCE_READ),
+        "the promise goes once it is kept"
+    );
+    assert!(
+        kept[0]
+            .statement
+            .contains("avg(median_income) AS avg_median_income"),
+        "the kept step holds the added value: {}",
+        kept[0].statement
+    );
+}
+
+#[test]
+fn an_edit_after_enter_withdraws_the_keep_it_waited_on() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    summarise_with_key(&mut win, "house_age");
+    add_value_at_once(&mut win, "avg(median_income)");
+    win.run(vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)]);
+    assert_eq!(win.said().as_deref(), Some(KEEPING_ONCE_READ));
+    // The value's function changes before its read is in: what was asked to be
+    // kept is no longer what is being made, so nothing is kept.
+    let draft = win.making().expect("still being made");
+    if let Some(making) = win.app.chart_doc_mut().making_mut() {
+        making.draft.set(
+            "aggregates",
+            "count(*) AS n, sum(median_income) AS sum_median_income".to_string(),
+        );
+    }
+    assert_ne!(win.making(), Some(draft));
+    win.settle_reads();
+    win.settle();
+    assert!(win.kept().is_empty(), "the edit withdrew the keep");
+    assert_eq!(
+        win.making().expect("still being made").value("aggregates"),
+        Some("count(*) AS n, sum(median_income) AS sum_median_income")
+    );
+    // Enter now keeps what is shown.
+    win.key(egui::Key::Enter);
+    win.settle_reads();
+    win.settle();
+    assert_eq!(win.kept().len(), 1, "{:?}", win.said());
+}
+
+#[test]
+fn a_keep_waited_on_shows_the_refusal_of_its_read() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    summarise_with_key(&mut win, "house_age");
+    // A constant grouped by, kept at once: arc refuses it once it is read.
+    if let Some(making) = win.app.chart_doc_mut().making_mut() {
+        making.draft.set("group_by", "2".to_string());
+    }
+    win.run(vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)]);
+    assert_eq!(win.said().as_deref(), Some(KEEPING_ONCE_READ));
+    win.settle_reads();
+    win.settle();
+    let said = win.said().unwrap_or_default();
+    assert!(said.contains("constant"), "arc's reason is shown: {said:?}");
+    assert!(win.kept().is_empty(), "a refused draft keeps nothing");
+    assert!(win.making().is_some(), "the form stays open on a refusal");
+}
+
+#[test]
+fn a_dedupe_saved_before_its_read_still_declines_a_table_without_duplicates() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    win.cursor_on("house_age");
+    until_making(&mut win, |win| win.press("shift-u"));
+    // Cmd+S while the dedupe is still read: its own handler decides, and
+    // finds no duplicate, so nothing is kept or saved.
+    win.run(vec![key_event(egui::Key::S, egui::Modifiers::COMMAND)]);
+    win.settle_reads();
+    win.settle();
+    assert!(win.making().is_none());
+    assert!(win.kept().is_empty(), "{:?}", win.kept());
+    assert_eq!(
+        win.said().as_deref(),
+        Some(brightfield_shell::window::NO_DUPLICATE_ROWS)
+    );
+    assert!(
+        !win.manifest_steps().iter().any(|s| s.contains("deduped")),
+        "{:?}",
+        win.manifest_steps()
+    );
+}
+
+#[test]
+fn cmd_s_with_a_value_still_being_read_saves_the_step() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    summarise_with_key(&mut win, "house_age");
+    add_value_at_once(&mut win, "avg(median_income)");
+    win.run(vec![key_event(egui::Key::S, egui::Modifiers::COMMAND)]);
+    // The read is still out, so the keep, and the save after it, wait for it.
+    assert_eq!(win.said().as_deref(), Some(KEEPING_ONCE_READ));
+    let step = format!("{}_summarised_by_house_age", win.table());
+    assert!(
+        !win.manifest_steps().contains(&step),
+        "saved before the keep"
+    );
+    win.settle_reads();
+    win.settle();
+    assert!(
+        win.making().is_none(),
+        "the draft was kept: {:?}",
+        win.said()
+    );
+    let steps = win.manifest_steps();
+    assert!(
+        steps.contains(&step),
+        "the save waited for the keep and recorded {step}: {steps:?}"
+    );
+    assert!(
+        win.model_of(&step).contains("avg_median_income"),
+        "{}",
+        win.model_of(&step)
+    );
+}
+
+#[test]
+fn a_wide_tables_last_value_is_in_reach() {
+    let mut win = OpWindow::on_copy_of(WIDE);
+    summarise_with_key(&mut win, "Domain");
+    win.click_text("+ value");
+    win.settle();
+    let offers = |win: &OpWindow| -> Vec<(String, egui::Rect)> {
+        win.text_rects
+            .iter()
+            .filter(|(t, _)| {
+                t.starts_with("count(DISTINCT ") || t.starts_with("avg(") || t.starts_with("sum(")
+            })
+            .cloned()
+            .collect()
+    };
+    let shown = offers(&win);
+    assert!(!shown.is_empty(), "the menu lists values: {:?}", win.texts);
+    // The list stands inside the window rather than running off its foot.
+    let at = shown.last().expect("an offer").1;
+    assert!(
+        at.bottom() <= 900.0,
+        "an offer is drawn past the window's foot: {at:?}"
+    );
+    // The last column's value is reached by scrolling the list.
+    let last = "count(DISTINCT \"Open model weights?\")";
+    let over = shown.first().expect("an offer").1.center() + egui::vec2(0.0, 60.0);
+    for _ in 0..60 {
+        if offers(&win)
+            .iter()
+            .any(|(t, r)| t == last && r.bottom() <= 900.0)
+        {
+            break;
+        }
+        win.run(vec![
+            egui::Event::PointerMoved(over),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -120.0),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+            },
+        ]);
+    }
+    win.settle();
+    click_exact(&mut win, last);
+    answered(&mut win);
+    let aggregates = win
+        .making()
+        .expect("still being made")
+        .value("aggregates")
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        aggregates.ends_with(
+            "count(DISTINCT \"Open model weights?\") AS \"count_distinct_Open model weights?\""
+        ),
+        "{aggregates}"
+    );
 }

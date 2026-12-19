@@ -446,6 +446,19 @@ impl MeridianApp {
         self.quarantine_badge = None;
         self.step_back_drawn = None;
 
+        // A native folder-grant or Protocols-folder sheet is strictly window-modal: while one is
+        // active, suppress pointer and keyboard input before any hover read, shortcut handler, or
+        // Welcome/workspace widget can act on it. On macOS AppKit also blocks the host window via
+        // `beginSheetModalForWindow:completionHandler:`; gating input here prevents clicks queued
+        // during transitions or synthetic pointer hits from passing through to the view behind it.
+        if self.folder_panel_active() {
+            ctx.input_mut(|i| {
+                i.events.clear();
+                i.pointer = Default::default();
+                i.modifiers = Default::default();
+            });
+        }
+
         // The plot under the pointer, recorded before any key handler can open
         // an overlay over it: what a picture verb is about.
         //
@@ -635,10 +648,12 @@ impl MeridianApp {
         }
 
         // Only the document on the canvas rasters. The other one's texture is
-        // not freed — see `sweep`.
+        // not freed — see `sweep`. When the canvas shows Grid alone, the
+        // Column Explorer's mini-map card (if expanded) composes and rasters
+        // `HERO_PLOT` once at mini-card dimensions inside `INSPECTOR_RAIL`.
         if graph_on_canvas {
             self.protocol.doc.present(ctx.pixels_per_point(), mode);
-        } else {
+        } else if canvas_holds.view() != Some(NodeView::Grid) {
             self.charts.doc.present(ctx.pixels_per_point(), mode);
         }
         // The model's diagram rasters into a slot of the chart document's host, as a Protocol's
@@ -664,6 +679,7 @@ impl MeridianApp {
         // The explorer's record is this frame's or nothing: a frame that
         // draws no rail, such as the front door's, names none of its controls.
         self.explorer.drawn = None;
+        self.explorer.mini_map_drawn = None;
         self.explorer.said = None;
         // Cleared once per frame rather than per `PaneChrome`: several regions
         // build one each, and clearing on construction meant the last one wiped
@@ -1286,7 +1302,8 @@ impl MeridianApp {
                             making.form().is_some() && making.spec.long_name != "join-tables"
                         })
                         || doc.making_check().is_some()
-                        || doc.making_by_example().is_some(),
+                        || doc.making_by_example().is_some()
+                        || doc.making_operator().is_some(),
                     column: doc.selected_column().is_some()
                         || self.charts.inspector_inspected.get().is_some(),
                     chart: !doc.is_empty(),
@@ -1607,7 +1624,36 @@ impl MeridianApp {
                     draws: !inspector_collapsed && rail_tab == RightRailTab::Columns,
                 },
             );
-            self.explorer.describe(explorer_table);
+            self.explorer.describe(explorer_table.clone());
+            // Decide before drawing `INSPECTOR_RAIL` whether the canvas will
+            // already draw `HERO_PLOT` (Split or Chart view) so the mini-map
+            // card auto-hides whenever the full hero is visible and `HERO_PLOT`
+            // is composed strictly once per frame.
+            let canvas_shows_hero = !graph_on_canvas
+                && unheld.is_none()
+                && !matches!(canvas_holds, CanvasHolds::Report { .. })
+                && !self.tiles.as_ref().is_some_and(|t| {
+                    matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
+                })
+                && canvas_holds.view() != Some(NodeView::Grid);
+            let expand_opens_split = self.canvas_splits();
+            let can_expand_mini_map = expand_opens_split
+                || matches!(
+                    self.availability_of(brightfield_keys::activity::SHOW_CHART),
+                    Some(brightfield_keys::Availability::Available)
+                );
+            let show_mini_map = !canvas_shows_hero
+                && self.tiles.is_none()
+                && !self.model_behind_grid()
+                && can_expand_mini_map
+                && matches!(explorer_table, explorer_rail::ExplorerTable::Held(_))
+                && matches!(explorer_feed, explorer_rail::ExplorerFeed::Columns { .. })
+                && self.charts.doc.has_auto_hero();
+            let mini_map_state = self.explorer.mini_map;
+            let mini_map_active = show_mini_map
+                && !inspector_collapsed
+                && rail_tab == RightRailTab::Columns
+                && !mini_map_state.collapsed;
             let rail_labels = [
                 explorer_rail::columns_label(explorer_feed.columns()),
                 inspector_labels
@@ -1931,14 +1977,23 @@ impl MeridianApp {
                     ));
                     match rail_tab {
                         RightRailTab::Columns => {
+                            let catalogue = charts.doc.catalogue_arc();
+                            let mini_map = show_mini_map.then_some(explorer_rail::MiniMapDraw {
+                                doc: &mut charts.doc,
+                                state: mini_map_state,
+                                expand_opens_split,
+                            });
                             columns_drawn = Some(explorer_rail::draw_columns_tab(
                                 ui,
                                 body,
-                                &explorer_feed,
-                                charts.doc.catalogue(),
-                                &mut explorer_state,
-                                &explorer_rebins,
-                                mode,
+                                explorer_rail::ColumnsTabInputs {
+                                    feed: &explorer_feed,
+                                    catalogue: catalogue.as_deref(),
+                                    state: &mut explorer_state,
+                                    rebins: &explorer_rebins,
+                                    mini_map,
+                                    mode,
+                                },
                             ));
                         }
                         RightRailTab::Inspector => {
@@ -2134,6 +2189,7 @@ impl MeridianApp {
                                     charts,
                                     GridContent {
                                         has_preview,
+                                        mini_map_active,
                                         quarantine: quarantine_control.as_ref(),
                                         step_back: step_back_control.as_ref(),
                                         join_overlay,
@@ -2498,12 +2554,12 @@ impl MeridianApp {
             }
             let explorer_action = columns_drawn.and_then(|tab| {
                 self.explorer.said = tab.said;
-                let action = tab.explorer.as_ref().and_then(|d| d.action.clone());
+                self.explorer.mini_map_drawn = tab.mini_map;
                 self.explorer.drawn = tab.explorer;
-                action
+                tab.action
             });
             if let Some(action) = explorer_action {
-                self.take_explorer_action(action);
+                self.take_explorer_action(&ctx, action);
                 ctx.request_repaint();
             }
             if inspector_collapsed || rail_tab == RightRailTab::Columns {
@@ -2668,9 +2724,15 @@ impl MeridianApp {
         // raised there hangs until something kills it. Without a dialog the
         // ask is still taken and counted, so a headless test can assert that
         // Cmd+O, the palette or the door's Open asked.
-        // The export's save dialog, on the same terms as the picker below it.
-        if let Some(picture) = self.picture_to_save.take() {
-            if self.dialogs_allowed {
+        // The export's save dialog, on the same terms as the picker below it,
+        // once the frames that clear the menu that asked for it are drawn
+        // (`SAVE_DIALOG_WAIT_FRAMES`).
+        if let Some(mut picture) = self.picture_to_save.take() {
+            if picture.wait > 0 {
+                picture.wait -= 1;
+                self.picture_to_save = Some(picture);
+                ctx.request_repaint();
+            } else if self.dialogs_allowed {
                 if let Some(path) = crate::chart_picture::ask_save_path(
                     picture.dir.as_deref(),
                     &format!("{}.png", picture.stem),
@@ -2679,8 +2741,12 @@ impl MeridianApp {
                 }
             }
         }
-        if let Some(rows) = self.rows_to_save.take() {
-            if self.dialogs_allowed {
+        if let Some(mut rows) = self.rows_to_save.take() {
+            if rows.wait > 0 {
+                rows.wait -= 1;
+                self.rows_to_save = Some(rows);
+                ctx.request_repaint();
+            } else if self.dialogs_allowed {
                 let (title, filter, ext) = match rows.format {
                     crate::export::DataFormat::Xlsx => {
                         ("Save table as Excel", "Excel workbook", ["xlsx"].as_slice())
@@ -2779,6 +2845,9 @@ impl MeridianApp {
         self.answer_grant_ask(&ctx);
         // The Protocols folder, which the managed edition's first launch and New Protocol ask for.
         self.answer_protocols_folder_ask(&ctx);
+        // Refresh the published menu rows when a native folder sheet just opened or closed this
+        // frame so AppKit greys menu commands immediately on the opening frame.
+        self.menu_state.publish(self.menu_rows());
         // A saved Protocol picked off the door. No dialog and no gate: the path
         // came off a row this build already decided it can reopen, so unlike
         // the picker above this runs on every tier.
@@ -2845,6 +2914,7 @@ impl MeridianApp {
         // pixel-identical to one drawn before they existed.
         self.shelf_card(&ctx, graph_on_canvas);
         self.overlay_ui(&ctx, graph_on_canvas);
+        self.draw_native_panel_modal_blocker(&ctx);
         if graph_on_canvas && !door {
             self.set_active_tab();
         }

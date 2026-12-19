@@ -349,6 +349,11 @@ pub struct Session {
     copy_budget_baseline: Option<(String, String)>,
     /// See [`Session::hidden_columns`].
     hidden_columns: BTreeSet<String>,
+    /// Sources currently backed directly by their unreshaped
+    /// `{name}__bf_materialised` base table (populated by
+    /// [`Session::materialise_source`] and cleared by
+    /// [`Session::reshape_copy`]), so profiling can read `rowid` directly.
+    materialised_plain: BTreeSet<String>,
     /// See [`Session::set_geometry_keys`].
     geometry_keys: indexmap::IndexMap<String, GeometryKey>,
     /// Accumulated per-mark query durations (ms) recorded across chart mark

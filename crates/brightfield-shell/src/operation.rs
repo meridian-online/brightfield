@@ -1654,6 +1654,7 @@ enum Entry<T> {
 #[derive(Default)]
 pub struct Descriptions {
     by_name: BTreeMap<String, Entry<OperationDescription>>,
+    operators_by_name: BTreeMap<String, Entry<OperatorDescription>>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -1671,6 +1672,7 @@ impl Descriptions {
     pub fn with_wake(wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             by_name: BTreeMap::new(),
+            operators_by_name: BTreeMap::new(),
             wake: Some(Arc::new(wake)),
         }
     }
@@ -1685,6 +1687,7 @@ impl Descriptions {
                 .into_iter()
                 .map(|(name, desc)| (name, Entry::Answered(Ok(desc))))
                 .collect(),
+            operators_by_name: BTreeMap::new(),
             wake: None,
         }
     }
@@ -1713,6 +1716,47 @@ impl Descriptions {
                 Err(TryRecvError::Disconnected) => {
                     *entry = Entry::Answered(Err(format!(
                         "the ask for {long_name} stopped without an answer"
+                    )));
+                }
+            }
+        }
+        match entry {
+            Entry::Answered(Ok(d)) => DescriptionState::Ready(d),
+            Entry::Answered(Err(e)) => DescriptionState::Failed(e),
+            Entry::Asked(_) => DescriptionState::Pending,
+        }
+    }
+
+    /// The state of `op_ref`'s operator description (keyed by bare operator
+    /// name), starting the worker ask on the first call.
+    pub fn get_operator(
+        &mut self,
+        runner: &Runner,
+        op_ref: &str,
+    ) -> DescriptionState<'_, OperatorDescription> {
+        let bare = op_ref.split('@').next().unwrap_or(op_ref);
+        if !self.operators_by_name.contains_key(bare) {
+            let (tx, rx) = mpsc::channel();
+            let runner = runner.clone();
+            let name = bare.to_string();
+            let wake = self.wake.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(describe_operator(&runner, &name));
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+            self.operators_by_name
+                .insert(bare.to_string(), Entry::Asked(rx));
+        }
+        let entry = self.operators_by_name.get_mut(bare).expect("just inserted");
+        if let Entry::Asked(rx) = entry {
+            match rx.try_recv() {
+                Ok(answer) => *entry = Entry::Answered(answer),
+                Err(TryRecvError::Empty) => return DescriptionState::Pending,
+                Err(TryRecvError::Disconnected) => {
+                    *entry = Entry::Answered(Err(format!(
+                        "the ask for {bare} stopped without an answer"
                     )));
                 }
             }

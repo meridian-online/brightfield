@@ -1867,14 +1867,21 @@ fn two_waiting_log_cards_ask_for_no_frame_until_the_first_lands() {
     toggle_card(&mut win, "pos");
     pick_scale(&mut win, "pos", GridScale::Log);
     // The window settles once what moved has stopped moving: no frame asks
-    // for another but for what an idle window asks.
-    let mut frames = 0;
-    loop {
+    // for another but for what an idle window asks. Require three consecutive
+    // quiet frames (matching the opening settle loop above) because `step`
+    // reports the prior frame's `asked_before` and egui's scrollbar fade-in
+    // takes several frames once the second open card overflows the list.
+    let mut quiet = 0;
+    for frames in 0.. {
         let asked = step(&mut win);
         if asked.iter().all(|cause| idle.contains(cause)) {
-            break;
+            quiet += 1;
+            if quiet == 3 {
+                break;
+            }
+        } else {
+            quiet = 0;
         }
-        frames += 1;
         assert!(
             frames < 600,
             "the window never stopped asking for frames: {asked:?}"
@@ -2735,4 +2742,1146 @@ fn kittest_column_explorer_clamps_and_qualifies_approximate_distinct_counts() {
     let id_band = grid.band_named("id").expect("grid band drew id");
     assert_eq!(id_band.distinct, Some(ROW_COUNT));
     assert_eq!(id_band.distinct_text.as_deref(), Some("5,000 distinct"));
+}
+
+/// Write a 14-column global airports CSV with coordinates for mini-map tests.
+fn write_airports_14_col_csv(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "bf-column-explorer-minimap-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let path = dir.join("airports.csv");
+    let mut csv = String::from(
+        "airport_id,name,city,country,iata,icao,latitude,longitude,altitude,utc_offset,dst,tz,airport_type,source\n",
+    );
+    let rows = [
+        (
+            1,
+            "Sydney Kingsford Smith",
+            "Sydney",
+            "Australia",
+            "SYD",
+            "YSSY",
+            -33.9461,
+            151.1772,
+            21,
+            10.0,
+            "O",
+            "Australia/Sydney",
+        ),
+        (
+            2,
+            "Melbourne Tullamarine",
+            "Melbourne",
+            "Australia",
+            "MEL",
+            "YMML",
+            -37.6733,
+            144.8433,
+            434,
+            10.0,
+            "O",
+            "Australia/Melbourne",
+        ),
+        (
+            3,
+            "London Heathrow",
+            "London",
+            "United Kingdom",
+            "LHR",
+            "EGLL",
+            51.4775,
+            -0.4614,
+            83,
+            0.0,
+            "E",
+            "Europe/London",
+        ),
+        (
+            4,
+            "John F Kennedy",
+            "New York",
+            "United States",
+            "JFK",
+            "KJFK",
+            40.6398,
+            -73.7789,
+            13,
+            -5.0,
+            "A",
+            "America/New_York",
+        ),
+        (
+            5,
+            "Los Angeles Intl",
+            "Los Angeles",
+            "United States",
+            "LAX",
+            "KLAX",
+            33.9425,
+            -118.4081,
+            125,
+            -8.0,
+            "A",
+            "America/Los_Angeles",
+        ),
+        (
+            6,
+            "Tokyo Haneda",
+            "Tokyo",
+            "Japan",
+            "HND",
+            "RJTT",
+            35.5523,
+            139.7797,
+            35,
+            9.0,
+            "U",
+            "Asia/Tokyo",
+        ),
+        (
+            7,
+            "Singapore Changi",
+            "Singapore",
+            "Singapore",
+            "SIN",
+            "WSSS",
+            1.3502,
+            103.9944,
+            22,
+            8.0,
+            "N",
+            "Asia/Singapore",
+        ),
+        (
+            8,
+            "Paris Charles de Gaulle",
+            "Paris",
+            "France",
+            "CDG",
+            "LFPG",
+            49.0128,
+            2.5500,
+            392,
+            1.0,
+            "E",
+            "Europe/Paris",
+        ),
+        (
+            9,
+            "Frankfurt Main",
+            "Frankfurt",
+            "Germany",
+            "FRA",
+            "EDDF",
+            50.0333,
+            8.5706,
+            364,
+            1.0,
+            "E",
+            "Europe/Berlin",
+        ),
+        (
+            10,
+            "Sao Paulo Guarulhos",
+            "Sao Paulo",
+            "Brazil",
+            "GRU",
+            "SBGR",
+            -23.4356,
+            -46.4731,
+            2459,
+            -3.0,
+            "S",
+            "America/Sao_Paulo",
+        ),
+        (
+            11,
+            "Johannesburg OR Tambo",
+            "Johannesburg",
+            "South Africa",
+            "JNB",
+            "FAOR",
+            -26.1392,
+            28.2460,
+            5558,
+            2.0,
+            "U",
+            "Africa/Johannesburg",
+        ),
+        (
+            12,
+            "Toronto Pearson",
+            "Toronto",
+            "Canada",
+            "YYZ",
+            "CYYZ",
+            43.6772,
+            -79.6306,
+            569,
+            -5.0,
+            "A",
+            "America/Toronto",
+        ),
+        (
+            13,
+            "Dubai Intl",
+            "Dubai",
+            "United Arab Emirates",
+            "DXB",
+            "OMDB",
+            25.2528,
+            55.3644,
+            62,
+            4.0,
+            "U",
+            "Asia/Dubai",
+        ),
+        (
+            14,
+            "Svalbard Longyear",
+            "Longyearbyen",
+            "Norway",
+            "LYR",
+            "ENSB",
+            78.2461,
+            15.4656,
+            94,
+            1.0,
+            "E",
+            "Arctic/Longyearbyen",
+        ),
+        (
+            15,
+            "Regional Strip",
+            "Alice Springs",
+            "Australia",
+            "\\N",
+            "YBAS",
+            -23.8067,
+            133.9022,
+            1789,
+            9.5,
+            "N",
+            "Australia/Darwin",
+        ),
+    ];
+    for (id, name, city, country, iata, icao, lat, lon, alt, utc, dst, tz) in rows {
+        csv.push_str(&format!(
+            "{id},{name},{city},{country},{iata},{icao},{lat},{lon},{alt},{utc},{dst},{tz},airport,OurAirports\n"
+        ));
+    }
+    std::fs::write(&path, csv).expect("write airports csv");
+    path
+}
+
+/// **The auto-chart mini-map card renders pinned at the top of the Columns tab,
+/// collapses to a 1-line bar exposing all 14 rows without scroll, and is
+/// omitted when a table has no auto-chart.**
+#[test]
+fn mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line() {
+    let csv = write_airports_14_col_csv("pinned-collapse");
+    let boot = brightfield_shell::window::Boot::data_file(csv.to_str().expect("utf-8 path"))
+        .expect("open airports csv");
+    let mut win = Window::open(boot);
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    let card = win
+        .app
+        .mini_map_card_drawn()
+        .expect("coordinate CSV should draw the pinned mini-map card")
+        .clone();
+    let explorer = win
+        .app
+        .column_explorer_drawn()
+        .expect("Column Explorer drew beneath the mini-map card")
+        .clone();
+
+    assert!(!card.collapsed, "mini-map card should start expanded");
+    assert!(
+        card.rect.bottom() <= explorer.rect.top() + 0.5,
+        "mini-map card ({:?}) must sit pinned above Column Explorer ({:?})",
+        card.rect,
+        explorer.rect
+    );
+    let preview = card
+        .preview_rect
+        .expect("expanded mini-map card must draw a preview canvas");
+    assert!(
+        (preview.height() - brightfield_shell::mini_map_card::PREVIEW_HEIGHT).abs() <= 1.0,
+        "mini-map preview height should be ~125 pt, got {}",
+        preview.height()
+    );
+    assert!(
+        card.title.contains("Auto-map"),
+        "expected Auto-map title for coordinate table, got {:?}",
+        card.title
+    );
+
+    // HERO_PLOT is composed once at mini dimensions with axes stripped and the
+    // bundled geographic backdrop preserved.
+    let doc = win.app.chart_doc();
+    assert_eq!(doc.composed_plots(), 1, "only HERO_PLOT should be composed");
+    let hero = &doc.composed.plots[0];
+    assert!(
+        hero.axes.x.is_none() && hero.axes.y.is_none(),
+        "mini-map HERO_PLOT should strip axes, got {:?}",
+        hero.axes
+    );
+    assert!(
+        hero.marks.contains(&brightfield_spec::vocab::MarkKind::Geo)
+            && hero.marks.contains(&brightfield_spec::vocab::MarkKind::Dot),
+        "geo point map mini-map must preserve bundled country backdrop and point layer, got {:?}",
+        hero.marks
+    );
+    assert!(
+        (hero.rect.height as f32 - brightfield_shell::mini_map_card::PREVIEW_HEIGHT).abs() <= 2.0,
+        "HERO_PLOT should compose at mini-card height, got {}",
+        hero.rect.height
+    );
+
+    // Every click-sensing control on the mini-map card is registered in named_controls.
+    let named = win.app.named_controls();
+    assert!(!card.controls.is_empty());
+    for control in &card.controls {
+        assert!(
+            named.contains(control),
+            "mini-map control {:?} missing from named_controls",
+            control.name
+        );
+    }
+
+    // Clicking the collapse chevron shrinks the card to a ~26 pt 1-line bar and
+    // exposes all 14 column rows without scrolling.
+    let toggle = card
+        .toggle_rect
+        .expect("mini-map card must draw a collapse chevron");
+    win.click(toggle.center());
+    assert!(
+        win.app.mini_map_card_state().collapsed,
+        "clicking chevron should collapse mini-map card"
+    );
+    let collapsed = win
+        .app
+        .mini_map_card_drawn()
+        .expect("collapsed mini-map card should remain visible as a 1-line bar")
+        .clone();
+    assert!(collapsed.collapsed);
+    assert!(
+        collapsed.preview_rect.is_none(),
+        "collapsed mini-map card must not draw a preview"
+    );
+    assert!(
+        (collapsed.rect.height() - brightfield_shell::mini_map_card::HEADER_HEIGHT).abs() <= 1.0,
+        "collapsed mini-map bar should be ~26 pt, got {}",
+        collapsed.rect.height()
+    );
+    let explorer_after = win
+        .app
+        .column_explorer_drawn()
+        .expect("Column Explorer drew below collapsed bar");
+    assert_eq!(
+        explorer_after.rows.len(),
+        14,
+        "collapsing the mini-map card should expose all 14 rows without scroll"
+    );
+    assert_eq!(explorer_after.scroll, 0.0);
+
+    // Clicking the chevron again restores the expanded preview.
+    let toggle_again = collapsed
+        .toggle_rect
+        .expect("collapsed bar must keep its toggle chevron");
+    win.click(toggle_again.center());
+    assert!(!win.app.mini_map_card_state().collapsed);
+    assert!(
+        win.app
+            .mini_map_card_drawn()
+            .and_then(|c| c.preview_rect)
+            .is_some(),
+        "expanding chevron should restore the preview"
+    );
+
+    // Clearing tile_columns on the held table's live chart (mirroring a
+    // non-tile-grid authored chart) while the table remains Held and the
+    // Columns tab stays active must omit the mini-map card via `has_auto_hero()`.
+    win.app.chart_doc_mut().set_tile_columns(Vec::new());
+    win.settle();
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert!(
+        win.app.column_explorer_drawn().is_some(),
+        "held table must still draw the Column Explorer"
+    );
+    assert!(
+        !win.app.chart_doc().has_auto_hero(),
+        "a ChartDoc without tile_columns has no auto-hero"
+    );
+    assert!(
+        win.app.mini_map_card_drawn().is_none(),
+        "a held table whose ChartDoc has no auto-hero must omit the mini-map card"
+    );
+
+    // An unrun step's preview table (which is not a held table) also omits the
+    // mini-map card.
+    let mut no_chart = OpWindow::on_copy_prepared("california_housing_sample.csv", an_unrun_filter);
+    no_chart.show_grid_of("old");
+    let started = std::time::Instant::now();
+    while no_chart.app.column_explorer_said() != Some(UNRUN_NOTICE) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the explorer never settled on the unrun preview: {:?}",
+            no_chart.app.column_explorer_said()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        no_chart.run(Vec::new());
+    }
+    assert_eq!(no_chart.app.right_rail_tab(), RightRailTab::Columns);
+    assert!(
+        no_chart.app.mini_map_card_drawn().is_none(),
+        "an unrun step preview must omit the mini-map card"
+    );
+}
+
+/// **Clicking the mini-map preview or `Expand ↗` opens Split view with the full
+/// hero chart and auto-hides the card; returning to Grid-only restores the card
+/// in its previous collapse state.**
+#[test]
+fn clicking_mini_map_expands_split_and_auto_hides_card() {
+    let csv = write_airports_14_col_csv("expand-autohide");
+    let boot = brightfield_shell::window::Boot::data_file(csv.to_str().expect("utf-8 path"))
+        .expect("open airports csv");
+    let mut win = Window::open(boot);
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    // Click the preview canvas -> opens Split view and auto-hides mini-map card.
+    let preview = win
+        .app
+        .mini_map_card_drawn()
+        .and_then(|c| c.preview_rect)
+        .expect("mini-map preview should draw on Grid-only Screen 1");
+    win.click(preview.center());
+
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            brightfield_shell::window::CanvasHolds::Dashboard { .. }
+        ),
+        "clicking mini-map preview should open Split view, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(
+        win.app.split_partner().is_some(),
+        "clicking mini-map preview should keep the Grid beside the hero chart in Split view"
+    );
+    assert!(
+        win.app.mini_map_card_drawn().is_none(),
+        "mini-map card must auto-hide while Split view shows the full hero chart"
+    );
+    assert_eq!(
+        win.app.chart_doc().composed_plots(),
+        1,
+        "Split view should compose HERO_PLOT once at full canvas dimensions"
+    );
+    assert!(
+        win.app.chart_doc().composed.plots[0].rect.height > 200.0,
+        "Split view should restore full canvas HERO_PLOT dimensions, got {}",
+        win.app.chart_doc().composed.plots[0].rect.height
+    );
+
+    // Return to Grid-only via Split toggle (⌘\) -> restores mini-map card in
+    // expanded state.
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds().view(),
+        Some(brightfield_shell::protocol::NodeView::Grid)
+    );
+    let restored = win
+        .app
+        .mini_map_card_drawn()
+        .expect("returning to Grid-only should restore the mini-map card")
+        .clone();
+    assert!(!restored.collapsed);
+    assert!(restored.preview_rect.is_some());
+
+    // Collapse the card, then click `Expand ↗` -> opens Split and auto-hides.
+    win.click(restored.toggle_rect.expect("toggle rect").center());
+    let collapsed = win
+        .app
+        .mini_map_card_drawn()
+        .expect("collapsed mini-map bar")
+        .clone();
+    assert!(collapsed.collapsed);
+    win.click(collapsed.expand_rect.expect("expand button").center());
+    assert!(
+        win.app.split_partner().is_some(),
+        "clicking Expand should open Split view"
+    );
+    assert!(
+        win.app.mini_map_card_drawn().is_none(),
+        "mini-map card must auto-hide in Split view"
+    );
+
+    // Returning to Grid-only preserves the collapsed state from before Split.
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    let restored_collapsed = win
+        .app
+        .mini_map_card_drawn()
+        .expect("returning to Grid-only should restore the mini-map card");
+    assert!(
+        restored_collapsed.collapsed,
+        "returning to Grid-only must preserve the previous collapse state"
+    );
+    assert!(restored_collapsed.preview_rect.is_none());
+
+    // Opening full Chart view (⌥⌘C) also auto-hides the mini-map card.
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert!(
+        win.app.mini_map_card_drawn().is_none(),
+        "mini-map card must auto-hide when full Chart view is on canvas"
+    );
+}
+
+/// **Active Coordinator filters propagate live into the mini-map composition.**
+#[test]
+fn mini_map_syncs_with_active_coordinator_filters() {
+    let csv = write_airports_14_col_csv("coordinator-sync");
+    let boot = brightfield_shell::window::Boot::data_file(csv.to_str().expect("utf-8 path"))
+        .expect("open airports csv");
+    let mut win = Window::open(boot);
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    assert!(win.app.mini_map_card_drawn().is_some());
+    let whole_rows = win
+        .app
+        .chart_doc()
+        .composed
+        .rows
+        .expect("generated point map counts rows");
+    assert_eq!(whole_rows.selected, 15);
+    assert_eq!(whole_rows.total, 15);
+
+    // Applying a grid `where` publishes into Coordinator via GRID_CONTRIBUTOR
+    // and narrows the live mini-map HERO_PLOT composition in place.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("country = 'Australia'".to_string()),
+            order: None,
+        });
+    win.settle();
+
+    assert!(win.app.mini_map_card_drawn().is_some());
+    let narrowed = win
+        .app
+        .chart_doc()
+        .composed
+        .rows
+        .expect("filtered mini-map counts rows");
+    assert_eq!(
+        narrowed.selected, 3,
+        "Coordinator filter should narrow mini-map to 3 Australian airports"
+    );
+    assert_eq!(narrowed.total, 15);
+    assert_eq!(win.app.chart_doc().composed_plots(), 1);
+    assert!(
+        (win.app.chart_doc().composed.plots[0].rect.height as f32
+            - brightfield_shell::mini_map_card::PREVIEW_HEIGHT)
+            .abs()
+            <= 2.0,
+        "filtered re-composition must stay at mini-map height"
+    );
+
+    // Clearing the filter restores all 15 rows in the mini-map.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView::default());
+    win.settle();
+    let cleared = win.app.chart_doc().composed.rows.expect("row count");
+    assert_eq!(cleared.selected, 15);
+    assert_eq!(cleared.total, 15);
+}
+
+/// Regression test at 1440x900 over a wide mixed-column CSV (numeric
+/// identifier, numeric measures, constant text and numeric columns,
+/// high-cardinality text, all-null, and enough columns to scroll):
+///
+/// - Numeric columns (including an untiled sequential `id` identifier) render
+///   histogram rows (`VisualKind::NumericHistogram`) with non-zero bars and
+///   open a numeric histogram card, with no `"no tile"` or internal taxonomy
+///   exclusion string anywhere in the Columns tab.
+/// - Non-chartable and constant columns render compact single-line summaries
+///   at `ROW_HEIGHT` (`1 const`, cardinality count, `all null`) instead of
+///   tall blank bordered boxes.
+/// - The active table name in the pane header stays legible and unelided
+///   rather than collapsing to `'...'`.
+/// - Wheel-scrolling down and clicking the `Valid` sort header updates/flips
+///   the sort and resets vertical scroll to `0.0`.
+#[test]
+fn kittest_column_explorer_mixed_columns_pane_title_and_sort_scroll_reset() {
+    use std::fmt::Write as _;
+
+    use brightfield_shell::column_explorer::{CardParts, VisualKind, ROW_HEIGHT};
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::startup::default_layout;
+    use brightfield_shell::text_ink::{self, DrawnText};
+    use brightfield_shell::window::{Boot, MeridianApp};
+    use brightfield_workbench::persist::{GridSort, SortField};
+    use egui_kittest::kittest::Queryable as _;
+
+    const ROW_COUNT: usize = 120;
+    const COLUMN_COUNT: usize = 34;
+
+    let dir = tempfile::tempdir().expect("tempdir for airports_explorer fixture");
+    let csv = dir.path().join("airports_explorer.csv");
+    let mut body = String::from(
+        "id,elevation_ft,latitude_deg,longitude_deg,const_region,const_flag,airport_name,\
+         unused_notes,partial_code",
+    );
+    for m in 1..=15 {
+        let _ = write!(body, ",metric_{m:02}");
+    }
+    for l in 1..=10 {
+        let _ = write!(body, ",label_{l:02}");
+    }
+    body.push('\n');
+    for i in 1..=ROW_COUNT {
+        let elev = if i % 10 == 0 {
+            String::new()
+        } else {
+            format!("{}", (i * 37) % 4500)
+        };
+        let lat = -38.0 + (i as f64) * 0.21;
+        let lon = 115.0 + (i as f64) * 0.31;
+        let partial = if i % 2 == 0 {
+            String::new()
+        } else {
+            format!("P{:02}", i % 12)
+        };
+        let _ = write!(
+            body,
+            "{i},{elev},{lat:.4},{lon:.4},AU,1,Airport {i:03},,{partial}"
+        );
+        for m in 1..=15 {
+            let v = (i * m) as f64 * 1.5;
+            let _ = write!(body, ",{v:.1}");
+        }
+        for l in 1..=10 {
+            let _ = write!(body, ",tag_{l:02}_{}", (i + l) % 7);
+        }
+        body.push('\n');
+    }
+    std::fs::write(&csv, body).expect("write airports_explorer.csv");
+
+    struct HarnessState {
+        app: MeridianApp,
+        texts: Vec<DrawnText>,
+    }
+
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("open airports_explorer.csv");
+    let app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    app.open_queue().ask_verb("show-grid");
+
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            |ui, state: &mut HarnessState| {
+                state.app.draw(ui);
+                state.texts = text_ink::frame_text(ui.ctx());
+            },
+            HarnessState {
+                app,
+                texts: Vec::new(),
+            },
+        );
+
+    let started = std::time::Instant::now();
+    loop {
+        harness.step();
+        let ready = !harness.state().app.grid_rows_profile_under_way()
+            && harness
+                .state()
+                .app
+                .column_explorer_drawn()
+                .is_some_and(|d| d.matched == COLUMN_COUNT && !d.rows.is_empty());
+        if ready {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "Columns tab never settled over airports_explorer.csv"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    harness.step();
+    harness.step();
+
+    assert_eq!(harness.state().app.right_rail_tab(), RightRailTab::Columns);
+    assert!(
+        harness.query_by_label("id").is_some(),
+        "AccessKit exposes the Column Explorer row for id"
+    );
+
+    // 1. Active table pane title stays legible and unelided at 1440x900.
+    let header = harness
+        .state()
+        .app
+        .pane_header()
+        .expect("grid pane drew a header")
+        .clone();
+    let (table_crumb_label, table_crumb_rect) = header
+        .crumbs
+        .last()
+        .expect("pane header drew the active table crumb")
+        .clone();
+    assert_eq!(table_crumb_label, "airports_explorer");
+    if let Some(switcher) = header.switcher {
+        assert!(
+            table_crumb_rect.right() < switcher.left(),
+            "table crumb {table_crumb_rect:?} ran into switcher {switcher:?}"
+        );
+    }
+    let crumb_galley = harness
+        .state()
+        .texts
+        .iter()
+        .find(|t| t.is_visible() && table_crumb_rect.expand(2.0).contains(t.ink.center()))
+        .expect("painted text inside the active table pane header crumb");
+    assert_eq!(
+        crumb_galley.text, "airports_explorer",
+        "pane title must stay legible rather than collapsing to '...'"
+    );
+    assert!(
+        !crumb_galley.elided,
+        "pane title was elided at 1440x900: {:?}",
+        crumb_galley.text
+    );
+
+    // 2. Numeric columns (including an untiled sequential `id` identifier)
+    //    render histogram visuals, while constant and non-chartable columns
+    //    render compact single-line rows at ROW_HEIGHT without blank boxes.
+    let id_fact = harness
+        .state()
+        .app
+        .chart_doc()
+        .column_facts()
+        .get("id")
+        .cloned()
+        .expect("id column facts");
+    assert!(
+        id_fact.tile.is_none(),
+        "vacuity guard: Dashboard::of leaves sequential id untiled ({id_fact:?})"
+    );
+
+    let drawn = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .clone();
+    assert!(
+        drawn.content_height > drawn.list_rect.height(),
+        "vacuity guard: 34 columns must overflow the list vertically ({} <= {})",
+        drawn.content_height,
+        drawn.list_rect.height()
+    );
+
+    let row_of = |name: &str| {
+        drawn
+            .rows
+            .iter()
+            .find(|r| r.column == name)
+            .unwrap_or_else(|| panic!("missing visible row for {name}"))
+    };
+    for numeric_col in ["id", "elevation_ft", "latitude_deg", "longitude_deg"] {
+        let r = row_of(numeric_col);
+        assert_eq!(
+            r.visual,
+            VisualKind::NumericHistogram,
+            "{numeric_col} must render a numeric histogram visual"
+        );
+        assert!(
+            r.visual_marks > 0,
+            "{numeric_col} histogram must draw non-empty bars"
+        );
+        assert!(
+            (r.rect.height() - ROW_HEIGHT).abs() < 0.5,
+            "{numeric_col} closed row must stay single-line ({} != {ROW_HEIGHT})",
+            r.rect.height()
+        );
+    }
+    for constant_col in ["const_region", "const_flag"] {
+        let r = row_of(constant_col);
+        assert_eq!(
+            r.visual,
+            VisualKind::Constant,
+            "{constant_col} must render a compact constant visual"
+        );
+        assert_eq!(r.summary, "1 const");
+        assert_eq!(r.visual_marks, 1);
+        assert!(
+            (r.rect.height() - ROW_HEIGHT).abs() < 0.5,
+            "{constant_col} must render a compact single-line row"
+        );
+    }
+    let name_row = row_of("airport_name");
+    assert_eq!(name_row.visual, VisualKind::Cardinality);
+    assert_eq!(name_row.visual_marks, 1);
+    assert!((name_row.rect.height() - ROW_HEIGHT).abs() < 0.5);
+
+    let null_row = row_of("unused_notes");
+    assert_eq!(null_row.visual, VisualKind::Words);
+    assert_eq!(null_row.summary, "all null");
+    assert_eq!(null_row.share, "100%");
+    assert!((null_row.rect.height() - ROW_HEIGHT).abs() < 0.5);
+
+    // Hover `id`'s visual slot and confirm no internal taxonomy `no tile` string
+    // appears anywhere in the Columns tab or tooltip.
+    let id_visual = row_of("id").visual_rect.center();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(id_visual));
+    harness.step();
+    harness.step();
+    let explorer_rect = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .rect;
+    for t in harness.state().texts.iter().filter(|t| t.is_visible()) {
+        let in_explorer = explorer_rect.expand(4.0).intersects(t.ink);
+        let is_tooltip = t.layer.order == egui::Order::Tooltip;
+        if in_explorer || is_tooltip {
+            let lower = t.text.to_lowercase();
+            assert!(
+                !lower.contains("no tile") && !lower.contains("identifies rather than describes"),
+                "Columns tab must not show internal tile-exclusion copy: {:?}",
+                t.text
+            );
+        }
+    }
+
+    // Clicking `id` opens its numeric histogram card with drawn bars.
+    let click = |harness: &mut egui_kittest::Harness<'_, HarnessState>, pos: egui::Pos2| {
+        harness.input_mut().events.extend([
+            egui::Event::PointerMoved(pos),
+            crate::support::harness::button(pos, true),
+            crate::support::harness::button(pos, false),
+        ]);
+        harness.step();
+        harness.step();
+    };
+    let id_click = row_of("id").name_rect.center();
+    click(&mut harness, id_click);
+    let opened = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .clone();
+    let id_card = opened
+        .cards
+        .iter()
+        .find(|c| c.column == "id")
+        .expect("clicking id opens its card");
+    match &id_card.parts {
+        CardParts::Numeric(n) => {
+            assert!(
+                n.bars.iter().any(|b| b.height() > 0.0),
+                "id numeric card must draw non-empty histogram bars"
+            );
+        }
+        other => panic!("id card expected CardParts::Numeric, got {other:?}"),
+    }
+    // Close the card again before testing scroll + sort reset.
+    click(&mut harness, id_click);
+
+    // 3. Wheel-scroll down, click `Valid`, and assert vertical scroll resets to 0.
+    let scroll_down = |harness: &mut egui_kittest::Harness<'_, HarnessState>| {
+        let list_center = harness
+            .state()
+            .app
+            .column_explorer_drawn()
+            .expect("explorer drew")
+            .list_rect
+            .center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(list_center));
+        harness.step();
+        for _ in 0..5 {
+            harness.input_mut().events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -100.0),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+            });
+            harness.step();
+        }
+        for _ in 0..6 {
+            harness.step();
+        }
+    };
+
+    scroll_down(&mut harness);
+    assert!(
+        harness.state().app.column_explorer_state().scroll > 0.0,
+        "wheel scroll did not move the Columns tab"
+    );
+    let scrolled_top = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .rows[0]
+        .column
+        .clone();
+    assert_ne!(
+        scrolled_top, "id",
+        "scrolling down must advance past the first row"
+    );
+
+    let valid_word = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .sort_words
+        .iter()
+        .find(|(f, _)| *f == SortField::Valid)
+        .expect("Valid sort header")
+        .1
+        .center();
+    click(&mut harness, valid_word);
+    assert_eq!(
+        harness.state().app.column_explorer_state().sort,
+        GridSort {
+            field: SortField::Valid,
+            descending: false,
+        }
+    );
+    assert_eq!(
+        harness.state().app.column_explorer_state().scroll,
+        0.0,
+        "clicking Valid must reset vertical scroll to the top"
+    );
+    let after_valid_asc = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .clone();
+    assert_eq!(after_valid_asc.scroll, 0.0);
+    assert_eq!(
+        after_valid_asc.rows[0].column, "unused_notes",
+        "lowest-validity column must appear at the top after ascending Valid sort"
+    );
+
+    // Scroll down a second time and flip `Valid` descending: scroll resets again.
+    scroll_down(&mut harness);
+    assert!(harness.state().app.column_explorer_state().scroll > 0.0);
+    let valid_word_again = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .sort_words
+        .iter()
+        .find(|(f, _)| *f == SortField::Valid)
+        .expect("Valid sort header")
+        .1
+        .center();
+    click(&mut harness, valid_word_again);
+    assert_eq!(
+        harness.state().app.column_explorer_state().sort,
+        GridSort {
+            field: SortField::Valid,
+            descending: true,
+        }
+    );
+    assert_eq!(
+        harness.state().app.column_explorer_state().scroll,
+        0.0,
+        "flipping Valid sort direction must also reset vertical scroll to the top"
+    );
+    let after_valid_desc = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .clone();
+    assert_eq!(after_valid_desc.scroll, 0.0);
+    assert_ne!(after_valid_desc.rows[0].column, "unused_notes");
+}
+
+/// A twelve-column orders file whose fourth column, `order_date`, holds ISO
+/// dates (`YYYY-MM-DD`): the shape of table the column list once dropped
+/// its date column from.
+fn orders_with_an_iso_date() -> String {
+    let mut csv = String::from(
+        "order_id,customer_id,product,order_date,quantity,unit_price,discount,\
+         total,region,channel,status,notes\n",
+    );
+    for i in 0..40 {
+        csv.push_str(&format!(
+            "{},{},{},2025-{:02}-{:02},{},{}.50,0.{},{}.00,{},{},{},note {i}\n",
+            1000 + i,
+            200 + i % 7,
+            ["widget", "gadget", "gizmo"][i % 3],
+            1 + i % 12,
+            1 + i % 28,
+            1 + i % 5,
+            10 + i,
+            i % 3,
+            50 + i * 3,
+            ["north", "south", "east", "west"][i % 4],
+            ["web", "store"][i % 2],
+            ["shipped", "pending", "returned"][i % 3],
+        ));
+    }
+    csv
+}
+
+/// The order of [`orders_with_an_iso_date`]'s columns.
+const ORDER_COLUMNS: [&str; 12] = [
+    "order_id",
+    "customer_id",
+    "product",
+    "order_date",
+    "quantity",
+    "unit_price",
+    "discount",
+    "total",
+    "region",
+    "channel",
+    "status",
+    "notes",
+];
+
+/// Every column the explorer lists, in order, each with the FineType label
+/// its row drew, reading on down the rail with the wheel when the rows
+/// outrun it.
+fn every_listed_column(win: &mut Window) -> Vec<(String, Option<String>)> {
+    let mut seen: Vec<(String, Option<String>)> = Vec::new();
+    for _ in 0..40 {
+        let drawn = win.app.column_explorer_drawn().expect("the explorer drew");
+        for row in &drawn.rows {
+            if !seen.iter().any(|(column, _)| *column == row.column) {
+                seen.push((row.column.clone(), row.label.clone()));
+            }
+        }
+        if seen.len() >= drawn.matched {
+            break;
+        }
+        let list = drawn.list_rect;
+        win.run(vec![vec![
+            egui::Event::PointerMoved(list.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -60.0),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+            },
+        ]]);
+        win.settle();
+    }
+    seen
+}
+
+/// Asserts that Filter rows and Sort rows can act on the table in the grid.
+fn assert_filter_and_sort_available(win: &Window, while_: &str) {
+    for verb in ["filter-rows-at-cursor", "sort-rows-at-cursor"] {
+        match win.app.availability_of(verb) {
+            Some(brightfield_keys::Availability::Available) => {}
+            other => panic!("{verb} is not available {while_}: {other:?}"),
+        }
+    }
+}
+
+/// The FineType label an ISO date (`YYYY-MM-DD`) column carries.
+const ISO_DATE: &str = "datetime.date.iso";
+
+/// **A table with an ISO date column lists its twelve columns, the date
+/// among them, and Filter rows and Sort rows stay available on either of the
+/// rail's tabs**: the twelve columns of an orders file, `order_date` typed an ISO
+/// date by its column record, are listed in the file's order with
+/// `order_date` fourth, and the grid's two row commands act with the rail on
+/// Columns and on Inspector.
+#[test]
+fn an_iso_date_column_is_listed_and_the_row_commands_stay_available() {
+    use brightfield_shell::{column_record, data_file};
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("explorer-iso-date-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the folder makes");
+    let path = dir.join("ecommerce_orders.csv");
+    std::fs::write(&path, orders_with_an_iso_date()).expect("the file writes");
+    let mut record = column_record::SourceRecord::default();
+    record.fields.insert(
+        "order_date".to_owned(),
+        column_record::FieldRecord {
+            label: Some(ISO_DATE.to_owned()),
+            nominated: true,
+            ..column_record::FieldRecord::default()
+        },
+    );
+    let package = column_record::flat_record_path(&path).expect("a record path");
+    column_record::write_record(&package, data_file::SOURCE, &record).expect("the record writes");
+    let options = data_file::OpenOptions {
+        type_source: None,
+        ..data_file::OpenOptions::default()
+    };
+    let boot = brightfield_shell::window::Boot::data_file_with(&path.to_string_lossy(), &options)
+        .expect("it opens");
+    let mut win = Window::open(boot);
+    if win.app.canvas_holds().view() != Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.press("cmd-alt-g");
+    }
+    win.settle();
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert_eq!(
+        win.app.right_rail_labels().first().map(String::as_str),
+        Some("Columns (12)")
+    );
+    let matched = win
+        .app
+        .column_explorer_drawn()
+        .expect("the explorer drew")
+        .matched;
+    assert_eq!(
+        matched,
+        ORDER_COLUMNS.len(),
+        "the explorer kept every column"
+    );
+    assert_filter_and_sort_available(&win, "with the rail on Columns");
+
+    let listed = every_listed_column(&mut win);
+    let names: Vec<&str> = listed.iter().map(|(column, _)| column.as_str()).collect();
+    assert_eq!(
+        names, ORDER_COLUMNS,
+        "every column is listed in the file's order, order_date fourth"
+    );
+    assert_eq!(
+        listed[3].1.as_deref(),
+        Some(ISO_DATE),
+        "order_date's row is drawn as an ISO date"
+    );
+
+    win.click(tab_at(&win, "Inspector"));
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+    assert_filter_and_sort_available(&win, "with the rail on Inspector");
+    win.click(tab_at(&win, "Columns (12)"));
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert_filter_and_sort_available(&win, "back on Columns");
 }

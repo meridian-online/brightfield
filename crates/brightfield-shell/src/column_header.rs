@@ -44,7 +44,11 @@ use meridian_design::{control, semantic, spacing, typography, viz};
 use brightfield_engine::{Bars, ColumnMoments};
 use brightfield_workbench::chrome;
 
+use crate::column_explorer::is_known_sentinel;
 use crate::design::Mode;
+use crate::grid_shading::{
+    resolve_column_wash, resolve_header_bar, ColumnRoleWash, ColumnTypeFamily,
+};
 use crate::one_step::ColumnFacts;
 use crate::text_ink;
 
@@ -206,6 +210,16 @@ const RUG_ALPHA_FLOOR: f32 = 0.12;
 // The style function.
 // ---------------------------------------------------------------------------
 
+/// The height of the top accent or active role bar painted along the top edge
+/// of each header band cell. Fits inside [`INSET_Y`] so it does not change the
+/// band's summed extent.
+const HEADER_BAR_HEIGHT: f32 = spacing::SPACE_1;
+
+/// Minimum share (1 in 20 = 5%) for a categorical column's leading value to
+/// render as a top-value proportion bar rather than a cardinality bar,
+/// matching the Column Explorer rail.
+const TOP_SHARE_FROM: u64 = 20;
+
 /// Every ink and every extent the band draws with, for one density in one
 /// mode.
 ///
@@ -215,6 +229,8 @@ const RUG_ALPHA_FLOOR: f32 = 0.12;
 pub struct ColumnHeaderFrame {
     /// Which density this frame is for.
     pub density: GridDensity,
+    /// Light or dark mode this frame was resolved for.
+    pub mode: Mode,
     /// The band's own fill, under the storage tint.
     pub fill: egui::Color32,
     /// The hairline between one cell and the next.
@@ -285,6 +301,7 @@ pub fn column_header_frame(density: GridDensity, mode: Mode) -> ColumnHeaderFram
     }
     ColumnHeaderFrame {
         density,
+        mode,
         fill: chrome::colour(sem.rows.header_background),
         separator: chrome::colour(sem.rows.row_border),
         rule: chrome::colour(sem.borders.default_),
@@ -528,6 +545,10 @@ impl ColumnBandFacts {
                 facts.min.clone_from(&profile.min);
                 facts.max.clone_from(&profile.max);
                 facts.moments.clone_from(&profile.moments);
+                facts.distinct = profile.distinct;
+                facts.distinct_approximate = profile.distinct_approximate;
+                facts.top_values.clone_from(&profile.top_values);
+                facts.temporal.clone_from(&profile.temporal);
             }
         }
         narrowed
@@ -579,6 +600,32 @@ pub struct BandParts {
     pub missing: egui::Rect,
 }
 
+/// Kind of proportion bar painted in the header band's plot slot for a
+/// categorical, text, boolean, or constant column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CategoryBarKind {
+    /// Full-width fill for a constant 1-value column.
+    Constant,
+    /// Leading value's share (>= 5% of rows) in a stacked proportion bar.
+    TopValue,
+    /// Remaining non-null share beside [`Self::TopValue`].
+    Remainder,
+    /// Distinct-to-non-null cardinality proportion bar for high-cardinality text.
+    Cardinality,
+}
+
+/// One proportion bar painted in the header band's plot slot for a non-numeric
+/// column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CategoryBarDrawn {
+    /// Screen rect painted for this segment.
+    pub rect: egui::Rect,
+    /// Concrete fill colour painted.
+    pub fill: egui::Color32,
+    /// Which proportion-bar role this segment represents.
+    pub kind: CategoryBarKind,
+}
+
 /// What one column's band cell drew.
 ///
 /// Recorded from the same expressions that paint, so a row that stopped being
@@ -587,6 +634,14 @@ pub struct BandParts {
 pub struct ColumnBandDrawn {
     /// The column's index in the table.
     pub column: usize,
+    /// Active role wash painted on this header cell.
+    pub role: ColumnRoleWash,
+    /// Top accent rule or active role bar rect and colour painted at the top
+    /// of the header cell, if any.
+    pub header_bar: Option<(egui::Rect, egui::Color32)>,
+    /// Proportion bars painted in the plot slot for categorical/text/constant
+    /// columns.
+    pub category_bars: Vec<CategoryBarDrawn>,
     /// Where the parts an operation can start from were drawn.
     pub parts: BandParts,
     /// The column's name, as drawn.
@@ -923,13 +978,13 @@ pub fn band_content_width(
     2.0f32.mul_add(INSET_X, name.max(types).max(distinct).max(range))
 }
 
-/// Paint one column's band cell into `cell`, and report what it drew.
+/// Paint one column's band cell into `cell` at resting shading
+/// ([`ColumnRoleWash::None`]), and report what it drew.
 ///
 /// `painter` is the header cell's own, already clipped by the widget to what
 /// survives the scroll; `cell` is the whole box the column occupies whether or
 /// not all of it is visible, so the record reads as *where this column is*
 /// with the clip beside it saying how much of it reaches the reader.
-#[allow(clippy::too_many_lines)]
 pub fn draw_column_band(
     painter: &egui::Painter,
     cell: egui::Rect,
@@ -938,8 +993,43 @@ pub fn draw_column_band(
     tint: usize,
     frame: &ColumnHeaderFrame,
 ) -> ColumnBandDrawn {
-    painter.rect_filled(cell, 0.0, frame.fill);
-    painter.rect_filled(cell, 0.0, frame.tint(tint));
+    draw_column_band_with_role(
+        painter,
+        cell,
+        column,
+        facts,
+        tint,
+        ColumnRoleWash::None,
+        frame,
+    )
+}
+
+/// Paint one column's band cell into `cell` with an explicit [`ColumnRoleWash`]
+/// (resting storage-type shading when [`ColumnRoleWash::None`], or an active
+/// `Source`/`Filtered`/`Preview` role wash override), and report what it drew.
+#[allow(clippy::too_many_lines)]
+pub fn draw_column_band_with_role(
+    painter: &egui::Painter,
+    cell: egui::Rect,
+    column: usize,
+    facts: &ColumnFacts,
+    tint: usize,
+    role: ColumnRoleWash,
+    frame: &ColumnHeaderFrame,
+) -> ColumnBandDrawn {
+    let family = ColumnTypeFamily::from_storage(Some(&facts.storage));
+    if let Some(wash) = resolve_column_wash(family, role, frame.mode) {
+        painter.rect_filled(cell, 0.0, wash);
+    } else {
+        painter.rect_filled(cell, 0.0, frame.fill);
+        painter.rect_filled(cell, 0.0, frame.tint(tint));
+    }
+    let header_bar = resolve_header_bar(family, role, frame.mode).map(|colour| {
+        let rect =
+            egui::Rect::from_min_size(cell.left_top(), egui::vec2(cell.width(), HEADER_BAR_HEIGHT));
+        painter.rect_filled(rect, 0.0, colour);
+        (rect, colour)
+    });
     painter.line_segment(
         [cell.right_top(), cell.right_bottom()],
         egui::Stroke::new(1.0, frame.separator),
@@ -1079,7 +1169,9 @@ pub fn draw_column_band(
     };
 
     // 4. The picture of the distribution: a bar chart at the full density, a
-    //    rug at the compact one. Both are empty for a column with no moments.
+    //    rug at the compact one for numeric columns, a 24-bin histogram for
+    //    temporal columns, and a top-value / cardinality / constant proportion
+    //    bar for categorical/text columns.
     let plot = egui::Rect::from_min_size(
         egui::pos2(inner.left(), y),
         egui::vec2(inner.width(), frame.plot_row()),
@@ -1087,9 +1179,20 @@ pub fn draw_column_band(
     let mut bars = Vec::new();
     let mut rug = None;
     let mut rug_alphas = Vec::new();
+    let mut category_bars = Vec::new();
+    let non_null = facts.rows.saturating_sub(facts.nulls);
     if frame.density.is_full() {
         if let Some(moments) = facts.moments.as_ref() {
             bars = draw_bars(painter, plot, moments, frame);
+        } else if let Some(dist) = facts
+            .temporal
+            .as_ref()
+            .and_then(|t| t.distribution.as_ref())
+            .filter(|_| non_null > 0)
+        {
+            bars = draw_temporal_bars(painter, plot, &dist.bins, frame);
+        } else {
+            category_bars = draw_category_bars(painter, plot, facts, frame);
         }
         painter.line_segment(
             [plot.left_bottom(), plot.right_bottom()],
@@ -1099,6 +1202,15 @@ pub fn draw_column_band(
         let drawn = draw_rug_in(painter, plot, moments, frame);
         rug = Some(drawn.rect);
         rug_alphas = drawn.alphas;
+    } else if let Some(dist) = facts
+        .temporal
+        .as_ref()
+        .and_then(|t| t.distribution.as_ref())
+        .filter(|_| non_null > 0)
+    {
+        bars = draw_temporal_bars(painter, plot, &dist.bins, frame);
+    } else {
+        category_bars = draw_category_bars(painter, plot, facts, frame);
     }
     y += frame.plot_row();
 
@@ -1204,9 +1316,9 @@ pub fn draw_column_band(
         None
     };
 
-    // 7. The distinct count — the compact density's own row, below the
-    //    range. The full density does not draw this a second time: its own
-    //    distinct count is already inside `stats`, painted above.
+    // 7. The distinct / top-value summary — the compact density's own row,
+    //    below the range. The full density does not draw this a second time:
+    //    its own distinct count is already inside `stats`, painted above.
     let mut distinct = None;
     let mut distinct_text = None;
     let mut distinct_rect = None;
@@ -1222,6 +1334,45 @@ pub fn draw_column_band(
                 detail_font(),
                 frame.caption,
             );
+            distinct = Some(count);
+            distinct_text = Some(text);
+            distinct_rect = Some(rect);
+        } else if non_null > 0 && (facts.distinct > 0 || !facts.top_values.is_empty()) {
+            let shade = semantic(frame.mode.is_dark()).column_shading;
+            let is_constant = facts.distinct == 1
+                || (facts.top_values.len() == 1 && facts.top_values[0].count == non_null);
+            let (count, text, ink) = if is_constant {
+                (1u64, "1 const".to_owned(), frame.caption)
+            } else if let Some(top) = facts
+                .top_values
+                .first()
+                .filter(|t| t.count > 1 && t.count.saturating_mul(TOP_SHARE_FROM) >= facts.rows)
+            {
+                let share = crate::receipt::share_text(top.count, facts.rows);
+                let label = crate::column_explorer::value_label(&top.value);
+                let ink = if is_known_sentinel(&top.value) {
+                    chrome::colour(shade.sentinel_ink)
+                } else {
+                    frame.caption
+                };
+                (
+                    facts.distinct.min(non_null),
+                    format!("{label} {share}"),
+                    ink,
+                )
+            } else {
+                let count = facts.distinct.min(non_null);
+                let tilde = if facts.distinct_approximate { "~" } else { "" };
+                (
+                    count,
+                    format!("{tilde}{} distinct", thousands(count)),
+                    frame.caption,
+                )
+            };
+            let galley = text_ink::fit(painter, &text, detail_font(), inner.width(), ink);
+            let pos = egui::pos2(inner.left(), y + (DISTINCT_ROW - galley.size().y) / 2.0);
+            let rect = egui::Rect::from_min_size(pos, galley.size());
+            painter.galley(pos, galley, ink);
             distinct = Some(count);
             distinct_text = Some(text);
             distinct_rect = Some(rect);
@@ -1241,6 +1392,9 @@ pub fn draw_column_band(
         .or(glyph_rect);
     ColumnBandDrawn {
         column,
+        role,
+        header_bar,
+        category_bars,
         parts: BandParts {
             name: name_rect,
             kind,
@@ -1275,6 +1429,170 @@ pub fn draw_column_band(
         distinct_rect,
         stacked: y - inner.top(),
     }
+}
+
+/// Whether `storage` is a nested or binary DuckDB type whose values carry no
+/// categorical proportion bar.
+fn is_nested_or_binary(storage: &str) -> bool {
+    let upper = storage.trim().to_ascii_uppercase();
+    if upper.ends_with(']') {
+        return true;
+    }
+    let base = upper.split('(').next().unwrap_or(&upper).trim();
+    matches!(
+        base,
+        "BLOB" | "BYTEA" | "BIT" | "BITSTRING" | "STRUCT" | "MAP" | "LIST" | "UNION" | "ARRAY"
+    )
+}
+
+/// Paint top-value, constant, or cardinality proportion bars in `plot` for a
+/// populated non-numeric, non-temporal column, matching the Column Explorer's
+/// visual vocabulary.
+fn draw_category_bars(
+    painter: &egui::Painter,
+    plot: egui::Rect,
+    facts: &ColumnFacts,
+    frame: &ColumnHeaderFrame,
+) -> Vec<CategoryBarDrawn> {
+    let non_null = facts.rows.saturating_sub(facts.nulls);
+    if facts.rows == 0
+        || non_null == 0
+        || plot.width() <= 0.0
+        || is_nested_or_binary(&facts.storage)
+        || (facts.distinct == 0 && facts.top_values.is_empty())
+    {
+        return Vec::new();
+    }
+    let shade = semantic(frame.mode.is_dark()).column_shading;
+    let bar = egui::Rect::from_center_size(plot.center(), egui::vec2(plot.width(), RUG_HEIGHT));
+    #[allow(clippy::cast_precision_loss)]
+    let share = |n: u64, of: u64| -> f32 {
+        if of == 0 {
+            0.0
+        } else {
+            (n as f32 / of as f32).clamp(0.0, 1.0)
+        }
+    };
+    let part = |from: f32, to: f32| {
+        egui::Rect::from_min_max(
+            egui::pos2(bar.left() + bar.width() * from, bar.top()),
+            egui::pos2(bar.left() + bar.width() * to, bar.bottom()),
+        )
+    };
+    let min_share = 1.0 / bar.width().max(1.0);
+    let is_constant = facts.distinct == 1
+        || (facts.top_values.len() == 1 && facts.top_values[0].count == non_null);
+    if is_constant {
+        let constant_val = facts
+            .top_values
+            .first()
+            .map(|t| t.value.as_str())
+            .or(facts.min.as_deref());
+        let fill = if constant_val.is_some_and(is_known_sentinel) {
+            chrome::colour(shade.sentinel_fill)
+        } else {
+            chrome::colour(shade.categorical_bar_fill)
+        };
+        painter.rect_filled(bar, 0.0, fill);
+        return vec![CategoryBarDrawn {
+            rect: bar,
+            fill,
+            kind: CategoryBarKind::Constant,
+        }];
+    }
+    if let Some(top) = facts
+        .top_values
+        .first()
+        .filter(|t| t.count > 1 && t.count.saturating_mul(TOP_SHARE_FROM) >= facts.rows)
+    {
+        let lead = share(top.count, facts.rows).max(min_share);
+        let kept = share(non_null, facts.rows).max(lead);
+        let lead_fill = if is_known_sentinel(&top.value) {
+            chrome::colour(shade.sentinel_fill)
+        } else {
+            chrome::colour(shade.text_accent)
+        };
+        let lead_rect = part(0.0, lead);
+        painter.rect_filled(lead_rect, 0.0, lead_fill);
+        let mut out = vec![CategoryBarDrawn {
+            rect: lead_rect,
+            fill: lead_fill,
+            kind: CategoryBarKind::TopValue,
+        }];
+        if kept > lead {
+            let rest_fill = chrome::colour(shade.categorical_bar_fill);
+            let rest_rect = part(lead, kept);
+            painter.rect_filled(rest_rect, 0.0, rest_fill);
+            out.push(CategoryBarDrawn {
+                rect: rest_rect,
+                fill: rest_fill,
+                kind: CategoryBarKind::Remainder,
+            });
+        }
+        return out;
+    }
+    painter.line_segment(
+        [bar.left_bottom(), bar.right_bottom()],
+        egui::Stroke::new(control::HAIRLINE, frame.separator),
+    );
+    let fill_share = share(facts.distinct.min(non_null), non_null).max(min_share);
+    let fill_colour = chrome::colour(shade.categorical_bar_fill);
+    let fill_rect = part(0.0, fill_share);
+    painter.rect_filled(fill_rect, 0.0, fill_colour);
+    vec![CategoryBarDrawn {
+        rect: fill_rect,
+        fill: fill_colour,
+        kind: CategoryBarKind::Cardinality,
+    }]
+}
+
+/// Paint a 24-bin temporal distribution in `plot` using the temporal column
+/// shading accent ink on a hairline baseline.
+fn draw_temporal_bars(
+    painter: &egui::Painter,
+    plot: egui::Rect,
+    bins: &[u64],
+    frame: &ColumnHeaderFrame,
+) -> Vec<egui::Rect> {
+    let peak = bins.iter().copied().max().unwrap_or(0);
+    if peak == 0 || plot.width() <= 0.0 || bins.is_empty() {
+        return Vec::new();
+    }
+    let shade = semantic(frame.mode.is_dark()).column_shading;
+    let ink = chrome::colour(shade.temporal_accent);
+    let band = egui::Rect::from_center_size(
+        plot.center(),
+        egui::vec2(plot.width(), plot.height().min(RUG_HEIGHT)),
+    );
+    painter.line_segment(
+        [band.left_bottom(), band.right_bottom()],
+        egui::Stroke::new(control::HAIRLINE, frame.separator),
+    );
+    #[allow(clippy::cast_precision_loss)]
+    let width = band.width() / bins.len() as f32;
+    #[allow(clippy::cast_precision_loss)]
+    let peak_f = peak as f32;
+    let mut out = Vec::with_capacity(bins.len());
+    for (i, &count) in bins.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let left = (i as f32).mul_add(width, band.left());
+        let h = if count == 0 {
+            0.0
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            let scaled = band.height() * (count as f32 / peak_f);
+            scaled.max(1.0)
+        };
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(left, band.bottom() - h),
+            egui::pos2((left + width - 0.5).max(left + 0.5), band.bottom()),
+        );
+        if count > 0 {
+            painter.rect_filled(rect, 0.0, ink);
+        }
+        out.push(rect);
+    }
+    out
 }
 
 /// The bar distribution: one bar per distinct value where there are few
@@ -1449,6 +1767,10 @@ mod tests {
                 max: 1.0,
                 distribution: brightfield_engine::Distribution::Bins(Vec::new()),
             }),
+            distinct,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
             title: None,
             icon: None,
             representation: crate::representation::Representation::default(),
@@ -1859,6 +2181,10 @@ mod tests {
             min: None,
             max: None,
             moments: None,
+            distinct: 0,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
             title: None,
             icon: None,
             representation: crate::representation::Representation::default(),

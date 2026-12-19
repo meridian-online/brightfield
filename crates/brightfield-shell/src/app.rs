@@ -480,6 +480,9 @@ pub struct ChartDoc {
     /// The derive-by-example session currently open in the inspector's
     /// Operation section ([`Self::making_by_example`]).
     making_by_example: Option<crate::by_example::MakingByExample>,
+    /// The `op:` operator step form currently open in the inspector's
+    /// Operation section ([`Self::making_operator`]).
+    making_operator: Option<crate::operator_form::MakingOperator>,
     /// What a column header's parts and the operations' in-place field did
     /// and drew ([`crate::operation_ui::header`]).
     pub(crate) header: crate::operation_ui::header::HeaderState,
@@ -895,6 +898,7 @@ impl ChartDoc {
             making: None,
             making_check: None,
             making_by_example: None,
+            making_operator: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,
@@ -1006,6 +1010,7 @@ impl ChartDoc {
             making: None,
             making_check: None,
             making_by_example: None,
+            making_operator: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,
@@ -1534,6 +1539,76 @@ impl ChartDoc {
         };
     }
 
+    /// Whether this document holds a live auto-generated hero chart that can
+    /// render inside the Column Explorer's pinned mini-map card.
+    #[must_use]
+    pub fn has_auto_hero(&self) -> bool {
+        self.is_live() && !self.is_empty() && self.supports_plot_placements()
+    }
+
+    /// Compose the hero plot at mini-card dimensions (`width` × `height`
+    /// logical points) with axes, titles, legends, and dense-region overlays
+    /// stripped while preserving data marks and geographic backdrops.
+    ///
+    /// Returns `true` when the picture was re-composed. Automatically bypassed
+    /// when the document has no live auto-chart or already matches the
+    /// requested mini dimensions.
+    pub fn compose_hero_mini(&mut self, width: f32, height: f32) -> bool {
+        self.compose_hero_mini_in(width, height, self.composed.mode)
+    }
+
+    /// [`Self::compose_hero_mini`] resolving scene ink for `mode` in the same
+    /// composition pass so a dark window composes once on its first Grid frame.
+    pub(crate) fn compose_hero_mini_in(&mut self, width: f32, height: f32, mode: Mode) -> bool {
+        /// Smallest mini-card axis dimension accepted before composing,
+        /// deliberately below [`MIN_CHART_EXTENT`] so the ~125 pt preview
+        /// height stays compact (`mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line`).
+        const MIN_MINI_EXTENT: f32 = 48.0;
+
+        #[cfg(feature = "bench-hooks")]
+        if self.bench_focused_tile.is_some() {
+            return false;
+        }
+        if !self.has_auto_hero() {
+            return false;
+        }
+        let box_ = SpecRect::new(
+            0.0,
+            0.0,
+            f64::from(width.floor().max(MIN_MINI_EXTENT)),
+            f64::from(height.floor().max(MIN_MINI_EXTENT)),
+        );
+        let plots = self.live.as_ref().map_or_else(
+            || self.tile_columns.len(),
+            |live| brightfield_spec::layout::collect_plot_nodes(live.spec()).len(),
+        );
+        let placements = Some(crate::pipeline::mini_hero_placements(plots));
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        let mode_changed = live.set_mode(mode);
+        let placements_changed = live.set_plot_placements(placements.clone());
+        let viewport_changed = live.set_viewport(box_);
+        self.plot_placements = placements;
+        if !mode_changed && !placements_changed && !viewport_changed {
+            return false;
+        }
+        self.activity.begin(Activity::EngineQuery);
+        let presented = live.present();
+        self.activity.end(Activity::EngineQuery);
+        match presented {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
+                false
+            }
+        }
+    }
+
     /// Benchmark hook focusing a single plot tile (`Some(index)`) or restoring
     /// the page's own layout (`None`) and recomposing immediately
     /// (`bench_focus_tile_switches_between_single_tile_and_all_tiles`). The
@@ -1727,6 +1802,14 @@ impl ChartDoc {
     #[must_use]
     pub fn catalogue(&self) -> Option<&brightfield_engine::semantic::SchemaCatalogue> {
         self.catalogue.as_deref()
+    }
+
+    /// Cheap shared handle to the cached FineType schema catalogue.
+    #[must_use]
+    pub(crate) fn catalogue_arc(
+        &self,
+    ) -> Option<std::sync::Arc<brightfield_engine::semantic::SchemaCatalogue>> {
+        self.catalogue.clone()
     }
 
     /// What each tile is of, in plot order.

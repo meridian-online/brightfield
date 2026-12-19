@@ -219,14 +219,20 @@ fn default_app_body(ui: &mut egui::Ui) -> Option<bool> {
     );
     ui.add_space(gap);
     ui.horizontal(|ui| {
-        let make = ui
-            .button(crate::preferences::MAKE_DEFAULT)
-            .on_hover_text("macOS shows its own confirmation for each kind")
-            .clicked();
-        let not_now = ui.button(DEFAULT_APP_NOT_NOW).clicked();
-        if make {
+        ui.spacing_mut().item_spacing.x = ui.tokens().control_gap;
+        let make = meridian_egui::button(
+            ui,
+            meridian_egui::Button::new(crate::preferences::MAKE_DEFAULT)
+                .weight(meridian_egui::Weight::Primary),
+        );
+        let make_clicked = make.clicked;
+        make.response
+            .on_hover_text("macOS shows its own confirmation for each kind");
+        let not_now_clicked =
+            meridian_egui::button(ui, meridian_egui::Button::new(DEFAULT_APP_NOT_NOW)).clicked;
+        if make_clicked {
             Some(true)
-        } else if not_now {
+        } else if not_now_clicked {
             Some(false)
         } else {
             None
@@ -404,6 +410,9 @@ impl MeridianApp {
     /// commands [`crate::menu_bar::Sheet::stops`] leaves live.
     pub(super) fn sheet(&self) -> crate::menu_bar::Sheet {
         use crate::menu_bar::Sheet;
+        if self.folder_panel_active() {
+            return Sheet::Up;
+        }
         match self.overlay {
             None
             | Some(
@@ -1055,10 +1064,16 @@ impl MeridianApp {
                 close = dismissed;
             }
             Overlay::DefaultApp => {
-                // Enter is Make Brightfield the default, read before the card draws so no button
-                // takes the press as well; Esc and a click on the backdrop are Not now.
-                let enter =
-                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                // Enter is Make Brightfield the default and Esc is Not now, both read before the
+                // card draws so no button takes Enter and Esc dismisses immediately even on the
+                // modal's opening frame or while a hover popup is open; a click on the backdrop is
+                // also Not now.
+                let (enter, esc) = ctx.input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                    )
+                });
                 let chrome = ModalChrome::new()
                     .title("Make Brightfield the default app?")
                     .enter_hint("make it the default")
@@ -1068,7 +1083,7 @@ impl MeridianApp {
                     ModalLayer::show(ctx, "bf-overlay-default-app", &chrome, default_app_body);
                 default_app_answer = if enter || shown.inner == Some(true) {
                     Some(crate::default_app::Answer::Accepted)
-                } else if shown.inner == Some(false) || shown.dismissed {
+                } else if esc || shown.inner == Some(false) || shown.dismissed {
                     Some(crate::default_app::Answer::Declined)
                 } else {
                     None

@@ -15,6 +15,7 @@ use brightfield_protocol::graph::AssetId;
 use brightfield_workbench::chrome;
 use meridian_design::{control, semantic, spacing, typography};
 
+use crate::app::ChartDoc;
 use crate::column_explorer::{
     draw_column_explorer, explorer_columns, ColumnExplorerDrawn, ColumnExplorerState,
     ExplorerAction, ExplorerInput, RebinState,
@@ -25,6 +26,10 @@ use crate::design::Mode;
 use crate::explorer_rebin::{
     ExplorerRebins, RebinFrom, SessionRows, NO_CONNECTION_HELD, NO_CONNECTION_PREVIEW,
     NO_CONNECTION_STATEMENT,
+};
+use crate::mini_map_card::{
+    budgeted_card_height, draw_mini_map_card, hero_card_title, preview_size_for_card,
+    MiniMapCardAction, MiniMapCardDrawn, MiniMapCardInput, MiniMapCardState,
 };
 use crate::typed_sql::{TypedProfile, TypedSource};
 
@@ -176,6 +181,12 @@ pub(super) struct ExplorerRail {
     typed_answer: Option<(Arc<[crate::one_step::ColumnFacts]>, u64)>,
     /// The open cards' `log` and `symlog` pictures, read on a worker.
     pub(super) rebins: ExplorerRebins,
+    /// Session-scoped collapse state for the pinned auto-chart mini-map card.
+    pub(super) mini_map: MiniMapCardState,
+    /// What the pinned auto-chart mini-map card drew on the last frame; `None`
+    /// when hidden (Split/Chart auto-hide, no auto-chart, Inspector tab, or
+    /// collapsed rail).
+    pub(super) mini_map_drawn: Option<MiniMapCardDrawn>,
 }
 
 impl ExplorerRail {
@@ -320,6 +331,21 @@ impl MeridianApp {
     #[must_use]
     pub fn column_explorer_state(&self) -> &ColumnExplorerState {
         &self.explorer.state
+    }
+
+    /// Session state of the pinned auto-chart mini-map card at the top of the
+    /// `Columns` tab.
+    #[must_use]
+    pub const fn mini_map_card_state(&self) -> MiniMapCardState {
+        self.explorer.mini_map
+    }
+
+    /// What the pinned auto-chart mini-map card drew on the last frame, or
+    /// `None` when hidden (Split/Chart auto-hide, no auto-chart, Inspector tab,
+    /// or collapsed rail).
+    #[must_use]
+    pub fn mini_map_card_drawn(&self) -> Option<&MiniMapCardDrawn> {
+        self.explorer.mini_map_drawn.as_ref()
     }
 
     /// The open cards' `log` and `symlog` pictures: those kept, the read
@@ -605,9 +631,10 @@ impl MeridianApp {
         self.explorer.rebins.begin_frame();
     }
 
-    /// Act on what the reader asked of the explorer: a row's click selects
-    /// its column, without leaving the tab.
-    pub(super) fn take_explorer_action(&mut self, action: ExplorerAction) {
+    /// Act on what the reader asked of the explorer: selecting a column row,
+    /// collapsing or expanding the pinned mini-map card, or expanding the
+    /// mini-map into Split (or Chart) view.
+    pub(super) fn take_explorer_action(&mut self, ctx: &egui::Context, action: ExplorerAction) {
         match action {
             ExplorerAction::SelectColumn(column) => {
                 if self.protocol.doc.model.holds_column(&column) {
@@ -616,30 +643,74 @@ impl MeridianApp {
                     self.charts.doc.select_column(&column);
                 }
             }
+            ExplorerAction::ToggleMiniMapCollapsed => {
+                self.explorer.mini_map.collapsed = !self.explorer.mini_map.collapsed;
+            }
+            ExplorerAction::ExpandMiniMap => {
+                let dispatch = self.dispatch_context();
+                if self.canvas_splits() {
+                    if self.split_canvas(ctx) {
+                        self.teach_for_verb(
+                            ctx,
+                            brightfield_keys::activity::SPLIT_CANVAS,
+                            dispatch,
+                        );
+                    }
+                } else if self.perform_activity(ctx, brightfield_keys::activity::SHOW_CHART) {
+                    self.teach_for_verb(ctx, brightfield_keys::activity::SHOW_CHART, dispatch);
+                }
+            }
         }
     }
+}
+
+/// Parameters for drawing the pinned auto-chart mini-map card above the Column
+/// Explorer when the canvas does not already show the hero chart.
+pub(super) struct MiniMapDraw<'a> {
+    pub(super) doc: &'a mut ChartDoc,
+    pub(super) state: MiniMapCardState,
+    pub(super) expand_opens_split: bool,
 }
 
 /// What the Columns tab drew.
 pub(super) struct ColumnsTabDrawn {
     /// The explorer, where it was drawn.
     pub(super) explorer: Option<ColumnExplorerDrawn>,
+    /// The pinned auto-chart mini-map card, where it was drawn.
+    pub(super) mini_map: Option<MiniMapCardDrawn>,
+    /// Action triggered by either the mini-map card or the explorer rows.
+    pub(super) action: Option<ExplorerAction>,
     /// The line drawn over or in place of it.
     pub(super) said: Option<String>,
 }
 
-/// Draw the Columns tab into `body`: a line over the explorer where the feed
-/// owes one, and the explorer; or the reading line or empty state in its
-/// place.
+/// Inputs for drawing the `Columns` tab body (pinned mini-map card, optional
+/// notice line, and the Column Explorer list).
+pub(super) struct ColumnsTabInputs<'a> {
+    pub(super) feed: &'a ExplorerFeed,
+    pub(super) catalogue: Option<&'a SchemaCatalogue>,
+    pub(super) state: &'a mut ColumnExplorerState,
+    pub(super) rebins: &'a ExplorerRebins,
+    pub(super) mini_map: Option<MiniMapDraw<'a>>,
+    pub(super) mode: Mode,
+}
+
+/// Draw the Columns tab into `body`: an optional pinned auto-chart mini-map
+/// card, a notice line where the feed owes one, and the explorer; or the
+/// reading line or empty state in its place.
 pub(super) fn draw_columns_tab(
     ui: &mut egui::Ui,
     body: egui::Rect,
-    feed: &ExplorerFeed,
-    catalogue: Option<&SchemaCatalogue>,
-    state: &mut ColumnExplorerState,
-    rebins: &ExplorerRebins,
-    mode: Mode,
+    inputs: ColumnsTabInputs<'_>,
 ) -> ColumnsTabDrawn {
+    let ColumnsTabInputs {
+        feed,
+        catalogue,
+        state,
+        rebins,
+        mini_map,
+        mode,
+    } = inputs;
     let sem = semantic(mode.is_dark());
     let ground = if mode.is_dark() {
         meridian_design::chrome::INK_DARK.page
@@ -653,15 +724,67 @@ pub(super) fn draw_columns_tab(
             notice,
             rebin,
         } => {
-            let area = match notice {
-                Some(notice) => {
-                    let band_h = control::HEIGHT_MD.min(body.height().max(0.0));
-                    let band =
-                        egui::Rect::from_min_size(body.min, egui::vec2(body.width(), band_h));
-                    draw_notice(ui, band, notice, mode);
-                    egui::Rect::from_min_max(egui::pos2(body.left(), band.bottom()), body.max)
+            let mut mini_drawn = None;
+            let mut mini_action = None;
+            let below_mini = match mini_map {
+                Some(MiniMapDraw {
+                    doc,
+                    state: card_state,
+                    expand_opens_split,
+                }) => {
+                    let h = budgeted_card_height(card_state.collapsed, body.height());
+                    let card_rect =
+                        egui::Rect::from_min_size(body.min, egui::vec2(body.width(), h));
+                    let texture = if !card_state.collapsed {
+                        if let Some(size) =
+                            preview_size_for_card(card_rect.width(), card_rect.height())
+                        {
+                            doc.compose_hero_mini_in(size.x, size.y, mode);
+                            doc.present(ui.ctx().pixels_per_point(), mode);
+                            doc.canvas_texture()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let title = hero_card_title(doc);
+                    let input = MiniMapCardInput {
+                        title: &title,
+                        texture,
+                        expand_opens_split,
+                        mode,
+                    };
+                    let (drawn_card, card_act) =
+                        draw_mini_map_card(ui, card_rect, &input, &card_state);
+                    mini_drawn = Some(drawn_card);
+                    mini_action = card_act.map(|act| match act {
+                        MiniMapCardAction::ToggleCollapsed => {
+                            ExplorerAction::ToggleMiniMapCollapsed
+                        }
+                        MiniMapCardAction::Expand => ExplorerAction::ExpandMiniMap,
+                    });
+                    egui::Rect::from_min_max(
+                        egui::pos2(body.left(), card_rect.bottom().min(body.bottom())),
+                        body.max,
+                    )
                 }
                 None => body,
+            };
+            let area = match notice {
+                Some(notice) => {
+                    let band_h = control::HEIGHT_MD.min(below_mini.height().max(0.0));
+                    let band = egui::Rect::from_min_size(
+                        below_mini.min,
+                        egui::vec2(below_mini.width(), band_h),
+                    );
+                    draw_notice(ui, band, notice, mode);
+                    egui::Rect::from_min_max(
+                        egui::pos2(below_mini.left(), band.bottom()),
+                        below_mini.max,
+                    )
+                }
+                None => below_mini,
             };
             let columns = explorer_columns(profiles, facts, catalogue);
             let rebin_of = |name: &str, scale| {
@@ -678,8 +801,11 @@ pub(super) fn draw_columns_tab(
                 rebin_of: &rebin_of,
             };
             let drawn = draw_column_explorer(ui, area, &input, state);
+            let action = mini_action.or_else(|| drawn.action.clone());
             ColumnsTabDrawn {
                 explorer: Some(drawn),
+                mini_map: mini_drawn,
+                action,
                 said: notice.map(str::to_owned),
             }
         }
@@ -687,6 +813,8 @@ pub(super) fn draw_columns_tab(
         // it would be the rail's ground alone.
         ExplorerFeed::Counted(_) => ColumnsTabDrawn {
             explorer: None,
+            mini_map: None,
+            action: None,
             said: None,
         },
         ExplorerFeed::Reading(line) => {
@@ -708,6 +836,8 @@ pub(super) fn draw_columns_tab(
             }
             ColumnsTabDrawn {
                 explorer: None,
+                mini_map: None,
+                action: None,
                 said: Some(line.clone()),
             }
         }
@@ -732,6 +862,8 @@ pub(super) fn draw_columns_tab(
             chrome::empty_state(&mut inside, &empty, mode);
             ColumnsTabDrawn {
                 explorer: None,
+                mini_map: None,
+                action: None,
                 said: Some(headline.clone()),
             }
         }

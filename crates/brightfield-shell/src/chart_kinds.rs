@@ -504,6 +504,17 @@ pub fn scatter_tile(x: &str, y: &str, indent: usize) -> String {
     let _ = writeln!(out, "{pad}  yLabel: {yq}");
     let _ = writeln!(out, "{pad}  width: {}", crate::dashboard::TILE_WIDTH);
     let _ = writeln!(out, "{pad}  height: {}", crate::dashboard::TILE_HEIGHT);
+    // A new scatter starts with its regions off. Two measures are not a map:
+    // the outlines a density finds over them read as stair-step polygons laid
+    // over the dots, where the reader asked to see the dots. The plot keeps
+    // its switch, so the regions are one click away and the switch removes
+    // the attribute when it turns them on.
+    let _ = writeln!(
+        out,
+        "{pad}  {}: {}",
+        brightfield_spec::parse::REGIONS_KEY,
+        brightfield_spec::parse::REGIONS_OFF
+    );
     out
 }
 
@@ -824,7 +835,10 @@ fn choropleth() -> ChartKind<String> {
 /// selection, Antarctica left out of it too by the same filter on the join's
 /// key, which Brightfield's lowering applies to the shapes as well. The layer
 /// is filled by a count, or by the sum of `measure` when one is given, with a
-/// tip, and a `select: toggle` into `SELECTION`.
+/// tip, and a `select: toggle` into `SELECTION`. A `legend: color` names what
+/// the fill's shades stand for, and the plot's `title` says what is counted or
+/// summed per country ([`choropleth_title`]), so the map on the canvas and the
+/// picture Share hands over both read without the shelf beside them.
 ///
 /// The block writes no attribute of Brightfield's own, but only Brightfield
 /// draws it: the joined table holds each row's code and not its outline, which
@@ -860,10 +874,26 @@ pub fn choropleth_block(join: &crate::boundaries::CountryJoin, measure: Option<&
     let _ = writeln!(out, "      tip: true");
     let _ = writeln!(out, "    - select: toggle");
     let _ = writeln!(out, "      as: ${SELECTION}");
+    let _ = writeln!(out, "    - legend: color");
+    let _ = writeln!(
+        out,
+        "    title: {}",
+        yaml_quoted(&choropleth_title(measure))
+    );
     let _ = writeln!(out, "    colorScheme: {CHOROPLETH_SCHEME}");
     let _ = writeln!(out, "    colorScale: linear");
     let _ = writeln!(out, "    projectionType: {POINT_MAP_PROJECTION}");
     out
+}
+
+/// The heading a choropleth's plot is written with: the measure it sums per
+/// country, or the rows it counts when it sums none.
+#[must_use]
+pub fn choropleth_title(measure: Option<&str>) -> String {
+    measure.map_or_else(
+        || "Rows by country".to_owned(),
+        |measure| format!("{measure} by country"),
+    )
 }
 
 /// A choropleth offered for a table: the column it fills the countries from,

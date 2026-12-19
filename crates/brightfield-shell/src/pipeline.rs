@@ -55,7 +55,7 @@ use compose::{
 pub use handles::{
     units_per_pixel, AxisHit, AxisPart, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
 };
-pub(crate) use live::{hero_placements, opening_placements};
+pub(crate) use live::{hero_placements, mini_hero_placements, opening_placements};
 pub use live::{
     view_extent_of, LiveDashboard, PlotPins, PlotPlacement, UnsampledDashboard, ViewExtents,
 };

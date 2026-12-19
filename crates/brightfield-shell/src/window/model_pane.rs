@@ -665,8 +665,10 @@ impl MeridianApp {
             spine: None,
             join_warnings: std::collections::BTreeMap::new(),
         });
+        // The canvas shows the model, so the ribbon shows the Model stage's commands rather
+        // than Shape's, which a model with no grid open cannot take.
         self.ribbon
-            .select_stage(brightfield_keys::ribbon::Stage::Model);
+            .show_stage(brightfield_keys::ribbon::Stage::Model);
         self.discard_replaced_staged(prev_staged);
         self.remember_own_protocol(&dir, false);
         if record_open {
@@ -751,6 +753,8 @@ impl MeridianApp {
             self.canvas_holds.clone(),
         );
         self.join_workbench.worker.drain_dir(&dir);
+        // A reload is no new open: the ribbon keeps the tab the analyst left it on.
+        let ribbon = self.ribbon;
         let reloaded = match crate::own_files::reload_multi_table(&dir, &runner) {
             Ok(reloaded) => reloaded,
             Err(e) => {
@@ -832,6 +836,7 @@ impl MeridianApp {
                 self.settled_canvas = self.canvas_holds.clone();
             }
         }
+        self.ribbon = ribbon;
         self.collapsed = preserved_chrome.0;
         self.spine_width = preserved_chrome.1;
         self.inspector_open = preserved_chrome.2;
@@ -1095,8 +1100,8 @@ impl MeridianApp {
                 opened.protocol.dir.clone_from(&model.doc.protocol.dir);
                 opened.protocol.model_grid = Some(crate::one_step::ModelGrid::Table);
                 // The chart saved for these rows, when one was, from the file a Save writes. One
-                // that will not be read does not keep the rows from opening: they open on their
-                // generated dashboard, and a warning names the file. The document remembers it was
+                // that will not be read does not keep the rows from opening: they open on their grid,
+                // with their generated chart under Chart, and a warning names the file. The document remembers it was
                 // not adopted, so a Save replaces it with what is shown, keeping its text as a
                 // version, and nothing is placed into it.
                 let chart = opened.protocol.chart_file();
@@ -1125,6 +1130,18 @@ impl MeridianApp {
                     boot.opening = super::OpeningSurface::AuthoredDashboard;
                 }
                 self.adopt_boot(boot);
+                // The rows open in the grid, as the status band and the crumbs name them, with
+                // the generated chart a press of Chart away. A chart saved for them is what the
+                // analyst last made of them, and opens instead.
+                if !has_saved_chart {
+                    if let Some(node) = self.protocol.doc.model.table().cloned() {
+                        self.canvas_holds = super::CanvasHolds::View {
+                            node,
+                            view: crate::protocol::NodeView::Grid,
+                        };
+                        self.settled_canvas = self.canvas_holds.clone();
+                    }
+                }
                 let id = remembered_id(
                     &model
                         .doc
@@ -1147,8 +1164,8 @@ impl MeridianApp {
                                 "The saved chart for these rows could not be read",
                             )
                             .body(format!(
-                                "{} could not be read, so these rows show their generated \
-                                 dashboard. Saving replaces it; the old chart is kept in \
+                                "{} could not be read, so these rows open on their grid, \
+                                 with their generated chart under Chart. Saving replaces it; the old chart is kept in \
                                  Versions. {e}",
                                 tried.display()
                             )),
@@ -1223,7 +1240,7 @@ impl MeridianApp {
         model.doc.forget_raster();
         self.model = Some(model);
         self.ribbon
-            .select_stage(brightfield_keys::ribbon::Stage::Model);
+            .show_stage(brightfield_keys::ribbon::Stage::Model);
         true
     }
 

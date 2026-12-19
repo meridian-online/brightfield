@@ -301,6 +301,10 @@ pub enum ExplorerAction {
     /// A row was clicked, or toggled from the keyboard: the column it names
     /// becomes the window's selected column.
     SelectColumn(String),
+    /// The pinned auto-chart mini-map preview or `Expand ↗` control was clicked.
+    ExpandMiniMap,
+    /// The pinned auto-chart mini-map card's collapse chevron was clicked.
+    ToggleMiniMapCollapsed,
 }
 
 /// Everything one frame of the explorer drew, in window space.
@@ -1813,6 +1817,10 @@ mod tests {
             min: None,
             max: None,
             moments: None,
+            distinct: 0,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
             title: Some("Amount".to_owned()),
             icon: None,
             representation: Representation {
@@ -1855,6 +1863,10 @@ mod tests {
             min: None,
             max: None,
             moments: None,
+            distinct: 0,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
             title: None,
             icon: None,
             representation: Representation::default(),

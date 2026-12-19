@@ -35,7 +35,13 @@ The ribbon's Publish tab lists `share`, the two picture verbs, the two rows verb
 
 ## The picture
 
-The picture rows are the chart-picture verbs that were there before Share, unchanged: the plot under the pointer, or the first plot. Copy confirms with a toast. `early-access-publish` ("Keep it published") opens the early-access page with `want=publish`.
+The picture rows are the chart-picture verbs that were there before Share: the plot under the pointer, or the first plot, drawn as the headless export draws it with its legend beside or under it (`chart_picture::render_plot`). Copy confirms with a toast, and so does a saved picture ("Exported <name>.png").
+
+- **The name it is offered under.** The save panel opens in the Protocol's `exports/` folder with the chart's own name, the one Rename chart shows: a draft's name, or the stem of the saved chart's or dashboard's file (`MeridianApp::chart_name_on_canvas`). A panel opened from its tile offers the panel's file name, and the table's generated dashboard, which has no name of its own, offers its title. With neither, it offers `chart`.
+- **The panel opens once the menu has gone.** The save panel blocks the window, so whatever is on the screen when it opens stays there behind it. The Share menu closes in the frame its row is picked, but that frame was drawn with the menu open, so the panel waits two frames (`SAVE_DIALOG_WAIT_FRAMES`) and opens over a window that no longer shows the menu. The rows' save panel waits the same way.
+- **A map's picture leaves out the pane's empty space.** A map keeps its shape, so in a box taller than it needs, such as a portrait pane beside the grid, it is drawn centred with empty space above and below it. Its picture closes each run of empty rows outside the rows the map spans (`legend::map_span`) up to 12 points (`chart_picture::MAP_PICTURE_GAP`), so what is handed over is the heading, the map and its legend at the map's own shape. Rows inside the map, such as the sea between two coasts, are never closed. `tests/choropleth_pick.rs` (`a_named_maps_picture_has_its_title_and_legend_and_not_the_panes_empty_space`) holds the name, the heading, the legend and the shape.
+
+`early-access-publish` ("Keep it published") opens the early-access page with `want=publish`.
 
 ## The rows
 

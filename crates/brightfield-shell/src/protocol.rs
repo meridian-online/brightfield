@@ -819,6 +819,10 @@ pub struct ProtocolDoc {
     /// The candidate table whose row was clicked this frame, while the spine
     /// picks. Taken by the window, which holds the pick.
     spine_pick_click: Option<String>,
+    /// Whether the spine's last click took the table under the pick's cursor.
+    /// The second press of a double click lands on the spine once the pick has
+    /// closed, and is ignored rather than opening the taken table's rows.
+    pub spine_pick_took_on_click: bool,
     /// **What the canvas returns to** when the graph gives it back — a view of
     /// a node, whose chip draws filled in the node's foot on the graph, or the
     /// dashboard, which has no chip to fill.
@@ -1349,6 +1353,7 @@ impl ProtocolDoc {
             spine_ask: None,
             spine_pick: None,
             spine_pick_click: None,
+            spine_pick_took_on_click: false,
             returns_to: None,
             canvas_chips: Vec::new(),
             step_values: None,
@@ -1385,6 +1390,7 @@ impl ProtocolDoc {
             spine_ask: None,
             spine_pick: None,
             spine_pick_click: None,
+            spine_pick_took_on_click: false,
             returns_to: None,
             canvas_chips: Vec::new(),
             step_values: None,

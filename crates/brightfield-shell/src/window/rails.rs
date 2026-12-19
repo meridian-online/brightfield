@@ -834,6 +834,7 @@ impl MeridianApp {
             })
             || self.charts.doc.making_check().is_some()
             || self.charts.doc.making_by_example().is_some()
+            || self.charts.doc.making_operator().is_some()
             || self.charts.inspector_retype.picker().is_some()
     }
 

@@ -8,7 +8,30 @@ The grid pane always draws the table's rows under the column header band: compac
 
 The header keeps room at its trailing end for what it draws there, such as the quarantine badge, and what leads the header gives way to it: the crumbs, or the plain title when there are none (`Grid · <step>` while the grid previews a typed statement), are cut short with an ellipsis before that room, keeping at least a readable stub. `a_long_plain_title_is_cut_short_of_the_trailing_reserve` (workbench) and `the_typed_grid_title_stays_clear_of_the_next_control_in_a_narrow_window` (shell, which holds the title clear of the column count the header draws after it, or sees the count left out) hold it.
 
+Under `ColumnWidths::Natural`, each column sizes to the wider of its header and its held values between `min_column_width()` and `NATURAL_MAX_COLUMN_WIDTH` (240 points), truncating overflowing text cells with an ellipsis so one long free-text column cannot absorb a widened grid pane instead of revealing adjacent columns; dragging a header edge still resizes any column up to `MAX_COLUMN_WIDTH` (480 points). The trailing `N of M columns` readout counts columns drawn whole inside the viewport clip or exposing at least half of their width and at least `min_column_width()` (`TableDrawn::on_screen`, `TableDrawn::header_cell_visible`), ignoring heavily clipped stubs and bare leading-margin slivers, never reporting `0 of M` while any column slice is drawn, and omitting the readout once all columns of the table are visible (`tests/grid_widen.rs`).
+
 A layout file written when the grid had other layouts still loads: `grid_layout: list`, `charts` or `columns` opens on rows, a saved `grid_scale` is ignored, and a `grid_sort.field` of `median`, `range` or a word this build does not know reads as source order (`docs/column-explorer.md`, "What it replaced").
+
+## Layered column shading
+
+Every grid column resolves its colours from `meridian_design`'s `ColumnShading` semantic tokens (`grid_shading.rs`, wired into `data_grid.rs` and `column_header.rs`), clearing 4.5:1 text contrast in both Light and Dark modes with zero raw colour literals:
+
+- **Storage-type cell ink (`CellInk`)**: numeric columns draw in `numeric_ink`, text and boolean columns in `text_ink`, temporal columns in `temporal_ink`, and untyped or nested columns in neutral `text.primary`. SQL `NULL` renders in muted italic (`CellInk::Muted`), while known literal missing-value tokens (`\N`, `NA`, `N/A`, `NULL`, `null`, `None`, `NaN`) render in monospace `sentinel_ink` inside a rounded `sentinel_fill` pill (`is_known_sentinel`) without changing underlying values.
+- **Resting vertical column washes and top accent rules**: numeric, text and temporal columns carry faint resting vertical background washes (`numeric_wash`, `text_wash`, `temporal_wash`) paired with a 2-point header top accent rule (`numeric_accent`, `text_accent`, `temporal_accent`). Odd (striped) rows flatten a subtle `rows.hover_background` tint over the column wash (`resolve_column_wash_for_row`) so zebra striping stays visible while row selection, hover and cursor row highlights remain intact. Synthetic chrome tables without a storage type (such as the Steps sheet) resolve to `ColumnTypeFamily::Other` and stay neutral.
+- **Active role overrides (`ColumnRoleWash`)**: columns targeted by an active grid `where` condition (`Filtered`) or an open operation form (`Source`) override resting washes with `source_wash` and header `source_bar`. Newly derived or transformed columns in a draft operation preview (`Preview`) override resting washes with `preview_wash` and header `preview_bar`.
+- **Invalid cell tints**: cells failing their column's FineType JSON Schema constraint (checked via `CellValidatorCache` only on columns whose profile reports `invalid > 0`, normalising Arrow timestamp spellings to DuckDB's `CAST(... AS VARCHAR)` form and matching string enums case-insensitively, or via `CellText::invalid`) paint `invalid_wash` over their resting wash.
+
+## Compact categorical and temporal headers
+
+In `GridDensity::Compact` (and `Full` where a column has no numeric moments), populated non-numeric columns draw a distribution picture and summary in place of a blank box, matching the Column Explorer rail:
+
+- **Constant 1-value columns**: full-width `categorical_bar_fill` (or `sentinel_fill` for a constant sentinel) bar with a `1 const` summary.
+- **Dominant categories**: when the leading value repeats (`count > 1`) and holds at least 5% of rows, a stacked proportion bar draws the leading share in `sentinel_fill` (if sentinel) or `text_accent` beside the remaining non-null share in `categorical_bar_fill`, with a `<value> <share>` summary.
+- **High-cardinality text**: a cardinality proportion bar (`distinct / non_null`) in `categorical_bar_fill` over a hairline baseline, with `<N> distinct`.
+- **Temporal columns**: a 24-bin histogram from `TemporalDistribution` in `temporal_accent` over a hairline baseline.
+- **All-null, empty and nested/binary columns**: draw no bar rather than fabricating one.
+
+`tests/grid_column_shading.rs` holds storage-type inks, muted italic `NULL`, sentinel pills, role wash overrides, invalid cell tints and compact categorical headers in both themes, and `tests/text_ink_frame.rs` holds zero text collisions across the grid headers.
 
 ## Stored values in place of formatted ones
 

@@ -1045,9 +1045,11 @@ pub struct MeridianApp {
     /// The operation being made, on the window's side: its reads and what the status band says
     /// ([`operation_host`]).
     operation: operation_host::OperationHost,
-    /// The recorded step whose model file was last read for the Editor, with its text, or `None`
-    /// for a file that did not read ([`Self::step_sql_in_front`]).
-    step_sql_read: Option<(String, Option<String>)>,
+    /// The recorded step whose model file was last read for the Editor, with the Protocol folder
+    /// it was read from and its text, or `None` for a file that did not read
+    /// ([`Self::step_sql_in_front`]). Dropped when the documents change and when a run lands,
+    /// since either can put other text in the file.
+    step_sql_read: Option<(String, std::path::PathBuf, Option<String>)>,
     /// The last step a Save or Run recorded the grid's view as, once the view is recorded whole:
     /// the table [`Self::adopt_saved_protocol`] puts in the grid, so the rows the view showed stay
     /// on screen as that step's.
@@ -2275,6 +2277,7 @@ impl MeridianApp {
     }
 
     fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
+        self.step_sql_read = None;
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
         // rather than at each opener, because a latch cleared at a list of call
@@ -2336,6 +2339,8 @@ impl MeridianApp {
         self.operation.clear_check_state();
         self.charts.doc.take_making_by_example();
         self.operation.clear_by_example_state();
+        self.charts.doc.take_making_operator();
+        self.operation.clear_operator_state();
         self.operation.clear_patch_state();
         // The places were the document that left; the next frame's
         // `sync_places` opens the arriving one's from its canvas
@@ -2421,14 +2426,12 @@ impl MeridianApp {
     ///
     /// [`Boot::title`] is the same question answered before the window exists,
     /// and the two agree because both read [`graph_takes_the_canvas`] over the
-    /// same documents. It matters that they agree: `main` hands `Boot::title`'s
-    /// answer to `eframe::run_native`, and the runtime `ViewportCommand::Title`s
-    /// in the workspace — in `open_start` and `open_home` — re-title from this
-    /// same method, so a restored session that reaches neither keeps
-    /// `Boot::title`'s answer.
-    /// `a_restored_session_is_titled_for_the_surface_it_draws` asserts the
-    /// agreement rather than either answer, because a literal on both sides
-    /// would go on matching itself after either drifted.
+    /// same documents. `MeridianApp::draw` sends `ViewportCommand::Title` from
+    /// this method on frame 1 and whenever the title changes, so a restored
+    /// session still sets the OS window title to `Boot::title`'s answer while
+    /// `eframe::run_native` keeps `"Brightfield"` for the macOS application
+    /// menu. `a_restored_session_is_titled_for_the_surface_it_draws` asserts
+    /// both the agreement and the frame-1 `ViewportCommand::Title`.
     ///
     /// **It carries [`UNSAVED_MARK`] after the subject when the chart document
     /// holds an edit its file does not** — a tile's scale switch, shelf edit,
@@ -3340,6 +3343,9 @@ impl MeridianApp {
                 controls.push(chrome::NamedControl::labelled(foot.order_rect, "order by"));
             }
         }
+        if let Some(mini_map) = &self.explorer.mini_map_drawn {
+            controls.extend(mini_map.controls.iter().cloned());
+        }
         if let Some(explorer) = &self.explorer.drawn {
             controls.extend(explorer.controls.iter().cloned());
         }
@@ -3638,7 +3644,9 @@ use open::{
     request_paths, AfterOpen, LandedOpen, MadeRead, OneSourceOpenKind, OneSourceRead, OpenRead,
     OpeningProtocol, ProtocolOpenTelemetry,
 };
-pub use operation_host::{NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN};
+pub use operation_host::{
+    KEEPING_ONCE_READ, NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN,
+};
 use overlay::{
     BrowserOverlay, DefaultAppQuestion, NewProtocolPlace, NewProtocolSheet, Overlay,
     WhichProtocolSheet, NEW_PROTOCOL_ROOT,
@@ -3944,6 +3952,7 @@ mod tests {
                 &mut app.charts,
                 GridContent {
                     has_preview: true,
+                    mini_map_active: false,
                     quarantine: None,
                     step_back: None,
                     join_overlay: None,

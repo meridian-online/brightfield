@@ -652,6 +652,7 @@ impl MeridianApp {
             if self.charts.doc.making().is_none()
                 && self.charts.doc.making_check().is_none()
                 && self.charts.doc.making_by_example().is_none()
+                && self.charts.doc.making_operator().is_none()
                 && self.refuse_key(ctx, SAVE_PROTOCOL)
             {
                 return;
@@ -982,6 +983,17 @@ impl MeridianApp {
                         i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
                     });
                     self.start_operation_verb(ctx, longname);
+                    ctx.request_repaint();
+                }
+                continue;
+            }
+            // A built operator slot with a key binding starts its operator form.
+            if crate::operator_ui::by_verb(longname).is_some() {
+                if self.took(ctx, token, longname) {
+                    ctx.input_mut(|i| {
+                        i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+                    });
+                    self.start_operator(longname, ctx);
                     ctx.request_repaint();
                 }
                 continue;

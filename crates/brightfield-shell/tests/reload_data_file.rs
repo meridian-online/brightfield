@@ -764,6 +764,21 @@ mod multi_table {
             "Reload data must be available on the Model pane"
         );
 
+        // The open selected the ribbon's Model tab; the analyst moves it to Publish, and a reload
+        // is no new open, so it keeps that tab. The second press puts the dropped row away.
+        let publish =
+            brightfield_shell::ribbon::RibbonPick::Stage(brightfield_keys::ribbon::Stage::Publish);
+        let tab = harness
+            .state()
+            .ribbon_tab_rects()
+            .iter()
+            .find(|(pick, _)| *pick == publish)
+            .map(|(_, rect)| rect.center())
+            .expect("the title band drew the Publish tab");
+        click_pos(&mut harness, tab);
+        click_pos(&mut harness, tab);
+        assert_eq!(harness.state().ribbon().selected, publish);
+
         // Edit `countries.csv` and `world_cities.csv` on disk.
         fs::write(
             &fixture.countries_csv,
@@ -784,6 +799,11 @@ mod multi_table {
 
         assert_eq!(harness.state().open_protocol_dir(), Some(dir.clone()));
         assert!(!harness.state().is_model_behind_grid());
+        assert_eq!(
+            harness.state().ribbon().selected,
+            publish,
+            "the reload moved the ribbon off the tab the analyst left it on"
+        );
         let pane = harness.state().model_pane().expect("model pane stays open");
         assert_eq!(pane.view, ModelView::Diagram);
         assert!(pane.drawn().diagram.is_some());

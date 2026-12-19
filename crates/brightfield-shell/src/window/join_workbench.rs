@@ -1314,6 +1314,7 @@ fn draw_readonly_subgrid(
             header: HeaderStyle::Plain,
             set: &widths,
             cursor: None,
+            column_roles: None,
         },
     );
 }

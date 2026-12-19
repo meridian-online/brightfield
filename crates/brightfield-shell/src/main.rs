@@ -1564,6 +1564,13 @@ fn classify_launch_mode(
     "file"
 }
 
+/// The stable application name passed to `eframe::run_native` (which sets `viewport.app_id` and
+/// the macOS top-left application menu title via eframe's `AppTitleIconSetter`). The OS window's
+/// own title is set per frame via `ViewportCommand::Title` from `MeridianApp::retitle_if_changed`,
+/// so opening or restoring a Protocol updates the window title without mutating the macOS
+/// application menu title.
+const APP_NAME: &str = "Brightfield";
+
 fn main() -> Result<(), String> {
     // Before anything reads the arguments: a child started by the ledger
     // strip's Run control is `arc`, not a window, and `run` is its argument
@@ -1645,16 +1652,12 @@ fn main() -> Result<(), String> {
         }
     }
 
-    // The size, the title and the summary line are each answered for whatever
-    // the canvas will hold, which the boot derives from the documents it
-    // loaded rather than from a recorded choice — see
-    // `window::graph_takes_the_canvas`. It used to be resolved here against
-    // the saved layout's active view, with a default in the resolution, and
-    // the default titled a restored crosswalk "Brightfield" and logged
-    // "composed 0x0 dashboard" over a 34-node graph. Since `run_native` takes
-    // the title once, and the runtime `ViewportCommand::Title`s (opening a
-    // start, going home) are not reached by a restore, that name stayed wrong
-    // for the session.
+    // The size and summary line are answered for whatever the canvas will hold,
+    // which the boot derives from the documents it loaded rather than from a
+    // recorded choice — see `window::graph_takes_the_canvas`. It used to be
+    // resolved here against the saved layout's active view, with a default in
+    // the resolution, and the default titled a restored crosswalk "Brightfield"
+    // and logged "composed 0x0 dashboard" over a 34-node graph.
     eprintln!("{}", boot.describe());
 
     // A window size the user chose is authoritative. Otherwise the boot's own
@@ -1684,15 +1687,17 @@ fn main() -> Result<(), String> {
     }
     // On macOS the window draws under a hidden title bar, and the title band takes its place:
     // the close, minimise and zoom buttons float over the band's left corner, which the band
-    // leaves clear, and the band moves and zooms the window as the title bar did. The title is
-    // still set, below, because the Window menu and Mission Control read it.
+    // leaves clear, and the band moves and zooms the window as the title bar did. The OS window's
+    // own title is pushed on frame 1 (and on document changes) by
+    // `MeridianApp::retitle_if_changed`, because the Window menu and Mission Control read it,
+    // while `eframe::run_native` keeps `APP_NAME` ("Brightfield") so eframe's macOS app-menu title
+    // setter does not overwrite the bold application menu with a Protocol name.
     if cfg!(target_os = "macos") {
         viewport = viewport
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
             .with_title_shown(false);
     }
-    let title = boot.title();
 
     // The live window rides eframe's wgpu device — the Vello canvases are built
     // with `VelloRenderer::from_shared` on it — so the ceiling this window draws
@@ -1784,7 +1789,7 @@ fn main() -> Result<(), String> {
     // whether usage telemetry is enabled.
     brightfield_shell::user_agent::install_for_engine();
     eframe::run_native(
-        &title,
+        APP_NAME,
         options,
         Box::new(move |cc| {
             if let Some(trace) = startup_trace.as_mut() {
@@ -2310,5 +2315,12 @@ mod tests {
             classify_launch_mode(Some("/tmp/custom-protocol/arcform.yaml"), false, false),
             "protocol"
         );
+    }
+
+    #[test]
+    fn eframe_app_name_is_brightfield_not_document_title() {
+        assert_eq!(APP_NAME, "Brightfield");
+        #[cfg(target_os = "macos")]
+        assert_eq!(APP_NAME, brightfield_shell::mac_open::APP_MENU_TITLE);
     }
 }

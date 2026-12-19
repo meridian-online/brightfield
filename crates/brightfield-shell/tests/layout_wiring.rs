@@ -1007,12 +1007,11 @@ fn a_restored_steps_tab_survives_the_first_frame() {
 /// A restored session names its window from the surface that will actually be
 /// drawn.
 ///
-/// `main` hands `Boot::title` straight to `eframe::run_native`, which is where
-/// the OS window's title comes from, and the only `ViewportCommand::Title` in
-/// the workspace is inside `MeridianApp::open_start` — a restore never reaches
-/// it. So a title that is wrong at this one call is wrong for the whole
-/// session, and the same expression answers the boot summary printed to
-/// stderr.
+/// `eframe::run_native` keeps the stable application name `"Brightfield"` so
+/// eframe does not overwrite the macOS application menu title with a Protocol
+/// name, and `MeridianApp::draw` sends `ViewportCommand::Title` on frame 1 from
+/// `MeridianApp::title` so a restored session still titles the OS window for
+/// the surface it draws.
 ///
 /// The trap this pins: the boot has to answer for the document the canvas
 /// takes, and a restored crosswalk's chart document is `Composed::empty()`.
@@ -1020,10 +1019,8 @@ fn a_restored_steps_tab_survives_the_first_frame() {
 /// crosswalk "Brightfield" and logs "composed 0x0 dashboard" for it, which is
 /// what a `Boot` carrying a defaultable view opinion used to do.
 ///
-/// Asserted as an *agreement* between the two answers rather than against a
-/// literal: `Boot::title` is only meaningful because it is the same question
-/// `MeridianApp::title` answers once the window exists, and a literal on both
-/// sides would go on agreeing with itself after either drifted.
+/// Asserted as an *agreement* between the two answers plus the frame-1
+/// `ViewportCommand::Title` emitted for the OS window.
 ///
 /// Watched redden, one mutation: replacing `graph_takes_the_canvas`'s body
 /// with `false` fails here at "the window is titled for a surface it is not
@@ -1042,15 +1039,28 @@ fn a_restored_session_is_titled_for_the_surface_it_draws() {
 
     let ctx = egui::Context::default();
     let mut app = MeridianApp::headless_with_layout(boot, saved, Mode::Light);
-    settle(&mut app, &ctx, 2);
+    let mut emitted_titles = Vec::new();
+    for _ in 0..2 {
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+        for viewport in out.viewport_output.values() {
+            for cmd in &viewport.commands {
+                if let egui::ViewportCommand::Title(t) = cmd {
+                    emitted_titles.push(t.clone());
+                }
+            }
+        }
+    }
 
     assert!(app.graph_on_canvas());
     assert_eq!(
         title,
         app.title(),
-        "the window is titled for a surface it is not drawing, and nothing \
-         sends a `ViewportCommand::Title` on a restore, so that name survives \
-         the session"
+        "the window is titled for a surface it is not drawing"
+    );
+    assert_eq!(
+        emitted_titles.last(),
+        Some(&title),
+        "a restored session must emit ViewportCommand::Title on frame 1 so the OS window carries the restored Protocol's title"
     );
     assert!(
         described.starts_with("protocol "),

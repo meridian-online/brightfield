@@ -185,19 +185,6 @@ struct Interaction<'a> {
     drag: Option<&'a DragWire>,
 }
 
-/// Format an integer count with ASCII thousands separators (`33237` -> `"33,237"`).
-fn format_count(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 /// Compact leaf suffix of a FineType label (`"geography.location.country"` -> `"country"`).
 fn finetype_leaf(label: &str) -> &str {
     label.rsplit('.').next().unwrap_or(label)
@@ -739,15 +726,7 @@ fn draw_card(
 
     // Row and field counts with thousands separators.
     let fields = d.fields.len();
-    let counts = match d.meta.rows {
-        Some(rows) => format!(
-            "{} {} \u{b7} {fields} {}",
-            format_count(rows),
-            if rows == 1 { "row" } else { "rows" },
-            if fields == 1 { "field" } else { "fields" }
-        ),
-        None => format!("{fields} {}", if fields == 1 { "field" } else { "fields" }),
-    };
+    let counts = counts_line(d.meta.rows, fields);
     let counts_text = fit(&counts, c.width - 2.0 * PAD, false, LABEL_SIZE);
     draw_text(
         scene,
@@ -1130,4 +1109,31 @@ pub fn hit_test_detailed(
     }
 
     None
+}
+
+/// A dataset card's first line: its rows, grouped in thousands as the spine
+/// prints them, and its fields.
+fn counts_line(rows: Option<u64>, fields: usize) -> String {
+    let fields = format!("{fields} {}", if fields == 1 { "field" } else { "fields" });
+    match rows {
+        Some(rows) => format!(
+            "{} {} \u{b7} {fields}",
+            crate::sample_notice::thousands(rows),
+            if rows == 1 { "row" } else { "rows" }
+        ),
+        None => fields,
+    }
+}
+
+#[cfg(test)]
+mod counts_tests {
+    use super::counts_line;
+
+    #[test]
+    fn a_cards_row_count_is_grouped_in_thousands() {
+        assert_eq!(counts_line(Some(33_237), 4), "33,237 rows \u{b7} 4 fields");
+        assert_eq!(counts_line(Some(12), 1), "12 rows \u{b7} 1 field");
+        assert_eq!(counts_line(Some(1), 1), "1 row \u{b7} 1 field");
+        assert_eq!(counts_line(None, 3), "3 fields");
+    }
 }
