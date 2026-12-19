@@ -1589,6 +1589,61 @@ mod tests {
         assert!(drawn.rebins_wanted.is_empty(), "linear needs no re-binning");
     }
 
+    /// **A picture of one value offers no brush**: its plot names no control
+    /// to drag across, where a picture with a range names one.
+    #[test]
+    fn a_picture_of_one_value_offers_no_brush() {
+        let profiles = vec![numeric("price", 1.0, 1000.0)];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("price".to_owned());
+        state.scale.insert("price".to_owned(), GridScale::Log);
+        let brushes = |drawn: &ColumnExplorerDrawn| {
+            drawn
+                .controls
+                .iter()
+                .any(|control| control.name == "Brush a range of price")
+        };
+        let mut edges = [0.0; DISPLAY_BINS + 1];
+        for (i, e) in edges.iter_mut().enumerate() {
+            *e = 10f64.powf(3.0 * i as f64 / DISPLAY_BINS as f64);
+        }
+        let ranged = NumericRebin {
+            scale: RebinScale::Log,
+            edges,
+            bins: [4; DISPLAY_BINS],
+            included: 96,
+            excluded_non_positive: 0,
+            t_min: 0.0,
+            t_max: 1000f64.ln(),
+        };
+        let ready = |_: &str, _: RebinScale| RebinState::Ready(&ranged);
+        assert!(brushes(&bench.frame_with(
+            &cols,
+            &mut state,
+            &ready,
+            Vec::new()
+        )));
+
+        let mut one_bin = [0; DISPLAY_BINS];
+        one_bin[0] = 96;
+        let one_value = NumericRebin {
+            edges: [7.0; DISPLAY_BINS + 1],
+            bins: one_bin,
+            t_min: 7f64.ln(),
+            t_max: 7f64.ln(),
+            ..ranged.clone()
+        };
+        let ready = |_: &str, _: RebinScale| RebinState::Ready(&one_value);
+        assert!(!brushes(&bench.frame_with(
+            &cols,
+            &mut state,
+            &ready,
+            Vec::new()
+        )));
+    }
+
     #[test]
     fn a_log_card_asks_for_its_rebin_draws_linear_meanwhile_and_the_rebin_once_held() {
         let profiles = vec![numeric("price", 1.0, 1000.0)];

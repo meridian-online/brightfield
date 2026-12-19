@@ -957,22 +957,28 @@ fn draw_numeric(
     );
     let gridlines = draw_gridlines(&painter, plot, &palette);
     let held = ctx.input.filter.range_of(&name).cloned();
-    let brushing = brush_plot(
-        &*ctx.ui,
-        plot,
-        ctx.clip,
-        &name,
-        ctx.input.filter.refusal,
-        held.is_some(),
-        ctx.drawn,
-    );
-    take_brush(
-        &brushing,
-        &name,
-        held.as_ref(),
-        |first, last| numeric_bins_range(&name, moments, rebin, first, last),
-        ctx.drawn,
-    );
+    // A picture of one value has no range to drag across, so it offers no
+    // brush; a range it still holds from before takes the click that lets
+    // it go.
+    let ranged = rebin.map_or_else(|| moments.max > moments.min, |r| r.t_max > r.t_min);
+    if ranged || held.is_some() {
+        let brushing = brush_plot(
+            &*ctx.ui,
+            plot,
+            ctx.clip,
+            &name,
+            ctx.input.filter.refusal,
+            held.is_some(),
+            ctx.drawn,
+        );
+        take_brush(
+            &brushing,
+            &name,
+            held.as_ref(),
+            |first, last| numeric_bins_range(&name, moments, rebin, first, last),
+            ctx.drawn,
+        );
+    }
     // A range whose upper bound the scale cannot place, one at or below
     // zero on a `log` picture, covers none of the bins drawn: no brush is
     // painted. One that only starts below the scale is painted from its

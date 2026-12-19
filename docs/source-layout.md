@@ -207,7 +207,7 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 
 ## The shell's app, pipeline and shelf modules
 
-`crates/brightfield-shell/src/app.rs` holds the chart view's module doc comment, `mod` declarations and `pub use` re-exports, `ChartFault`, `Authored`, `ChartStash`, `ChartDoc`, `CanvasKey`, `ChartDoc` construction, lifecycle, layout, column facts, raster presentation, `ModuleHost`, and cross-module tests. Its seven child modules under `crates/brightfield-shell/src/app/` hold:
+`crates/brightfield-shell/src/app.rs` holds the chart view's module doc comment, `mod` declarations and `pub use` re-exports, `ChartFault`, `Authored`, `ChartStash`, `ChartDoc`, `CanvasKey`, `ChartDoc` construction, lifecycle, layout, column facts, raster presentation, `ModuleHost`, and cross-module tests. Its eight child modules under `crates/brightfield-shell/src/app/` hold:
 
 | Module | Holds |
 | --- | --- |
