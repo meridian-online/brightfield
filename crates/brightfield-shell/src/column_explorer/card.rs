@@ -1451,6 +1451,11 @@ fn draw_temporal(
         brush = held
             .as_ref()
             .map(|range| paint_brush(painter, plot, t(range.lo), t(range.hi), palette));
+    } else if held.is_some() {
+        // A picture with no span has nothing to drag across, but a range it
+        // still holds from before takes the click that lets it go.
+        let brushing = brush_plot(ui, plot, clip, column.name(), filter.refusal, true, drawn);
+        take_brush(&brushing, column.name(), held.as_ref(), |_, _| None, drawn);
     }
     let bars = distribution.map_or_else(Vec::new, |d| {
         step_histogram(
