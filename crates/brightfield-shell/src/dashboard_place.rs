@@ -37,8 +37,8 @@ const ROWS_KEY: &str = "vconcat";
 /// Whether the dashboard file named `name` is a table's own page: the file
 /// Save writes for the table the Protocol opened as, under the table's name,
 /// which a later Save of that table writes over. `tables` are the labels of the
-/// Protocol's tabular nodes, compared as a dashboard's name is compared with
-/// them ([`crate::chart_rename::checked_name`]).
+/// Protocol's tabular nodes. [`crate::chart_rename::checked_name`] refuses a
+/// dashboard's new name by the same test.
 #[must_use]
 pub fn is_a_tables_own(name: &str, tables: &[&str]) -> bool {
     tables
