@@ -359,13 +359,15 @@ pub enum ColumnWidths {
     /// Each column as wide as its content: the wider of its header and its
     /// widest value among the rows [`RowSource::held_rows`] reports, plus the
     /// cell padding, held between [`min_column_width`] and
-    /// [`MAX_COLUMN_WIDTH`].
+    /// [`NATURAL_MAX_COLUMN_WIDTH`]. A reader can still drag any column edge
+    /// wider up to [`MAX_COLUMN_WIDTH`].
     ///
-    /// The measured set contains the rows on screen, so a value the grid draws
-    /// is cut short where its column hit the ceiling and not otherwise —
-    /// `no_value_the_grid_draws_is_cut_off_by_its_columns_width`. What does
-    /// not fit across is reached by scrolling sideways rather than by
-    /// squeezing the columns until they stop reading.
+    /// Capping auto-sized columns at [`NATURAL_MAX_COLUMN_WIDTH`] keeps a
+    /// single long text column from consuming a widened pane instead of
+    /// revealing adjacent columns, while shorter columns stay wide enough for
+    /// their held values (`a_columns_width_covers_its_widest_value_not_just_its_header`).
+    /// What does not fit across is reached by scrolling sideways rather than
+    /// by squeezing the columns until they stop reading.
     Natural,
 }
 
@@ -430,9 +432,16 @@ pub fn row_height() -> f32 {
     control::binding(spacing::ROW_DENSE).row
 }
 
-/// A column's ceiling in logical points. A free-text column has no natural
-/// width worth honouring; past this it is one column wide enough to push the
-/// others off screen.
+/// Maximum auto-sized column width in logical points under
+/// [`ColumnWidths::Natural`]. Keeps one long free-text column (such as an
+/// airport or model name) from absorbing an entire widened pane instead of
+/// exposing adjacent columns, while staying wide enough for normal labels and
+/// header range rows. A reader can still drag any column wider up to
+/// [`MAX_COLUMN_WIDTH`].
+pub const NATURAL_MAX_COLUMN_WIDTH: f32 = 240.0;
+
+/// Maximum column width in logical points, including manual drag-resizing and
+/// [`ColumnWidths::Declared`] tables.
 pub const MAX_COLUMN_WIDTH: f32 = 480.0;
 
 /// What one frame of [`show_table`] laid out, for a caller that has to say how
@@ -496,14 +505,46 @@ pub struct TableDrawn {
 }
 
 impl TableDrawn {
-    /// How many columns drew **whole**: the header cell entirely inside the
-    /// clip the table gave it.
+    /// Whether a header cell `(rect, clip)` shows enough of its column inside
+    /// `clip` to count as visible on screen rather than as a heavily clipped
+    /// stub or bare padding sliver at the viewport edge.
+    ///
+    /// A column drawn wholly inside `clip` (within [`CLIP_SLACK`]) counts, and
+    /// a partially clipped column counts once at least half of its width and
+    /// at least [`min_column_width`] are visible
+    /// (`on_screen_counts_partially_clipped_columns_and_ignores_bare_slivers`).
+    #[must_use]
+    pub fn header_cell_visible(rect: egui::Rect, clip: egui::Rect) -> bool {
+        let shown = clip.intersect(rect);
+        if shown.height() <= CLIP_SLACK || shown.width() <= CLIP_SLACK {
+            return false;
+        }
+        clip.contains_rect(rect.shrink(CLIP_SLACK))
+            || (shown.width() >= min_column_width() && shown.width() * 2.0 >= rect.width())
+    }
+
+    /// How many columns are visible on screen: columns whose header cell drew
+    /// whole inside its clip or exposes at least half of its width and at least
+    /// [`min_column_width`]
+    /// (`on_screen_counts_partially_clipped_columns_and_ignores_bare_slivers`).
+    /// When the viewport is too narrow to show half of any column yet still
+    /// paints part of a column, returns `1` rather than reporting zero visible
+    /// columns.
     #[must_use]
     pub fn on_screen(&self) -> usize {
-        self.header_cells
+        let count = self
+            .header_cells
             .iter()
-            .filter(|(_, rect, clip)| clip.contains_rect(rect.shrink(CLIP_SLACK)))
-            .count()
+            .filter(|(_, rect, clip)| Self::header_cell_visible(*rect, *clip))
+            .count();
+        if count > 0 {
+            return count;
+        }
+        let any_drawn = self.header_cells.iter().any(|(_, rect, clip)| {
+            let shown = clip.intersect(*rect);
+            shown.width() > CLIP_SLACK && shown.height() > CLIP_SLACK
+        });
+        usize::from(any_drawn)
     }
 
     /// How many data rows drew **whole** inside `within`: the row's rect
@@ -535,8 +576,8 @@ impl TableDrawn {
         self.band.iter().find(|cell| cell.name == name)
     }
 
-    /// Whether some column of the table is off screen or cut off by the edge
-    /// of the view — whether a reader has to scroll sideways to see the table.
+    /// Whether some column of the table is off screen, so the header notes how
+    /// many of the table's columns are currently visible.
     #[must_use]
     pub fn some_column_is_off_screen(&self) -> bool {
         self.on_screen() < self.columns
@@ -1022,7 +1063,7 @@ fn natural_widths(
     for width in &mut widths {
         *width = 2.0f32
             .mul_add(binding.pad_x, *width)
-            .clamp(min_column_width(), MAX_COLUMN_WIDTH);
+            .clamp(min_column_width(), NATURAL_MAX_COLUMN_WIDTH);
     }
     // The band's own claim on the width, and the density's floor. A band cell
     // stacks more than a name, so a column narrow enough for its values can
@@ -1033,7 +1074,7 @@ fn natural_widths(
             if let Some(column_facts) = facts.get(&column.name) {
                 *width = width.max(band_content_width(ui.painter(), column_facts, frame));
             }
-            *width = width.max(frame.floor()).min(MAX_COLUMN_WIDTH);
+            *width = width.max(frame.floor()).min(NATURAL_MAX_COLUMN_WIDTH);
         }
     }
     widths
@@ -1283,7 +1324,7 @@ impl MeridianTableDelegate<'_> {
             CellInk::Muted => sem.text.muted,
         };
         self.cell_layout(ui, numeric, |ui| {
-            let label = egui::Label::new(
+            let mut label = egui::Label::new(
                 egui::RichText::new(value.drawn(self.stored))
                     .font(cell_font())
                     .color(chrome::colour(ink)),
@@ -1291,11 +1332,32 @@ impl MeridianTableDelegate<'_> {
             // When the cell itself is a click/double-click target, keep the
             // text non-selectable so clicks on the words reach `"cell-press"`
             // instead of starting label text selection.
-            ui.add(if self.pointable {
-                label.selectable(false)
+            if self.pointable {
+                label = label.selectable(false);
+            }
+            if numeric {
+                ui.add(label);
             } else {
-                label
-            });
+                // Scope truncation to a child rect starting at the post-pad
+                // cursor so the left `pad_x` inset from `cell_layout` is kept
+                // and trailing `pad_x` stays clear before the next column.
+                let avail = ui.available_rect_before_wrap();
+                let inner = egui::Rect::from_min_max(
+                    avail.min,
+                    egui::pos2(
+                        (avail.max.x - self.binding.pad_x).max(avail.min.x),
+                        avail.max.y,
+                    ),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(inner)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.add(label.truncate());
+                    },
+                );
+            }
         });
     }
 }
@@ -5575,5 +5637,95 @@ mod tests {
             1,
             "shared arc child must run only once"
         );
+    }
+
+    #[test]
+    fn on_screen_counts_partially_clipped_columns_and_ignores_bare_slivers() {
+        let cell = |left: f32, width: f32| {
+            egui::Rect::from_min_size(egui::pos2(left, 0.0), egui::vec2(width, 40.0))
+        };
+        let make = |columns: usize, viewport_w: f32, widths: &[f32]| {
+            let viewport =
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(viewport_w, 40.0));
+            let mut x = 0.0;
+            let header_cells = widths
+                .iter()
+                .enumerate()
+                .map(|(idx, &w)| {
+                    let rect = cell(x, w);
+                    x += w;
+                    (idx, rect, viewport.intersect(rect))
+                })
+                .collect();
+            TableDrawn {
+                header_cells,
+                columns,
+                ..TableDrawn::default()
+            }
+        };
+
+        // Empty table reports zero visible columns and nothing off screen.
+        let empty = TableDrawn::default();
+        assert_eq!(empty.on_screen(), 0);
+        assert!(!empty.some_column_is_off_screen());
+
+        // One wide column overflowing a narrower viewport still counts as 1 of 10, never 0 of 10.
+        let one_overflowing = make(10, 200.0, &[240.0, 120.0, 120.0]);
+        assert_eq!(one_overflowing.on_screen(), 1);
+        assert!(one_overflowing.some_column_is_off_screen());
+
+        // Two drawn columns (one whole, second partially clipped) report 2 of 14, not 1 of 14.
+        let two_drawn = make(14, 300.0, &[96.0, 240.0, 120.0, 120.0]);
+        assert_eq!(two_drawn.on_screen(), 2);
+        assert!(two_drawn.some_column_is_off_screen());
+
+        // Four-column grid where all 4 columns are visible with 8 pt of the 4th column's right
+        // padding clipped reports 4 of 4 (nothing off screen).
+        let four_visible = make(4, 680.0, &[180.0, 180.0, 200.0, 128.0]);
+        assert_eq!(four_visible.on_screen(), 4);
+        assert!(!four_visible.some_column_is_off_screen());
+
+        // A bare 6 pt sliver of leading padding at the right edge does not count as visible.
+        let bare_sliver = make(4, 566.0, &[180.0, 180.0, 200.0, 128.0]);
+        assert_eq!(bare_sliver.on_screen(), 3);
+        assert!(bare_sliver.some_column_is_off_screen());
+
+        // A 4-column table whose last 240 pt column exposes only 40 pt (200 pt clipped) keeps
+        // the off-screen readout active so the reader knows sideways scrolling is needed.
+        let mostly_clipped = make(4, 400.0, &[120.0, 120.0, 120.0, 240.0]);
+        assert_eq!(mostly_clipped.on_screen(), 3);
+        assert!(mostly_clipped.some_column_is_off_screen());
+
+        // A column scrolled mostly off the left edge (40 of 240 pt left) is not counted either.
+        let viewport = egui::Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(400.0, 40.0));
+        let scrolled_left = TableDrawn {
+            header_cells: vec![
+                (0, cell(0.0, 240.0), viewport.intersect(cell(0.0, 240.0))),
+                (
+                    1,
+                    cell(240.0, 120.0),
+                    viewport.intersect(cell(240.0, 120.0)),
+                ),
+                (
+                    2,
+                    cell(360.0, 120.0),
+                    viewport.intersect(cell(360.0, 120.0)),
+                ),
+                (
+                    3,
+                    cell(480.0, 120.0),
+                    viewport.intersect(cell(480.0, 120.0)),
+                ),
+            ],
+            columns: 4,
+            ..TableDrawn::default()
+        };
+        assert_eq!(scrolled_left.on_screen(), 3);
+        assert!(scrolled_left.some_column_is_off_screen());
+
+        // Even in a tiny viewport narrower than min_column_width(), a painted column reports 1.
+        let tiny_viewport = make(10, 12.0, &[120.0, 120.0]);
+        assert_eq!(tiny_viewport.on_screen(), 1);
+        assert!(tiny_viewport.some_column_is_off_screen());
     }
 }
