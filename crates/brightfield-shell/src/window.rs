@@ -1043,9 +1043,11 @@ pub struct MeridianApp {
     /// The operation being made, on the window's side: its reads and what the status band says
     /// ([`operation_host`]).
     operation: operation_host::OperationHost,
-    /// The recorded step whose model file was last read for the Editor, with its text, or `None`
-    /// for a file that did not read ([`Self::step_sql_in_front`]).
-    step_sql_read: Option<(String, Option<String>)>,
+    /// The recorded step whose model file was last read for the Editor, with the Protocol folder
+    /// it was read from and its text, or `None` for a file that did not read
+    /// ([`Self::step_sql_in_front`]). Dropped when the documents change and when a run lands,
+    /// since either can put other text in the file.
+    step_sql_read: Option<(String, std::path::PathBuf, Option<String>)>,
     /// The last step a Save or Run recorded the grid's view as, once the view is recorded whole:
     /// the table [`Self::adopt_saved_protocol`] puts in the grid, so the rows the view showed stay
     /// on screen as that step's.
@@ -2272,6 +2274,7 @@ impl MeridianApp {
     }
 
     fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
+        self.step_sql_read = None;
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
         // rather than at each opener, because a latch cleared at a list of call

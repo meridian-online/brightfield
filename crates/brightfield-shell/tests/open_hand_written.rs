@@ -977,6 +977,51 @@ fn a_trusted_hand_written_protocol_takes_a_new_step_through_arc() {
     );
 }
 
+/// **A click on a hand-written step's row in the spine opens its table's grid,
+/// and the Editor shows the file the step's `sql:` names.** Opened from its
+/// folder, run and trusted, the Protocol carries a generated record that lists
+/// only steps arc recorded from a grid, so the author's own step is read from
+/// its file.
+#[test]
+fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
+    let (_held, _root) = isolate("hand_written_step_row_sql");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    let row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "create_orders")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "no step row for create_orders: {:?}",
+                spine_step_names(&win)
+            )
+        });
+    assert!(row.control, "the step row does not answer a click");
+    win.click(row.rect.center());
+    win.settle();
+    assert_eq!(
+        win.held_table().as_deref(),
+        Some("orders"),
+        "the click did not hold the table the step makes"
+    );
+    let want = std::fs::read_to_string(dir.path().join("models/create_orders.sql"))
+        .expect("the step's file reads");
+    assert_eq!(
+        win.app.chart_doc().step_sql(),
+        Some(&("create_orders".to_string(), want)),
+        "the Editor is not given the hand-written step's SQL"
+    );
+}
+
 #[test]
 fn an_untrusted_hand_written_protocol_records_nothing() {
     let (_held, _root) = isolate("an_untrusted_records_nothing");

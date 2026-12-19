@@ -672,15 +672,19 @@ impl MeridianApp {
                 })
                 .map(|step| (step, &generated.dir))
             });
-            // A step of a Protocol Brightfield did not generate, such as a hand-written
-            // one, keeps its statement in the file its `sql:` names, read as a filter's is.
-            // In a Protocol whose steps Brightfield generated, a node no generated step
-            // makes is the load's, whose grid shows no SQL.
+            // A step no generated step stands for, such as a hand-written one, keeps its
+            // statement in the file its `sql:` names, read as a filter's is. A hand-written
+            // Protocol's generated record lists only the steps arc recorded from a grid, so
+            // its own steps land here. The one node left out is the table a data file
+            // Brightfield made a Protocol of opened as: its load's grid shows no SQL.
             let Some((step, dir)) = step else {
-                if model.generated().is_some() {
+                if model
+                    .source()
+                    .is_some_and(|s| !s.through_arc && s.name.to_lowercase() == label)
+                {
                     return None;
                 }
-                let name = model.producing_step(node)?;
+                let name = model.node_step(node)?.to_string();
                 let dir = model
                     .manifest_dir()
                     .map(std::path::Path::to_path_buf)
@@ -707,7 +711,14 @@ impl MeridianApp {
                 return None;
             }
         };
-        if self.step_sql_read.as_ref().map(|(step, _)| step) != Some(&name) {
+        // Keyed by the folder as well as the step, so a step of the same name in another
+        // Protocol is read again.
+        if self
+            .step_sql_read
+            .as_ref()
+            .map(|(step, folder, _)| (step, folder))
+            != Some((&name, &dir))
+        {
             let text = std::fs::read_to_string(dir.join("arcform.yaml"))
                 .ok()
                 .and_then(|text| brightfield_protocol::parse_manifest_str(&text).ok())
@@ -715,9 +726,9 @@ impl MeridianApp {
                     let step = manifest.steps.iter().find(|s| s.name == name)?;
                     std::fs::read_to_string(dir.join(step.sql.as_ref()?)).ok()
                 });
-            self.step_sql_read = Some((name.clone(), text));
+            self.step_sql_read = Some((name.clone(), dir.clone(), text));
         }
-        let (_, text) = self.step_sql_read.as_ref()?;
+        let (_, _, text) = self.step_sql_read.as_ref()?;
         text.clone().map(|text| (name, text))
     }
 
