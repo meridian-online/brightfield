@@ -1210,6 +1210,7 @@ impl MeridianApp {
                     .iter()
                     .any(|(section, open)| *section == crate::inspector::Section::Step && *open);
             self.sync_step_values(ui.ctx(), step_section_open);
+            self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
             let mut inspector_toggled = None;
             // What the inspector's own collapsed stub names itself with, read
             // here for the reason `grid_title` below is: before the borrows
@@ -2457,6 +2458,10 @@ impl MeridianApp {
             }
             Some(crate::protocol::SpineAsk::Table(_)) => {}
             None => {}
+        }
+        // **Edit step** from the Step section or a step row's menu.
+        if let Some(step) = self.protocol.doc.take_edit_step_ask() {
+            self.start_edit_operator_step(&step, &ctx);
         }
         self.status_rail_ui(ui, status_slot, graph_on_canvas, &mut requests);
         self.controls = self.name_controls(std::mem::take(&mut bar.controls));

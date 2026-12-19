@@ -423,6 +423,13 @@ impl MeridianApp {
         if self.run_is_refused(ctx) {
             return false;
         }
+        // A saved operator step open for editing is saved first, so the run
+        // runs what the form shows; one that cannot be saved holds the run,
+        // its first fault on the status band.
+        if !self.save_operator_edit(ctx) {
+            self.note_run_not_started();
+            return false;
+        }
         if self.runs_through_model_pane() {
             return self.run_model_protocol(ctx);
         }

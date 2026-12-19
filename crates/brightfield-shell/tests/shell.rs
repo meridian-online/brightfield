@@ -231,6 +231,7 @@ mod operation_unpivot_table;
 mod operation_walk_graph;
 mod operation_window_column;
 mod operator_form_flow;
+mod operator_step_edit;
 mod operator_step_save;
 mod organise_joins;
 mod overlay_wiring;

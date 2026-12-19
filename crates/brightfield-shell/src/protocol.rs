@@ -76,7 +76,9 @@ use crate::one_step::{ColumnFacts, OneStepProtocol};
 use crate::shelf::{ColumnList, ListReport};
 
 pub(crate) use canvas_pane::graph_grammar_line;
-pub use inspector_pane::{ASKING_STEP_VALUES, CHECKS_LABEL, MEASURES_LABEL, REASON_LABEL};
+pub use inspector_pane::{
+    ASKING_STEP_VALUES, CHECKS_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL,
+};
 pub use load::{
     column_row_id, load_contract_str, load_protocol_offline, load_protocol_str,
     load_protocol_through_arc, load_protocol_through_arc_with_typed, offline_optin, outcome_word,
@@ -809,6 +811,14 @@ pub struct ProtocolDoc {
     pub spine_override: Option<Box<SpineOverride>>,
     /// What a reader asked of the overridden spine this frame. Taken by the window.
     spine_ask: Option<SpineAsk>,
+    /// Why **Edit step** is unavailable on this Protocol (restricted, untrusted
+    /// or read-only), or `None` where a saved operator step may be edited in
+    /// place. Set by the window each frame, read by the Step section and the
+    /// spine's step menu.
+    pub edit_step_refusal: Option<String>,
+    /// The saved operator step a reader asked to edit this frame, from the
+    /// Step section's **Edit step** or a step row's menu. Taken by the window.
+    edit_step_ask: Option<String>,
     /// What the spine shows while it picks a table for an operation. Set by the
     /// window each frame, and `None` while no operation asks.
     pub spine_pick: Option<SpinePickRows>,
@@ -1327,6 +1337,17 @@ impl ProtocolDoc {
         self.spine_ask.take()
     }
 
+    /// Ask to edit the saved operator step `step` in place, as **Edit step**
+    /// does. Answered by the window after the panes draw.
+    pub fn ask_edit_step(&mut self, step: &str) {
+        self.edit_step_ask = Some(step.to_string());
+    }
+
+    /// Take the saved operator step a reader asked to edit this frame, if any.
+    pub fn take_edit_step_ask(&mut self) -> Option<String> {
+        self.edit_step_ask.take()
+    }
+
     /// A document over `model`, rastering through `host`.
     #[must_use]
     pub fn new(model: ProtocolModel, host: EguiCanvasHost) -> Self {
@@ -1347,6 +1368,8 @@ impl ProtocolDoc {
             place_ask: None,
             spine_override: None,
             spine_ask: None,
+            edit_step_refusal: None,
+            edit_step_ask: None,
             spine_pick: None,
             spine_pick_click: None,
             spine_pick_took_on_click: false,
@@ -1384,6 +1407,8 @@ impl ProtocolDoc {
             place_ask: None,
             spine_override: None,
             spine_ask: None,
+            edit_step_refusal: None,
+            edit_step_ask: None,
             spine_pick: None,
             spine_pick_click: None,
             spine_pick_took_on_click: false,
