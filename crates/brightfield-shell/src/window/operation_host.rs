@@ -4712,7 +4712,8 @@ impl MeridianApp {
         let description = match self.operator_description_state(ctx, &op_ref) {
             Ok(Some(desc)) => desc,
             Ok(None) => {
-                self.close_forms_for_edit(ctx);
+                // Open forms stay until the description arrives and the Edit
+                // form is built, so a refusal then leaves them alone.
                 self.say_operation(
                     ctx,
                     format!("Reading arc's description of {op_ref}\u{2026}"),
