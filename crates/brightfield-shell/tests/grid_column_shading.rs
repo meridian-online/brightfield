@@ -534,9 +534,9 @@ fn compact_categorical_grid_header_draws_top_value_bar_instead_of_blank_box() {
     assert!(kind.category_bars[0].rect.width() > 40.0);
     assert_eq!(kind.distinct_text.as_deref(), Some("1 const"));
 
-    // For columns beyond the initial 1440px viewport (or if visible), verify directly via
-    // `draw_column_band_with_role` over the table's real `ColumnBandFacts` as well so every
-    // column shape is asserted regardless of horizontal scroll.
+    // Verify the remaining columns (`code`, `opened`, `notes`) directly through
+    // `draw_column_band_with_role` over the table's real `ColumnBandFacts` so
+    // they are checked regardless of horizontal scroll.
     let facts: ColumnBandFacts = (*app.chart_doc().column_facts()).clone();
     let frame = column_header_frame(GridDensity::Compact, Mode::Light);
     let ctx = egui::Context::default();
