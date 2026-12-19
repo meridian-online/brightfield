@@ -25,7 +25,7 @@
 
 1. **Multi-statement self-referential prefix drift:** Typing inside statement `k` of a multi-statement script whose earlier statement mutates a table in place must run inside `BEGIN ... ROLLBACK` over a cached prefix so repeated previews never drift per keystroke (pinned in Task 2).
 2. **Untrusted hand-written Protocol isolation:** Clicking a SQL step in a restricted/untrusted Protocol must render `Access::ReadOnly` SQL, open no `WarmPreview`, attach no DuckDB, pre-load no local files, and disable `⌘S` until trusted (pinned in Task 7).
-3. **Document-swap buffer isolation (`documents_changed`):** Opening two Protocols that both define a step named `load` sequentially must clear all `StepSqlBuffer`s, `Pick::Step`, `WarmPreview` connections, and prefix caches so neither SQL nor cached rows leak across documents (pinned in Task 7).
+3. **Document-swap buffer isolation vs in-place reload preservation:** Opening two Protocols that both define a step named `load` sequentially must clear all `StepSqlBuffer`s, `Pick::Step`, `WarmPreview` connections, and prefix caches (`documents_changed`), while in-place node moves and reloads within the same Protocol (`documents_changed_reloading` / `documents_changed_within`) must keep dirty buffers untouched and refresh only clean buffers (pinned in Task 7).
 4. **Two-writer conflict flow on `⌘S` and `Run ⌘↩`:** Editing a SQL file externally while the editor buffer is dirty must arm conflict on first `⌘S` without touching disk, abort `Run ⌘↩` while armed, overwrite on a second consecutive `⌘S`, reset armed state on further typing, and restore disk contents on **Reload from disk** (pinned in Task 7).
 5. **Unrun manifest-only Protocol holding `CanvasHolds::Step`:** Clicking a step row on an unrun Protocol with no chart document must survive subsequent frames in `reconcile_canvas_holds`, render `StepFacts` in the Inspector (never `"Nothing selected"`), and keep `d d` / `remove-step` and `⌥⌘G` aligned with the picked step (pinned in Tasks 5 and 6).
 
@@ -120,6 +120,7 @@ Add tests exercising:
 5. `self_referential_prefix_or_later_step_mutation_returns_in_place_refusal`: tests two cases against `db_path` holding `orders`: (a) statement 1 in `prefix_statements` is `CREATE OR REPLACE TABLE orders AS SELECT ... FROM orders` (both targeting and reading `orders`, with no non-self-referential earlier creator) and cursor is in statement 2 (`SELECT * FROM orders`); and (b) `later_in_place_tables` contains `"orders"` and the active query reads `orders`. Asserts both return `Err(PreviewRefusal::InPlaceMutation { table })` with `table == "orders"`.
 6. `warm_preview_introspect_schema_returns_tables_columns_and_functions`: asserts `introspect_schema()` returns warm table columns with DuckDB types and standard DuckDB functions (`coalesce`, `count`, `sum`).
 7. `protocol_db_warm_preview_reports_run_in_progress_when_db_locked_by_child_process`: spawns a separate child process (via `std::env::current_exe()` running a `#[ignore]` lock-holder helper test that opens `db_path` read-write, writes a row inside an open transaction, prints `"LOCKED"` on stdout, and waits for stdin EOF so POSIX `fcntl` record locks genuinely contend across processes), then calls `open_from_protocol_db` with `run_active: true` and asserts `Err(PreviewRefusal::RunInProgress)`.
+8. `prefix_cache_rebuild_drops_non_replace_views_types_macros_and_variables`: runs a 3-statement script where statement 1 defines a non-`OR REPLACE` `CREATE VIEW v AS SELECT 1 AS x` and `CREATE TYPE mood AS ENUM ('ok', 'bad')`, statement 2 defines `CREATE MACRO bump(n) AS n + 1` and `SET VARIABLE k = 5`, and statement 3 runs `SELECT bump(x) + getvariable('k') FROM v`; previews statement 3, then moves cursor back to statement 2 (shorter prefix), then back to statement 3, asserting every preview succeeds with no "already exists" error and statement 2 cannot see objects created only in statement 2.
 
 - [ ] **Step 2: Run the new tests to verify they fail**
 
@@ -135,14 +136,14 @@ Implementation approach:
   2. When `db_path` exists: `ATTACH '<escaped>' AS __bf_src (READ_ONLY)`. If `ATTACH` fails with a lock error while `run_active` is true, return `Err(PreviewRefusal::RunInProgress)`. Copy each requested table in `tables` (`CREATE TABLE "<t>" AS SELECT * FROM __bf_src."<t>"`) inside a `Watchdog` enforcing `PREVIEW_DEADLINE` and `PREVIEW_MEMORY_LIMIT` (2 GB, spilling off), skipping tables absent in `__bf_src`, then unconditionally `DETACH __bf_src` (even on error/stop, using an explicit cleanup step before returning).
   3. Inspect `step_sql` for literal local file-reader calls (`read_csv`, `read_parquet`, `read_json_auto`, including globs and options) whose resolved path sits inside `protocol_dir` or `granted_paths`, enforce cumulative `file_limit` (256 MiB), pre-load each into an internal in-memory table (`__bf_file_<n>`), and record its rewrite mapping on `WarmPreview` (`preloaded_files: Vec<(String, String)>` + `params: BTreeMap<String, String>`).
   4. Apply `SET enable_external_access = false; SET lock_configuration = true;` and then run any `upstream` ops (matching `open_stoppable`).
-  5. Record `snapshot_revision`, `later_in_place_tables`, pristine base table list, and an empty `prefix_cache: Option<(u64, Vec<String>, Vec<String>)>` (storing `(snapshot_revision, prefix_sqls, created_tables)`).
+  5. Record `snapshot_revision`, `later_in_place_tables`, pristine base table list, baseline catalog snapshot (existing tables, views, macros, types, and variables), and an empty `prefix_cache: Option<PrefixCache>` storing `(snapshot_revision, prefix_sqls, created_objects: Vec<PrefixObject>)` where `PrefixObject` covers `Table(String)`, `View(String)`, `Macro(String)`, `TableMacro(String)`, `Type(String)`, and `Variable(String)`.
 - In `preview_step_script`:
   1. Apply pre-loaded file-reader and `getenv('ARC_PARAM_*')` substitutions to each prefix statement's SQL and `query_sql`.
   2. Enforce in-place mutation honesty walking `prefix_statements` in order with `freshly_created: BTreeSet<String>` (lowercased):
      - For each prefix statement: if any table in `read_tables` is in `self.later_in_place_tables` and NOT in `freshly_created`, return `Err(PreviewRefusal::InPlaceMutation { table })`. If `target_table` is `Some(t)` where `read_tables` contains `t` and `!freshly_created.contains(&t)`, return `Err(PreviewRefusal::InPlaceMutation { table: t })`. Otherwise, if `target_table` is `Some(t)`, insert `t` into `freshly_created`.
      - For the active query: if any table in `query_read_tables` is in `self.later_in_place_tables` and NOT in `freshly_created`, or any table in `in_place_tables` is NOT in `freshly_created`, return `Err(PreviewRefusal::InPlaceMutation { table })`.
   3. Validate every statement in `prefix_statements` is an allowed DDL/session statement (`CREATE [OR REPLACE] [TEMP|TEMPORARY] {TABLE|VIEW|MACRO}`, `CREATE TYPE`, `SET VARIABLE`), refusing `COPY`, `ATTACH`, `EXPORT`, or other side-effecting statements cleanly.
-  4. If `prefix_cache` does not match `(self.snapshot_revision, prefix_sqls)`: restore base tables from pristine shadows (saved as `__bf_base_<t>` whenever a prefix modifies a base table, or drop previously prefix-created tables and re-copy from `__bf_base_<t>`), execute `prefix_sqls` inside `Watchdog`, and update `prefix_cache`.
+  4. If `prefix_cache` does not match `(self.snapshot_revision, prefix_sqls)`: tear down every object in `prefix_cache.created_objects` in reverse order (`DROP VIEW IF EXISTS`, `DROP TABLE IF EXISTS`, `DROP MACRO IF EXISTS`, `DROP MACRO TABLE IF EXISTS`, `DROP TYPE IF EXISTS`, `RESET VARIABLE`), restore any shadowed base tables from `__bf_base_<t>`, snapshot DuckDB catalogs (`duckdb_tables()`, `duckdb_views()`, `duckdb_functions()` where `function_type IN ('macro', 'table_macro')`, `duckdb_types()`, `duckdb_variables()`), execute `prefix_sqls` inside `Watchdog`, diff catalogs before vs after to populate `created_objects`, and update `prefix_cache`.
   5. Inside `BEGIN TRANSACTION`: materialize `CREATE TEMP TABLE __bf_preview_result AS <query_sql>`, read up to `limit` rows into a `WarmPage`, call the existing `profile_of_table(&self.conn, "__bf_preview_result", &refused_in)` inside the same transaction to compute exact `total_rows` and `Vec<ColumnProfile>`, then unconditionally `ROLLBACK` (dropping `__bf_preview_result` and rolling back any mutations) before returning `StepPreviewResult { page, total_rows, profiles }`.
 - In `introspect_schema`: query `DESCRIBE "<t>"` for every non-internal warm table (excluding `__bf_*`) and cache `SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_type IN ('scalar', 'aggregate', 'table') ORDER BY function_name` once per `WarmPreview`.
 - Re-export `PrefixStatement`, `ProtocolPreviewOpen`, `StepPreviewResult`, and `WarmSchema` in `crates/brightfield-engine/src/lib.rs`.
@@ -289,7 +290,7 @@ cargo xtask ci --step comment-citations
 - Modify: `crates/brightfield-shell/src/protocol/nav.rs` (`pick-step` `s`, `protocol-drill-in`/`out` on `Pick::Step`, `h/j/k/l` return to `Pick::Asset`, `y` no-op on `Pick::Step`)
 - Modify: `crates/brightfield-shell/src/window/boot.rs` (update `CanvasHolds::shows(View)` to match `SpineRole::Asset` row)
 - Modify: `crates/brightfield-shell/src/window/apply.rs` & `crates/brightfield-shell/src/window/keys.rs` (route `pick-step` on Graph canvas and focused Spine, handle `List`/`Thin`/`Graph` immediate-Grid and step-pick asks)
-- Modify existing tests that clicked/asserted on the removed `grid` sub-row: `crates/brightfield-shell/tests/{navigator_spine,spine_widths,dashboard_baseline,generated_any_operation,open_hand_written,text_ink_frame,move_to_node,grid_any_table,column_header_band,typed_sql_end_to_end,generated_reopen,palette_words,node_preview_run,spine_pick,typed_sql_save,inspector_contract,operation_from_the_cursor,typed_sql_keep}.rs` and `crates/brightfield-shell/tests/support/{operations,scenes}.rs`
+- Modify existing tests that clicked/asserted on the removed `grid` sub-row or previous step-row click behaviour: `crates/brightfield-shell/tests/{navigator_spine,spine_widths,dashboard_baseline,step_rows_open_their_sql,square_look,remove_step,check_form,typed_sql_nodes,operator_step_save,one_step_protocol,run_control,protocol_run_start,generated_any_operation,open_hand_written,text_ink_frame,move_to_node,grid_any_table,column_header_band,typed_sql_end_to_end,generated_reopen,palette_words,node_preview_run,spine_pick,typed_sql_save,inspector_contract,operation_from_the_cursor,typed_sql_keep}.rs` and `crates/brightfield-shell/tests/support/{operations,scenes}.rs`
 
 **Interfaces:**
 - Consumes: `SeamKind::Measure`, `EdgeRoute.vias` (Task 1); `render_asset_graph_with_marks(..., picked_step, dark)` and `pick-step` key (Task 4).
@@ -328,18 +329,18 @@ Expected: 4 tests listed and FAIL on assertions/compile.
 - Update `canvas_pane.rs` and `nav.rs`:
   - Pass `picked_step` into `CanvasKey` and `render_asset_graph_with_marks`; compute part bounding box (`step_part_nodes`) and centre-scroll gated on `frame_gen`.
   - Wire `pick-step` (`s`) on Graph canvas (`feed_events`) and focused Spine (`feed_column_chord`); add `s step` to `graph_grammar_line`; handle `Pick::Step` in `protocol-drill-in` (`Enter` -> induced subgraph of step's read/written assets), `protocol-drill-out` (`Esc`/`Backspace`), `h/j/k/l` (nearest neighbour -> `Pick::Asset`), and `y` (no-op); sync `StepsSheet` (`S`) open cursor and `j`/`k` with `Pick::Step`.
-- Update the existing shell tests and `tests/support/{scenes,operations}.rs` that clicked or asserted on the removed `grid` sub-row to click/assert on the table's `Asset` row instead.
+- Update the existing shell tests and `tests/support/{scenes,operations}.rs` that clicked or asserted on the removed `grid` sub-row or previous step-row click routing (`step_rows_open_their_sql`, `square_look`, `remove_step`, etc.) to match the new contract: table rows open `Grid` (with Console › Editor read-only `step_sql`), and `List` step rows select `Pick::Step` (opening `CanvasHolds::Step` in Task 6).
 
-- [ ] **Step 4: Run touched tests across both `shell` (16 files) and `gpu` (`navigator_spine`, `dashboard_baseline`), fmt, clippy, and commit**
+- [ ] **Step 4: Run touched tests across `shell` and `gpu` (`navigator_spine`, `dashboard_baseline`), fmt, clippy, and commit**
 
 Run:
 ```bash
 cargo xtask ci --step fmt
 cargo xtask ci --step clippy
-cargo nextest run -p brightfield-shell --test shell -E 'test(/^(spine_widths|move_to_node|grid_any_table|spine_pick|inspector_contract|operator_step_edit|operation_from_the_cursor|typed_sql_keep|typed_sql_save|typed_sql_end_to_end|open_hand_written|generated_any_operation|generated_reopen|node_preview_run|palette_words|column_header_band|text_ink_frame)::/)'
+cargo nextest run -p brightfield-shell --test shell -E 'test(/^(spine_widths|step_rows_open_their_sql|square_look|remove_step|check_form|typed_sql_nodes|operator_step_save|one_step_protocol|run_control|protocol_run_start|move_to_node|grid_any_table|spine_pick|inspector_contract|operator_step_edit|operation_from_the_cursor|typed_sql_keep|typed_sql_save|typed_sql_end_to_end|open_hand_written|generated_any_operation|generated_reopen|node_preview_run|palette_words|column_header_band|text_ink_frame)::/)'
 cargo nextest run -p brightfield-shell --test gpu --test-threads 1 -E 'test(/^(navigator_spine|dashboard_baseline)::/)'
 ```
-Expected: PASS on all 16 `shell`-suite files and both `gpu`-suite files (note any `grid_view_light`/`dark` baseline pixel delta from removing the `grid` sub-row for Task 8 baseline update if on M5 Max).
+Expected: PASS on all 25 `shell`-suite files and both `gpu`-suite files (note any `grid_view_light`/`dark` baseline pixel delta from removing the `grid` sub-row for Task 8 baseline update if on M5 Max).
 
 ```bash
 git add crates/brightfield-shell/
@@ -360,8 +361,9 @@ cargo xtask ci --step comment-citations
 - Modify: `crates/brightfield-shell/src/window/ribbon.rs` (`Step · <step>` contextual tab)
 - Modify: `crates/brightfield-shell/src/window/places.rs` (open/focus/close `Place::Step`)
 - Modify: `crates/brightfield-shell/src/window/frame.rs` (`InspectorSelection` hiding chart/column sections on `Graph`/`Step`; auto-opening `Section::Step` on `Pick::Step` when no `Operation` form is active)
+- Modify: `crates/brightfield-shell/src/window/apply.rs` (return `None` from `step_sql_for_canvas` while `CanvasHolds::Step` holds the canvas so Console › Editor never duplicates `StepPane`, keeping read-only `step_sql` on `CanvasHolds::View { Grid }`)
 - Modify: `crates/brightfield-shell/src/protocol/inspector_pane.rs` (`StepFacts` UI with clickable `Reads`/`Writes` pills, no `Address`/`y` hint, `#807`'s **Edit step** button on saved `op:` steps, updated empty-state copy)
-- Test: `crates/brightfield-shell/tests/spine_widths.rs` (`shell` suite), `crates/brightfield-shell/tests/inspector_contract.rs` (`shell` suite)
+- Test: `crates/brightfield-shell/tests/spine_widths.rs` (`shell` suite), `crates/brightfield-shell/tests/inspector_contract.rs` (`shell` suite), `crates/brightfield-shell/tests/step_rows_open_their_sql.rs` (`shell` suite)
 
 **Interfaces:**
 - Consumes: `StepFacts`, `step_facts_for` (Task 1); `Pick::Step`, `ProtocolModel::has_selection`, `ProtocolModel::inspected_operator_step` (Task 5).
@@ -393,13 +395,15 @@ Expected: 3 tests listed and FAIL.
 - In `window/frame.rs`: pass `chart: !self.charts.doc.is_empty() && !matches!(self.canvas_holds, CanvasHolds::Graph | CanvasHolds::Step { .. })` and `column: ... && !matches!(self.canvas_holds, CanvasHolds::Graph | CanvasHolds::Step { .. })` into `InspectorSelection`. When `Pick::Step` is set (and no `Operation` form is active), ensure `self.inspector_open.insert(Section::Step, true)`.
 - In `protocol/inspector_pane.rs`: branch `InspectorPane::ui` on `doc.model.pick()`: under `Pick::Step(step)` compute `step_facts_for` and render step name, kind, `Why`, transform, status/skip reason, clickable `Reads` and `Writes` pills (setting a `ProtocolDoc` jump ask handled in `apply.rs`), `step_values` + `#807`'s **Edit step** button for `SeamKind::Op`, and no `Address` / no `y` hint. Update empty-state copy to mention step rows alongside nodes and asset rows.
 
+- Update `crates/brightfield-shell/src/window/apply.rs` so Console › Editor's read-only `step_sql` returns `None` while `CanvasHolds::Step` holds the canvas (preventing two SQL surfaces from competing over the same step file while preserving read-only `step_sql` when viewing a table's `Grid`), and update `crates/brightfield-shell/tests/step_rows_open_their_sql.rs` to assert clicking a `List` step row opens `CanvasHolds::Step` (while clicking a table row opens its `Grid` and read-only Editor `step_sql`).
+
 - [ ] **Step 4: Run tests, fmt, clippy, and commit**
 
 Run:
 ```bash
 cargo xtask ci --step fmt
 cargo xtask ci --step clippy
-cargo nextest run -p brightfield-shell --test shell -E 'test(/^(spine_widths|inspector_contract|operator_step_edit|open_places|ribbon)::/)'
+cargo nextest run -p brightfield-shell --test shell -E 'test(/^(spine_widths|step_rows_open_their_sql|square_look|remove_step|inspector_contract|operator_step_edit|open_places|ribbon)::/)'
 cargo nextest run -p brightfield-shell --test gpu --test-threads 1 -E 'test(/^navigator_spine::/)'
 ```
 Expected: PASS.
@@ -418,7 +422,7 @@ cargo xtask ci --step comment-citations
 - Create: `crates/brightfield-shell/src/step_editor.rs` (`StepEditorWidget`, `sql_layout_job`, scoped completions popup, keyboard interception)
 - Create: `crates/brightfield-shell/src/window/step_pane.rs` (`StepPaneState`, `StepSqlBuffer`, background `WarmPreview` worker with `PreviewStop` + lock handoff, vertical split drawing, status strip, CTE chips, multi-output tabs, `op:` `step_values` view, `⌘S` two-writer guard + `arc sql rewrite`, Reload from disk)
 - Modify: `crates/brightfield-shell/src/lib.rs` (`pub mod step_editor;`)
-- Modify: `crates/brightfield-shell/src/window.rs` (`mod step_pane;`, `step_pane: StepPaneState` field on `MeridianApp`, clear all buffers/caches/connections in `documents_changed_inner`, include dirty SQL buffers in `has_unsaved_work`)
+- Modify: `crates/brightfield-shell/src/window.rs` (`mod step_pane;`, `step_pane: StepPaneState` field on `MeridianApp`, clear all buffers/caches/connections ONLY in `documents_changed` on real document swaps, refresh only clean buffers in `documents_changed_reloading` / `documents_changed_within` while keeping dirty buffers intact, include dirty SQL buffers in `has_unsaved_work`)
 - Modify: `crates/brightfield-shell/src/window/canvas_panes.rs` (render `StepPane` when `CanvasHolds::Step { step }` holds the canvas, with header breadcrumbs + segmented `Step` | `Grid ⌥⌘G` | `Chart ⌥⌘C` switcher)
 - Modify: `crates/brightfield-shell/src/window/save.rs` (`⌘S` saves all dirty SQL buffers via `save_dirty_step_sql_buffers` alongside `save_operator_edit`)
 - Modify: `crates/brightfield-shell/src/window/run.rs` (`Run ⌘↩` auto-saves dirty SQL buffers first, aborts on error/refusal/conflict, signals `PreviewStop` and waits for `db_path` detach before spawning `arc run`)
@@ -441,7 +445,7 @@ In `crates/brightfield-shell/tests/step_pane.rs`, write end-to-end tests pinning
 2. `cte_cursor_and_chips_preview_active_cte_and_restore_final_select`: opens a CTE-bearing SQL step, clicks a CTE chip (and moves cursor into the CTE), asserts bottom grid previews that CTE's rows and status lead shows the CTE name; clicks `final SELECT` chip and asserts final output returns.
 3. `cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict`: edits `sql:`, `check:`, and `measure:` step buffers and saves via `⌘S`, asserting each file updates on disk via `arc sql rewrite` and clears dirty; then externally modifies a SQL file on disk while the buffer is dirty, asserts first `⌘S` leaves disk untouched and shows the conflict notice, asserts `Run ⌘↩` aborts while conflict is armed, asserts second consecutive `⌘S` overwrites disk, and separately tests clicking **Reload from disk** restores disk content and clears dirty.
 4. `run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock`: edits a valid SQL step without pressing `⌘S` and presses `Run ⌘↩`, asserting the edit is saved first and `arc run` executes with no DuckDB lock failure; then types broken SQL and presses `Run ⌘↩`, asserting `arc run` does NOT start and the offending step focuses with the error.
-5. `cmd_w_keeps_dirty_sql_in_memory_and_leaving_guard_prompts_while_document_swap_clears`: edits a SQL step, presses `⌘W` to close the tab, re-clicks the step row and asserts edits are preserved; triggers Home/Open and asserts `Leaving` guard prompts (and "Close without saving" discards dirty SQL); then opens two different Protocols that both have a step named `load` sequentially and asserts the second Protocol's `StepPane` shows the second Protocol's SQL and zero leaked buffers.
+5. `cmd_w_keeps_dirty_sql_across_in_place_reload_and_document_swap_clears`: edits a SQL step, presses `⌘W` to close the tab, clicks another table in the same Protocol (triggering `documents_changed_reloading` / `documents_changed_within`), re-clicks the step row and asserts the dirty SQL edit is STILL preserved; triggers Home/Open and asserts `Leaving` guard prompts (and "Close without saving" discards dirty SQL); then opens two different Protocols that both have a step named `load` sequentially and asserts the second Protocol's `StepPane` shows the second Protocol's SQL and zero leaked buffers.
 6. `untrusted_protocol_step_pane_is_read_only_with_no_preview_or_save`: opens an untrusted hand-written Protocol, clicks a SQL step row, asserts editor is `Access::ReadOnly`, no `WarmPreview` runs, `⌘S` is disabled, and the bottom pane shows the "needs trusting" prompt; trusts the Protocol and asserts editing, preview, and `⌘S` activate.
 7. `operator_step_renders_step_values_and_output_grid_and_check_zero_rows_passes`: clicks a saved `op:` step in `List` width and asserts `step_values` render in the top pane with its output grid below; clicks a passing `check:` step and asserts the `"0 failing rows · check passes"` calm state.
 8. `typed_step_opens_editable_in_step_pane_and_records_on_save`: creates an unsaved `TypedStep`, opens it in `StepPane`, edits SQL in memory, saves via `⌘S`, and asserts `arc sql record` writes it.
@@ -460,7 +464,7 @@ Expected: FAIL.
 - [ ] **Step 4: Implement `crates/brightfield-shell/src/window/step_pane.rs` and wire window lifecycles**
 
 - `StepPaneState`:
-  - `buffers: BTreeMap<StepId, StepSqlBuffer>` (clean buffers refresh on reload of same Protocol; cleared completely in `documents_changed_inner`).
+  - `buffers: BTreeMap<StepId, StepSqlBuffer>` (cleared ONLY in `documents_changed` on a real document swap where the Protocol changes; on `documents_changed_reloading` / `documents_changed_within` within the same Protocol, dirty buffers stay untouched and only clean `!dirty` buffers refresh from disk).
   - `split_ratio: f32` (default `0.42`, draggable horizontal divider, min `120.0` pt per pane, clamped to available height).
   - `selected_output: BTreeMap<StepId, AssetId>` (for multi-output steps, auto-following cursor statement in multi-statement scripts).
   - Background worker thread owning `Option<WarmPreview>` (reused only while `snapshot_revision`, required upstream tables, `later_in_place_tables` computed from downstream steps in the Protocol graph, and granted file paths match; otherwise builds a fresh locked connection on the worker while keeping previous rows faded on screen). Feeds `CursorAnalysis.{prefix_statements, preview_sql, query_read_tables, in_place_tables}` into `preview_step_script` and passes the returned `StepPreviewResult { page, total_rows, profiles }` to `DataGrid` and its column statistics header band.
@@ -471,7 +475,7 @@ Expected: FAIL.
 - Wire `StepPane` into `canvas_panes.rs` (breadcrumbs `<step>` or `<step> › <active_output>`, segmented switcher `Step` + `Grid ⌥⌘G` / `Chart ⌥⌘C` only when `step_active_output` is `Some`, right-aligned `<model path or op@version> · <state/duration>` dropped cleanly before crowding on narrow viewports).
 - Wire `save.rs`: `save_dirty_step_sql_buffers` verifies path inside `manifest_dir`, checks disk bytes against `buffer.saved` for two-writer conflict (`conflict_armed` on 1st `⌘S`, overwrite on 2nd consecutive `⌘S`, cleared on any edit or **Reload from disk**), invokes `operation::rewrite_sql` for recorded `sql:`/`check:`/`measure:` steps and `operation::record_sql` for pending `TypedStep`s, bumps `step_values_revision`, reloads manifest/graph, and marks step + downstream stale via `EditOverlay`.
 - Wire `run.rs`: before spawning `arc run` (beside `#807`'s `save_edit_before_run`), if `has_dirty_step_sql()` is true and no run is in progress, auto-save dirty buffers (aborting and focusing the offending step on parse error, refusal, or armed conflict); call `stop_step_preview_and_wait_detach()` before starting `arc run`.
-- Wire `places.rs` (`⌘W` closes `Place::Step` silently keeping dirty buffer), `closing.rs` (`has_unsaved_work` + `Leaving` guard), `window.rs` (`documents_changed_inner` calls `reset_step_pane_state`), and `trust.rs` (untrusted Protocol renders `Access::ReadOnly`, starts no worker preview, disables `⌘S`, shows "needs trusting" prompt).
+- Wire `places.rs` (`⌘W` closes `Place::Step` silently keeping dirty buffer), `closing.rs` (`has_unsaved_work` + `Leaving` guard), `window.rs` (`documents_changed` calls `reset_step_pane_state` only on real document swaps; `documents_changed_reloading` / `documents_changed_within` refreshes clean buffers and preserves dirty ones), and `trust.rs` (untrusted Protocol renders `Access::ReadOnly`, starts no worker preview, disables `⌘S`, shows "needs trusting" prompt).
 
 - [ ] **Step 5: Run tests, fmt, clippy, and commit**
 
@@ -526,7 +530,7 @@ Remove `docs/superpowers/specs/2026-12-19-step-pick-instant-sql-design.md` and `
 Run:
 ```bash
 cargo xtask ci
-cargo nextest run -p brightfield-shell --test shell -E 'test(/^(step_pane|spine_widths|inspector_contract|operator_step_edit|open_places|ribbon|move_to_node|grid_any_table|spine_pick)::/)'
+cargo nextest run -p brightfield-shell --test shell -E 'test(/^(step_pane|spine_widths|step_rows_open_their_sql|square_look|remove_step|inspector_contract|operator_step_edit|open_places|ribbon|move_to_node|grid_any_table|spine_pick)::/)'
 cargo nextest run -p brightfield-shell --test gpu --test-threads 1 -E 'test(/^(step_pane_baseline|dashboard_baseline|workflow_graph_baseline|navigator_spine)::/)'
 ```
 Expected: All checks and tests PASS; zero em/en dashes or private planning IDs in git diff; `cargo xtask ci --step comment-citations` passes after committing.
