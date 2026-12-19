@@ -1,9 +1,9 @@
 //! Collapsible 3-column Join Profile workbench widget, 1-line collapsed summary
 //! strip, inline key-cleaning controls, and Join Grid diagnostic tab strip.
 //!
-//! All colours resolve from `meridian_design::semantic` and
+//! Colours resolve from `meridian_design::semantic` and
 //! `meridian_design::scales` through [`brightfield_workbench::chrome::colour`],
-//! all box-model measures come from `meridian_design::{spacing, radius}`, and
+//! box-model measures come from `meridian_design::{spacing, radius}`, and
 //! floating popovers render through [`meridian_egui::Popover::show`].
 
 use std::collections::BTreeMap;
@@ -326,8 +326,8 @@ impl Default for JoinGridTabsDrawn {
     }
 }
 
-/// Token-derived colours for one theme mode; every channel originates in
-/// `meridian_design` and crosses into egui via [`chrome::colour`].
+/// Token-derived colours for one theme mode, resolved from `meridian_design`
+/// into egui via [`chrome::colour`].
 #[derive(Clone, Copy)]
 struct Palette {
     surface_raised: egui::Color32,
