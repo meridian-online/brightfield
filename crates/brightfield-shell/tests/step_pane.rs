@@ -1275,6 +1275,7 @@ fn typed_step_opens_editable_in_step_pane_and_records_on_save() {
         check: None,
         patch: None,
         operator: None,
+        join_config: None,
         extensions: Vec::new(),
     };
     win.app.keep_typed_step_for_test(typed);

@@ -1022,7 +1022,6 @@ impl MeridianApp {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
                 self.restore_step_pick_after_open();
-                self.reconcile_canvas_holds();
                 self.refresh_clean_step_buffers();
                 self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
                 // What the folder holds has changed, so a node whose preview
