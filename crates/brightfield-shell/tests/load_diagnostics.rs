@@ -76,19 +76,185 @@ fn banner_text(app: &MeridianApp) -> String {
         .join("\n")
 }
 
-/// The blocking entry is named to the user, by its Mosaic wire name and by
-/// where it appeared. The wire name matters specifically: it is the string
+/// The blocking entry is named to the user, by its plain name and by its
+/// Mosaic wire name. The wire name matters specifically: it is the string
 /// the reader typed into their own file, so it is the one they can search
 /// for.
 #[test]
 fn an_unrenderable_feature_is_named_in_the_window() {
     let app = window_over(MIXED);
-    let text = banner_text(&app);
-    assert!(
-        text.contains("voronoi"),
-        "the unrenderable mark must be named in a banner:\n{text}"
+    let blocking: Vec<_> = app
+        .notifications()
+        .iter()
+        .filter(|n| n.severity == meridian_egui::Severity::Error)
+        .collect();
+    assert_eq!(blocking.len(), 1, "{}", banner_text(&app));
+    assert_eq!(blocking[0].title, "Cannot show Voronoi diagram (`voronoi`)");
+    assert_eq!(
+        blocking[0].body.as_deref(),
+        Some(
+            "Brightfield does not support this feature yet, so that part of the chart is not \
+             shown."
+        )
     );
-    assert!(text.contains("mark"), "…and where it appeared:\n{text}");
+}
+
+/// A feature with no plain name is titled by the word the author wrote, and
+/// one written more than once makes one banner that says how often.
+#[test]
+fn a_feature_without_a_plain_name_is_titled_by_its_wire_name_and_counted() {
+    let spec = r#"
+data:
+  t:
+    - { a: 1, b: 2 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: b
+  - mark: cellX
+    data: { from: t }
+    x: a
+  - mark: cellX
+    data: { from: t }
+    x: b
+"#;
+    assert_eq!(brightfield_conformance::plain_feature_name("cellX"), None);
+    let app = window_over(spec);
+    let blocking: Vec<_> = app
+        .notifications()
+        .iter()
+        .filter(|n| n.severity == meridian_egui::Severity::Error)
+        .collect();
+    assert_eq!(blocking.len(), 1, "{}", banner_text(&app));
+    assert_eq!(blocking[0].title, "Cannot show `cellX`");
+    assert_eq!(
+        blocking[0].body.as_deref(),
+        Some(
+            "Brightfield does not support this feature yet, so that part of the chart is not \
+             shown. It is used 2 times in this chart."
+        )
+    );
+}
+
+/// The advisory banner's title, when one is up.
+fn advisory_title(app: &MeridianApp) -> Option<String> {
+    app.notifications()
+        .iter()
+        .find(|n| n.severity == meridian_egui::Severity::Warning)
+        .map(|n| n.title.to_string())
+}
+
+/// Advisories that are all ignored settings are headed as settings that were
+/// not used, one or several.
+#[test]
+fn unused_settings_alone_use_the_not_used_heading() {
+    let one = CLEAN.to_string() + "xTicks: -3\n";
+    assert_eq!(
+        advisory_title(&window_over(&one)).as_deref(),
+        Some("1 setting in this chart was not used")
+    );
+    let two = CLEAN.to_string() + "xTicks: -3\nyGrid: 'off'\n";
+    let app = window_over(&two);
+    assert!(!app.load_diagnostics().has_drawing_notes());
+    assert_eq!(
+        advisory_title(&app).as_deref(),
+        Some("2 settings in this chart were not used")
+    );
+}
+
+/// Twelve series on a palette of fewer colours, with one bad tick count
+/// beside them: the load holds an unused setting and the repeated-colours
+/// note, and a heading saying two settings "were not used" would be false of
+/// the note.
+#[test]
+fn mixed_unused_setting_and_repeated_colours_uses_notes_heading() {
+    let mut rows = String::new();
+    for i in 0..12 {
+        rows.push_str(&format!("    - {{ a: {i}, b: {i}, g: s{i} }}\n"));
+    }
+    let spec = format!(
+        "data:\n  t:\n{rows}plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: a\n    y: b\n    \
+         fill: g\nxTicks: -3\n"
+    );
+    let app = window_over(&spec);
+    let diagnostics = app.load_diagnostics();
+    assert!(
+        diagnostics.colours_repeat().is_some(),
+        "the fixture repeats colours: {:?}",
+        diagnostics.lines()
+    );
+    assert!(diagnostics
+        .advisory()
+        .iter()
+        .any(|d| d.wire_name == "xTicks"));
+    let title = advisory_title(&app).expect("an advisory banner");
+    assert_eq!(title, "2 notes about this chart");
+    assert!(!title.contains("were not used") && !title.contains("had no effect"));
+}
+
+/// A positional `bin` this build does not lower leaves its layer blank. The
+/// load says so and says nothing else, and each thing it says is a note that
+/// something did not draw, not a setting that was not used.
+#[test]
+fn a_layer_that_drew_nothing_alone_is_a_note_not_an_unused_setting() {
+    let spec = r#"
+data:
+  t:
+    - { a: 1, b: 2 }
+    - { a: 2, b: 3 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: { bin: a }
+    y: b
+"#;
+    let app = window_over(spec);
+    let diagnostics = app.load_diagnostics();
+    let advisory = diagnostics.advisory();
+    assert!(!advisory.is_empty(), "the fixture's layer is blank");
+    for d in &advisory {
+        assert_eq!(
+            d.advisory_kind,
+            Some(brightfield_conformance::AdvisoryKind::DrawingNote),
+            "{d}"
+        );
+        assert!(d.message.contains("drew nothing"), "{d}");
+    }
+    let title = advisory_title(&app).expect("an advisory banner");
+    assert_eq!(title, "2 notes about this chart");
+    assert!(!title.contains("not used"));
+
+    // One note alone is counted in the singular: a mark that cannot be drawn
+    // on a map projection is left out, and that is the load's one advisory.
+    let projected = r#"
+data:
+  t:
+    - { lon: 1, lat: 2, g: a }
+    - { lon: 2, lat: 3, g: b }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: lon
+    y: lat
+  - mark: barY
+    data: { from: t }
+    x: g
+    y: lat
+projectionType: mercator
+"#;
+    let app = window_over(projected);
+    let advisory = app.load_diagnostics().advisory();
+    assert_eq!(advisory.len(), 1, "{:?}", app.load_diagnostics().lines());
+    assert!(
+        advisory[0].message.contains("Brightfield left it out"),
+        "{}",
+        advisory[0]
+    );
+    assert_eq!(
+        advisory_title(&app).as_deref(),
+        Some("1 note about this chart")
+    );
 }
 
 /// A parse warning reaches a user-visible surface. This is the half that all
@@ -162,7 +328,7 @@ fn press_home() -> Vec<egui::Event> {
 /// `opening_a_clean_document_clears_the_previous_ones_diagnostics` exercises
 /// `open_chart`, which was already right; the home route reached past it to
 /// `ChartDoc::open`, so nothing dismissed the outgoing spec's banners and the
-/// front door went on saying `Cannot render voronoi` about a document nobody
+/// front door went on saying `Cannot show voronoi` about a document nobody
 /// had open. Driven through the live cmd-shift-h keystroke and real frames, so
 /// the route under test is the one a person takes.
 ///

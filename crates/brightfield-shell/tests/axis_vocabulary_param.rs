@@ -83,9 +83,9 @@ fn drawn(composed: &Composed) -> String {
 }
 
 /// What the load said about a plot attribute, one line per diagnostic: the
-/// banner's `plot ...` lines.
+/// diagnostics whose surface is the plot.
 ///
-/// The banner's `param ... has no subscribers` line is a different diagnostic,
+/// The banner's `The parameter ... is not used` line is a different diagnostic,
 /// about whether anything reads a param, and is kept out of this comparison so
 /// that a param on one of these keys and the same value written in the file are
 /// compared on what the plot says of the key. [`orphan_lines`] reads it, and
@@ -94,19 +94,22 @@ fn drawn(composed: &Composed) -> String {
 fn said(composed: &Composed) -> Vec<String> {
     composed
         .diagnostics
-        .lines()
-        .into_iter()
-        .filter(|line| line.starts_with("plot `"))
+        .diagnostics
+        .iter()
+        .filter(|d| d.surface == "plot")
+        .map(ToString::to_string)
         .collect()
 }
 
-/// The banner's lines that call a param an orphan: `param ... has no subscribers`.
+/// The banner's lines that call a param an orphan: the diagnostics about a
+/// param that say it is not used.
 fn orphan_lines(composed: &Composed) -> Vec<String> {
     composed
         .diagnostics
-        .lines()
-        .into_iter()
-        .filter(|line| line.contains("has no subscribers"))
+        .diagnostics
+        .iter()
+        .filter(|d| d.surface == "param" && d.message.contains("is not used by any chart"))
+        .map(ToString::to_string)
         .collect()
 }
 
@@ -336,7 +339,7 @@ fn a_param_holding_a_bad_literal_raises_the_page_warning_the_literal_raises() {
         );
         let lines = said(&literal);
         assert!(
-            lines.iter().any(|line| line.contains(&format!("`{key}`"))),
+            lines.iter().any(|line| line.contains(&format!("(`{key}"))),
             "{key}: {value} written in the file is named; got {lines:?}"
         );
         assert_eq!(
@@ -593,7 +596,7 @@ fn a_plot_that_gives_none_of_the_keys_through_a_param_draws_as_it_did() {
 }
 
 /// **AC1.** A param that only a plot attribute reads is read: the banner does not
-/// say `has no subscribers` of it, for each of the six groups and both axes and
+/// say it is not used, for each of the six groups and both axes and
 /// for the keys that already read through params, and a declared param nothing
 /// reads still gets the line.
 #[test]
@@ -620,7 +623,7 @@ fn a_param_only_a_plot_attribute_reads_is_not_called_an_orphan() {
         assert_eq!(
             orphan_lines(&through),
             Vec::<String>::new(),
-            "`{}` reads its params, so none has no subscribers",
+            "`{}` reads its params, so none is called unused",
             attrs.trim()
         );
     }
@@ -644,7 +647,7 @@ fn a_param_only_a_plot_attribute_reads_is_not_called_an_orphan() {
 }
 
 /// **AC2.** A param that holds a param is a deferral, so the tick count it is
-/// given through raises no `is not a whole number` line, and the plot draws as
+/// given through raises no `needs a whole number` line, and the plot draws as
 /// the key absent does.
 #[test]
 fn a_param_holding_a_param_raises_no_false_tick_count_line() {
@@ -653,7 +656,7 @@ fn a_param_holding_a_param_raises_no_false_tick_count_line() {
     assert!(
         lines
             .iter()
-            .all(|line| !line.contains("is not a whole number")),
+            .all(|line| !line.contains("needs a whole number")),
         "a param holding a param raises no tick-count line; got {lines:?}"
     );
     assert!(

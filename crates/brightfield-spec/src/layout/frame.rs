@@ -274,17 +274,6 @@ fn may_name_an_axis(value: &SpecValue) -> bool {
     }
 }
 
-/// A plot's component path, and its `name:` when it declares one. The chart
-/// quality checks' lines still open with it; a sentence written for a reader
-/// names a chart with [`chart_label`] and prints no path.
-#[must_use]
-pub fn plot_label(path: &str, plot: &PlotNode) -> String {
-    match plot.attributes.get("name") {
-        Some(SpecValue::String(name)) if !name.is_empty() => format!("{path} (`{name}`)"),
-        _ => path.to_string(),
-    }
-}
-
 /// How a diagnostic names a chart to the person reading it: the plot's
 /// `title`, else its non-empty `name:`, else `Chart N` counted from one in
 /// [`super::collect_plot_nodes`]' document order. `None` for the one plot of a

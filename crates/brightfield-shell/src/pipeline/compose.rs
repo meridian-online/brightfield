@@ -40,14 +40,14 @@ use brightfield_spec::ast::{PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
     chart_label, collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
-    param_held_colour_warnings, placed_concat_titles_with, placed_plots_with, plot_label,
-    read_domains_in, resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot,
-    resolve_colour_range, resolve_colour_reverse, resolve_colour_scale_diverging,
-    resolve_colour_scale_log, resolve_colour_scale_quantile, resolve_colour_scheme_name,
-    resolve_colour_steps, resolve_fixed_domains, resolve_grid_lines_in, resolve_plot_insets,
-    resolve_plot_margins, resolve_plot_stack_offset, resolve_tick_counts_in,
-    resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse, DomainReading, DomainReadings,
-    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
+    param_held_colour_warnings, placed_concat_titles_with, placed_plots_with, read_domains_in,
+    resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_range,
+    resolve_colour_reverse, resolve_colour_scale_diverging, resolve_colour_scale_log,
+    resolve_colour_scale_quantile, resolve_colour_scheme_name, resolve_colour_steps,
+    resolve_fixed_domains, resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins,
+    resolve_plot_stack_offset, resolve_tick_counts_in, resolve_tick_formats_in, AxisEnds,
+    AxisFormat, AxisReverse, DomainReading, DomainReadings, PlotAxis, Rect, StackOffset,
+    TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{ParseWarning, Spec};
@@ -971,9 +971,8 @@ pub(super) fn compose_from_results(
 
             if let Some(index) = plot_nodes.iter().position(|(p, _)| *p == plot.path) {
                 let node = plot_nodes[index].1;
-                // The chart quality checks' lines open with the path form; the
-                // axis warnings name the chart as a reader knows it.
-                let label = plot_label(&plot.path, node);
+                // The chart as a reader knows it, for the axis warnings and
+                // the chart quality checks alike.
                 let chart = chart_label(index, plot_nodes.len(), node);
                 // A key given through a `$param` that holds a value its judge
                 // refuses is named as the same value written in the file is;
@@ -1001,15 +1000,16 @@ pub(super) fn compose_from_results(
                         composed_warnings.push(warning);
                     }
                 }
-                for check in zero_baseline_checks(&label, &plot_marks, &written_ends, &scales)
-                    .into_iter()
-                    .chain(red_green_palette_checks(
-                        &label,
-                        node,
-                        spec,
-                        &colour_override,
-                        &scales,
-                    ))
+                for check in
+                    zero_baseline_checks(chart.as_deref(), &plot_marks, &written_ends, &scales)
+                        .into_iter()
+                        .chain(red_green_palette_checks(
+                            chart.as_deref(),
+                            node,
+                            spec,
+                            &colour_override,
+                            &scales,
+                        ))
                 {
                     if !composed_checks.contains(&check) {
                         composed_checks.push(check);
@@ -1531,8 +1531,13 @@ fn rgba_hex(c: [f32; 4]) -> String {
 /// Inspects the resolved scale kind and spec-written `DomainReadings`, so pan
 /// and zoom gestures on a bar chart do not raise this check
 /// (`pan_or_zoom_on_a_bar_chart_does_not_raise_zero_baseline_check`).
+///
+/// `chart` is the chart's label from `chart_label`, and `None` for a file's
+/// one unnamed chart, which the line calls "This chart". The line names the
+/// axis as a reader sees it and gives a remedy in the chart shelf; the key it
+/// is about stays in the diagnostic's `wire_name`.
 fn zero_baseline_checks(
-    plot: &str,
+    chart: Option<&str>,
     plot_marks: &[MarkKind],
     written: &DomainReadings,
     scales: &ScaleSet,
@@ -1569,7 +1574,11 @@ fn zero_baseline_checks(
                     "plot",
                     scale_key,
                     format!(
-                        "{plot} uses a {word} scale on its value axis, which has no zero baseline"
+                        "{} uses a {word} scale on its {} axis, where bar lengths cannot be \
+                         compared proportionally. Switch the axis scale to linear in the chart \
+                         shelf.",
+                        chart.unwrap_or("This chart"),
+                        axis_side(channel),
                     ),
                 ));
             }
@@ -1580,14 +1589,33 @@ fn zero_baseline_checks(
                     if written_domain_applies(reading, scale) && written_ends_apply(scale) {
                         let (min, max) = (lo.min(*hi), lo.max(*hi));
                         if min > 0.0 || max < 0.0 {
+                            // The end nearest zero is the one a bar is cut at:
+                            // the start of a range above zero and the end of
+                            // one below it.
+                            let (verb, end) = if max < 0.0 {
+                                ("ends", max)
+                            } else {
+                                ("starts", min)
+                            };
+                            let side = axis_side(channel);
+                            let opening = match chart {
+                                Some(name) => format!("{name} {verb} its {side} axis"),
+                                None => format!("This chart's {side} axis {verb}"),
+                            };
+                            let extent = if channel == Channel::X {
+                                "length"
+                            } else {
+                                "height"
+                            };
                             out.push(Diagnostic::check(
                                 CheckRule::ZeroBaseline,
                                 "plot",
                                 *key,
                                 format!(
-                                    "{plot} fixes its value axis to [{}, {}], which leaves out zero",
-                                    format_check_end(*lo),
-                                    format_check_end(*hi),
+                                    "{opening} at {} instead of 0, which can exaggerate \
+                                     differences in bar {extent}. Clear the axis range in the \
+                                     chart shelf to include zero.",
+                                    format_check_end(end),
                                 ),
                             ));
                         }
@@ -1597,6 +1625,16 @@ fn zero_baseline_checks(
         }
     }
     out
+}
+
+/// The side of the chart a positional channel's axis runs along, as a reader
+/// names it.
+fn axis_side(channel: Channel) -> &'static str {
+    if channel == Channel::X {
+        "horizontal"
+    } else {
+        "vertical"
+    }
 }
 
 /// Strong-evidence chart quality check: an analyst-supplied `colorRange` that
@@ -1609,9 +1647,11 @@ fn zero_baseline_checks(
 /// every adjacent pair plus every pair among the first four colours (matching
 /// the house palette gate); continuous and diverging ramps test their outer
 /// endpoints so smooth multi-stop ramps never false-alarm. Emits at most one
-/// finding per plot naming the worst failing pair.
+/// finding per plot naming the worst failing pair by its places in the palette
+/// and its colours, with a remedy in the chart shelf. `chart` is as
+/// [`zero_baseline_checks`] takes it.
 fn red_green_palette_checks(
-    plot: &str,
+    chart: Option<&str>,
     node: &PlotNode,
     spec: &Spec,
     colour_override: &ColourOverride,
@@ -1685,7 +1725,7 @@ fn red_green_palette_checks(
             worst = Some((i, j, d));
         }
     }
-    let Some((i, j, d)) = worst else {
+    let Some((i, j, _)) = worst else {
         return Vec::new();
     };
 
@@ -1702,12 +1742,16 @@ fn red_green_palette_checks(
         "plot",
         "colorRange",
         format!(
-            "{plot} has colours {} ({}) and {} ({}) too close under red-green vision (ΔE {d:.1} < {:.0})",
+            "{} {} ({}) and {} ({}) look too similar with red-green colour blindness. Pick a \
+             colour-blind-safe palette in the chart shelf.",
+            match chart {
+                Some(name) => format!("In {name}, colours"),
+                None => "Colours".to_string(),
+            },
             i + 1,
             label_at(i),
             j + 1,
             label_at(j),
-            meridian_design::validate::CVD_TARGET,
         ),
     )]
 }

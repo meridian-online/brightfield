@@ -148,7 +148,7 @@ pub struct ParamControl {
 /// **Deviation from the upstream node, deliberately.** Upstream writes
 /// `select: interval`. In this build `interval` is registered Unimplemented —
 /// in the plot-brush position nothing consumes it — so a spec declaring it
-/// draws an "cannot render" banner, and promoting the name to Implemented to
+/// draws a "Cannot show" banner, and promoting the name to Implemented to
 /// silence the banner would publish a capability the brush position does not
 /// have. The shipped example therefore declares `intervalX`, which is already
 /// Implemented and already maps to a real brush kind. The axis letter is inert

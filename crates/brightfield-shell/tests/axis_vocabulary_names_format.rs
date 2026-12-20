@@ -18,7 +18,7 @@ use brightfield_render::text::{draw_text, TextAnchor, LABEL_SIZE};
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
 
 /// What the load says of a key that changes nothing where it lands.
-const INERT: &str = "changes nothing on a category axis";
+const INERT: &str = "has no effect on a category axis";
 
 /// Four regions on the x axis. `ATTRS` marks where the plot attributes go.
 const REGIONS_ON_X: &str = r#"
@@ -218,7 +218,7 @@ fn a_tick_format_on_an_axis_of_names_is_named_and_the_names_are_drawn() {
         );
         assert!(
             lines[0].contains(&format!("`{key}`"))
-                && lines[0].contains("root (`probe`)")
+                && lines[0].starts_with("probe: ")
                 && lines[0].contains(INERT),
             "the line names the key, the plot and the axis; got {:?}",
             lines[0]
@@ -317,7 +317,7 @@ fn a_format_that_is_no_format_is_named_once_as_such_on_an_axis_of_names() {
     let lines = said(&asked);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].contains("`~~`") && !lines[0].contains(INERT),
+        lines[0].contains("(`xTickFormat: ~~`)") && !lines[0].contains(INERT),
         "{:?}",
         lines[0]
     );

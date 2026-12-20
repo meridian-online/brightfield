@@ -79,6 +79,48 @@ impl Surface {
     }
 }
 
+/// The plain name of a Mosaic feature this build does not draw, for the
+/// sentence and the banner that say so: `voronoi` is a "Voronoi diagram". A
+/// singular noun phrase that reads after "the" and after "Cannot show".
+///
+/// `None` for a name with no plain form here, which a caller shows as the
+/// word the author wrote. Each name listed is one the vocabulary registry
+/// holds as unimplemented (`every_plain_feature_name_is_an_unimplemented_registry_name`).
+#[must_use]
+pub fn plain_feature_name(wire_name: &str) -> Option<&'static str> {
+    Some(match wire_name {
+        "voronoi" => "Voronoi diagram",
+        "voronoiMesh" => "Voronoi mesh",
+        "delaunayMesh" => "Delaunay mesh",
+        "delaunayLink" => "Delaunay link layer",
+        "hull" => "convex hull",
+        "waffleX" | "waffleY" => "waffle chart",
+        "errorbarX" | "errorbarY" => "error bar layer",
+        "image" => "image layer",
+        "arrow" => "arrow layer",
+        "link" => "link layer",
+        "vector" | "vectorX" | "vectorY" => "vector layer",
+        "denseLine" => "line density layer",
+        "sphere" => "globe outline",
+        "graticule" => "map grid",
+        "rule" => "rule line",
+        "tickX" | "tickY" => "tick mark layer",
+        "textX" | "textY" => "text label layer",
+        "circle" => "circle layer",
+        "frame" => "chart frame layer",
+        "axisX" | "axisY" | "axisFx" | "axisFy" => "custom axis layer",
+        "gridX" | "gridY" | "gridFx" | "gridFy" => "custom gridline layer",
+        "interval" => "drag selection",
+        "nearest" | "nearestX" | "nearestY" => "nearest-point selection",
+        "toggle" => "click selection",
+        "region" => "region selection",
+        "pan" | "panX" | "panY" | "panZoom" | "panZoomX" | "panZoomY" => "pan and zoom control",
+        "search" => "search box",
+        "table" => "table view",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +146,70 @@ mod tests {
         assert_eq!(Surface::Interactor.as_str(), "interactor");
         assert_eq!(Surface::Input.as_str(), "input");
         assert_eq!(Surface::Layout.as_str(), "layout");
+    }
+
+    /// Every wire name the unimplemented marks, interactors, inputs and
+    /// components carry.
+    fn unimplemented_names() -> Vec<&'static str> {
+        use brightfield_spec::ImplStatus::Unimplemented;
+        let mut names: Vec<&'static str> = Vec::new();
+        names.extend(
+            MarkKind::all()
+                .iter()
+                .filter(|k| k.status() == Unimplemented)
+                .map(|k| k.wire_name()),
+        );
+        names.extend(
+            InteractorKind::all()
+                .iter()
+                .filter(|k| k.status() == Unimplemented)
+                .map(|k| k.wire_name()),
+        );
+        names.extend(
+            InputKind::all()
+                .iter()
+                .filter(|k| k.status() == Unimplemented)
+                .map(|k| k.wire_name()),
+        );
+        names.extend(
+            ComponentKind::all()
+                .iter()
+                .filter(|k| k.status() == Unimplemented)
+                .map(|k| k.wire_name()),
+        );
+        names
+    }
+
+    #[test]
+    fn plain_feature_name_knows_common_features_and_no_implemented_one() {
+        assert_eq!(plain_feature_name("voronoi"), Some("Voronoi diagram"));
+        assert_eq!(plain_feature_name("waffleY"), Some("waffle chart"));
+        assert_eq!(plain_feature_name("barY"), None);
+        assert_eq!(plain_feature_name("no-such-feature"), None);
+    }
+
+    /// A plain name for a word the registry does not hold as unimplemented is
+    /// a stale entry: the feature was renamed, removed or built.
+    #[test]
+    fn every_plain_feature_name_is_an_unimplemented_registry_name() {
+        let unimplemented = unimplemented_names();
+        assert!(unimplemented.contains(&"voronoi"));
+        let mut named = 0;
+        for name in MarkKind::all()
+            .iter()
+            .map(|k| k.wire_name())
+            .chain(InteractorKind::all().iter().map(|k| k.wire_name()))
+            .chain(InputKind::all().iter().map(|k| k.wire_name()))
+            .chain(ComponentKind::all().iter().map(|k| k.wire_name()))
+        {
+            if let Some(plain) = plain_feature_name(name) {
+                named += 1;
+                assert!(
+                    unimplemented.contains(&name),
+                    "`{name}` has the plain name {plain:?} and is not unimplemented"
+                );
+            }
+        }
+        assert!(named >= 40, "only {named} registry names have a plain name");
     }
 }

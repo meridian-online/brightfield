@@ -27,7 +27,7 @@ use brightfield_shell::starts::{self, Opened};
 
 /// What the load said that this card is about: a line that says the instruction
 /// changes nothing where it lands.
-const INERT: &str = "changes nothing on";
+const INERT: &str = "has no effect";
 
 /// Eleven rows with one column of each kind a positional axis is typed from.
 /// `X` and `Y` mark which columns the plot's dots take, `ATTRS` where the plot
@@ -141,7 +141,7 @@ fn assert_named(x: &str, y: &str, axes: &str, key: &str, axis: &str) {
     assert_eq!(lines.len(), 1, "`{key}` on {axis}: {lines:?}");
     assert!(
         lines[0].contains(&format!("`{name}`"))
-            && lines[0].contains("root (`probe`)")
+            && lines[0].starts_with("probe: ")
             && lines[0].contains(&format!("a {axis} axis")),
         "the line names the key, the plot and the axis; got {:?}",
         lines[0]
@@ -240,7 +240,7 @@ fn a_tick_count_on_an_axis_that_takes_none_is_named_and_the_plot_draws_without_i
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
         lines[0].contains("`xTicks`")
-            && lines[0].contains("root (`probe`)")
+            && lines[0].starts_with("probe: ")
             && lines[0].contains("a date axis"),
         "{:?}",
         lines[0]
@@ -299,8 +299,8 @@ fn a_reversal_on_a_plot_with_a_projection_is_named_and_the_plot_draws_without_it
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
             lines[0].contains(&format!("`{key}`"))
-                && lines[0].contains("root (`probe`)")
-                && lines[0].contains("a plot with a map projection"),
+                && lines[0].starts_with("probe: ")
+                && lines[0].contains("has no effect on a map"),
             "the line names the key and the plot; got {:?}",
             lines[0]
         );
@@ -381,8 +381,8 @@ fn a_projected_plots_axis_keys_are_named_and_the_map_draws_without_them() {
         assert_eq!(lines.len(), 1, "`{key}`: {lines:?}");
         assert!(
             lines[0].contains(&format!("`{name}`"))
-                && lines[0].contains("root (`probe`)")
-                && lines[0].contains("a plot with a map projection"),
+                && lines[0].starts_with("probe: ")
+                && lines[0].contains("has no effect on a map"),
             "the line names the key and the plot; got {:?}",
             lines[0]
         );
@@ -418,7 +418,7 @@ fn a_date_format_on_a_projected_plot_is_named_once_and_as_no_axis_at_all() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
         lines[0].contains("`xTickFormat`")
-            && lines[0].contains("a plot with a map projection")
+            && lines[0].contains("has no effect on a map")
             && !lines[0].contains("number axis"),
         "the line says the key changes nothing on the map: {}",
         lines[0]
@@ -467,12 +467,12 @@ fn the_same_keys_on_an_unprojected_plot_still_act() {
 #[test]
 fn the_banner_names_the_plot_that_carries_it_not_its_neighbour() {
     for (top, bottom, carrier, other) in [
-        ("    xTicks: 4", "", "root/vconcat[0]", "root/vconcat[1]"),
-        ("", "    xTicks: 4", "root/vconcat[1]", "root/vconcat[0]"),
+        ("    xTicks: 4", "", "Chart 1: ", "Chart 2"),
+        ("", "    xTicks: 4", "Chart 2: ", "Chart 1"),
     ] {
         let lines = inert(&stacked("", top, bottom));
         assert!(
-            lines.len() == 1 && lines[0].contains(carrier) && !lines[0].contains(other),
+            lines.len() == 1 && lines[0].starts_with(carrier) && !lines[0].contains(other),
             "the line names {carrier} and not {other}; got {lines:?}"
         );
     }
@@ -485,11 +485,11 @@ fn a_plot_defaults_key_is_named_at_each_plot_that_inherits_it() {
     let lines = inert(&stacked("  xTicks: 4", "", ""));
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
-        lines.iter().any(|l| l.contains("root/vconcat[0]")),
+        lines.iter().any(|l| l.starts_with("Chart 1: ")),
         "{lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l.contains("root/vconcat[1]")),
+        lines.iter().any(|l| l.starts_with("Chart 2: ")),
         "{lines:?}"
     );
 }

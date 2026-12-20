@@ -94,7 +94,7 @@ fn points(composed: &Composed) -> Vec<(f64, f64)> {
 }
 
 /// **`xTickRotate: 45` draws, and the banner names `xTickRotate` and the plot
-/// that carries it, by path and by its `name:`.**
+/// that carries it, by its `name:`.**
 #[test]
 fn a_tick_rotation_draws_and_the_banner_names_it_and_its_plot() {
     let unset = compose("");
@@ -113,10 +113,10 @@ fn a_tick_rotation_draws_and_the_banner_names_it_and_its_plot() {
     );
     let lines = said(&rotated);
     assert_eq!(lines.len(), 1, "one line for one unread key; got {lines:?}");
-    assert!(
-        lines[0].contains("`xTickRotate`") && lines[0].contains("root (`rotated`)"),
-        "the line names the key and the plot, by path and name; got {:?}",
-        lines[0]
+    assert_eq!(
+        lines[0],
+        "rotated: The axis setting `xTickRotate` is not supported yet, so Brightfield drew this \
+         chart without it."
     );
 }
 
@@ -138,7 +138,7 @@ fn a_facet_axis_attribute_draws_and_the_banner_names_it_and_its_plot() {
         let lines = said(&asked);
         assert_eq!(lines.len(), 1, "one line for `{attrs}`; got {lines:?}");
         assert!(
-            lines[0].contains(&format!("`{key}`")) && lines[0].contains("root (`rotated`)"),
+            lines[0].contains(&format!("`{key}`")) && lines[0].starts_with("rotated: "),
             "the line names the key and the plot; got {:?}",
             lines[0]
         );
@@ -184,8 +184,8 @@ fn a_bare_axis_attribute_draws_and_the_banner_names_it_and_its_plot() {
         assert_eq!(lines.len(), 1, "one line for `{attrs}`; got {lines:?}");
         assert!(
             lines[0].contains(&format!("`{key}`"))
-                && lines[0].contains("root (`rotated`)")
-                && lines[0].contains("does not read"),
+                && lines[0].starts_with("rotated: ")
+                && lines[0].contains("is not supported yet"),
             "the line names the key and the plot; got {:?}",
             lines[0]
         );
@@ -201,22 +201,12 @@ fn a_bare_axis_attribute_draws_and_the_banner_names_it_and_its_plot() {
 #[test]
 fn the_banner_names_the_plot_that_carries_it_not_its_neighbour() {
     for (top, bottom, carrier, other) in [
-        (
-            "    xTickRotate: 45",
-            "",
-            "root/vconcat[0]",
-            "root/vconcat[1]",
-        ),
-        (
-            "",
-            "    xTickRotate: 45",
-            "root/vconcat[1]",
-            "root/vconcat[0]",
-        ),
+        ("    xTickRotate: 45", "", "Chart 1: ", "Chart 2"),
+        ("", "    xTickRotate: 45", "Chart 2: ", "Chart 1"),
     ] {
         let lines = said(&stacked("", top, bottom));
         assert!(
-            lines.len() == 1 && lines[0].contains(carrier) && !lines[0].contains(other),
+            lines.len() == 1 && lines[0].starts_with(carrier) && !lines[0].contains(other),
             "the line names {carrier} and not {other}; got {lines:?}"
         );
     }
@@ -228,11 +218,13 @@ fn the_banner_names_the_plot_that_carries_it_not_its_neighbour() {
 fn a_plot_defaults_key_is_named_once_where_it_is_written() {
     let lines = said(&stacked("  yAxis: right", "", ""));
     assert!(
-        lines.len() == 1 && lines[0].contains("`plotDefaults`") && lines[0].contains("`yAxis`"),
-        "one line, naming `plotDefaults` and the key; got {lines:?}"
+        lines.len() == 1
+            && lines[0].contains("under `plotDefaults:`")
+            && lines[0].contains("`yAxis`"),
+        "one line, naming `plotDefaults:` and the key; got {lines:?}"
     );
     assert!(
-        !lines[0].contains("vconcat["),
+        !lines[0].contains("vconcat[") && !lines[0].contains("Chart "),
         "no plot is named for an inherited key: {lines:?}"
     );
 
@@ -243,11 +235,13 @@ fn a_plot_defaults_key_is_named_once_where_it_is_written() {
         "the default and the plot's own; got {lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l.contains("`plotDefaults`")),
+        lines.iter().any(|l| l.contains("under `plotDefaults:`")),
         "{lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l.contains("root/vconcat[1]")),
+        lines
+            .iter()
+            .any(|l| l.starts_with("Chart 2: ") && !l.contains("plotDefaults")),
         "{lines:?}"
     );
 }
@@ -304,7 +298,7 @@ fn a_scale_brightfield_does_not_draw_is_named_and_the_plot_draws_linear() {
         assert!(
             lines[0].contains(&format!("`{key}: {word}`"))
                 && lines[0].contains("linear")
-                && lines[0].contains("root (`rotated`)"),
+                && lines[0].starts_with("rotated: "),
             "the line names the key, the word, linear and the plot; got {:?}",
             lines[0]
         );

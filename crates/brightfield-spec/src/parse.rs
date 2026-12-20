@@ -26,7 +26,7 @@ mod warnings;
 pub use serialise::{serialise_spec, serialise_value, MERIDIAN_COLOR_RANGE_HEX};
 pub use transforms::AGGREGATE_CHANNEL_FIELDS;
 use walk::Walker;
-pub use warnings::{ChartRef, ParseWarning, COLOURS_REPEAT_MARK};
+pub use warnings::{ChartRef, ParseWarning};
 
 /// Surface of field positions at which a bare `$param` string or a
 /// `{param: name}` / `{selection: name}` object is lifted to a structural
@@ -772,11 +772,12 @@ plot:
         assert_eq!(**shared, ChartRef::PlotDefaults);
         assert!(own_said.contains("this chart"), "{own_said}");
         assert!(!own_said.contains("every chart"), "{own_said}");
-        assert!(
-            shared_said.contains("every chart in this file"),
-            "{shared_said}"
+        assert_eq!(
+            shared_said,
+            "The axis setting `yTickRotate` under `plotDefaults:` is not supported yet, so \
+             Brightfield drew every chart in this file without it."
         );
-        assert!(!shared_said.contains("this chart"), "{shared_said}");
+        assert!(!own_said.contains("plotDefaults"), "{own_said}");
     }
 
     /// A chart among several is named for its own unread key, and a key it

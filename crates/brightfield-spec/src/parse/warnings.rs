@@ -734,10 +734,6 @@ pub enum ParseWarning {
     },
 }
 
-/// The words after the palette's size in the colours-repeat note, which a
-/// reader of diagnostics finds the note by.
-pub const COLOURS_REPEAT_MARK: &str = " colours, so the last ";
-
 /// The axis a plot attribute belongs to, as a reader sees it: `xTicks` is the
 /// horizontal axis's and `yTicks` the vertical's. A key for both (`xyDomain`)
 /// or for neither (`grid`, `inset`) is the plain "axis".
@@ -949,14 +945,16 @@ impl fmt::Display for ParseWarning {
             // every chart's, and a key on the one unnamed chart is that
             // chart's own.
             Self::UnreadAxisAttribute { attribute, plot } => {
-                let target = match plot {
-                    ChartRef::PlotDefaults => "every chart in this file",
-                    ChartRef::ThisChart | ChartRef::Named(_) => "this chart",
+                let (under, target) = match plot {
+                    ChartRef::PlotDefaults => {
+                        (" under `plotDefaults:`", "every chart in this file")
+                    }
+                    ChartRef::ThisChart | ChartRef::Named(_) => ("", "this chart"),
                 };
                 write!(
                     f,
-                    "{}The axis setting `{attribute}` is not supported yet, so Brightfield drew \
-                     {target} without it.",
+                    "{}The axis setting `{attribute}`{under} is not supported yet, so \
+                     Brightfield drew {target} without it.",
                     chart_prefix(plot.label())
                 )
             }
@@ -1128,7 +1126,7 @@ impl fmt::Display for ParseWarning {
                 palette,
             } => write!(
                 f,
-                "{categories} series share {palette}{COLOURS_REPEAT_MARK}{} are grouped as \
+                "{categories} series share {palette} colours, so the last {} are grouped as \
                  \"Other\". Highlight the series you care about or split the chart.",
                 categories + 1 - palette
             ),
@@ -1392,10 +1390,10 @@ mod tests {
         assert!(said("yTicks").starts_with("The vertical axis tick count (`yTicks`)"));
     }
 
-    /// The colours-repeat sentence holds the mark its readers find it by, and
-    /// counts the series that share the last colour.
+    /// The colours-repeat sentence counts the series that share the last
+    /// colour.
     #[test]
-    fn the_colours_repeat_sentence_holds_its_mark() {
+    fn the_colours_repeat_sentence_counts_the_grouped_series() {
         let said = ParseWarning::ColoursRepeat {
             categories: 9,
             palette: 8,
@@ -1406,7 +1404,6 @@ mod tests {
             "9 series share 8 colours, so the last 2 are grouped as \"Other\". Highlight the \
              series you care about or split the chart."
         );
-        assert!(said.contains(COLOURS_REPEAT_MARK));
     }
 
     /// A slider's missing keys are listed as a sentence lists them, and its

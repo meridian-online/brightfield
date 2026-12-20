@@ -303,12 +303,12 @@ fn the_co2_protocol_opens_as_two_tiles() {
 fn the_line_tile_says_its_colours_repeat_and_the_bar_tile_does_not() {
     let ran = ran_fixture(CO2);
     let win = Window::over(open(&ran.dir));
-    let note = "9 series share 8 colours, so the last 2 are drawn as one";
+    let note = "9 series share 8 colours, so the last 2 are grouped as";
     assert!(win.drew(note), "no note in {:?}", win.texts);
     assert_eq!(
         win.texts
             .iter()
-            .filter(|t| t.contains("drawn as one"))
+            .filter(|t| t.contains("are grouped as"))
             .count(),
         1,
         "the bar tile draws no note: {:?}",
@@ -322,7 +322,7 @@ fn the_line_tile_says_its_colours_repeat_and_the_bar_tile_does_not() {
     let at = win.text_at(
         win.texts
             .iter()
-            .find(|t| t.contains("drawn as one"))
+            .find(|t| t.contains("are grouped as"))
             .expect("the note"),
     );
     assert!(
@@ -357,8 +357,7 @@ fn a_tile_shows_the_notes_the_export_prints_once_each() {
     )
     .expect("the panel writes");
     let win = Window::over(open(&ran.dir));
-    let note =
-        "mark `text` sets `rotate`, which nothing in the render path reads — it has no effect";
+    let note = "The `rotate` option on `text` is not supported yet, so it had no effect.";
     assert_eq!(
         win.texts.iter().filter(|t| t.as_str() == note).count(),
         1,
@@ -419,7 +418,7 @@ fn a_tile_with_many_notes_caps_them_and_keeps_its_chart_inside() {
     let unread = win
         .texts
         .iter()
-        .filter(|t| t.contains("nothing in the render path reads"))
+        .filter(|t| t.contains("option on `text` is not supported yet"))
         .count();
     assert_eq!(unread, MAX_NOTE_LINES - 1, "{:?}", win.texts);
     assert!(
@@ -466,7 +465,7 @@ fn the_note_stays_in_its_band_in_a_narrow_window() {
     let (_, at) = win
         .text_rects
         .iter()
-        .find(|(t, _)| t.contains("drawn as one") || t.contains("series share"))
+        .find(|(t, _)| t.contains("are grouped as") || t.contains("series share"))
         .unwrap_or_else(|| panic!("no note drawn: {:?}", win.texts));
     assert!(
         at.bottom() <= line.top() + brightfield_shell::protocol_panels::NOTE_HEIGHT as f32,

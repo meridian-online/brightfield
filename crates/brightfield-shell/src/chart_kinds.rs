@@ -169,7 +169,7 @@ const GHOST_INK: meridian_design::colour::Rgba = meridian_design::scales::GRAY_L
 /// $sel` on an interactor has to declare `sel` under `params:`, because an
 /// interactor binding a name no `params:` entry declares raises
 /// [`brightfield_spec::ParseWarning::InteractorBindingMissing`] — which the
-/// window puts on screen as a *"had no effect"* banner over the picture it has
+/// window puts on screen as an amber notes banner over the picture it has
 /// just drawn. [`crate::ranked_bars::Dashboard::to_spec`] declares the same
 /// entry for the same reason.
 const SELECTION: &str = "sel";

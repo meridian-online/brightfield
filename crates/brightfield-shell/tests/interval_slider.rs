@@ -825,12 +825,17 @@ vconcat:
 
     let lines = app.load_diagnostics().lines();
     assert!(
-        lines.iter().any(|l| l.contains("max")),
+        lines.iter().any(|l| l.contains("`max`")),
         "the drop must name the literal that is missing: {lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l.contains("input[slider]")),
-        "…and where the node is, so the author can find it: {lines:?}"
+        app.load_diagnostics()
+            .advisory()
+            .iter()
+            .any(|d| d.surface == "input"
+                && d.wire_name == "slider"
+                && d.message.contains("the slider was not shown")),
+        "…and that it is the slider, so the author can find it: {lines:?}"
     );
     assert!(
         !app.notifications().is_empty(),

@@ -120,7 +120,7 @@ fn the_co2_report_exports() {
         "Every G7 country emits less CO2 per person than it did in 1990",
         "United Kingdom fell furthest, from 10.49 to 4.53 tonnes per person (-56.9%)",
         "China\u{2019}s per-capita emissions changed by +302.1%",
-        "9 series share 8 colours, so the last 2 are drawn as one",
+        "9 series share 8 colours, so the last 2 are grouped as",
         "Change in per-capita CO2, 1990 to 2024 (percent)",
         "Per-capita CO2 since 1990, G7 countries vs China and India (tonnes per person)",
         "How this was derived",
@@ -131,7 +131,7 @@ fn the_co2_report_exports() {
     }
     assert!(!text.contains("Premise failed"), "{text}");
     // The line chart's nine series fold two into "Other": a warning, not a failure.
-    assert!(stderr(&out).contains("drawn as one"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("are grouped as"), "{}", stderr(&out));
 
     let report = prepare_report(&ran.dir, false).expect("the report prepares");
     assert!(report.failed_guards.is_empty());
