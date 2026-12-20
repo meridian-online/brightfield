@@ -242,18 +242,18 @@ pub(super) fn hero_shelf_channels_for_layer(doc: &ChartDoc, layer: usize) -> Opt
     page_shelf_channels_for_layer(doc.live_dashboard()?, &doc.composed, layer)
 }
 
-/// The editable layers of the hero plot, or empty when the chart has no
-/// editable live plot (e.g. named-chart dashboards or still charts).
+/// The editable layers of the hero plot, or empty when the hero has no
+/// editable live plot (e.g. a plot from a named chart or a still chart).
 pub(super) fn hero_shelf_layers(doc: &ChartDoc) -> Vec<ShelfLayer> {
     let Some(live) = doc.live_dashboard() else {
         return Vec::new();
     };
-    if live.names_charts() {
-        return Vec::new();
-    }
     let Some(path) = doc.composed.plots.get(HERO_PLOT).map(|p| &p.path) else {
         return Vec::new();
     };
+    if live.is_named_chart_path(path) {
+        return Vec::new();
+    }
     let Some(plot) = brightfield_spec::edit::plot_at_path(live.spec(), path) else {
         return Vec::new();
     };
@@ -268,8 +268,9 @@ fn page_shelf_channels_for_layer(
     layer: usize,
 ) -> Option<ShelfChannels> {
     let path = &composed.plots.get(HERO_PLOT)?.path;
-    // A dashboard that names charts takes no edits, so it offers no shelf.
-    if live.names_charts() {
+    // A plot that comes from a named chart takes no edits here, so it offers no
+    // shelf; an inline hero beside named charts still does.
+    if live.is_named_chart_path(path) {
         return None;
     }
     let spec = live.spec();

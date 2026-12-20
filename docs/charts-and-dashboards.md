@@ -23,7 +23,7 @@ Mosaic has no include, so Brightfield's composer does the work.
 - A layout entry `chart: <name>` may stand anywhere a component may, including inside `hconcat:` or `vconcat:`.
 - Before parsing, `dashboard_file::resolve` replaces each such entry with the named chart's root component, and merges the chart's `data:` and `params:` into the dashboard's. On a clash, the dashboard's own entries win.
 - A missing chart draws as a one-mark text plot that reads *No chart named <name> in charts/.*
-- Plots that come from named charts draw and cross-filter, but take no shelf edits. The shelf reads an inline plot only.
+- Plots that come from named charts draw and cross-filter, but take no shelf edits (`NAMED_CHARTS_REFUSAL`). Inline plots sitting beside `chart:` entries keep their component paths across `dashboard_file::resolve`, offer the shelf when the hero is inline, and save edits in place through `brightfield_protocol::write_chart_edit` while preserving every `chart:` entry byte for byte.
 - What resolve drops: a named chart's `config` and `plotDefaults`. A relative `file:` in a named chart is resolved against the dashboard's folder.
 
 ## Chart over any table or view
@@ -137,7 +137,7 @@ Add to dashboard (`add-chart-to-dashboard`, ⇧⌘D, File menu) puts the saved c
 - **How the dashboard's controls reach it.** Nothing is written for them. When the dashboard is drawn, a named chart's `params:` join the dashboard's, and a name the dashboard already holds is the dashboard's, so a chart that names a dashboard's selection or control by the same name answers to it, and one that names its own stays its own.
 - **New dashboard** writes `dashboards/<chart>_dashboard.yaml` arranging the chart alone, adding `_2`, `_3` and so on until no dashboard file and no table or view has the name, and never writes over a file.
 - **After the write.** The text the dashboard held is kept as a version of its file first, as a Save keeps it, so the add can be stepped back from the dashboard's Versions. The Protocol is read again from its folder, so the graph draws the chart's edge to the dashboard and the spine lists it, and the chart stays on the canvas.
-- **What it leaves alone.** Plots that come from named charts take no shelf edits on the dashboard, as before, so adding a chart to a dashboard of inline plots leaves those plots without shelf edits until that refusal is lifted.
+- **What it leaves alone.** Plots that come from named charts still take no shelf edits on the dashboard, while the dashboard's own inline plots keep taking shelf edits and save in place beside the added `chart:` entry.
 
 ## Standalone chart files (no Protocol behind them)
 
@@ -150,7 +150,6 @@ A bare Mosaic `.yaml` spec opened directly (such as `examples/scatter.yaml` or `
 
 ## Not done here
 
-- Shelf edits on a dashboard that names charts: edits to its inline plots would need to be placed into a file holding `chart:` entries.
 - Holding several nodes live at once.
 - arc's side of the folders.
 - Moving an existing `panels/` folder.

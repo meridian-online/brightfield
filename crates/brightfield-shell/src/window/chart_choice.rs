@@ -163,7 +163,7 @@ pub(super) fn compose_chart_file(
     parsed.base_dir = file.parent().map(std::path::Path::to_path_buf);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
     let mut live = crate::pipeline::LiveDashboard::load_parsed(parsed, name, Some(dir))?;
-    live.set_names_charts(resolved.names_charts);
+    live.set_named_chart_paths(resolved.named_chart_paths);
     let dashboard = crate::dashboard::Dashboard::of(rows, profiles);
     live.set_region_columns(
         profiles

@@ -1966,7 +1966,7 @@ fn load_saved_chart(
         );
     }
     let mut live = loaded.sampled();
-    live.set_names_charts(resolved.names_charts);
+    live.set_named_chart_paths(resolved.named_chart_paths);
     let composed = live.present()?;
     // The command line's copy of the diagnostics the window raises as banners,
     // as the chart route prints them.
