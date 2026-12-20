@@ -72,11 +72,11 @@ fn suggested(win: &scenes::Window) -> [Cell; 4] {
 }
 
 /// Put `column` on `channel` through the band: a click on the channel's
-/// cell opens its list of columns under the spine, and a click on the
+/// cell hangs its list of columns from the cell as a card, and a click on the
 /// column's row there keeps it.
 ///
-/// The window is made taller and the spine opened first, so the list has the
-/// room under the spine to be drawn there rather than as a card over the plot.
+/// The window is made taller and the spine opened first, so the card has the
+/// room under its cell to draw the column's row.
 fn put(win: &mut scenes::Window, column: &str, channel: ShelfChannel) {
     win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1200.0));
     win.settle();
