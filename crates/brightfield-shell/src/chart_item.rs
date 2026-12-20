@@ -655,7 +655,12 @@ impl ChartItem {
             // delta is measured against the pointer's own previous
             // position rather than against the gesture's origin, so each
             // step moves the frame by exactly what the hand moved.
-            if secondary_down && !self.was_secondary_down {
+            // A press on a layer over the chart starts no pan, for the reason
+            // it selects no tile; a pan already under way is still followed
+            // and settled wherever the hand goes.
+            if secondary_down && !self.was_secondary_down && covered {
+                self.pan = None;
+            } else if secondary_down && !self.was_secondary_down {
                 self.pan = pointer.zip(frame_by).and_then(|(p, by)| {
                     plot_at(&doc.composed.plots, p).map(|plot| Pan { plot, last: p, by })
                 });
@@ -695,8 +700,13 @@ impl ChartItem {
             // 32 with no further travel), so "the delta is zero" is not the end
             // of a gesture, it is some frames after it. A frame carrying no
             // wheel event is.
+            //
+            // A wheel turned over a layer drawn over the chart is that layer's:
+            // the shelf's card scrolls its rows there, and the plot under it
+            // does not zoom. A zoom under way when the pointer reaches such a
+            // layer settles on that frame, as on one with no wheel event.
             let scroll = wheel_travel(ctx);
-            let scrolling = scroll.abs() > f64::EPSILON;
+            let scrolling = !covered && scroll.abs() > f64::EPSILON;
             if scrolling {
                 if let Some(p) = pointer {
                     if let Some(plot) = plot_at(&doc.composed.plots, p) {

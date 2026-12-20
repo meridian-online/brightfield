@@ -65,7 +65,7 @@ fn shelf_owns(event: &egui::Event, typing: bool) -> bool {
 /// reach the same list.
 ///
 /// **Three levels, and `Esc` takes one a press.** The pane holds the keys until
-/// `e` hands them to the band; a cell opened from the band opens the Outline's
+/// `e` hands them to the band; a cell opened from the band opens its
 /// list, which then holds them; `Esc` leaves the list for the band, and the band
 /// for the pane. `back-out-of-shelf` is the registry's verb for each step.
 #[derive(Default)]
@@ -626,9 +626,9 @@ impl MeridianApp {
     /// The shelf lets go where the pane does: another pane takes focus, the
     /// graph takes the canvas, or the frame before drew no band. **A press on
     /// the list's card is not another pane taking focus**, though the card may
-    /// hang over one: the list is the shelf's, so the press is the shelf's and
-    /// the hero's pane keeps the focus, which is how a click on a row reaches
-    /// the list and keeps its column.
+    /// hang over one: a pane leaves a press on a layer drawn over it to that
+    /// layer, so the hero's pane keeps the focus, which is how a click on a
+    /// row reaches the list and keeps its column.
     ///
     /// What the list reported — a key's, or the pointer's on the frame before —
     /// is acted on here, on a frame with a key in it and on one without:
@@ -664,16 +664,6 @@ impl MeridianApp {
             if last.is_some() {
                 self.shelf_open_axis(hit);
             }
-        }
-        let on_card = self.charts.shelf.card.as_ref().is_some_and(|card| {
-            ctx.input(|i| {
-                i.pointer
-                    .interact_pos()
-                    .is_some_and(|at| card.rect.contains(at))
-            })
-        });
-        if on_card && self.protocol.doc.model.column_list().is_some() {
-            self.ws_mut().set_focus(PaneKey::new(CHART));
         }
         if graph_on_canvas || last.is_none() || !self.hero_has_focus() {
             self.shelf_release();

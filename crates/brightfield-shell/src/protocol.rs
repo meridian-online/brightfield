@@ -1074,8 +1074,7 @@ pub struct SpineRowDrawn {
     /// how wide the text was, which is how a caption too long for the rail is
     /// caught rather than cropped quietly by the clip rect.
     pub name_rect: egui::Rect,
-    /// The rect the trailing text occupied: on a column row of a shelf
-    /// cell's list, its type. `None` on a row with no trailing text, and on a spine row,
+    /// The rect the trailing text occupied. `None` on a row with no trailing text, and on a spine row,
     /// whose output the step row places and does not report.
     pub kind_rect: Option<egui::Rect>,
     /// Where the row was marked as the one whose content the canvas holds: on

@@ -1178,6 +1178,104 @@ fn a_pointer_resting_on_the_card_raises_no_readout_of_the_mark_under_it() {
     );
 }
 
+fn wheel_up(by: f32) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, by),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    }
+}
+
+/// **A wheel turned over the card does not zoom the plot under it.** The same
+/// wheel over the bare plot does, which is what says the first half could fail.
+#[test]
+fn a_wheel_over_the_card_scrolls_no_plot_under_it() {
+    let mut win = Window::rail_shut(Mode::Light);
+    win.open_cell(egui::Key::X, "x");
+    let card = win.card().rect;
+    let over = card.intersect(win.hero_plot()).center();
+    assert!(
+        card.contains(over) && win.hero_plot().contains(over),
+        "the card {card:?} does not hang over the plot {:?}",
+        win.hero_plot()
+    );
+    win.point(over);
+    assert!(
+        !win.app.chart_doc().navigated(),
+        "the plot is zoomed or panned before the wheel turns"
+    );
+    win.run(vec![wheel_up(120.0)]);
+    win.settle();
+    assert!(
+        !win.app.chart_doc().navigated(),
+        "a wheel over the card zoomed the plot under it"
+    );
+
+    win.press(egui::Key::Escape);
+    win.settle();
+    assert!(win.app.shelf_card_drawn().is_none(), "Esc left the card");
+    win.point(over);
+    win.run(vec![wheel_up(120.0)]);
+    win.settle();
+    assert!(
+        win.app.chart_doc().navigated(),
+        "the same wheel over the bare plot zoomed nothing, so the card's half says nothing"
+    );
+}
+
+/// **A press on the card where it hangs past the chart's pane leaves the focus
+/// with the chart.** The colour cell is the band's last, so its card reaches
+/// over the pane beside the chart. A click on a row there keeps the column and
+/// neither the pane under it nor the split takes the focus.
+#[test]
+fn a_click_on_the_card_past_the_charts_pane_keeps_the_column_and_the_charts_focus() {
+    use brightfield_shell::node_activity::NodeActivity;
+    let mut win = Window::open(Mode::Light);
+    win.open_cell(egui::Key::C, "c");
+    assert_eq!(win.list_channel(), Some(ShelfChannel::Colour));
+    let card = win.card();
+    let pane = win
+        .app
+        .chart_doc()
+        .hero_pane
+        .expect("the hero's pane is drawn");
+    let row = card
+        .list
+        .rows
+        .iter()
+        .find(|r| !r.disabled)
+        .expect("the colour list has a column to keep")
+        .clone();
+    let at = egui::pos2(card.rect.right() - 12.0, row.rect.center().y);
+    assert!(
+        row.rect.contains(at) && !pane.contains(at),
+        "the row {:?} does not reach past the chart's pane {pane:?} at {at:?}, so the click \
+         below lands on no other pane",
+        row.rect
+    );
+    assert_eq!(win.app.focused_canvas_pane(), Some(NodeActivity::Chart));
+
+    win.click(at);
+
+    assert_eq!(
+        win.app.shelf_band().expect("band").channels().colour,
+        Binding::Column(row.column.clone()),
+        "the click on {} past the chart's pane did not keep it on colour",
+        row.column
+    );
+    assert_eq!(
+        win.app.focused_canvas_pane(),
+        Some(NodeActivity::Chart),
+        "the click on the card gave the split's focus to the pane under it"
+    );
+    assert_eq!(
+        win.app.focused_pane(),
+        Some(PaneKey::new(CHART)),
+        "the click on the card gave the window's focus to the pane under it"
+    );
+}
+
 /// The files that asked for a repaint in the pass before the last: egui
 /// records each request with the file it was made from.
 fn repaint_files(win: &Window) -> Vec<&'static str> {

@@ -89,7 +89,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `run.rs` | Running a Protocol: what Run writes and starts, the runs the window waits on, the run state, and landing a finished run. |
 | `save.rs` | Saving: what Cmd+S saves, the unsaved work recorded through arc as steps, and taking on the Protocol the folder holds once written. |
 | `share.rs` | Share: its menu, the Save a copy to share dialog, and the Protocol archive it saves. |
-| `shelf_host.rs` | The chart's shelf in the window: its band under the hero's header, its keys, and its list of columns under the spine. |
+| `shelf_host.rs` | The chart's shelf in the window: its band under the hero's header, its keys, and the card its open cell's list is drawn as. |
 | `situation.rs` | What the window tells the command registry, and the commands the inspector's Column section lists for a selected column, retyping it and choosing its format among them. |
 | `sources.rs` | The open Protocol's sources: the sources browser, New Protocol, adding files and folders as sources, and selecting a source on the spine. |
 | `start.rs` | The window's starts: the way back to the front door, the shipped starting points, a start fetched on a worker, and a Protocol archive from a link or from this Mac. |
