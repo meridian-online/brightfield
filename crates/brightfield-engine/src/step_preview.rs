@@ -1473,6 +1473,12 @@ fn reset_extra_variables(conn: &Connection, baseline: &BTreeSet<String>) {
     }
 }
 
+/// Qualify a base or shadow table in the in-memory database's `main` schema so
+/// a `temp.main` table of the same name cannot shadow snapshot or restore.
+fn base_qualified(name: &str) -> String {
+    format!("{}.{}.{}", quote("memory"), quote("main"), quote(name))
+}
+
 /// Tear down previously created prefix objects in dependency-safe order,
 /// restoring shadowed base tables from their `__bf_base_*` copies.
 fn teardown_prefix_objects(
@@ -1516,9 +1522,9 @@ fn teardown_prefix_objects(
             let shadow = format!("{INTERNAL_PREFIX}base_{}", name.to_lowercase());
             conn.execute_batch(&format!(
                 "CREATE OR REPLACE TABLE {} AS SELECT * FROM {}; DROP TABLE IF EXISTS {};",
-                quote(name),
-                quote(&shadow),
-                quote(&shadow)
+                base_qualified(name),
+                base_qualified(&shadow),
+                base_qualified(&shadow)
             ))
             .map_err(refused)?;
         }
@@ -1943,8 +1949,8 @@ impl crate::WarmPreview {
                             self.conn
                                 .execute_batch(&format!(
                                     "CREATE TABLE {} AS SELECT * FROM {};",
-                                    quote(&shadow),
-                                    quote(target)
+                                    base_qualified(&shadow),
+                                    base_qualified(target)
                                 ))
                                 .map_err(refused)?;
                             new_created.push(PrefixObject::ShadowedTable(target.to_owned()));

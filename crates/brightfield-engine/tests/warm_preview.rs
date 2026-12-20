@@ -1863,7 +1863,7 @@ fn create_temp_table_matching_base_name_tears_down_without_corrupting_base() {
     );
     let combo = warm
         .preview_step_script(
-            &[replace_stmt, temp_stmt],
+            &[replace_stmt.clone(), temp_stmt.clone()],
             "SELECT sum(x) AS s FROM a",
             &reads_a,
             &empty_set,
@@ -1884,6 +1884,35 @@ fn create_temp_table_matching_base_name_tears_down_without_corrupting_base() {
         )
         .expect("empty prefix drops temp.main.a and restores main.a");
     assert_eq!(scalar_i64(&restored.page.batches, "s"), 30);
+
+    // Reverse order: temp.main.a exists before CREATE OR REPLACE TABLE a shadows main.a.
+    let reverse_combo = warm
+        .preview_step_script(
+            &[temp_stmt, replace_stmt],
+            "SELECT sum(x) AS s FROM a",
+            &reads_a,
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect("reverse combo temp + replace previews");
+    assert_eq!(scalar_i64(&reverse_combo.page.batches, "s"), 999);
+
+    let restored_after_reverse = warm
+        .preview_step_script(
+            &[],
+            "SELECT sum(x) AS s FROM a",
+            &reads_a,
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect("empty prefix after reverse combo drops temp.main.a and restores main.a");
+    assert_eq!(
+        scalar_i64(&restored_after_reverse.page.batches, "s"),
+        30,
+        "main.a must not be overwritten with temp.main.a rows"
+    );
 }
 
 #[test]
