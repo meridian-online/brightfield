@@ -321,6 +321,11 @@ fn capture_window(
             drawn += 1;
         }
         app.draw(ui);
+        // Skip `ready` on discarded layout passes so stateful waiters run once
+        // per completed frame rather than advancing twice on a single input.
+        if ui.ctx().will_discard() {
+            return;
+        }
         // A plot's regions and the suggestion four-square's cell previews
         // arrive from workers some frames after they are first drawn, so the
         // capture waits for both as it waits on `ready`: otherwise the picture

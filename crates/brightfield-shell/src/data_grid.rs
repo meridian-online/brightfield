@@ -1786,7 +1786,7 @@ fn duckdb_type_name(dt: &DataType) -> Option<String> {
 /// through its date format. The stored value is kept as the cell's [`CellText::exact`] where the
 /// two differ, and the representation's unit is named in the column's header. A column with no
 /// entry, or whose representation has no format, is shown as above.
-fn tabulate(
+pub(crate) fn tabulate(
     batches: &[RecordBatch],
     hidden: &std::collections::BTreeSet<String>,
     shown: &Shown,
@@ -3541,6 +3541,16 @@ impl GridPreview {
                 ICON_DATA,
                 "This step cannot be previewed",
                 format!("{}. {way_on}", msg.trim_end_matches('.')),
+            ),
+            brightfield_engine::PreviewRefusal::InPlaceMutation { table } => EmptyState::new(
+                ICON_DATA,
+                "This step modifies a table in place",
+                format!("This step modifies `{table}` in place; {run} to preview."),
+            ),
+            brightfield_engine::PreviewRefusal::RunInProgress => EmptyState::new(
+                ICON_DATA,
+                "Run in progress",
+                format!("{refusal} Previews resume when the run finishes."),
             ),
         }
     }

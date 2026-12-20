@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use brightfield_protocol::contract_graph::SeamStatus;
-use brightfield_protocol::graph::AssetId;
+use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_workbench::subject::RunState;
 
 use crate::protocol::NodeView;
@@ -452,6 +452,8 @@ pub enum Place {
     },
     /// A bound Markdown report preview.
     Report(AssetId),
+    /// A single Protocol step.
+    Step(StepId),
 }
 
 impl Place {
@@ -475,6 +477,7 @@ impl Place {
                 table: table.clone(),
             }),
             CanvasHolds::Report { node } => Some(Self::Report(node.clone())),
+            CanvasHolds::Step { step } => Some(Self::Step(step.clone())),
             CanvasHolds::Chart => None,
         }
     }
@@ -496,15 +499,16 @@ impl Place {
                 table: table.clone(),
             },
             Self::Report(node) => CanvasHolds::Report { node: node.clone() },
+            Self::Step(step) => CanvasHolds::Step { step: step.clone() },
         }
     }
 
     /// The node the place shows, when it shows one: the graph shows them all,
-    /// and a draft shows the table it reads.
+    /// a step names no asset, and a draft shows the table it reads.
     #[must_use]
     pub const fn node(&self) -> Option<&AssetId> {
         match self {
-            Self::Graph => None,
+            Self::Graph | Self::Step(_) => None,
             Self::Grid(node)
             | Self::Chart { node, .. }
             | Self::Draft { table: node }
@@ -520,6 +524,7 @@ impl Place {
             Self::Grid(_) => "Grid",
             Self::Chart { .. } | Self::Draft { .. } => "Chart",
             Self::Report(_) => "Report",
+            Self::Step(_) => "Step",
         }
     }
 }
@@ -914,6 +919,9 @@ mod tests {
                 table: "t".into(),
             },
             CanvasHolds::Report { node: "r".into() },
+            CanvasHolds::Step {
+                step: "load".into(),
+            },
         ] {
             let place = Place::of(&holds).expect("a place");
             assert_eq!(place.holds(), holds);

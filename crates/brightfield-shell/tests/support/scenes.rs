@@ -708,19 +708,13 @@ fn keep_a_second_table(win: &mut Window) -> bool {
     win.settle();
     win.expand_spine();
     let rows = win.app.spine_rows().to_vec();
-    let Some(at) = rows
+    let Some(asset) = rows
         .iter()
-        .position(|row| row.role == SpineRole::Asset && row.label == table)
+        .find(|row| row.role == SpineRole::Asset && row.label == table)
     else {
         return false;
     };
-    let Some(grid) = rows
-        .get(at + 1)
-        .filter(|row| row.role == SpineRole::View && row.label == "grid")
-    else {
-        return false;
-    };
-    win.click(grid.rect.center());
+    win.click(asset.rect.center());
     win.settle();
     win.app.chart_doc().grid_drawn().is_some()
 }
@@ -1380,24 +1374,20 @@ fn two_tables_in(stem: &str, files: &[(&str, &str)], saved: bool) -> Window {
     Window::open(boot)
 }
 
-/// Click the `grid` row under the spine's asset row labelled `node`.
+/// Click the spine's asset row labelled `node` to open its grid.
 pub fn click_grid_under(win: &mut Window, node: &str) {
     win.expand_spine();
     let rows = win.app.spine_rows().to_vec();
-    let at = rows
+    let asset = rows
         .iter()
-        .position(|row| row.role == SpineRole::Asset && row.label == node)
+        .find(|row| row.role == SpineRole::Asset && row.label == node)
         .unwrap_or_else(|| {
             panic!(
                 "the rail drew no asset row labelled {node:?}: {:?}",
                 rows.iter().map(|r| (r.role, &r.label)).collect::<Vec<_>>()
             )
         });
-    let grid = rows
-        .get(at + 1)
-        .filter(|row| row.role == SpineRole::View && row.label == "grid")
-        .unwrap_or_else(|| panic!("no grid row stands under {node:?}"));
-    win.click(grid.rect.center());
+    win.click(asset.rect.center());
 }
 
 /// The shipped crosswalk, with its graph on the canvas.

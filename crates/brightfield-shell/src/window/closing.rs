@@ -824,6 +824,9 @@ impl MeridianApp {
         edits.extend(self.charts.doc.grid_view_line());
         edits.extend(self.charts.doc.typed_lines());
         edits.extend(self.charts.doc.removal_lines());
+        for step in self.dirty_step_sql_names() {
+            edits.push(format!("Step SQL \u{b7} {step} edited"));
+        }
         let mut file = file;
         if let Some(model) = self.model.as_ref() {
             if model.doc.file_edit_unsaved() {
@@ -948,6 +951,7 @@ impl MeridianApp {
                         // not carried into what opens next.
                         if !matches!(to, Leaving::Quit) {
                             self.drop_editor_buffer();
+                            self.discard_dirty_step_sql_buffers();
                         }
                         self.go(ctx, to);
                     }
@@ -1233,9 +1237,12 @@ impl MeridianApp {
         reopen_promoted: PromoteReopen,
     ) -> bool {
         // The YAML editor's buffer first, as Cmd+S saves it; a window whose
-        // only unsaved work was the buffer has nothing left to write. The model pane's draft is
-        // settled with it.
-        if !self.save_editor_buffer() || !self.save_model_draft(ctx) {
+        // only unsaved work was the buffer has nothing left to write. The model pane's draft and
+        // dirty step SQL buffers are settled with it.
+        if !self.save_editor_buffer()
+            || !self.save_model_draft(ctx)
+            || !self.save_dirty_step_sql_buffers(ctx)
+        {
             return false;
         }
         if !self.has_unsaved_work() && self.staged_protocol_dir().is_none() {

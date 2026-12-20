@@ -136,6 +136,19 @@ impl Live {
         self.ctx.run_ui(raw, |ui| self.app.draw(ui)).shapes
     }
 
+    /// Click the navigator rail's asset row for the table the Protocol holds,
+    /// the gesture that puts that table's grid on the canvas.
+    fn click_table(&mut self) {
+        let table = self
+            .app
+            .protocol_model()
+            .table()
+            .and_then(|id| self.app.protocol_model().label_of(id))
+            .expect("the Protocol holds a table")
+            .to_string();
+        self.click_row(&table);
+    }
+
     /// Click where the last frame drew the navigator rail's row labelled
     /// `label` — the gesture that puts a node's view on the canvas.
     fn click_row(&mut self, label: &str) {
@@ -290,7 +303,7 @@ fn the_grid_as_the_canvas_view_draws_the_full_band() {
          is a comparison between two densities"
     );
 
-    win.click_row("grid");
+    win.click_table();
     assert_eq!(
         win.app.canvas_holds().view(),
         Some(NodeView::Grid),
@@ -361,11 +374,12 @@ fn the_grid_as_the_canvas_view_draws_the_full_band() {
         compact.header_height,
         full.header_height
     );
-    // The leaf-and-storage row (13), the bar chart over the rug (28 less 12),
-    // two more points of range row (11 less 9), and three caption rows (13
-    // each) — less the one row the compact density carries and the full one
-    // does not, its own solo distinct-count row (13).
-    let added = 13.0 + (28.0 - 12.0) + (11.0 - 9.0) + 3.0 * 13.0 - 13.0;
+    // The bar chart over the rug (28 less 12), two more points of range row
+    // (11 less 9), and three caption rows (13 each) — less the one row the
+    // compact density carries and the full one does not, its own solo
+    // distinct-count row (13). Both densities stack a type row (13): the leaf
+    // and storage type at the full one, the catalogue title at the compact one.
+    let added = (28.0 - 12.0) + (11.0 - 9.0) + 3.0 * 13.0 - 13.0;
     assert!(
         (full_extent - compact_extent - added).abs() < f32::EPSILON,
         "the full band is {full_extent} points and the compact one \
@@ -424,7 +438,7 @@ fn the_grid_as_the_canvas_view_draws_the_full_band() {
 #[test]
 fn the_bands_values_are_the_values_the_file_holds() {
     let mut win = Live::open();
-    win.click_row("grid");
+    win.click_table();
     let drawn = win.drawn();
     let oracle = fixture_stats();
 
@@ -554,7 +568,7 @@ fn the_same_table_draws_two_densities_by_where_its_pane_is() {
         compact.band
     );
 
-    win.click_row("grid");
+    win.click_table();
     let full = win.drawn();
     assert!(
         full.band
@@ -711,7 +725,7 @@ fn the_compact_bands_distinct_row_draws_below_the_range_and_never_over_the_rug()
 #[test]
 fn the_grid_view_says_how_many_of_the_tables_columns_are_across() {
     let mut win = Live::open();
-    win.click_row("grid");
+    win.click_table();
     // Narrow the window so trailing columns fall off screen rather than
     // sitting 94% visible at 1440x900 with the right rail shut.
     win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, SCREEN.1));
@@ -868,7 +882,7 @@ fn band_cell_named(
 #[ignore = "needs a FineType bundle: set BRIGHTFIELD_FINETYPE_BUNDLE"]
 fn the_full_band_names_what_a_varchar_column_means() {
     let mut win = Live::open_typed(&reply_addresses(), Some(bundle_from_env()));
-    win.click_row("grid");
+    win.click_table();
     assert_eq!(
         win.app.canvas_holds().view(),
         Some(NodeView::Grid),
@@ -927,7 +941,7 @@ fn the_full_band_names_what_a_varchar_column_means() {
 #[test]
 fn a_varchar_column_with_no_type_source_draws_its_storage_type() {
     let mut win = Live::open_typed(&reply_addresses(), None);
-    win.click_row("grid");
+    win.click_table();
     let drawn = win.drawn();
     let cell = band_cell_named(&drawn, MEANT);
     assert_eq!(cell.density, GridDensity::Full);
@@ -971,11 +985,11 @@ fn one_process_opens_one_file_with_a_type_source_and_without_one() {
     let path = reply_addresses();
 
     let mut labelled = Live::open_typed(&path, Some(bundle_from_env()));
-    labelled.click_row("grid");
+    labelled.click_table();
     let with = band_cell_named(&labelled.drawn(), MEANT);
 
     let mut plain = Live::open_typed(&path, None);
-    plain.click_row("grid");
+    plain.click_table();
     let without = band_cell_named(&plain.drawn(), MEANT);
 
     assert_eq!(with.storage, without.storage, "one file, one storage type");

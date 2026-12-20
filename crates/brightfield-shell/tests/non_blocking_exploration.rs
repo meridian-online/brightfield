@@ -793,6 +793,9 @@ fn explicit_click_on_unrun_node_over_unsaved_edits_completes_when_run_lands() {
         "shelf tweak failed"
     );
     assert!(win.app.has_unsaved_work());
+    // Let the pending draft row settle into the spine before reading the row's
+    // coordinates for the click below.
+    win.settle();
 
     scenes::click_grid_under(&mut win, &filter_label);
     assert_eq!(win.app.open_overlay(), None);

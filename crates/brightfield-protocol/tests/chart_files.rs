@@ -34,6 +34,7 @@ fn graph(labels: &[&str]) -> AssetGraph {
         nodes,
         seams: BTreeMap::new(),
         edges: Vec::new(),
+        first_producers: BTreeMap::new(),
     }
 }
 

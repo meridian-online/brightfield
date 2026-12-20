@@ -293,6 +293,11 @@ pub enum SeamKind {
         /// Check query path as written in the manifest.
         model: String,
     },
+    /// A SQL measure step computing scalar summary metrics.
+    Measure {
+        /// Measure query path as written in the manifest.
+        model: String,
+    },
     /// An opaque-by-design shell step.
     Command,
     /// A step with none of op/sql/command (renders like command).
@@ -342,6 +347,20 @@ pub struct AssetGraph {
     pub seams: BTreeMap<StepId, Seam>,
     /// All edges, in derivation order (deterministic from the manifest).
     pub edges: Vec<Edge>,
+    /// Earliest step that produced each asset when a later step overwrites or
+    /// rewrites the same relation (`nodes[id].step` keeps the last producer).
+    pub first_producers: BTreeMap<AssetId, StepId>,
+}
+
+impl AssetGraph {
+    /// Earliest step recorded as producing `id`, falling back to `nodes[id].step`.
+    #[must_use]
+    pub fn earliest_producer(&self, id: &AssetId) -> Option<&str> {
+        self.first_producers
+            .get(id)
+            .map(String::as_str)
+            .or_else(|| self.nodes.get(id).and_then(|n| n.step.as_deref()))
+    }
 }
 
 /// Which class of failure a model read hit.
@@ -741,7 +760,7 @@ fn decode_step(
             model: model.clone(),
         }
     } else if let Some(model) = &step.measure {
-        SeamKind::Sql {
+        SeamKind::Measure {
             model: model.clone(),
         }
     } else if step.command.is_some() {
@@ -839,6 +858,10 @@ fn decode_step_from_reading(
         SeamKind::Check {
             model: model.clone(),
         }
+    } else if let Some(model) = &step.measure {
+        SeamKind::Measure {
+            model: model.clone(),
+        }
     } else if let Some(model) = sql_model {
         SeamKind::Sql {
             model: model.clone(),
@@ -929,7 +952,9 @@ fn decode_step_from_reading(
                 }
 
                 if let Some(p) = &produced {
-                    consumed_relations.remove(p);
+                    if consumed_relations.remove(p) {
+                        changed.insert(p.clone());
+                    }
                 }
                 for ch in &changed {
                     consumed_relations.remove(ch);
@@ -1159,6 +1184,8 @@ struct Builder {
     /// Asset -> steps that read it via depends_on / SQL / with.input (the
     /// consumption classes that count against Dataset re-kinding).
     strict_consumers: BTreeMap<AssetId, BTreeSet<StepId>>,
+    /// Earliest producing step per asset id, kept when a later step overwrites it.
+    first_producers: BTreeMap<AssetId, StepId>,
 }
 
 impl Builder {
@@ -1457,6 +1484,7 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
         edge_seen: BTreeSet::new(),
         produced_file: BTreeMap::new(),
         strict_consumers: BTreeMap::new(),
+        first_producers: BTreeMap::new(),
     };
 
     // Pre-register every produced file + source so consumers can resolve them
@@ -1560,6 +1588,9 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
             }
             for table in &ir.out_tables {
                 let to = resolve_rel(&mut b, table);
+                b.first_producers
+                    .entry(to.clone())
+                    .or_insert_with(|| ir.name.clone());
                 for from in &consumed {
                     b.push_edge(from, &to, &ir.name);
                 }
@@ -1594,7 +1625,9 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
             let (class, detail) =
                 tagged(error).unwrap_or((Degradation::ModelUnavailable, error.as_str()));
             let model = match &ir.seam.kind {
-                SeamKind::Sql { model } | SeamKind::Check { model } => model.clone(),
+                SeamKind::Sql { model }
+                | SeamKind::Check { model }
+                | SeamKind::Measure { model } => model.clone(),
                 _ => String::new(),
             };
             let chip = b.ensure_node(AssetNode {
@@ -1734,6 +1767,11 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                             }
                         }
 
+                        if let Some(target) = &produced_target {
+                            b.first_producers
+                                .entry(target.clone())
+                                .or_insert_with(|| ir.name.clone());
+                        }
                         for target in produced_target.iter().chain(&file_targets) {
                             for from in &consumed {
                                 b.push_edge(from, target, &ir.name);
@@ -1767,6 +1805,9 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
             }
             for table in &ir.declared_out_tables {
                 let id = resolve_rel(&mut b, table);
+                b.first_producers
+                    .entry(id.clone())
+                    .or_insert_with(|| ir.name.clone());
                 declared_targets.push(id.clone());
                 if first_target.is_none() {
                     first_target = Some(id);
@@ -1913,6 +1954,7 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
             .map(|ir| (ir.name.clone(), ir.seam))
             .collect(),
         edges: b.edges,
+        first_producers: b.first_producers,
     }
 }
 
@@ -2004,11 +2046,18 @@ pub fn induced_subgraph(graph: &AssetGraph, keep: &BTreeSet<AssetId>) -> AssetGr
         .filter(|(step, _)| kept_steps.contains(step))
         .map(|(s, seam)| (s.clone(), seam.clone()))
         .collect();
+    let first_producers: BTreeMap<AssetId, StepId> = graph
+        .first_producers
+        .iter()
+        .filter(|(id, step)| keep.contains(*id) && kept_steps.contains(step))
+        .map(|(id, step)| (id.clone(), step.clone()))
+        .collect();
     AssetGraph {
         protocol: graph.protocol.clone(),
         nodes,
         seams,
         edges,
+        first_producers,
     }
 }
 
@@ -2683,6 +2732,7 @@ steps:
                 edge("x", "focus"),
                 edge("x", "y"),
             ],
+            first_producers: BTreeMap::new(),
         };
         let full = lineage(&g, &"focus".to_string());
         // `a` upstream, `x` on the cycle, and `y` — the descendant reachable
@@ -2762,6 +2812,7 @@ steps:
             .collect(),
             seams: BTreeMap::new(),
             edges: Vec::new(),
+            first_producers: BTreeMap::new(),
         };
         let marks = BTreeMap::from([(
             "fetch".to_string(),

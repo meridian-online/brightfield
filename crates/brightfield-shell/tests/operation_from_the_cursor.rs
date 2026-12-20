@@ -327,22 +327,18 @@ impl Window {
             .to_string()
     }
 
-    /// Click the `grid` row the rail lists under the asset row `node`, then
-    /// draw frames until the preview it shows has been read.
+    /// Click the asset row `node` to open its grid, then draw frames until
+    /// the preview it shows has been read.
     fn click_grid_under(&mut self, node: &str) {
         let rows = self.app.spine_rows().to_vec();
-        let at = rows
+        let asset = rows
             .iter()
-            .position(|row| row.role == SpineRole::Asset && row.label == node)
+            .find(|row| row.role == SpineRole::Asset && row.label == node)
             .unwrap_or_else(|| {
                 let drawn: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
                 panic!("the rail drew no asset row labelled {node:?}: {drawn:?}")
             });
-        let grid = rows
-            .get(at + 1)
-            .filter(|row| row.role == SpineRole::View && row.label == "grid")
-            .unwrap_or_else(|| panic!("no grid row stands under {node:?}"));
-        self.click(grid.rect.center());
+        self.click(asset.rect.center());
         let deadline = Instant::now() + Duration::from_secs(60);
         while self
             .app

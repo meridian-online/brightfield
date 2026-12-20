@@ -1088,6 +1088,7 @@ const OP_RUN_PROTOCOL_BUILT: bool = false;
 const OP_CONVERT_CHARSET_BUILT: bool = true;
 const OP_ENCRYPT_COLUMN_BUILT: bool = true;
 const OP_SPLINK_BUILT: bool = false;
+const OP_YDF_BUILT: bool = false;
 const OP_UMAP_PROJECT_BUILT: bool = false;
 const OP_TEXT_EMBED_BUILT: bool = false;
 const OP_PARQUET_EXPORT_BUILT: bool = false;
@@ -1195,6 +1196,15 @@ pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
                 "op-splink",
                 "Score record pairs with Splink",
                 "Score record pairs across one or more Parquet files with a pre-trained Splink Fellegi-Sunter model",
+            ),
+        ),
+        (
+            OP_YDF_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-ydf",
+                "Train and apply a decision forest with YDF",
+                "Train a gradient boosted trees, random forest or CART model on a Parquet file with YDF and write its predictions, and the model when asked",
             ),
         ),
         (

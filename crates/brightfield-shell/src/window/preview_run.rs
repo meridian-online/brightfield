@@ -264,7 +264,10 @@ fn spawn(
                     })
             } else {
                 // One writer of the folder's database at a time, as the preview an
-                // open runs takes it.
+                // open runs takes it. Acquire the run gate first while holding no
+                // locks so StepPane previews stop and yield without deadlocking.
+                let db = arc::spec::protocol_db_path(&dir).unwrap_or_else(|_| dir.clone());
+                let _run_guard = brightfield_engine::ProtocolDbGate::for_db(&db).begin_run_guard();
                 let _writing = crate::own_files::protocol_database_lock(&dir);
                 let finished = Run::begin(&runner, &dir, || {}).wait();
                 // Brightfield ran it to show a node, so it is marked as a preview:
@@ -393,6 +396,7 @@ impl MeridianApp {
         // A run wrote a record, so the door reads its rows' run states again.
         self.door_runs.clear();
         self.bump_step_values_revision();
+        self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
         let holds_folder = self
             .protocol
             .doc
@@ -401,6 +405,11 @@ impl MeridianApp {
             .is_some_and(|source| source.dir == job.dir);
         if job.sample.is_none() && holds_folder {
             self.protocol.doc.model.adopt_newest_run(&job.dir);
+        }
+        if holds_folder {
+            if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
+                self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
+            }
         }
         let wanted = self
             .node_the_canvas_wants()

@@ -5,7 +5,7 @@
 
 use std::path::{Component, PathBuf};
 
-use brightfield_protocol::graph::AssetId;
+use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_protocol::layout::{Flow, Layout};
 use brightfield_sql::ir::SampleRate;
 use brightfield_workbench::{arrangement, chrome, WindowGeometry};
@@ -543,32 +543,33 @@ pub enum CanvasHolds {
         /// The report node in the Protocol's graph.
         node: AssetId,
     },
+    /// A single Protocol step picked from the spine for inspection and editing.
+    Step {
+        /// The manifest step name.
+        step: StepId,
+    },
 }
 
 impl CanvasHolds {
     /// Whether `row` is the row whose content the canvas holds — the one row of
     /// the **list** that draws the on-canvas bar.
     ///
-    /// A view row for a view, the dashboard's asset row for the dashboard, and
-    /// no other: the graph and a bare chart are not listed in the spine, so
-    /// neither can be a row this answers `true` for. The graph
-    /// is still marked, one row up — the spine's head row draws the bar while
-    /// the canvas holds the graph, because the head names the whole Protocol
-    /// and the graph is the whole Protocol. That decision is
+    /// The node's own asset row for a view (its grid) or a dashboard or report,
+    /// the step's own row for a step, and no other: the graph and a bare chart
+    /// are not listed in the spine, so neither can be a row this answers `true`
+    /// for. The graph is still marked, one row up: the spine's head row draws
+    /// the bar while the canvas holds the graph, because the head names the
+    /// whole Protocol and the graph is the whole Protocol. That decision is
     /// `crate::protocol`'s `spine_head_row`'s and is made from this enum's
     /// `Graph` arm directly, not through here: a head row is a caption and has
     /// no [`SpineRow`] to pass in.
     #[must_use]
     pub fn shows(&self, row: &SpineRow) -> bool {
         match self {
-            Self::View { node, view } => {
-                row.role == SpineRole::View
-                    && row.view == Some(*view)
-                    && row.id.as_ref() == Some(node)
-            }
-            Self::Dashboard { node, .. } | Self::Report { node } => {
+            Self::View { node, .. } | Self::Dashboard { node, .. } | Self::Report { node } => {
                 row.role == SpineRole::Asset && row.id.as_ref() == Some(node)
             }
+            Self::Step { step } => row.role == SpineRole::Step && row.label == *step,
             // A draft is no node of the graph, so no row of the spine is its.
             Self::Draft { .. } | Self::Graph | Self::Chart => false,
         }
@@ -583,7 +584,8 @@ impl CanvasHolds {
             | Self::Draft { .. }
             | Self::Graph
             | Self::Chart
-            | Self::Report { .. } => None,
+            | Self::Report { .. }
+            | Self::Step { .. } => None,
         }
     }
 
@@ -598,9 +600,9 @@ impl CanvasHolds {
     /// `a_fresh_open_holds_the_dashboard_and_marks_the_row_that_says_so`),
     /// but the canvas already shows the table's dashboard, and yanking the
     /// address of what is on screen is the reading a reader gives that
-    /// keystroke with no row highlighted. `None` on `Graph` and `Chart`: the
-    /// graph names no one node, and a bare chart has no Protocol asset
-    /// behind it to name.
+    /// keystroke with no row highlighted. `None` on `Graph`, `Chart`, and
+    /// `Step`: the graph names no one node, a bare chart has no Protocol asset
+    /// behind it to name, and a step is not an asset address.
     ///
     /// **The table, on a dashboard, and not the dashboard's own id**: the
     /// dashboard is drawn from that table's rows, and its address is the one a
@@ -612,7 +614,7 @@ impl CanvasHolds {
             | Self::Dashboard { table: node, .. }
             | Self::Draft { table: node }
             | Self::Report { node } => Some(node),
-            Self::Graph | Self::Chart => None,
+            Self::Graph | Self::Chart | Self::Step { .. } => None,
         }
     }
 }

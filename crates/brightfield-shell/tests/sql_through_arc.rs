@@ -7,7 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::support::harness::runner;
-use brightfield_shell::operation::{recognise, record_sql, Recognised};
+use brightfield_shell::operation::{recognise, record_sql, rewrite_sql, Recognised};
+use brightfield_shell::run::Runner;
 use brightfield_shell::{data_file, starts};
 
 const BY_AGE: &str = "select house_age, count(*) as n\nfrom california_housing\ngroup by house_age";
@@ -126,4 +127,79 @@ fn a_sort_a_projection_and_a_group_are_read_as_no_operation() {
 fn text_arc_cannot_parse_is_refused_in_arcs_words() {
     let e = recognise(&runner(), "select from where").unwrap_err();
     assert!(!e.starts_with("error: ") && !e.is_empty(), "{e}");
+}
+
+#[test]
+fn rewrite_sql_updates_sql_check_and_measure_steps_in_place() {
+    let dir = TempDir::new("rewrite");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("models")).expect("models dir");
+    std::fs::create_dir_all(root.join("checks")).expect("checks dir");
+    std::fs::create_dir_all(root.join("measures")).expect("measures dir");
+
+    let manifest = "\
+name: rewrite_fixture
+steps:
+  - name: orders
+    sql: models/orders.sql
+  - name: positive_total
+    check: checks/positive_total.sql
+    severity: warn
+    risk: negative order total
+  - name: order_stats
+    measure: measures/order_stats.sql
+";
+    let orders_sql = "CREATE OR REPLACE TABLE orders AS SELECT 1 AS total;\n";
+    let check_sql = "SELECT * FROM orders WHERE total < 0;\n";
+    let measure_sql = "SELECT COUNT(*) AS n FROM orders;\n";
+
+    std::fs::write(root.join("arcform.yaml"), manifest).expect("manifest");
+    std::fs::write(root.join("models/orders.sql"), orders_sql).expect("orders sql");
+    std::fs::write(root.join("checks/positive_total.sql"), check_sql).expect("check sql");
+    std::fs::write(root.join("measures/order_stats.sql"), measure_sql).expect("measure sql");
+
+    let real_arc = Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"));
+
+    let new_orders = "CREATE OR REPLACE TABLE orders AS SELECT 2 AS total;\n";
+    rewrite_sql(&real_arc, root, "orders", new_orders).expect("rewrite sql step");
+    assert_eq!(
+        std::fs::read_to_string(root.join("models/orders.sql")).expect("read orders"),
+        new_orders
+    );
+
+    let new_check = "SELECT * FROM orders WHERE total <= 0;\n";
+    rewrite_sql(&real_arc, root, "positive_total", new_check).expect("rewrite check step");
+    assert_eq!(
+        std::fs::read_to_string(root.join("checks/positive_total.sql")).expect("read check"),
+        new_check
+    );
+
+    let new_measure = "SELECT COUNT(*) AS n, SUM(total) AS s FROM orders;\n";
+    rewrite_sql(&real_arc, root, "order_stats", new_measure).expect("rewrite measure step");
+    assert_eq!(
+        std::fs::read_to_string(root.join("measures/order_stats.sql")).expect("read measure"),
+        new_measure
+    );
+
+    let err = rewrite_sql(&real_arc, root, "no_such_step", "SELECT 1;\n").unwrap_err();
+    assert!(
+        !err.starts_with("error: ") && err.contains("no_such_step"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("arcform.yaml")).expect("manifest unchanged"),
+        manifest
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("models/orders.sql")).expect("orders unchanged"),
+        new_orders
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("checks/positive_total.sql")).expect("check unchanged"),
+        new_check
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("measures/order_stats.sql")).expect("measure unchanged"),
+        new_measure
+    );
 }

@@ -87,7 +87,7 @@ The test count fell by nine: twelve snapshot tests left with their baselines and
 
 ## PNG baselines
 
-`tests/snapshots/` holds 195 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
+`tests/snapshots/` holds 199 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
 
 A picture is the right way to hold a top-level surface in a theme, and a state whose point is the pixels: ink and colour, a mark's geometry, spacing, a crop. It is the wrong way to hold a fact the window can state, such as which controls are present, a row's words, or that a legend is absent. A test can assert those from the AccessKit tree, the drawn text, a rect or the app's own state, and such a test says what broke where a red picture only says that something moved.
 
@@ -123,7 +123,7 @@ Things the audit saw and left alone:
 | `dashboard_dark` | `dashboard_baseline.rs::the_generated_dashboard_dark_baseline` | keep | The same Chart view in dark, the theme's ink over map, grid and chrome. |
 | `dashboard_light` | `dashboard_baseline.rs::the_generated_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`) on a data file: hero point map with region outlines beside the rows grid with its compact header band. |
 | `grid_view_dark` | `dashboard_baseline.rs::the_grid_view_dark_baseline` | keep | The same grid view in dark. |
-| `grid_view_light` | `dashboard_baseline.rs::the_grid_view_light_baseline` | keep | Whole window at 1440x900 with the grid as the canvas's only pane: compact header band beside the open right rail and List Protocol spine (expanded by the script before clicking the `grid` row). |
+| `grid_view_light` | `dashboard_baseline.rs::the_grid_view_light_baseline` | keep | Whole window at 1440x900 with the grid as the canvas's only pane: compact header band beside the open right rail and List Protocol spine (on-canvas bar on the table row, no redundant `grid` sub-row). |
 | `data_grid_dark` | `data_grid.rs::data_grid_dark_snapshot` | keep | The same in dark. |
 | `data_grid_light` | `data_grid.rs::data_grid_light_snapshot` | keep | The grid pane's own golden: header, dense rows, zebra stripes, right-aligned numbers, footer. |
 | `door_tree_dark` | `door_tree.rs::door_tree_dark_surface` | keep | The same in dark. |
@@ -192,6 +192,8 @@ Things the audit saw and left alone:
 | `gallery_vertical_tab_light` | `gallery_gate.rs::every_gated_component_has_light_and_dark_goldens` | keep | The vertical tab specimen in this theme. (judged as class, PNG not opened) |
 | `geo_quantile_dark` | `geo_quantile_baseline.rs::the_quartile_choropleth_dark_baseline` | keep | The same choropleth and legend in dark. |
 | `geo_quantile_light` | `geo_quantile_baseline.rs::the_quartile_choropleth_light_baseline` | keep | Whole window at 1032x660 over `examples/geo-quantile.yaml`: four region fills in the quantile ramp and the stepped legend with five edge labels. |
+| `graph_picked_step_dark` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | The same picked-step graph in dark, with focus-ink part borders, tinted part planes, highlighted edges, and the unfolded Step section. |
+| `graph_picked_step_light` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | Whole window at 1440x900 on a multi-step Protocol graph with `rollup` picked via `s`: `AssetInk` highlights on `raw_items`, `load`, and `summary` and their edges, unfolded Step section with `Reads` and `Writes` pills and no `Address` or `y` hint, and `s step` in the status band. |
 | `legend_hero_diverging_dark` | `legend_baseline.rs::the_diverging_hero_legend_dark_baseline` | keep | The same in dark, where the ramp's midpoint ink differs (dark middle rather than white). |
 | `legend_hero_diverging_light` | `legend_baseline.rs::the_diverging_hero_legend_light_baseline` | keep | Red to blue diverging ramp with the pivot label (18) at its middle, and the dots in the diverging inks. |
 | `legend_hero_with_item_dark` | `legend_baseline.rs::the_coloured_hero_with_the_legend_item_dark_baseline` | keep | The same in dark: ramp and dot ink on the dark ground. |
@@ -281,6 +283,8 @@ Things the audit saw and left alone:
 | `chrome_light` | `snapshot.rs::chrome_light_snapshot` | keep | The design bridge's sheet: fonts, widget ink, swatches, slider, checkbox, button. |
 | `four_square_dark` | `snapshot.rs::four_square_dark_snapshot` | keep | The same in dark. |
 | `four_square_light` | `snapshot.rs::four_square_light_snapshot` | keep | A draft chart's four suggestion tiles (drawn chart thumbnails) under the shelf, beside the grid in the split. |
+| `step_pane_sql_split_dark` | `step_pane_baseline.rs::step_pane_sql_split_light_and_dark_baselines` | keep | The same `StepPane` SQL split in dark, showing the active clause wash, expression tint, CTE chips, live preview grid with `PREVIEW_STATISTICS`, and unfolded Step inspector. |
+| `step_pane_sql_split_light` | `step_pane_baseline.rs::step_pane_sql_split_light_and_dark_baselines` | keep | Whole window at 1440x900 with `rollup` open in `StepPane`: editable SQL editor with `regional` CTE selected, active clause wash and expression highlight, CTE chips (`regional`, `totals`, `final SELECT`), live output grid with `PREVIEW_STATISTICS`, and unfolded Step section. |
 | `step_values_dark` | `snapshot.rs::step_values_dark_snapshot` | keep | The same in dark. |
 | `step_values_light` | `snapshot.rs::step_values_light_snapshot` | keep | The inspector's Step section with arc's values for a umap step: sliders with their default marks, range ends, the metric chips, reads and writes. |
 | `step_values_narrow` | `snapshot.rs::step_values_narrow_snapshot` | keep | The same section with the rail dragged to its minimum width: wrapped text, sliders still inside the rail, the section scrolling. |
@@ -310,4 +314,4 @@ Things the audit saw and left alone:
 | `versions_step_back_dark` | `versions_step_back.rs::the_versions_cursor_dark_baseline` | keep | The same in dark. |
 | `versions_step_back_light` | `versions_step_back.rs::the_versions_cursor_light_baseline` | keep | The panel with the cursor on the older version: row wash, the Step back control and Enter chip, the chart drawn as that version, the status line. |
 | `workflow_graph_dark` | `workflow_graph_baseline.rs::the_workflow_graph_dark_baseline` | keep | The graph in dark. |
-| `workflow_graph_light` | `workflow_graph_baseline.rs::the_workflow_graph_light_baseline` | keep | Whole window at 1440x900 with the asset graph on the canvas: file, table (with grid chip and not-run ring) and dashboard nodes, edges, filled graph chip, the navigator open on the spine, the right rail open on its Inspector tab, and the console collapsed to its strip. |
+| `workflow_graph_light` | `workflow_graph_baseline.rs::the_workflow_graph_light_baseline` | keep | Whole window at 1440x900 with the asset graph on the canvas: file, table (with grid chip and not-run ring) and dashboard nodes, edges, filled graph chip, the navigator open on the spine (with no redundant `grid` sub-row), the right rail open on its Inspector tab showing Step alone, `s step` in the status band, and the console collapsed to its strip. |

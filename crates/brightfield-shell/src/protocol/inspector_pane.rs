@@ -4,8 +4,8 @@
 use brightfield_keys::BindingContext;
 use brightfield_protocol::checks::CheckOutcome;
 use brightfield_protocol::contract::CheckSection;
-use brightfield_protocol::graph::AssetKind;
-use brightfield_protocol::panel::InspectorFacts;
+use brightfield_protocol::graph::{AssetId, AssetKind};
+use brightfield_protocol::panel::{InspectorFacts, StepFacts};
 use brightfield_workbench::subject::RunState;
 use brightfield_workbench::{chrome, EmptyState, Item, ItemCtx, ItemId, Subject, Tone};
 use meridian_design::{semantic, spacing};
@@ -39,7 +39,7 @@ impl Item<ProtocolDoc> for InspectorPane {
                 // reader with one fewer option rather than a false one.
                 // Neither names "the outline", since this rail's own strip
                 // reads "Protocol".
-                "Click a node in the canvas, or an asset row in the rail, to \
+                "Click a node in the canvas, or an asset or step row in the rail, to \
                  see its facts here.",
             )
         })
@@ -54,27 +54,49 @@ impl Item<ProtocolDoc> for InspectorPane {
     }
 
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
-        let facts = doc.model.inspector(doc.canvas_holds.node());
         let mode = cx.mode;
-        // The status band carries the graph's key grammar while the graph is on
-        // the canvas, and the key feed runs under that condition plus no
-        // overlay open. With an overlay open the status band still reads
-        // `y yank` and this clause is still drawn while the key goes to the
-        // overlay: the same exposure for both, kept deliberately so the two say
-        // the same thing. `CanvasHolds::Graph` is the latched form of the
-        // graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
-        // at the head of a frame and then mirrors it onto this document, and
-        // the mirror is the assignment beside that call rather than something
-        // `reconcile_canvas_holds` does — that method writes the window's own
-        // field. `a_windows_latched_canvas_agrees_with_the_derived_answer`
-        // pins the latch against the derived answer on a manifest window and on
-        // a data-file window.
-        let key_grammar_fed = matches!(doc.canvas_holds, crate::window::CanvasHolds::Graph);
         // Drawn straight into the inspector's Step section, whose own scroll
         // area scrolls it and keeps its bar clear of the rows' ends.
-        let step_values = doc.step_values.as_ref();
-        let stale = doc.model.node_stale_state(&facts.address).is_some();
-        inspector_body(ui, &facts, step_values, mode, key_grammar_fed, stale);
+        let mut asset_facts_present = false;
+        let mut jump_to: Option<AssetId> = None;
+        if let Some(super::Pick::Step(step)) = doc.model.pick() {
+            if let Some(step_facts) = doc.model.step_facts(step) {
+                jump_to = step_inspector_body(ui, &step_facts, doc.step_values.as_ref(), mode);
+            } else {
+                let sem = semantic(mode.is_dark());
+                ui.label(
+                    egui::RichText::new(step)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.primary)),
+                );
+            }
+        } else {
+            let facts = doc.model.inspector(doc.canvas_holds.node());
+            asset_facts_present = facts.present;
+            // The status band carries the graph's key grammar while the graph is on
+            // the canvas, and the key feed runs under that condition plus no
+            // overlay open. With an overlay open the status band still reads
+            // `y yank` and this clause is still drawn while the key goes to the
+            // overlay: the same exposure for both, kept deliberately so the two say
+            // the same thing. `CanvasHolds::Graph` is the latched form of the
+            // graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
+            // at the head of a frame and then mirrors it onto this document, and
+            // the mirror is the assignment beside that call rather than something
+            // `reconcile_canvas_holds` does — that method writes the window's own
+            // field. `a_windows_latched_canvas_agrees_with_the_derived_answer`
+            // pins the latch against the derived answer on a manifest window and on
+            // a data-file window.
+            let key_grammar_fed = matches!(doc.canvas_holds, crate::window::CanvasHolds::Graph);
+            if facts.present {
+                let step_values = doc.step_values.as_ref();
+                let stale = doc.model.node_stale_state(&facts.address).is_some();
+                inspector_body(ui, &facts, step_values, mode, key_grammar_fed, stale);
+            }
+        }
+        if let Some(id) = jump_to {
+            doc.ask_asset_jump(&id);
+            cx.request_repaint();
+        }
         // A saved operator step is edited in place from under its values, the
         // same schema form that made it opening over what the manifest holds.
         let editable = doc
@@ -88,7 +110,8 @@ impl Item<ProtocolDoc> for InspectorPane {
                 cx.request_repaint();
             }
         }
-        if facts.present {
+        if asset_facts_present {
+            let facts = doc.model.inspector(doc.canvas_holds.node());
             let checks = doc.model.checks_on(&facts.address);
             let measures = doc.model.measures_on(&facts.address);
             checks_and_measures_ui(ui, &checks, &measures, mode);
@@ -405,6 +428,120 @@ fn inspector_body(
         );
     }
 
+    step_values_ui(ui, step_values, mode);
+}
+
+/// Render a picked step's facts with clickable `Reads` and `Writes` asset pills.
+/// Omits `Address` and any yank hint because steps have no asset address.
+fn step_inspector_body(
+    ui: &mut egui::Ui,
+    facts: &StepFacts,
+    step_values: Option<&StepValuesView>,
+    mode: Mode,
+) -> Option<AssetId> {
+    let sem = semantic(mode.is_dark());
+    ui.label(
+        egui::RichText::new(&facts.step)
+            .font(ui_font())
+            .color(chrome::colour(sem.text.primary)),
+    );
+    ui.label(
+        egui::RichText::new(format!("step \u{b7} {}", facts.kind))
+            .font(ui_font())
+            .color(chrome::colour(sem.text.secondary)),
+    );
+
+    if let Some(reason) = &facts.reason {
+        field(
+            ui,
+            mode,
+            REASON_LABEL,
+            reason,
+            "What this step is for in the Protocol, as its author wrote it.",
+            false,
+        );
+    }
+
+    if let Some(transform) = &facts.transform {
+        field(
+            ui,
+            mode,
+            "Transform",
+            transform,
+            "Model path or operator version for this step.",
+            true,
+        );
+    }
+
+    field(
+        ui,
+        mode,
+        "Status",
+        step_status_word(facts.status, facts.skip_reason, facts.stale),
+        step_status_gloss(facts.status, facts.skip_reason, facts.stale),
+        false,
+    );
+
+    run_state_field(
+        ui,
+        mode,
+        run_state_recorded(facts.step_state, facts.skip_reason),
+    );
+
+    let mut clicked = None;
+    if !facts.reads.is_empty() {
+        clicked = asset_pills_field(ui, mode, "reads", "Reads", &facts.reads).or(clicked);
+    }
+    if !facts.writes.is_empty() {
+        clicked = asset_pills_field(ui, mode, "writes", "Writes", &facts.writes).or(clicked);
+    }
+
+    step_values_ui(ui, step_values, mode);
+    clicked
+}
+
+/// Draw a labelled row of clickable asset pills and return the clicked id.
+fn asset_pills_field(
+    ui: &mut egui::Ui,
+    mode: Mode,
+    id_salt: &str,
+    label: &str,
+    assets: &[(AssetId, String)],
+) -> Option<AssetId> {
+    let sem = semantic(mode.is_dark());
+    ui.add_space(spacing::SPACE_4);
+    ui.label(
+        egui::RichText::new(label.to_uppercase())
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+    );
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(spacing::SPACE_1, spacing::SPACE_1);
+        for (id, name) in assets {
+            let resp = ui
+                .push_id((id_salt, id), |ui| {
+                    ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(name)
+                                .font(mono_font())
+                                .color(chrome::colour(sem.text.primary)),
+                        )
+                        .corner_radius(egui::CornerRadius::same(4)),
+                    )
+                    .on_hover_text(id.as_str())
+                })
+                .inner;
+            if resp.clicked() {
+                clicked = Some(id.clone());
+            }
+        }
+    });
+    clicked
+}
+
+fn step_values_ui(ui: &mut egui::Ui, step_values: Option<&StepValuesView>, mode: Mode) {
+    let sem = semantic(mode.is_dark());
     if let Some(step_values) = step_values {
         match step_values {
             StepValuesView::Pending => {

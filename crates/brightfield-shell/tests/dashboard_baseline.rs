@@ -1005,10 +1005,15 @@ fn grid_row_centre() -> egui::Pos2 {
     }
     let rows = app.spine_rows().to_vec();
     rows.iter()
-        .find(|row| row.label == "grid")
+        .find(|row| {
+            row.role == brightfield_shell::protocol::SpineRole::Asset
+                && row.label == "california_housing_sample"
+        })
         .unwrap_or_else(|| {
             let drawn: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
-            panic!("the navigator rail drew no `grid` row; it drew {drawn:?}")
+            panic!(
+                "the navigator rail drew no `california_housing_sample` asset row; it drew {drawn:?}"
+            )
         })
         .rect
         .center()

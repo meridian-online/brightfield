@@ -70,7 +70,6 @@ use brightfield_workbench::{Icon, ItemId, ItemRegistry, ItemSpec, PaneKey, Verb}
 use meridian_design::{semantic, spacing};
 
 use crate::canvas::{CanvasSlot, EguiCanvasHost};
-use crate::column_header::RugDrawn;
 use crate::design::Mode;
 use crate::one_step::{ColumnFacts, OneStepProtocol};
 use crate::shelf::{ColumnList, ListReport};
@@ -86,13 +85,14 @@ pub use load::{
 };
 pub(crate) use load::{embedded_sources, load_manifest};
 pub use nav::{
-    put_column_channel, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PUT_COLUMN_VERBS, REMOVE_STEP,
+    put_column_channel, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP, PUT_COLUMN_VERBS,
+    REMOVE_STEP,
 };
 pub(crate) use outline_pane::{caption_font, spine_list_ui, step_target_table};
 pub use outline_pane::{
     places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineCurveDrawn,
-    SpineListDrawn, SpineListStyle, GRAPH_CHIP_HINT, PLACES_MAX_SHARE, SHELF_LIST_FALLBACK_FLOOR,
-    SHELF_LIST_MIN_HEIGHT, SPINE_GUTTER_MAX, SPINE_LANE,
+    SpineListDrawn, SpineListStyle, GRAPH_CHIP_HINT, PLACES_MAX_SHARE, SPINE_GUTTER_MAX,
+    SPINE_LANE,
 };
 pub use queries::readers_in;
 pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
@@ -101,7 +101,7 @@ pub use run_state::{
     check_message, format_step_line, run_state_recorded, EditOverlay, Problem, NO_MESSAGE,
     NO_PROBLEMS, NO_RECORD, NO_RECORD_HEADING,
 };
-pub(crate) use spine::{caption, model_step_row, with_pending_steps};
+pub(crate) use spine::{caption, model_step_row, with_dirty_steps, with_pending_steps};
 pub use spine::{
     ModelJoins, NodeView, PreviewedColumn, Spine, SpineMarker, SpineRole, SpineRow, MODEL_STEP,
     UNJOINED_HEADING,
@@ -143,6 +143,15 @@ fn fixed_steps(source: Option<&OneStepProtocol>, graph: &AssetGraph) -> BTreeSet
 // ProtocolModel — the GPU-free interaction model (unit-tested).
 // ---------------------------------------------------------------------------
 
+/// Exclusive selection in the Protocol model: either an asset node or a step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// A selected asset node.
+    Asset(AssetId),
+    /// A selected step.
+    Step(StepId),
+}
+
 /// The Protocol panel's pure state: the graphs, the nav/sheet cores, the
 /// selection, and the view toggles. No GPU, no egui rendering — just the model
 /// the panes render and the key grammar drives.
@@ -175,7 +184,9 @@ pub struct ProtocolModel {
     sheet: StepsSheet,
     /// The Family tile ids in the collapsed graph — a fold on any expands.
     family_ids: Vec<AssetId>,
-    selected: Option<AssetId>,
+    pick: Option<Pick>,
+    /// The step whose part `Enter` drilled `scope_graph` to, if any.
+    step_drill: Option<StepId>,
     flow: Flow,
     show_sheet: bool,
     /// Whether the canvas shows the full (unfolded) graph.
@@ -318,7 +329,7 @@ pub struct ProtocolModel {
     /// [`Self::column_pick`] is: the outline cannot write the chart document.
     column_put: Option<(ShelfChannel, String)>,
     /// The list of a channel's columns, while a shelf cell is active. The
-    /// Outline draws it under the spine.
+    /// window draws it as a card hung from that cell.
     column_list: Option<ColumnList>,
     /// What a click on a row of that list decided, drained by the window with
     /// what the list's keys decided.
@@ -357,10 +368,10 @@ impl ProtocolModel {
         // Both halves are read off a frame by
         // `a_fresh_open_holds_the_dashboard_and_marks_the_row_that_says_so` and
         // by `a_manifest_of_many_steps_puts_each_step_above_the_asset_it_produced`.
-        let selected = if inputs.source.is_some() {
+        let pick = if inputs.source.is_some() {
             None
         } else {
-            nav.cursor().cloned()
+            nav.cursor().cloned().map(Pick::Asset)
         };
         let layout = Self::boot_layout(&inputs, flow);
         let mut sheet_rows = inputs.sheet_rows;
@@ -417,7 +428,8 @@ impl ProtocolModel {
             nav,
             sheet,
             family_ids,
-            selected,
+            pick,
+            step_drill: None,
             flow,
             show_sheet: false,
             display_expanded: false,
@@ -667,10 +679,20 @@ impl ProtocolModel {
     /// leaves the clause out where it is not.
     #[must_use]
     pub fn has_selection(&self, canvas_node: Option<&AssetId>) -> bool {
-        self.selected
-            .as_ref()
-            .or(canvas_node)
-            .is_some_and(|id| self.graph_collapsed.nodes.contains_key(id))
+        match self.pick.as_ref() {
+            Some(Pick::Asset(id)) => self.graph_collapsed.nodes.contains_key(id),
+            Some(Pick::Step(step)) => self.knows_step(step),
+            None => canvas_node.is_some_and(|id| self.graph_collapsed.nodes.contains_key(id)),
+        }
+    }
+
+    /// Whether `step` is known to this Protocol's collapsed graph, full graph,
+    /// or typed unsaved steps (case-sensitive seam key match).
+    #[must_use]
+    pub fn knows_step(&self, step: &str) -> bool {
+        self.graph_collapsed.seams.contains_key(step)
+            || self.graph_full.seams.contains_key(step)
+            || self.is_typed(step)
     }
 
     /// Whether a drill scope is focusing the canvas on a local neighbourhood.
@@ -706,10 +728,72 @@ impl ProtocolModel {
         self.show_sheet = show;
     }
 
-    /// The current selection (dotted asset id).
+    /// The current exclusive selection (asset or step).
+    #[must_use]
+    pub fn pick(&self) -> Option<&Pick> {
+        self.pick.as_ref()
+    }
+
+    /// The current selection (dotted asset id), when an asset is picked.
     #[must_use]
     pub fn selected(&self) -> Option<&AssetId> {
-        self.selected.as_ref()
+        match self.pick.as_ref() {
+            Some(Pick::Asset(id)) => Some(id),
+            Some(Pick::Step(_)) | None => None,
+        }
+    }
+
+    /// The currently picked step id, when a step is picked.
+    #[must_use]
+    pub fn picked_step(&self) -> Option<&StepId> {
+        match self.pick.as_ref() {
+            Some(Pick::Step(step)) => Some(step),
+            Some(Pick::Asset(_)) | None => None,
+        }
+    }
+
+    /// Select `step` exclusively, clearing any asset or column-row cursor.
+    /// When replacing a step-drill target with a different step, clear
+    /// `step_drill` and restore `scope_graph` from `nav.breadcrumb()`.
+    pub fn select_step(&mut self, step: StepId) {
+        if self.step_drill.is_some() && self.step_drill.as_deref() != Some(step.as_str()) {
+            self.step_drill = None;
+            self.scope_graph = self.nav.breadcrumb().last().map(|parent| {
+                let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, parent);
+                brightfield_protocol::graph::induced_subgraph(&self.graph_collapsed, &keep)
+            });
+            self.recompute_layout();
+        }
+        self.pick = Some(Pick::Step(step));
+        self.on_column_row = false;
+        self.yank_flash = None;
+    }
+
+    /// Asset ids participating in `step` on the currently displayed graph and
+    /// layout: endpoints of routed lanes carrying `step` in `vias`, nodes
+    /// produced by `step`, and endpoints of graph edges with `via == step`.
+    #[must_use]
+    pub fn step_part_nodes(&self, step: &str) -> BTreeSet<AssetId> {
+        let mut parts = BTreeSet::new();
+        for route in &self.layout.lanes {
+            if route.vias.iter().any(|s| s == step) {
+                parts.insert(route.from.clone());
+                parts.insert(route.to.clone());
+            }
+        }
+        let graph = self.displayed_graph();
+        for node in graph.nodes.values() {
+            if node.step.as_deref() == Some(step) {
+                parts.insert(node.id.clone());
+            }
+        }
+        for edge in &graph.edges {
+            if edge.via.as_deref() == Some(step) {
+                parts.insert(edge.from.clone());
+                parts.insert(edge.to.clone());
+            }
+        }
+        parts
     }
 
     /// The last-yanked address confirmation, if any.
@@ -785,19 +869,17 @@ pub struct ProtocolDoc {
     /// caption row's `SPACE_1` of clearance is measured from. `None` until a
     /// frame has laid the pane out.
     pub spine_body: Option<egui::Rect>,
-    /// The visible clipped viewport rect the Outline rail gave the active shelf
-    /// picker on the last frame, or `None` when the rail did not draw a shelf
-    /// picker.
-    pub shelf_list_viewport: Option<egui::Rect>,
-    /// Whether the active shelf picker could not fit at least
-    /// [`SHELF_LIST_FALLBACK_FLOOR`] inside the navigator rail body beneath the
-    /// spine, signalling `MeridianApp::shelf_card` to draw the floating card
-    /// under the shelf cell instead.
-    pub shelf_list_needs_card: bool,
     /// What a reader asked the canvas to hold this frame — a view row, the
     /// dashboard's row or a view chip on the graph — if one was clicked.
     /// Taken by the window, which owns what the canvas holds.
     canvas_pick: Option<crate::window::CanvasHolds>,
+    /// A step clicked in the spine (`List` step row or step-only `Thin` mark),
+    /// drained by the window so panel tiles can be deselected cleanly before
+    /// activating `Pick::Step`.
+    step_pick: Option<StepId>,
+    /// An asset pill clicked in the Step Inspector (`Reads`/`Writes`), drained
+    /// by the window to open Grid for tabular assets or select non-tabular ones.
+    asset_jump_ask: Option<AssetId>,
     /// Whether a reader clicked the graph chip in the spine's head this frame.
     /// Taken by the window for the same reason [`ProtocolDoc::canvas_pick`] is.
     graph_pick: bool,
@@ -871,6 +953,9 @@ pub struct ProtocolDoc {
     /// mirrored from the window each frame before the navigator rail draws
     /// (empty when clean or saved).
     pub pending_steps: Vec<crate::spine::PendingSpineStep>,
+    /// Steps whose in-memory SQL buffer holds unsaved edits, mirrored each
+    /// frame before the navigator rail draws.
+    pub dirty_steps: BTreeSet<StepId>,
     /// The step marks drawn in the navigator's [`crate::spine::SpineWidth::Thin`] width on
     /// the last frame, top to bottom. Cleared at the head of each frame.
     pub thin_marks: Vec<ThinMarkDrawn>,
@@ -945,6 +1030,7 @@ struct RailGraphKey {
     expanded: bool,
     generation: u64,
     marks_hash: u64,
+    picked_step_hash: u64,
     override_hash: u64,
     dev_width: u32,
     dev_height: u32,
@@ -956,6 +1042,7 @@ pub(crate) struct RailGraphInput<'a> {
     pub graph: &'a AssetGraph,
     pub statuses: &'a BTreeMap<StepId, SeamStatus>,
     pub marks: &'a BTreeMap<StepId, meridian_egui::StepMark>,
+    pub picked_step: Option<&'a StepId>,
     pub override_hash: u64,
 }
 
@@ -988,6 +1075,20 @@ fn hash_step_marks(marks: &BTreeMap<StepId, meridian_egui::StepMark>) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h
+}
+
+/// Deterministic FNV-1a digest of an optional picked step id (`0` for `None`,
+/// `h | 1` for `Some`) so raster cache keys stay `Copy`.
+fn hash_opt_step(step: Option<&StepId>) -> u64 {
+    let Some(step) = step else {
+        return 0;
+    };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in step.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h | 1
 }
 
 /// Deterministic FNV-1a digest of an [`AssetGraph`]'s nodes and edges, used to
@@ -1053,8 +1154,7 @@ pub struct SpineRowDrawn {
     pub label: String,
     /// What it said at its trailing end — on a spine row, what it produced
     /// (its [`SpineRow::output`]), and empty where it drew no output; empty on
-    /// a caption row, which is one string across the row, and on a column row of the open list that
-    /// drew a rug there in its place ([`Self::rug`]).
+    /// a caption row, which is one string across the row.
     pub kind: String,
     /// How far it was indented.
     pub depth: u8,
@@ -1085,15 +1185,9 @@ pub struct SpineRowDrawn {
     /// how wide the text was, which is how a caption too long for the rail is
     /// caught rather than cropped quietly by the clip rect.
     pub name_rect: egui::Rect,
-    /// The rect the trailing text occupied: on a column row of a shelf
-    /// cell's list, its type. `None` on a row with no trailing text, and on a spine row,
+    /// The rect the trailing text occupied. `None` on a row with no trailing text, and on a spine row,
     /// whose output the step row places and does not report.
     pub kind_rect: Option<egui::Rect>,
-    /// The rug the row drew at its trailing end in place of its type — a
-    /// numeric column's row while the Outline lists a channel's columns. `None`
-    /// on a column row that kept its type and on the rows that list no column,
-    /// which state no spread.
-    pub rug: Option<RugDrawn>,
     /// Where the row was marked as the one whose content the canvas holds: on
     /// a spine row, the whole row, which the step row draws focused, in its
     /// selection wash; on the head row, the bar at its leading edge in the
@@ -1159,6 +1253,7 @@ pub struct CanvasKey {
     flow: Flow,
     generation: u64,
     marks_hash: u64,
+    picked_step_hash: u64,
     dev_width: u32,
     dev_height: u32,
     dark: bool,
@@ -1371,9 +1466,9 @@ impl ProtocolDoc {
             spine_drawn: Vec::new(),
             spine_curves: Vec::new(),
             spine_body: None,
-            shelf_list_viewport: None,
-            shelf_list_needs_card: false,
             canvas_pick: None,
+            step_pick: None,
+            asset_jump_ask: None,
             graph_pick: false,
             new_chart_offer: None,
             new_chart_chip: None,
@@ -1393,6 +1488,7 @@ impl ProtocolDoc {
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
             pending_steps: Vec::new(),
+            dirty_steps: BTreeSet::new(),
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
@@ -1413,9 +1509,9 @@ impl ProtocolDoc {
             spine_drawn: Vec::new(),
             spine_curves: Vec::new(),
             spine_body: None,
-            shelf_list_viewport: None,
-            shelf_list_needs_card: false,
             canvas_pick: None,
+            step_pick: None,
+            asset_jump_ask: None,
             graph_pick: false,
             new_chart_offer: None,
             new_chart_chip: None,
@@ -1435,6 +1531,7 @@ impl ProtocolDoc {
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
             pending_steps: Vec::new(),
+            dirty_steps: BTreeSet::new(),
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
@@ -1460,6 +1557,21 @@ impl ProtocolDoc {
     /// which is the same shape for the inspector's column.
     pub fn take_canvas_pick(&mut self) -> Option<crate::window::CanvasHolds> {
         self.canvas_pick.take()
+    }
+
+    /// Take the step clicked in the spine this frame, if one was clicked.
+    pub fn take_step_pick(&mut self) -> Option<StepId> {
+        self.step_pick.take()
+    }
+
+    /// Record an asset pill clicked in the Step Inspector for the window to jump to.
+    pub fn ask_asset_jump(&mut self, id: &AssetId) {
+        self.asset_jump_ask = Some(id.clone());
+    }
+
+    /// Take the asset pill clicked in the Step Inspector this frame, if any.
+    pub fn take_asset_jump_ask(&mut self) -> Option<AssetId> {
+        self.asset_jump_ask.take()
     }
 
     /// Take what a reader asked of an open place this frame: a click on its
@@ -1569,10 +1681,12 @@ impl ProtocolDoc {
             height: (disp.y * ppp).round().max(1.0) as u32,
         };
         let marks_hash = hash_step_marks(input.marks);
+        let picked_step_hash = hash_opt_step(input.picked_step);
         let key = RailGraphKey {
             expanded,
             generation,
             marks_hash,
+            picked_step_hash,
             override_hash: input.override_hash,
             dev_width: dev.width,
             dev_height: dev.height,
@@ -1587,13 +1701,17 @@ impl ProtocolDoc {
         let base = Color::from_token(semantic(mode.is_dark()).surfaces.raised);
         let scene = {
             let mut s = vello::Scene::new();
+            let graph_marks = brightfield_render::asset_scene::GraphMarks {
+                status: input.statuses,
+                marks: input.marks,
+                showing: None,
+                picked_step: input.picked_step,
+            };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,
                 &layout,
                 input.graph,
-                input.statuses,
-                input.marks,
-                None,
+                &graph_marks,
                 mode.is_dark(),
             );
             let mut scaled = vello::Scene::new();
@@ -1689,6 +1807,11 @@ impl ProtocolDoc {
                 matches!(r.role, SpineRole::Step | SpineRole::Model) && r.label == step
             })
         };
+        if let Some(step) = self.model.picked_step() {
+            if let Some(idx) = find_step(step) {
+                return Some(idx);
+            }
+        }
         let graph = self.model.spine_graph();
         let step_of = |id: &AssetId, allow_source: bool| -> Option<usize> {
             let node = graph.nodes.get(id)?;
@@ -1798,17 +1921,33 @@ impl ProtocolDoc {
                 .is_some_and(|n| n.kind.is_tabular());
             let is_report = self.model.is_report_node(&asset_id);
             drop(graph);
-            if is_report {
+            let page = self
+                .model
+                .row_pages()
+                .into_iter()
+                .find(|(d, _)| *d == asset_id);
+            if let Some((node, table)) = page {
+                self.canvas_pick = Some(crate::window::CanvasHolds::Dashboard { node, table });
+                self.model.select_id(asset_id);
+            } else if is_report {
                 self.canvas_pick = Some(crate::window::CanvasHolds::Report {
                     node: asset_id.clone(),
                 });
+                self.model.select_id(asset_id);
             } else if is_tabular && self.model.has_views() {
                 self.canvas_pick = Some(crate::window::CanvasHolds::View {
                     node: asset_id.clone(),
                     view: NodeView::Grid,
                 });
+                self.model.select_id(asset_id);
+            } else {
+                self.model.select_id(asset_id);
             }
-            self.model.select_id(asset_id);
+            return true;
+        }
+        drop(graph);
+        if row.role == SpineRole::Step {
+            self.step_pick = Some(row.label.clone());
             return true;
         }
         false
@@ -1823,12 +1962,14 @@ impl ProtocolDoc {
             height: ((l.height as f32) * ppp).round().max(1.0) as u32,
         };
         let marks_hash = hash_step_marks(&self.model.step_marks());
+        let picked_step_hash = hash_opt_step(self.model.picked_step());
         (
             CanvasKey {
                 expanded,
                 flow,
                 generation: self.model.layout_gen(),
                 marks_hash,
+                picked_step_hash,
                 dev_width: dev.width,
                 dev_height: dev.height,
                 dark: mode.is_dark(),
@@ -1881,13 +2022,17 @@ impl ProtocolDoc {
                 Some(crate::window::CanvasHolds::View { node, view }) => Some((node, view.label())),
                 _ => None,
             };
+            let graph_marks = brightfield_render::asset_scene::GraphMarks {
+                status: &self.model.statuses,
+                marks: &marks,
+                showing,
+                picked_step: self.model.picked_step(),
+            };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,
                 self.model.layout(),
                 self.model.displayed_graph(),
-                &self.model.statuses,
-                &marks,
-                showing,
+                &graph_marks,
                 mode.is_dark(),
             );
             let mut scaled = vello::Scene::new();

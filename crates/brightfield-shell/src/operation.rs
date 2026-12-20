@@ -781,10 +781,11 @@ pub fn record_sql(runner: &Runner, dir: &Path, sql: &str, name: &str) -> Result<
     }
 }
 
-/// Rewrite an existing SQL step's model file in place in the Protocol in `dir`
-/// through `arc sql rewrite --step <step> -- <sql>`. Preserves the step's name,
-/// its position in `arcform.yaml`, and a history checkpoint of the replaced
-/// file. Runs nothing.
+/// Rewrite the SQL model file for an existing `sql:`, `check:`, or `measure:`
+/// step named `step` in the Protocol in `dir` through
+/// `arc sql rewrite --step <step> -- <sql>`. Preserves the step's name, its
+/// position in `arcform.yaml`, and a history checkpoint of the replaced file.
+/// Runs nothing.
 ///
 /// # Errors
 ///
@@ -830,7 +831,6 @@ pub fn reorder_step_before(
         Err(refusal(&out.stderr))
     }
 }
-
 /// Record an operator step (`op: <op_ref>`) named `name` with `with:` JSON into
 /// the Protocol in `dir` through `arc operator record`. Runs nothing.
 ///

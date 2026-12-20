@@ -21,6 +21,16 @@ Every grid column resolves its colours from `meridian_design`'s `ColumnShading` 
 - **Active role overrides (`ColumnRoleWash`)**: columns targeted by an active grid `where` condition (`Filtered`) or an open operation form (`Source`) override resting washes with `source_wash` and header `source_bar`. Newly derived or transformed columns in a draft operation preview (`Preview`) override resting washes with `preview_wash` and header `preview_bar`.
 - **Invalid cell tints**: cells failing their column's FineType JSON Schema constraint (checked via `CellValidatorCache` only on columns whose profile reports `invalid > 0`, normalising Arrow timestamp spellings to DuckDB's `CAST(... AS VARCHAR)` form and matching string enums case-insensitively, or via `CellText::invalid`) paint `invalid_wash` over their resting wash.
 
+## The compact band names each type
+
+At `GridDensity::Compact` each column names its FineType type twice: by the type's icon before the name (see FineType glyphs below), and by the catalogue's title for the label (`Email Address`, `City`, `ICAO Airport Code`) on a row of its own under the validity band. The full density names the type on the same row by its leaf and storage type instead.
+
+- **Its own row, not the room beside the name.** The title was first drawn at the trailing end of the name row when it fitted there. A dashboard's grid pane draws its columns near their floor, so the title gave way in nearly every column and the icon named the type alone. The row makes the compact band 13 points taller (83 points rather than 70); a taller band was accepted as the price of naming the type in every column.
+- **Narrow columns elide.** A column claims width for its whole title, up to the range row's 192-point limit (`band_content_width`), and a column drawn narrower than that cuts the title short with an ellipsis rather than leave it out.
+- **No title, empty row.** A column with no catalogue title (an unlabelled column, or one opened with no catalogue) leaves the row empty, since the band's rows line up across every column.
+
+`compact_band_reads_title_and_icon_by_text`, `a_narrow_column_still_names_its_type_by_title` and `the_width_a_compact_column_claims_covers_its_title` (`tests/column_header_type.rs`) hold it, with a baseline in each theme.
+
 ## Compact categorical and temporal headers
 
 In `GridDensity::Compact` (and `Full` where a column has no numeric moments), populated non-numeric columns draw a distribution picture and summary in place of a blank box, matching the Column Explorer rail:

@@ -173,18 +173,14 @@ fn click_chart_of(win: &mut scenes::Window, name: &str) {
     win.click(rect.center());
 }
 
-/// Click the `grid` row under the asset row labelled `node`.
+/// Click the asset row labelled `node` to open its grid.
 fn click_grid_under(win: &mut scenes::Window, node: &str) {
     let rows = win.app.spine_rows().to_vec();
-    let at = rows
+    let asset = rows
         .iter()
-        .position(|row| row.role == SpineRole::Asset && row.label == node)
+        .find(|row| row.role == SpineRole::Asset && row.label == node)
         .unwrap_or_else(|| panic!("the rail drew no asset row labelled {node:?}"));
-    let grid = rows
-        .get(at + 1)
-        .filter(|row| row.role == SpineRole::View && row.label == "grid")
-        .unwrap_or_else(|| panic!("no grid row stands under {node:?}"));
-    win.click(grid.rect.center());
+    win.click(asset.rect.center());
 }
 
 fn drawn(win: &scenes::Window) -> Vec<String> {

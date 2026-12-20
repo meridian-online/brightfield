@@ -147,6 +147,18 @@ impl Live {
         }
     }
 
+    /// Click the held table's asset row on the spine to open its grid.
+    fn click_table(&mut self) {
+        let table = self
+            .app
+            .protocol_model()
+            .table()
+            .and_then(|id| self.app.protocol_model().label_of(id))
+            .expect("the Protocol holds a table")
+            .to_string();
+        self.click_row(&table);
+    }
+
     /// Click where the last frame drew the rail's row labelled `label` — the
     /// gesture that puts a node's view on the canvas.
     fn click_row(&mut self, label: &str) {
@@ -210,7 +222,7 @@ fn states() -> Vec<State> {
         }),
         ("the housing table, grid on the canvas", || {
             let mut live = Live::open("california_housing_sample.csv");
-            live.click_row("grid");
+            live.click_row("california_housing_sample");
             live
         }),
         ("the housing table, as opened in a narrow window", || {
@@ -221,7 +233,7 @@ fn states() -> Vec<State> {
         }),
         ("the site readings, grid on the canvas", || {
             let mut live = Live::open("site_readings_sample.csv");
-            live.click_row("grid");
+            live.click_row("site_readings_sample");
             live
         }),
         ("the wide-label table, as opened", || {
@@ -229,7 +241,7 @@ fn states() -> Vec<State> {
         }),
         ("the wide-label table, grid on the canvas", || {
             let mut live = Live::open("wide_labels_sample.csv");
-            live.click_row("grid");
+            live.click_row("wide_labels_sample");
             live
         }),
     ]
@@ -307,7 +319,7 @@ fn the_bands_two_bounds_stay_apart_at_this_width() {
         for grid in [false, true] {
             let mut live = Live::open(fixture);
             if grid {
-                live.click_row("grid");
+                live.click_table();
             }
             let drawn = live
                 .app
@@ -358,7 +370,7 @@ fn the_rows_stack_to_the_extent_the_frame_claims() {
     for grid in [false, true] {
         let mut live = Live::open("wide_labels_sample.csv");
         if grid {
-            live.click_row("grid");
+            live.click_table();
         }
         let drawn = live
             .app

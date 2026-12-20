@@ -1494,6 +1494,9 @@ impl ModelPane {
             self.joins_unmeasured = true;
         }
         let finished = {
+            let db = arc::spec::protocol_db_path(&self.protocol.dir)
+                .unwrap_or_else(|_| self.protocol.dir.clone());
+            let _run_guard = brightfield_engine::ProtocolDbGate::for_db(&db).begin_run_guard();
             let _writing = own_files::protocol_database_lock(&self.protocol.dir);
             crate::run::Run::begin(&self.runner, &self.protocol.dir, || {}).wait()
         };

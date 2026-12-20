@@ -349,6 +349,7 @@ impl MeridianApp {
                         (node, act)
                     }
                     CanvasHolds::Report { node } => (model.node_label(node).to_string(), "Report"),
+                    CanvasHolds::Step { step } => (step.clone(), "Step"),
                     CanvasHolds::Chart => (self.subject_title(), "Chart"),
                 }
             };
@@ -392,6 +393,7 @@ impl MeridianApp {
                             .flatten()
                     })
                     .map(|col| format!("column {col}")),
+                CanvasHolds::Step { .. } => None,
                 _ => self
                     .charts
                     .doc
@@ -478,6 +480,7 @@ impl MeridianApp {
                 let n = self.report_page_count();
                 (n > 0).then(|| super::plural(n, "page", "pages"))
             }
+            CanvasHolds::Step { .. } => None,
         }
     }
 

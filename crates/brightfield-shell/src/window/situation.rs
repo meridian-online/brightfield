@@ -185,6 +185,7 @@ impl MeridianApp {
                 Need::Condition(Condition::ProtocolSource),
                 Need::Condition(Condition::EditableProtocol),
                 Need::Condition(Condition::LoadedTable),
+                Need::Condition(Condition::UnsavedWork),
                 Need::Selected(Selected::GridCell),
                 Need::Selected(Selected::GridRows),
                 Need::Selected(Selected::GridColumn),
@@ -218,7 +219,10 @@ impl MeridianApp {
         let a_chart = match &self.canvas_holds {
             CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => true,
             CanvasHolds::Draft { .. } => self.charts.draft.as_ref().is_some_and(|d| d.picked),
-            CanvasHolds::Graph | CanvasHolds::View { .. } | CanvasHolds::Report { .. } => false,
+            CanvasHolds::Graph
+            | CanvasHolds::View { .. }
+            | CanvasHolds::Report { .. }
+            | CanvasHolds::Step { .. } => false,
         };
         hold(
             !door && a_chart && model_pane.is_none() && !self.charts.doc.is_empty(),
@@ -232,7 +236,8 @@ impl MeridianApp {
         );
         hold(self.charts.doc.grid_cursor_on_cell(), Selected::GridCell);
         hold(
-            protocol.selected().is_some() || self.canvas_holds.node().is_some(),
+            protocol.picked_step().is_none()
+                && (protocol.selected().is_some() || self.canvas_holds.node().is_some()),
             Selected::Asset,
         );
         hold(

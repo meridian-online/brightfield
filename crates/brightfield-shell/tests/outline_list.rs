@@ -1,5 +1,4 @@
-//! **The Outline lists a channel's columns with a query line while a shelf cell
-//! is active.**
+//! **A shelf cell's list names a channel's columns under a query line.**
 //!
 //! The list is drawn into a `Ui` a test gives it, so the claims are read off the
 //! frame it painted and off the state it answers a key or a click with. Four
@@ -25,8 +24,8 @@
 //!   outline_list::`, and read what moved before committing it.
 //!
 //! The Outline pane itself is driven in `the_outline_pane_*`: with a list open
-//! the pane draws it in place of the plain rows, and with none, or after it is
-//! closed, the pane draws as it did before there was a list.
+//! the pane draws what it drew with none, because the list is the card its
+//! shelf cell hangs and not the rail's.
 
 use crate::support::gpu_jitter;
 
@@ -41,9 +40,7 @@ use brightfield_shell::column_header::{column_header_frame, draw_column_band, Gr
 use brightfield_shell::data_file;
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::one_step::ColumnFacts;
-use brightfield_shell::protocol::{
-    protocol_registry, ProtocolDoc, ProtocolModel, SpineRole, SpineRowDrawn, OUTLINE,
-};
+use brightfield_shell::protocol::{protocol_registry, ProtocolDoc, ProtocolModel, OUTLINE};
 use brightfield_shell::shelf::{
     Binding, ChannelSettings, ColumnList, ColumnListRequest, ListColumn, ListDrawn, ListReport,
     ListTab, ShelfChannels, QUERY_PLACEHOLDER, SCALE_ROW,
@@ -667,53 +664,6 @@ fn a_rug_in_the_list_is_drawn_from_the_values_the_grid_heads_rug_is() {
             .any(|r| r.rug.as_ref().is_some_and(|rug| rug.alphas != *first)),
         "every column drew the same rug, so equality with the head says nothing"
     );
-}
-
-/// The Outline's column rows, as the pane recorded them.
-fn pane_columns(doc: &ProtocolDoc) -> Vec<SpineRowDrawn> {
-    doc.spine_drawn
-        .iter()
-        .filter(|r| r.role == SpineRole::Column)
-        .cloned()
-        .collect()
-}
-
-#[test]
-fn the_outline_pane_draws_the_rugs_while_a_list_is_open_and_no_column_when_none_is() {
-    let stage = Stage::new(Mode::Light);
-    let mut doc = doc();
-    let ctx = settled_pane(&mut doc);
-
-    // With no list open the pane lists no column: the Columns tab lists them.
-    assert_eq!(pane_columns(&doc), []);
-
-    // With one open, the rows are the pane's own and the rugs are the values
-    // the grid head is drawn from, reached through the model's own opening of
-    // the list and not through a request a test built.
-    doc.model
-        .open_column_list("hero", ShelfChannel::X, channels());
-    run_pane(&mut doc, &ctx, Mode::Light);
-    let listed = pane_columns(&doc);
-    assert_eq!(listed.len(), housing_facts().len());
-    for (row, facts) in listed.iter().zip(housing_facts()) {
-        let rug = row
-            .rug
-            .as_ref()
-            .unwrap_or_else(|| panic!("{} draws no rug in the pane", row.label));
-        assert_eq!(row.kind, "", "{} still says its type", row.label);
-        assert_eq!(row.kind_rect, None);
-        let (_, head_alphas) = grid_head_rug(&stage, facts, rug.rect.width());
-        assert_eq!(
-            rug.alphas, head_alphas,
-            "{}: the pane's rug and the grid head's are drawn from different values",
-            row.label
-        );
-    }
-
-    // Closed again, the pane lists no column.
-    doc.model.close_column_list();
-    run_pane(&mut doc, &ctx, Mode::Light);
-    assert_eq!(pane_columns(&doc), []);
 }
 
 // ---------------------------------------------------------------------------
@@ -1344,94 +1294,42 @@ fn settled_pane(doc: &mut ProtocolDoc) -> egui::Context {
 }
 
 #[test]
-fn the_outline_pane_draws_the_list_in_place_of_the_columns_while_a_shelf_cell_is_active() {
-    let mut doc = doc();
-    let ctx = settled_pane(&mut doc);
-    doc.model
-        .open_column_list("hero", ShelfChannel::X, channels());
-    run_pane(&mut doc, &ctx, Mode::Light);
-
-    let captions: Vec<&str> = doc
-        .spine_drawn
-        .iter()
-        .filter(|r| r.role == brightfield_shell::protocol::SpineRole::Caption)
-        .map(|r| r.label.as_str())
-        .collect();
-    assert!(
-        captions.contains(&"OUTLINE   ·   x axis of hero"),
-        "the section is headed with the channel and the tile: {captions:?}"
-    );
-    assert!(
-        !captions.iter().any(|c| c.ends_with("9 columns")),
-        "the plain caption is gone while the list is open: {captions:?}"
-    );
-    let columns: Vec<(&str, bool)> = doc
-        .spine_drawn
-        .iter()
-        .filter(|r| r.role == brightfield_shell::protocol::SpineRole::Column)
-        .map(|r| (r.label.as_str(), r.washed))
-        .collect();
-    let listed: Vec<&str> = columns.iter().map(|(n, _)| *n).collect();
-    assert_eq!(listed, names());
-    let under_cursor: Vec<&str> = columns
-        .iter()
-        .filter(|(_, w)| *w)
-        .map(|(n, _)| *n)
-        .collect();
-    assert_eq!(under_cursor, ["population"]);
-}
-
-#[test]
-fn the_outline_pane_feeds_the_list_the_windows_events_and_takes_back_its_reports() {
-    let mut doc = doc();
-    let ctx = settled_pane(&mut doc);
-    assert_eq!(doc.model.feed_column_list(&typed(egui::Key::J, "j")), []);
-    doc.model
-        .open_column_list("hero", ShelfChannel::X, channels());
-    run_pane(&mut doc, &ctx, Mode::Light);
-    assert_eq!(
-        doc.model.feed_column_list(&typed(egui::Key::J, "j")),
-        [moved("avg_occupancy")]
-    );
-    run_pane(&mut doc, &ctx, Mode::Light);
-    let washed: Vec<&str> = doc
-        .spine_drawn
-        .iter()
-        .filter(|r| r.washed && r.role == brightfield_shell::protocol::SpineRole::Column)
-        .map(|r| r.label.as_str())
-        .collect();
-    assert_eq!(
-        washed,
-        ["avg_occupancy"],
-        "the pane draws where the keys put the cursor"
-    );
-}
-
-#[test]
-fn with_no_shelf_cell_active_the_outline_lists_no_columns() {
+fn the_outline_pane_draws_no_list_while_a_shelf_cell_is_active() {
     let mut doc = doc();
     let ctx = settled_pane(&mut doc);
     let today = doc.spine_drawn.clone();
     assert!(
-        today.iter().all(|r| !r.label.ends_with("columns")
-            && r.role != brightfield_shell::protocol::SpineRole::Column),
-        "the pane drew a caption or a row of columns with no list open: {:?}",
+        today.iter().all(|r| !r.label.ends_with("columns")),
+        "the pane drew a caption of columns with no list open: {:?}",
         today.iter().map(|r| r.label.as_str()).collect::<Vec<_>>()
     );
     assert!(
         today
             .iter()
             .any(|r| r.role == brightfield_shell::protocol::SpineRole::Asset),
-        "the pane drew no spine, so the absence above says nothing"
+        "the pane drew no spine, so the comparison below says nothing"
     );
 
-    // Opened and closed again, the pane is what it was.
+    // With a list open the pane is what it was: the list is the shelf cell's
+    // card, and the rail keeps its spine.
     doc.model
         .open_column_list("hero", ShelfChannel::X, channels());
     run_pane(&mut doc, &ctx, Mode::Light);
-    assert_ne!(doc.spine_drawn, today, "the open list changes the pane");
-    doc.model.close_column_list();
-    assert!(doc.model.column_list().is_none());
+    assert_eq!(
+        doc.spine_drawn, today,
+        "the open list changed what the pane drew"
+    );
+    assert_eq!(
+        doc.model.column_list().map(ColumnList::channel),
+        Some(ShelfChannel::X),
+        "drawing the pane left the open list on the model"
+    );
+
+    // The list still takes the window's keys, whoever draws it.
+    assert_eq!(
+        doc.model.feed_column_list(&typed(egui::Key::J, "j")),
+        [moved("avg_occupancy")]
+    );
     run_pane(&mut doc, &ctx, Mode::Light);
     assert_eq!(doc.spine_drawn, today);
 }

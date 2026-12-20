@@ -100,14 +100,14 @@ Once trusted, a hand-written Protocol takes new steps as any other does, and onl
 - **Run works before a table is held.** Once trusted, a hand-written Protocol opened through arc's reading with no table held counts as a Protocol Run acts on, and its folder counts as the one the window holds (so Untrust and the folder-gone check see it). When pending steps are held on a trusted, writable manifest-opened Protocol, Run saves them through arc first; otherwise Run starts `arc run` on the folder as written without writing the manifest. When the run lands, Brightfield reloads the Protocol through arc's reading and lets the grid of any table the run made open.
 - **After a run lands, the held table's rows are read again**, unless the chart document holds unsaved work. If the rows cannot be read again, or the run no longer makes the table, a banner says so while the grid keeps the previous run's rows.
 
-Tables of such a Protocol show their `grid` row before one is held, restricted or not, so there is a place to say why a grid has no rows. The grid then says one of:
+Tables of such a Protocol open the Grid directly from their own row before one is held, restricted or not, with no `grid` sub-row, so there is a place to say why a grid has no rows. The grid then says one of:
 
 - the Protocol is not trusted, so its tables are not opened, and to trust it from the restricted Protocol's banner and its Trust actions;
 - this edition cannot run the Protocol, which trust does not lift, and Brightfield Studio runs it;
 - no run of the Protocol has made the table yet;
 - the table's rows could not be read from the last run, with the reason.
 
-A restricted Protocol holds no table and nothing is recorded into it, and each operation says it needs the Protocol trusted. A greyed Run says why it is restricted rather than asking for a Protocol to be opened: that it needs trusting, or, when a step is beyond this edition or this Brightfield, the step and the reason, as in "This Protocol is restricted: step fetch_gleif_sec_registrations runs uv, which this edition cannot run." (`Restricted::run_refused`).
+A restricted Protocol holds no table and nothing is recorded into it, and each operation says it needs the Protocol trusted. Opening one of its SQL steps in `StepPane` renders the step file in `Access::ReadOnly` mode and runs no DuckDB preview (`StepPreviewStatus::NeedsTrust`), preserving the trust gate; once the user trusts the Protocol from the banner, the open step is restored in editable mode with live preview enabled. A greyed Run says why it is restricted rather than asking for a Protocol to be opened: that it needs trusting, or, when a step is beyond this edition or this Brightfield, the step and the reason, as in "This Protocol is restricted: step fetch_gleif_sec_registrations runs uv, which this edition cannot run." (`Restricted::run_refused`).
 
 The editing offered is what the window offers for its own Protocols and no more: SQL and grid operations start from a held table's grid, while kept `op:` operator steps can also be added directly on a trusted, writable manifest-opened Protocol. No way of editing a `command:` step someone else wrote is built.
 

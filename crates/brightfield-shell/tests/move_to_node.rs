@@ -100,19 +100,15 @@ fn open(stem: &str, files: &[(&str, &str)]) -> scenes::Window {
     win
 }
 
-/// Click the `grid` row under the asset row labelled `node`.
+/// Click the asset row labelled `node` to open its grid.
 fn click_grid_under(win: &mut scenes::Window, node: &str) {
     win.expand_spine();
     let rows = win.app.spine_rows().to_vec();
-    let at = rows
+    let asset = rows
         .iter()
-        .position(|row| row.role == SpineRole::Asset && row.label == node)
+        .find(|row| row.role == SpineRole::Asset && row.label == node)
         .unwrap_or_else(|| panic!("the rail drew no asset row labelled {node:?}"));
-    let grid = rows
-        .get(at + 1)
-        .filter(|row| row.role == SpineRole::View && row.label == "grid")
-        .unwrap_or_else(|| panic!("no grid row stands under {node:?}"));
-    win.click(grid.rect.center());
+    win.click(asset.rect.center());
 }
 
 fn drawn(win: &scenes::Window) -> Vec<String> {
@@ -482,10 +478,13 @@ fn a_draft_over_a_moved_node_takes_the_nodes_own_columns() {
     win.click(cell.center());
     let row = win
         .app
-        .spine_rows()
+        .shelf_card_drawn()
+        .expect("the open cell hung its list as a card")
+        .list
+        .rows
         .iter()
-        .find(|r| r.role == SpineRole::Column && r.label == "total")
-        .unwrap_or_else(|| panic!("the list under the spine drew no row for total"))
+        .find(|r| r.column == "total")
+        .unwrap_or_else(|| panic!("the card drew no row for total"))
         .rect;
     win.click(row.center());
     assert_eq!(

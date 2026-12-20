@@ -743,6 +743,25 @@ pub fn protocol_database_lock(dir: &Path) -> std::sync::MutexGuard<'static, ()> 
     database_lock(&db)
 }
 
+/// Non-blocking counterpart to [`database_lock`]: returns `None` immediately
+/// when another writer holds the database lock, and recovers poisoned locks
+/// identically to [`database_lock`].
+pub fn try_database_lock(db: &Path) -> Option<std::sync::MutexGuard<'static, ()>> {
+    match lock_of(db).try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Non-blocking counterpart to [`protocol_database_lock`] for the database arc
+/// keeps for the Protocol in `dir`, or `dir` itself when arc cannot say where
+/// that is.
+pub fn try_protocol_database_lock(dir: &Path) -> Option<std::sync::MutexGuard<'static, ()>> {
+    let db = arc::spec::protocol_db_path(dir).unwrap_or_else(|_| dir.to_path_buf());
+    try_database_lock(&db)
+}
+
 /// The locks of both databases, taken in the order of their keys so that two takers of the same
 /// pair cannot each hold one and wait for the other: what a move from one to the other holds.
 pub fn database_locks(a: &Path, b: &Path) -> Vec<std::sync::MutexGuard<'static, ()>> {
@@ -850,7 +869,9 @@ pub fn run_preview(dir: &Path, runner: &Runner) -> Result<(), String> {
     if crate::secret_check::preview_needs_secrets(runner, dir) {
         return Err(crate::secret_check::NEEDS_SECRETS_PREVIEW.to_string());
     }
-    let _writing = protocol_database_lock(dir);
+    let db = arc::spec::protocol_db_path(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let _run_guard = brightfield_engine::ProtocolDbGate::for_db(&db).begin_run_guard();
+    let _writing = database_lock(&db);
     let finished: Finished = Run::begin(runner, dir, || {}).wait();
     // Brightfield ran it to make the tables it previews, so it is marked as a preview: the door
     // says the Protocol has not been run until the analyst runs it.

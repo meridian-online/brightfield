@@ -19,7 +19,6 @@ use std::path::PathBuf;
 
 use brightfield_protocol::HistoryStore;
 use brightfield_shell::design::Mode;
-use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::versions::Clock;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
 use brightfield_workbench::channel::ShelfChannel;
@@ -100,19 +99,26 @@ impl Probe {
     }
 
     /// Put `column` on `channel` through the band, in recorded frames: a
-    /// click on the channel's cell opens its list of columns under the
-    /// spine, and a click on the column's row there keeps it.
+    /// click on the channel's cell opens its list of columns as a
+    /// card, and a click on the column's row there keeps it.
     fn put(&mut self, column: &str, channel: ShelfChannel) {
         let cell = self.app.shelf_drawn().expect("the band drew").cells[channel.index()];
         self.click(cell.center());
         let row = self
             .app
-            .spine_rows()
+            .shelf_card_drawn()
+            .expect("the open cell hung its list as a card")
+            .list
+            .rows
             .iter()
-            .find(|r| r.role == SpineRole::Column && r.label == column)
-            .unwrap_or_else(|| panic!("the list under the spine drew no row for {column}"))
+            .find(|r| r.column == column)
+            .unwrap_or_else(|| panic!("the card drew no row for {column}"))
             .rect;
         self.click(row.center());
+        // The card hangs over the plot, so the pointer is taken off the
+        // window: left where the row was, it would hover the plot under it
+        // and draw a crosshair in the baseline.
+        self.run(vec![egui::Event::PointerGone]);
         self.settle();
     }
 }

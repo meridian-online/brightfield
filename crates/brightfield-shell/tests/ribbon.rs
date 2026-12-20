@@ -938,3 +938,44 @@ fn steps_sheet_draws_on_the_canvas_from_shift_s_and_from_the_graph_ribbon() {
         "closing the sheet from the Graph ribbon left sheet rows on the canvas"
     );
 }
+
+#[test]
+fn step_contextual_ribbon_omits_steps_sheet_and_offers_remove_step() {
+    use brightfield_shell::protocol::SpineRole;
+    use brightfield_shell::window::CanvasHolds;
+
+    let mut win = scenes::two_tables("step-ribbon-context", &[]);
+    win.expand_spine();
+    let bands_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .cloned()
+        .expect("bands step row");
+    win.click(bands_row.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Step {
+            step: "bands".to_string()
+        }
+    );
+
+    win.press("alt-r");
+    win.click(tab(&win, RibbonPick::Context).center());
+    assert_eq!(
+        command(&win, "open-steps-sheet"),
+        None,
+        "Step contextual ribbon tab must not list open-steps-sheet (requires Graph)"
+    );
+    assert!(
+        command(&win, "remove-step").is_some(),
+        "Step contextual ribbon tab must list remove-step"
+    );
+    assert_eq!(
+        win.app.availability_of("remove-step"),
+        Some(Availability::Available),
+        "remove-step must be available for a removable picked step on CanvasHolds::Step"
+    );
+}

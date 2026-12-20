@@ -82,7 +82,8 @@ pub use manifest::{
 };
 pub use nav::{Dir, FoldOutcome, ProtocolNav};
 pub use panel::{
-    inspector_for, kind_label, outline_order, outline_rows, InspectorFacts, OutlineRow,
+    inspector_for, kind_label, outline_order, outline_rows, step_facts_for, InspectorFacts,
+    OutlineRow, StepFacts,
 };
 pub use sheet::{StepRow, StepsSheet, UP_TO_DATE};
 pub use stream::{fold_stream, StreamReader, StreamState};

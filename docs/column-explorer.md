@@ -143,7 +143,7 @@ Two faults of the retired `list` went with it: it could leave out a column typed
 
 Why: the five places drew the same columns with different figures, sorts and states, so a reader could not tell which to trust, and each took room from the rows or the chart. One list beside the grid, describing exactly what the grid's header band describes, leaves the grid to its rows and gives every table the same view.
 
-The shelf keeps its x, y and colour pickers under the spine while a shelf cell is open, since they are the only way to edit an encoding there. `z x`, `z y` and `z c` put the selected column on a channel from the navigator, and the ribbon's chart tab and the column menu do it from anywhere.
+The shelf keeps its mark, x, y and colour pickers, each a card hung from its cell while the cell is open (`docs/charts-and-dashboards.md`), since they are the only way to edit an encoding there. `z x`, `z y` and `z c` put the selected column on a channel from the navigator, and the ribbon's chart tab and the column menu do it from anywhere.
 
 The retired `list`'s brushable sparkline came back as the cards' value rows and histograms ("Filtering by a column's values"). The grid's header still takes no brush.
 

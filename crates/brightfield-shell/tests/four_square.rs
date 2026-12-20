@@ -17,7 +17,6 @@ use std::path::Path;
 
 use brightfield_shell::draft::{draft_name, DraftKind};
 use brightfield_shell::four_square::{self, Cell};
-use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::shelf::{ShelfChannels, ADD_A_COLUMN};
 use brightfield_shell::window::{CanvasHolds, UNSAVED_MARK};
 use brightfield_workbench::channel::ShelfChannel;
@@ -73,11 +72,11 @@ fn suggested(win: &scenes::Window) -> [Cell; 4] {
 }
 
 /// Put `column` on `channel` through the band: a click on the channel's
-/// cell opens its list of columns under the spine, and a click on the
+/// cell hangs its list of columns from the cell as a card, and a click on the
 /// column's row there keeps it.
 ///
-/// The window is made taller and the spine opened first, so the list has the
-/// room under the spine to be drawn there rather than as a card over the plot.
+/// The window is made taller and the spine opened first, so the card has the
+/// room under its cell to draw the column's row.
 fn put(win: &mut scenes::Window, column: &str, channel: ShelfChannel) {
     win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1200.0));
     win.settle();
@@ -86,10 +85,13 @@ fn put(win: &mut scenes::Window, column: &str, channel: ShelfChannel) {
     win.click(cell.center());
     let row = win
         .app
-        .spine_rows()
+        .shelf_card_drawn()
+        .expect("the open cell hung its list as a card")
+        .list
+        .rows
         .iter()
-        .find(|r| r.role == SpineRole::Column && r.label == column)
-        .unwrap_or_else(|| panic!("the list under the spine drew no row for {column}"))
+        .find(|r| r.column == column)
+        .unwrap_or_else(|| panic!("the card drew no row for {column}"))
         .rect;
     win.click(row.center());
 }
