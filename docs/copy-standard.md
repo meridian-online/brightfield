@@ -66,7 +66,7 @@ A diagnostic names a chart by the first of these it has: its `title`, its `name`
 
 **A failed run.** The title is `The run did not finish`. The body is the failed step's line and the line that says what went wrong, then the way to the rest, with the key the platform uses:
 
-- `Error: step 'build_sales' failed (exit code 1)`, then `Binder Error: Referenced column "rev" not found in FROM clause!`, then `Open the Run log (⌘J) for full details.`
+- `Error: step 'build_sales' failed (exit code 1)`, then `Binder Error: Referenced column "rev" not found in FROM clause!`, then `Open the Run log (⇧⌘L) for full details.`
 
 ## A heading must stay true
 

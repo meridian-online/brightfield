@@ -75,7 +75,7 @@ The row is not called "Save Protocol" because `save-protocol` is already ⌘S, a
 | A URL, an S3 or DuckLake location: anything reached the same way from any Mac | `Reference` | travels as a reference |
 | A file inside the Protocol's folder, up to 10 MB | `Travels` | travels in the folder |
 | A file outside the folder, up to 10 MB | `BringIn` | outside the folder |
-| A local file over 10 MB, inside the folder or not | `TooLarge` | over 10 MB, can't travel |
+| A local file over 10 MB, inside the folder or not | `TooLarge` | over 10 MB, cannot travel |
 
 - **The 10 MB line** (`SEED_LIMIT`) is Hugh's "some data is small and can travel", expressed as a size. A file of exactly 10 MB travels, and one byte more does not. A local database file read as a source is a file under the same rule.
 - **Inside means inside once links are followed.** A path reached through an absolute path, `..` or a symlink that leaves the folder counts as outside, so it is never listed as travelling in the folder.
@@ -95,9 +95,9 @@ The window then runs the Protocol again. The sender's Protocol and the archive a
 
 ### A refusal
 
-A blocker shows as a warning `Callout` in the dialog, titled with the blocker's sentence. Its body says that a copy the receiver points at would make a different Protocol, and what to do instead (`share_dialog::blocker_body`):
+A blocker shows as a warning `Callout` in the dialog, titled with the blocker's sentence. Its body says that the recipient's copy could not read the data, and what to do instead (`share_dialog::blocker_body`):
 
-- **A file over 10 MB.** The body names each such file with its size and gives two ways round it: storage both people can read (https, S3), or a managed dataset.
+- **A file over 10 MB.** The body names each such file with its size, says it is over the 10 MB limit and stored only on this computer, and gives two ways round it: storage both people can read (https, S3), or a managed dataset.
 - **Any other refused path**, such as a dotenv file or a `step.sql` outside the folder, or a missing source, which the opener would refuse. The body names no file and offers moving it inside the Protocol's folder first, then the same two.
 
 The "Managed datasets ↗" link beside the callout performs `early-access-dataset`, which opens the early-access page with `want=dataset`.
@@ -106,7 +106,7 @@ The "Managed datasets ↗" link beside the callout performs `early-access-datase
 
 Save gives one reason at a time (`share_dialog::save_unavailable_reason`), in this order:
 
-1. The blocker's sentence, such as "ledger.parquet can't travel." It comes first because running would not clear it.
+1. The blocker's sentence, such as "ledger.parquet cannot travel." It comes first because running would not clear it.
 2. "Bring the files in first." It comes next because bringing files in runs the Protocol.
 3. "Run the Protocol to share it." The last run must match the current steps, with no unsaved work in the window, which also covers a Protocol that has never run. Otherwise the charts on arrival would show results the steps no longer produce.
 
@@ -125,7 +125,7 @@ It is built from an allow-list, not from the whole folder minus exclusions, so n
 It never holds:
 
 - a dotenv file the manifest names, since those hold credentials. The dialog lists each as "stays here: credentials", and the manifest keeps naming it for the receiver to supply their own;
-- secret values stored in local Keychain. Declared secret environment-variable names travel in `arcform.yaml`, and the dialog lists each declared secret from `arc::spec::required_secrets` as "stays here: stored in your Keychain (names only travel in arcform.yaml)";
+- secret values stored in local Keychain. Declared secret environment-variable names travel in `arcform.yaml`, and the dialog lists each declared secret from `arc::spec::required_secrets` as "stays here: stored in your Keychain (only its name travels, in the Protocol file)";
 - the working database, since the results travel as `.results/` and a run rebuilds it;
 - the `.profile` folder, `exports/`, hidden files, or any other file nobody reads;
 - a link entry: every entry is a regular file, and a symlink under an allow-listed path that points outside the folder is refused.

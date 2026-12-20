@@ -79,7 +79,7 @@ One band that is also the window's top edge on macOS, where the system's title b
 4. **The ribbon's stage tabs, then the contextual tab** (`docs/ribbon.md`).
 5. **The activity area.** During a run it says the step running, how many steps are done of how many, and draws a progress bar, read from arc's live stream. Otherwise it says when the Protocol last ran and how long ago, with a fresh, stale or failed mark, or "Not run yet". A click opens the Run log.
 6. **Where the Protocol is kept,** as Name and Location fields, with rename on F2.
-7. **Share** (`docs/share.md`), **then Run with its key ⌘↩** at the band's right end. Run is drawn on every Protocol window so that it is always in the same place, and greyed with its sentence where it cannot act: "The Protocol is running." during a run.
+7. **Share** (`docs/share.md`), **then Run with its key ⌘↩** at the band's right end. Run is drawn on every Protocol window so that it is always in the same place, and greyed with its sentence where it cannot act: "The Protocol is running. Wait for the run to finish." during a run.
 
 On a narrow window Run and the name field keep their room. The Location field and the activity area give way first, and the last tabs are cut before the name field goes.
 
