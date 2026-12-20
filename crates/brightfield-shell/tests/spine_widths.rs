@@ -999,6 +999,31 @@ fn step_pick_suppresses_asset_availability_and_inspector_fallback_over_grid() {
             .present,
         "inspector() must not fall back to canvas_node under Pick::Step"
     );
+
+    // Open the Inspector rail's Step section and verify it renders the step
+    // heading cleanly rather than blank InspectorFacts::empty() fields.
+    if win.app.rail_is_collapsed(arrangement::INSPECTOR_RAIL) {
+        win.press("cmd-alt-b");
+    }
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    if !win
+        .app
+        .inspector_sections()
+        .iter()
+        .any(|(s, open)| *s == brightfield_shell::inspector::Section::Step && *open)
+    {
+        win.app
+            .toggle_inspector_section(brightfield_shell::inspector::Section::Step);
+    }
+    win.settle();
+    assert!(
+        !win.drawn
+            .iter()
+            .any(|(_, t)| t.eq_ignore_ascii_case("ADDRESS") || t == "external input"),
+        "InspectorPane must not draw blank asset fields under Pick::Step: {:?}",
+        win.drawn.iter().map(|(_, t)| t).collect::<Vec<_>>()
+    );
 }
 
 #[test]

@@ -72,9 +72,18 @@ impl Item<ProtocolDoc> for InspectorPane {
         let key_grammar_fed = matches!(doc.canvas_holds, crate::window::CanvasHolds::Graph);
         // Drawn straight into the inspector's Step section, whose own scroll
         // area scrolls it and keeps its bar clear of the rows' ends.
-        let step_values = doc.step_values.as_ref();
-        let stale = doc.model.node_stale_state(&facts.address).is_some();
-        inspector_body(ui, &facts, step_values, mode, key_grammar_fed, stale);
+        if facts.present {
+            let step_values = doc.step_values.as_ref();
+            let stale = doc.model.node_stale_state(&facts.address).is_some();
+            inspector_body(ui, &facts, step_values, mode, key_grammar_fed, stale);
+        } else if let Some(step) = doc.model.picked_step() {
+            let sem = semantic(mode.is_dark());
+            ui.label(
+                egui::RichText::new(step)
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.primary)),
+            );
+        }
         // A saved operator step is edited in place from under its values, the
         // same schema form that made it opening over what the manifest holds.
         let editable = doc
