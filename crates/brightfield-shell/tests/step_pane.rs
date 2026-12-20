@@ -558,6 +558,32 @@ fn cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict() 
         new_meas
     );
     assert!(!win.app.has_dirty_step_sql());
+    let meas_row_after = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "meas_avg")
+        .expect("meas_avg spine row after Cmd+S");
+    assert!(
+        meas_row_after.on_canvas.is_some(),
+        "active step row must stay on_canvas after Cmd+S"
+    );
+    assert!(
+        !meas_row_after.kind.contains("unsaved"),
+        "unsaved mark must clear on meas_avg after Cmd+S, got {:?}",
+        meas_row_after.kind
+    );
+    let load_row_after = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "load")
+        .expect("load spine row after Cmd+S");
+    assert!(
+        !load_row_after.kind.contains("unsaved"),
+        "unsaved mark must clear on load after Cmd+S, got {:?}",
+        load_row_after.kind
+    );
     assert_eq!(
         win.app.protocol_model().pick(),
         Some(&Pick::Step("meas_avg".to_owned())),
@@ -753,6 +779,18 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
         "CREATE OR REPLACE TABLE items_extra AS SELECT id, val + 1 AS val_plus FROM items;\n",
     );
     win.open_trusted(&dir);
+    // Open a ran table first so `model.source()` is established (matching how
+    // `node_preview_run` triggers previews when clicking an unrun table row).
+    win.expand_spine();
+    win.settle();
+    let items_asset = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "items")
+        .cloned()
+        .expect("items spine asset row");
+    win.click(items_asset.rect.center());
     win.click_step_row("doubled");
     let re_ready = win.wait_until(Duration::from_secs(10), |w| {
         matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
@@ -769,8 +807,33 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
         .cloned()
         .expect("items_extra spine asset row");
     win.click(extra_asset.rect.center());
-    let preview_done = win.wait_until(Duration::from_secs(20), |w| !w.app.node_preview_running());
-    assert!(preview_done, "concurrent node preview run did not finish");
+    let mut saw_preview_running = win.app.node_preview_running();
+    let preview_done = win.wait_until(Duration::from_secs(20), |w| {
+        saw_preview_running |= w.app.node_preview_running();
+        !w.app.node_preview_running() && w.app.protocol_model().step_ran("extra")
+    });
+    assert!(
+        preview_done,
+        "concurrent node preview run did not finish and record extra (saw_running={saw_preview_running}, said={})",
+        win.said()
+    );
+    assert!(
+        win.app.protocol_model().step_ran("extra"),
+        "extra step must be recorded as run by the concurrent node preview"
+    );
+    {
+        let cfg = duckdb::Config::default()
+            .access_mode(duckdb::AccessMode::ReadOnly)
+            .expect("readonly duckdb config");
+        let conn = duckdb::Connection::open_with_flags(&db_path, cfg).expect("open db readonly");
+        let extra_rows: i64 = conn
+            .query_row("SELECT count(*) FROM items_extra", [], |r| r.get(0))
+            .expect("count items_extra");
+        assert_eq!(
+            extra_rows, 2,
+            "concurrent node preview must create items_extra"
+        );
+    }
     assert!(!ProtocolDbGate::for_db(&db_path).is_run_active());
     assert!(
         !win.said().to_lowercase().contains("lock"),

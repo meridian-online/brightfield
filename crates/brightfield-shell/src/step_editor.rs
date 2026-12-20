@@ -57,6 +57,12 @@ pub struct StepEditorState {
     pub last_text: String,
     /// Last observed prefix length at the cursor.
     pub last_prefix_len: usize,
+    /// Set when an edit occurs before a matching cursor analysis arrives so the
+    /// popup opens once the worker replies instead of staying closed.
+    pub pending_auto_open: bool,
+    /// Set when `Ctrl+Space` is pressed before a matching cursor analysis
+    /// arrives so the popup opens once the worker replies.
+    pub pending_manual_open: bool,
 }
 
 /// Inputs for one rendered frame of [`draw_step_sql_editor`].
@@ -344,6 +350,8 @@ fn accept_completion(
     state.completion_suppressed_cursor = None;
     state.last_text = text.clone();
     state.popup_text.clear();
+    state.pending_auto_open = false;
+    state.pending_manual_open = false;
     Some(item.label)
 }
 
@@ -389,6 +397,8 @@ fn intercept_editor_keys(
             };
         } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             state.completion_open = false;
+            state.pending_auto_open = false;
+            state.pending_manual_open = false;
             state.completion_suppressed_cursor = Some(state.cursor_byte);
         } else if ui.input_mut(|i| {
             i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
@@ -598,11 +608,23 @@ pub fn draw_step_sql_editor(
     if outcome.changed || text_changed_from_prev {
         state.completion_suppressed_cursor = None;
         state.last_text = input.text.clone();
+        if outcome.completion_accepted.is_none() {
+            state.pending_auto_open = true;
+        }
     } else if state.cursor_byte != prev_cursor_byte {
         outcome.cursor_changed = true;
+        state.pending_auto_open = false;
+        state.pending_manual_open = false;
         if state.completion_suppressed_cursor != Some(state.cursor_byte) {
             state.completion_suppressed_cursor = None;
         }
+    }
+    if manual_open {
+        state.pending_manual_open = true;
+    }
+    if outcome.completion_accepted.is_some() {
+        state.pending_auto_open = false;
+        state.pending_manual_open = false;
     }
 
     // Refresh scoped SQL completions when available and editable.
@@ -618,33 +640,48 @@ pub fn draw_step_sql_editor(
                 clamp_char_boundary(input.text, analysis.prefix_span.end) == state.cursor_byte;
             let auto = should_auto_open(input.text, state.cursor_byte, &analysis.prefix_span);
             let suppressed = state.completion_suppressed_cursor == Some(state.cursor_byte);
-            if analysis_matches_cursor
-                && (manual_open
-                    || (auto && !suppressed && (outcome.changed || state.completion_open)))
-            {
-                state.completions = completions_for_state(analysis, input.text, schema);
-                state.active_prefix_span = analysis.prefix_span.clone();
-                state.popup_text = input.text.clone();
-                state.last_prefix_len = analysis
-                    .prefix_span
-                    .end
-                    .saturating_sub(analysis.prefix_span.start);
-                if state.completions.is_empty() {
+            if analysis_matches_cursor {
+                let effective_manual = manual_open || state.pending_manual_open;
+                let want_open = effective_manual
+                    || (auto
+                        && !suppressed
+                        && (outcome.changed || state.completion_open || state.pending_auto_open));
+                state.pending_auto_open = false;
+                state.pending_manual_open = false;
+                if want_open {
+                    state.completions = completions_for_state(analysis, input.text, schema);
+                    state.active_prefix_span = analysis.prefix_span.clone();
+                    state.popup_text = input.text.clone();
+                    state.last_prefix_len = analysis
+                        .prefix_span
+                        .end
+                        .saturating_sub(analysis.prefix_span.start);
+                    if state.completions.is_empty() {
+                        state.completion_open = false;
+                        state.completion_selected = 0;
+                    } else {
+                        state.completion_open = true;
+                        let visible = state.completions.len().min(MAX_VISIBLE_COMPLETIONS);
+                        state.completion_selected = state.completion_selected.min(visible - 1);
+                    }
+                } else if !auto && !effective_manual && !pointer_in_popup {
                     state.completion_open = false;
-                    state.completion_selected = 0;
-                } else {
-                    state.completion_open = true;
-                    let visible = state.completions.len().min(MAX_VISIBLE_COMPLETIONS);
-                    state.completion_selected = state.completion_selected.min(visible - 1);
                 }
-            } else if (!analysis_matches_cursor || (!auto && !manual_open)) && !pointer_in_popup {
+            } else if !pointer_in_popup {
+                // Keep pending open flags until matching worker analysis arrives.
                 state.completion_open = false;
             }
         } else if !pointer_in_popup {
+            // Keep pending open flags until matching worker analysis arrives.
             state.completion_open = false;
         }
     } else if !outcome.focused && !pointer_in_popup {
         state.completion_open = false;
+        state.pending_auto_open = false;
+        state.pending_manual_open = false;
+    } else if input.access != Access::Editable || !input.completions_available {
+        state.pending_auto_open = false;
+        state.pending_manual_open = false;
     }
 
     if state.completion_open && !state.completions.is_empty() {
@@ -1399,5 +1436,122 @@ mod tests {
         assert!(!state.completion_open);
         assert!(focused_after, "editor must regain focus after clicking row");
         assert!(sql.contains(&picked));
+    }
+
+    #[test]
+    fn typing_with_none_analysis_opens_popup_when_fresh_analysis_arrives() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+        let conn = Connection::open_in_memory().expect("duckdb");
+        let schema = test_schema();
+        let mut sql = "SELECT  FROM prices".to_owned();
+        let mut tokens = lex_sql(&sql);
+        let mut state = StepEditorState {
+            cursor_byte: 7,
+            cursor_char: 7,
+            pending_cursor_byte: Some(7),
+            force_focus: true,
+            last_text: sql.clone(),
+            ..Default::default()
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+
+        // Frame 0 focuses the editor at byte 7.
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                draw_step_sql_editor(
+                    ui,
+                    &mut state,
+                    StepEditorInput {
+                        id_salt: "pending-open-test",
+                        text: &mut sql,
+                        access: Access::Editable,
+                        mode: Mode::Light,
+                        tokens: &tokens,
+                        active_select_span: None,
+                        active_expr_span: None,
+                        schema: Some(&schema),
+                        analysis: None,
+                        completions_available: true,
+                    },
+                );
+            },
+        );
+
+        // Frame 1 types 'p' while analysis is None (stale analysis gated out).
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Text("p".to_owned())],
+                ..Default::default()
+            },
+            |ui| {
+                let out = draw_step_sql_editor(
+                    ui,
+                    &mut state,
+                    StepEditorInput {
+                        id_salt: "pending-open-test",
+                        text: &mut sql,
+                        access: Access::Editable,
+                        mode: Mode::Light,
+                        tokens: &tokens,
+                        active_select_span: None,
+                        active_expr_span: None,
+                        schema: Some(&schema),
+                        analysis: None,
+                        completions_available: true,
+                    },
+                );
+                assert!(out.changed, "typing 'p' must change editor text");
+            },
+        );
+        assert_eq!(sql, "SELECT p FROM prices");
+        assert!(
+            !state.completion_open,
+            "popup must remain closed while analysis is None"
+        );
+        assert!(
+            state.pending_auto_open,
+            "typing before analysis arrives must arm pending_auto_open"
+        );
+
+        // Frame 2 delivers matching analysis with outcome.changed == false.
+        tokens = lex_sql(&sql);
+        let analysis = analyse_cursor(&conn, &sql, state.cursor_byte);
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let out = draw_step_sql_editor(
+                    ui,
+                    &mut state,
+                    StepEditorInput {
+                        id_salt: "pending-open-test",
+                        text: &mut sql,
+                        access: Access::Editable,
+                        mode: Mode::Light,
+                        tokens: &tokens,
+                        active_select_span: None,
+                        active_expr_span: None,
+                        schema: Some(&schema),
+                        analysis: Some(&analysis),
+                        completions_available: true,
+                    },
+                );
+                assert!(!out.changed);
+            },
+        );
+        assert!(
+            state.completion_open,
+            "popup must auto-open when fresh matching analysis arrives"
+        );
+        assert!(!state.pending_auto_open);
+        assert!(!state.completions.is_empty());
     }
 }
