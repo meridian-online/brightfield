@@ -560,9 +560,14 @@ impl MeridianApp {
                 self.say_not_followed(&Move::Relocate(target_root.to_path_buf()), &warnings);
                 let layout = self.layout.live_mut();
                 layout.repoint(staged, &new);
-                if let Some(canonical) = canonical.filter(|c| c != staged) {
-                    layout.repoint(&canonical, &new);
+                if let Some(canonical) = canonical.as_ref().filter(|c| c.as_path() != staged) {
+                    layout.repoint(canonical, &new);
                 }
+                let mut from_dirs: Vec<&std::path::Path> = vec![staged];
+                if let Some(canonical) = canonical.as_deref().filter(|c| *c != staged) {
+                    from_dirs.push(canonical);
+                }
+                self.repoint_protocol_secret_bindings(&from_dirs, &new);
                 self.remember_own_protocol(&new, false);
                 self.casual_file_drop = false;
                 self.forget_door_listing();
@@ -672,6 +677,7 @@ impl MeridianApp {
                             &op.with,
                             op.description.as_deref(),
                         )?;
+                        self.apply_operator_secret_picks(&dir, &op.secret_picks);
                     } else if let Some(check) = &step.check {
                         crate::operation::record_check(
                             &runner,

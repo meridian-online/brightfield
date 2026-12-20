@@ -170,6 +170,8 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("http_fetch", None),
     ("html_link_discover", None),
     ("ducklake_write", None),
+    ("convert_charset", None),
+    ("encrypt_column", None),
 ];
 
 /// The operator keys that name a DuckDB extension file the step loads.
@@ -753,6 +755,14 @@ mod tests {
         let empty = serde_json::json!({});
         assert_eq!(
             operator_step("export", "parquet_export@1", &empty, Edition::Managed),
+            None
+        );
+        assert_eq!(
+            operator_step("charset", "convert_charset@1", &empty, Edition::Managed),
+            None
+        );
+        assert_eq!(
+            operator_step("encrypt", "encrypt_column@1", &empty, Edition::Managed),
             None
         );
         assert_eq!(

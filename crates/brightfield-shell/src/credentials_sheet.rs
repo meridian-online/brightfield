@@ -200,6 +200,18 @@ impl fmt::Debug for SlotDraft {
     }
 }
 
+/// Where a newly created single secret binds once saved from the Credentials sheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddSingleTarget {
+    /// Save the credential to Keychain without binding or staging it anywhere.
+    None,
+    /// Bind the credential immediately to `(protocol_dir, env_var)` in `credentials.json`.
+    BindProtocol(PathBuf, String),
+    /// Stage the credential in memory on the open operator form (written to
+    /// `credentials.json` only after Save writes `arcform.yaml`).
+    StageOperatorPick,
+}
+
 /// Active inline form inside the Credentials sheet.
 pub enum CredentialEditor {
     AddSingle {
@@ -207,7 +219,7 @@ pub enum CredentialEditor {
         suggested_env: String,
         value: Zeroizing<String>,
         revealed: bool,
-        bind_to: Option<(PathBuf, String)>,
+        target: AddSingleTarget,
     },
     AddGroup {
         label: String,
@@ -244,7 +256,7 @@ impl fmt::Debug for CredentialEditor {
                 label,
                 suggested_env,
                 revealed,
-                bind_to,
+                target,
                 ..
             } => f
                 .debug_struct("AddSingle")
@@ -252,7 +264,7 @@ impl fmt::Debug for CredentialEditor {
                 .field("suggested_env", suggested_env)
                 .field("value", &"<redacted>")
                 .field("revealed", revealed)
-                .field("bind_to", bind_to)
+                .field("target", target)
                 .finish(),
             Self::AddGroup {
                 label,
@@ -307,12 +319,12 @@ impl fmt::Debug for CredentialEditor {
 
 /// Actions raised by controls on the Credentials sheet and handled by `MeridianApp`.
 pub enum CredentialsAction {
-    /// Save a new single secret in Keychain and optionally bind it to the open Protocol.
+    /// Save a new single secret in Keychain and optionally bind or stage it.
     AddSingle {
         label: String,
         suggested_env: Option<String>,
         value: Zeroizing<String>,
-        bind_to: Option<(PathBuf, String)>,
+        target: AddSingleTarget,
     },
     /// Save a new grouped credential set in Keychain.
     AddGroup {
@@ -356,14 +368,14 @@ impl fmt::Debug for CredentialsAction {
             Self::AddSingle {
                 label,
                 suggested_env,
-                bind_to,
+                target,
                 ..
             } => f
                 .debug_struct("AddSingle")
                 .field("label", label)
                 .field("suggested_env", suggested_env)
                 .field("value", &"<redacted>")
-                .field("bind_to", bind_to)
+                .field("target", target)
                 .finish(),
             Self::AddGroup {
                 label,
@@ -462,12 +474,31 @@ impl CredentialsSheet {
         self.error = None;
         self.confirm_delete = None;
         self.binding_picker_for = None;
+        let target = match bind_to {
+            Some((dir, env)) => AddSingleTarget::BindProtocol(dir, env),
+            None => AddSingleTarget::None,
+        };
         self.editor = Some(CredentialEditor::AddSingle {
             label: String::new(),
             suggested_env: suggested_env.unwrap_or_default(),
             value: Zeroizing::new(String::new()),
             revealed: false,
-            bind_to,
+            target,
+        });
+    }
+
+    /// Open the **Add secret** inline form targeting an open operator form's
+    /// in-memory secret picker rather than writing a Protocol binding immediately.
+    pub fn begin_add_single_for_operator(&mut self, suggested_env: Option<String>) {
+        self.error = None;
+        self.confirm_delete = None;
+        self.binding_picker_for = None;
+        self.editor = Some(CredentialEditor::AddSingle {
+            label: String::new(),
+            suggested_env: suggested_env.unwrap_or_default(),
+            value: Zeroizing::new(String::new()),
+            revealed: false,
+            target: AddSingleTarget::StageOperatorPick,
         });
     }
 
@@ -1113,7 +1144,7 @@ fn draw_active_editor(
             suggested_env,
             value,
             revealed,
-            bind_to,
+            target,
         } => {
             ui.label(egui::RichText::new("Add secret").strong());
             ui.add_space(t.space[1]);
@@ -1176,7 +1207,7 @@ fn draw_active_editor(
                             label: label.trim().to_string(),
                             suggested_env: env_opt,
                             value: value.clone(),
-                            bind_to: bind_to.clone(),
+                            target: target.clone(),
                         });
                     }
                 }

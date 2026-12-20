@@ -238,6 +238,7 @@ mod operation_transpose_table;
 mod operation_unpivot_table;
 mod operation_walk_graph;
 mod operation_window_column;
+mod operator_column_forms;
 mod operator_form_flow;
 mod operator_step_edit;
 mod operator_step_save;

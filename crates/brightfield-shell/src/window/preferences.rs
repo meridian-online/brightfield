@@ -686,6 +686,17 @@ impl MeridianApp {
                 layout.repoint(&rest, now);
             }
         }
+        for (was, now) in &report.moved {
+            let rebased = canonical_from
+                .as_ref()
+                .and_then(|c| was.strip_prefix(from).ok().map(|rest| c.join(rest)))
+                .filter(|c| c != was);
+            let mut from_dirs: Vec<&std::path::Path> = vec![was.as_path()];
+            if let Some(rest) = rebased.as_deref() {
+                from_dirs.push(rest);
+            }
+            self.repoint_protocol_secret_bindings(&from_dirs, now);
+        }
         if let Some(open) = &open {
             let moved_to = report
                 .moved
