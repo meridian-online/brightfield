@@ -1323,6 +1323,7 @@ impl MeridianApp {
             // A draft names the table it reads, then itself.
             CanvasHolds::Draft { table } => self.draft_crumbs(table),
             CanvasHolds::Report { node } => self.report_crumbs(node),
+            CanvasHolds::Step { step } => vec!["Protocol".to_string(), step.clone()],
             CanvasHolds::Chart => vec![self.subject_title()],
         }
     }
@@ -1393,6 +1394,7 @@ impl MeridianApp {
                 .unwrap_or_else(|| vec![self.subject_title()]),
             CanvasHolds::Report { node } => self.report_crumbs(node),
             CanvasHolds::Draft { table } => self.draft_crumbs(table),
+            CanvasHolds::Step { step } => vec!["Protocol".to_string(), step.clone()],
             CanvasHolds::Chart => vec![self.subject_title()],
         };
         labels.into_iter().map(Crumb::new).collect()
@@ -1442,7 +1444,10 @@ impl MeridianApp {
                 CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => {
                     Some(crate::node_activity::NodeActivity::Chart)
                 }
-                CanvasHolds::Graph | CanvasHolds::Chart | CanvasHolds::Report { .. } => None,
+                CanvasHolds::Graph
+                | CanvasHolds::Chart
+                | CanvasHolds::Report { .. }
+                | CanvasHolds::Step { .. } => None,
             }
         };
         let offers = crate::node_activity::offers(self);
@@ -1625,8 +1630,22 @@ impl MeridianApp {
             CanvasHolds::Chart if self.tiles.is_some() => {
                 self.panel_focus_table().map(FocusedNode::Table)
             }
+            CanvasHolds::Step { step } => self.step_active_output(step).map(FocusedNode::Table),
             CanvasHolds::Chart | CanvasHolds::Report { .. } => None,
         }
+    }
+
+    /// Active tabular output for `step`: the selected output tab when still
+    /// valid for `step`, else the first tabular output written by `step`.
+    #[must_use]
+    pub fn step_active_output(&self, step: &str) -> Option<AssetId> {
+        let outputs = self.protocol.doc.model.step_tabular_outputs(step);
+        if let Some((picked_step, picked_id)) = &self.step_output_pick {
+            if picked_step == step && outputs.contains(picked_id) {
+                return Some(picked_id.clone());
+            }
+        }
+        outputs.into_iter().next()
     }
 
     /// The primary viewable table of a panel-tile Protocol while its panel or

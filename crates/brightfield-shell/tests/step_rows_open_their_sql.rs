@@ -91,11 +91,23 @@ fn a_click_on_a_sql_steps_row_in_the_spine_opens_its_grid_and_its_sql() {
     win.click(row.rect.center());
     win.settle();
     assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Step {
+            step: "bands".to_string()
+        },
+        "the click on the List step row did not open CanvasHolds::Step"
+    );
+    assert_eq!(
         win.app.protocol_model().picked_step().map(String::as_str),
         Some("bands"),
         "the click on the List step row did not pick the step exclusively"
     );
     assert!(win.app.protocol_model().selected().is_none());
+    assert_eq!(
+        win.app.chart_doc().step_sql(),
+        None,
+        "Console Editor must not duplicate step SQL while CanvasHolds::Step holds the canvas"
+    );
 
     // Clicking the table's Asset row opens its Grid and puts the step's SQL in
     // the Editor.

@@ -65,7 +65,7 @@ use egui_tiles::{Container, Tile};
 
 use brightfield_keys::activity::SPLIT_CANVAS;
 use brightfield_keys::Frecency;
-use brightfield_protocol::graph::AssetId;
+use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_workbench::arrangement::{self, Occupant, Projection, Region, RegionId};
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::workspace::{tabs_holding, tile_of};
@@ -552,6 +552,11 @@ pub struct MeridianApp {
     /// `opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard`
     /// is what holds the clearing.
     graph_reached_from: Option<CanvasHolds>,
+    /// The last `Pick::Step` observed by `draw`, so `Section::Step` unfolds
+    /// once on transition into a new step without overriding manual collapse.
+    last_picked_step: Option<StepId>,
+    /// Active output asset chosen for a multi-output step on `CanvasHolds::Step`.
+    step_output_pick: Option<(StepId, AssetId)>,
     /// The node the window moved to, while it holds one other than the table
     /// the file opened as: see [`MeridianApp::move_to_node`]. `None` while it
     /// holds that table, and whenever a document arrives.
@@ -1687,6 +1692,8 @@ impl MeridianApp {
             // window holds should not have to draw one first.
             canvas_holds: CanvasHolds::Graph,
             graph_reached_from: None,
+            last_picked_step: None,
+            step_output_pick: None,
             moved: None,
             settled_canvas: CanvasHolds::Graph,
             unreached: None,
@@ -2137,15 +2144,27 @@ impl MeridianApp {
                 return;
             }
         }
+        // Keep a picked step on the canvas across manifest-only opens, reloads,
+        // and runs as long as the step still exists; restore its spine pick if
+        // a reload rebuilt the model with no selection.
+        if let CanvasHolds::Step { step } = &self.canvas_holds {
+            if self.protocol.doc.model.knows_step(step) {
+                if self.protocol.doc.model.pick().is_none() {
+                    self.protocol.doc.model.select_step(step.clone());
+                }
+                return;
+            }
+        }
         // A Protocol's panel tiles, or the panel opened from one, hold the
         // canvas by default, while allowing the workflow graph, table grids,
-        // and bound reports of the same Protocol to take the canvas on demand.
+        // steps, and bound reports of the same Protocol to take the canvas on demand.
         if self.tiles.is_some() {
             let model = &self.protocol.doc.model;
             let keep = match &self.canvas_holds {
                 CanvasHolds::Graph => model.has_assets() && self.graph_reached_from.is_some(),
                 CanvasHolds::View { node, .. } => model.is_viewable(node),
                 CanvasHolds::Report { node } => model.is_report_node(node),
+                CanvasHolds::Step { step } => model.knows_step(step),
                 CanvasHolds::Chart => true,
                 CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => false,
             };
@@ -2202,6 +2221,7 @@ impl MeridianApp {
                     || (model.is_chart_node(node) && previewing.pane_of(table).is_some())
             }
             CanvasHolds::Report { node } => model.is_report_node(node),
+            CanvasHolds::Step { step } => model.knows_step(step),
             CanvasHolds::Graph | CanvasHolds::Chart => false,
         };
         let held = match &self.canvas_holds {
@@ -2382,6 +2402,8 @@ impl MeridianApp {
         // in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
             self.ledger_closed_by_user = false;
+            self.last_picked_step = None;
+            self.step_output_pick = None;
         }
         if !matches!(rails, RailUpdate::Preserve) {
             self.split_open = self.default_split_open();

@@ -63,15 +63,18 @@ pub enum Context {
     Model,
     /// The Protocol's graph.
     Graph,
+    /// A single step of the Protocol.
+    Step,
 }
 
 impl Context {
     /// Every context, in no order that is drawn.
-    pub const ALL: [Context; 4] = [
+    pub const ALL: [Context; 5] = [
         Context::Grid,
         Context::Chart,
         Context::Model,
         Context::Graph,
+        Context::Step,
     ];
 
     /// The contextual tab's name while the canvas holds this.
@@ -82,6 +85,7 @@ impl Context {
             Context::Chart => "Chart",
             Context::Model => "Model",
             Context::Graph => "Graph",
+            Context::Step => "Step",
         }
     }
 }
@@ -196,6 +200,10 @@ const GRAPH: &[Group] = &[
     ],
     &[entry("yank-address", "copy"), entry("remove-step", "trash")],
 ];
+const STEP: &[Group] = &[&[
+    entry("open-steps-sheet", "list"),
+    entry("remove-step", "trash"),
+]];
 
 /// The groups a stage's tab lists after its operation forms.
 #[must_use]
@@ -216,6 +224,7 @@ pub const fn context_groups(context: Context) -> &'static [Group] {
         Context::Chart => CHART,
         Context::Model => MODEL_VIEW,
         Context::Graph => GRAPH,
+        Context::Step => STEP,
     }
 }
 

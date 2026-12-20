@@ -883,6 +883,9 @@ pub struct ProtocolDoc {
     /// drained by the window so panel tiles can be deselected cleanly before
     /// activating `Pick::Step`.
     step_pick: Option<StepId>,
+    /// An asset pill clicked in the Step Inspector (`Reads`/`Writes`), drained
+    /// by the window to open Grid for tabular assets or select non-tabular ones.
+    asset_jump_ask: Option<AssetId>,
     /// Whether a reader clicked the graph chip in the spine's head this frame.
     /// Taken by the window for the same reason [`ProtocolDoc::canvas_pick`] is.
     graph_pick: bool,
@@ -1477,6 +1480,7 @@ impl ProtocolDoc {
             shelf_list_needs_card: false,
             canvas_pick: None,
             step_pick: None,
+            asset_jump_ask: None,
             graph_pick: false,
             new_chart_offer: None,
             new_chart_chip: None,
@@ -1520,6 +1524,7 @@ impl ProtocolDoc {
             shelf_list_needs_card: false,
             canvas_pick: None,
             step_pick: None,
+            asset_jump_ask: None,
             graph_pick: false,
             new_chart_offer: None,
             new_chart_chip: None,
@@ -1569,6 +1574,16 @@ impl ProtocolDoc {
     /// Take the step clicked in the spine this frame, if one was clicked.
     pub fn take_step_pick(&mut self) -> Option<StepId> {
         self.step_pick.take()
+    }
+
+    /// Record an asset pill clicked in the Step Inspector for the window to jump to.
+    pub fn ask_asset_jump(&mut self, id: &AssetId) {
+        self.asset_jump_ask = Some(id.clone());
+    }
+
+    /// Take the asset pill clicked in the Step Inspector this frame, if any.
+    pub fn take_asset_jump_ask(&mut self) -> Option<AssetId> {
+        self.asset_jump_ask.take()
     }
 
     /// Take what a reader asked of an open place this frame: a click on its

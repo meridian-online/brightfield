@@ -372,7 +372,10 @@ impl MeridianApp {
             && self.tiles.as_ref().is_some_and(|t| t.selected().is_none());
         if inputs.graph_on_canvas
             || tiles_gallery
-            || matches!(self.canvas_holds, CanvasHolds::Report { .. })
+            || matches!(
+                self.canvas_holds,
+                CanvasHolds::Report { .. } | CanvasHolds::Step { .. }
+            )
         {
             return (
                 ExplorerTable::Nothing,

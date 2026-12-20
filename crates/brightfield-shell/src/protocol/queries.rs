@@ -571,15 +571,9 @@ impl ProtocolModel {
         !self.edits.is_empty()
     }
 
-    /// The stale run state for the step producing `node`, if any.
+    /// The stale run state for `step`, if any.
     #[must_use]
-    pub fn node_stale_state(&self, node: &AssetId) -> Option<RunState> {
-        let graph = self
-            .graph_collapsed
-            .nodes
-            .get(node)
-            .or_else(|| self.graph_full.nodes.get(node))?;
-        let step = graph.step.as_ref()?;
+    pub fn step_stale_state(&self, step: &str) -> Option<RunState> {
         if self.typed.contains_key(step) {
             return None;
         }
@@ -596,6 +590,53 @@ impl ProtocolModel {
         });
         let effective = self.edits.apply(step, recorded);
         effective.is_stale().then_some(effective)
+    }
+
+    /// The stale run state for the step producing `node`, if any.
+    #[must_use]
+    pub fn node_stale_state(&self, node: &AssetId) -> Option<RunState> {
+        let graph = self
+            .graph_collapsed
+            .nodes
+            .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))?;
+        let step = graph.step.as_ref()?;
+        self.step_stale_state(step)
+    }
+
+    /// Inspector facts for a picked step, drawn from the unfolded graph so
+    /// steps inside folded families keep their full metadata and lineage.
+    #[must_use]
+    pub fn step_facts(&self, step: &StepId) -> Option<brightfield_protocol::StepFacts> {
+        let stale = self.step_stale_state(step).is_some();
+        brightfield_protocol::step_facts_for(
+            &self.graph_full,
+            &self.statuses,
+            &self.steps,
+            stale,
+            step,
+        )
+    }
+
+    /// All tabular outputs written by `step` on the collapsed graph, in
+    /// deterministic id order.
+    #[must_use]
+    pub fn step_tabular_outputs(&self, step: &str) -> Vec<AssetId> {
+        self.graph_collapsed
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.kind != AssetKind::Source
+                    && node.kind.is_tabular()
+                    && node.step.as_deref() == Some(step)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Restore an earlier exclusive pick when a canvas switch is declined.
+    pub(crate) fn restore_pick(&mut self, pick: Option<super::Pick>) {
+        self.pick = pick;
     }
 
     /// The node of the table the step `name` makes, found by its label in the

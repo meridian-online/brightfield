@@ -1196,15 +1196,36 @@ impl MeridianApp {
             // read here, before the borrows below take the documents apart.
             let inspector_sections = {
                 let doc = &self.charts.doc;
+                let operation = doc.operation_in_hand().is_some()
+                    || doc.making().is_some_and(|making| making.form().is_some())
+                    || doc.making_check().is_some()
+                    || doc.making_by_example().is_some()
+                    || doc.making_operator().is_some();
+                let picked_step = self.protocol.doc.model.picked_step().cloned();
+                if picked_step != self.last_picked_step {
+                    if picked_step.is_some() && !operation {
+                        self.inspector_open
+                            .insert(crate::inspector::Section::Step, true);
+                        for section in [
+                            crate::inspector::Section::Column,
+                            crate::inspector::Section::Reads,
+                            crate::inspector::Section::Parameters,
+                        ] {
+                            self.inspector_open.insert(section, false);
+                        }
+                    }
+                    self.last_picked_step = picked_step;
+                }
+                let on_graph_or_step = matches!(
+                    self.canvas_holds,
+                    CanvasHolds::Graph | CanvasHolds::Step { .. }
+                );
                 let selection = crate::inspector::InspectorSelection {
-                    operation: doc.operation_in_hand().is_some()
-                        || doc.making().is_some_and(|making| making.form().is_some())
-                        || doc.making_check().is_some()
-                        || doc.making_by_example().is_some()
-                        || doc.making_operator().is_some(),
-                    column: doc.selected_column().is_some()
-                        || self.charts.inspector_inspected.get().is_some(),
-                    chart: !doc.is_empty(),
+                    operation,
+                    column: (doc.selected_column().is_some()
+                        || self.charts.inspector_inspected.get().is_some())
+                        && !on_graph_or_step,
+                    chart: !doc.is_empty() && !on_graph_or_step,
                 };
                 crate::inspector::sections_open(
                     &crate::inspector::sections_for(&selection),
@@ -1533,7 +1554,10 @@ impl MeridianApp {
             // is composed strictly once per frame.
             let canvas_shows_hero = !graph_on_canvas
                 && unheld.is_none()
-                && !matches!(canvas_holds, CanvasHolds::Report { .. })
+                && !matches!(
+                    canvas_holds,
+                    CanvasHolds::Report { .. } | CanvasHolds::Step { .. }
+                )
                 && !self.tiles.as_ref().is_some_and(|t| {
                     matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
                 })
@@ -1945,6 +1969,16 @@ impl MeridianApp {
                                         mode,
                                     },
                                 );
+                            } else if let CanvasHolds::Step { step } = &canvas_holds {
+                                charts.doc.grid_density = None;
+                                let sem = semantic(mode.is_dark());
+                                ui.centered_and_justified(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(step)
+                                            .font(crate::protocol::ui_font())
+                                            .color(chrome::colour(sem.text.primary)),
+                                    );
+                                });
                             } else if let Some(tiles) = tiles.as_mut().filter(|t| {
                                 matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
                             }) {

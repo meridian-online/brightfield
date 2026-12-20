@@ -752,7 +752,7 @@ impl MeridianApp {
                 *table == draft.table
                     && (self.grid_draws_own_rows() || self.draft_reads_table(table))
             }
-            CanvasHolds::Graph => true,
+            CanvasHolds::Graph | CanvasHolds::Step { .. } => true,
             CanvasHolds::Dashboard { .. } | CanvasHolds::Report { .. } | CanvasHolds::Chart => {
                 false
             }

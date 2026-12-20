@@ -972,9 +972,12 @@ fn step_pick_suppresses_asset_availability_and_inspector_fallback_over_grid() {
         win.app.protocol_model().picked_step().map(String::as_str),
         Some("bands")
     );
-    assert!(
-        win.app.canvas_holds().node().is_some(),
-        "canvas still holds the table while the step is picked"
+    assert_eq!(
+        win.app.canvas_holds(),
+        &brightfield_shell::window::CanvasHolds::Step {
+            step: "bands".to_string()
+        },
+        "clicking a List step row opens CanvasHolds::Step"
     );
     assert!(
         matches!(
@@ -1141,4 +1144,188 @@ fn dashboard_click_in_list_and_graph_rail_opens_dashboard_and_clears_picked_step
         "Graph rail dashboard click must clear prior Pick::Step"
     );
     assert!(win.app.protocol_model().selected().is_some());
+}
+
+#[test]
+fn unrun_manifest_only_protocol_keeps_step_canvas_across_frames() {
+    use brightfield_keys::ribbon::Context;
+    use brightfield_shell::spine::Place;
+    use brightfield_shell::window::CanvasHolds;
+
+    let mut win = Live::over(crosswalk_boot());
+    assert!(win.app.chart_doc().is_empty(), "manifest-only has no chart");
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+
+    let step_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step)
+        .cloned()
+        .expect("crosswalk spine drew at least one step row");
+    let step = step_row.label.clone();
+    assert!(step_row.control, "step row answers a click");
+
+    win.click(step_row.rect.center());
+    for _ in 0..6 {
+        win.frame(Vec::new());
+    }
+
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Step { step: step.clone() },
+        "Step canvas must stay intact across frames on an unrun manifest-only Protocol"
+    );
+    assert!(
+        win.app
+            .open_places()
+            .places()
+            .contains(&Place::Step(step.clone())),
+        "Place::Step({step}) must be recorded in OpenPlaces: {:?}",
+        win.app.open_places().places()
+    );
+    assert_eq!(win.app.status_lead(), format!("{step} \u{b7} Step"));
+    assert_eq!(
+        win.app.ribbon_context(),
+        Some((Context::Step, step.clone()))
+    );
+
+    // Clicking the graph chip round-trips to Graph and stays there across frames.
+    let chip = win
+        .app
+        .spine_rows()
+        .first()
+        .and_then(|head| head.chip)
+        .expect("spine head drew the graph chip while on CanvasHolds::Step");
+    assert!(chip.live, "graph chip must be live on CanvasHolds::Step");
+    win.click(chip.rect.center());
+    for _ in 0..6 {
+        win.frame(Vec::new());
+    }
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Graph,
+        "graph chip must switch Step canvas to Graph and stay there"
+    );
+
+    // Clicking the graph chip again returns to the Step canvas we left.
+    let chip = win
+        .app
+        .spine_rows()
+        .first()
+        .and_then(|head| head.chip)
+        .expect("spine head drew the graph chip while on Graph");
+    assert!(chip.live, "graph chip must stay live to return to Step");
+    win.click(chip.rect.center());
+    for _ in 0..6 {
+        win.frame(Vec::new());
+    }
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Step { step },
+        "second graph chip click must return to CanvasHolds::Step"
+    );
+}
+
+#[test]
+fn alt_cmd_g_on_step_canvas_opens_active_output_grid() {
+    use crate::support::scenes;
+    use brightfield_keys::Availability;
+    use brightfield_shell::node_activity::FocusedNode;
+    use brightfield_shell::protocol::{load_protocol_str, NodeView};
+    use brightfield_shell::window::CanvasHolds;
+
+    // Step with a tabular output: Alt+Cmd+G switches Step canvas to that output's Grid.
+    let mut win = scenes::two_tables("step-alt-cmd-g", &[]);
+    win.expand_spine();
+    let bands_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .cloned()
+        .expect("bands step row");
+    win.click(bands_row.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Step {
+            step: "bands".to_string()
+        }
+    );
+    let active = win
+        .app
+        .step_active_output("bands")
+        .expect("bands step writes a tabular output");
+    assert_eq!(
+        win.app.node_in_focus(),
+        Some(FocusedNode::Table(active.clone()))
+    );
+    assert_eq!(
+        win.app.availability_of("show-grid"),
+        Some(Availability::Available)
+    );
+    win.press("cmd-alt-g");
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::View {
+            node: active,
+            view: NodeView::Grid,
+        }
+    );
+
+    // Step-only check step with no tabular output: node_in_focus() is None and show-grid unavailable.
+    let manifest = "\
+name: checks_only
+engine: duckdb
+db: local.duckdb
+steps:
+  - name: load
+    sql: models/load.sql
+    produces:
+      - prices
+  - name: verify_prices
+    check: checks/verify_prices.sql
+    risk: negative prices should fail review
+    depends_on:
+      - load
+";
+    let inputs = load_protocol_str(
+        manifest,
+        &[
+            ("models/load.sql", "SELECT 1 AS price"),
+            (
+                "checks/verify_prices.sql",
+                "SELECT * FROM prices WHERE price < 0",
+            ),
+        ],
+    )
+    .expect("load check manifest");
+    let mut check_win = Live::over(Boot::protocol(inputs, Flow::Vertical, None));
+    let check_row = check_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "verify_prices")
+        .cloned()
+        .expect("verify_prices check step row");
+    check_win.click(check_row.rect.center());
+    check_win.settle();
+    assert_eq!(
+        check_win.app.canvas_holds(),
+        &CanvasHolds::Step {
+            step: "verify_prices".to_string()
+        }
+    );
+    assert_eq!(check_win.app.step_active_output("verify_prices"), None);
+    assert_eq!(check_win.app.node_in_focus(), None);
+    assert!(
+        matches!(
+            check_win.app.availability_of("show-grid"),
+            Some(Availability::Missing(_))
+        ),
+        "show-grid must be unavailable on a check-only Step canvas, got {:?}",
+        check_win.app.availability_of("show-grid")
+    );
 }

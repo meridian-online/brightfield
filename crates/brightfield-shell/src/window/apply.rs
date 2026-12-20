@@ -183,11 +183,22 @@ impl MeridianApp {
                     ) =>
                 {
                     let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
+                    let before_pick = self.protocol.doc.model.pick().cloned();
                     taken = self
                         .protocol
                         .doc
                         .model
                         .dispatch(verb.as_str(), canvas_node.as_ref());
+                    if verb.as_str() == crate::protocol::PICK_STEP && !graph_on_canvas && taken {
+                        if let Some(step) = self.protocol.doc.model.picked_step().cloned() {
+                            if self.deselect_panel_tile_cleanly() {
+                                self.graph_reached_from = None;
+                                self.canvas_holds = CanvasHolds::Step { step };
+                            } else {
+                                self.protocol.doc.model.restore_pick(before_pick);
+                            }
+                        }
+                    }
                     if verb.as_str() == "yank-address" {
                         self.take_graph_yank(ctx, graph_on_canvas);
                     }
@@ -562,13 +573,30 @@ impl MeridianApp {
             }
         }
         // …and a step clicked in the spine (`List` step row or step-only
-        // `Thin` mark): deselect any open panel tile cleanly first.
+        // `Thin` mark): deselect any open panel tile cleanly and open the step
+        // canvas.
         if let Some(step) = self.protocol.doc.take_step_pick() {
             if self.deselect_panel_tile_cleanly() {
-                self.protocol.doc.model.select_step(step);
-                if matches!(self.canvas_holds, CanvasHolds::Graph) {
-                    self.protocol.doc.model.request_frame();
+                self.protocol.doc.model.select_step(step.clone());
+                self.graph_reached_from = None;
+                self.canvas_holds = CanvasHolds::Step { step };
+                ctx.request_repaint();
+            }
+        }
+        // …and a Reads/Writes pill clicked in the Step Inspector: open Grid for
+        // viewable tabular assets or select non-tabular assets.
+        if let Some(node) = self.protocol.doc.take_asset_jump_ask() {
+            if self.deselect_panel_tile_cleanly() {
+                if self.protocol.doc.model.is_tabular_node(&node)
+                    && self.protocol.doc.model.has_views()
+                {
+                    self.graph_reached_from = None;
+                    self.canvas_holds = CanvasHolds::View {
+                        node: node.clone(),
+                        view: NodeView::Grid,
+                    };
                 }
+                self.protocol.doc.model.select_id(node);
                 ctx.request_repaint();
             }
         }
@@ -613,7 +641,8 @@ impl MeridianApp {
                 CanvasHolds::View { .. }
                 | CanvasHolds::Dashboard { .. }
                 | CanvasHolds::Draft { .. }
-                | CanvasHolds::Report { .. } => {
+                | CanvasHolds::Report { .. }
+                | CanvasHolds::Step { .. } => {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                     self.canvas_holds = CanvasHolds::Graph;
                 }
@@ -679,6 +708,9 @@ impl MeridianApp {
     /// another step does or the Protocol is laid out again, so a frame reads no file.
     fn step_sql_in_front(&mut self) -> Option<(String, String)> {
         use crate::generated::StepEffect;
+        if matches!(self.canvas_holds(), CanvasHolds::Step { .. }) {
+            return None;
+        }
         if let Some(making) = self.making_sql() {
             return Some(making);
         }

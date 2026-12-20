@@ -281,9 +281,10 @@ impl Item<ProtocolDoc> for OutlinePane {
         // and not a way anywhere. See `spine_head_row`.
         // An overridden spine is the Protocol's, whose graph the canvas is not holding, so the
         // chip there is a readout.
-        let chip_live = overridden.is_none() && doc.model.has_views();
         let holds_graph =
             overridden.is_none() && matches!(holds, crate::window::CanvasHolds::Graph);
+        let chip_live = overridden.is_none()
+            && (doc.model.has_views() || !holds_graph || doc.returns_to.is_some());
         let mut ask: Option<SpineAsk> = None;
         // The saved operator steps whose rows carry **Edit step**, read before
         // the list borrows the document.
