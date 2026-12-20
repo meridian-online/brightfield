@@ -157,7 +157,7 @@ fn contract_once(graph: &AssetGraph) -> BTreeMap<AssetId, AssetId> {
 fn apply(graph: &AssetGraph, tails: &BTreeMap<AssetId, AssetId>) -> AssetGraph {
     let rep = |id: &AssetId| -> AssetId { tails.get(id).unwrap_or(id).clone() };
 
-    let nodes = graph
+    let nodes: BTreeMap<_, _> = graph
         .nodes
         .iter()
         .filter(|(id, _)| !tails.contains_key(*id))
@@ -183,11 +183,21 @@ fn apply(graph: &AssetGraph, tails: &BTreeMap<AssetId, AssetId>) -> AssetGraph {
         }
     }
 
+    let first_producers: BTreeMap<AssetId, crate::graph::StepId> = graph
+        .first_producers
+        .iter()
+        .filter_map(|(id, step)| {
+            let kept = rep(id);
+            nodes.contains_key(&kept).then(|| (kept, step.clone()))
+        })
+        .collect();
+
     AssetGraph {
         protocol: graph.protocol.clone(),
         nodes,
         seams: graph.seams.clone(),
         edges,
+        first_producers,
     }
 }
 
@@ -368,6 +378,7 @@ steps:
             nodes: g.nodes.clone(),
             seams: g.seams.clone(),
             edges: Vec::new(),
+            first_producers: g.first_producers.clone(),
         };
         assert_eq!(contract_chains(&bare), bare);
     }

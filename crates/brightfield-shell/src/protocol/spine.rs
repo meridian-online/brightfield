@@ -125,8 +125,6 @@ pub enum SpineRole {
     Step,
     /// One view of the node above it.
     View,
-    /// One column of the table.
-    Column,
     /// The model step: the joins a Protocol's model makes between its tables,
     /// listed under the tables it joins.
     Model,
@@ -521,6 +519,23 @@ pub(crate) fn with_pending_steps(
     spine
 }
 
+/// Mark spine step rows whose in-memory SQL buffer holds unsaved edits.
+pub(crate) fn with_dirty_steps(mut spine: Spine, dirty: &BTreeSet<StepId>) -> Spine {
+    if dirty.is_empty() {
+        return spine;
+    }
+    for row in &mut spine.rows {
+        if row.role == SpineRole::Step && dirty.contains(&row.label) {
+            row.output = Some(match row.output.take() {
+                Some(prev) if !prev.contains("unsaved") => format!("{prev} \u{b7} unsaved"),
+                Some(prev) => prev,
+                None => "unsaved".to_string(),
+            });
+        }
+    }
+    spine
+}
+
 /// The model step's row: the joins the model makes, counted.
 pub(crate) fn model_step_row(joins: usize) -> SpineRow {
     let mut row = SpineRow::plain(PlainSpineRow {
@@ -761,6 +776,7 @@ fn step_kind_name(graph: &AssetGraph, step: &StepId) -> Option<String> {
         Some(SeamKind::Op { name, .. }) => Some(name.clone()),
         Some(SeamKind::Sql { .. }) => Some("sql".to_string()),
         Some(SeamKind::Check { .. }) => Some("check".to_string()),
+        Some(SeamKind::Measure { .. }) => Some("measure".to_string()),
         Some(SeamKind::Command | SeamKind::Opaque) | None => None,
     }
 }
@@ -772,6 +788,7 @@ pub(super) fn seam_kind_word(graph: &AssetGraph, step: &StepId) -> &'static str 
         Some(SeamKind::Op { .. }) => "op",
         Some(SeamKind::Sql { .. }) => "sql",
         Some(SeamKind::Check { .. }) => "check",
+        Some(SeamKind::Measure { .. }) => "measure",
         Some(SeamKind::Command) => "command",
         Some(SeamKind::Opaque) | None => "?",
     }
@@ -788,6 +805,7 @@ pub(super) fn synth_sheet_rows(graph: &AssetGraph) -> Vec<StepRow> {
                 SeamKind::Op { name, .. } => ("op", name.clone()),
                 SeamKind::Sql { model } => ("sql", model.clone()),
                 SeamKind::Check { model } => ("check", model.clone()),
+                SeamKind::Measure { model } => ("measure", model.clone()),
                 SeamKind::Command => ("command", String::new()),
                 SeamKind::Opaque => ("?", String::new()),
             };
@@ -823,11 +841,7 @@ impl ProtocolModel {
     /// no profile stands behind — see [`super::ProtocolInputs::columns`].
     #[must_use]
     pub fn outline(&self) -> Vec<OutlineRow> {
-        let rows = outline_rows(
-            &self.graph_collapsed,
-            &self.statuses,
-            self.selected.as_ref(),
-        );
+        let rows = outline_rows(&self.graph_collapsed, &self.statuses, self.selected());
         let Some(table) = self.table.as_ref() else {
             return rows;
         };
@@ -1087,7 +1101,7 @@ impl ProtocolModel {
             depth: 0,
             marker,
             role: SpineRole::Step,
-            selected: false,
+            selected: self.picked_step().is_some_and(|p| p == step),
             id: None,
             view: None,
             struck,
@@ -1138,7 +1152,7 @@ impl ProtocolModel {
     /// own no asset node when opened through [`super::load_protocol_through_arc`].
     fn spine_units(&self, graph: &AssetGraph) -> Vec<SpineUnit> {
         let timings = self.spine_timings();
-        let assets = outline_rows(graph, &self.statuses, self.selected.as_ref());
+        let assets = outline_rows(graph, &self.statuses, self.selected());
         let mut units = Vec::with_capacity(assets.len());
         let mut listed_steps: BTreeSet<StepId> = BTreeSet::new();
         for row in assets {
@@ -1202,7 +1216,6 @@ impl ProtocolModel {
                             .is_some_and(|meta| meta.materialized || meta.in_place)
                 }
             };
-            let has_views = self.has_views() && row.kind.is_tabular();
             let (kind, marker) = match typed {
                 Some(Some(rows)) => (
                     format!(
@@ -1252,21 +1265,6 @@ impl ProtocolModel {
                 });
             }
             rows.push(asset_row);
-            if has_views {
-                rows.extend(NodeView::ALL.map(|view| {
-                    SpineRow::plain(PlainSpineRow {
-                        label: view.label().to_string(),
-                        kind: "view".to_string(),
-                        depth: 1,
-                        marker: SpineMarker::None,
-                        role: SpineRole::View,
-                        selected: false,
-                        id: Some(row.id.clone()),
-                        view: Some(view),
-                        struck: false,
-                    })
-                }));
-            }
             units.push(SpineUnit {
                 node: row.id,
                 label: row.label,
@@ -1366,7 +1364,7 @@ impl ProtocolModel {
                 .values()
                 .filter(|seam| {
                     !listed_steps.contains(&seam.step)
-                        && (matches!(seam.kind, SeamKind::Check { .. })
+                        && (matches!(seam.kind, SeamKind::Check { .. } | SeamKind::Measure { .. })
                             || (matches!(seam.kind, SeamKind::Op { .. })
                                 && (self.typed.contains_key(&seam.step) || self.source.is_some())))
                 })

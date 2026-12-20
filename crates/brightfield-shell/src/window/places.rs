@@ -680,6 +680,7 @@ impl MeridianApp {
                         | CanvasHolds::Dashboard { .. }
                         | CanvasHolds::Draft { .. }
                         | CanvasHolds::Report { .. }
+                        | CanvasHolds::Step { .. }
                 ) || (self.tiles.is_some() && matches!(self.canvas_holds, CanvasHolds::Chart))
                 {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
@@ -689,6 +690,7 @@ impl MeridianApp {
             | CanvasHolds::Dashboard { .. }
             | CanvasHolds::Draft { .. }
             | CanvasHolds::Report { .. }
+            | CanvasHolds::Step { .. }
             | CanvasHolds::Chart => {
                 // Clear `graph_reached_from` when the canvas already holds the
                 // target; an unheld table or chart clears it once the move or
@@ -699,7 +701,9 @@ impl MeridianApp {
                 }
             }
         }
-        if matches!(holds, CanvasHolds::Report { .. }) && !self.deselect_panel_tile_cleanly() {
+        if matches!(holds, CanvasHolds::Report { .. } | CanvasHolds::Step { .. })
+            && !self.deselect_panel_tile_cleanly()
+        {
             return;
         }
         if matches!(holds, CanvasHolds::View { .. })
@@ -707,6 +711,9 @@ impl MeridianApp {
             && !self.prepare_leave_panel_for_grid()
         {
             return;
+        }
+        if let CanvasHolds::Step { step } = &holds {
+            self.protocol.doc.model.select_step(step.clone());
         }
         self.canvas_holds = holds;
     }
@@ -746,6 +753,7 @@ impl MeridianApp {
             // A draft's stays while the document holds it.
             crate::spine::Place::Draft { table } => draft.is_some_and(|d| &d.table == table),
             crate::spine::Place::Report(node) => model.is_report_node(node),
+            crate::spine::Place::Step(step) => model.knows_step(step),
         });
         if !self.places_shown() {
             return;
@@ -816,6 +824,7 @@ impl MeridianApp {
                     (crate::spine::Place::Draft { .. }, _) => {
                         draft.map_or_else(String::new, |d| d.name.clone())
                     }
+                    (crate::spine::Place::Step(step), _) => step.clone(),
                     (_, Some(node)) => model.label_of(node).unwrap_or(node.as_str()).to_owned(),
                     (_, None) => "Protocol".to_owned(),
                 },
@@ -831,6 +840,7 @@ impl MeridianApp {
                             && model.table() == Some(table)
                     }
                     crate::spine::Place::Draft { .. } => draft.is_some_and(|d| d.picked),
+                    crate::spine::Place::Step(step) => self.step_pane.is_step_dirty(step),
                     _ => false,
                 },
             })

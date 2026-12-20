@@ -65,7 +65,7 @@ use egui_tiles::{Container, Tile};
 
 use brightfield_keys::activity::SPLIT_CANVAS;
 use brightfield_keys::Frecency;
-use brightfield_protocol::graph::AssetId;
+use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_workbench::arrangement::{self, Occupant, Projection, Region, RegionId};
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::workspace::{tabs_holding, tile_of};
@@ -552,6 +552,13 @@ pub struct MeridianApp {
     /// `opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard`
     /// is what holds the clearing.
     graph_reached_from: Option<CanvasHolds>,
+    /// The last `Pick::Step` observed by `draw`, so `Section::Step` unfolds
+    /// once on transition into a new step without overriding manual collapse.
+    last_picked_step: Option<StepId>,
+    /// Active output asset chosen for a multi-output step on `CanvasHolds::Step`.
+    step_output_pick: Option<(StepId, AssetId)>,
+    /// Live SQL editor and DuckDB preview state for `StepPane`.
+    step_pane: step_pane::StepPaneState,
     /// The node the window moved to, while it holds one other than the table
     /// the file opened as: see [`MeridianApp::move_to_node`]. `None` while it
     /// holds that table, and whenever a document arrives.
@@ -1691,6 +1698,9 @@ impl MeridianApp {
             // window holds should not have to draw one first.
             canvas_holds: CanvasHolds::Graph,
             graph_reached_from: None,
+            last_picked_step: None,
+            step_output_pick: None,
+            step_pane: step_pane::StepPaneState::default(),
             moved: None,
             settled_canvas: CanvasHolds::Graph,
             unreached: None,
@@ -2148,15 +2158,27 @@ impl MeridianApp {
                 return;
             }
         }
+        // Keep a picked step on the canvas across manifest-only opens, reloads,
+        // and runs as long as the step still exists; restore its spine pick if
+        // a reload rebuilt the model with no selection.
+        if let CanvasHolds::Step { step } = &self.canvas_holds {
+            if self.protocol.doc.model.knows_step(step) {
+                if self.protocol.doc.model.pick().is_none() {
+                    self.protocol.doc.model.select_step(step.clone());
+                }
+                return;
+            }
+        }
         // A Protocol's panel tiles, or the panel opened from one, hold the
         // canvas by default, while allowing the workflow graph, table grids,
-        // and bound reports of the same Protocol to take the canvas on demand.
+        // steps, and bound reports of the same Protocol to take the canvas on demand.
         if self.tiles.is_some() {
             let model = &self.protocol.doc.model;
             let keep = match &self.canvas_holds {
                 CanvasHolds::Graph => model.has_assets() && self.graph_reached_from.is_some(),
                 CanvasHolds::View { node, .. } => model.is_viewable(node),
                 CanvasHolds::Report { node } => model.is_report_node(node),
+                CanvasHolds::Step { step } => model.knows_step(step),
                 CanvasHolds::Chart => true,
                 CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => false,
             };
@@ -2213,6 +2235,7 @@ impl MeridianApp {
                     || (model.is_chart_node(node) && previewing.pane_of(table).is_some())
             }
             CanvasHolds::Report { node } => model.is_report_node(node),
+            CanvasHolds::Step { step } => model.knows_step(step),
             CanvasHolds::Graph | CanvasHolds::Chart => false,
         };
         let held = match &self.canvas_holds {
@@ -2360,8 +2383,6 @@ impl MeridianApp {
         // (`opening_another_file_closes_the_places_of_the_one_before`).
         self.places.clear();
         self.protocol.doc.invalidate_rail_graph();
-        self.protocol.doc.shelf_list_viewport = None;
-        self.protocol.doc.shelf_list_needs_card = false;
         self.charts.shelf.opened_this_frame = false;
         self.charts.shelf.active_layer = 0;
         self.charts.shelf.layer_strip = None;
@@ -2399,6 +2420,7 @@ impl MeridianApp {
         self.forget_ask_of_another_document();
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
+        self.sync_step_pane_on_documents_changed();
         self.reconcile_canvas_holds();
         // Each new document opens on its own page: standalone charts, bundled
         // gallery starts, authored dashboards, and saved charts start full-width
@@ -2406,6 +2428,8 @@ impl MeridianApp {
         // in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
             self.ledger_closed_by_user = false;
+            self.last_picked_step = None;
+            self.step_output_pick = None;
         }
         if !matches!(rails, RailUpdate::Preserve) {
             self.split_open = self.default_split_open();
@@ -2642,7 +2666,10 @@ impl MeridianApp {
     /// asks about.
     #[must_use]
     pub fn has_unsaved_work(&self) -> bool {
-        self.charts.doc.has_unsaved_work() || self.editor_unsaved() || self.model_draft_unsaved()
+        self.charts.doc.has_unsaved_work()
+            || self.editor_unsaved()
+            || self.model_draft_unsaved()
+            || self.has_dirty_step_sql()
     }
 
     /// [`Self::title`] without the unsaved mark: the name of the subject, for
@@ -2906,14 +2933,6 @@ impl MeridianApp {
     #[must_use]
     pub const fn spine_body(&self) -> Option<egui::Rect> {
         self.protocol.doc.spine_body
-    }
-
-    /// The visible clipped viewport rect the Outline rail gave the active shelf
-    /// picker on the last frame, or `None` when the rail did not draw a shelf
-    /// picker.
-    #[must_use]
-    pub const fn shelf_list_viewport(&self) -> Option<egui::Rect> {
-        self.protocol.doc.shelf_list_viewport
     }
 
     /// The rect the empty state of `pane` drew its resolving button at, in the
@@ -3627,6 +3646,7 @@ mod situation;
 mod sources;
 mod start;
 mod status;
+mod step_pane;
 mod title_band;
 mod trust;
 mod typed;
@@ -3730,6 +3750,7 @@ pub use status::{
     SHELF_EDIT_STATUS_ID, SHELF_REFUSAL_STATUS_ID, STATUS_LEAD_ID, TEACH_FOR,
     VERSION_SHOWN_STATUS_ID,
 };
+pub use step_pane::{StepPaneSnapshot, StepPreviewStatus, StepSqlBuffer};
 use title_band::{TitleActivity, TopBar};
 pub use title_band::{
     ACTIVITY_CONTROL_NAME, CANCEL_DOWNLOAD_LABEL, DOWNLOAD_ACTIVITY_CONTROL_NAME,

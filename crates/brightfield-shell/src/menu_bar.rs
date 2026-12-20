@@ -292,7 +292,10 @@ mod tests {
     #[test]
     fn a_sheet_greys_each_row_but_the_two_whose_keys_it_leaves() {
         let holding_work = Situation {
-            conditions: vec![brightfield_keys::Condition::UnsavedWork],
+            conditions: vec![
+                brightfield_keys::Condition::UnsavedWork,
+                brightfield_keys::Condition::Trusted,
+            ],
             ..Situation::default()
         };
         for (sheet, live) in [

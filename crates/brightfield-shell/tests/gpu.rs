@@ -69,6 +69,7 @@ mod shelf_edit;
 mod shelf_fallback;
 mod snapshot;
 mod sorted_bar_ink;
+mod step_pane_baseline;
 mod surfaces;
 mod versions_panel;
 mod versions_step_back;

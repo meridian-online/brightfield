@@ -571,15 +571,9 @@ impl ProtocolModel {
         !self.edits.is_empty()
     }
 
-    /// The stale run state for the step producing `node`, if any.
+    /// The stale run state for `step`, if any.
     #[must_use]
-    pub fn node_stale_state(&self, node: &AssetId) -> Option<RunState> {
-        let graph = self
-            .graph_collapsed
-            .nodes
-            .get(node)
-            .or_else(|| self.graph_full.nodes.get(node))?;
-        let step = graph.step.as_ref()?;
+    pub fn step_stale_state(&self, step: &str) -> Option<RunState> {
         if self.typed.contains_key(step) {
             return None;
         }
@@ -596,6 +590,53 @@ impl ProtocolModel {
         });
         let effective = self.edits.apply(step, recorded);
         effective.is_stale().then_some(effective)
+    }
+
+    /// The stale run state for the step producing `node`, if any.
+    #[must_use]
+    pub fn node_stale_state(&self, node: &AssetId) -> Option<RunState> {
+        let graph = self
+            .graph_collapsed
+            .nodes
+            .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))?;
+        let step = graph.step.as_ref()?;
+        self.step_stale_state(step)
+    }
+
+    /// Inspector facts for a picked step, drawn from the unfolded graph so
+    /// steps inside folded families keep their full metadata and lineage.
+    #[must_use]
+    pub fn step_facts(&self, step: &StepId) -> Option<brightfield_protocol::StepFacts> {
+        let stale = self.step_stale_state(step).is_some();
+        brightfield_protocol::step_facts_for(
+            &self.graph_full,
+            &self.statuses,
+            &self.steps,
+            stale,
+            step,
+        )
+    }
+
+    /// All tabular outputs written by `step` on the collapsed graph, in
+    /// deterministic id order.
+    #[must_use]
+    pub fn step_tabular_outputs(&self, step: &str) -> Vec<AssetId> {
+        self.graph_collapsed
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.kind != AssetKind::Source
+                    && node.kind.is_tabular()
+                    && node.step.as_deref() == Some(step)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Restore an earlier exclusive pick when a canvas switch is declined.
+    pub(crate) fn restore_pick(&mut self, pick: Option<super::Pick>) {
+        self.pick = pick;
     }
 
     /// The node of the table the step `name` makes, found by its label in the
@@ -681,11 +722,16 @@ impl ProtocolModel {
     /// that makes it, so it answers `None` too.
     #[must_use]
     pub fn selected_step(&self) -> Option<&StepId> {
-        let node = self.graph_collapsed.nodes.get(self.selected.as_ref()?)?;
-        if node.kind == AssetKind::Source {
-            return None;
+        match self.pick.as_ref()? {
+            super::Pick::Step(step) => Some(step),
+            super::Pick::Asset(id) => {
+                let node = self.graph_collapsed.nodes.get(id)?;
+                if node.kind == AssetKind::Source {
+                    return None;
+                }
+                node.step.as_ref()
+            }
         }
-        node.step.as_ref()
     }
 
     /// **The step `remove-step` would remove**: the selected asset's step
@@ -828,23 +874,43 @@ impl ProtocolModel {
         true
     }
 
-    /// **The Outline's `z` and a channel, its `d d`, and its `A`**: what the
-    /// window feeds the model while a dashboard holds the canvas and the
-    /// Outline holds the keys. The rest of the Protocol grammar drives the
-    /// graph, and is fed while the graph is on the canvas
+    /// **The Outline's `z` and a channel, its `d d`, its `s`, its `A`, and its
+    /// `o`**: what the window feeds the model while a dashboard holds the
+    /// canvas and the Outline holds the keys. The rest of the Protocol grammar
+    /// drives the graph, and is fed while the graph is on the canvas
     /// ([`Self::feed_events`]).
     ///
     /// Returns whether the key was taken: a `z`, or the channel's letter after
-    /// one, a `d` while the selected asset's step can be removed, `A`, which
-    /// opens the sources browser, or `o`, which organises the joins. Any other
-    /// key after a `z` or a `d` lets the chord go and is not taken.
+    /// one, a `d` while the selected asset's or step's step can be removed,
+    /// `s`, which picks the selected asset's step, `A`, which opens the sources
+    /// browser, or `o`, which organises the joins. Any other key after a `z` or
+    /// a `d` lets the chord go and is not taken.
     pub fn feed_column_chord(&mut self, key: egui::Key, mods: egui::Modifiers) -> bool {
+        self.feed_column_chord_on(key, mods, None)
+    }
+
+    /// [`Self::feed_column_chord`] with the canvas node fallback used when no
+    /// spine asset is explicitly selected (for example on a fresh open).
+    pub fn feed_column_chord_on(
+        &mut self,
+        key: egui::Key,
+        mods: egui::Modifiers,
+        canvas_node: Option<&AssetId>,
+    ) -> bool {
+        // `s` picks the selected asset's step from the spine as from the graph.
+        if !self.pending_z && key == egui::Key::S && mods.is_none() {
+            self.pending_d = false;
+            if let Some(verb) = self.key_table.get("s").copied() {
+                return self.key_dispatch(verb, canvas_node);
+            }
+            return false;
+        }
         // `A` opens the sources browser from the spine as it does from the
         // graph: it is a key of the Protocol, not of the graph.
         if !self.pending_z && key == egui::Key::A && mods.shift_only() {
             self.pending_d = false;
             if let Some(verb) = self.key_table.get("shift-a").copied() {
-                return self.key_dispatch(verb, None);
+                return self.key_dispatch(verb, canvas_node);
             }
             return false;
         }
@@ -852,7 +918,7 @@ impl ProtocolModel {
         if !self.pending_z && key == egui::Key::O && mods.is_none() {
             self.pending_d = false;
             if let Some(verb) = self.key_table.get("o").copied() {
-                return self.key_dispatch(verb, None);
+                return self.key_dispatch(verb, canvas_node);
             }
             return false;
         }
@@ -863,7 +929,7 @@ impl ProtocolModel {
             self.pending_z = false;
             if std::mem::take(&mut self.pending_d) {
                 if let Some(verb) = self.key_table.get(REMOVE_STEP_KEYS).copied() {
-                    self.key_dispatch(verb, None);
+                    self.key_dispatch(verb, canvas_node);
                 }
             } else {
                 self.pending_d = true;
@@ -903,7 +969,7 @@ impl ProtocolModel {
         self.key_table.get(&format!("z {letter}")).copied()
     }
 
-    /// Open the Outline's list of `channel`'s columns, headed with `tile`, the
+    /// Open the list of `channel`'s columns, headed with `tile`, the
     /// cursor on the column `channels` binds to the channel.
     pub fn open_column_list(&mut self, tile: &str, channel: ShelfChannel, channels: ShelfChannels) {
         let columns = self
@@ -995,7 +1061,7 @@ impl ProtocolModel {
             .is_some_and(|list| list.open_on_row(row))
     }
 
-    /// Close the shelf cell's list of columns under the spine.
+    /// Close the shelf cell's list of columns.
     pub fn close_column_list(&mut self) {
         self.column_list = None;
         self.list_reports.clear();
@@ -1008,34 +1074,24 @@ impl ProtocolModel {
     }
 
     /// Draw the open list as a card hung from the band's cell for its channel,
-    /// where the Outline that would draw it is not drawn. `cells` are the
-    /// band's, as it drew them. Nothing when no list is open.
+    /// inside `bounds`. `cells` are the band's, as it drew them. Nothing when
+    /// no list is open.
     ///
-    /// What the card decides — the pointer over a row, a click on one, a click
-    /// outside it — is held for the next [`Self::feed_column_list`] exactly as
-    /// what the Outline's drawing of the list decides is, so the two places the
-    /// list can be drawn end on the same reports.
+    /// What the card decides (the pointer over a row, a click on one, a click
+    /// outside it) is held for the next [`Self::feed_column_list`], where it
+    /// joins what the list's keys decide. `allow_outside_close` is passed
+    /// through to [`ColumnList::show_card_with_dismiss`].
     pub fn show_column_list_card(
         &mut self,
         ctx: &egui::Context,
         cells: &[egui::Rect; 4],
-        mode: Mode,
-    ) -> Option<CardDrawn> {
-        self.show_column_list_card_with_dismiss(ctx, cells, mode, true)
-    }
-
-    /// [`Self::show_column_list_card`], passing `allow_outside_close` through
-    /// to [`ColumnList::show_card_with_dismiss`].
-    pub fn show_column_list_card_with_dismiss(
-        &mut self,
-        ctx: &egui::Context,
-        cells: &[egui::Rect; 4],
+        bounds: egui::Rect,
         mode: Mode,
         allow_outside_close: bool,
     ) -> Option<CardDrawn> {
         let list = self.column_list.as_mut()?;
         let cell = cells[list.channel().index()];
-        let mut card = list.show_card_with_dismiss(ctx, cell, mode, allow_outside_close);
+        let mut card = list.show_card_with_dismiss(ctx, cell, bounds, mode, allow_outside_close);
         if !card.list.reports.is_empty() {
             ctx.request_repaint();
         }
@@ -1066,7 +1122,7 @@ impl ProtocolModel {
     /// `h j k l`, a drill and a fold each end here, so the Outline's cursor
     /// leaves a column for a spine row ([`Self::on_column_row`]).
     pub(super) fn select_on_spine(&mut self, id: Option<AssetId>) {
-        self.selected = id;
+        self.pick = id.map(super::Pick::Asset);
         self.on_column_row = false;
     }
 
@@ -1080,12 +1136,15 @@ impl ProtocolModel {
     /// reads both off one frame.
     #[must_use]
     pub fn inspector(&self, canvas_node: Option<&AssetId>) -> InspectorFacts {
+        if self.picked_step().is_some() {
+            return InspectorFacts::empty();
+        }
         inspector_for(
             &self.graph_collapsed,
             &self.assets,
             &self.steps,
             &self.statuses,
-            self.selected.as_ref().or(canvas_node),
+            self.selected().or(canvas_node),
         )
     }
 
@@ -1125,8 +1184,16 @@ impl ProtocolModel {
     /// and unselected states.
     #[must_use]
     pub fn inspected_operator_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
-        let id = self.selected.as_ref().or(canvas_node)?;
-        let step = self.graph_collapsed.nodes.get(id)?.step.as_deref()?;
+        let step = match self.pick.as_ref() {
+            Some(super::Pick::Step(step)) => step.as_str(),
+            Some(super::Pick::Asset(id)) => self.graph_collapsed.nodes.get(id)?.step.as_deref()?,
+            None => self
+                .graph_collapsed
+                .nodes
+                .get(canvas_node?)?
+                .step
+                .as_deref()?,
+        };
         let seam = self
             .graph_collapsed
             .seams
@@ -1252,6 +1319,23 @@ impl ProtocolModel {
     #[must_use]
     pub fn node_row_count(&self, node: &AssetId) -> Option<u64> {
         self.assets.get(node).and_then(|meta| meta.row_count)
+    }
+
+    /// Resolve an asset id from the full graph to the node representing it in
+    /// the collapsed graph: the asset itself when visible, its folded family
+    /// tile when its owning step belongs to a collapsed family, or `None` when
+    /// neither exists in the collapsed graph.
+    #[must_use]
+    pub fn collapsed_target_for_asset(&self, id: &AssetId) -> Option<AssetId> {
+        if self.graph_collapsed.nodes.contains_key(id) {
+            return Some(id.clone());
+        }
+        let owner_step = self.graph_full.nodes.get(id)?.step.as_deref()?;
+        brightfield_protocol::families(&self.graph_full)
+            .into_iter()
+            .find(|family| family.members.iter().any(|m| m == owner_step))
+            .map(|family| family.id)
+            .filter(|tile_id| self.graph_collapsed.nodes.contains_key(tile_id))
     }
 
     /// Whether `node` in the collapsed graph is a tabular asset (table or view).
@@ -1382,5 +1466,276 @@ impl ProtocolModel {
                     .map_or_else(|| id.clone(), |n| n.label.clone())
             })
             .collect()
+    }
+
+    /// Seam transform class for `step` on the full or collapsed graph.
+    #[must_use]
+    pub fn step_seam_kind(&self, step: &str) -> Option<SeamKind> {
+        self.graph_full
+            .seams
+            .get(step)
+            .or_else(|| self.graph_collapsed.seams.get(step))
+            .map(|s| s.kind.clone())
+    }
+
+    /// Last recorded duration of `step` in milliseconds, when measured.
+    #[must_use]
+    pub fn step_duration_ms(&self, step: &str) -> Option<u64> {
+        self.steps.get(step).and_then(|s| s.duration_ms)
+    }
+
+    /// Previous comparison run's scalar measure value for `step`, if recorded.
+    #[must_use]
+    pub fn step_previous_measure(&self, step: &str) -> Option<f64> {
+        self.previous_measures.get(step).copied().flatten()
+    }
+
+    /// Mark saved `steps` and their downstream lineage stale in `EditOverlay`.
+    pub fn mark_steps_edited(&mut self, steps: &[String]) {
+        for step in steps {
+            self.edits.mark_edited(step.clone(), &self.graph_full);
+        }
+    }
+
+    /// Labels of assets read and written by `step` on the full graph.
+    #[must_use]
+    pub fn step_reads_and_writes(&self, step: &str) -> (Vec<String>, Vec<String>) {
+        let mut reads = BTreeSet::new();
+        let mut writes = BTreeSet::new();
+        for (id, node) in &self.graph_full.nodes {
+            if node.step.as_deref() == Some(step)
+                || self.graph_full.first_producers.get(id).map(String::as_str) == Some(step)
+            {
+                writes.insert(node.label.clone());
+            } else if self.steps.get(step).is_some_and(|s| s.reads.contains(id)) {
+                reads.insert(node.label.clone());
+            }
+        }
+        for edge in &self.graph_full.edges {
+            if edge.from == edge.to && edge.via.as_deref() == Some(step) {
+                if let Some(node) = self.graph_full.nodes.get(&edge.from) {
+                    reads.insert(node.label.clone());
+                    writes.insert(node.label.clone());
+                }
+                continue;
+            }
+            let goes_through = edge.via.as_deref() == Some(step)
+                || self
+                    .graph_full
+                    .nodes
+                    .get(&edge.to)
+                    .is_some_and(|n| n.step.as_deref() == Some(step));
+            if goes_through {
+                if let Some(node) = self.graph_full.nodes.get(&edge.from) {
+                    if self.graph_full.earliest_producer(&edge.from) != Some(step) {
+                        reads.insert(node.label.clone());
+                    }
+                }
+            }
+        }
+        (reads.into_iter().collect(), writes.into_iter().collect())
+    }
+
+    /// Upstream `(table_label, producer_step)` pairs read by `step` on the full graph.
+    #[must_use]
+    pub fn step_upstream_tables(&self, step: &str) -> Vec<(String, String)> {
+        let mut pairs = Vec::new();
+        let mut seen = BTreeSet::new();
+        for edge in &self.graph_full.edges {
+            let goes_through = edge.via.as_deref() == Some(step)
+                || self
+                    .graph_full
+                    .nodes
+                    .get(&edge.to)
+                    .is_some_and(|n| n.step.as_deref() == Some(step));
+            if !goes_through {
+                continue;
+            }
+            if let Some(node) = self.graph_full.nodes.get(&edge.from) {
+                if !node.kind.is_tabular() {
+                    continue;
+                }
+                if let Some(producer) = self
+                    .graph_full
+                    .earliest_producer(&edge.from)
+                    .filter(|p| *p != step)
+                {
+                    let key = (node.label.clone(), producer.to_owned());
+                    if seen.insert(key.clone()) {
+                        pairs.push(key);
+                    }
+                }
+            }
+        }
+        pairs
+    }
+
+    /// Tabular assets mutated in place by steps ordered after `step` in the
+    /// Protocol graph.
+    #[must_use]
+    pub fn step_later_in_place_tables(&self, step: &str) -> BTreeSet<String> {
+        let Some(step_idx) = self.graph_full.seams.get(step).map(|s| s.index) else {
+            return BTreeSet::new();
+        };
+        let mut existing: BTreeSet<String> = BTreeSet::new();
+        for (id, node) in &self.graph_full.nodes {
+            if !node.kind.is_tabular() {
+                continue;
+            }
+            if let Some(producer) = self.graph_full.earliest_producer(id) {
+                if self
+                    .graph_full
+                    .seams
+                    .get(producer)
+                    .is_some_and(|s| s.index <= step_idx)
+                {
+                    existing.insert(node.label.to_lowercase());
+                }
+            }
+        }
+        let mut mutated = BTreeSet::new();
+        for (later_step, seam) in &self.graph_full.seams {
+            if seam.index <= step_idx {
+                continue;
+            }
+            let (reads, writes) = self.step_reads_and_writes(later_step);
+            let reads_lower: BTreeSet<String> = reads.iter().map(|r| r.to_lowercase()).collect();
+            for write in writes {
+                let lower = write.to_lowercase();
+                if reads_lower.contains(&lower) || existing.contains(&lower) {
+                    mutated.insert(lower);
+                }
+            }
+        }
+        mutated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use brightfield_protocol::graph::build_graph;
+    use brightfield_protocol::manifest::parse_manifest_str;
+    use brightfield_protocol::Flow;
+
+    use crate::protocol::{ProtocolInputs, ProtocolModel};
+
+    #[test]
+    fn later_create_or_replace_rewrite_preserves_earliest_producer_and_in_place_guard() {
+        let yaml = "\
+name: rewrite_demo
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: summarise
+    sql: models/summarise.sql
+  - name: rewrite
+    sql: models/rewrite.sql
+";
+        let manifest = parse_manifest_str(yaml).expect("manifest parses");
+        let sources = BTreeMap::from([
+            (
+                "seed".to_owned(),
+                Ok("CREATE TABLE orders AS SELECT 1 AS id;".to_owned()),
+            ),
+            (
+                "summarise".to_owned(),
+                Ok("CREATE TABLE summary AS SELECT * FROM orders;".to_owned()),
+            ),
+            (
+                "rewrite".to_owned(),
+                Ok(
+                    "CREATE OR REPLACE TABLE orders AS SELECT * FROM orders WHERE id > 0;"
+                        .to_owned(),
+                ),
+            ),
+        ]);
+        let graph = build_graph(&manifest, &sources);
+        let mut inputs = ProtocolInputs::empty();
+        inputs.graph_full = graph.clone();
+        inputs.graph_collapsed = graph;
+        let model = ProtocolModel::new(inputs, Flow::Horizontal);
+
+        assert_eq!(
+            model.step_later_in_place_tables("summarise"),
+            BTreeSet::from(["orders".to_owned()])
+        );
+        assert_eq!(
+            model.step_upstream_tables("summarise"),
+            vec![("orders".to_owned(), "seed".to_owned())]
+        );
+        assert_eq!(
+            model.step_upstream_tables("rewrite"),
+            vec![("orders".to_owned(), "seed".to_owned())]
+        );
+    }
+
+    #[test]
+    fn collapsed_target_for_asset_resolves_visible_family_and_absent_nodes() {
+        let yaml = "\
+name: fam
+steps:
+  - name: fetch_x_q1
+    op: http_fetch@1
+    with: { url: 'https://h.example/q1.zip', out: build/z/q1.zip }
+  - name: extract_x_q1
+    op: archive_extract@1
+    with: { archive: build/z/q1.zip, dest: build/x/q1, members: [p.tsv] }
+  - name: fetch_x_q2
+    op: http_fetch@1
+    with: { url: 'https://h.example/q2.zip', out: build/z/q2.zip }
+  - name: extract_x_q2
+    op: archive_extract@1
+    with: { archive: build/z/q2.zip, dest: build/x/q2, members: [p.tsv] }
+  - name: load
+    sql: models/load.sql
+    depends_on: [build/x/q1/p.tsv, build/x/q2/p.tsv]
+";
+        let manifest = parse_manifest_str(yaml).expect("manifest parses");
+        let sources = BTreeMap::from([(
+            "load".to_owned(),
+            Ok("CREATE TABLE loaded AS SELECT * FROM read_csv('build/x/*/p.tsv');".to_owned()),
+        )]);
+        let full = build_graph(&manifest, &sources);
+        let collapsed = brightfield_protocol::collapse_families(&full);
+        let family_tile_id = collapsed
+            .nodes
+            .iter()
+            .find_map(|(id, n)| {
+                (n.kind == brightfield_protocol::graph::AssetKind::Family).then(|| id.clone())
+            })
+            .expect("collapsed graph has family tile");
+        let member_asset = full
+            .nodes
+            .iter()
+            .find_map(|(id, n)| {
+                (n.step.as_deref() == Some("extract_x_q1") && !collapsed.nodes.contains_key(id))
+                    .then(|| id.clone())
+            })
+            .expect("member asset is hidden in collapsed graph");
+        let visible_asset = collapsed
+            .nodes
+            .iter()
+            .find_map(|(id, n)| (n.step.as_deref() == Some("load")).then(|| id.clone()))
+            .expect("load asset is visible in collapsed graph");
+
+        let mut inputs = ProtocolInputs::empty();
+        inputs.graph_full = full;
+        inputs.graph_collapsed = collapsed;
+        let model = ProtocolModel::new(inputs, Flow::Horizontal);
+
+        assert_eq!(
+            model.collapsed_target_for_asset(&visible_asset),
+            Some(visible_asset)
+        );
+        assert_eq!(
+            model.collapsed_target_for_asset(&member_asset),
+            Some(family_tile_id)
+        );
+        assert_eq!(
+            model.collapsed_target_for_asset(&"does-not-exist".to_owned()),
+            None
+        );
     }
 }

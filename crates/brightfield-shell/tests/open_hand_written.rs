@@ -118,8 +118,7 @@ impl Window {
         self.settle();
     }
 
-    /// Put the grid of `table` on the canvas, by a click on the `grid` row
-    /// under its row of the spine.
+    /// Put the grid of `table` on the canvas, by a click on its asset row.
     fn show_grid_of(&mut self, table: &str) {
         let rows = self.app.spine_rows().to_vec();
         let labels = || -> Vec<String> {
@@ -127,15 +126,11 @@ impl Window {
                 .map(|r| format!("{:?} {}", r.role, r.label))
                 .collect()
         };
-        let at = rows
+        let asset = rows
             .iter()
-            .position(|row| row.role == SpineRole::Asset && row.label == table)
+            .find(|row| row.role == SpineRole::Asset && row.label == table)
             .unwrap_or_else(|| panic!("no asset row {table}: {:?}", labels()));
-        let grid = rows
-            .get(at + 1)
-            .filter(|row| row.role == SpineRole::View && row.label == "grid")
-            .unwrap_or_else(|| panic!("no grid row under {table}: {:?}", labels()));
-        self.click(grid.rect.center());
+        self.click(asset.rect.center());
     }
 
     /// The label of the table whose rows the window holds.
@@ -1006,8 +1001,8 @@ fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
             )
         });
     assert!(row.control, "the step row does not answer a click");
-    // A step that makes no node of its own, as this upsert into the table the
-    // step before it created, has nothing for a click to select.
+    // Under the zero-dead-click spine, every step row (including write-nothing
+    // or in-place upsert steps) answers a click by picking that step.
     let upsert = win
         .app
         .spine_rows()
@@ -1021,15 +1016,25 @@ fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
             )
         });
     assert!(
-        !upsert.control,
-        "a step row with nothing to select is drawn as a control"
+        upsert.control,
+        "every step row answers a click under Pick::Step"
     );
     win.click(row.rect.center());
     win.settle();
     assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("create_orders"),
+        "the click on create_orders did not pick the step exclusively"
+    );
+    assert!(win.app.protocol_model().selected().is_none());
+    // Clicking the table's asset row opens its grid and shows its producing
+    // step's SQL in the Editor.
+    win.show_grid_of("orders");
+    win.settle();
+    assert_eq!(
         win.held_table().as_deref(),
         Some("orders"),
-        "the click did not hold the table the step makes"
+        "the click on orders did not hold the table"
     );
     let want = std::fs::read_to_string(dir.path().join("models/create_orders.sql"))
         .expect("the step's file reads");
@@ -1043,8 +1048,9 @@ fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
 /// **A click on a step's row does not select the next step's input.** In
 /// `two_creators`, the graph gives `load_orders` no node, since the later
 /// `replace_orders` is the table's creator, and the row under it is the file
-/// `replace_orders` reads. The step row is no control, and a click on it
-/// leaves the selection where it was rather than putting it on that file.
+/// `replace_orders` reads. Clicking `load_orders` picks the step exclusively
+/// (`Pick::Step`) and leaves the asset selection empty rather than moving it
+/// onto that file.
 #[test]
 fn a_step_rows_click_never_selects_the_next_steps_input() {
     let (_held, _root) = isolate("step_row_next_input");
@@ -1059,16 +1065,20 @@ fn a_step_rows_click_never_selects_the_next_steps_input() {
         .cloned()
         .unwrap_or_else(|| panic!("no step row for load_orders: {:?}", spine_step_names(&win)));
     assert!(
-        !row.control,
-        "a step that makes nothing of its own is drawn as a control"
+        row.control,
+        "every step row answers a click under Pick::Step"
     );
-    let before = win.app.protocol_model().selected().cloned();
     win.click(row.rect.center());
     win.settle();
-    let after = win.app.protocol_model().selected().cloned();
     assert_eq!(
-        after, before,
-        "a click on load_orders moved the selection, to {after:?}"
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("load_orders"),
+        "clicking load_orders did not pick the step exclusively"
+    );
+    assert_eq!(
+        win.app.protocol_model().selected(),
+        None,
+        "a click on load_orders must not select the next step's input asset"
     );
 }
 
@@ -1785,12 +1795,12 @@ fn a_protocol_beyond_the_edition_does_not_ask_for_trust() {
 
     let table = win
         .app
-        .spine_rows()
-        .iter()
-        .zip(win.app.spine_rows().iter().skip(1))
-        .find(|(_, next)| next.role == SpineRole::View)
-        .map(|(row, _)| row.label.clone())
-        .expect("a table with a grid row");
+        .protocol_model()
+        .tables()
+        .into_iter()
+        .map(|(_, label, _)| label)
+        .next()
+        .expect("a tabular node in the Protocol");
     win.show_grid_of(&table);
     assert_eq!(
         win.app.unheld_grid_said(),

@@ -33,7 +33,7 @@ use crate::pipeline::{compose_spec_str_in, Composed, LiveDashboard};
 use crate::sql_ident::quote;
 
 /// The panels folder of a Protocol, relative to it.
-const PANELS_DIR: &str = "panels";
+pub(crate) const PANELS_DIR: &str = "panels";
 
 /// The schema name the Protocol's database is attached under while it is copied.
 const ATTACHED: &str = "__protocol";
@@ -1437,7 +1437,12 @@ fn unreadable_table(source: &str, skipped: &BTreeMap<String, String>) -> Option<
 /// Every `panels/*.yaml` file of the Protocol in `dir`, sorted: the files arc's
 /// panel check reads, with the same test.
 pub(crate) fn panel_paths(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir.join(PANELS_DIR)) else {
+    yaml_paths(dir, PANELS_DIR)
+}
+
+/// Every `<folder>/*.yaml` file of the Protocol in `dir`, sorted.
+pub(crate) fn yaml_paths(dir: &Path, folder: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir.join(folder)) else {
         return Vec::new();
     };
     let mut paths: Vec<PathBuf> = entries

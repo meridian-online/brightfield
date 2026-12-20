@@ -1,12 +1,11 @@
-//! **With the navigator rail shut, a shelf cell hangs its column list from
-//! itself.**
+//! **A shelf cell hangs its column list from itself.**
 //!
-//! The list of columns a shelf cell opens is the Outline's, and the Outline
-//! lives in the navigator rail. With the rail shut nothing draws the Outline,
-//! so the list is drawn as a card: 320 wide, from the open cell down over the
-//! plot, in the floating card's frame. Its keys are the list's own, and a click
-//! anywhere off the card backs out as `Esc` does. With the rail open the
-//! Outline draws the list and no card is hung.
+//! The list of columns a shelf cell opens is drawn as a card: 320 wide, from
+//! the open cell down over the plot, in the floating card's frame. Its keys
+//! are the list's own, and a click anywhere off the card backs out as `Esc`
+//! does. The card is the one place the list is drawn, with the navigator rail
+//! open or shut; most of these tests shut the rail, which is where the card
+//! was first drawn.
 //!
 //! Every assertion reads a frame the window drew: the card's drawn record, the
 //! band's cells, the text and the shapes the frame painted, and the state the
@@ -23,7 +22,6 @@ use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::one_step::ColumnFacts;
-use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::shelf::{
     Binding, CardDrawn, ChannelSettings, ColumnList, ColumnListRequest, ListColumn, ListTab,
     ShelfChannels, QUERY_PLACEHOLDER,
@@ -235,6 +233,14 @@ impl Window {
             .clone()
     }
 
+    /// The top of the status band, which the card stays above.
+    fn floor(&self) -> f32 {
+        self.app
+            .region_rect(arrangement::STATUS_BAND)
+            .expect("the status band drew")
+            .top()
+    }
+
     /// The band's cell for `channel`, as the last frame drew it.
     fn band_cell(&self, channel: ShelfChannel) -> egui::Rect {
         self.app.shelf_drawn().expect("the band drew").cells[channel.index()]
@@ -291,28 +297,45 @@ fn left_after_backing_out(
 // AC1: the list, hung from the cell.
 // ---------------------------------------------------------------------------
 
-/// **The control.** With the rail open the Outline draws the list and no card
-/// is hung, so the list is on screen once and not twice.
+/// **The rail open.** The list hangs from its cell as a card there too, and
+/// the navigator rail draws no list, so the list is on screen once.
 #[test]
-fn with_the_rail_open_the_outline_draws_the_list_and_no_card_is_hung() {
+fn with_the_rail_open_the_list_hangs_as_a_card_and_the_rail_draws_none() {
     let mut win = Window::open(Mode::Light);
     assert!(!win.app.rail_is_collapsed(arrangement::NAVIGATOR_RAIL));
+    let before: Vec<String> = win
+        .app
+        .spine_rows()
+        .iter()
+        .map(|r| r.label.clone())
+        .collect();
     win.open_cell(egui::Key::X, "x");
     assert_eq!(
         win.list_channel(),
         Some(ShelfChannel::X),
         "x's list is open"
     );
+    let card = win.card();
+    let cell = win.band_cell(ShelfChannel::X);
     assert!(
-        win.app.shelf_card_drawn().is_none(),
-        "a card is hung while the Outline is open to draw the list"
+        near(card.rect.left(), cell.left()) && near(card.rect.top(), cell.bottom()),
+        "the card {:?} does not hang from the x cell {cell:?}",
+        card.rect
     );
     assert!(
-        win.app
-            .spine_rows()
-            .iter()
-            .any(|r| r.label.starts_with("OUTLINE") && r.label.contains("x axis of")),
-        "the Outline drew the list's heading"
+        card.list.heading_text.contains("x axis of"),
+        "the card is headed with its channel: {:?}",
+        card.list.heading_text
+    );
+    let after: Vec<String> = win
+        .app
+        .spine_rows()
+        .iter()
+        .map(|r| r.label.clone())
+        .collect();
+    assert_eq!(
+        after, before,
+        "the navigator rail drew something else while the list was open"
     );
 }
 
@@ -398,39 +421,33 @@ fn the_card_hangs_from_whichever_cell_is_open_and_stays_inside_the_window() {
     );
 }
 
-/// **AC1, what is in the card.** The list the Outline would draw: the same
-/// heading, the same columns in the same order, a query line, and the keys the
-/// list answers. Read against a second window whose rail is open, which draws
-/// the list in the Outline.
+/// **AC1, what is in the card.** The same heading and the same columns in the
+/// same order whichever way the navigator rail is set, a query line, and the
+/// keys the list answers. Read against a second window whose rail is open.
 #[test]
-fn the_card_holds_the_list_the_outline_would_draw() {
+fn the_card_holds_the_same_list_with_the_rail_open_and_shut() {
+    let listed = |card: &CardDrawn| -> Vec<(String, String)> {
+        std::iter::once((card.list.heading_text.clone(), String::new()))
+            .chain(
+                card.list
+                    .rows
+                    .iter()
+                    .map(|r| (r.column.clone(), r.kind.clone().unwrap_or_default())),
+            )
+            .collect()
+    };
     let mut open = Window::open(Mode::Light);
     open.open_cell(egui::Key::X, "x");
-    let outline: Vec<(String, String)> = open
-        .app
-        .spine_rows()
-        .iter()
-        .filter(|r| r.label.starts_with("OUTLINE") || r.role == SpineRole::Column)
-        .map(|r| (r.label.clone(), r.kind.clone()))
-        .collect();
-    assert!(
-        outline.len() > 2,
-        "the Outline drew the heading and columns"
-    );
+    let with_rail = listed(&open.card());
+    assert!(with_rail.len() > 2, "the card drew the heading and columns");
 
     let mut shut = Window::rail_shut(Mode::Light);
     shut.open_cell(egui::Key::X, "x");
     let card = shut.card();
-    let mut hung: Vec<(String, String)> = vec![(card.list.heading_text.clone(), String::new())];
-    hung.extend(
-        card.list
-            .rows
-            .iter()
-            .map(|r| (r.column.clone(), r.kind.clone().unwrap_or_default())),
-    );
     assert_eq!(
-        hung, outline,
-        "the card's heading and rows are not the Outline's"
+        listed(&card),
+        with_rail,
+        "the card's heading and rows differ with the rail shut"
     );
 
     let words = shut.text_in(card.rect);
@@ -453,12 +470,11 @@ fn the_card_holds_the_list_the_outline_would_draw() {
     }
 }
 
-/// **AC1, the keys.** The list's keys act on the card as they do in the
-/// Outline: `j` moves the cursor, `/` types into the query and narrows the
+/// **AC1, the keys.** The list's keys act on the card: `j` moves the cursor, `/` types into the query and narrows the
 /// rows, `Esc` clears the query and then backs out, and `Enter` keeps the
 /// column under the cursor on the cell's channel.
 #[test]
-fn the_lists_keys_act_on_the_card_as_they_do_in_the_outline() {
+fn the_lists_keys_act_on_the_card() {
     let mut win = Window::rail_shut(Mode::Light);
     win.open_cell(egui::Key::X, "x");
     let before = win.cursor().expect("the list has a cursor");
@@ -534,7 +550,7 @@ fn the_lists_keys_act_on_the_card_as_they_do_in_the_outline() {
 }
 
 /// **AC1, `Esc`.** With the query empty `Esc` backs out of the card and the
-/// band keeps the keys, as it does out of the Outline's list.
+/// band keeps the keys.
 #[test]
 fn esc_backs_out_of_the_card() {
     let mut win = Window::rail_shut(Mode::Light);
@@ -548,7 +564,7 @@ fn esc_backs_out_of_the_card() {
 }
 
 /// **AC1, the pointer.** The pointer moves the card's cursor and a click on a
-/// row keeps the column, which is what the same two gestures do in the Outline.
+/// row keeps the column.
 #[test]
 fn the_pointer_moves_the_cards_cursor_and_a_click_on_a_row_keeps_the_column() {
     let mut win = Window::rail_shut(Mode::Light);
@@ -578,7 +594,21 @@ fn the_pointer_moves_the_cards_cursor_and_a_click_on_a_row_keeps_the_column() {
         "moving over a row kept it: a column under the pointer is a preview"
     );
 
+    assert!(
+        win.hero_plot().contains(row.name_rect.center()),
+        "the row is not over the plot, so the click below says nothing of the canvas under it"
+    );
+    assert_eq!(
+        win.app.chart_doc().selected_column_name(),
+        None,
+        "a column is selected before the click"
+    );
     win.click(row.name_rect.center());
+    assert_eq!(
+        win.app.chart_doc().selected_column_name(),
+        None,
+        "the click on the card's row also selected the tile under it"
+    );
     assert!(
         win.app.shelf_card_drawn().is_none(),
         "a click on a row left the card hung"
@@ -912,12 +942,12 @@ fn a_press_on_the_card_let_go_off_it_leaves_the_list_open() {
     );
 }
 
-/// **The card's foot stands the design system's gap from the window's.** A window
-/// too short for the list leaves the card's foot, its rule included, `SPACE_4`
-/// off the window's, in the light mode and in the dark. With no gap the card
-/// would run to the window's edge.
+/// **The card's foot stands the design system's gap above the status band.** A
+/// window too short for the list leaves the card's foot, its rule included,
+/// `SPACE_4` off the status band's top, in the light mode and in the dark. With
+/// no gap the card would run onto the band.
 #[test]
-fn a_card_taller_than_the_room_keeps_a_space_4_gap_from_the_windows_foot() {
+fn a_card_taller_than_the_room_keeps_a_space_4_gap_from_the_status_band() {
     for mode in [Mode::Light, Mode::Dark] {
         let tall = {
             let mut win = Window::rail_shut(mode);
@@ -934,11 +964,11 @@ fn a_card_taller_than_the_room_keeps_a_space_4_gap_from_the_windows_foot() {
              of the card",
             card.rect.height()
         );
-        let gap = win.screen.bottom() - card.rect.bottom();
+        let gap = win.floor() - card.rect.bottom();
         assert!(
             near(gap, spacing::SPACE_4),
-            "{mode:?}: the card's foot stands {gap} from the window's, not the design system's \
-             `SPACE_4` ({})",
+            "{mode:?}: the card's foot stands {gap} from the status band, not the design \
+             system's `SPACE_4` ({})",
             spacing::SPACE_4
         );
     }
@@ -946,18 +976,22 @@ fn a_card_taller_than_the_room_keeps_a_space_4_gap_from_the_windows_foot() {
 
 /// **A card whose list fits the room under its cell is the height the list is.**
 /// The window is made one point taller than the list needs to stand `SPACE_4`
-/// off its foot, so the list fits and the card is its natural height, the
+/// off the status band, so the list fits and the card is its natural height, the
 /// height it has in a window with room to spare. A window one point shorter than
 /// the list needs clips the card by that point.
 #[test]
 fn a_card_whose_list_fits_is_the_height_of_its_list() {
-    let (top, tall) = {
+    let (top, tall, band) = {
         let mut win = Window::rail_shut(Mode::Light);
         win.open_cell(egui::Key::X, "x");
         let card = win.card();
-        (card.rect.top(), card.rect.height())
+        (
+            card.rect.top(),
+            card.rect.height(),
+            win.screen.bottom() - win.floor(),
+        )
     };
-    let fits = top + tall + spacing::SPACE_4 + 1.0;
+    let fits = top + tall + spacing::SPACE_4 + band + 1.0;
     for (height, clipped) in [(fits, 0.0), (fits - 2.0, 1.0)] {
         let mut win = Window::open_at(Mode::Light, height);
         win.shut_the_rail();
@@ -1077,6 +1111,169 @@ fn the_card_draws_over_the_hover_readout() {
              over it"
         );
     });
+}
+
+/// Every mark of the sample, where the hero's plot draws it in the window.
+fn marks_on_screen(win: &Window) -> Vec<egui::Pos2> {
+    let plot = win.hero_plot();
+    let scales = &win.app.chart_doc().composed.plots[0].scales;
+    let x = scales.get(Channel::X).expect("an x scale");
+    let y = scales.get(Channel::Y).expect("a y scale");
+    #[allow(clippy::cast_possible_truncation)]
+    sample_marks()
+        .into_iter()
+        .map(|(lon, lat)| {
+            egui::pos2(
+                plot.min.x + x.map_f64(lon) as f32,
+                plot.min.y + y.map_f64(lat) as f32,
+            )
+        })
+        .collect()
+}
+
+/// **A pointer at rest on the card reads no mark under it.** The pointer rests
+/// on a mark and the hero's readout is up; `e x` then hangs the card over that
+/// mark, and the readout comes down, since it would name a point the card
+/// hides beside the rows the analyst is choosing from.
+#[test]
+fn a_pointer_resting_on_the_card_raises_no_readout_of_the_mark_under_it() {
+    let covered = {
+        let mut win = Window::rail_shut(Mode::Light);
+        win.open_cell(egui::Key::X, "x");
+        win.card().rect.shrink(12.0)
+    };
+    let mut win = Window::rail_shut(Mode::Light);
+    let mark = marks_on_screen(&win)
+        .into_iter()
+        .find(|at| covered.contains(*at))
+        .expect("a mark of the sample lies where the x cell's card hangs");
+    win.point(mark);
+    assert!(
+        win.app.chart_doc().hover_readout.is_some(),
+        "the pointer at rest on the mark at {mark:?} raised no readout, so its absence under the \
+         card would say nothing"
+    );
+
+    win.open_cell(egui::Key::X, "x");
+    win.settle();
+    assert!(
+        win.card().rect.contains(mark),
+        "the card {:?} does not cover the pointer at {mark:?}",
+        win.card().rect
+    );
+    assert!(
+        win.app.chart_doc().hover_readout.is_none(),
+        "the chart read the mark under the card while the pointer rested on the card"
+    );
+
+    // Off the card again, the chart answers the pointer as before.
+    win.press(egui::Key::Escape);
+    win.settle();
+    assert!(win.app.shelf_card_drawn().is_none(), "Esc left the card");
+    win.point(mark + egui::vec2(1.0, 0.0));
+    win.point(mark);
+    assert!(
+        win.app.chart_doc().hover_readout.is_some(),
+        "with the card gone the mark at {mark:?} raises no readout"
+    );
+}
+
+fn wheel_up(by: f32) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, by),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    }
+}
+
+/// **A wheel turned over the card does not zoom the plot under it.** The same
+/// wheel over the bare plot does, which is what says the first half could fail.
+#[test]
+fn a_wheel_over_the_card_scrolls_no_plot_under_it() {
+    let mut win = Window::rail_shut(Mode::Light);
+    win.open_cell(egui::Key::X, "x");
+    let card = win.card().rect;
+    let over = card.intersect(win.hero_plot()).center();
+    assert!(
+        card.contains(over) && win.hero_plot().contains(over),
+        "the card {card:?} does not hang over the plot {:?}",
+        win.hero_plot()
+    );
+    win.point(over);
+    assert!(
+        !win.app.chart_doc().navigated(),
+        "the plot is zoomed or panned before the wheel turns"
+    );
+    win.run(vec![wheel_up(120.0)]);
+    win.settle();
+    assert!(
+        !win.app.chart_doc().navigated(),
+        "a wheel over the card zoomed the plot under it"
+    );
+
+    win.press(egui::Key::Escape);
+    win.settle();
+    assert!(win.app.shelf_card_drawn().is_none(), "Esc left the card");
+    win.point(over);
+    win.run(vec![wheel_up(120.0)]);
+    win.settle();
+    assert!(
+        win.app.chart_doc().navigated(),
+        "the same wheel over the bare plot zoomed nothing, so the card's half says nothing"
+    );
+}
+
+/// **A press on the card where it hangs past the chart's pane leaves the focus
+/// with the chart.** The colour cell is the band's last, so its card reaches
+/// over the pane beside the chart. A click on a row there keeps the column and
+/// neither the pane under it nor the split takes the focus.
+#[test]
+fn a_click_on_the_card_past_the_charts_pane_keeps_the_column_and_the_charts_focus() {
+    use brightfield_shell::node_activity::NodeActivity;
+    let mut win = Window::open(Mode::Light);
+    win.open_cell(egui::Key::C, "c");
+    assert_eq!(win.list_channel(), Some(ShelfChannel::Colour));
+    let card = win.card();
+    let pane = win
+        .app
+        .chart_doc()
+        .hero_pane
+        .expect("the hero's pane is drawn");
+    let row = card
+        .list
+        .rows
+        .iter()
+        .find(|r| !r.disabled)
+        .expect("the colour list has a column to keep")
+        .clone();
+    let at = egui::pos2(card.rect.right() - 12.0, row.rect.center().y);
+    assert!(
+        row.rect.contains(at) && !pane.contains(at),
+        "the row {:?} does not reach past the chart's pane {pane:?} at {at:?}, so the click \
+         below lands on no other pane",
+        row.rect
+    );
+    assert_eq!(win.app.focused_canvas_pane(), Some(NodeActivity::Chart));
+
+    win.click(at);
+
+    assert_eq!(
+        win.app.shelf_band().expect("band").channels().colour,
+        Binding::Column(row.column.clone()),
+        "the click on {} past the chart's pane did not keep it on colour",
+        row.column
+    );
+    assert_eq!(
+        win.app.focused_canvas_pane(),
+        Some(NodeActivity::Chart),
+        "the click on the card gave the split's focus to the pane under it"
+    );
+    assert_eq!(
+        win.app.focused_pane(),
+        Some(PaneKey::new(CHART)),
+        "the click on the card gave the window's focus to the pane under it"
+    );
 }
 
 /// The files that asked for a repaint in the pass before the last: egui
@@ -1241,7 +1438,7 @@ fn baseline_of(name: &str, mode: Mode, mut list: ColumnList) {
                 0.0,
                 chrome::colour(channel::tint(ShelfChannel::X, mode)),
             );
-            list.show_card(ui.ctx(), cell, mode);
+            list.show_card(ui.ctx(), cell, ui.ctx().content_rect(), mode);
         });
     harness.run();
     harness.snapshot_options(name, &gpu_jitter::options(SnapshotOptions::default(), 0));

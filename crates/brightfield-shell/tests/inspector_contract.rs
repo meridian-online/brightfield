@@ -589,19 +589,15 @@ fn read_columns(win: &mut OpWindow, table: &str) -> Vec<brightfield_shell::one_s
     }
 }
 
-/// Click the `grid` row under the asset row of `table`, putting its grid on
-/// the canvas, without waiting for anything to be read.
+/// Click the asset row of `table`, putting its grid on the canvas, without
+/// waiting for anything to be read.
 fn click_grid_of(win: &mut OpWindow, table: &str) {
     let rows = win.rows();
-    let at = rows
+    let asset = rows
         .iter()
-        .position(|row| row.role == SpineRole::Asset && row.label == table)
+        .find(|row| row.role == SpineRole::Asset && row.label == table)
         .unwrap_or_else(|| panic!("no asset row {table}: {:?}", win.spine_labels()));
-    let grid = rows
-        .get(at + 1)
-        .filter(|row| row.role == SpineRole::View && row.label == "grid")
-        .unwrap_or_else(|| panic!("no grid row under {table}: {:?}", win.spine_labels()));
-    win.click(grid.rect.center());
+    win.click(asset.rect.center());
 }
 
 /// Draw frames until the window draws `text`.
@@ -1346,5 +1342,279 @@ fn the_parameters_section_holds_the_sliders() {
         named(&win),
         open - 1,
         "folding Parameters left its slider drawn"
+    );
+}
+
+#[test]
+fn picking_a_step_unfolds_step_inspector_with_facts_and_clickable_pills() {
+    use crate::support::scenes;
+    use brightfield_shell::protocol::NodeView;
+    use brightfield_shell::window::{CanvasHolds, RightRailTab};
+
+    let manifest = "\
+name: prices
+engine: duckdb
+db: local.duckdb
+steps:
+  - name: load
+    description: Import raw prices from CSV
+    sql: models/load.sql
+    produces:
+      - prices
+  - name: bands
+    description: Group prices into summary bands
+    sql: models/bands.sql
+    produces:
+      - price_bands
+  - name: enrich
+    description: Fetch reference metadata
+    op: http_fetch@1
+    with:
+      url: https://example.org/data.csv
+      out: build/data.csv
+    depends_on:
+      - load
+";
+    let dir = tempfile::tempdir().expect("temp dir");
+    let data = dir.path().join("prices.csv");
+    std::fs::write(&data, "price,beds\n10,1\n20,2\n30,3\n").expect("write csv");
+    let mut boot = Boot::data_file(&data.to_string_lossy()).expect("open csv");
+    let models = [
+        (
+            "models/load.sql",
+            "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('./prices.csv');\n",
+        ),
+        (
+            "models/bands.sql",
+            "CREATE OR REPLACE TABLE price_bands AS SELECT 'low' AS band, count(*) AS total FROM prices;\n",
+        ),
+    ];
+    let mut inputs = brightfield_shell::protocol::load_protocol_str(manifest, &models)
+        .expect("load step inspector manifest");
+    let table = boot.protocol.table.clone().expect("held table");
+    assert_eq!(table, scenes::TWO_TABLES_OPENED);
+    inputs.hold_table(table);
+    inputs.columns = std::mem::take(&mut boot.protocol.columns);
+    inputs.tiles = std::mem::take(&mut boot.protocol.tiles);
+    inputs.source = boot.protocol.source.take();
+    boot.protocol = inputs;
+    let mut win = scenes::Window::open(boot);
+    // Open Inspector rail and collapse Step explicitly so picking must unfold it.
+    win.expand_spine();
+    if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.press("cmd-alt-b");
+    }
+    win.app.set_right_rail_tab(RightRailTab::Inspector);
+    win.settle();
+    assert!(
+        !win.app.inspector_sections().is_empty(),
+        "Inspector should draw sections on a Chart canvas"
+    );
+    win.app.toggle_inspector_section(Section::Step);
+    win.settle();
+    // Toggle Reads back open so chart sections above Step are open before picking.
+    if win
+        .app
+        .inspector_sections()
+        .iter()
+        .any(|(s, o)| *s == Section::Reads && !*o)
+    {
+        win.app.toggle_inspector_section(Section::Reads);
+        win.settle();
+    }
+    assert!(
+        win.app
+            .inspector_sections()
+            .iter()
+            .any(|(s, o)| *s == Section::Step && !*o),
+        "Section::Step starts collapsed before picking"
+    );
+
+    // 1. Switch to Graph so StepsSheet draws, press `j` to pick `bands`:
+    // Step must unfold and close the chart sections above it in inspector_open
+    // so even returning to the Chart canvas keeps Section::Step unfolded.
+    assert!(win.graph_to_canvas(), "graph came to canvas");
+    win.app.open_queue().ask_verb("open-steps-sheet");
+    win.settle();
+    win.press("j");
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("bands")
+    );
+    assert_eq!(
+        win.app
+            .inspector_sections()
+            .iter()
+            .find(|(s, _)| *s == Section::Step),
+        Some(&(Section::Step, true)),
+        "picking via StepsSheet j must unfold Section::Step: {:?}",
+        win.app.inspector_sections()
+    );
+    // Return to Chart canvas via graph chip while keeping Pick::Step("bands"):
+    // Section::Step must still be unfolded over the Chart canvas.
+    assert!(win.graph_to_canvas(), "returned to Chart canvas");
+    assert_eq!(
+        win.app
+            .inspector_sections()
+            .iter()
+            .find(|(s, _)| *s == Section::Step),
+        Some(&(Section::Step, true)),
+        "Section::Step must stay unfolded over Chart canvas after StepsSheet pick: {:?}",
+        win.app.inspector_sections()
+    );
+    win.app.open_queue().ask_verb("open-steps-sheet");
+    win.settle();
+
+    // 2. Click a List step row (`bands`): opens Step canvas and draws full StepFacts.
+    let bands_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .cloned()
+        .expect("bands step row");
+    win.click(bands_row.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Step {
+            step: "bands".to_string()
+        }
+    );
+    assert_eq!(
+        win.app.inspector_sections(),
+        vec![(Section::Step, true)],
+        "Step canvas hides chart/column sections and unfolds Step"
+    );
+
+    let inspector_rect = win
+        .app
+        .region_rect(INSPECTOR_RAIL)
+        .expect("inspector rail rect");
+    let inspector_texts: Vec<String> = win
+        .drawn
+        .iter()
+        .filter(|(rect, _)| inspector_rect.contains(rect.center()))
+        .map(|(_, text)| text.clone())
+        .collect();
+    for want in [
+        "bands",
+        "WHY",
+        "Group prices into summary bands",
+        "models/bands.sql",
+        "READS",
+        "prices",
+        "WRITES",
+        "price_bands",
+    ] {
+        assert!(
+            inspector_texts.iter().any(|t| t == want),
+            "missing {want:?} in Inspector Step facts: {inspector_texts:?}"
+        );
+    }
+    for forbid in [
+        "Nothing selected",
+        "ADDRESS",
+        "SQL model",
+        "press y to copy",
+    ] {
+        assert!(
+            inspector_texts.iter().all(|t| !t.contains(forbid)),
+            "forbidden text {forbid:?} appeared in Inspector Step facts: {inspector_texts:?}"
+        );
+    }
+
+    // 3. Collapse Section::Step and step several frames: must stay collapsed.
+    win.app.toggle_inspector_section(Section::Step);
+    for _ in 0..5 {
+        win.settle();
+    }
+    assert_eq!(
+        win.app.inspector_sections(),
+        vec![(Section::Step, false)],
+        "collapsed Section::Step must stay collapsed across repaints"
+    );
+
+    // 4. Pick another step (`enrich`, an op: step): unfolds Step and shows op@version.
+    let enrich_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "enrich")
+        .cloned()
+        .expect("enrich step row");
+    win.click(enrich_row.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.inspector_sections(),
+        vec![(Section::Step, true)],
+        "picking another step must unfold Section::Step again"
+    );
+    let enrich_texts: Vec<String> = win
+        .drawn
+        .iter()
+        .filter(|(rect, _)| inspector_rect.contains(rect.center()))
+        .map(|(_, text)| text.clone())
+        .collect();
+    assert!(
+        enrich_texts.iter().any(|t| t == "http_fetch@1"),
+        "op step transform must show op@version: {enrich_texts:?}"
+    );
+
+    // 5. Switch to Graph canvas, move to a node with a producing step via `j`,
+    // collapse Step, press `s`: stays on Graph and unfolds Step.
+    assert!(win.graph_to_canvas(), "graph came to canvas");
+    win.press("j");
+    win.settle();
+    let picked_node = win
+        .app
+        .protocol_model()
+        .selected()
+        .cloned()
+        .expect("a node is selected on Graph");
+    let expected_step = win
+        .app
+        .protocol_model()
+        .node_step(&picked_node)
+        .expect("selected node has a producing step")
+        .to_string();
+    win.app.toggle_inspector_section(Section::Step);
+    win.settle();
+    assert_eq!(win.app.inspector_sections(), vec![(Section::Step, false)]);
+    win.press("s");
+    win.settle();
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some(expected_step.as_str())
+    );
+    assert_eq!(win.app.inspector_sections(), vec![(Section::Step, true)]);
+
+    // 6. Pick `bands` again and click the `price_bands` Writes pill in Inspector:
+    // switches canvas to its Grid.
+    let bands_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .cloned()
+        .expect("bands step row");
+    win.click(bands_row.rect.center());
+    win.settle();
+    let pill_rect = win
+        .drawn
+        .iter()
+        .find(|(rect, text)| inspector_rect.contains(rect.center()) && text == "price_bands")
+        .map(|(rect, _)| *rect)
+        .expect("Writes pill for price_bands drawn in Inspector");
+    win.click(pill_rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::View {
+            node: scenes::TWO_TABLES_BANDS.to_string(),
+            view: NodeView::Grid,
+        }
     );
 }

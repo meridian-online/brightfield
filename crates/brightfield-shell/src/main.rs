@@ -187,8 +187,11 @@ Protocol must have run):
                                   provenance (default: <PROTOCOL>/report.pdf;
                                   --allow-failed-guards exports despite failed
                                   premise checks).
-  export-png                      One panel as a PNG (default:
-                                  <PROTOCOL>/exports/<panel>.png, at --scale 2).
+  export-png                      One chart, dashboard or panel as a PNG
+                                  (<PANEL> may also be charts/x or
+                                  dashboards/x, and a bare x is looked for in
+                                  all three folders; default:
+                                  <PROTOCOL>/exports/<x>.png, at --scale 2).
   export-data                     The rows a panel reads from the database, one
                                   file per table (default:
                                   <PROTOCOL>/exports/<table>.csv). --out is a

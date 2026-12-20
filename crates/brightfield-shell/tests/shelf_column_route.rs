@@ -17,6 +17,7 @@ use crate::support::agent_protocol;
 
 use crate::support::harness::{button, key_down};
 use brightfield_keys::{registry, VerbStatus};
+use brightfield_protocol::graph::AssetId;
 use brightfield_protocol::layout::Flow;
 use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;
@@ -257,6 +258,28 @@ impl Window {
             .find(|r| r.role == SpineRole::Asset && r.label == label)
             .unwrap_or_else(|| panic!("the spine drew no asset row {label}"))
             .clone()
+    }
+
+    /// Click the source file's spine row, which puts the Outline's cursor on
+    /// a spine row and leaves the dashboard on the canvas with its band. A
+    /// click on the table's row opens the table's grid in its place, and a
+    /// `z` put with no band drawn is dropped whatever the cursor holds, so a
+    /// test of the cursor must keep the band. Returns the file's id.
+    fn click_source_row(&mut self) -> AssetId {
+        let source = self
+            .app
+            .protocol_model()
+            .outline()
+            .into_iter()
+            .find(|r| r.id.starts_with("file."))
+            .expect("the outline lists the source file");
+        let row = self.spine_row(&source.label);
+        self.click(row.name_rect.center());
+        assert!(
+            self.app.shelf_drawn().is_some(),
+            "a click on the source file's spine row took the band off the canvas"
+        );
+        source.id
     }
 
     /// Select `column` on the dashboard, as a press on its plot selects it,
@@ -566,33 +589,20 @@ fn z_a_on_a_spine_row_still_folds_and_unfolds() {
     );
 }
 
-/// **AC3.** `z c` on a spine row changes nothing, with a column selected
-/// before the spine row was: the column stays highlighted, the Outline's
-/// cursor is on the spine row, and neither the chart nor the title moves.
+/// **`z c` on a spine row changes nothing**, with a column selected before
+/// the spine row was: the column stays highlighted, the Outline's cursor is on
+/// the spine row, and neither the chart nor the title moves. The spine row is
+/// the source file's, so the band stands and the put is refused for the
+/// cursor, not for a canvas with no band.
 #[test]
 fn z_c_on_a_spine_row_changes_nothing() {
     let mut win = Window::fixture();
     win.select_in_outline(VALUE);
-    let table = win
-        .app
-        .protocol_model()
-        .table()
-        .cloned()
-        .expect("the sample's Protocol holds a table");
-    let label = win
-        .app
-        .protocol_model()
-        .outline()
-        .into_iter()
-        .find(|r| r.id == table)
-        .expect("the outline lists the table")
-        .label;
-    let row = win.spine_row(&label);
-    win.click(row.name_rect.center());
+    let source = win.click_source_row();
     assert_eq!(
         win.app.protocol_model().selected(),
-        Some(&table),
-        "the click did not select the table's spine row"
+        Some(&source),
+        "the click did not select the source file's spine row"
     );
     assert_eq!(
         win.app.protocol_model().selected_column(),
@@ -1218,11 +1228,12 @@ fn a_modified_c_after_a_z_puts_nothing() {
 }
 
 /// **A column selected on the dashboard is the one under the Outline's
-/// cursor.** With the cursor on a spine row, selecting `median_income` on the
-/// dashboard (the chart document's own selection, which a press on its tile
-/// ends in) puts the cursor on `median_income`'s row, and a `z c` from the
-/// Outline then keeps that column on colour: the chord acts on the column the
-/// dashboard chose, not on the one the cursor held before.
+/// cursor.** With the cursor on a spine row (the source file's, so the band
+/// stands), selecting `median_income` on the dashboard (the chart document's
+/// own selection, which a press on its tile ends in) puts the cursor on
+/// `median_income`'s row, and a `z c` from the Outline then keeps that column
+/// on colour: the chord acts on the column the dashboard chose, not on the one
+/// the cursor held before.
 #[test]
 fn a_column_selected_on_the_dashboard_moves_the_outlines_cursor_to_its_row() {
     let mut win = Window::fixture();
@@ -1235,26 +1246,11 @@ fn a_column_selected_on_the_dashboard_moves_the_outlines_cursor_to_its_row() {
         Some(VALUE),
         "selecting {VALUE} left the dashboard's selection elsewhere"
     );
-    let table = win
-        .app
-        .protocol_model()
-        .table()
-        .cloned()
-        .expect("the sample's Protocol holds a table");
-    let label = win
-        .app
-        .protocol_model()
-        .outline()
-        .into_iter()
-        .find(|r| r.id == table)
-        .expect("the outline lists the table")
-        .label;
-    let row = win.spine_row(&label);
-    win.click(row.name_rect.center());
+    win.click_source_row();
     assert_eq!(
         win.app.protocol_model().outline_column(),
         None,
-        "the cursor is still on a column's row after a click on the table's spine row"
+        "the cursor is still on a column's row after a click on the source file's spine row"
     );
 
     win.app.chart_doc_mut().select_column(INCOME);

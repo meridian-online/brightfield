@@ -696,14 +696,17 @@ pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
                     .difference(&collector.ctes)
                     .cloned()
                     .collect();
+                let mut changed = BTreeSet::new();
                 if let Some(p) = &produced {
-                    consumed_relations.remove(p);
+                    if consumed_relations.remove(p) {
+                        changed.insert(p.clone());
+                    }
                 }
                 let (ctes, main_reads) = view.map_or_else(Default::default, |v| (v.ctes, v.main));
                 out.push(StatementAssets::Parsed {
                     index,
                     produced,
-                    changed: BTreeSet::new(),
+                    changed,
                     consumed_relations,
                     consumed_files: collector.files,
                     ctes,
@@ -740,13 +743,16 @@ pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
                             consumed_files.extend(reads.files.iter().cloned());
                         }
                     }
+                    let mut changed = BTreeSet::new();
                     if let Some(p) = &view.produced {
-                        consumed_relations.remove(p);
+                        if consumed_relations.remove(p) {
+                            changed.insert(p.clone());
+                        }
                     }
                     out.push(StatementAssets::Parsed {
                         index,
                         produced: view.produced,
-                        changed: BTreeSet::new(),
+                        changed,
                         consumed_relations,
                         consumed_files,
                         ctes: view.ctes,

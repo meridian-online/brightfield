@@ -23,8 +23,9 @@ The same binary exports a Protocol with no window, for an agent or a script. Eac
 # The Protocol's bound report (report.md or manifest report:) as a PDF, with inline values, tables, charts and provenance
 brightfield export-pdf path/to/protocol
 
-# One panel as a PNG, drawn as the window draws it
-brightfield export-png path/to/protocol <panel>
+# One chart, dashboard or panel as a PNG, drawn as the window draws it
+# (a bare name is looked for in charts/, dashboards/ and panels/; charts/<name> names one folder)
+brightfield export-png path/to/protocol <name>
 
 # The rows a panel reads from the Protocol's database, as CSV or Parquet
 brightfield export-data path/to/protocol <panel> --format parquet
