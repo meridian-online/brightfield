@@ -120,6 +120,19 @@ pub(crate) fn first_error_line(log: &str) -> &str {
         .unwrap_or("it printed nothing")
 }
 
+/// [`first_error_line`] as a toast says it after words of its own ("The run of sales failed:"):
+/// without an `error:` label at its front, which after those words says the same thing twice
+/// (`a_toast_quotes_the_error_line_without_its_label`).
+pub(crate) fn error_words(log: &str) -> &str {
+    let line = first_error_line(log);
+    let unlabelled = line
+        .get(.."error:".len())
+        .filter(|label| label.eq_ignore_ascii_case("error:"))
+        .map(|label| line[label.len()..].trim_start())
+        .filter(|rest| !rest.is_empty());
+    unlabelled.unwrap_or(line)
+}
+
 /// The index, among `log`'s lines, of the line [`first_error_line`] quotes, when one carries
 /// `error:` as a word.
 fn error_line_index(log: &str) -> Option<usize> {
@@ -158,9 +171,10 @@ const FAILURE_LINE_CHARS: usize = 120;
 
 /// What a failed run's banner says of its `log`, in two lines at most, each cut to
 /// [`FAILURE_LINE_CHARS`] characters, so a long log makes no banner taller than the window: the
-/// line that names the failed step, when one is above the error, then the line
-/// [`first_error_line`] picks. A log whose error stands alone, as a Protocol file arc will not
-/// read does, gives the `cause:` line under it second. With `run_log_key`, the keystroke that
+/// line [`first_error_line`] picks, under the line that names the failed step when one is above
+/// it. When that line is arc's verdict with a `cause:` line straight under it, the cause is the
+/// second line and the step line is left out, since the verdict names the step
+/// (`a_cause_that_does_not_say_error_is_still_quoted`). With `run_log_key`, the keystroke that
 /// opens the console, a last line points to the Run log; a view that cannot open the Run log
 /// passes `None`, and is given no such line.
 pub(crate) fn summarise_run_failure(log: &str, run_log_key: Option<&str>) -> String {
@@ -176,11 +190,13 @@ pub(crate) fn summarise_run_failure(log: &str, run_log_key: Option<&str>) -> Str
                 .get(at + 1)
                 .map(|line| line.trim())
                 .filter(|line| line.starts_with("cause:"));
-            quoted.extend(step.map(|line| line.trim()));
-            quoted.push(without_cause_label(lines[at]));
-            if quoted.len() == 1 {
-                quoted.extend(cause);
+            // arc's verdict names the failed step, so with a cause under it the step line is
+            // the one left out.
+            if cause.is_none() {
+                quoted.extend(step.map(|line| line.trim()));
             }
+            quoted.push(without_cause_label(lines[at]));
+            quoted.extend(cause);
         }
         None => quoted.push(first_error_line(log)),
     }
@@ -1288,7 +1304,7 @@ impl MeridianApp {
 #[cfg(test)]
 mod tests {
     use super::classify_protocol_run_outcome;
-    use super::{first_error_line, summarise_run_failure};
+    use super::{error_words, first_error_line, summarise_run_failure};
 
     /// What arc 0.3 printed for a run whose second step read a column its table lacks: the step
     /// that passed is named `error_rates`, DuckDB's error is printed as the step fails, and arc
@@ -1393,12 +1409,47 @@ mod tests {
             "Error: failed to parse arcform.yaml\n\
              Cause: steps[0]: missing field `name` at line 4 column 5"
         );
-        // A step whose file is missing is named by the line above arc's verdict.
+        // A step whose file is missing: the verdict names the step and the cause names the file.
         let log = "     Failed error_rates\n\nAsset graph (0 nodes):\n\
                    error: step 'error_rates': sql file not found\n  cause: /p/models/missing.sql\n";
         assert_eq!(
             summarise_run_failure(log, None),
-            "Failed error_rates\nError: step 'error_rates': sql file not found"
+            "Error: step 'error_rates': sql file not found\nCause: /p/models/missing.sql"
+        );
+    }
+
+    #[test]
+    fn a_toast_quotes_the_error_line_without_its_label() {
+        assert_eq!(
+            error_words("error: step 'build_sales' failed (exit code 1)\n"),
+            "step 'build_sales' failed (exit code 1)"
+        );
+        assert_eq!(
+            error_words("Error: Binder Error: column \"rev\" not found\n"),
+            "Binder Error: column \"rev\" not found"
+        );
+        assert_eq!(
+            error_words(SQL_STEP_FAILED),
+            "Binder Error: Referenced column \"rev\" not found in FROM clause!"
+        );
+        assert_eq!(error_words("error:\n"), "error:");
+        assert_eq!(error_words(""), "it printed nothing");
+    }
+
+    #[test]
+    fn a_cause_that_does_not_say_error_is_still_quoted() {
+        let log = "     Failed fetch_rates in 310ms\n\nAsset graph (1 node):\n\
+                   error: step 'fetch_rates' failed (exit code 1)\n  \
+                   cause: HTTP 404 Not Found for https://example.org/rates.csv\n";
+        assert_eq!(
+            summarise_run_failure(log, None),
+            "Error: step 'fetch_rates' failed (exit code 1)\n\
+             Cause: HTTP 404 Not Found for https://example.org/rates.csv"
+        );
+        // A toast has one line, and takes the verdict, which names the step.
+        assert_eq!(
+            first_error_line(log),
+            "error: step 'fetch_rates' failed (exit code 1)"
         );
     }
 

@@ -502,7 +502,7 @@ steps:
     );
     assert_eq!(
         sentence(&unref_beyond),
-        "The secret blob needs the DuckDB extension azure, which this edition can't load."
+        "The secret blob needs the DuckDB extension azure, which this edition cannot load."
     );
 }
 
@@ -606,7 +606,7 @@ steps:
     );
     assert_eq!(
         sentence(&unref_pg_beyond),
-        "The connection app_db needs the DuckDB extension postgres, which this edition can't load."
+        "The connection app_db needs the DuckDB extension postgres, which this edition cannot load."
     );
 
     let engine_pg_dir = tmp.path().join("engine_postgres");

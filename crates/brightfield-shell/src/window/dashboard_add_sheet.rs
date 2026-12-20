@@ -164,7 +164,7 @@ impl MeridianApp {
         if let Some(why) = added.history_warning {
             self.toasts.push(Toast::new(
                 Severity::Warning,
-                format!("{chart} was added to {name}, but its versions were not recorded: {why}"),
+                format!("Added {chart} to {name}, but could not record a version: {why}"),
             ));
         }
         ctx.request_repaint();

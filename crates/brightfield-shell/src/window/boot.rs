@@ -1402,7 +1402,8 @@ impl Boot {
                 ..boot
             });
         }
-        let text = std::fs::read_to_string(spec).map_err(|e| format!("read {spec}: {e}"))?;
+        let text =
+            std::fs::read_to_string(spec).map_err(|e| format!("Could not read {spec}: {e}"))?;
         // A Protocol whose single step is a local read of a data file this
         // build opens is opened AS that data file — the file is profiled, the
         // dashboard is generated over it and the spec is re-derived, exactly as
@@ -1737,8 +1738,9 @@ impl Boot {
                         return Ok(Vec::new());
                     }
                     let chart_rows_dir = copy.path().join("chart-rows");
-                    std::fs::create_dir_all(&chart_rows_dir)
-                        .map_err(|e| format!("could not make {}: {e}", chart_rows_dir.display()))?;
+                    std::fs::create_dir_all(&chart_rows_dir).map_err(|e| {
+                        format!("could not create {}: {e}", chart_rows_dir.display())
+                    })?;
                     match crate::node_rows::rows_from_run_verbatim(
                         dir,
                         others,
@@ -1748,10 +1750,7 @@ impl Boot {
                         crate::node_rows::NodeRows::Ready { tables, .. } => Ok(tables),
                         crate::node_rows::NodeRows::NotReached { tables, reasons } => {
                             Err(reasons.into_values().next().unwrap_or_else(|| {
-                                format!(
-                                    "no run of the Protocol has made {} yet: run it first",
-                                    tables.join(" or ")
-                                )
+                                format!("run the Protocol first to create {}", tables.join(" or "))
                             }))
                         }
                     }

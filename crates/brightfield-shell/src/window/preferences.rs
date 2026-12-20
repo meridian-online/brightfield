@@ -464,7 +464,8 @@ impl MeridianApp {
         if self.default_app_asking.is_some() {
             self.toasts.push(Toast::new(
                 Severity::Info,
-                "macOS is still asking about the last request to make Brightfield the default",
+                "macOS is still asking about your last request to make Brightfield the default. \
+                 Answer that first.",
             ));
             ctx.request_repaint();
             return;

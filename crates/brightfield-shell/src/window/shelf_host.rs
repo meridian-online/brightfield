@@ -1388,9 +1388,7 @@ impl MeridianApp {
                             Ok(rows) => match rows.into_iter().next() {
                                 Some((_, path)) => profile_layer_file(&label, &path)
                                     .map(|profiles| (path, profiles)),
-                                None => Err(format!(
-                                    "no run of the Protocol has made {label} yet: run it first"
-                                )),
+                                None => Err(format!("run the Protocol first to create {label}")),
                             },
                             Err(e)
                                 if label.eq_ignore_ascii_case(crate::boundaries::COUNTRIES)

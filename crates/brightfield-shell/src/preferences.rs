@@ -217,18 +217,12 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
     }
     if let Some(offer) = &sheet.offer {
         ui.add_space(gap);
-        let what = if offer.count == 1 {
-            "the Protocol".to_string()
-        } else {
-            format!("the {} Protocols", offer.count)
-        };
         let font = egui::TextStyle::Body.resolve(ui.style());
         let room = ui.available_width() * 0.4;
-        ui.label(format!(
-            "Move {what} in {} to {}? Each moves as Location moves one, and the move stops at the \
-             first that cannot.",
-            elide_path(ui, &offer.from, &font, room),
-            elide_path(ui, &offer.to, &font, room)
+        ui.label(move_offer_question(
+            offer.count,
+            &elide_path(ui, &offer.from, &font, room),
+            &elide_path(ui, &offer.to, &font, room),
         ))
         .on_hover_text(format!(
             "{} to {}",
@@ -411,4 +405,37 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
             });
     }
     action
+}
+
+/// What the sheet asks once a new Protocols folder is chosen and the old one holds `count`
+/// Protocols: whether to move them from `from` to `to`, and for more than one, how the move goes.
+#[must_use]
+pub fn move_offer_question(count: usize, from: &str, to: &str) -> String {
+    if count == 1 {
+        format!("Move the Protocol in {from} to {to}?")
+    } else {
+        format!(
+            "Move the {count} Protocols in {from} to {to}? Brightfield will move each Protocol \
+             one by one and stop if a folder cannot be moved."
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_offer_question;
+
+    /// One Protocol is asked about on its own, and several with how the move goes.
+    #[test]
+    fn the_move_offer_says_how_several_protocols_move() {
+        assert_eq!(
+            move_offer_question(1, "~/Old", "~/New"),
+            "Move the Protocol in ~/Old to ~/New?"
+        );
+        assert_eq!(
+            move_offer_question(3, "~/Old", "~/New"),
+            "Move the 3 Protocols in ~/Old to ~/New? Brightfield will move each Protocol one by \
+             one and stop if a folder cannot be moved."
+        );
+    }
 }

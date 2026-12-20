@@ -133,7 +133,7 @@ impl MeridianApp {
                     self.toasts.push(Toast::new(
                         Severity::Warning,
                         format!(
-                            "{name} was renamed, but not every dashboard follows: {}",
+                            "Renamed to {name}, but could not update every dashboard: {}",
                             renamed.unfollowed.join(" ")
                         ),
                     ));
@@ -141,9 +141,7 @@ impl MeridianApp {
                 if let Some(why) = renamed.history_warning {
                     self.toasts.push(Toast::new(
                         Severity::Warning,
-                        format!(
-                            "{name} was renamed, but its version history could not be moved: {why}"
-                        ),
+                        format!("Renamed to {name}, but could not move its version history: {why}"),
                     ));
                 }
                 name

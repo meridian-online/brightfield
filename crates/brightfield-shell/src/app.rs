@@ -181,6 +181,31 @@ pub fn banner_error(error: &str) -> String {
     format!("{}\u{2026}", cut.trim_end())
 }
 
+/// **A reason as a sentence of its own**: `why` trimmed, opening with a capital and ending with
+/// a full stop when it does not already end in one, a question mark or an exclamation mark. A
+/// first word that is a file's name or a path (it holds a `.`, `/`, `\` or `_`) keeps its case.
+/// A notice that says more after a reason passes it through this, so a reason given with or
+/// without its full stop reads the same
+/// (`the_close_question_says_why_nothing_was_kept_as_its_own_sentence`).
+#[must_use]
+pub fn ended_as_a_sentence(why: &str) -> String {
+    let why = why.trim();
+    let first_word = why.split_whitespace().next().unwrap_or_default();
+    let named = first_word
+        .trim_end_matches(['.', ':', ','])
+        .contains(['.', '/', '\\', '_']);
+    let mut chars = why.chars();
+    let mut said: String = match chars.next() {
+        Some(first) if !named => first.to_uppercase().chain(chars).collect(),
+        Some(first) => std::iter::once(first).chain(chars).collect(),
+        None => String::new(),
+    };
+    if !said.is_empty() && !said.ends_with(['.', '?', '!']) {
+        said.push('.');
+    }
+    said
+}
+
 /// How a document's picture was chosen, when **one chart kind** chose the whole
 /// of it.
 ///

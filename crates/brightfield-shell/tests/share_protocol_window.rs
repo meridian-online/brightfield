@@ -258,8 +258,8 @@ fn a_too_large_file_shows_the_callout_and_save_names_it() {
         "expected warning callout naming ledger.csv in:\n{text}"
     );
     assert!(
-        text.contains("different Protocol"),
-        "expected explanation about a different Protocol in:\n{text}"
+        text.contains("so the recipient's copy could not read it"),
+        "expected explanation that the recipient's copy could not read the file in:\n{text}"
     );
     assert!(
         text.contains("storage both of you can read (https, S3)"),

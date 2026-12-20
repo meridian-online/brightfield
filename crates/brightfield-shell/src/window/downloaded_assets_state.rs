@@ -505,7 +505,7 @@ impl MeridianApp {
                     } else {
                         self.toasts.push(Toast::new(
                             Severity::Warning,
-                            format!("Asset action failed: {err}"),
+                            format!("Could not update downloaded assets: {err}"),
                         ));
                     }
                 }

@@ -155,6 +155,15 @@ pub const KEPT_WHILE_CLOSING_BANNER: &str = "kept-while-closing";
 /// What it says when the unsaved work was kept as a version.
 pub const KEPT_WHILE_CLOSING_TITLE: &str = "The unsaved work was kept as a version";
 
+/// The Save command as a notice names it, given the registry keystroke bound to it: `Save (⌘S)`
+/// with the key as a keycap draws it on this host, or `Save` alone with no key bound.
+fn save_words_for(binding: Option<&'static str>) -> String {
+    match binding {
+        Some(keys) => format!("Save ({})", crate::inspector::key_label(keys)),
+        None => "Save".to_string(),
+    }
+}
+
 impl MeridianApp {
     /// **Read a close request and answer it with the front door**, asking the
     /// close question first over a window that carries the unsaved mark.
@@ -1014,6 +1023,13 @@ impl MeridianApp {
         self.charts.doc.has_unsaved_work() || self.editor_unsaved()
     }
 
+    /// The Save command as a notice names it: `Save (⌘S)`, with the registry's `save-protocol`
+    /// keystroke as a keycap draws it on this host, or `Save` alone when the registry binds no
+    /// key to it.
+    pub(super) fn save_words(&self) -> String {
+        save_words_for(self.save_binding)
+    }
+
     /// **Say that a move inside the window was refused** because Versions
     /// could not keep the unsaved work it would drop, `why` being the store's
     /// reason: the one banner switching views, leaving a draft and New chart
@@ -1026,7 +1042,9 @@ impl MeridianApp {
                 "Could not keep unsaved edits in Versions",
             )
             .body(format!(
-                "{why} Save with Cmd+S or Step back before switching."
+                "{} {} or Step back before switching.",
+                crate::app::ended_as_a_sentence(why),
+                self.save_words()
             )),
         );
     }
@@ -1257,10 +1275,11 @@ impl MeridianApp {
         let id = NotificationId::new(MENU_QUIT_UNROUTED_BANNER);
         if unrouted {
             self.notifications.raise(
-                Notification::new(id, Severity::Warning, MENU_QUIT_UNROUTED_TITLE).body(
-                    "Quit from the menu, or Cmd+Q, may close Brightfield without asking about \
-                     unsaved work. Save with Cmd+S before you quit.",
-                ),
+                Notification::new(id, Severity::Warning, MENU_QUIT_UNROUTED_TITLE).body(format!(
+                    "Quit from the menu may close Brightfield without asking about unsaved \
+                     work. {} before you quit.",
+                    self.save_words()
+                )),
             );
         } else {
             self.notifications.dismiss(id);
@@ -1282,5 +1301,25 @@ impl MeridianApp {
             *editor = Box::new(crate::editor::EditorPane::new());
         }
         self.charts.doc.set_editor_buffer(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::save_words_for;
+
+    /// A notice names Save with the key this host draws for it, in place of a Mac's key spelt
+    /// out for every platform.
+    #[test]
+    fn a_notice_names_save_with_the_hosts_key() {
+        assert_eq!(save_words_for(None), "Save");
+        let said = save_words_for(Some("cmd-s"));
+        assert_eq!(
+            said,
+            format!("Save ({})", crate::inspector::key_label("cmd-s"))
+        );
+        assert!(!said.contains("Cmd+S"), "{said}");
+        #[cfg(target_os = "macos")]
+        assert_eq!(said, "Save (\u{2318}S)");
     }
 }

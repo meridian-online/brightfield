@@ -838,7 +838,7 @@ fn clicking_a_broken_saved_chart_says_why_once_and_stays_on_the_held_view() {
     assert!(
         win.drawn
             .iter()
-            .any(|(_, text)| text.contains("broken could not be drawn")),
+            .any(|(_, text)| text.contains("Could not display broken")),
         "expected error toast text, drew: {:?}",
         win.drawn.iter().map(|(_, t)| t).collect::<Vec<_>>()
     );

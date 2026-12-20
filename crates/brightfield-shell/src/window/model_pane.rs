@@ -13,9 +13,8 @@ use crate::design::Mode;
 use crate::protocol::{ProtocolDoc, ProtocolModel, SpineRole};
 
 use super::{
-    agent_protocol_inputs, consume_token, declared_sentence, display_name, first_error_line,
-    navigator_panel, rail_collapse, remembered_id, Boot, MeridianApp, Overlay,
-    ProtocolOpenTelemetry,
+    agent_protocol_inputs, consume_token, declared_sentence, display_name, navigator_panel,
+    rail_collapse, remembered_id, Boot, MeridianApp, Overlay, ProtocolOpenTelemetry,
 };
 
 /// The model pane's document and its live item, while the window holds an own-files Protocol.
@@ -1009,7 +1008,7 @@ impl MeridianApp {
                     .find(|r| r.name == *rel_name)
                     .cloned()
                 {
-                    None => Err(format!("the model has no join named {rel_name}")),
+                    None => Err(format!("The model has no join named {rel_name}.")),
                     Some(rel) => {
                         let existing_step_in_manifest =
                             rel.meta.materialised_step.as_deref().and_then(|s| {
@@ -1240,7 +1239,9 @@ impl MeridianApp {
                         "Could not keep unsaved edits in Versions",
                     )
                     .body(format!(
-                        "{why} Save with Cmd+S or Step back before returning to the model."
+                        "{} {} or Step back before returning to the model.",
+                        crate::app::ended_as_a_sentence(&why),
+                        self.save_words()
                     )),
                 );
                 return false;
@@ -1327,7 +1328,7 @@ impl MeridianApp {
                 Severity::Error,
                 format!(
                     "The run of {name} failed: {}",
-                    first_error_line(&finished.log)
+                    super::error_words(&finished.log)
                 ),
             )
         };

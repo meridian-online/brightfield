@@ -1035,7 +1035,7 @@ fn a_greyed_run_over_panels_beyond_this_brightfield_names_the_step() {
             .and_then(brightfield_keys::Availability::missing),
         Some(
             "This Protocol is restricted: step geocode_places uses the operator geocode@1, which \
-             this Brightfield does not know, though a newer one may."
+             this version of Brightfield does not know."
         ),
     );
 }

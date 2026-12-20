@@ -868,9 +868,11 @@ fn a_chart_that_cannot_be_kept_keeps_the_window_open_and_the_answer_again_closes
             );
         }
         let said = format!(
-            "The chart could not be kept as a version: {why}. \
-             Close without saving again to close with nothing kept."
+            "The chart could not be kept as a version. {} Close without saving again to close \
+             with nothing kept.",
+            brightfield_shell::app::ended_as_a_sentence(&why)
         );
+        assert!(!said.contains(".."), "{tag}: {said:?}");
         assert!(s.drew(&said), "{tag}: the question does not say {said:?}");
 
         s.answer("Close without saving");

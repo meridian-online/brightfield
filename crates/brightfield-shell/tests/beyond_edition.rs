@@ -87,7 +87,7 @@ fn a_command_step_is_beyond_the_managed_edition() {
     );
     assert_eq!(
         sentence(&b),
-        "Step clean runs uv, which this edition can't run."
+        "Step clean runs uv, which this edition cannot run."
     );
 }
 
@@ -138,8 +138,8 @@ fn an_unbundled_extension_is_beyond_it() {
     assert_eq!(b.reason, Reason::Install("h3".into()));
     assert_eq!(
         sentence(&b),
-        "Step cells installs the DuckDB extension h3, and this edition installs no extensions: it \
-         runs only the ones built into it."
+        "Step cells installs the DuckDB extension h3. This edition runs only the extensions built \
+         into it."
     );
 }
 
@@ -157,7 +157,7 @@ fn an_unbundled_extension_loaded_without_an_install_is_beyond_it() {
     assert_eq!(b.reason, Reason::Extension("h3".into()));
     assert_eq!(
         sentence(&b),
-        "Step cells loads the DuckDB extension h3, which this edition can't load."
+        "Step cells loads the DuckDB extension h3, which this edition cannot load."
     );
 }
 
@@ -227,8 +227,7 @@ fn installing_a_built_in_from_core_is_runnable_while_force_other_repos_and_updat
     assert_eq!(b.reason, Reason::UpdateExtensions);
     assert_eq!(
         sentence(&b),
-        "Step cells updates DuckDB extensions, and this edition installs no extensions: it runs \
-         only the ones built into it."
+        "Step cells updates DuckDB extensions. This edition runs only the extensions built into it."
     );
     assert_eq!(found(&dir, Edition::Full), None);
 }
@@ -345,7 +344,7 @@ fn edgar_gleif_opens_restricted_naming_its_first_uv_step() {
     );
     assert_eq!(
         sentence(&every[1]),
-        "Step resolve runs uv, which this edition can't run."
+        "Step resolve runs uv, which this edition cannot run."
     );
 }
 
@@ -451,7 +450,7 @@ fn a_trusted_protocol_beyond_the_edition_opens_restricted_in_the_window() {
     assert_eq!(beyond.step, "clean");
     let said = restricted.said();
     assert!(
-        said.contains("Step clean runs uv, which this edition can't run.")
+        said.contains("Step clean runs uv, which this edition cannot run.")
             && said.contains("Brightfield Studio runs it.")
             && !said.contains("full edition")
             && !said.contains(brightfield_shell::edition::full_edition_url()),
@@ -462,7 +461,7 @@ fn a_trusted_protocol_beyond_the_edition_opens_restricted_in_the_window() {
         app.availability_of("run-protocol")
             .as_ref()
             .and_then(brightfield_keys::Availability::missing),
-        Some("This Protocol is restricted: step clean runs uv, which this edition can't run."),
+        Some("This Protocol is restricted: step clean runs uv, which this edition cannot run."),
         "a greyed Run names the step that holds it back"
     );
     assert!(
@@ -566,8 +565,8 @@ fn a_step_whose_operator_arc_does_not_know_is_beyond_every_edition() {
         assert!(b.wants_newer());
         assert_eq!(
             sentence(&b),
-            "Step geocode_places uses the operator geocode@1, which this Brightfield does not \
-             know, though a newer one may."
+            "Step geocode_places uses the operator geocode@1, which this version of Brightfield \
+             does not know."
         );
         assert!(b.runs_it().starts_with("A newer Brightfield may run it"));
     }
@@ -643,7 +642,7 @@ fn a_trusted_protocol_with_an_unknown_operator_opens_restricted_with_its_spine()
     assert_eq!(beyond.step, "geocode_places");
     let said = restricted.said();
     assert!(
-        said.contains("which this Brightfield does not know")
+        said.contains("which this version of Brightfield does not know")
             && said.contains("A newer Brightfield may run it."),
         "{said}"
     );
@@ -665,7 +664,7 @@ fn a_trusted_protocol_with_an_unknown_operator_opens_restricted_with_its_spine()
             .and_then(brightfield_keys::Availability::missing),
         Some(
             "This Protocol is restricted: step geocode_places uses the operator geocode@1, which \
-             this Brightfield does not know, though a newer one may."
+             this version of Brightfield does not know."
         ),
         "a greyed Run names the step that holds it back"
     );

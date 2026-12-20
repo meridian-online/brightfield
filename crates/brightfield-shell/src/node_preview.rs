@@ -431,7 +431,7 @@ pub fn sample_run(
         .collect();
     if !edits.is_empty() {
         arc::spec::edit_spec(&folder, &edits)
-            .map_err(|e| format!("could not take steps out of the sampled copy: {e}"))?;
+            .map_err(|e| format!("Could not take steps out of the sampled copy: {e}"))?;
     }
 
     let finished: Finished = Run::begin(runner, &folder, || {}).wait();
@@ -440,7 +440,7 @@ pub fn sample_run(
     } else {
         Err(format!(
             "The sampled run did not finish: {}",
-            crate::window::first_error_line(&finished.log)
+            crate::window::error_words(&finished.log)
         ))
     }
 }

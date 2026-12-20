@@ -135,11 +135,11 @@ impl BeyondEdition {
 }
 
 /// The headline of a banner that says a step this edition cannot run was not run, or was added.
-pub const EDITION_TITLE: &str = "This edition can't run this Protocol";
+pub const EDITION_TITLE: &str = "This Protocol needs Brightfield Studio";
 
 /// The headline of a banner that says a step whose operator this Brightfield does not know was not
 /// run.
-pub const NEWER_TITLE: &str = "This Brightfield can't run this Protocol";
+pub const NEWER_TITLE: &str = "A newer version of Brightfield is needed";
 
 /// The DuckDB extensions built into the managed edition, which a step may load (and whose
 /// standalone `INSTALL [AND LOAD] <name>` / `INSTALL [AND LOAD] <name> FROM core` arc skips): the
@@ -388,34 +388,33 @@ pub fn sentence(b: &BeyondEdition) -> String {
     let step = &b.step;
     match &b.reason {
         Reason::CommandStep(program) | Reason::OutsideProgram(program) => {
-            format!("Step {step} runs {program}, which this edition can't run.")
+            format!("Step {step} runs {program}, which this edition cannot run.")
         }
         Reason::Precondition => format!(
             "Step {step} checks whether it is up to date with a shell command, which this edition \
-             can't run."
+             cannot run."
         ),
         Reason::Extension(ext) => {
-            format!("Step {step} loads the DuckDB extension {ext}, which this edition can't load.")
+            format!("Step {step} loads the DuckDB extension {ext}, which this edition cannot load.")
         }
         Reason::ConnectionExtension { name, extension } => format!(
             "The connection {name} needs the DuckDB extension {extension}, which this edition \
-             can't load."
+             cannot load."
         ),
         Reason::SecretExtension { name, extension } => format!(
-            "The secret {name} needs the DuckDB extension {extension}, which this edition can't \
+            "The secret {name} needs the DuckDB extension {extension}, which this edition cannot \
              load."
         ),
         Reason::Install(ext) => format!(
-            "Step {step} installs the DuckDB extension {ext}, and this edition installs no \
-             extensions: it runs only the ones built into it."
+            "Step {step} installs the DuckDB extension {ext}. This edition runs only the \
+             extensions built into it."
         ),
         Reason::UpdateExtensions => format!(
-            "Step {step} updates DuckDB extensions, and this edition installs no extensions: it \
-             runs only the ones built into it."
+            "Step {step} updates DuckDB extensions. This edition runs only the extensions built \
+             into it."
         ),
         Reason::UnknownOperator(op) => format!(
-            "Step {step} uses the operator {op}, which this Brightfield does not know, though a \
-             newer one may."
+            "Step {step} uses the operator {op}, which this version of Brightfield does not know."
         ),
     }
 }
@@ -584,6 +583,48 @@ fn sql_extension_beyond(sql: &str) -> Option<Reason> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Neither headline, and no reason, calls the app "this Brightfield" or shortens "cannot".
+    #[test]
+    fn beyond_edition_copy_drops_this_brightfield_jargon() {
+        let reasons = [
+            Reason::CommandStep("uv".into()),
+            Reason::Precondition,
+            Reason::OutsideProgram("dlt".into()),
+            Reason::Extension("h3".into()),
+            Reason::ConnectionExtension {
+                name: "app_db".into(),
+                extension: "postgres".into(),
+            },
+            Reason::SecretExtension {
+                name: "blob".into(),
+                extension: "azure".into(),
+            },
+            Reason::Install("h3".into()),
+            Reason::UpdateExtensions,
+            Reason::UnknownOperator("geocode@1".into()),
+        ];
+        let mut said: Vec<String> = reasons
+            .into_iter()
+            .map(|reason| {
+                sentence(&BeyondEdition {
+                    step: "clean".into(),
+                    reason,
+                })
+            })
+            .collect();
+        said.push(NEWER_TITLE.to_string());
+        said.push(EDITION_TITLE.to_string());
+        assert_eq!(said.len(), 11);
+        for line in &said {
+            assert!(!line.to_lowercase().contains("this brightfield"), "{line}");
+            assert!(!line.contains("can't"), "{line}");
+            assert!(line.matches("this edition").count() <= 1, "{line}");
+        }
+        for title in [NEWER_TITLE, EDITION_TITLE] {
+            assert!(title.chars().count() <= 52, "{title}");
+        }
+    }
 
     #[test]
     fn a_leading_assignment_is_not_the_program() {

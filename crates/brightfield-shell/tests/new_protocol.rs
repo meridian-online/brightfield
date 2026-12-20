@@ -809,7 +809,7 @@ fn adding_a_source_over_a_draft_asks_and_saves_first() {
     );
     assert_eq!(
         question.answer_label(CloseAnswer::CloseWithoutSaving),
-        "Keep as a version and add"
+        "Save version and add"
     );
     assert!(win.app.model_pane().is_none(), "nothing is added yet");
 
@@ -1026,7 +1026,7 @@ fn new_protocol_over_a_draft_asks_worded_for_making() {
     );
     assert_eq!(
         question.answer_label(CloseAnswer::CloseWithoutSaving),
-        "Keep as a version and make"
+        "Save version and make"
     );
 }
 

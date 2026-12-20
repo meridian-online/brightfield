@@ -3710,7 +3710,7 @@ use rails::{
 };
 use recents::{now_secs, remembered_id};
 use ribbon::{ribbon_row_ui, RibbonRowDrawn};
-pub(crate) use run::first_error_line;
+pub(crate) use run::error_words;
 pub use run::EDIT_WAITS_FOR_RUN;
 use run::{classify_protocol_run_outcome, fetch_urls_in, PendingRun};
 pub use save::BEYOND_EDITION_TITLE;

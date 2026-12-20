@@ -632,7 +632,7 @@ fn a_history_move_failure_still_renames_the_chart_and_warns() {
     assert!(
         win.drawn
             .iter()
-            .any(|(_, t)| t.contains("version history could not be moved")),
+            .any(|(_, t)| t.contains("could not move its version history")),
         "expected warning toast text about version history: {}",
         win.said()
     );

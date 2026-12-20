@@ -1253,38 +1253,27 @@ impl CloseQuestion {
     }
 
     /// The label of the answer `which`: [`CLOSE_ANSWERS`]' before leaving, and before a rename or
-    /// a move the words of what it does there. Not saving still keeps the edits as a version, and
-    /// then renames or moves.
+    /// a move the words of what it does there. The second answer writes no file: it keeps the
+    /// edits as a version, and then renames or moves.
     #[must_use]
     pub fn answer_label(&self, which: CloseAnswer) -> &'static str {
         match (self.before, which) {
             (AskedBefore::Renaming, CloseAnswer::SaveAndClose) => "Save and rename",
-            (AskedBefore::Renaming, CloseAnswer::CloseWithoutSaving) => {
-                "Keep as a version and rename"
-            }
+            (AskedBefore::Renaming, CloseAnswer::CloseWithoutSaving) => "Save version and rename",
             (AskedBefore::Moving, CloseAnswer::SaveAndClose) => "Save and move",
-            (AskedBefore::Moving, CloseAnswer::CloseWithoutSaving) => "Keep as a version and move",
+            (AskedBefore::Moving, CloseAnswer::CloseWithoutSaving) => "Save version and move",
             (AskedBefore::AddingSource, CloseAnswer::SaveAndClose) => "Save and add",
-            (AskedBefore::AddingSource, CloseAnswer::CloseWithoutSaving) => {
-                "Keep as a version and add"
-            }
+            (AskedBefore::AddingSource, CloseAnswer::CloseWithoutSaving) => "Save version and add",
             (AskedBefore::Making, CloseAnswer::SaveAndClose) => "Save and make",
-            (AskedBefore::Making, CloseAnswer::CloseWithoutSaving) => "Keep as a version and make",
+            (AskedBefore::Making, CloseAnswer::CloseWithoutSaving) => "Save version and make",
             (AskedBefore::MovingToNewFolder, CloseAnswer::SaveAndClose) => "Save and move",
             (AskedBefore::MovingToNewFolder, CloseAnswer::CloseWithoutSaving) => {
-                "Keep as a version and move"
-            }
-            (AskedBefore::MovingToNewFolder, CloseAnswer::KeepEditing) => {
-                "Keep editing, and leave it"
+                "Save version and move"
             }
             (AskedBefore::Reloading, CloseAnswer::SaveAndClose) => "Save and reload",
-            (AskedBefore::Reloading, CloseAnswer::CloseWithoutSaving) => {
-                "Keep as a version and reload"
-            }
+            (AskedBefore::Reloading, CloseAnswer::CloseWithoutSaving) => "Save version and reload",
             (AskedBefore::MovingNode, CloseAnswer::SaveAndClose) => "Save and leave",
-            (AskedBefore::MovingNode, CloseAnswer::CloseWithoutSaving) => {
-                "Keep as a version and leave"
-            }
+            (AskedBefore::MovingNode, CloseAnswer::CloseWithoutSaving) => "Save version and leave",
             _ => CLOSE_ANSWERS
                 .iter()
                 .find(|(answer, _, _)| *answer == which)
@@ -1311,7 +1300,7 @@ impl CloseQuestion {
             }
         };
         match (self.chart_edits, self.protocol_edits()) {
-            (0, 0) => format!("{} holds a chart edit that is not saved.", self.file),
+            (0, 0) => format!("{} has unsaved chart changes.", self.file),
             (charts, 0) => format!(
                 "{} has {} that {} not saved.",
                 self.file,
@@ -1360,8 +1349,9 @@ impl CloseQuestion {
     pub fn keeps(&self) -> String {
         match &self.not_kept {
             Some(why) => format!(
-                "The chart could not be kept as a version: {why}. \
-                 Close without saving again to close with nothing kept."
+                "The chart could not be kept as a version. {} Close without saving again to \
+                 close with nothing kept.",
+                crate::app::ended_as_a_sentence(why)
             ),
             None if self.edits.len() > 1 => {
                 "Closing without saving keeps these as a version you can step back to.".to_string()
@@ -1522,6 +1512,58 @@ mod tests {
             both.headline(),
             "sales has 1 Protocol edit, and 2 chart edits in panels/sales.yaml, that are not saved."
         );
+    }
+
+    /// The card prints the reason a chart was not kept as a sentence of its own, whether or not
+    /// the reason came with a full stop.
+    #[test]
+    fn the_close_question_says_why_nothing_was_kept_as_its_own_sentence() {
+        let mut asked = question(&["Map \u{b7} x axis: a \u{2192} b"], 1);
+        asked.not_kept = Some(crate::app::NO_STORE.to_string());
+        let said = asked.keeps();
+        assert!(!said.contains(".."), "{said}");
+        assert_eq!(
+            said,
+            format!(
+                "The chart could not be kept as a version. {} Close without saving again to \
+                 close with nothing kept.",
+                crate::app::NO_STORE
+            )
+        );
+        asked.not_kept = Some("the store is read-only".to_string());
+        assert_eq!(
+            asked.keeps(),
+            "The chart could not be kept as a version. The store is read-only. Close without \
+             saving again to close with nothing kept."
+        );
+        assert_eq!(
+            crate::app::ended_as_a_sentence("sales.yaml: permission denied"),
+            "sales.yaml: permission denied."
+        );
+        let no_text = crate::app::ChartSaveError::NoText.to_string();
+        assert!(
+            no_text.ends_with('.') && !no_text.ends_with(".."),
+            "{no_text}"
+        );
+        assert!(crate::app::NO_STORE.ends_with('.'));
+    }
+
+    /// A chart with no counted edit is said to have unsaved changes, and the answers before a
+    /// rename say what each does.
+    #[test]
+    fn the_close_question_words_an_uncounted_edit_and_the_answers_before_a_rename() {
+        let mut asked = question(&[], 0);
+        assert_eq!(
+            asked.headline(),
+            "panels/sales.yaml has unsaved chart changes."
+        );
+        asked.before = super::AskedBefore::Renaming;
+        assert_eq!(
+            asked.answer_label(CloseAnswer::CloseWithoutSaving),
+            "Save version and rename"
+        );
+        asked.before = super::AskedBefore::MovingToNewFolder;
+        assert_eq!(asked.answer_label(CloseAnswer::KeepEditing), "Keep editing");
     }
 
     // -- is_statement -------------------------------------------------------

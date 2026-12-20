@@ -317,7 +317,7 @@ impl ByExampleSampleRead {
         match self.rx.try_recv() {
             Ok(sample) => Some(sample),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Some(Err("sample preview worker stopped unexpectedly".to_string()))
+                Some(Err("The sample preview stopped unexpectedly.".to_string()))
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
         }
@@ -4746,10 +4746,7 @@ impl MeridianApp {
         let manifest = match manifest {
             Ok(manifest) => manifest,
             Err(why) => {
-                self.say_operation(
-                    ctx,
-                    format!("Could not read this Protocol's manifest: {why}"),
-                );
+                self.say_operation(ctx, format!("Could not read the Protocol file: {why}"));
                 return false;
             }
         };
@@ -4767,7 +4764,7 @@ impl MeridianApp {
         else {
             self.say_operation(
                 ctx,
-                format!("{step_name} is not an operator step in this Protocol's manifest."),
+                format!("{step_name} is not an operator step in the Protocol file."),
             );
             return false;
         };

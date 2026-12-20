@@ -2407,7 +2407,10 @@ impl MeridianApp {
                                     );
                                 }
                                 Err(err) => {
-                                    self.toasts.push(Toast::new(Severity::Error, err));
+                                    self.toasts.push(Toast::new(
+                                        Severity::Error,
+                                        crate::app::ended_as_a_sentence(&err),
+                                    ));
                                 }
                             }
                         }
@@ -2469,9 +2472,15 @@ impl MeridianApp {
                                 format!("Dropped relationship {}", confirm.rel_name),
                             ));
                         }
-                        Err(e) => self.toasts.push(Toast::new(Severity::Error, e)),
+                        Err(e) => self.toasts.push(Toast::new(
+                            Severity::Error,
+                            crate::app::ended_as_a_sentence(&e),
+                        )),
                     },
-                    Err(e) => self.toasts.push(Toast::new(Severity::Error, e.0)),
+                    Err(e) => self.toasts.push(Toast::new(
+                        Severity::Error,
+                        crate::app::ended_as_a_sentence(&e.0),
+                    )),
                 }
                 ctx.request_repaint();
             }
@@ -2489,7 +2498,10 @@ impl MeridianApp {
                     ) {
                         Ok(updated) => Some(updated),
                         Err(e) => {
-                            self.toasts.push(Toast::new(Severity::Error, e.0));
+                            self.toasts.push(Toast::new(
+                                Severity::Error,
+                                crate::app::ended_as_a_sentence(&e.0),
+                            ));
                             ctx.request_repaint();
                             return;
                         }
@@ -2504,7 +2516,10 @@ impl MeridianApp {
                 if let (Some(runner), Some(dir)) = (runner, dir) {
                     self.join_workbench.worker.drain_dir(&dir);
                     if let Err(err) = remove_materialised_join_steps(&runner, &dir, &confirm.plan) {
-                        self.toasts.push(Toast::new(Severity::Error, err));
+                        self.toasts.push(Toast::new(
+                            Severity::Error,
+                            crate::app::ended_as_a_sentence(&err),
+                        ));
                         ctx.request_repaint();
                         return;
                     }
@@ -2512,13 +2527,16 @@ impl MeridianApp {
                 }
                 if let (Some(model_doc), Some(updated)) = (self.model.as_mut(), updated) {
                     if let Err(e) = model_doc.doc.adopt_model_update(updated) {
-                        self.toasts.push(Toast::new(Severity::Error, e));
+                        self.toasts.push(Toast::new(
+                            Severity::Error,
+                            crate::app::ended_as_a_sentence(&e),
+                        ));
                     } else {
                         model_doc.doc.focus.selected = None;
                         model_doc.invalidate_spine();
                         self.toasts.push(Toast::new(
                             Severity::Success,
-                            format!("Dropped {} and its materialised step", confirm.rel_name),
+                            format!("Dropped {} and the step that created it", confirm.rel_name),
                         ));
                     }
                 }
@@ -2562,7 +2580,10 @@ impl MeridianApp {
             ) {
                 Ok(next) => updated = next,
                 Err(e) => {
-                    self.toasts.push(Toast::new(Severity::Error, e.0));
+                    self.toasts.push(Toast::new(
+                        Severity::Error,
+                        crate::app::ended_as_a_sentence(&e.0),
+                    ));
                     return;
                 }
             }
@@ -2587,13 +2608,19 @@ impl MeridianApp {
         match next {
             Ok(next_model) => {
                 if let Err(e) = model_doc.doc.adopt_model_update(next_model) {
-                    self.toasts.push(Toast::new(Severity::Error, e));
+                    self.toasts.push(Toast::new(
+                        Severity::Error,
+                        crate::app::ended_as_a_sentence(&e),
+                    ));
                 } else {
                     model_doc.invalidate_spine();
                     ctx.request_repaint();
                 }
             }
-            Err(e) => self.toasts.push(Toast::new(Severity::Error, e.0)),
+            Err(e) => self.toasts.push(Toast::new(
+                Severity::Error,
+                crate::app::ended_as_a_sentence(&e.0),
+            )),
         }
     }
 
@@ -3155,7 +3182,10 @@ impl MeridianApp {
                     return;
                 }
                 Err(err) => {
-                    self.toasts.push(Toast::new(Severity::Error, err));
+                    self.toasts.push(Toast::new(
+                        Severity::Error,
+                        crate::app::ended_as_a_sentence(&err),
+                    ));
                     ctx.request_repaint();
                     return;
                 }
@@ -3168,7 +3198,7 @@ impl MeridianApp {
         else {
             self.toasts.push(Toast::new(
                 Severity::Error,
-                "Could not rewrite join: arc runner is not available.",
+                "Could not rewrite the join: Brightfield cannot run Protocols in this window.",
             ));
             return;
         };
@@ -3204,7 +3234,10 @@ impl MeridianApp {
                 ctx.request_repaint();
             }
             Err(err) => {
-                self.toasts.push(Toast::new(Severity::Error, err));
+                self.toasts.push(Toast::new(
+                    Severity::Error,
+                    crate::app::ended_as_a_sentence(&err),
+                ));
                 ctx.request_repaint();
             }
         }

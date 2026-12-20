@@ -740,7 +740,7 @@ fn a_rename_over_a_draft_asks_the_close_question_first() {
     assert_eq!(question.title(), RENAME_QUESTION_TITLE);
     assert_eq!(
         question.answer_label(CloseAnswer::CloseWithoutSaving),
-        "Keep as a version and rename"
+        "Save version and rename"
     );
     assert!(
         scratch()

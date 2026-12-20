@@ -471,7 +471,7 @@ fn draw_operator_packs(
                         let unavailable_reason = if any_transfer {
                             Some("Wait for the current download to finish.")
                         } else if busy {
-                            Some("Wait for the current asset action to finish.")
+                            Some("Wait for the current download or update to finish.")
                         } else {
                             None
                         };
@@ -593,7 +593,7 @@ fn protocol_pin_note(pin: &crate::assets::ProtocolPinStatus) -> Option<String> {
     }
     match pin.state {
         ProtocolPinState::Unused => None,
-        ProtocolPinState::Floating => Some("Used by open Protocol (rolling)".to_string()),
+        ProtocolPinState::Floating => Some("Used by this Protocol (latest)".to_string()),
         ProtocolPinState::PinnedCurrent => pin
             .pinned_rev
             .as_deref()
@@ -639,7 +639,7 @@ fn draw_inspect_detail(
         }
         let policy = match pack.policy {
             PackPolicy::Rolling => "Rolling (uses latest installed)",
-            PackPolicy::Pinned => "Pinned (set in arcform.yaml packs:)",
+            PackPolicy::Pinned => "Pinned (set in the Protocol file)",
         };
         ui.label(
             egui::RichText::new(format!(

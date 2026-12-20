@@ -168,7 +168,7 @@ impl MeridianApp {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         let written = std::fs::create_dir_all(&folder)
-            .map_err(|e| format!("could not make {}: {e}", folder.display()))
+            .map_err(|e| format!("Could not create {}: {e}", folder.display()))
             .and_then(|()| {
                 self.charts
                     .doc
@@ -212,7 +212,7 @@ impl MeridianApp {
         if let Err(e) = self.open_chart_file(&node, &draft.table) {
             self.toasts.push(Toast::new(
                 Severity::Error,
-                format!("{name} was saved, but could not be drawn from its file: {e}"),
+                format!("Saved {name}, but could not display it from its file: {e}"),
             ));
         }
         self.protocol.doc.model.set_held_chart(Some(node.clone()));

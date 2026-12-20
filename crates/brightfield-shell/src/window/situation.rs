@@ -669,7 +669,7 @@ impl MeridianApp {
         if let Err(e) = crate::data_file::set_preference(&file, &column, prefer) {
             self.toasts.push(Toast::new(
                 Severity::Error,
-                format!("The format of {column} was not kept: {e}"),
+                format!("Could not save the format of {column}: {e}"),
             ));
             return;
         }

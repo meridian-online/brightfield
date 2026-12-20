@@ -101,7 +101,9 @@ impl MeridianApp {
                         "Could not keep unsaved edits in Versions",
                     )
                     .body(format!(
-                        "{why} Save with Cmd+S or Step back before {action}."
+                        "{} {} or Step back before {action}.",
+                        crate::app::ended_as_a_sentence(&why),
+                        self.save_words()
                     )),
                 );
                 return false;

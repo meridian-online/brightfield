@@ -1213,7 +1213,7 @@ impl Item<ChartDoc> for EditorPane {
             )
             .at(brightfield_workbench::ToolbarLocation::Trailing)
             .enabled(self.can_save());
-            save.tooltip = Some("Write the buffer to the spec file".to_string());
+            save.tooltip = Some("Save the editor changes to the file".to_string());
             subject = subject.with_toolbar(save);
 
             if self.ack_live() {

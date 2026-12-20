@@ -28,9 +28,7 @@ use super::{
 
 /// What is said when an unsaved map's countries could not all be taken back.
 pub(super) fn choropleth_kept_sentence(why: &str) -> String {
-    format!(
-        "The countries the unsaved map added to the Protocol could not all be taken back: {why}"
-    )
+    format!("Could not undo all map changes: {why}")
 }
 
 impl MeridianApp {
@@ -228,7 +226,7 @@ impl MeridianApp {
     fn say_draft_unopened(&mut self, why: &str) {
         self.toasts.push(Toast::new(
             Severity::Error,
-            format!("The new chart could not be drawn: {why}"),
+            format!("Could not display the new chart: {why}"),
         ));
     }
 
@@ -303,7 +301,8 @@ impl MeridianApp {
         let Some(runner) = self.runner.clone() else {
             self.toasts.push(Toast::new(
                 Severity::Info,
-                "A choropleth needs arc to add the countries to the Protocol.".to_string(),
+                "Could not add country boundaries: Brightfield cannot run Protocols in this window."
+                    .to_string(),
             ));
             return false;
         };

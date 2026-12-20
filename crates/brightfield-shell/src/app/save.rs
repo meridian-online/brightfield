@@ -74,7 +74,8 @@ pub(super) struct VersionShown {
 }
 
 /// Why [`ChartDoc::save_chart_at`] did not write the chart. Each variant's
-/// [`fmt::Display`](std::fmt::Display) is the reason the window says.
+/// [`fmt::Display`](std::fmt::Display) is the reason the window says, a sentence ending in a
+/// full stop.
 #[derive(Debug)]
 pub enum ChartSaveError {
     /// Edits are held and the document has no file text to place them in: no
@@ -109,16 +110,16 @@ impl std::fmt::Display for ChartSaveError {
         match self {
             Self::NoText => f.write_str("This chart has no file to write the change into."),
             Self::Read { path, error } => {
-                write!(f, "Could not read {}: {error}", path.display())
+                write!(f, "Could not read {}: {error}.", path.display())
             }
             Self::Unplaced { edit, refusal } => {
                 write!(
                     f,
-                    "Could not write this change into the chart file ({edit}): {refusal}"
+                    "Could not write this change into the chart file ({edit}): {refusal}."
                 )
             }
             Self::Write { path, error } => {
-                write!(f, "Could not write {}: {error}", path.display())
+                write!(f, "Could not write {}: {error}.", path.display())
             }
         }
     }

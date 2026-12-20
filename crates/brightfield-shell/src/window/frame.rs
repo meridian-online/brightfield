@@ -2246,7 +2246,7 @@ impl MeridianApp {
                                         ui,
                                         band,
                                         "\u{2190} All panels",
-                                        "Back to every panel (Esc)",
+                                        "Back to the gallery (Esc)",
                                         &crate::panel_tiles::panel_name(file),
                                         Some(&crate::panel_tiles::panel_about(file)),
                                         mode,

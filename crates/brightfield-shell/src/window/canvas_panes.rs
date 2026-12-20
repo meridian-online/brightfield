@@ -1375,7 +1375,7 @@ impl MeridianApp {
                 return match open {
                     Some(panel) => vec![
                         Crumb::new(format!("Protocol \u{b7} {}", tiles.name()))
-                            .linked("Back to every panel"),
+                            .linked("Back to the gallery"),
                         Crumb::new(panel),
                     ],
                     None => Vec::new(),

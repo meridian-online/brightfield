@@ -984,8 +984,8 @@ pub const UNHELD_BEYOND_EDITION: &str = "This edition of Brightfield cannot run 
 
 /// What the grid of a table says in a Protocol restricted because one of its
 /// steps uses an operator this Brightfield does not know.
-pub const UNHELD_NEWER_BRIGHTFIELD: &str = "This Brightfield does not know an operator this \
-     Protocol uses, so its tables are not opened. A newer Brightfield may run it.";
+pub const UNHELD_NEWER_BRIGHTFIELD: &str = "This version of Brightfield does not know an operator \
+     this Protocol uses, so its tables are not opened. A newer Brightfield may run it.";
 
 impl UnheldGrid {
     /// The pane's headline over the node labelled `label`: what the Columns

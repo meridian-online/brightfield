@@ -333,12 +333,7 @@ pub fn add_sources_with(
     // window asks for its folder before it gets here.
     let ungranted = crate::grants::store().needs(paths);
     if !ungranted.is_empty() {
-        let named: Vec<String> = ungranted.iter().map(|f| f.display().to_string()).collect();
-        return Err(format!(
-            "Brightfield needs access to {} to read this source. Allow access to it, then add \
-             the source again.",
-            named.join(" and ")
-        ));
+        return Err(source_needs_access(&ungranted));
     }
     p.sources = read_sources(&p.dir)?;
     let mut found = sources::discover_all(paths)?;
@@ -1128,13 +1123,15 @@ pub fn profile_with(p: &mut OwnProtocol, options: &LoadOptions) -> Result<(), St
         Ok(())
     })();
     let _ = conn.execute_batch("DETACH __run");
-    copied.map_err(|e| format!("could not snapshot the raw tables: {e}"))?;
+    copied.map_err(|e| format!("Could not copy the loaded tables to profile them: {e}"))?;
 
-    let parsed = parse_spec(&spec, Format::Yaml).map_err(|e| format!("profile spec: {e}"))?;
-    let analysis = analyse_spec(&parsed.spec).map_err(|e| format!("profile spec: {e}"))?;
+    let parsed = parse_spec(&spec, Format::Yaml)
+        .map_err(|e| format!("Could not profile the loaded tables: {e}"))?;
+    let analysis = analyse_spec(&parsed.spec)
+        .map_err(|e| format!("Could not profile the loaded tables: {e}"))?;
     let load = Engine::new()
         .load_spec_with(parsed.spec, analysis, None, options)
-        .map_err(|e| format!("could not profile the raw tables: {e}"))?;
+        .map_err(|e| format!("Could not profile the loaded tables: {e}"))?;
     p.profiles = load.session.profile_sources();
     Ok(())
 }
@@ -1748,7 +1745,8 @@ pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, Str
     if let Some(map) = manifest.as_mapping_mut() {
         map.insert("db".into(), db.to_string_lossy().into_owned().into());
     }
-    let scratch = tempfile::tempdir().map_err(|e| format!("a temporary folder: {e}"))?;
+    let scratch =
+        tempfile::tempdir().map_err(|e| format!("Could not create a temporary folder: {e}"))?;
     for file in &files {
         let to = scratch.path().join(file);
         if let Some(parent) = to.parent() {
@@ -2242,6 +2240,19 @@ fn quoted(s: &str) -> String {
 
 fn quoted_yaml(s: &str) -> String {
     literal(s)
+}
+
+/// What adding a source says when Brightfield has no access to the `folders` it is in. The
+/// usage record classes a failed add from these words
+/// (`a_source_that_needs_access_is_classed_as_a_sandbox_refusal`), so a rewording here is tested
+/// against that class.
+pub(crate) fn source_needs_access(folders: &[PathBuf]) -> String {
+    let named: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
+    format!(
+        "Brightfield needs access to {} to read this source. Allow access to it, then add the \
+         source again.",
+        named.join(" and ")
+    )
 }
 
 #[cfg(test)]
