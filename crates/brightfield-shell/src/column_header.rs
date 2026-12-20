@@ -932,7 +932,8 @@ pub fn validity_segments(
 ///
 /// The header's own claim on the column's width: the glyph and the name on one
 /// row, at the full density the leaf and the storage type on another, and at
-/// the compact density the distinct count on its own.
+/// the compact density the catalogue title (up to [`RANGE_CLAIM_MAX`], past
+/// which it elides) and the distinct count, each on a row of its own.
 ///
 /// **A row that can be wider than the name has to be in this sum**, or the
 /// column is sized for a header it does not have —
