@@ -39,7 +39,7 @@ use brightfield_spec::analysis::build_brushable_bindings;
 use brightfield_spec::ast::{PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
-    collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
+    chart_label, collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
     param_held_colour_warnings, placed_concat_titles_with, placed_plots_with, plot_label,
     read_domains_in, resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot,
     resolve_colour_range, resolve_colour_reverse, resolve_colour_scale_diverging,
@@ -969,8 +969,12 @@ pub(super) fn compose_from_results(
             drop(refs);
             drop(chart_data);
 
-            if let Some((_, node)) = plot_nodes.iter().find(|(p, _)| *p == plot.path) {
+            if let Some(index) = plot_nodes.iter().position(|(p, _)| *p == plot.path) {
+                let node = plot_nodes[index].1;
+                // The chart quality checks' lines open with the path form; the
+                // axis warnings name the chart as a reader knows it.
                 let label = plot_label(&plot.path, node);
+                let chart = chart_label(index, plot_nodes.len(), node);
                 // A key given through a `$param` that holds a value its judge
                 // refuses is named as the same value written in the file is;
                 // the parser could not, having no value to judge.
@@ -980,7 +984,7 @@ pub(super) fn compose_from_results(
                 found.extend(blank_layers.iter().cloned());
                 found.extend(crossed_tick_formats(node, spec, &tick_formats, &scales));
                 found.extend(inert_axis_instructions(
-                    &label,
+                    chart.as_deref(),
                     node,
                     spec,
                     &PlotAxisSettings {
@@ -1361,7 +1365,7 @@ struct PlotAxisSettings<'a> {
 /// as changing nothing on a plot with a map projection, and says nothing of the
 /// kind of axis the key landed on, since there is none.
 fn inert_axis_instructions(
-    plot: &str,
+    plot: Option<&str>,
     node: &PlotNode,
     spec: &Spec,
     settings: &PlotAxisSettings<'_>,
@@ -1416,7 +1420,7 @@ fn inert_axis_instructions(
                 out.push(ParseWarning::UnreadAxisEnds {
                     attribute: (*key).to_string(),
                     value: value.clone(),
-                    plot: plot.to_string(),
+                    plot: plot.map(str::to_string),
                 });
             }
         }
@@ -1425,7 +1429,7 @@ fn inert_axis_instructions(
                 if set {
                     out.push(ParseWarning::AxisAttributeUnderProjection {
                         attribute: key.to_string(),
-                        plot: plot.to_string(),
+                        plot: plot.map(str::to_string),
                     });
                 }
             }
@@ -1444,7 +1448,7 @@ fn inert_axis_instructions(
                     if !written_domain_applies(reading, scale) {
                         out.push(ParseWarning::AxisAttributeOnWrongAxis {
                             attribute: (*key).to_string(),
-                            plot: plot.to_string(),
+                            plot: plot.map(str::to_string),
                             axis: axis.to_string(),
                         });
                     }
@@ -1458,7 +1462,7 @@ fn inert_axis_instructions(
                         out.push(ParseWarning::AxisEndsThroughZeroOnLog {
                             attribute: (*key).to_string(),
                             value: format!("[{lo}, {hi}]"),
-                            plot: plot.to_string(),
+                            plot: plot.map(str::to_string),
                         });
                     }
                     applies && !refused
@@ -1479,12 +1483,12 @@ fn inert_axis_instructions(
                 if ends_fixed && matches!(key, "xZero" | "xNice" | "yZero" | "yNice") {
                     out.push(ParseWarning::AxisEndsOnFixedAxis {
                         attribute: key.to_string(),
-                        plot: plot.to_string(),
+                        plot: plot.map(str::to_string),
                     });
                 } else if !applies {
                     out.push(ParseWarning::AxisAttributeOnWrongAxis {
                         attribute: key.to_string(),
-                        plot: plot.to_string(),
+                        plot: plot.map(str::to_string),
                         axis: axis.to_string(),
                     });
                 }
@@ -1494,7 +1498,7 @@ fn inert_axis_instructions(
     if projected && grid_asked("grid") {
         out.push(ParseWarning::AxisAttributeUnderProjection {
             attribute: "grid".to_string(),
-            plot: plot.to_string(),
+            plot: plot.map(str::to_string),
         });
     }
     out

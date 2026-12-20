@@ -20,7 +20,7 @@ use super::transforms::{
 };
 use super::{
     dollar_ident, is_regions_off, maybe_lift, string_to_spec_value, version_matches,
-    written_value_text, ParseWarning, LIFT_SURFACE_FIELDS, REGIONS_KEY,
+    written_value_text, ChartRef, ParseWarning, LIFT_SURFACE_FIELDS, REGIONS_KEY,
 };
 
 // ---------------------------------------------------------------------------
@@ -46,6 +46,11 @@ pub(super) struct Walker {
     /// [`crate::layout::collect_plot_nodes`] gives the same plot, so a warning
     /// that names a plot names it where a caller would find it.
     component_path: Vec<String>,
+    /// Each plot's own unread axis key, as the index of its warning in
+    /// `warnings` and the component path of the plot that wrote it. A key a
+    /// plot inherits from `plotDefaults:` is not here: it is read before the
+    /// defaults are filled in, and named once at `plotDefaults:`.
+    pub(super) pending_unread_axis: Vec<(usize, String)>,
     /// Whether the plot being walked holds a `geo` mark, set by `walk_plot`
     /// before it walks the plot's items. A `select: toggle` there is a click
     /// on a shape, which this build draws; on any other plot it is not.
@@ -170,7 +175,7 @@ impl Walker {
                     ) {
                         self.warnings.push(ParseWarning::UnreadAxisAttribute {
                             attribute: attribute.to_string(),
-                            plot: None,
+                            plot: ChartRef::PlotDefaults,
                         });
                     }
                     self.plot_defaults = inherited;
@@ -706,12 +711,17 @@ impl Walker {
             items: plot_items,
             attributes,
         };
+        // Named once the walk is done, when the plot's place among the file's
+        // plots is known and it can be called by its label. The origin written
+        // here is a placeholder `resolve_unread_axis_origins` replaces.
         if !unread.is_empty() {
-            let label = crate::layout::plot_label(&self.component_path.join("/"), &node);
+            let path = self.component_path.join("/");
             for attribute in unread {
+                self.pending_unread_axis
+                    .push((self.warnings.len(), path.clone()));
                 self.warnings.push(ParseWarning::UnreadAxisAttribute {
                     attribute,
-                    plot: Some(label.clone()),
+                    plot: ChartRef::ThisChart,
                 });
             }
         }

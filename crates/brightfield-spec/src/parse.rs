@@ -26,7 +26,7 @@ mod warnings;
 pub use serialise::{serialise_spec, serialise_value, MERIDIAN_COLOR_RANGE_HEX};
 pub use transforms::AGGREGATE_CHANNEL_FIELDS;
 use walk::Walker;
-pub use warnings::{ParseWarning, COLOURS_REPEAT_MARK};
+pub use warnings::{ChartRef, ParseWarning, COLOURS_REPEAT_MARK};
 
 /// Surface of field positions at which a bare `$param` string or a
 /// `{param: name}` / `{selection: name}` object is lifted to a structural
@@ -218,6 +218,7 @@ pub fn parse_spec(source: &str, format: Format) -> Result<ParseOutput, ParseErro
 
     let mut walker = Walker::default();
     let spec = walker.walk_spec(&value)?;
+    resolve_unread_axis_origins(&spec, &walker.pending_unread_axis, &mut walker.warnings);
     refuse_unframed_plots(&spec)?;
     Ok(ParseOutput {
         spec,
@@ -254,15 +255,35 @@ pub fn parse_spec_path(path: impl AsRef<Path>) -> Result<ParseOutput, ParseError
     Ok(output)
 }
 
-/// Refuse the first plot, in component-path order, whose frame leaves it no
-/// data area — see [`crate::layout::plot_frame_fault`]. The plots judged are
-/// the ones the composition places ([`crate::layout::collect_plot_nodes`]), so
-/// the path in the diagnostic is the path a caller would find the plot at.
+/// Give each plot's own unread axis key the chart it was written on, now that
+/// the walk is done and [`crate::layout::chart_label`] can count the file's
+/// plots. `pending` pairs a warning's index in `warnings` with the component
+/// path of its plot. A key under `plotDefaults:` is not pending and keeps
+/// [`ChartRef::PlotDefaults`].
+fn resolve_unread_axis_origins(
+    spec: &Spec,
+    pending: &[(usize, String)],
+    warnings: &mut [ParseWarning],
+) {
+    for (index, path) in pending {
+        if let Some(ParseWarning::UnreadAxisAttribute { plot, .. }) = warnings.get_mut(*index) {
+            *plot = ChartRef::of_chart(crate::layout::chart_label_at(spec, path));
+        }
+    }
+}
+
+/// Refuse the first plot, in document order, whose frame leaves it no data
+/// area: see [`crate::layout::plot_frame_fault`]. The plots judged are the
+/// ones the composition places ([`crate::layout::collect_plot_nodes`]), and
+/// the refusal names the plot as [`crate::layout::chart_label`] does.
 fn refuse_unframed_plots(spec: &Spec) -> Result<(), ParseError> {
-    for (path, plot) in crate::layout::collect_plot_nodes(spec) {
+    let plots = crate::layout::collect_plot_nodes(spec);
+    let total = plots.len();
+    for (index, (_, plot)) in plots.iter().enumerate() {
         if let Some(fault) = crate::layout::plot_frame_fault(plot) {
             return Err(ParseError::PlotFrame {
-                plot: crate::layout::plot_label(&path, plot),
+                plot: crate::layout::chart_label(index, total, plot)
+                    .unwrap_or_else(|| "This chart".to_string()),
                 fault: Box::new(fault),
                 span: None,
             });
@@ -663,6 +684,151 @@ plot:
         );
         // Typed accessor still filled.
         assert_eq!(out.spec.meta.as_ref().unwrap().title.as_deref(), Some("x"));
+    }
+
+    /// A file's one unnamed chart is "This chart" in the frame refusal, and its
+    /// component path is not printed.
+    #[test]
+    fn unframed_single_plot_error_uses_this_chart_not_root() {
+        let err = parse_spec(
+            "plot:\n  - mark: dot\n    x: a\n    y: b\nwidth: 0\n",
+            Format::Yaml,
+        )
+        .expect_err("a plot with no width is refused");
+        assert!(matches!(err, ParseError::PlotFrame { .. }), "{err:?}");
+        let said = err.to_string();
+        assert!(
+            said.starts_with("This chart has no room to draw:"),
+            "{said}"
+        );
+        assert!(!said.contains("root"), "{said}");
+    }
+
+    /// In a file of several charts the frame refusal names the chart by its
+    /// title, its name or its place in the file, never by its component path.
+    #[test]
+    fn unframed_plot_error_names_the_chart_among_several() {
+        for (attrs, label) in [
+            ("    title: Revenue\n    name: rev\n", "Revenue"),
+            ("    name: units\n", "units"),
+            ("", "Chart 2"),
+        ] {
+            let source = format!(
+                concat!(
+                    "vconcat:\n",
+                    "  - plot:\n",
+                    "      - mark: dot\n",
+                    "        x: a\n",
+                    "        y: b\n",
+                    "  - plot:\n",
+                    "      - mark: dot\n",
+                    "        x: a\n",
+                    "        y: b\n",
+                    "{}",
+                    "    width: 0\n",
+                ),
+                attrs
+            );
+            let err = parse_spec(&source, Format::Yaml).expect_err("refused");
+            let said = err.to_string();
+            assert!(
+                said.starts_with(&format!("{label} has no room to draw:")),
+                "{said}"
+            );
+            assert!(!said.contains("vconcat"), "{said}");
+        }
+    }
+
+    /// A key on a file's one unnamed chart and a key under `plotDefaults:` are
+    /// two origins, in the type and in the words.
+    #[test]
+    fn a_single_charts_own_unread_key_is_not_a_plot_defaults_key() {
+        let out = parse_spec(
+            "plotDefaults:\n  yTickRotate: 45\nplot:\n  - mark: dot\n    x: a\n    y: b\n\
+             xTickRotate: 45\n",
+            Format::Yaml,
+        )
+        .expect("parses");
+        let unread: Vec<(&str, &ChartRef, String)> = out
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                ParseWarning::UnreadAxisAttribute { attribute, plot } => {
+                    Some((attribute.as_str(), plot, w.to_string()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(unread.len(), 2, "{unread:?}");
+        let (_, own, own_said) = unread
+            .iter()
+            .find(|(attribute, ..)| *attribute == "xTickRotate")
+            .expect("the chart's own key");
+        let (_, shared, shared_said) = unread
+            .iter()
+            .find(|(attribute, ..)| *attribute == "yTickRotate")
+            .expect("the plotDefaults key");
+        assert_eq!(**own, ChartRef::ThisChart);
+        assert_eq!(**shared, ChartRef::PlotDefaults);
+        assert!(own_said.contains("this chart"), "{own_said}");
+        assert!(!own_said.contains("every chart"), "{own_said}");
+        assert!(
+            shared_said.contains("every chart in this file"),
+            "{shared_said}"
+        );
+        assert!(!shared_said.contains("this chart"), "{shared_said}");
+    }
+
+    /// A chart among several is named for its own unread key, and a key it
+    /// inherits from `plotDefaults:` is reported there once and not again at
+    /// each chart.
+    #[test]
+    fn an_unread_key_names_its_chart_and_an_inherited_one_is_said_once() {
+        let out = parse_spec(
+            concat!(
+                "plotDefaults:\n",
+                "  yTickRotate: 45\n",
+                "vconcat:\n",
+                "  - plot:\n",
+                "      - mark: dot\n",
+                "        x: a\n",
+                "        y: b\n",
+                "    title: Revenue\n",
+                "  - plot:\n",
+                "      - mark: dot\n",
+                "        x: a\n",
+                "        y: b\n",
+                "    xTickRotate: 45\n",
+            ),
+            Format::Yaml,
+        )
+        .expect("parses");
+        let unread: Vec<(&str, &ChartRef)> = out
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                ParseWarning::UnreadAxisAttribute { attribute, plot } => {
+                    Some((attribute.as_str(), plot))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            unread,
+            vec![
+                ("yTickRotate", &ChartRef::PlotDefaults),
+                ("xTickRotate", &ChartRef::Named("Chart 2".to_string())),
+            ]
+        );
+        let said: Vec<String> = out.warnings.iter().map(ToString::to_string).collect();
+        assert!(
+            said.iter().any(|line| line.starts_with("Chart 2: ")),
+            "{said:?}"
+        );
+        assert!(
+            said.iter().all(|line| !line.contains("vconcat")),
+            "{said:?}"
+        );
     }
 
     /// case (c) — post-D2: a `meta:` unknown field is not a

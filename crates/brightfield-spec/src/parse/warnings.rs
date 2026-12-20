@@ -5,6 +5,39 @@ use std::fmt;
 use crate::error::NameSurface;
 use crate::vocab::ImplStatus;
 
+/// Where a plot attribute a warning names was written.
+///
+/// A key under `plotDefaults:` and a key on a file's one unnamed chart are
+/// different places, and neither has a chart label, so an `Option` of a label
+/// cannot tell them apart
+/// (`a_single_charts_own_unread_key_is_not_a_plot_defaults_key`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ChartRef {
+    /// Under `plotDefaults:`, so it applies to every chart in the file.
+    PlotDefaults,
+    /// On the file's one chart, which has no title or name.
+    ThisChart,
+    /// On the chart [`crate::layout::chart_label`] gives this label.
+    Named(String),
+}
+
+impl ChartRef {
+    /// The origin of a key written on a chart `chart_label` gave `label`.
+    #[must_use]
+    pub fn of_chart(label: Option<String>) -> Self {
+        label.map_or(Self::ThisChart, Self::Named)
+    }
+
+    /// The chart's label, when the key sits on a chart that has one.
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            Self::Named(label) => Some(label),
+            Self::PlotDefaults | Self::ThisChart => None,
+        }
+    }
+}
+
 /// Non-fatal observations collected during parsing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParseWarning {
@@ -266,7 +299,7 @@ pub enum ParseWarning {
     /// own (`axis`, `align`, `padding`, `facetGrid`, `facetLabel`, and `xyDomain`
     /// set to Mosaic's `Fixed`, which this build does not read; two numbers it does).
     /// The plot draws as it does without the key. This names the key and the
-    /// plot that carries it, so an author can tell a gap in brightfield from a
+    /// plot that carries it, so an author can tell a gap in Brightfield from a
     /// typing mistake and trust the rest of the chart.
     ///
     /// [`crate::axis_vocabulary::unread_axis_entries`] is the sole judge, so
@@ -274,11 +307,9 @@ pub enum ParseWarning {
     UnreadAxisAttribute {
         /// The attribute key, as written.
         attribute: String,
-        /// The plot that sets it, as [`crate::layout::plot_label`] names one:
-        /// its component path, and its `name:` when it declares one. `None`
-        /// when the key is under `plotDefaults:`, which is named once there
-        /// rather than at each plot that inherits it.
-        plot: Option<String>,
+        /// Where the key was written: under `plotDefaults:`, which is named
+        /// once there and not at each plot that inherits it, or on one chart.
+        plot: ChartRef,
     },
 
     /// A plot-level tick-format attribute (`xTickFormat`, `yTickFormat`) carried
@@ -352,8 +383,9 @@ pub enum ParseWarning {
         /// The attribute key: `xZero`, `xNice`, `xTicks`, `xTickFormat` or the
         /// `y` of each.
         attribute: String,
-        /// The plot that sets it, as [`crate::layout::plot_label`] names one.
-        plot: String,
+        /// The chart's label, as [`crate::layout::chart_label`] gives it: `None`
+        /// for a file's one unnamed chart.
+        plot: Option<String>,
         /// The kind of axis it had no effect on, as
         /// `brightfield_render::axis::axis_scale_word` words it: `log`,
         /// `symlog`, `date` or `category`.
@@ -384,8 +416,9 @@ pub enum ParseWarning {
         attribute: String,
         /// The value as written.
         value: String,
-        /// The plot, as [`crate::layout::plot_label`] names one.
-        plot: String,
+        /// The chart's label, as [`crate::layout::chart_label`] gives it: `None`
+        /// for a file's one unnamed chart.
+        plot: Option<String>,
     },
 
     /// A plot sets `xNice`, `xZero`, `yNice` or `yZero` beside an `xDomain`,
@@ -401,8 +434,9 @@ pub enum ParseWarning {
     AxisEndsOnFixedAxis {
         /// The attribute key: `xZero`, `xNice` or the `y` of each.
         attribute: String,
-        /// The plot that sets it, as [`crate::layout::plot_label`] names one.
-        plot: String,
+        /// The chart's label, as [`crate::layout::chart_label`] gives it: `None`
+        /// for a file's one unnamed chart.
+        plot: Option<String>,
     },
 
     /// A plot's `xDomain`, `yDomain` or `xyDomain` wrote two ends that reach zero
@@ -414,8 +448,9 @@ pub enum ParseWarning {
         attribute: String,
         /// The ends as written, `[0, 100]`.
         value: String,
-        /// The plot that sets them, as [`crate::layout::plot_label`] names one.
-        plot: String,
+        /// The chart's label, as [`crate::layout::chart_label`] gives it: `None`
+        /// for a file's one unnamed chart.
+        plot: Option<String>,
     },
 
     /// A plot with a map projection sets an x or y axis instruction: `xReverse`,
@@ -434,8 +469,9 @@ pub enum ParseWarning {
     AxisAttributeUnderProjection {
         /// The attribute key: any of the keys above.
         attribute: String,
-        /// The plot that sets it, as [`crate::layout::plot_label`] names one.
-        plot: String,
+        /// The chart's label, as [`crate::layout::chart_label`] gives it: `None`
+        /// for a file's one unnamed chart.
+        plot: Option<String>,
     },
 
     /// A plot-level colour attribute (`colorScheme`, `colorScale`, `colorPivot`,
@@ -485,8 +521,9 @@ pub enum ParseWarning {
         attribute: String,
         /// The scale name the file asked for, as written.
         value: String,
-        /// The plot, as [`crate::layout::plot_label`] names one.
-        plot: String,
+        /// The chart's label, as [`crate::layout::chart_label`] gives it: `None`
+        /// for a file's one unnamed chart.
+        plot: Option<String>,
         /// Whether a bar or a cell on the plot draws this axis as bands
         /// ([`crate::vocab::MarkKind::band_channels`]), which it does whatever
         /// the file names here: the axis draws as bands, not linear.
@@ -601,7 +638,8 @@ pub enum ParseWarning {
     /// Statically decidable in full — all four are literals in the spec text,
     /// so no data is needed to know the control will be missing.
     IntervalSliderIncomplete {
-        /// Component path of the slider node, so the author can find it.
+        /// Component path of the slider node. Kept for a caller that looks
+        /// the node up; the sentence does not print it.
         path: String,
         /// The option keys it needs and does not have as literals, in the
         /// order the collector reads them.
@@ -700,24 +738,86 @@ pub enum ParseWarning {
 /// reader of diagnostics finds the note by.
 pub const COLOURS_REPEAT_MARK: &str = " colours, so the last ";
 
+/// The axis a plot attribute belongs to, as a reader sees it: `xTicks` is the
+/// horizontal axis's and `yTicks` the vertical's. A key for both (`xyDomain`)
+/// or for neither (`grid`, `inset`) is the plain "axis".
+fn axis_name(attribute: &str) -> &'static str {
+    if attribute.starts_with("xy") {
+        "axis"
+    } else if attribute.starts_with('x') {
+        "horizontal axis"
+    } else if attribute.starts_with('y') {
+        "vertical axis"
+    } else {
+        "axis"
+    }
+}
+
+/// What a label key titles, and what Brightfield shows when its value is not
+/// text.
+fn label_words(attribute: &str) -> (String, &'static str) {
+    match attribute {
+        "title" => ("title".to_string(), "left it out"),
+        "colorLabel" => ("colour legend title".to_string(), "used the column's name"),
+        other => (
+            format!("{} title", axis_name(other)),
+            "used the column's name",
+        ),
+    }
+}
+
+/// What an axis-end switch asks for: `xZero` starts the axis at zero and
+/// `xNice` rounds its ends.
+fn axis_end_words(attribute: &str) -> &'static str {
+    if attribute.ends_with("Zero") {
+        "start-at-zero setting"
+    } else {
+        "rounding setting"
+    }
+}
+
+/// A param's declared type in plain words, from the name
+/// `check_param_type_mismatches` hands over.
+fn param_type_words(expected: &str) -> &str {
+    match expected {
+        "ScalarNumeric" => "a number",
+        "ScalarString" => "text",
+        "ScalarBool" => "true or false",
+        "Selection" => "a selection",
+        "Array" => "a list",
+        other => other,
+    }
+}
+
+/// Keys in backticks, joined as a sentence lists them: `a`, `b` and `c`.
+fn key_list(keys: &[String]) -> String {
+    let quoted: Vec<String> = keys.iter().map(|key| format!("`{key}`")).collect();
+    match quoted.split_last() {
+        None => String::new(),
+        Some((only, [])) => only.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 impl fmt::Display for ParseWarning {
-    /// One honest line per warning — what was seen and what it cost.
+    /// One plain sentence per warning: what was written, by its plain name
+    /// with the YAML key beside it, and what Brightfield drew instead.
     ///
-    /// This exists because a warning nobody can read is a warning nobody
-    /// receives: the window renders these strings, and a `{:?}` dump of a
-    /// struct variant is not something to put in front of a person.
+    /// The window shows these sentences as they are, two narrow lines to a
+    /// note, so each stands alone and stays short. `docs/copy-standard.md` is
+    /// the standard they are written to.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::layout::chart_prefix;
         match self {
-            Self::UnknownOption { path, key } => {
-                write!(f, "unknown option `{key}` at {path} — ignored")
-            }
-            Self::Unimplemented {
-                name,
-                surface,
-                status,
-            } => write!(
+            // `path` is a place in the file (`meta`, `data.orders`), not a
+            // component path, so it helps an author find the key.
+            Self::UnknownOption { path, key } => write!(
                 f,
-                "{} `{name}` is {status} — it parses but does not render",
+                "The setting `{key}` under `{path}` is not recognised, so Brightfield ignored it."
+            ),
+            Self::Unimplemented { name, surface, .. } => write!(
+                f,
+                "The {} `{name}` is not supported yet, so it was not drawn.",
                 surface.label()
             ),
             Self::VersionMismatch {
@@ -725,58 +825,74 @@ impl fmt::Display for ParseWarning {
                 supported,
             } => write!(
                 f,
-                "spec declares Mosaic version {declared}; this build targets {supported}"
+                "This chart was written for Mosaic {declared}; Brightfield supports {supported}."
             ),
-            Self::DeadParam { name } => {
-                write!(f, "param `{name}` has no subscribers — nothing reads it")
-            }
+            Self::DeadParam { name } => write!(
+                f,
+                "The parameter `{name}` is not used by any chart or control."
+            ),
             Self::ParamTypeMismatch {
                 param,
                 expected,
                 widget_kind,
             } => write!(
                 f,
-                "input `{widget_kind}` writes to param `{param}`, declared {expected}"
+                "The `{widget_kind}` control sets the parameter `{param}`, which is declared as \
+                 {}, so the control may not work.",
+                param_type_words(expected)
             ),
             Self::InteractorBindingMissing { name } => write!(
                 f,
-                "interactor binds `{name}`, which no `params:` entry declares"
+                "An interactive selection references `{name}`, which is not declared under \
+                 `params:`."
             ),
             Self::InteractorBindingNonSelection { name } => write!(
                 f,
-                "interactor binds `{name}`, which is declared a value, not a selection"
+                "An interactive selection references `{name}`, which `params:` declares as a \
+                 value, not a selection."
             ),
             Self::LegendBindingMissing { name } => write!(
                 f,
-                "legend binds `{name}`, which no `params:` entry declares — legend stays display-only"
+                "The legend references `{name}`, which is not declared under `params:`, so \
+                 clicking it will not filter the chart."
             ),
             Self::LegendBindingNonSelection { name } => write!(
                 f,
-                "legend binds `{name}`, which is declared a value, not a selection — legend stays display-only"
+                "The legend references `{name}`, which is a value and not a selection, so \
+                 clicking it will not filter the chart."
             ),
+            // The channel is left unread. It is not looked up as a column, so
+            // the sentence does not say the raw values were drawn.
             Self::UnknownAggregate { field, name } => write!(
                 f,
-                "channel `{field}` names aggregate `{name}`, which is not a known aggregate — channel degrades"
+                "The aggregate `{name}` on `{field}` is not recognised, so Brightfield ignored \
+                 `{field}`."
             ),
             Self::LegendBindingNonCrossfilter { name, resolution } => write!(
                 f,
-                "legend binds `{name}`, resolved `{resolution}` rather than crossfilter — legend stays display-only"
+                "The legend references `{name}`, which resolves by `{resolution}` and not \
+                 `crossfilter`, so clicking it will not filter the chart."
             ),
             Self::NonNumericInset { attribute } => write!(
                 f,
-                "plot attribute `{attribute}` is not a number — inset falls back to the default"
+                "The {} inset (`{attribute}`) must be a number, so Brightfield used the default \
+                 inset.",
+                axis_name(attribute)
             ),
             Self::HighlightBindingMissing { name } => write!(
                 f,
-                "highlight reads `{name}`, which is neither declared nor bound — highlight stays inert"
+                "Highlighting references `{name}`, which no `params:` entry or selection \
+                 declares, so nothing is highlighted."
             ),
             Self::HighlightBindingNonSelection { name } => write!(
                 f,
-                "highlight reads `{name}`, which is declared a value, not a selection — highlight stays inert"
+                "Highlighting references `{name}`, which is a value and not a selection, so \
+                 nothing is highlighted."
             ),
             Self::HighlightOnAggregate { selection, mark } => write!(
                 f,
-                "highlight on `{selection}` sits over aggregating mark `{mark}` — highlight is guarded off"
+                "Highlighting on `{selection}` is turned off for `{mark}`, which summarises its \
+                 rows before drawing them."
             ),
             Self::HighlightOnNonAdditiveAggregate {
                 selection,
@@ -784,50 +900,71 @@ impl fmt::Display for ParseWarning {
                 aggregate,
             } => write!(
                 f,
-                "highlight on `{selection}` is withheld on `{mark}` aggregating with `{aggregate}`: part-of-whole bars require `count` or `sum`"
+                "Highlighting on `{selection}` is turned off for `{mark}` with `{aggregate}`: \
+                 part-of-whole bars require `count` or `sum`."
             ),
-            Self::NonStringLabel { attribute } => write!(
-                f,
-                "plot attribute `{attribute}` is not a string — the label falls back to its derived form"
-            ),
+            Self::NonStringLabel { attribute } => {
+                let (what, drawn) = label_words(attribute);
+                write!(
+                    f,
+                    "The {what} (`{attribute}`) must be text, so Brightfield {drawn}."
+                )
+            }
             Self::InvalidTickCount { attribute } => write!(
                 f,
-                "plot attribute `{attribute}` is not a whole number from 1 to {} — ticks fall back to the default count",
+                "The {} tick count (`{attribute}`) needs a whole number from 1 to {}, so \
+                 Brightfield used the default tick count.",
+                axis_name(attribute),
                 crate::layout::MAX_TICK_COUNT
             ),
             Self::InvalidGridSwitch { attribute } => write!(
                 f,
-                "plot attribute `{attribute}` is not `true` or `false` — the key is ignored and gridlines draw as they do without it"
+                "The {} gridline setting (`{attribute}`) must be true or false, so Brightfield \
+                 ignored it.",
+                axis_name(attribute)
             ),
             Self::InvalidAxisEndSwitch { attribute } => write!(
                 f,
-                "plot attribute `{attribute}` is not `true` or `false` — the key is ignored and the axis starts and ends as it does without it"
+                "The {} {} (`{attribute}`) must be true or false, so Brightfield ignored it.",
+                axis_name(attribute),
+                axis_end_words(attribute)
             ),
             Self::InvalidAxisReverseSwitch { attribute } => write!(
                 f,
-                "plot attribute `{attribute}` is not `true` or `false` — the key is ignored and the axis runs the way it does without it"
+                "The {} direction setting (`{attribute}`) must be true or false, so Brightfield \
+                 ignored it.",
+                axis_name(attribute)
             ),
             Self::InvalidRegionsSwitch { value } => write!(
                 f,
-                "plot attribute `regions: {value}` is not `regions: off` — the key is ignored and the plot's regions draw as they do without it"
+                "The dense-regions setting (`regions: {value}`) only accepts `off`, so \
+                 Brightfield left regions on."
             ),
             Self::RegionsOnPlotDefaults { value } => write!(
                 f,
-                "`regions: {value}` under `plotDefaults:` is ignored — `regions` belongs on a plot, written there as `regions: off`"
+                "The dense-regions setting (`regions: {value}`) has no effect under \
+                 `plotDefaults:`. Set `regions: off` on each chart instead."
             ),
-            Self::UnreadAxisAttribute { attribute, plot } => match plot {
-                Some(plot) => write!(
+            // Three origins, three wordings: a key under `plotDefaults:` is
+            // every chart's, and a key on the one unnamed chart is that
+            // chart's own.
+            Self::UnreadAxisAttribute { attribute, plot } => {
+                let target = match plot {
+                    ChartRef::PlotDefaults => "every chart in this file",
+                    ChartRef::ThisChart | ChartRef::Named(_) => "this chart",
+                };
+                write!(
                     f,
-                    "plot {plot} sets `{attribute}`, an axis attribute this build does not read — the plot draws without it"
-                ),
-                None => write!(
-                    f,
-                    "`plotDefaults` sets `{attribute}`, an axis attribute this build does not read — each plot draws without it"
-                ),
-            },
+                    "{}The axis setting `{attribute}` is not supported yet, so Brightfield drew \
+                     {target} without it.",
+                    chart_prefix(plot.label())
+                )
+            }
             Self::InvalidTickFormat { attribute, value } => write!(
                 f,
-                "plot attribute `{attribute}` is `{value}`, which is neither a number format nor a date format — ticks draw their default text"
+                "The {} tick format (`{attribute}: {value}`) is not a number or date format, so \
+                 Brightfield used the default labels.",
+                axis_name(attribute)
             ),
             Self::UnreadDateDirective {
                 attribute,
@@ -835,7 +972,9 @@ impl fmt::Display for ParseWarning {
                 directive,
             } => write!(
                 f,
-                "plot attribute `{attribute}` is `{value}`, and `{directive}` in it is not a date directive this build reads — ticks draw their default text"
+                "The {} tick format (`{attribute}: {value}`) uses `{directive}`, which is not \
+                 supported yet, so Brightfield used the default labels.",
+                axis_name(attribute)
             ),
             Self::TickFormatOnWrongAxis {
                 attribute,
@@ -844,7 +983,9 @@ impl fmt::Display for ParseWarning {
                 axis,
             } => write!(
                 f,
-                "plot attribute `{attribute}` is `{value}`, a {format} format on a {axis} axis — ticks draw their default text"
+                "The {} tick format (`{attribute}: {value}`) is a {format} format on a {axis} \
+                 axis, so Brightfield used the default labels.",
+                axis_name(attribute)
             ),
             Self::AxisAttributeOnWrongAxis {
                 attribute,
@@ -852,7 +993,10 @@ impl fmt::Display for ParseWarning {
                 axis,
             } => write!(
                 f,
-                "plot {plot} sets `{attribute}`, which changes nothing on a {axis} axis — the plot draws as it does without it"
+                "{}The {} setting (`{attribute}`) has no effect on a {axis} axis, so Brightfield \
+                 ignored it.",
+                chart_prefix(plot.as_deref()),
+                axis_name(attribute)
             ),
             Self::UnreadAxisEnds {
                 attribute,
@@ -860,11 +1004,18 @@ impl fmt::Display for ParseWarning {
                 plot,
             } => write!(
                 f,
-                "plot {plot} sets `{attribute}: {value}`, which is not two numbers with the low end first, nor a list of categories on an axis of names — the axis draws the ends its rows give"
+                "{}The {} range (`{attribute}: {value}`) needs two numbers, lowest first, so \
+                 Brightfield fit the axis to your data.",
+                chart_prefix(plot.as_deref()),
+                axis_name(attribute)
             ),
             Self::AxisEndsOnFixedAxis { attribute, plot } => write!(
                 f,
-                "plot {plot} sets `{attribute}`, which changes nothing on an axis with fixed ends — the axis keeps the ends the file wrote"
+                "{}The {} {} (`{attribute}`) has no effect beside a set axis range, so \
+                 Brightfield kept that range.",
+                chart_prefix(plot.as_deref()),
+                axis_name(attribute),
+                axis_end_words(attribute)
             ),
             Self::AxisEndsThroughZeroOnLog {
                 attribute,
@@ -872,15 +1023,22 @@ impl fmt::Display for ParseWarning {
                 plot,
             } => write!(
                 f,
-                "plot {plot} sets `{attribute}: {value}`, which a log axis cannot draw because it does not reach zero — the axis runs over its rows"
+                "{}The {} range (`{attribute}: {value}`) starts at or below zero, which a log \
+                 scale cannot show, so Brightfield fit the axis to your data.",
+                chart_prefix(plot.as_deref()),
+                axis_name(attribute)
             ),
             Self::AxisAttributeUnderProjection { attribute, plot } => write!(
                 f,
-                "plot {plot} sets `{attribute}`, which changes nothing on a plot with a map projection — the plot draws as it does without it"
+                "{}The {} setting (`{attribute}`) has no effect on a map, which draws no axes, \
+                 so Brightfield ignored it.",
+                chart_prefix(plot.as_deref()),
+                axis_name(attribute)
             ),
             Self::UnreadColourKey { attribute, value } => write!(
                 f,
-                "plot attribute `{attribute}` is `{value}`, which this build does not draw — the plot draws its default colours"
+                "The colour setting `{attribute}` (`{value}`) is not recognised, so Brightfield \
+                 used the default colours."
             ),
             Self::UndrawnScale {
                 attribute,
@@ -889,97 +1047,384 @@ impl fmt::Display for ParseWarning {
                 banded,
             } => write!(
                 f,
-                "plot {plot} sets `{attribute}: {value}`, a scale this build does not draw — the axis draws {}",
-                if *banded { "as bands" } else { "linear" }
+                "{}The {} scale (`{attribute}: {value}`) is not supported yet, so Brightfield \
+                 drew it {}.",
+                chart_prefix(plot.as_deref()),
+                axis_name(attribute),
+                if *banded {
+                    "as bands"
+                } else {
+                    "as a linear scale"
+                }
             ),
             Self::UnknownProjection { value } => write!(
                 f,
-                "projection `{value}` is not supported — the plot draws unprojected"
+                "The map projection (`projectionType: {value}`) is not supported yet, so \
+                 Brightfield drew the chart flat."
             ),
             Self::AspectRatioWithProjection { mark } => write!(
                 f,
-                "mark `{mark}` sets `aspectRatio` on a plot with a `projectionType` — the projection decides the frame and `aspectRatio` is dropped"
+                "The aspect ratio (`aspectRatio`) on `{mark}` has no effect on a map, where the \
+                 projection sets the shape, so Brightfield ignored it."
             ),
             Self::MarkCannotProject { mark, projection } => write!(
                 f,
-                "mark `{mark}` cannot draw through the plot's `{projection}` projection — it is not drawn, because its coordinates are not in the units the plot's axes are in"
+                "The `{mark}` layer cannot be drawn on a `{projection}` map projection, so \
+                 Brightfield left it out."
             ),
             Self::IntervalBrushUnderCurvedProjection {
                 interactor,
                 projection,
             } => write!(
                 f,
-                "`{interactor}` cannot filter under the plot's `{projection}` projection — the axes do not invert separately, so no interval brush is installed"
+                "Drag-to-filter (`{interactor}`) is not available on a curved `{projection}` map \
+                 projection."
             ),
             Self::UnconsumedMarkOption { mark, key } => write!(
                 f,
-                "mark `{mark}` sets `{key}`, which nothing in the render path reads — it has no effect"
+                "The `{key}` option on `{mark}` is not supported yet, so it had no effect."
             ),
-            // The key IS read, so the line has to say that it is the SHAPE
-            // that was refused — an author told "`sort` has no effect" would
-            // go looking for the missing reader rather than at what they
-            // wrote. It names the `limit:` too, for the reason the nested
-            // `sort.limit` line did before this warning replaced it.
+            // The key is read, so the sentence says it is this form of `sort`
+            // that is not supported: an author told "`sort` had no effect"
+            // would look for a missing reader and not at what they wrote. It
+            // names the `limit` too, which is skipped with it.
             Self::UnconsumedSort { mark } => write!(
                 f,
-                "mark `{mark}` asks for a `sort:` brightfield does not compute — the rows keep \
-                 the order the query returned them in, and a `limit:` written beside it is \
-                 dropped with it"
+                "Sorting on `{mark}` (`sort`) is not supported in this form, so rows stayed in \
+                 query order (and any `limit` beside it was skipped)."
             ),
-            // "no literal", not "no value". A slider may well declare
-            // `min: $lo`, and telling its author they declared no `min:` sends
-            // them looking for a line that is already there. The rail needs the
-            // ends as numbers it can draw against; a param reference is a value
-            // the spec has and this control cannot use.
-            Self::IntervalSliderIncomplete { path, missing } => write!(
+            // "a fixed value", not "a value". A slider may well declare
+            // `min: $lo`, and telling its author they declared no `min` sends
+            // them looking for a line that is already there. The slider needs
+            // its ends as numbers written in the file.
+            Self::IntervalSliderIncomplete { missing, .. } => write!(
                 f,
-                "interval slider at {path} gives no literal {} — no control is drawn for it",
-                missing
-                    .iter()
-                    .map(|k| format!("`{k}:`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "A range slider is missing a fixed value for {}, so the slider was not shown.",
+                key_list(missing)
             ),
-            // Says the cost, not just the fact. `x: {bin: t}` does not degrade
-            // the mark, it empties it — and the author is looking at a blank
-            // frame, so the line has to account for the whole blank frame or
-            // they will keep looking elsewhere.
+            // Says the cost and not only the fact. `x: {bin: t}` empties the
+            // layer, and the author is looking at a blank frame.
             Self::UnconsumedChannelTransform { channel, transform } => write!(
                 f,
-                "channel `{channel}` asks for `{transform}`, which brightfield does not compute — \
-                 the channel resolves to nothing and the mark draws no ink"
+                "The `{transform}` transform on `{channel}` is not supported yet, so this layer \
+                 drew nothing."
             ),
-            // States the reading and the ONE thing the author does not get,
-            // and stops. No remedy is offered; the variant doc says why.
-            //
-            // It said "and the bars stay the default colour" too, until
-            // brightfield learned to resolve CSS keywords. That clause is now
-            // false — the bars ARE the named colour — and a warning that
-            // overstates the cost sends an author looking for a second problem
-            // that is not there.
+            // States the reading and the one thing the author does not get,
+            // and stops. No remedy is offered; the variant doc says why. The
+            // bars are drawn the named colour, so the sentence claims no more
+            // than the lost split.
             Self::ColourNameShadowsColumn {
                 field,
                 name,
                 source,
             } => write!(
                 f,
-                "`{field}: {name}` names a CSS colour and also a column of `{source}` — it is \
-                 read as a colour constant, the same as Mosaic, so each bin counts every row in \
-                 it rather than splitting by `{name}`. Brightfield cannot group a binned rect \
-                 yet, so that split is not available from this spec"
+                "The setting `{field}: {name}` matches both a colour name and a column in \
+                 `{source}`. Brightfield drew it as the colour `{name}`; grouping binned \
+                 rectangles by a column is not supported yet."
             ),
             Self::ColoursRepeat {
                 categories,
                 palette,
             } => write!(
                 f,
-                "{categories} series share {palette}{COLOURS_REPEAT_MARK}{} are drawn as one \
-                 \"Other\"; highlight the series that matter or split the chart",
+                "{categories} series share {palette}{COLOURS_REPEAT_MARK}{} are grouped as \
+                 \"Other\". Highlight the series you care about or split the chart.",
                 categories + 1 - palette
             ),
             Self::MarkDrewNothing { mark, reason } => {
-                write!(f, "`{mark}` drew nothing: {reason}")
+                write!(f, "The `{mark}` layer drew nothing: {reason}.")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(text: &str) -> String {
+        text.to_string()
+    }
+
+    /// One of each variant, with values of the kind a real file gives it and
+    /// a named chart wherever a variant takes one.
+    fn one_of_each() -> Vec<ParseWarning> {
+        use ParseWarning as W;
+        let chart = || Some(s("Chart 2"));
+        vec![
+            W::UnknownOption {
+                path: s("meta"),
+                key: s("credit"),
+            },
+            W::Unimplemented {
+                name: s("voronoi"),
+                surface: NameSurface::Mark,
+                status: ImplStatus::Unimplemented,
+            },
+            W::VersionMismatch {
+                declared: s("0.10.0"),
+                supported: crate::SUPPORTED_MOSAIC_VERSION,
+            },
+            W::DeadParam { name: s("limit") },
+            W::ParamTypeMismatch {
+                param: s("brush"),
+                expected: s("Selection"),
+                widget_kind: s("slider"),
+            },
+            W::InteractorBindingMissing { name: s("brush") },
+            W::InteractorBindingNonSelection { name: s("brush") },
+            W::LegendBindingMissing { name: s("brush") },
+            W::LegendBindingNonSelection { name: s("brush") },
+            W::UnknownAggregate {
+                field: s("fill"),
+                name: s("stdev"),
+            },
+            W::LegendBindingNonCrossfilter {
+                name: s("brush"),
+                resolution: s("single"),
+            },
+            W::NonNumericInset {
+                attribute: s("xInsetLeft"),
+            },
+            W::HighlightBindingMissing { name: s("brush") },
+            W::HighlightBindingNonSelection { name: s("brush") },
+            W::HighlightOnAggregate {
+                selection: s("brush"),
+                mark: s("heatmap"),
+            },
+            W::HighlightOnNonAdditiveAggregate {
+                selection: s("brush"),
+                mark: s("barY"),
+                aggregate: s("avg"),
+            },
+            W::NonStringLabel {
+                attribute: s("colorLabel"),
+            },
+            W::InvalidTickCount {
+                attribute: s("xTicks"),
+            },
+            W::InvalidGridSwitch {
+                attribute: s("yGrid"),
+            },
+            W::InvalidAxisEndSwitch {
+                attribute: s("yZero"),
+            },
+            W::InvalidAxisReverseSwitch {
+                attribute: s("xReverse"),
+            },
+            W::InvalidRegionsSwitch { value: s("on") },
+            W::RegionsOnPlotDefaults { value: s("off") },
+            W::UnreadAxisAttribute {
+                attribute: s("xTickRotate"),
+                plot: ChartRef::Named(s("Chart 2")),
+            },
+            W::InvalidTickFormat {
+                attribute: s("xTickFormat"),
+                value: s("~~"),
+            },
+            W::UnreadDateDirective {
+                attribute: s("xTickFormat"),
+                value: s("%K:%M"),
+                directive: s("%K"),
+            },
+            W::TickFormatOnWrongAxis {
+                attribute: s("yTickFormat"),
+                value: s("%b"),
+                format: s("date"),
+                axis: s("number"),
+            },
+            W::AxisAttributeOnWrongAxis {
+                attribute: s("yNice"),
+                plot: chart(),
+                axis: s("category"),
+            },
+            W::UnreadAxisEnds {
+                attribute: s("xyDomain"),
+                value: s("[100, 0]"),
+                plot: chart(),
+            },
+            W::AxisEndsOnFixedAxis {
+                attribute: s("yNice"),
+                plot: chart(),
+            },
+            W::AxisEndsThroughZeroOnLog {
+                attribute: s("yDomain"),
+                value: s("[0, 100]"),
+                plot: chart(),
+            },
+            W::AxisAttributeUnderProjection {
+                attribute: s("xReverse"),
+                plot: chart(),
+            },
+            W::UnreadColourKey {
+                attribute: s("colorScheme"),
+                value: s("magma"),
+            },
+            W::UndrawnScale {
+                attribute: s("yScale"),
+                value: s("sqrt"),
+                plot: chart(),
+                banded: false,
+            },
+            W::UnknownProjection {
+                value: s("mollweide"),
+            },
+            W::AspectRatioWithProjection { mark: s("dot") },
+            W::MarkCannotProject {
+                mark: s("barY"),
+                projection: s("albers"),
+            },
+            W::IntervalBrushUnderCurvedProjection {
+                interactor: s("intervalXY"),
+                projection: s("orthographic"),
+            },
+            W::UnconsumedMarkOption {
+                mark: s("areaY"),
+                key: s("curve"),
+            },
+            W::UnconsumedSort { mark: s("dot") },
+            W::IntervalSliderIncomplete {
+                path: s("root/vconcat[0]"),
+                missing: vec![s("min"), s("max")],
+            },
+            W::UnconsumedChannelTransform {
+                channel: s("x"),
+                transform: s("bin"),
+            },
+            W::ColourNameShadowsColumn {
+                field: s("fill"),
+                name: s("gold"),
+                source: s("medals"),
+            },
+            W::ColoursRepeat {
+                categories: 12,
+                palette: 8,
+            },
+            W::MarkDrewNothing {
+                mark: s("barY"),
+                reason: s("y names `total`, which its rows do not have"),
+            },
+        ]
+    }
+
+    /// Every variant's sentence meets the form the copy standard sets: it
+    /// opens with a capital or a count, ends with a full stop, uses no dash as
+    /// punctuation, prints no component path and none of the words the
+    /// standard retires, and stays short enough for a tile's note band.
+    #[test]
+    fn every_warning_is_a_plain_sentence() {
+        let all = one_of_each();
+        let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
+        assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
+        assert_eq!(all.len(), 45, "one of each variant");
+        for warning in &all {
+            let said = warning.to_string();
+            let first = said.chars().next().expect("a sentence");
+            assert!(
+                first.is_uppercase() || first.is_ascii_digit(),
+                "opens in lowercase: {said}"
+            );
+            assert!(said.ends_with('.'), "no full stop: {said}");
+            assert!(!said.ends_with(".."), "two full stops: {said}");
+            for banned in [
+                "\u{2014}",
+                "\u{2013}",
+                "this build",
+                "render path",
+                "degrades",
+                "guarded off",
+                "root",
+                "vconcat",
+                "hconcat",
+                "brightfield",
+                "analyst",
+                "subscribers",
+                "inert",
+                "withheld",
+                "  ",
+            ] {
+                assert!(!said.contains(banned), "says `{banned}`: {said}");
+            }
+            assert!(said.chars().count() <= 200, "too long for a note: {said}");
+        }
+    }
+
+    /// A chart that has a label opens its sentence with it, and the file's one
+    /// unnamed chart opens with the sentence's own capital.
+    #[test]
+    fn a_chart_scoped_warning_opens_with_the_charts_label_when_it_has_one() {
+        let scale = |plot: Option<&str>| {
+            ParseWarning::UndrawnScale {
+                attribute: s("yScale"),
+                value: s("sqrt"),
+                plot: plot.map(s),
+                banded: false,
+            }
+            .to_string()
+        };
+        assert_eq!(
+            scale(None),
+            "The vertical axis scale (`yScale: sqrt`) is not supported yet, so Brightfield drew \
+             it as a linear scale."
+        );
+        assert_eq!(scale(Some("Revenue")), format!("Revenue: {}", scale(None)));
+    }
+
+    /// The axis a key belongs to is named as the reader sees it, and the tick
+    /// count's bound is the one the layout enforces.
+    #[test]
+    fn a_tick_count_names_its_axis_and_the_bound() {
+        let said = |attribute: &str| {
+            ParseWarning::InvalidTickCount {
+                attribute: s(attribute),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            said("xTicks"),
+            format!(
+                "The horizontal axis tick count (`xTicks`) needs a whole number from 1 to {}, so \
+                 Brightfield used the default tick count.",
+                crate::layout::MAX_TICK_COUNT
+            )
+        );
+        assert!(said("yTicks").starts_with("The vertical axis tick count (`yTicks`)"));
+    }
+
+    /// The colours-repeat sentence holds the mark its readers find it by, and
+    /// counts the series that share the last colour.
+    #[test]
+    fn the_colours_repeat_sentence_holds_its_mark() {
+        let said = ParseWarning::ColoursRepeat {
+            categories: 9,
+            palette: 8,
+        }
+        .to_string();
+        assert_eq!(
+            said,
+            "9 series share 8 colours, so the last 2 are grouped as \"Other\". Highlight the \
+             series you care about or split the chart."
+        );
+        assert!(said.contains(COLOURS_REPEAT_MARK));
+    }
+
+    /// A slider's missing keys are listed as a sentence lists them, and its
+    /// component path is not printed.
+    #[test]
+    fn a_slider_lists_its_missing_keys_without_its_path() {
+        let said = |missing: &[&str]| {
+            ParseWarning::IntervalSliderIncomplete {
+                path: s("root/hconcat[1]"),
+                missing: missing.iter().map(|key| s(key)).collect(),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            said(&["min"]),
+            "A range slider is missing a fixed value for `min`, so the slider was not shown."
+        );
+        assert!(said(&["as", "min", "max"]).contains("for `as`, `min` and `max`,"));
+        assert!(!said(&["min"]).contains("hconcat"));
     }
 }

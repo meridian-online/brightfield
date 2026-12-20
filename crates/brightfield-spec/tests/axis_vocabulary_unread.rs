@@ -23,11 +23,13 @@ use brightfield_spec::axis_vocabulary::{
     SCHEMA_AXIS_ATTRIBUTES,
 };
 use brightfield_spec::layout::{
-    collect_plot_nodes, plot_label, resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles,
+    chart_label, collect_plot_nodes, resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles,
     resolve_domains, resolve_fixed_domains, resolve_grid_lines, resolve_plot_insets,
     resolve_plot_scales, resolve_tick_counts, resolve_tick_formats,
 };
-use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseWarning, PlotNode, Spec};
+use brightfield_spec::{
+    parse_spec, parse_spec_path, ChartRef, Format, ParseWarning, PlotNode, Spec,
+};
 
 // ---------------------------------------------------------------------------
 // The schema
@@ -95,7 +97,7 @@ fn a_plot_setting_every_schema_axis_attribute_is_told_about_each_unread_one() {
         .iter()
         .filter_map(|w| match w {
             ParseWarning::UnreadAxisAttribute { attribute, plot } => {
-                assert_eq!(plot.as_deref(), Some("root"), "the one plot is the root");
+                assert_eq!(*plot, ChartRef::ThisChart, "the file's one unnamed chart");
                 Some(attribute.as_str())
             }
             _ => None,
@@ -177,7 +179,7 @@ fn a_facet_axis_attribute_is_named_whatever_it_is_set_to_and_an_undeclared_name_
             .iter()
             .filter_map(|w| match w {
                 ParseWarning::UnreadAxisAttribute { attribute, plot } => {
-                    assert_eq!(plot.as_deref(), Some("root"), "the one plot is the root");
+                    assert_eq!(*plot, ChartRef::ThisChart, "the file's one unnamed chart");
                     Some(attribute.clone())
                 }
                 _ => None,
@@ -242,7 +244,7 @@ fn a_bare_axis_attribute_no_resolver_reads_is_named_whatever_it_is_set_to() {
             .iter()
             .filter_map(|w| match w {
                 ParseWarning::UnreadAxisAttribute { attribute, plot } => {
-                    assert_eq!(plot.as_deref(), Some("root"), "the one plot is the root");
+                    assert_eq!(*plot, ChartRef::ThisChart, "the file's one unnamed chart");
                     Some(attribute.clone())
                 }
                 _ => None,
@@ -284,7 +286,7 @@ fn a_bare_axis_attribute_no_resolver_reads_is_named_whatever_it_is_set_to() {
 fn a_bare_axis_attribute_under_plot_defaults_is_named_once_for_the_block() {
     let spec = "plotDefaults:\n  xyDomain: Fixed\n  padding: 0.2\nparams:\n  p: 1\ndata:\n  t:\n    - { a: 1, b: 2 }\nvconcat:\n  - plot:\n      - { mark: dot, data: { from: t }, x: a, y: b }\n  - plot:\n      - { mark: dot, data: { from: t }, x: a, y: b }\n";
     let out = parse_spec(spec, Format::Yaml).expect("the spec parses");
-    let mut named: Vec<(Option<String>, String)> = out
+    let mut named: Vec<(ChartRef, String)> = out
         .warnings
         .iter()
         .filter_map(|w| match w {
@@ -298,8 +300,8 @@ fn a_bare_axis_attribute_under_plot_defaults_is_named_once_for_the_block() {
     assert_eq!(
         named,
         [
-            (None, "padding".to_string()),
-            (None, "xyDomain".to_string())
+            (ChartRef::PlotDefaults, "padding".to_string()),
+            (ChartRef::PlotDefaults, "xyDomain".to_string())
         ],
         "each is named once, under `plotDefaults`, and by no plot that inherits it"
     );
@@ -465,17 +467,24 @@ fn each_unread_axis_attribute_in_the_corpus_is_named_and_no_read_one_is() {
         }
         let mut plots = Vec::new();
         raw_plot_attributes(&component, "root", &mut plots);
-        let labels: BTreeMap<String, String> = collect_plot_nodes(&parsed.spec)
-            .into_iter()
-            .map(|(at, plot)| (at.clone(), plot_label(&at, plot)))
+        let placed = collect_plot_nodes(&parsed.spec);
+        let labels: BTreeMap<String, ChartRef> = placed
+            .iter()
+            .enumerate()
+            .map(|(index, (at, plot))| {
+                (
+                    at.clone(),
+                    ChartRef::of_chart(chart_label(index, placed.len(), plot)),
+                )
+            })
             .collect();
-        let mut carriers: Vec<(Option<String>, RawAttributes)> = plots
+        let mut carriers: Vec<(ChartRef, RawAttributes)> = plots
             .into_iter()
             .map(|(at, attrs)| {
                 let label = labels
                     .get(&at)
                     .unwrap_or_else(|| panic!("{name}: the parser placed no plot at {at}"));
-                (Some(label.clone()), attrs.into_iter().collect())
+                (label.clone(), attrs.into_iter().collect())
             })
             .collect();
         if let Some(serde_yaml::Value::Mapping(defaults)) =
@@ -484,10 +493,10 @@ fn each_unread_axis_attribute_in_the_corpus_is_named_and_no_read_one_is() {
             let attrs = defaults
                 .iter()
                 .filter_map(|(k, v)| Some((k.as_str()?.to_string(), v.clone())));
-            carriers.push((None, attrs.collect()));
+            carriers.push((ChartRef::PlotDefaults, attrs.collect()));
         }
 
-        let mut expected: Vec<(Option<String>, String)> = Vec::new();
+        let mut expected: Vec<(ChartRef, String)> = Vec::new();
         for (plot, attrs) in &carriers {
             for (key, value) in attrs
                 .iter()
@@ -505,7 +514,7 @@ fn each_unread_axis_attribute_in_the_corpus_is_named_and_no_read_one_is() {
             }
         }
 
-        let mut warned: Vec<(Option<String>, String)> = parsed
+        let mut warned: Vec<(ChartRef, String)> = parsed
             .warnings
             .iter()
             .filter_map(|w| match w {

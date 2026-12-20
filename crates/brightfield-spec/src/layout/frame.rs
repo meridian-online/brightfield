@@ -274,14 +274,54 @@ fn may_name_an_axis(value: &SpecValue) -> bool {
     }
 }
 
-/// How a diagnostic names a plot: its component path, and its `name:` when it
-/// declares one, since the name is what the author wrote and the path is not.
+/// A plot's component path, and its `name:` when it declares one. The chart
+/// quality checks' lines still open with it; a sentence written for a reader
+/// names a chart with [`chart_label`] and prints no path.
 #[must_use]
 pub fn plot_label(path: &str, plot: &PlotNode) -> String {
     match plot.attributes.get("name") {
         Some(SpecValue::String(name)) if !name.is_empty() => format!("{path} (`{name}`)"),
         _ => path.to_string(),
     }
+}
+
+/// How a diagnostic names a chart to the person reading it: the plot's
+/// `title`, else its non-empty `name:`, else `Chart N` counted from one in
+/// [`super::collect_plot_nodes`]' document order. `None` for the one plot of a
+/// file that gives it neither, which a sentence calls "This chart"
+/// (`chart_label_prefers_title_then_name_then_ordinal_and_omits_single_unnamed`).
+/// A component path is never part of it.
+#[must_use]
+pub fn chart_label(plot_index: usize, total_plots: usize, plot: &PlotNode) -> Option<String> {
+    if let Some(title) = resolve_plot_title(plot) {
+        return Some(title);
+    }
+    match plot.attributes.get("name") {
+        Some(SpecValue::String(name)) if !name.is_empty() => Some(name.clone()),
+        _ if total_plots <= 1 => None,
+        _ => Some(format!("Chart {}", plot_index + 1)),
+    }
+}
+
+/// [`chart_label`] for the plot at component path `path` in `spec`. `None`
+/// when the file's one plot has no title or name, and when no plot sits at
+/// `path`: both are worded "This chart".
+#[must_use]
+pub fn chart_label_at(spec: &crate::ast::Spec, path: &str) -> Option<String> {
+    let plots = super::collect_plot_nodes(spec);
+    let total = plots.len();
+    plots
+        .iter()
+        .position(|(at, _)| at == path)
+        .and_then(|index| chart_label(index, total, plots[index].1))
+}
+
+/// What a sentence about one chart opens with: `Revenue: ` for a chart
+/// [`chart_label`] names, and nothing for the one it does not, so the sentence
+/// keeps its own capital either way.
+#[must_use]
+pub fn chart_prefix(plot: Option<&str>) -> String {
+    plot.map(|label| format!("{label}: ")).unwrap_or_default()
 }
 
 /// One axis title's resolved decision, from a plot's `xLabel` / `yLabel`
@@ -595,6 +635,32 @@ mod tests {
             )])),
             AxisTitle::Derive,
         );
+    }
+
+    fn text(value: &str) -> SpecValue {
+        SpecValue::String(value.to_string())
+    }
+
+    #[test]
+    fn chart_label_prefers_title_then_name_then_ordinal_and_omits_single_unnamed() {
+        let titled = plot_with(&[("title", text("Revenue")), ("name", text("rev"))]);
+        let named = plot_with(&[("name", text("units"))]);
+        let plain = plot_with(&[]);
+        assert_eq!(chart_label(0, 1, &plain), None);
+        assert_eq!(chart_label(0, 1, &titled).as_deref(), Some("Revenue"));
+        assert_eq!(chart_label(0, 3, &titled).as_deref(), Some("Revenue"));
+        assert_eq!(chart_label(1, 3, &named).as_deref(), Some("units"));
+        assert_eq!(chart_label(2, 3, &plain).as_deref(), Some("Chart 3"));
+        // An empty title or name is no label.
+        let empty = plot_with(&[("title", text("")), ("name", text(""))]);
+        assert_eq!(chart_label(0, 1, &empty), None);
+        assert_eq!(chart_label(1, 2, &empty).as_deref(), Some("Chart 2"));
+    }
+
+    #[test]
+    fn chart_prefix_is_empty_for_an_unnamed_chart() {
+        assert_eq!(chart_prefix(None), "");
+        assert_eq!(chart_prefix(Some("Chart 2")), "Chart 2: ");
     }
 
     #[test]

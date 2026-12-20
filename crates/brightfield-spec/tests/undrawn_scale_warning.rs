@@ -40,8 +40,9 @@ fn spec_of(prelude: &str, top: &str, bottom: &str) -> brightfield_spec::Spec {
         .spec
 }
 
-/// The `(attribute, value, plot)` of each undrawn-scale warning analysis raised.
-fn warned(spec: &brightfield_spec::Spec) -> Vec<(String, String, String)> {
+/// The `(attribute, value, chart label)` of each undrawn-scale warning analysis
+/// raised.
+fn warned(spec: &brightfield_spec::Spec) -> Vec<(String, String, Option<String>)> {
     analyse_spec(spec)
         .expect("the spec analyses")
         .warnings
@@ -58,26 +59,28 @@ fn warned(spec: &brightfield_spec::Spec) -> Vec<(String, String, String)> {
         .collect()
 }
 
-fn line(attribute: &str, value: &str, plot: &str) -> (String, String, String) {
-    (attribute.to_string(), value.to_string(), plot.to_string())
+fn line(attribute: &str, value: &str, plot: &str) -> (String, String, Option<String>) {
+    (
+        attribute.to_string(),
+        value.to_string(),
+        Some(plot.to_string()),
+    )
 }
 
 /// A scale this build does not draw is named with its key, its word as written
-/// and the plot, by path and by `name:`, and only the plot that sets it.
+/// and the chart, by its `name:` or its place in the file and never by its
+/// component path, and only the chart that sets it.
 #[test]
 fn a_scale_this_build_does_not_draw_is_named_with_its_key_word_and_plot() {
     let spec = spec_of("", "    yScale: sqrt", "");
-    assert_eq!(
-        warned(&spec),
-        [line("yScale", "sqrt", "root/vconcat[0] (`upper`)")]
-    );
+    assert_eq!(warned(&spec), [line("yScale", "sqrt", "upper")]);
 
     let both = spec_of("", "    xScale: pow", "    yScale: band");
     assert_eq!(
         warned(&both),
         [
-            line("xScale", "pow", "root/vconcat[0] (`upper`)"),
-            line("yScale", "band", "root/vconcat[1]"),
+            line("xScale", "pow", "upper"),
+            line("yScale", "band", "Chart 2"),
         ]
     );
 }
@@ -94,9 +97,10 @@ fn the_warning_reads_as_a_sentence_naming_the_key_and_the_word() {
         .map(ToString::to_string)
         .collect();
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(
-        said[0].contains("`yScale: sqrt`") && said[0].contains("linear"),
-        "{said:?}"
+    assert_eq!(
+        said[0],
+        "upper: The vertical axis scale (`yScale: sqrt`) is not supported yet, so Brightfield \
+         drew it as a linear scale."
     );
 }
 
@@ -120,10 +124,7 @@ fn a_scale_it_draws_the_default_and_no_key_raise_nothing() {
 #[test]
 fn a_param_holding_an_undrawn_scale_is_named_as_a_literal_is() {
     let held = spec_of("params:\n  s: sqrt", "    yScale: $s", "");
-    assert_eq!(
-        warned(&held),
-        [line("yScale", "sqrt", "root/vconcat[0] (`upper`)")]
-    );
+    assert_eq!(warned(&held), [line("yScale", "sqrt", "upper")]);
 
     for (prelude, what) in [
         ("params:\n  s: log", "a param holding log"),
@@ -142,15 +143,15 @@ fn a_default_scale_is_named_at_each_plot_that_inherits_it() {
     assert_eq!(
         warned(&inherited),
         [
-            line("yScale", "sqrt", "root/vconcat[0] (`upper`)"),
-            line("yScale", "sqrt", "root/vconcat[1]"),
+            line("yScale", "sqrt", "upper"),
+            line("yScale", "sqrt", "Chart 2"),
         ]
     );
 
     let overridden = spec_of("plotDefaults:\n  yScale: sqrt", "    yScale: log", "");
     assert_eq!(
         warned(&overridden),
-        [line("yScale", "sqrt", "root/vconcat[1]")],
+        [line("yScale", "sqrt", "Chart 2")],
         "the top plot sets its own and is not named"
     );
 }
@@ -160,8 +161,8 @@ fn a_default_scale_is_named_at_each_plot_that_inherits_it() {
 #[test]
 fn a_plot_that_is_named_is_drawn_linear() {
     let spec = spec_of("", "    xScale: log\n    yScale: sqrt", "    yScale: log");
-    let named: Vec<String> = warned(&spec).into_iter().map(|(_, _, plot)| plot).collect();
-    assert_eq!(named, ["root/vconcat[0] (`upper`)"]);
+    let named: Vec<Option<String>> = warned(&spec).into_iter().map(|(_, _, plot)| plot).collect();
+    assert_eq!(named, [Some("upper".to_string())]);
 
     let plots = collect_plot_nodes(&spec);
     let upper = resolve_plot_scales_in(plots[0].1, &spec.params);
@@ -188,7 +189,8 @@ fn a_bars_band_axis_is_named_as_drawing_bands() {
         .collect();
     assert_eq!(
         said,
-        ["plot root sets `xScale: sqrt`, a scale this build does not draw — the axis draws as bands"]
+        ["The horizontal axis scale (`xScale: sqrt`) is not supported yet, so Brightfield drew it \
+          as bands."]
     );
 
     let band = parse_spec(&source.replace("sqrt", "band"), Format::Yaml)

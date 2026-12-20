@@ -859,7 +859,7 @@ mod tests {
         let crossed = ParseWarning::UndrawnScale {
             attribute: "xScale".to_string(),
             value: "pow".to_string(),
-            plot: "plot 1".to_string(),
+            plot: Some("plot 1".to_string()),
             banded: false,
         };
         let found = LoadDiagnostics::from_composition(&[crossed]);
@@ -919,12 +919,12 @@ mod tests {
     fn dfconf_an_inert_axis_instruction_from_a_composition_is_an_advisory_on_the_plot() {
         let on_a_log_axis = ParseWarning::AxisAttributeOnWrongAxis {
             attribute: "yNice".to_string(),
-            plot: "root (`sales`)".to_string(),
+            plot: Some("root (`sales`)".to_string()),
             axis: "log".to_string(),
         };
         let under_a_projection = ParseWarning::AxisAttributeUnderProjection {
             attribute: "xReverse".to_string(),
-            plot: "root/vconcat[1]".to_string(),
+            plot: Some("root/vconcat[1]".to_string()),
         };
         let found = LoadDiagnostics::from_composition(&[on_a_log_axis, under_a_projection]);
         assert!(found.blocking().is_empty());

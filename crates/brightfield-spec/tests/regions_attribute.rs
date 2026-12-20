@@ -75,7 +75,7 @@ fn regions_under_plot_defaults_warns_and_is_not_inherited() {
             out.warnings
         );
         assert!(
-            named[0].to_string().contains("belongs on a plot"),
+            named[0].to_string().contains("on each chart instead"),
             "the warning says where the key goes: {}",
             named[0]
         );
