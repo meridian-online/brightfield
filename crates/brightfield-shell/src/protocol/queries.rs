@@ -1448,4 +1448,132 @@ impl ProtocolModel {
             })
             .collect()
     }
+
+    /// Seam transform class for `step` on the full or collapsed graph.
+    #[must_use]
+    pub fn step_seam_kind(&self, step: &str) -> Option<SeamKind> {
+        self.graph_full
+            .seams
+            .get(step)
+            .or_else(|| self.graph_collapsed.seams.get(step))
+            .map(|s| s.kind.clone())
+    }
+
+    /// Last recorded duration of `step` in milliseconds, when measured.
+    #[must_use]
+    pub fn step_duration_ms(&self, step: &str) -> Option<u64> {
+        self.steps.get(step).and_then(|s| s.duration_ms)
+    }
+
+    /// Previous comparison run's scalar measure value for `step`, if recorded.
+    #[must_use]
+    pub fn step_previous_measure(&self, step: &str) -> Option<f64> {
+        self.previous_measures.get(step).copied().flatten()
+    }
+
+    /// Mark saved `steps` and their downstream lineage stale in `EditOverlay`.
+    pub fn mark_steps_edited(&mut self, steps: &[String]) {
+        for step in steps {
+            self.edits.mark_edited(step.clone(), &self.graph_full);
+        }
+    }
+
+    /// Labels of assets read and written by `step` on the full graph.
+    #[must_use]
+    pub fn step_reads_and_writes(&self, step: &str) -> (Vec<String>, Vec<String>) {
+        let mut reads = BTreeSet::new();
+        let mut writes = BTreeSet::new();
+        for (id, node) in &self.graph_full.nodes {
+            if node.step.as_deref() == Some(step) {
+                writes.insert(node.label.clone());
+            } else if self.steps.get(step).is_some_and(|s| s.reads.contains(id)) {
+                reads.insert(node.label.clone());
+            }
+        }
+        for edge in &self.graph_full.edges {
+            let goes_through = edge.via.as_deref() == Some(step)
+                || self
+                    .graph_full
+                    .nodes
+                    .get(&edge.to)
+                    .is_some_and(|n| n.step.as_deref() == Some(step));
+            if goes_through {
+                if let Some(node) = self.graph_full.nodes.get(&edge.from) {
+                    if node.step.as_deref() != Some(step) {
+                        reads.insert(node.label.clone());
+                    }
+                }
+            }
+        }
+        (reads.into_iter().collect(), writes.into_iter().collect())
+    }
+
+    /// Upstream `(table_label, producer_step)` pairs read by `step` on the full graph.
+    #[must_use]
+    pub fn step_upstream_tables(&self, step: &str) -> Vec<(String, String)> {
+        let mut pairs = Vec::new();
+        let mut seen = BTreeSet::new();
+        for edge in &self.graph_full.edges {
+            let goes_through = edge.via.as_deref() == Some(step)
+                || self
+                    .graph_full
+                    .nodes
+                    .get(&edge.to)
+                    .is_some_and(|n| n.step.as_deref() == Some(step));
+            if !goes_through {
+                continue;
+            }
+            if let Some(node) = self.graph_full.nodes.get(&edge.from) {
+                if node.kind.is_tabular() && node.step.as_deref() != Some(step) {
+                    if let Some(producer) = node.step.as_deref() {
+                        let key = (node.label.clone(), producer.to_owned());
+                        if seen.insert(key.clone()) {
+                            pairs.push(key);
+                        }
+                    }
+                }
+            }
+        }
+        pairs
+    }
+
+    /// Tabular assets mutated in place by steps ordered after `step` in the
+    /// Protocol graph.
+    #[must_use]
+    pub fn step_later_in_place_tables(&self, step: &str) -> BTreeSet<String> {
+        let Some(step_idx) = self.graph_full.seams.get(step).map(|s| s.index) else {
+            return BTreeSet::new();
+        };
+        let mut existing: BTreeSet<String> = BTreeSet::new();
+        for node in self.graph_full.nodes.values() {
+            if !node.kind.is_tabular() {
+                continue;
+            }
+            if let Some(producer) = node.step.as_deref() {
+                if self
+                    .graph_full
+                    .seams
+                    .get(producer)
+                    .is_some_and(|s| s.index <= step_idx)
+                {
+                    existing.insert(node.label.to_lowercase());
+                }
+            }
+        }
+        let mut mutated = BTreeSet::new();
+        for (later_step, seam) in &self.graph_full.seams {
+            if seam.index <= step_idx {
+                continue;
+            }
+            let (reads, writes) = self.step_reads_and_writes(later_step);
+            let reads_lower: BTreeSet<String> = reads.iter().map(|r| r.to_lowercase()).collect();
+            for write in writes {
+                let lower = write.to_lowercase();
+                if reads_lower.contains(&lower) || existing.contains(&lower) {
+                    mutated.insert(lower);
+                }
+            }
+        }
+        mutated
+    }
 }

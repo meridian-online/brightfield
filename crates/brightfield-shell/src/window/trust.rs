@@ -606,6 +606,9 @@ impl MeridianApp {
             .dismiss(NotificationId::new(RESTRICTED_BANNER));
         self.trust_folder_menu_open = false;
         self.trust_folder_menu_anchor = None;
+        if let super::CanvasHolds::Step { step } = &self.canvas_holds {
+            self.step_pane.pending_trust_restore = Some((restricted.dir.clone(), step.clone()));
+        }
         self.take_or_ask(ctx, crate::open_queue::OpenRequest::Path(restricted.dir));
         true
     }

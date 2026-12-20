@@ -271,6 +271,8 @@ impl MeridianApp {
         self.poll_secret_runs(&ctx);
         // A preview of a node no run reached, for the same reason.
         self.poll_node_preview(&ctx);
+        // Live SQL editor preview replies for `StepPane`.
+        self.poll_step_preview(&ctx);
         // A close that waited for those runs, now they have landed.
         self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);
@@ -436,6 +438,7 @@ impl MeridianApp {
         self.protocol.doc.graph_pending_strip = None;
         self.protocol.doc.spine_width = self.spine_width;
         self.protocol.doc.pending_steps = self.pending_spine_steps();
+        self.protocol.doc.dirty_steps = self.dirty_step_sql_names();
         // …and the canvas's record of the chips it drew, for the same reason.
         self.protocol.doc.canvas_chips.clear();
         // …and the chart pane's record of its controls and the grid pane's two
@@ -1237,7 +1240,10 @@ impl MeridianApp {
                 && inspector_sections
                     .iter()
                     .any(|(section, open)| *section == crate::inspector::Section::Step && *open);
-            self.sync_step_values(ui.ctx(), step_section_open);
+            self.sync_step_values(
+                ui.ctx(),
+                step_section_open || self.showing_op_step_in_step_pane(),
+            );
             self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
             let mut inspector_toggled = None;
             // What the inspector's own collapsed stub names itself with, read
@@ -1523,6 +1529,11 @@ impl MeridianApp {
                 .availability_of(EXPORT_REPORT_PDF)
                 .and_then(|avail| avail.missing().map(str::to_owned));
             let mut report_action = crate::report_view::ReportViewAction::None;
+            let step_pane_header = match &self.canvas_holds {
+                CanvasHolds::Step { step } => Some(self.step_pane_header(step)),
+                _ => None,
+            };
+            let mut step_pane_render: Option<(String, egui::Rect)> = None;
             let quarantine_control = self.quarantine_header_control(&canvas_holds, grid_typed);
             let mut quarantine_drawn: Option<QuarantineBadgeDrawn> = None;
             let header_buttons = HeaderButtons {
@@ -1971,14 +1982,19 @@ impl MeridianApp {
                                 );
                             } else if let CanvasHolds::Step { step } = &canvas_holds {
                                 charts.doc.grid_density = None;
-                                let sem = semantic(mode.is_dark());
-                                ui.centered_and_justified(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(step)
-                                            .font(crate::protocol::ui_font())
-                                            .color(chrome::colour(sem.text.primary)),
-                                    );
-                                });
+                                if let Some(header) = step_pane_header.as_ref() {
+                                    let (step_body, drawn) =
+                                        super::canvas_panes::draw_step_pane_frame(
+                                            ui,
+                                            ui.max_rect(),
+                                            step,
+                                            header,
+                                            mode,
+                                            &mut requests,
+                                        );
+                                    self.pane_header = Some(drawn);
+                                    step_pane_render = Some((step.clone(), step_body));
+                                }
                             } else if let Some(tiles) = tiles.as_mut().filter(|t| {
                                 matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
                             }) {
@@ -2445,6 +2461,15 @@ impl MeridianApp {
             }
             if let Some(section) = inspector_toggled {
                 self.toggle_inspector_section(section);
+            }
+            if let Some((step, step_body)) = step_pane_render {
+                let mut step_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(step_body)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                step_ui.shrink_clip_rect(step_body);
+                self.draw_step_pane_body(&mut step_ui, step_body, &step, mode);
             }
             match tile_action {
                 Some(TilesAction::Open(index)) => {

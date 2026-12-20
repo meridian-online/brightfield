@@ -521,6 +521,23 @@ pub(crate) fn with_pending_steps(
     spine
 }
 
+/// Mark spine step rows whose in-memory SQL buffer holds unsaved edits.
+pub(crate) fn with_dirty_steps(mut spine: Spine, dirty: &BTreeSet<StepId>) -> Spine {
+    if dirty.is_empty() {
+        return spine;
+    }
+    for row in &mut spine.rows {
+        if row.role == SpineRole::Step && dirty.contains(&row.label) {
+            row.output = Some(match row.output.take() {
+                Some(prev) if !prev.contains("unsaved") => format!("{prev} \u{b7} unsaved"),
+                Some(prev) => prev,
+                None => "unsaved".to_string(),
+            });
+        }
+    }
+    spine
+}
+
 /// The model step's row: the joins the model makes, counted.
 pub(crate) fn model_step_row(joins: usize) -> SpineRow {
     let mut row = SpineRow::plain(PlainSpineRow {

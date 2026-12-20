@@ -1,0 +1,2406 @@
+//! `StepPane`: vertical split editor and live DuckDB query inspection pane
+//! rendered when `CanvasHolds::Step { step }` holds the canvas.
+//!
+//! Manages per-step SQL buffers (`StepSqlBuffer`), non-blocking background
+//! `WarmPreview` execution coordinated through `ProtocolDbGate` and
+//! `own_files::try_protocol_database_lock`, CTE cursor/chip switching,
+//! multi-output tabs, `op:` `step_values` display, `check:` pass/fail view,
+//! `measure:` delta display, two-writer `Cmd+S` rewrite/record, and Disk
+//! reload.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use brightfield_engine::{
+    analyse_cursor, lex_sql, CursorAnalysis, PreviewRefusal, PreviewStop, ProtocolDbGate,
+    ProtocolPreviewOpen, SqlToken, StepPreviewResult, WarmPreview, WarmSchema,
+};
+use brightfield_protocol::graph::{AssetId, SeamKind, StepId};
+use brightfield_workbench::chrome;
+use brightfield_workbench::subject::Tone;
+use meridian_design::{control, radius, semantic, spacing, typography};
+use meridian_egui::{Notification, NotificationId, Severity, Toast};
+
+use crate::column_header::{ColumnBandFacts, GridDensity};
+use crate::data_grid::{
+    self, CellText, ColumnWidths, GridColumn, HeaderStyle, RowSource, TableOptions,
+    PREVIEW_STATISTICS,
+};
+use crate::design::{to_color32, Mode};
+use crate::editor::Access;
+use crate::one_step::facts_of_column;
+use crate::protocol::{mono_font, ui_font, StepValuesView};
+use crate::step_editor::{draw_step_sql_editor, StepEditorInput, StepEditorState};
+
+use super::{CanvasHolds, MeridianApp};
+
+/// Default share of the split height given to the top editor pane.
+const DEFAULT_SPLIT_RATIO: f32 = 0.42;
+
+/// Minimum logical height allocated to either half of the vertical split.
+const MIN_PANE_HEIGHT: f32 = 120.0;
+
+/// Drag hit-zone half-thickness around the horizontal split divider.
+const SPLIT_GRAB_HALF: f32 = 4.0;
+
+/// Debounce delay after a SQL text edit before launching a preview query.
+const EDIT_DEBOUNCE: Duration = Duration::from_millis(50);
+
+/// Maximum rows fetched per live preview page.
+const PREVIEW_ROW_LIMIT: usize = 500;
+
+/// Maximum local file bytes pre-loaded for literal file-reader calls.
+const PREVIEW_FILE_LIMIT: u64 = 128 * 1024 * 1024;
+
+/// Notification id for step SQL save / conflict errors.
+const STEP_SQL_BANNER: &str = "step-sql-save";
+
+/// Editable in-memory buffer for one step's SQL file or pending `TypedStep`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepSqlBuffer {
+    /// Bytes last read from disk or written by `arc sql rewrite` / `record`.
+    pub saved: String,
+    /// Current editor buffer contents.
+    pub current: String,
+    /// Whether `current` differs from `saved`.
+    pub dirty: bool,
+    /// Armed after a first `Cmd+S` detects an external disk edit; a second
+    /// consecutive `Cmd+S` overwrites disk. Cleared by any edit or reload.
+    pub conflict_armed: bool,
+    /// Whether this buffer may be edited and saved (false on restricted or
+    /// read-only Protocols).
+    pub writable: bool,
+    /// Relative or absolute path to the backing SQL file on disk, or `None`
+    /// for an unsaved `TypedStep`.
+    pub path: Option<PathBuf>,
+}
+
+/// Live preview state shown in the bottom pane of `StepPane`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepPreviewStatus {
+    /// Nothing queried yet.
+    Idle,
+    /// Waiting on debounce or worker execution.
+    Pending,
+    /// Fresh rows (or 0-row passing check) are ready.
+    Ready,
+    /// Last query failed; prior valid rows remain visible faded beneath the error.
+    ErrorStaleRows(String),
+    /// One or more upstream steps have not run yet and have no table in DB.
+    MissingUpstream(Vec<String>),
+    /// A Protocol run holds the DB gate or lock; preview declined without blocking.
+    RunInProgress,
+    /// Refused because the script reads or mutates an in-place table.
+    InPlaceMutation(String),
+    /// Protocol is untrusted; preview does not run.
+    NeedsTrust,
+    /// Step file could not be read from disk.
+    Unreadable(String),
+}
+
+/// Read-only snapshot of `StepPane` state exposed for UI assertions and tests.
+#[derive(Clone, Debug)]
+pub struct StepPaneSnapshot {
+    pub step: Option<String>,
+    pub buffer: Option<StepSqlBuffer>,
+    pub status: StepPreviewStatus,
+    pub status_lead: String,
+    pub error_line: Option<String>,
+    pub active_cte: Option<String>,
+    pub ctes: Vec<String>,
+    pub cte_chips: Vec<(String, egui::Rect)>,
+    pub final_chip: Option<egui::Rect>,
+    pub output_tabs: Vec<(AssetId, egui::Rect)>,
+    pub reload_button: Option<egui::Rect>,
+    pub preview_rows: u64,
+    pub preview_columns: Vec<String>,
+    pub preview_cell_sample: Vec<Vec<String>>,
+    pub preview_is_stale_faded: bool,
+    pub has_statistics_band: bool,
+    pub recognised_badge: Option<String>,
+    pub conflict_notice: Option<String>,
+    pub save_error: Option<String>,
+    pub completion_open: bool,
+    pub completions: Vec<String>,
+    pub split_ratio: f32,
+    pub is_read_only: bool,
+    pub is_op_step: bool,
+    pub is_check_step: bool,
+    pub check_pass_line: Option<String>,
+}
+
+/// Converted preview table snapshot held on the UI thread across errors.
+struct LastValidPreview {
+    step: StepId,
+    columns: Vec<GridColumn>,
+    rows: Vec<Vec<CellText>>,
+    total_rows: u64,
+    band_facts: Option<ColumnBandFacts>,
+    measure_value: Option<f64>,
+    previous_measure: Option<f64>,
+}
+
+/// Minimal `RowSource` over a [`LastValidPreview`] snapshot for `data_grid`.
+struct SnapshotRowSource<'a> {
+    columns: &'a [GridColumn],
+    rows: &'a [Vec<CellText>],
+    total_rows: u64,
+}
+
+impl RowSource for SnapshotRowSource<'_> {
+    fn prepare(&mut self, _visible: std::ops::Range<u64>) {}
+
+    fn total_rows(&self) -> u64 {
+        self.total_rows
+    }
+
+    fn columns(&self) -> &[GridColumn] {
+        self.columns
+    }
+
+    fn cell_text(&self, row: u64, col: usize) -> Option<CellText> {
+        let idx = usize::try_from(row).ok()?;
+        self.rows.get(idx)?.get(col).cloned()
+    }
+}
+
+/// Debounced preview request queued on the UI thread.
+struct PendingPreviewAsk {
+    step: StepId,
+    due: Instant,
+    force_cursor_byte: Option<usize>,
+}
+
+/// Key deciding whether a live `WarmPreview` connection can be reused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WarmConnectionKey {
+    db_path: PathBuf,
+    snapshot_revision: u64,
+    required_tables: Vec<String>,
+    later_in_place_tables: BTreeSet<String>,
+    granted_paths: Vec<PathBuf>,
+    params: BTreeMap<String, String>,
+    local_file_signature: String,
+}
+
+/// One request handed to the background `WarmPreview` worker thread.
+struct WorkerRequest {
+    seq: u64,
+    step: StepId,
+    sql: String,
+    cursor_byte: usize,
+    db_path: Option<PathBuf>,
+    protocol_dir: PathBuf,
+    required_tables: Vec<String>,
+    missing_upstream_steps: Vec<String>,
+    later_in_place_tables: BTreeSet<String>,
+    granted_paths: Vec<PathBuf>,
+    params: BTreeMap<String, String>,
+    snapshot_revision: u64,
+    can_execute: bool,
+    stop: PreviewStop,
+}
+
+/// Control slot shared between UI thread and background preview worker.
+enum WorkerCommand {
+    Run(Box<WorkerRequest>),
+    Reset,
+    Shutdown,
+}
+
+/// Result produced by the background preview worker for one sequence number.
+struct WorkerReply {
+    seq: u64,
+    step: StepId,
+    sql: String,
+    tokens: Vec<SqlToken>,
+    analysis: CursorAnalysis,
+    schema: Option<WarmSchema>,
+    outcome: WorkerOutcome,
+}
+
+enum WorkerOutcome {
+    Ready {
+        columns: Vec<GridColumn>,
+        rows: Vec<Vec<CellText>>,
+        total_rows: u64,
+        band_facts: Option<ColumnBandFacts>,
+        measure_value: Option<f64>,
+    },
+    Error(String),
+    MissingUpstream(Vec<String>),
+    RunInProgress,
+    InPlaceMutation(String),
+    NeedsTrust,
+    Superseded,
+}
+
+/// Shared latest-wins slot for the preview worker thread.
+struct WorkerSlot {
+    command: Mutex<Option<WorkerCommand>>,
+    cv: Condvar,
+}
+
+/// Single background thread owning `Option<WarmPreview>` and a lightweight
+/// DuckDB parser connection for `analyse_cursor`.
+struct StepPreviewWorker {
+    slot: Arc<WorkerSlot>,
+    replies: Receiver<WorkerReply>,
+    active_stop: Option<PreviewStop>,
+    next_seq: u64,
+    latest_sent_seq: u64,
+    wake: Option<egui::Context>,
+    has_warm: Arc<std::sync::atomic::AtomicBool>,
+    _thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Default for StepPreviewWorker {
+    fn default() -> Self {
+        let slot = Arc::new(WorkerSlot {
+            command: Mutex::new(None),
+            cv: Condvar::new(),
+        });
+        let (_tx, rx) = mpsc::channel();
+        Self {
+            slot,
+            replies: rx,
+            active_stop: None,
+            next_seq: 1,
+            latest_sent_seq: 0,
+            wake: None,
+            has_warm: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            _thread: None,
+        }
+    }
+}
+
+impl StepPreviewWorker {
+    fn ensure_started(&mut self, ctx: &egui::Context) {
+        self.wake = Some(ctx.clone());
+        if self._thread.is_some() {
+            return;
+        }
+        let slot = Arc::clone(&self.slot);
+        let (tx, rx) = mpsc::channel();
+        let wake = ctx.clone();
+        let has_warm = Arc::clone(&self.has_warm);
+        self.replies = rx;
+        let handle = std::thread::Builder::new()
+            .name("step-pane-preview".to_owned())
+            .spawn(move || preview_worker_loop(slot, tx, wake, has_warm))
+            .ok();
+        self._thread = handle;
+    }
+
+    fn send(&mut self, ctx: &egui::Context, mut req: WorkerRequest) -> u64 {
+        self.ensure_started(ctx);
+        if let Some(old) = self.active_stop.replace(req.stop.clone()) {
+            old.stop();
+        }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        req.seq = seq;
+        self.latest_sent_seq = seq;
+        let mut guard = self
+            .slot
+            .command
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(WorkerCommand::Run(Box::new(req)));
+        self.slot.cv.notify_one();
+        seq
+    }
+
+    fn reset(&mut self) {
+        if let Some(old) = self.active_stop.take() {
+            old.stop();
+        }
+        let mut guard = self
+            .slot
+            .command
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(WorkerCommand::Reset);
+        self.slot.cv.notify_one();
+        self.latest_sent_seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+    }
+
+    fn poll(&self) -> Vec<WorkerReply> {
+        let mut out = Vec::new();
+        while let Ok(reply) = self.replies.try_recv() {
+            out.push(reply);
+        }
+        out
+    }
+
+    fn has_warm_preview(&self) -> bool {
+        self.has_warm.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for StepPreviewWorker {
+    fn drop(&mut self) {
+        if let Some(old) = self.active_stop.take() {
+            old.stop();
+        }
+        let mut guard = self
+            .slot
+            .command
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(WorkerCommand::Shutdown);
+        self.slot.cv.notify_one();
+    }
+}
+
+fn preview_worker_loop(
+    slot: Arc<WorkerSlot>,
+    tx: Sender<WorkerReply>,
+    wake: egui::Context,
+    has_warm: Arc<std::sync::atomic::AtomicBool>,
+) {
+    let parse_conn = duckdb::Connection::open_in_memory().ok();
+    let mut warm: Option<WarmPreview> = None;
+    let mut warm_key: Option<WarmConnectionKey> = None;
+    let mut last_schema: Option<WarmSchema> = None;
+
+    loop {
+        let cmd = {
+            let mut guard = slot.command.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if let Some(next) = guard.take() {
+                    break next;
+                }
+                guard = slot.cv.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+
+        match cmd {
+            WorkerCommand::Shutdown => {
+                drop(warm);
+                has_warm.store(false, std::sync::atomic::Ordering::Relaxed);
+                break;
+            }
+            WorkerCommand::Reset => {
+                warm = None;
+                warm_key = None;
+                last_schema = None;
+                has_warm.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            WorkerCommand::Run(req) => {
+                let reply = handle_worker_request(
+                    &req,
+                    parse_conn.as_ref(),
+                    &mut warm,
+                    &mut warm_key,
+                    &mut last_schema,
+                    &has_warm,
+                );
+                let _ = tx.send(reply);
+                wake.request_repaint();
+            }
+        }
+    }
+}
+
+fn handle_worker_request(
+    req: &WorkerRequest,
+    parse_conn: Option<&duckdb::Connection>,
+    warm: &mut Option<WarmPreview>,
+    warm_key: &mut Option<WarmConnectionKey>,
+    last_schema: &mut Option<WarmSchema>,
+    has_warm: &Arc<std::sync::atomic::AtomicBool>,
+) -> WorkerReply {
+    let tokens = lex_sql(&req.sql);
+    let analysis = match parse_conn {
+        Some(conn) => analyse_cursor(conn, &req.sql, req.cursor_byte),
+        None => {
+            return WorkerReply {
+                seq: req.seq,
+                step: req.step.clone(),
+                sql: req.sql.clone(),
+                tokens,
+                analysis: empty_analysis(&req.sql),
+                schema: last_schema.clone(),
+                outcome: WorkerOutcome::Error("Could not initialise SQL parser".to_owned()),
+            };
+        }
+    };
+
+    if !req.can_execute {
+        return WorkerReply {
+            seq: req.seq,
+            step: req.step.clone(),
+            sql: req.sql.clone(),
+            tokens,
+            analysis,
+            schema: last_schema.clone(),
+            outcome: WorkerOutcome::NeedsTrust,
+        };
+    }
+
+    if !req.missing_upstream_steps.is_empty() {
+        return WorkerReply {
+            seq: req.seq,
+            step: req.step.clone(),
+            sql: req.sql.clone(),
+            tokens,
+            analysis,
+            schema: last_schema.clone(),
+            outcome: WorkerOutcome::MissingUpstream(req.missing_upstream_steps.clone()),
+        };
+    }
+
+    let Some(db_path) = req.db_path.as_ref() else {
+        return WorkerReply {
+            seq: req.seq,
+            step: req.step.clone(),
+            sql: req.sql.clone(),
+            tokens,
+            analysis,
+            schema: last_schema.clone(),
+            outcome: WorkerOutcome::MissingUpstream(req.required_tables.clone()),
+        };
+    };
+
+    let local_sig = extract_local_file_signature(&req.sql);
+    let desired_key = WarmConnectionKey {
+        db_path: db_path.clone(),
+        snapshot_revision: req.snapshot_revision,
+        required_tables: req.required_tables.clone(),
+        later_in_place_tables: req.later_in_place_tables.clone(),
+        granted_paths: req.granted_paths.clone(),
+        params: req.params.clone(),
+        local_file_signature: local_sig,
+    };
+
+    let cte_names: BTreeSet<String> = analysis
+        .ctes
+        .iter()
+        .map(|c| c.name.to_lowercase())
+        .collect();
+    let prefix_tables: BTreeSet<String> = analysis
+        .prefix_statements
+        .iter()
+        .filter_map(|p| p.target_table.as_ref().map(|t| t.to_lowercase()))
+        .collect();
+    let warm_covers_reads = warm.as_ref().is_some_and(|w| {
+        let loaded = w.loaded_tables();
+        analysis.query_read_tables.iter().all(|t| {
+            let lower = t.to_lowercase();
+            cte_names.contains(&lower) || prefix_tables.contains(&lower) || loaded.contains(&lower)
+        })
+    });
+
+    let can_reuse = warm.is_some() && warm_key.as_ref() == Some(&desired_key) && warm_covers_reads;
+
+    if !can_reuse {
+        let db_gate = ProtocolDbGate::for_db(db_path);
+        // Non-blocking lock discipline: never wait on `protocol_database_lock`
+        // while a run holds it; report `RunInProgress` immediately instead.
+        if db_gate.is_run_active() {
+            return WorkerReply {
+                seq: req.seq,
+                step: req.step.clone(),
+                sql: req.sql.clone(),
+                tokens,
+                analysis,
+                schema: last_schema.clone(),
+                outcome: WorkerOutcome::RunInProgress,
+            };
+        }
+        let Some(_db_guard) = crate::own_files::try_database_lock(db_path) else {
+            return WorkerReply {
+                seq: req.seq,
+                step: req.step.clone(),
+                sql: req.sql.clone(),
+                tokens,
+                analysis,
+                schema: last_schema.clone(),
+                outcome: WorkerOutcome::RunInProgress,
+            };
+        };
+
+        let mut needed: Vec<String> = req.required_tables.clone();
+        for read in &analysis.query_read_tables {
+            let lower = read.to_lowercase();
+            if !cte_names.contains(&lower)
+                && !prefix_tables.contains(&lower)
+                && !needed.iter().any(|n| n.eq_ignore_ascii_case(read))
+            {
+                needed.push(read.clone());
+            }
+        }
+        for stmt in &analysis.prefix_statements {
+            for read in &stmt.read_tables {
+                let lower = read.to_lowercase();
+                if !cte_names.contains(&lower)
+                    && !needed.iter().any(|n| n.eq_ignore_ascii_case(read))
+                {
+                    needed.push(read.clone());
+                }
+            }
+        }
+
+        let open_res = WarmPreview::open_from_protocol_db(ProtocolPreviewOpen {
+            db_path: Some(db_path.as_path()),
+            tables: &needed,
+            later_in_place_tables: &req.later_in_place_tables,
+            protocol_dir: Some(&req.protocol_dir),
+            granted_paths: &req.granted_paths,
+            params: &req.params,
+            step_sql: &req.sql,
+            upstream: &[],
+            file_limit: PREVIEW_FILE_LIMIT,
+            stop: &req.stop,
+            extensions: brightfield_engine::PreviewExtensions::none(),
+            db_gate: &db_gate,
+            snapshot_revision: req.snapshot_revision,
+        });
+        drop(_db_guard);
+
+        match open_res {
+            Ok(opened) => {
+                let mut missing_tables = Vec::new();
+                for tbl in &req.required_tables {
+                    if !opened.loaded_tables().contains(&tbl.to_lowercase()) {
+                        missing_tables.push(tbl.clone());
+                    }
+                }
+                if !missing_tables.is_empty() && !req.missing_upstream_steps.is_empty() {
+                    return WorkerReply {
+                        seq: req.seq,
+                        step: req.step.clone(),
+                        sql: req.sql.clone(),
+                        tokens,
+                        analysis,
+                        schema: last_schema.clone(),
+                        outcome: WorkerOutcome::MissingUpstream(req.missing_upstream_steps.clone()),
+                    };
+                }
+                *last_schema = Some(opened.introspect_schema());
+                *warm = Some(opened);
+                *warm_key = Some(desired_key);
+                has_warm.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Err(PreviewRefusal::RunInProgress) => {
+                return WorkerReply {
+                    seq: req.seq,
+                    step: req.step.clone(),
+                    sql: req.sql.clone(),
+                    tokens,
+                    analysis,
+                    schema: last_schema.clone(),
+                    outcome: WorkerOutcome::RunInProgress,
+                };
+            }
+            Err(PreviewRefusal::Superseded) => {
+                return WorkerReply {
+                    seq: req.seq,
+                    step: req.step.clone(),
+                    sql: req.sql.clone(),
+                    tokens,
+                    analysis,
+                    schema: last_schema.clone(),
+                    outcome: WorkerOutcome::Superseded,
+                };
+            }
+            Err(PreviewRefusal::InPlaceMutation { table }) => {
+                return WorkerReply {
+                    seq: req.seq,
+                    step: req.step.clone(),
+                    sql: req.sql.clone(),
+                    tokens,
+                    analysis,
+                    schema: last_schema.clone(),
+                    outcome: WorkerOutcome::InPlaceMutation(table),
+                };
+            }
+            Err(err) => {
+                return WorkerReply {
+                    seq: req.seq,
+                    step: req.step.clone(),
+                    sql: req.sql.clone(),
+                    tokens,
+                    analysis,
+                    schema: last_schema.clone(),
+                    outcome: WorkerOutcome::Error(preview_refusal_message(&err)),
+                };
+            }
+        }
+    }
+
+    let Some(preview) = warm.as_mut() else {
+        return WorkerReply {
+            seq: req.seq,
+            step: req.step.clone(),
+            sql: req.sql.clone(),
+            tokens,
+            analysis,
+            schema: last_schema.clone(),
+            outcome: WorkerOutcome::Error("Warm preview unavailable".to_owned()),
+        };
+    };
+
+    let run_res = preview.preview_step_script(
+        &analysis.prefix_statements,
+        &analysis.preview_sql,
+        &analysis.query_read_tables,
+        &analysis.script_in_place_tables,
+        PREVIEW_ROW_LIMIT,
+        &req.stop,
+    );
+    *last_schema = Some(preview.introspect_schema());
+
+    let outcome = match run_res {
+        Ok(res) => convert_preview_result(&res),
+        Err(PreviewRefusal::Superseded) => WorkerOutcome::Superseded,
+        Err(PreviewRefusal::RunInProgress) => WorkerOutcome::RunInProgress,
+        Err(PreviewRefusal::InPlaceMutation { table }) => WorkerOutcome::InPlaceMutation(table),
+        Err(err) => WorkerOutcome::Error(preview_refusal_message(&err)),
+    };
+
+    WorkerReply {
+        seq: req.seq,
+        step: req.step.clone(),
+        sql: req.sql.clone(),
+        tokens,
+        analysis,
+        schema: last_schema.clone(),
+        outcome,
+    }
+}
+
+fn convert_preview_result(res: &StepPreviewResult) -> WorkerOutcome {
+    let empty_hidden = BTreeSet::new();
+    let empty_shown = BTreeMap::new();
+    let (columns, rows) = data_grid::tabulate(&res.page.batches, &empty_hidden, &empty_shown);
+    let facts: Vec<_> = res.profiles.iter().map(facts_of_column).collect();
+    let band_facts = (!facts.is_empty()).then(|| ColumnBandFacts::new(&facts));
+    let measure_value = (res.total_rows == 1)
+        .then(|| {
+            rows.first()
+                .and_then(|r| r.first())
+                .and_then(|c| c.text.replace(',', "").parse::<f64>().ok())
+        })
+        .flatten();
+    WorkerOutcome::Ready {
+        columns,
+        rows,
+        total_rows: res.total_rows,
+        band_facts,
+        measure_value,
+    }
+}
+
+fn preview_refusal_message(err: &PreviewRefusal) -> String {
+    match err {
+        PreviewRefusal::Engine(msg) => msg.clone(),
+        PreviewRefusal::TookTooLong { .. } => "Preview timed out".to_owned(),
+        PreviewRefusal::TooLarge { .. } => "Preview exceeded size limit".to_owned(),
+        PreviewRefusal::RunInProgress => "Run in progress".to_owned(),
+        PreviewRefusal::InPlaceMutation { table } => {
+            format!("In-place mutation on {table} cannot be previewed before Run")
+        }
+        PreviewRefusal::Superseded => "Superseded".to_owned(),
+        PreviewRefusal::ExtensionsMissing(names) => {
+            format!("Missing DuckDB extensions: {}", names.join(", "))
+        }
+        PreviewRefusal::ExtensionRefused(reason) => {
+            format!("Extension refused: {reason}")
+        }
+    }
+}
+
+fn extract_local_file_signature(sql: &str) -> String {
+    let lower = sql.to_ascii_lowercase();
+    let mut parts = Vec::new();
+    for needle in ["read_csv", "read_parquet", "read_json_auto"] {
+        let mut from = 0usize;
+        while let Some(rel) = lower[from..].find(needle) {
+            let start = from + rel;
+            let end = lower[start..]
+                .find(')')
+                .map_or(lower.len().min(start + 120), |o| start + o + 1);
+            parts.push(sql[start..end].to_owned());
+            from = end;
+        }
+    }
+    parts.join("|")
+}
+
+fn empty_analysis(sql: &str) -> CursorAnalysis {
+    CursorAnalysis {
+        active_statement_index: 0,
+        prefix_statements: Vec::new(),
+        active_select_span: None,
+        active_expr_span: None,
+        active_cte: None,
+        ctes: Vec::new(),
+        preview_sql: sql.to_owned(),
+        target_table: None,
+        query_read_tables: BTreeSet::new(),
+        script_in_place_tables: BTreeSet::new(),
+        completion_scope: brightfield_engine::CompletionScope::Expression {
+            tables_in_scope: Vec::new(),
+            ctes_in_scope: Vec::new(),
+        },
+        prefix_span: 0..0,
+        aliases: BTreeMap::new(),
+    }
+}
+
+/// Quiet background worker running `arc sql recognise` for valid statements.
+#[derive(Default)]
+struct RecogniseWorker {
+    tx: Option<Sender<(String, crate::run::Runner)>>,
+    rx: Option<Receiver<(String, Option<String>)>>,
+    last_sent: Option<String>,
+}
+
+impl RecogniseWorker {
+    fn ask(&mut self, ctx: &egui::Context, runner: &crate::run::Runner, sql: &str) {
+        let trimmed = sql.trim();
+        if trimmed.is_empty() || self.last_sent.as_deref() == Some(trimmed) {
+            return;
+        }
+        if self.tx.is_none() {
+            let (req_tx, req_rx) = mpsc::channel::<(String, crate::run::Runner)>();
+            let (res_tx, res_rx) = mpsc::channel::<(String, Option<String>)>();
+            let wake = ctx.clone();
+            let _ = std::thread::Builder::new()
+                .name("step-sql-recognise".to_owned())
+                .spawn(move || {
+                    while let Ok((stmt, runner)) = req_rx.recv() {
+                        let badge = match crate::operation::recognise(&runner, &stmt) {
+                            Ok(crate::operation::Recognised::FilterRows { .. }) => {
+                                Some("Recognised: filter-rows".to_owned())
+                            }
+                            _ => None,
+                        };
+                        let _ = res_tx.send((stmt, badge));
+                        wake.request_repaint();
+                    }
+                });
+            self.tx = Some(req_tx);
+            self.rx = Some(res_rx);
+        }
+        self.last_sent = Some(trimmed.to_owned());
+        if let Some(tx) = &self.tx {
+            let _ = tx.send((trimmed.to_owned(), runner.clone()));
+        }
+    }
+
+    fn poll(&mut self) -> Option<(String, Option<String>)> {
+        let rx = self.rx.as_ref()?;
+        let mut latest = None;
+        while let Ok(item) = rx.try_recv() {
+            latest = Some(item);
+        }
+        latest
+    }
+
+    fn clear(&mut self) {
+        self.last_sent = None;
+    }
+}
+
+/// Persistent window state for `StepPane`.
+pub(super) struct StepPaneState {
+    pub(super) buffers: BTreeMap<StepId, StepSqlBuffer>,
+    pub(super) last_protocol_dir: Option<PathBuf>,
+    pub(super) split_ratio: f32,
+    pub(super) editor: BTreeMap<StepId, StepEditorState>,
+    pub(super) pending_trust_restore: Option<(PathBuf, StepId)>,
+    pub(super) last_analysis: Option<(StepId, String, CursorAnalysis)>,
+    pub(super) last_tokens: Vec<SqlToken>,
+    pub(super) last_schema: Option<WarmSchema>,
+    last_valid: Option<LastValidPreview>,
+    pub(super) status: StepPreviewStatus,
+    pub(super) status_step: Option<StepId>,
+    pub(super) error_line: Option<String>,
+    pub(super) conflict_notice: Option<(StepId, String)>,
+    pub(super) save_error: Option<(StepId, String)>,
+    pub(super) recognised_badge: Option<(String, String)>,
+    debounce: Option<PendingPreviewAsk>,
+    worker: StepPreviewWorker,
+    recognise_worker: RecogniseWorker,
+    pub(super) snap_revision: u64,
+    pub(super) drawn_cte_chips: Vec<(String, egui::Rect)>,
+    pub(super) drawn_final_chip: Option<egui::Rect>,
+    pub(super) drawn_output_tabs: Vec<(AssetId, egui::Rect)>,
+    pub(super) drawn_reload_btn: Option<egui::Rect>,
+    pub(super) last_step_drawn: Option<StepId>,
+}
+
+impl Default for StepPaneState {
+    fn default() -> Self {
+        Self {
+            buffers: BTreeMap::new(),
+            last_protocol_dir: None,
+            split_ratio: DEFAULT_SPLIT_RATIO,
+            editor: BTreeMap::new(),
+            pending_trust_restore: None,
+            last_analysis: None,
+            last_tokens: Vec::new(),
+            last_schema: None,
+            last_valid: None,
+            status: StepPreviewStatus::Idle,
+            status_step: None,
+            error_line: None,
+            conflict_notice: None,
+            save_error: None,
+            recognised_badge: None,
+            debounce: None,
+            worker: StepPreviewWorker::default(),
+            recognise_worker: RecogniseWorker::default(),
+            snap_revision: 1,
+            drawn_cte_chips: Vec::new(),
+            drawn_final_chip: None,
+            drawn_output_tabs: Vec::new(),
+            drawn_reload_btn: None,
+            last_step_drawn: None,
+        }
+    }
+}
+
+impl StepPaneState {
+    pub(super) fn is_step_dirty(&self, step: &str) -> bool {
+        self.buffers.get(step).is_some_and(|b| b.dirty)
+    }
+}
+
+/// Step-kind flags passed to `MeridianApp::draw_step_bottom_pane`.
+#[derive(Clone, Copy)]
+struct BottomPaneKind {
+    is_check: bool,
+    is_measure: bool,
+    is_command_or_opaque: bool,
+}
+
+/// Actions emitted by one frame of `StepPane` drawing.
+#[derive(Clone, Debug, Default)]
+pub(super) struct StepPaneAction {
+    pub(super) run_requested: bool,
+    pub(super) reload_step: Option<StepId>,
+    pub(super) select_output: Option<(StepId, AssetId)>,
+}
+
+fn canonical_dir_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn resolve_manifest_step_sql_path(dir: &Path, step: &str) -> Option<(PathBuf, String)> {
+    let manifest_text = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).ok()?;
+    let manifest: arc::spec::Manifest = serde_yaml::from_str(&manifest_text).ok()?;
+    let entry = manifest.steps.iter().find(|s| s.name == step)?;
+    let rel = entry
+        .sql
+        .as_deref()
+        .or(entry.check.as_deref())
+        .or(entry.measure.as_deref())?;
+    let abs = dir.join(rel);
+    let text = std::fs::read_to_string(&abs).ok()?;
+    Some((PathBuf::from(rel), text))
+}
+
+fn verified_step_file_in_dir(dir: &Path, rel_or_abs: &Path) -> Result<PathBuf, String> {
+    let canon_dir = std::fs::canonicalize(dir)
+        .map_err(|e| format!("could not resolve Protocol directory: {e}"))?;
+    let candidate = if rel_or_abs.is_absolute() {
+        rel_or_abs.to_path_buf()
+    } else {
+        dir.join(rel_or_abs)
+    };
+    let canon_file = std::fs::canonicalize(&candidate)
+        .map_err(|e| format!("could not resolve step file {}: {e}", rel_or_abs.display()))?;
+    if !canon_file.starts_with(&canon_dir) {
+        return Err(format!(
+            "refusing to write outside Protocol directory: {}",
+            rel_or_abs.display()
+        ));
+    }
+    Ok(canon_file)
+}
+
+impl MeridianApp {
+    /// Directory of the open Protocol across source-backed, manifest-opened,
+    /// own-files, and restricted Protocols.
+    pub(super) fn step_protocol_dir(&self) -> Option<PathBuf> {
+        self.open_protocol_dir()
+            .or_else(|| self.protocol.doc.model.source().map(|s| s.dir.clone()))
+            .or_else(|| self.protocol.doc.model.manifest_dir().map(PathBuf::from))
+            .or_else(|| self.restricted.as_ref().map(|r| r.dir.clone()))
+    }
+
+    /// Whether step SQL buffers for the currently open Protocol may be edited and saved.
+    pub(super) fn step_sql_writable(&self) -> bool {
+        self.restricted.is_none()
+            && self.held_untrusted().is_none()
+            && self.editable_protocol_dir().is_some()
+    }
+
+    /// True when any step SQL buffer in memory holds unsaved edits.
+    #[must_use]
+    pub fn has_dirty_step_sql(&self) -> bool {
+        self.step_pane.buffers.values().any(|b| b.dirty)
+    }
+
+    /// Names of all steps currently holding unsaved SQL edits.
+    #[must_use]
+    pub fn dirty_step_sql_names(&self) -> BTreeSet<String> {
+        self.step_pane
+            .buffers
+            .iter()
+            .filter(|(_, b)| b.dirty)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// Whether `StepPane` currently shows a saved `op:` step (so `sync_step_values`
+    /// keeps `step_values` fetched for the top pane even if the Inspector is shut).
+    pub(super) fn showing_op_step_in_step_pane(&self) -> bool {
+        let CanvasHolds::Step { step } = &self.canvas_holds else {
+            return false;
+        };
+        matches!(
+            self.protocol.doc.model.step_seam_kind(step),
+            Some(SeamKind::Op { .. })
+        )
+    }
+
+    /// Read-only access to a step's SQL buffer if loaded.
+    #[must_use]
+    pub fn step_sql_buffer(&self, step: &str) -> Option<&StepSqlBuffer> {
+        self.step_pane.buffers.get(step)
+    }
+
+    /// Whether the background worker currently holds an open `WarmPreview`.
+    #[must_use]
+    pub fn step_pane_has_warm_preview(&self) -> bool {
+        self.step_pane.worker.has_warm_preview()
+    }
+
+    /// Clear all `StepPane` buffers, worker preview connection, prefix cache,
+    /// and `Pick::Step` when switching to a different Protocol or the front door.
+    pub(super) fn reset_step_pane_state(&mut self, incoming_dir: Option<PathBuf>) {
+        self.step_pane.buffers.clear();
+        self.step_pane.editor.clear();
+        self.step_pane.last_analysis = None;
+        self.step_pane.last_tokens.clear();
+        self.step_pane.last_schema = None;
+        self.step_pane.last_valid = None;
+        self.step_pane.status = StepPreviewStatus::Idle;
+        self.step_pane.status_step = None;
+        self.step_pane.error_line = None;
+        self.step_pane.conflict_notice = None;
+        self.step_pane.save_error = None;
+        self.step_pane.recognised_badge = None;
+        self.step_pane.debounce = None;
+        self.step_pane.drawn_cte_chips.clear();
+        self.step_pane.drawn_final_chip = None;
+        self.step_pane.drawn_output_tabs.clear();
+        self.step_pane.drawn_reload_btn = None;
+        self.step_pane.last_step_drawn = None;
+        self.step_pane.recognise_worker.clear();
+        self.step_pane.worker.reset();
+        self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
+        if self
+            .step_pane
+            .pending_trust_restore
+            .as_ref()
+            .is_some_and(|(p, _)| {
+                incoming_dir
+                    .as_ref()
+                    .is_none_or(|inc| canonical_dir_key(inc) != canonical_dir_key(p))
+            })
+        {
+            self.step_pane.pending_trust_restore = None;
+        }
+        if self.protocol.doc.model.picked_step().is_some() {
+            self.protocol.doc.model.restore_pick(None);
+        }
+        self.step_pane.last_protocol_dir = incoming_dir;
+    }
+
+    /// Synchronise `StepPane` state inside `documents_changed_inner`.
+    ///
+    /// Whenever the incoming Protocol directory differs from `last_protocol_dir`
+    /// (including `back_to_the_door` transitioning to `None`), reset all buffers,
+    /// warm preview connections, prefix caches, and `Pick::Step`. Only when
+    /// reopening the exact same Protocol directory preserve dirty buffers and
+    /// refresh clean buffers' disk text and `writable` flag.
+    pub(super) fn sync_step_pane_on_documents_changed(&mut self) {
+        let incoming = self.step_protocol_dir();
+        let same_protocol = match (&self.step_pane.last_protocol_dir, &incoming) {
+            (Some(a), Some(b)) => canonical_dir_key(a) == canonical_dir_key(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_protocol {
+            self.reset_step_pane_state(incoming);
+            return;
+        }
+        self.step_pane.last_protocol_dir = incoming.clone();
+        self.restore_step_pick_after_open();
+        self.refresh_clean_step_buffers();
+
+        if let Some((pending_dir, step)) = self.step_pane.pending_trust_restore.clone() {
+            let matches_dir = incoming
+                .as_ref()
+                .is_some_and(|inc| canonical_dir_key(inc) == canonical_dir_key(&pending_dir));
+            if matches_dir && self.restricted.is_none() {
+                self.step_pane.pending_trust_restore = None;
+                if self.protocol.doc.model.knows_step(&step) {
+                    self.canvas_holds = CanvasHolds::Step { step: step.clone() };
+                    self.protocol.doc.model.select_step(step.clone());
+                    self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
+                    self.step_pane.status = StepPreviewStatus::Idle;
+                    self.step_pane.error_line = None;
+                    self.step_pane.debounce = Some(PendingPreviewAsk {
+                        step,
+                        due: Instant::now(),
+                        force_cursor_byte: None,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Refresh clean (`!dirty`) buffers' disk bytes and update every buffer's
+    /// `writable` flag after a reload, run, save, or trust change.
+    pub(super) fn refresh_clean_step_buffers(&mut self) {
+        let writable = self.step_sql_writable();
+        let Some(dir) = self.step_protocol_dir() else {
+            return;
+        };
+        let typed: BTreeMap<String, String> = self
+            .charts
+            .doc
+            .typed_steps()
+            .iter()
+            .map(|t| (t.name.clone(), t.statement.clone()))
+            .collect();
+        for (step, buf) in &mut self.step_pane.buffers {
+            buf.writable = writable;
+            if buf.dirty {
+                continue;
+            }
+            if let Some((rel, disk)) = resolve_manifest_step_sql_path(&dir, step) {
+                buf.path = Some(rel);
+                buf.saved = disk.clone();
+                buf.current = disk;
+                buf.conflict_armed = false;
+            } else if let Some(stmt) = typed.get(step) {
+                buf.path = None;
+                buf.saved = stmt.clone();
+                buf.current = stmt.clone();
+                buf.conflict_armed = false;
+            }
+        }
+    }
+
+    /// Discard unsaved SQL edits when the user chooses Close without saving.
+    pub(super) fn discard_dirty_step_sql_buffers(&mut self) {
+        self.step_pane.conflict_notice = None;
+        self.step_pane.save_error = None;
+        for buf in self.step_pane.buffers.values_mut() {
+            if buf.dirty {
+                buf.current = buf.saved.clone();
+                buf.dirty = false;
+                buf.conflict_armed = false;
+            }
+        }
+    }
+
+    /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`.
+    fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
+        if !self.step_pane.buffers.contains_key(step) {
+            let writable = self.step_sql_writable();
+            let loaded = if let Some(typed) = self
+                .charts
+                .doc
+                .typed_steps()
+                .iter()
+                .find(|t| t.name == step)
+            {
+                Some(StepSqlBuffer {
+                    saved: typed.statement.clone(),
+                    current: typed.statement.clone(),
+                    dirty: false,
+                    conflict_armed: false,
+                    writable,
+                    path: None,
+                })
+            } else if let Some(dir) = self.step_protocol_dir() {
+                resolve_manifest_step_sql_path(&dir, step).map(|(rel, text)| StepSqlBuffer {
+                    saved: text.clone(),
+                    current: text,
+                    dirty: false,
+                    conflict_armed: false,
+                    writable,
+                    path: Some(rel),
+                })
+            } else {
+                None
+            };
+            if let Some(buf) = loaded {
+                self.step_pane.buffers.insert(step.to_owned(), buf);
+            } else {
+                return None;
+            }
+        }
+        self.step_pane.buffers.get_mut(step)
+    }
+
+    /// Programmatically update a step's SQL buffer (matching user typing) and
+    /// schedule a debounced live preview.
+    pub fn set_step_sql_text(&mut self, ctx: &egui::Context, step: &str, sql: &str) {
+        if self.ensure_step_buffer(step).is_none() {
+            return;
+        }
+        let buf = self.step_pane.buffers.get_mut(step).expect("buffer exists");
+        if !buf.writable {
+            return;
+        }
+        buf.current = sql.to_owned();
+        buf.dirty = buf.current != buf.saved;
+        buf.conflict_armed = false;
+        self.step_pane.conflict_notice.take_if(|(s, _)| s == step);
+        self.step_pane.save_error.take_if(|(s, _)| s == step);
+        let editor = self.step_pane.editor.entry(step.to_owned()).or_default();
+        editor.last_text = sql.to_owned();
+        self.schedule_preview_ask(ctx, step, EDIT_DEBOUNCE, None);
+    }
+
+    /// Move a step editor's cursor to `byte` and trigger an immediate (0 ms)
+    /// preview update for CTE cursor inspection.
+    pub fn set_step_cursor_byte(&mut self, ctx: &egui::Context, step: &str, byte: usize) {
+        let editor = self.step_pane.editor.entry(step.to_owned()).or_default();
+        editor.cursor_byte = byte;
+        editor.pending_cursor_byte = Some(byte);
+        self.schedule_preview_ask(ctx, step, Duration::ZERO, Some(byte));
+    }
+
+    /// Force an immediate preview request bypassing debounce for `step`.
+    pub fn step_pane_trigger_preview_now(&mut self, ctx: &egui::Context, step: &str) {
+        self.schedule_preview_ask(ctx, step, Duration::ZERO, None);
+        self.poll_step_preview(ctx);
+    }
+
+    fn schedule_preview_ask(
+        &mut self,
+        ctx: &egui::Context,
+        step: &str,
+        delay: Duration,
+        force_cursor_byte: Option<usize>,
+    ) {
+        self.step_pane.debounce = Some(PendingPreviewAsk {
+            step: step.to_owned(),
+            due: Instant::now() + delay,
+            force_cursor_byte,
+        });
+        if delay.is_zero() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(delay);
+        }
+    }
+
+    /// Poll debounced preview asks, worker replies, and recognition replies at
+    /// the head of `MeridianApp::draw`.
+    pub(super) fn poll_step_preview(&mut self, ctx: &egui::Context) {
+        if let Some((stmt, badge)) = self.step_pane.recognise_worker.poll() {
+            self.step_pane.recognised_badge = badge.map(|b| (stmt, b));
+        }
+
+        if let Some(ask) = self
+            .step_pane
+            .debounce
+            .as_ref()
+            .filter(|a| Instant::now() >= a.due)
+            .map(|a| (a.step.clone(), a.force_cursor_byte))
+        {
+            self.step_pane.debounce = None;
+            self.dispatch_step_preview(ctx, &ask.0, ask.1);
+        } else if let Some(ask) = &self.step_pane.debounce {
+            let wait = ask.due.saturating_duration_since(Instant::now());
+            ctx.request_repaint_after(wait);
+        }
+
+        let latest_seq = self.step_pane.worker.latest_sent_seq;
+        for reply in self.step_pane.worker.poll() {
+            if reply.seq != latest_seq {
+                continue;
+            }
+            self.step_pane.last_tokens = reply.tokens;
+            self.step_pane.last_analysis =
+                Some((reply.step.clone(), reply.sql.clone(), reply.analysis));
+            if let Some(schema) = reply.schema {
+                self.step_pane.last_schema = Some(schema);
+            }
+            self.step_pane.status_step = Some(reply.step.clone());
+
+            match reply.outcome {
+                WorkerOutcome::Ready {
+                    columns,
+                    rows,
+                    total_rows,
+                    band_facts,
+                    measure_value,
+                } => {
+                    let previous_measure =
+                        self.protocol.doc.model.step_previous_measure(&reply.step);
+                    self.step_pane.last_valid = Some(LastValidPreview {
+                        step: reply.step.clone(),
+                        columns,
+                        rows,
+                        total_rows,
+                        band_facts,
+                        measure_value,
+                        previous_measure,
+                    });
+                    self.step_pane.status = StepPreviewStatus::Ready;
+                    self.step_pane.error_line = None;
+                    if let Some(runner) = self.runner.as_ref() {
+                        if let Some(preview_sql) = self
+                            .step_pane
+                            .last_analysis
+                            .as_ref()
+                            .map(|(_, _, a)| a.preview_sql.clone())
+                        {
+                            self.step_pane
+                                .recognise_worker
+                                .ask(ctx, runner, &preview_sql);
+                        }
+                    }
+                }
+                WorkerOutcome::Error(msg) => {
+                    self.step_pane.error_line = Some(msg.clone());
+                    self.step_pane.status = StepPreviewStatus::ErrorStaleRows(msg);
+                }
+                WorkerOutcome::MissingUpstream(steps) => {
+                    self.step_pane.status = StepPreviewStatus::MissingUpstream(steps);
+                    self.step_pane.error_line = None;
+                }
+                WorkerOutcome::RunInProgress => {
+                    self.step_pane.status = StepPreviewStatus::RunInProgress;
+                    self.step_pane.error_line = None;
+                }
+                WorkerOutcome::InPlaceMutation(table) => {
+                    self.step_pane.status = StepPreviewStatus::InPlaceMutation(table.clone());
+                    self.step_pane.error_line = Some(format!(
+                        "In-place mutation on {table} cannot be previewed before Run"
+                    ));
+                }
+                WorkerOutcome::NeedsTrust => {
+                    self.step_pane.status = StepPreviewStatus::NeedsTrust;
+                    self.step_pane.error_line = None;
+                }
+                WorkerOutcome::Superseded => {}
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    fn dispatch_step_preview(
+        &mut self,
+        ctx: &egui::Context,
+        step: &str,
+        force_cursor_byte: Option<usize>,
+    ) {
+        let Some(dir) = self.step_protocol_dir() else {
+            return;
+        };
+        let seam_kind = self.protocol.doc.model.step_seam_kind(step);
+        if matches!(seam_kind, Some(SeamKind::Command | SeamKind::Opaque)) {
+            return;
+        }
+
+        let is_op = matches!(seam_kind, Some(SeamKind::Op { .. }));
+        let sql = if is_op {
+            let output_table = self
+                .step_active_output(step)
+                .and_then(|id| self.protocol.doc.model.label_of(&id).map(str::to_owned));
+            let Some(table) = output_table else {
+                self.step_pane.status = StepPreviewStatus::Idle;
+                return;
+            };
+            format!("SELECT * FROM \"{}\"", table.replace('"', "\"\""))
+        } else {
+            let Some(buf) = self.ensure_step_buffer(step) else {
+                self.step_pane.status =
+                    StepPreviewStatus::Unreadable(format!("Could not read SQL for {step}"));
+                return;
+            };
+            buf.current.clone()
+        };
+
+        let cursor_byte = force_cursor_byte
+            .unwrap_or_else(|| self.step_pane.editor.get(step).map_or(0, |e| e.cursor_byte));
+        let can_execute = self.restricted.is_none() && self.held_untrusted().is_none();
+        let db_path = arc::spec::protocol_db_path(&dir).ok();
+
+        let (upstream, missing_steps) = if is_op {
+            let out_name = self
+                .step_active_output(step)
+                .and_then(|id| self.protocol.doc.model.label_of(&id).map(str::to_owned))
+                .into_iter()
+                .collect::<Vec<_>>();
+            (out_name, Vec::new())
+        } else {
+            let pairs = self.protocol.doc.model.step_upstream_tables(step);
+            let mut tables = Vec::new();
+            let mut missing = Vec::new();
+            for (tbl, producer) in pairs {
+                let exists_in_db = db_path.as_deref().is_some_and(|p| p.exists());
+                if !exists_in_db
+                    && !self.protocol.doc.model.step_ran(&producer)
+                    && !missing.contains(&producer)
+                {
+                    missing.push(producer);
+                }
+                if !tables.contains(&tbl) {
+                    tables.push(tbl);
+                }
+            }
+            (tables, missing)
+        };
+
+        let later_in_place_tables = self.protocol.doc.model.step_later_in_place_tables(step);
+        self.step_pane.status_step = Some(step.to_owned());
+        if !can_execute {
+            self.step_pane.status = StepPreviewStatus::NeedsTrust;
+        } else if !missing_steps.is_empty() {
+            self.step_pane.status = StepPreviewStatus::MissingUpstream(missing_steps.clone());
+        } else {
+            self.step_pane.status = StepPreviewStatus::Pending;
+        }
+
+        let req = WorkerRequest {
+            seq: 0,
+            step: step.to_owned(),
+            sql,
+            cursor_byte,
+            db_path,
+            protocol_dir: dir,
+            required_tables: upstream,
+            missing_upstream_steps: missing_steps,
+            later_in_place_tables,
+            granted_paths: crate::grants::store().folders(),
+            params: BTreeMap::new(),
+            snapshot_revision: self.step_pane.snap_revision,
+            can_execute,
+            stop: PreviewStop::default(),
+        };
+        self.step_pane.worker.send(ctx, req);
+    }
+
+    /// Save all dirty step SQL buffers via `arc sql rewrite` (recorded steps)
+    /// or `arc sql record` (pending `TypedStep`s), enforcing the two-writer
+    /// conflict guard on disk bytes. Returns `true` when clean or saved.
+    pub(super) fn save_dirty_step_sql_buffers(&mut self, ctx: &egui::Context) -> bool {
+        let dirty_steps: Vec<String> = self
+            .step_pane
+            .buffers
+            .iter()
+            .filter(|(_, b)| b.dirty)
+            .map(|(k, _)| k.clone())
+            .collect();
+        if dirty_steps.is_empty() {
+            return true;
+        }
+        if !self.step_sql_writable() {
+            return false;
+        }
+        let Some(dir) = self.step_protocol_dir() else {
+            return false;
+        };
+        let Some(runner) = self.runner.clone() else {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(STEP_SQL_BANNER),
+                    Severity::Error,
+                    "Could not save step SQL",
+                )
+                .body("This window has no arc runner."),
+            );
+            return false;
+        };
+
+        let mut saved_steps = Vec::new();
+        for step in dirty_steps {
+            let Some(buf) = self.step_pane.buffers.get(&step).cloned() else {
+                continue;
+            };
+            if let Some(rel_path) = buf.path.clone() {
+                let abs_path = match verified_step_file_in_dir(&dir, &rel_path) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        self.focus_step_with_save_error(ctx, &step, err);
+                        return false;
+                    }
+                };
+                let disk = match std::fs::read_to_string(&abs_path) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        self.focus_step_with_save_error(
+                            ctx,
+                            &step,
+                            format!("Could not read {} before saving: {e}", rel_path.display()),
+                        );
+                        return false;
+                    }
+                };
+                if disk != buf.saved && !buf.conflict_armed {
+                    let msg = format!(
+                        "{step} changed on disk since you opened it. Press \u{2318}S again to \
+                         overwrite it, or click Reload from disk."
+                    );
+                    if let Some(live) = self.step_pane.buffers.get_mut(&step) {
+                        live.conflict_armed = true;
+                    }
+                    self.step_pane.conflict_notice = Some((step.clone(), msg.clone()));
+                    self.notifications.raise(
+                        Notification::new(
+                            NotificationId::new(STEP_SQL_BANNER),
+                            Severity::Warning,
+                            format!("{step} changed on disk"),
+                        )
+                        .body(msg),
+                    );
+                    self.canvas_holds = CanvasHolds::Step { step: step.clone() };
+                    self.protocol.doc.model.select_step(step);
+                    ctx.request_repaint();
+                    return false;
+                }
+                match crate::operation::rewrite_sql(&runner, &dir, &step, &buf.current) {
+                    Ok(_) => {
+                        let actual = std::fs::read_to_string(&abs_path).unwrap_or(buf.current);
+                        if let Some(live) = self.step_pane.buffers.get_mut(&step) {
+                            live.saved = actual.clone();
+                            live.current = actual;
+                            live.dirty = false;
+                            live.conflict_armed = false;
+                        }
+                        self.step_pane.conflict_notice.take_if(|(s, _)| s == &step);
+                        self.step_pane.save_error.take_if(|(s, _)| s == &step);
+                        saved_steps.push(step);
+                    }
+                    Err(err) => {
+                        if let Some(live) = self.step_pane.buffers.get_mut(&step) {
+                            live.conflict_armed = false;
+                        }
+                        self.focus_step_with_save_error(ctx, &step, err);
+                        return false;
+                    }
+                }
+            } else {
+                // Pending TypedStep: record through `arc sql record`.
+                match crate::operation::record_sql(&runner, &dir, &buf.current, &step) {
+                    Ok(_) => {
+                        self.charts.doc.mark_typed_recorded(&step);
+                        if let Some(live) = self.step_pane.buffers.get_mut(&step) {
+                            live.saved = buf.current.clone();
+                            live.dirty = false;
+                            live.conflict_armed = false;
+                        }
+                        self.step_pane.conflict_notice.take_if(|(s, _)| s == &step);
+                        self.step_pane.save_error.take_if(|(s, _)| s == &step);
+                        saved_steps.push(step);
+                    }
+                    Err(err) => {
+                        self.focus_step_with_save_error(ctx, &step, err);
+                        return false;
+                    }
+                }
+            }
+        }
+
+        if !saved_steps.is_empty() {
+            self.notifications
+                .dismiss(NotificationId::new(STEP_SQL_BANNER));
+            self.bump_step_values_revision();
+            self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
+            self.reload_manifest_after_step_sql_save(&saved_steps);
+            self.toasts.push(Toast::new(
+                Severity::Success,
+                if saved_steps.len() == 1 {
+                    format!("Saved {}", saved_steps[0])
+                } else {
+                    format!("Saved {} steps", saved_steps.len())
+                },
+            ));
+            ctx.request_repaint();
+        }
+        true
+    }
+
+    fn focus_step_with_save_error(&mut self, ctx: &egui::Context, step: &str, err: String) {
+        self.step_pane.save_error = Some((step.to_owned(), err.clone()));
+        self.canvas_holds = CanvasHolds::Step {
+            step: step.to_owned(),
+        };
+        self.protocol.doc.model.select_step(step.to_owned());
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(STEP_SQL_BANNER),
+                Severity::Error,
+                format!("Could not save {step}"),
+            )
+            .body(err),
+        );
+        ctx.request_repaint();
+    }
+
+    fn reload_manifest_after_step_sql_save(&mut self, saved_steps: &[String]) {
+        let source = self.protocol.doc.model.source().cloned();
+        let Some(dir) = self.step_protocol_dir() else {
+            return;
+        };
+        let typed = self.charts.doc.typed_steps();
+        let reloaded = match &source {
+            Some(source) => source.inputs_with_typed(typed),
+            None => crate::protocol::load_protocol_through_arc_with_typed(
+                &dir,
+                crate::run::reading_duckdb().as_deref(),
+                typed,
+            ),
+        };
+        if let Ok(inputs) = reloaded {
+            self.protocol.doc.open(inputs);
+            self.protocol.doc.model.mark_steps_edited(saved_steps);
+            self.restore_step_pick_after_open();
+            self.refresh_clean_step_buffers();
+            self.reconcile_canvas_holds();
+            self.wire_chart_columns();
+        }
+    }
+
+    /// Restore `Pick::Step` after `ProtocolDoc::open` replaces `ProtocolModel`
+    /// (whose constructor seeds `pick` with the first source asset) so the
+    /// Inspector keeps `StepFacts` and the spine keeps the step marked.
+    pub(super) fn restore_step_pick_after_open(&mut self) {
+        if let CanvasHolds::Step { step } = &self.canvas_holds {
+            if self.protocol.doc.model.knows_step(step) {
+                self.protocol.doc.model.select_step(step.clone());
+            }
+        }
+    }
+
+    /// Before `Run` spawns `arc`, auto-save dirty step SQL buffers or abort on
+    /// armed conflict / parse refusal. Returns `None` when Run may proceed.
+    pub(super) fn save_dirty_step_sql_before_run(&mut self, ctx: &egui::Context) -> Option<bool> {
+        if !self.has_dirty_step_sql() {
+            return None;
+        }
+        let dir_running = self
+            .step_protocol_dir()
+            .is_some_and(|dir| self.runs_folder(&dir));
+        if self.run_in_progress() || dir_running {
+            self.say_operation(ctx, super::run::EDIT_WAITS_FOR_RUN.to_owned());
+            return Some(true);
+        }
+        if let Some((step, _)) = self
+            .step_pane
+            .buffers
+            .iter()
+            .find(|(_, b)| b.dirty && b.conflict_armed)
+            .map(|(s, _)| (s.clone(), ()))
+        {
+            self.canvas_holds = CanvasHolds::Step { step: step.clone() };
+            self.protocol.doc.model.select_step(step);
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return Some(false);
+        }
+        if self.save_dirty_step_sql_buffers(ctx) {
+            None
+        } else {
+            self.note_run_not_started();
+            Some(false)
+        }
+    }
+
+    /// Discard unsaved edits for `step` and reload bytes from disk.
+    pub fn reload_step_sql_from_disk(
+        &mut self,
+        ctx: &egui::Context,
+        step: &str,
+    ) -> Result<(), String> {
+        let Some(dir) = self.step_protocol_dir() else {
+            return Err("No open Protocol folder".to_owned());
+        };
+        let Some((rel, disk)) = resolve_manifest_step_sql_path(&dir, step) else {
+            return Err(format!("Could not read SQL file for {step}"));
+        };
+        let writable = self.step_sql_writable();
+        self.step_pane.buffers.insert(
+            step.to_owned(),
+            StepSqlBuffer {
+                saved: disk.clone(),
+                current: disk.clone(),
+                dirty: false,
+                conflict_armed: false,
+                writable,
+                path: Some(rel),
+            },
+        );
+        self.step_pane.conflict_notice.take_if(|(s, _)| s == step);
+        self.step_pane.save_error.take_if(|(s, _)| s == step);
+        let editor = self.step_pane.editor.entry(step.to_owned()).or_default();
+        editor.last_text = disk;
+        self.schedule_preview_ask(ctx, step, Duration::ZERO, None);
+        Ok(())
+    }
+
+    /// Keep an unsaved `TypedStep` and reload the Protocol model (test helper).
+    pub fn keep_typed_step_for_test(&mut self, step: crate::typed_sql::TypedStep) {
+        self.charts.doc.keep_typed(step);
+        self.adopt_saved_protocol();
+    }
+
+    /// Read-only snapshot of the active `StepPane` state for assertions/tests.
+    #[must_use]
+    pub fn step_pane_snapshot(&self) -> StepPaneSnapshot {
+        let step = match &self.canvas_holds {
+            CanvasHolds::Step { step } => Some(step.clone()),
+            _ => None,
+        };
+        let buffer = step
+            .as_deref()
+            .and_then(|s| self.step_pane.buffers.get(s).cloned());
+        let seam_kind = step
+            .as_deref()
+            .and_then(|s| self.protocol.doc.model.step_seam_kind(s));
+        let is_op_step = matches!(seam_kind, Some(SeamKind::Op { .. }));
+        let is_check_step = matches!(seam_kind, Some(SeamKind::Check { .. }));
+        let analysis = self
+            .step_pane
+            .last_analysis
+            .as_ref()
+            .filter(|(s, _, _)| step.as_ref() == Some(s))
+            .map(|(_, _, a)| a);
+        let active_cte = analysis.and_then(|a| a.active_cte.clone());
+        let ctes = analysis
+            .map(|a| a.ctes.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default();
+        let valid = self
+            .step_pane
+            .last_valid
+            .as_ref()
+            .filter(|v| step.as_ref() == Some(&v.step));
+        let preview_rows = valid.map_or(0, |v| v.total_rows);
+        let preview_columns = valid
+            .map(|v| v.columns.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default();
+        let preview_cell_sample = valid
+            .map(|v| {
+                v.rows
+                    .iter()
+                    .take(5)
+                    .map(|r| r.iter().map(|c| c.text.clone()).collect())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let status = if self.restricted.is_some() || self.held_untrusted().is_some() {
+            StepPreviewStatus::NeedsTrust
+        } else if self.step_pane.status_step.as_ref() == step.as_ref() {
+            self.step_pane.status.clone()
+        } else {
+            StepPreviewStatus::Idle
+        };
+        let preview_is_stale_faded =
+            matches!(status, StepPreviewStatus::ErrorStaleRows(_)) && valid.is_some();
+        let has_statistics_band = valid.is_some_and(|v| v.band_facts.is_some());
+        let check_pass_line =
+            (is_check_step && matches!(status, StepPreviewStatus::Ready) && preview_rows == 0)
+                .then(|| "0 failing rows \u{b7} check passes".to_owned());
+        let status_lead =
+            status_lead_text(&status, active_cte.as_deref(), preview_rows, is_check_step);
+        let editor = step.as_deref().and_then(|s| self.step_pane.editor.get(s));
+        let conflict_notice = self
+            .step_pane
+            .conflict_notice
+            .as_ref()
+            .filter(|(s, _)| step.as_ref() == Some(s))
+            .map(|(_, m)| m.clone());
+        let save_error = self
+            .step_pane
+            .save_error
+            .as_ref()
+            .filter(|(s, _)| step.as_ref() == Some(s))
+            .map(|(_, m)| m.clone());
+        let recognised_badge = self
+            .step_pane
+            .recognised_badge
+            .as_ref()
+            .map(|(_, b)| b.clone());
+        let is_read_only = !self.step_sql_writable();
+
+        StepPaneSnapshot {
+            step,
+            buffer,
+            status,
+            status_lead,
+            error_line: self.step_pane.error_line.clone(),
+            active_cte,
+            ctes,
+            cte_chips: self.step_pane.drawn_cte_chips.clone(),
+            final_chip: self.step_pane.drawn_final_chip,
+            output_tabs: self.step_pane.drawn_output_tabs.clone(),
+            reload_button: self.step_pane.drawn_reload_btn,
+            preview_rows,
+            preview_columns,
+            preview_cell_sample,
+            preview_is_stale_faded,
+            has_statistics_band,
+            recognised_badge,
+            conflict_notice,
+            save_error,
+            completion_open: editor.is_some_and(|e| e.completion_open),
+            completions: editor
+                .map(|e| e.completions.iter().map(|c| c.label.clone()).collect())
+                .unwrap_or_default(),
+            split_ratio: self.step_pane.split_ratio,
+            is_read_only,
+            is_op_step,
+            is_check_step,
+            check_pass_line,
+        }
+    }
+
+    /// Draw the body of `StepPane` inside `body` (under its header chrome).
+    pub(super) fn draw_step_pane_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        body: egui::Rect,
+        step: &str,
+        mode: Mode,
+    ) {
+        let seam_kind = self.protocol.doc.model.step_seam_kind(step);
+        let is_sql_editable = matches!(
+            seam_kind,
+            Some(SeamKind::Sql { .. } | SeamKind::Check { .. } | SeamKind::Measure { .. })
+        ) || self.protocol.doc.model.is_typed(step);
+        let is_op = matches!(seam_kind, Some(SeamKind::Op { .. }));
+        let is_check = matches!(seam_kind, Some(SeamKind::Check { .. }));
+        let is_measure = matches!(seam_kind, Some(SeamKind::Measure { .. }));
+        let is_command_or_opaque = matches!(seam_kind, Some(SeamKind::Command | SeamKind::Opaque));
+
+        // On first arrival at a step, load buffer and trigger immediate live preview.
+        if self.step_pane.last_step_drawn.as_deref() != Some(step) {
+            self.step_pane.last_step_drawn = Some(step.to_owned());
+            if is_sql_editable {
+                let _ = self.ensure_step_buffer(step);
+            }
+            if !is_command_or_opaque {
+                self.schedule_preview_ask(ui.ctx(), step, Duration::ZERO, None);
+            }
+        }
+
+        let dark = mode.is_dark();
+        let sem = semantic(dark);
+        let gap = 1.0;
+        let total_h = body.height().max(1.0);
+        let min_h = MIN_PANE_HEIGHT.min(total_h * 0.45);
+        let top_h =
+            (total_h * self.step_pane.split_ratio).clamp(min_h, (total_h - min_h - gap).max(min_h));
+        let top_rect = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), top_h));
+        let split_y = top_rect.max.y;
+        let bot_rect = egui::Rect::from_min_max(
+            egui::pos2(body.left(), (split_y + gap).min(body.bottom())),
+            body.max,
+        );
+
+        let mut action = StepPaneAction::default();
+        self.step_pane.drawn_cte_chips.clear();
+        self.step_pane.drawn_final_chip = None;
+        self.step_pane.drawn_output_tabs.clear();
+        self.step_pane.drawn_reload_btn = None;
+
+        // Top pane: SQL editor, op `step_values`, or command/opaque card.
+        let mut top_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(top_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        top_ui.shrink_clip_rect(top_rect);
+
+        if is_sql_editable {
+            let access = if self.step_sql_writable() {
+                Access::Editable
+            } else {
+                Access::ReadOnly
+            };
+            let _ = self.ensure_step_buffer(step);
+            let analysis = self
+                .step_pane
+                .last_analysis
+                .as_ref()
+                .filter(|(s, _, _)| s == step)
+                .map(|(_, _, a)| a.clone());
+            let tokens = self.step_pane.last_tokens.clone();
+            let schema = self.step_pane.last_schema.clone();
+            let conflict_msg = self
+                .step_pane
+                .conflict_notice
+                .as_ref()
+                .filter(|(s, _)| s == step)
+                .map(|(_, m)| m.clone());
+            let save_err = self
+                .step_pane
+                .save_error
+                .as_ref()
+                .filter(|(s, _)| s == step)
+                .map(|(_, m)| m.clone());
+            let has_path = self
+                .step_pane
+                .buffers
+                .get(step)
+                .is_some_and(|b| b.path.is_some());
+
+            // Compact notice bar for two-writer conflict, save error, and Reload from disk.
+            if conflict_msg.is_some() || save_err.is_some() {
+                let notice = conflict_msg
+                    .as_deref()
+                    .or(save_err.as_deref())
+                    .unwrap_or("");
+                let tone_ink = if conflict_msg.is_some() {
+                    chrome::tone_colour(Tone::Warning, mode)
+                } else {
+                    chrome::tone_colour(Tone::Critical, mode)
+                };
+                top_ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(notice).font(ui_font()).color(tone_ink));
+                    if has_path && ui.button("Reload from disk").clicked() {
+                        action.reload_step = Some(step.to_owned());
+                    }
+                });
+            }
+
+            if let Some(buf) = self.step_pane.buffers.get_mut(step) {
+                let ed_state = self.step_pane.editor.entry(step.to_owned()).or_default();
+                let outcome = draw_step_sql_editor(
+                    &mut top_ui,
+                    ed_state,
+                    StepEditorInput {
+                        id_salt: step,
+                        text: &mut buf.current,
+                        access,
+                        mode,
+                        tokens: &tokens,
+                        active_select_span: analysis
+                            .as_ref()
+                            .and_then(|a| a.active_select_span.clone()),
+                        active_expr_span: analysis
+                            .as_ref()
+                            .and_then(|a| a.active_expr_span.clone()),
+                        schema: schema.as_ref(),
+                        analysis: analysis.as_ref(),
+                        completions_available: access == Access::Editable,
+                    },
+                );
+                if outcome.run_requested {
+                    action.run_requested = true;
+                }
+                if outcome.changed {
+                    buf.dirty = buf.current != buf.saved;
+                    buf.conflict_armed = false;
+                    self.step_pane.conflict_notice.take_if(|(s, _)| s == step);
+                    self.step_pane.save_error.take_if(|(s, _)| s == step);
+                    self.schedule_preview_ask(ui.ctx(), step, EDIT_DEBOUNCE, None);
+                } else if outcome.cursor_changed {
+                    self.schedule_preview_ask(
+                        ui.ctx(),
+                        step,
+                        Duration::ZERO,
+                        Some(outcome.cursor_byte),
+                    );
+                }
+            } else {
+                top_ui.label(
+                    egui::RichText::new(format!("Could not read SQL for {step}"))
+                        .font(ui_font())
+                        .color(to_color32(sem.text.muted)),
+                );
+            }
+            // Expose a subtle Reload from disk control if the backing file exists and wasn't shown above.
+            if has_path && conflict_msg.is_none() && save_err.is_none() {
+                let btn_w = 108.0;
+                let btn_h = control::HEIGHT_XS;
+                let btn_rect = egui::Rect::from_min_size(
+                    egui::pos2(
+                        top_rect.right() - btn_w - spacing::SPACE_3,
+                        top_rect.top() + spacing::SPACE_1,
+                    ),
+                    egui::vec2(btn_w, btn_h),
+                );
+                let resp = ui.interact(
+                    btn_rect,
+                    ui.id().with(("step-reload-disk", step)),
+                    egui::Sense::click(),
+                );
+                let painter = ui.painter();
+                painter.rect_filled(
+                    btn_rect,
+                    radius::CONTROL,
+                    to_color32(if resp.hovered() {
+                        sem.rows.hover_background
+                    } else {
+                        sem.surfaces.raised
+                    }),
+                );
+                painter.text(
+                    btn_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Reload from disk",
+                    egui::FontId::proportional(typography::UI_SIZE - 1.0),
+                    to_color32(sem.text.secondary),
+                );
+                self.step_pane.drawn_reload_btn = Some(btn_rect);
+                if resp.clicked() {
+                    action.reload_step = Some(step.to_owned());
+                }
+            }
+        } else if is_op {
+            egui::ScrollArea::vertical()
+                .id_salt(("step-op-values", step))
+                .auto_shrink([false, false])
+                .show(&mut top_ui, |ui| {
+                    match self.protocol.doc.step_values.as_ref() {
+                        Some(StepValuesView::Ready(values)) => {
+                            crate::step_values::draw_step_values(ui, values, mode);
+                        }
+                        Some(StepValuesView::Pending) | None => {
+                            ui.label(
+                                egui::RichText::new(crate::protocol::ASKING_STEP_VALUES)
+                                    .font(ui_font())
+                                    .color(to_color32(sem.text.muted)),
+                            );
+                        }
+                        Some(StepValuesView::Failed(why)) => {
+                            ui.label(
+                                egui::RichText::new(why)
+                                    .font(ui_font())
+                                    .color(to_color32(sem.text.secondary)),
+                            );
+                        }
+                    }
+                });
+        } else {
+            // Command / Opaque metadata summary.
+            let facts = self.protocol.doc.model.step_facts(&step.to_owned());
+            let (reads, writes) = self.protocol.doc.model.step_reads_and_writes(step);
+            egui::ScrollArea::vertical()
+                .id_salt(("step-meta", step))
+                .auto_shrink([false, false])
+                .show(&mut top_ui, |ui| {
+                    let kind_label = match seam_kind {
+                        Some(SeamKind::Command) => "command",
+                        _ => "opaque step",
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("{step} \u{b7} {kind_label}"))
+                            .font(ui_font())
+                            .color(to_color32(sem.text.primary)),
+                    );
+                    if let Some(reason) = facts.as_ref().and_then(|f| f.reason.as_deref()) {
+                        ui.add_space(spacing::SPACE_2);
+                        ui.label(
+                            egui::RichText::new(reason)
+                                .font(ui_font())
+                                .color(to_color32(sem.text.secondary)),
+                        );
+                    }
+                    if !reads.is_empty() {
+                        ui.add_space(spacing::SPACE_2);
+                        ui.label(
+                            egui::RichText::new(format!("Reads: {}", reads.join(", ")))
+                                .font(mono_font())
+                                .color(to_color32(sem.text.muted)),
+                        );
+                    }
+                    if !writes.is_empty() {
+                        ui.add_space(spacing::SPACE_1);
+                        ui.label(
+                            egui::RichText::new(format!("Writes: {}", writes.join(", ")))
+                                .font(mono_font())
+                                .color(to_color32(sem.text.muted)),
+                        );
+                    }
+                });
+        }
+
+        // Draggable horizontal divider.
+        let divider_rect = egui::Rect::from_min_size(
+            egui::pos2(body.left(), split_y),
+            egui::vec2(body.width(), gap),
+        );
+        ui.painter()
+            .rect_filled(divider_rect, radius::NONE, to_color32(sem.borders.subtle));
+        let grab_rect = egui::Rect::from_min_max(
+            egui::pos2(body.left(), split_y - SPLIT_GRAB_HALF),
+            egui::pos2(body.right(), split_y + gap + SPLIT_GRAB_HALF),
+        );
+        let drag_resp = ui.interact(
+            grab_rect,
+            ui.id().with("step-pane-split"),
+            egui::Sense::drag(),
+        );
+        if drag_resp.hovered() || drag_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        if drag_resp.dragged() {
+            if let Some(pos) = drag_resp.interact_pointer_pos() {
+                let ratio = ((pos.y - body.top()) / total_h).clamp(
+                    min_h / total_h,
+                    ((total_h - min_h - gap) / total_h).max(min_h / total_h),
+                );
+                self.step_pane.split_ratio = ratio;
+            }
+        }
+
+        // Bottom pane: status strip + CTE chips + output tabs + DataGrid / messages.
+        let mut bot_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(bot_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        bot_ui.shrink_clip_rect(bot_rect);
+        self.draw_step_bottom_pane(
+            &mut bot_ui,
+            step,
+            BottomPaneKind {
+                is_check,
+                is_measure,
+                is_command_or_opaque,
+            },
+            mode,
+            &mut action,
+        );
+
+        if action.run_requested {
+            self.run_protocol(ui.ctx());
+        }
+        if let Some(target) = action.reload_step {
+            let _ = self.reload_step_sql_from_disk(ui.ctx(), &target);
+        }
+        if let Some((s, out_id)) = action.select_output {
+            self.step_output_pick = Some((s, out_id));
+        }
+    }
+
+    fn draw_step_bottom_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        step: &str,
+        kind: BottomPaneKind,
+        mode: Mode,
+        action: &mut StepPaneAction,
+    ) {
+        let BottomPaneKind {
+            is_check,
+            is_measure,
+            is_command_or_opaque,
+        } = kind;
+        let dark = mode.is_dark();
+        let sem = semantic(dark);
+        let status_h = control::binding(spacing::ROW_DENSE).row;
+        let avail = ui.available_rect_before_wrap();
+        let strip_rect = egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), status_h));
+        let content_rect =
+            egui::Rect::from_min_max(egui::pos2(avail.left(), strip_rect.max.y), avail.max);
+
+        let status = if self.restricted.is_some() || self.held_untrusted().is_some() {
+            StepPreviewStatus::NeedsTrust
+        } else if self.step_pane.status_step.as_deref() == Some(step) {
+            self.step_pane.status.clone()
+        } else {
+            StepPreviewStatus::Idle
+        };
+        let analysis = self
+            .step_pane
+            .last_analysis
+            .as_ref()
+            .filter(|(s, _, _)| s == step)
+            .map(|(_, _, a)| a.clone());
+        let active_cte = analysis.as_ref().and_then(|a| a.active_cte.clone());
+        let total_rows = self
+            .step_pane
+            .last_valid
+            .as_ref()
+            .filter(|v| v.step == step)
+            .map_or(0, |v| v.total_rows);
+        let lead = status_lead_text(&status, active_cte.as_deref(), total_rows, is_check);
+
+        // Status strip with CTE chips, output tabs, and recognition badge.
+        ui.painter().rect_filled(
+            strip_rect,
+            radius::NONE,
+            to_color32(sem.containers.status_bar_background),
+        );
+        let mut strip_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(strip_rect.shrink2(egui::vec2(spacing::SPACE_3, 0.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        strip_ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
+        strip_ui.label(
+            egui::RichText::new(&lead)
+                .font(egui::FontId::proportional(typography::UI_SIZE - 1.0))
+                .color(to_color32(sem.text.secondary)),
+        );
+
+        let mut clicked_cte_byte: Option<usize> = None;
+        if let Some(a) = &analysis {
+            if !a.ctes.is_empty() {
+                for cte in &a.ctes {
+                    let selected = a.active_cte.as_deref() == Some(cte.name.as_str());
+                    let resp = strip_ui.selectable_label(selected, &cte.name);
+                    self.step_pane
+                        .drawn_cte_chips
+                        .push((cte.name.clone(), resp.rect));
+                    if resp.clicked() {
+                        clicked_cte_byte = Some(cte.body_span.start);
+                    }
+                }
+                let final_selected = a.active_cte.is_none();
+                let resp = strip_ui.selectable_label(final_selected, "final SELECT");
+                self.step_pane.drawn_final_chip = Some(resp.rect);
+                if resp.clicked() {
+                    let end_byte = self
+                        .step_pane
+                        .buffers
+                        .get(step)
+                        .map_or(0, |b| b.current.len());
+                    clicked_cte_byte = Some(end_byte);
+                }
+            }
+        }
+        if let Some(byte) = clicked_cte_byte {
+            self.set_step_cursor_byte(ui.ctx(), step, byte);
+        }
+
+        // Compact multi-output tabs when a step writes more than one table.
+        let outputs = self.protocol.doc.model.step_tabular_outputs(step);
+        if outputs.len() > 1 {
+            let active_out = self.step_active_output(step);
+            for out_id in outputs {
+                let label = self
+                    .protocol
+                    .doc
+                    .model
+                    .label_of(&out_id)
+                    .unwrap_or(out_id.as_str());
+                let resp = strip_ui.selectable_label(active_out.as_ref() == Some(&out_id), label);
+                self.step_pane
+                    .drawn_output_tabs
+                    .push((out_id.clone(), resp.rect));
+                if resp.clicked() {
+                    action.select_output = Some((step.to_owned(), out_id));
+                }
+            }
+        }
+
+        if let Some((_, badge)) = &self.step_pane.recognised_badge {
+            strip_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(badge)
+                        .font(egui::FontId::proportional(typography::UI_SIZE - 1.0))
+                        .color(to_color32(sem.text.muted)),
+                );
+            });
+        }
+
+        let mut content_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(content_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        content_ui.shrink_clip_rect(content_rect);
+
+        if is_command_or_opaque {
+            content_ui.centered_and_justified(|ui| {
+                ui.label(
+                    egui::RichText::new("No live SQL preview for this step kind")
+                        .font(ui_font())
+                        .color(to_color32(sem.text.muted)),
+                );
+            });
+            return;
+        }
+
+        match status {
+            StepPreviewStatus::NeedsTrust => {
+                content_ui.centered_and_justified(|ui| {
+                    ui.label(
+                        egui::RichText::new(
+                            "This Protocol needs trusting before live preview can run.",
+                        )
+                        .font(ui_font())
+                        .color(to_color32(sem.text.secondary)),
+                    );
+                });
+                return;
+            }
+            StepPreviewStatus::RunInProgress => {
+                content_ui.centered_and_justified(|ui| {
+                    ui.label(
+                        egui::RichText::new("Run in progress")
+                            .font(ui_font())
+                            .color(to_color32(sem.text.secondary)),
+                    );
+                });
+                return;
+            }
+            StepPreviewStatus::MissingUpstream(missing) => {
+                content_ui.centered_and_justified(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Run {} first (\u{2318}\u{21a9}) to preview this step.",
+                            missing.join(", ")
+                        ))
+                        .font(ui_font())
+                        .color(to_color32(sem.text.secondary)),
+                    );
+                });
+                return;
+            }
+            StepPreviewStatus::Unreadable(msg) => {
+                content_ui.centered_and_justified(|ui| {
+                    ui.label(
+                        egui::RichText::new(msg)
+                            .font(ui_font())
+                            .color(chrome::tone_colour(Tone::Critical, mode)),
+                    );
+                });
+                return;
+            }
+            _ => {}
+        }
+
+        // Inline DuckDB error or in-place mutation refusal line above faded rows.
+        let is_stale_err = matches!(
+            status,
+            StepPreviewStatus::ErrorStaleRows(_) | StepPreviewStatus::InPlaceMutation(_)
+        );
+        if is_stale_err {
+            if let Some(err) = &self.step_pane.error_line {
+                content_ui.label(
+                    egui::RichText::new(err)
+                        .font(mono_font())
+                        .color(chrome::tone_colour(Tone::Critical, mode)),
+                );
+            }
+        }
+
+        if is_check && matches!(status, StepPreviewStatus::Ready) && total_rows == 0 {
+            content_ui.centered_and_justified(|ui| {
+                ui.label(
+                    egui::RichText::new("0 failing rows \u{b7} check passes")
+                        .font(ui_font())
+                        .color(chrome::tone_colour(Tone::Good, mode)),
+                );
+            });
+            return;
+        }
+
+        let valid = self
+            .step_pane
+            .last_valid
+            .as_ref()
+            .filter(|v| v.step == step);
+        if let Some(preview) = valid {
+            if preview.band_facts.is_some() {
+                content_ui.label(
+                    egui::RichText::new(PREVIEW_STATISTICS)
+                        .font(egui::FontId::proportional(typography::UI_SIZE - 1.0))
+                        .color(to_color32(sem.text.muted)),
+                );
+            }
+            if is_measure {
+                if let (Some(curr), Some(prev)) = (preview.measure_value, preview.previous_measure)
+                {
+                    let delta = curr - prev;
+                    let sign = if delta >= 0.0 { "+" } else { "" };
+                    content_ui.label(
+                        egui::RichText::new(format!("Delta vs previous run: {sign}{delta:.4}"))
+                            .font(mono_font())
+                            .color(to_color32(sem.text.secondary)),
+                    );
+                }
+            }
+            let header = match &preview.band_facts {
+                Some(facts) if !facts.is_empty() => HeaderStyle::Band {
+                    density: GridDensity::Compact,
+                    facts,
+                },
+                _ => HeaderStyle::Plain,
+            };
+            let mut src = SnapshotRowSource {
+                columns: &preview.columns,
+                rows: &preview.rows,
+                total_rows: preview.rows.len() as u64,
+            };
+            content_ui.scope(|ui| {
+                if is_stale_err {
+                    ui.multiply_opacity(ui.visuals().disabled_alpha());
+                }
+                let _ = data_grid::show_table_sized(
+                    ui,
+                    "step-pane-preview-grid",
+                    mode,
+                    &mut src,
+                    TableOptions {
+                        widths: ColumnWidths::Natural,
+                        header,
+                        set: &data_grid::SetWidths::new(),
+                        cursor: None,
+                        column_roles: None,
+                    },
+                );
+            });
+        } else if matches!(status, StepPreviewStatus::Pending | StepPreviewStatus::Idle) {
+            content_ui.centered_and_justified(|ui| {
+                ui.label(
+                    egui::RichText::new(data_grid::PREVIEW_READING)
+                        .font(ui_font())
+                        .color(to_color32(sem.text.muted)),
+                );
+            });
+        }
+    }
+}
+
+fn status_lead_text(
+    status: &StepPreviewStatus,
+    active_cte: Option<&str>,
+    total_rows: u64,
+    is_check: bool,
+) -> String {
+    let scope = active_cte.unwrap_or("final SELECT");
+    match status {
+        StepPreviewStatus::Idle => scope.to_owned(),
+        StepPreviewStatus::Pending => format!("{scope} \u{b7} updating\u{2026}"),
+        StepPreviewStatus::Ready => {
+            if is_check && total_rows == 0 {
+                format!("{scope} \u{b7} 0 failing rows \u{b7} check passes")
+            } else {
+                format!("{scope} \u{b7} {total_rows} rows")
+            }
+        }
+        StepPreviewStatus::ErrorStaleRows(_) => {
+            format!("{scope} \u{b7} error (showing last valid rows)")
+        }
+        StepPreviewStatus::MissingUpstream(_) => "Upstream not run".to_owned(),
+        StepPreviewStatus::RunInProgress => "Run in progress".to_owned(),
+        StepPreviewStatus::InPlaceMutation(_) => "In-place mutation".to_owned(),
+        StepPreviewStatus::NeedsTrust => "Needs trusting".to_owned(),
+        StepPreviewStatus::Unreadable(_) => "Unreadable".to_owned(),
+    }
+}

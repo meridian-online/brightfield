@@ -54,6 +54,9 @@ pub(super) struct PendingRun {
     reported: BTreeSet<String>,
     /// Each step's console line, in the order the steps finished on the stream.
     step_lines: Vec<String>,
+    /// Per-database run guard held from `launch_run` until this run retires,
+    /// keeping `StepPane` warm preview attaches out while `arc` holds the DB.
+    _db_guard: brightfield_engine::ProtocolRunGuard,
 }
 
 /// Read what `arc` has added to `pending`'s live stream since the last frame:
@@ -372,6 +375,10 @@ impl MeridianApp {
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
         let earlier = crate::run::streams_in(&dir);
+        // Acquire the run guard right as `arc` spawns (past Download and
+        // Secrets preflight sheets) so waiting on sheets never reports a run.
+        let db_path = arc::spec::protocol_db_path(&dir).unwrap_or_else(|_| dir.clone());
+        let db_guard = brightfield_engine::ProtocolDbGate::for_db(&db_path).begin_run_guard();
         let run = if bound_secrets.is_empty() {
             crate::run::Run::begin(runner, &dir, move || wake.request_repaint())
         } else {
@@ -388,6 +395,7 @@ impl MeridianApp {
             earlier,
             reported: BTreeSet::new(),
             step_lines: Vec::new(),
+            _db_guard: db_guard,
         });
         ctx.request_repaint();
     }
@@ -429,6 +437,9 @@ impl MeridianApp {
             return false;
         }
         if let Some(answer) = self.save_edit_before_run(ctx) {
+            return answer;
+        }
+        if let Some(answer) = self.save_dirty_step_sql_before_run(ctx) {
             return answer;
         }
         self.run_protocol_as_it_is(ctx)
@@ -507,6 +518,9 @@ impl MeridianApp {
             return self.run_as_it_stands(ctx);
         }
         if let Some(answer) = self.save_edit_before_run(ctx) {
+            return answer;
+        }
+        if let Some(answer) = self.save_dirty_step_sql_before_run(ctx) {
             return answer;
         }
         self.run_as_it_stands(ctx)
@@ -1000,6 +1014,10 @@ impl MeridianApp {
         match reloaded {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
+                self.restore_step_pick_after_open();
+                self.reconcile_canvas_holds();
+                self.refresh_clean_step_buffers();
+                self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
                 // What the folder holds has changed, so a node whose preview
                 // failed or made no rows is asked for again, any stale model
                 // grid copy can refresh immediately, and the model spine

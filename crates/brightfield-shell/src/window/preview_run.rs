@@ -264,7 +264,10 @@ fn spawn(
                     })
             } else {
                 // One writer of the folder's database at a time, as the preview an
-                // open runs takes it.
+                // open runs takes it. Acquire the run gate first while holding no
+                // locks so StepPane previews stop and yield without deadlocking.
+                let db = arc::spec::protocol_db_path(&dir).unwrap_or_else(|_| dir.clone());
+                let _run_guard = brightfield_engine::ProtocolDbGate::for_db(&db).begin_run_guard();
                 let _writing = crate::own_files::protocol_database_lock(&dir);
                 let finished = Run::begin(&runner, &dir, || {}).wait();
                 // Brightfield ran it to show a node, so it is marked as a preview:

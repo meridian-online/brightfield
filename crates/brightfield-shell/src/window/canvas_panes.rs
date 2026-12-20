@@ -2074,4 +2074,106 @@ impl MeridianApp {
     pub fn crumb_link_rect(&self) -> Option<egui::Rect> {
         self.crumb_link_rect
     }
+
+    /// Build the pane header for `StepPane`: `<step>` or `<step> › <active_output>`,
+    /// segmented switcher (`Step`, plus `Grid ⌥⌘G` / `Chart ⌥⌘C` when
+    /// `step_active_output` is `Some`), and right-aligned `<model path or op@version> · <state/duration>`.
+    pub(super) fn step_pane_header(&self, step: &str) -> NodeHeader {
+        use brightfield_keys::activity::{SHOW_CHART, SHOW_GRID};
+        use brightfield_protocol::graph::SeamKind;
+        let model = &self.protocol.doc.model;
+        let active_out = self.step_active_output(step);
+        let mut breadcrumb = vec![Crumb::new(step.to_owned())];
+        if let Some(out_id) = &active_out {
+            let label = model.label_of(out_id).unwrap_or(out_id.as_str());
+            breadcrumb.push(Crumb::new(label.to_owned()));
+        }
+        let activities = active_out.as_ref().map(|_| {
+            let avail_reason = |verb: &str| match self.availability_of(verb) {
+                Some(brightfield_keys::Availability::Missing(s)) => Some(s),
+                _ => None,
+            };
+            (
+                vec![
+                    ActivityChoice {
+                        label: "Step",
+                        verb: Verb::new(crate::protocol::PICK_STEP),
+                        keystroke: None,
+                        unavailable: None,
+                    },
+                    ActivityChoice {
+                        label: "Grid",
+                        verb: Verb::new(SHOW_GRID),
+                        keystroke: activity_keycap(SHOW_GRID),
+                        unavailable: avail_reason(SHOW_GRID),
+                    },
+                    ActivityChoice {
+                        label: "Chart",
+                        verb: Verb::new(SHOW_CHART),
+                        keystroke: activity_keycap(SHOW_CHART),
+                        unavailable: avail_reason(SHOW_CHART),
+                    },
+                ],
+                0usize,
+            )
+        });
+        let detail = match model.step_seam_kind(step) {
+            Some(SeamKind::Sql { model: path })
+            | Some(SeamKind::Check { model: path })
+            | Some(SeamKind::Measure { model: path }) => Some(path),
+            Some(SeamKind::Op { name, version }) => Some(format!("{name}@{version}")),
+            Some(SeamKind::Command) => Some("command".to_owned()),
+            Some(SeamKind::Opaque) => Some("opaque".to_owned()),
+            None => None,
+        };
+        let state_word = if model.step_stale_state(step).is_some() {
+            "stale"
+        } else if model.step_ran(step) {
+            "ok"
+        } else {
+            "not run"
+        };
+        let duration = model
+            .step_duration_ms(step)
+            .map(crate::spine::duration_text);
+        let state_note = detail.map(|head| {
+            let text = match duration {
+                Some(d) => format!("{head} \u{b7} {state_word} \u{b7} {d}"),
+                None => format!("{head} \u{b7} {state_word}"),
+            };
+            (text, Tone::Neutral)
+        });
+        NodeHeader {
+            breadcrumb,
+            activities,
+            size_note: None,
+            state_note,
+            titled: false,
+        }
+    }
+}
+
+/// Draw the `StepPane` frame (header chrome, breadcrumbs, segmented switcher)
+/// and return its inner body rect for `MeridianApp::draw_step_pane_body`.
+pub(super) fn draw_step_pane_frame(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    step: &str,
+    header: &NodeHeader,
+    mode: Mode,
+    requests: &mut Vec<Request>,
+) -> (egui::Rect, chrome::HeaderDrawn) {
+    let base = Subject::new(
+        step.to_owned(),
+        brightfield_workbench::subject::Icon("code"),
+        brightfield_keys::BindingContext::Workspace,
+    );
+    let subject = header.apply(base);
+    let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
+    if let Some(verb) = drawn.activity {
+        if verb.as_str() != crate::protocol::PICK_STEP {
+            requests.push(Request::VerbByPointer(verb));
+        }
+    }
+    (body, drawn)
 }

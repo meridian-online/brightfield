@@ -189,11 +189,12 @@ impl Item<ProtocolDoc> for OutlinePane {
             }
             None => {
                 let spine = doc.model.spine_with_joins();
-                if picking.is_none() && !doc.pending_steps.is_empty() {
+                let spine = if picking.is_none() && !doc.pending_steps.is_empty() {
                     with_pending_steps(spine, &doc.pending_steps)
                 } else {
                     spine
-                }
+                };
+                super::with_dirty_steps(spine, &doc.dirty_steps)
             }
         };
         // While the spine picks a table for an operation, a row stands for a

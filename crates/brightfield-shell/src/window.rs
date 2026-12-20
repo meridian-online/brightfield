@@ -557,6 +557,8 @@ pub struct MeridianApp {
     last_picked_step: Option<StepId>,
     /// Active output asset chosen for a multi-output step on `CanvasHolds::Step`.
     step_output_pick: Option<(StepId, AssetId)>,
+    /// Live SQL editor and DuckDB preview state for `StepPane`.
+    step_pane: step_pane::StepPaneState,
     /// The node the window moved to, while it holds one other than the table
     /// the file opened as: see [`MeridianApp::move_to_node`]. `None` while it
     /// holds that table, and whenever a document arrives.
@@ -1694,6 +1696,7 @@ impl MeridianApp {
             graph_reached_from: None,
             last_picked_step: None,
             step_output_pick: None,
+            step_pane: step_pane::StepPaneState::default(),
             moved: None,
             settled_canvas: CanvasHolds::Graph,
             unreached: None,
@@ -2395,6 +2398,7 @@ impl MeridianApp {
         self.forget_ask_of_another_document();
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
+        self.sync_step_pane_on_documents_changed();
         self.reconcile_canvas_holds();
         // Each new document opens on its own page: standalone charts, bundled
         // gallery starts, authored dashboards, and saved charts start full-width
@@ -2640,7 +2644,10 @@ impl MeridianApp {
     /// asks about.
     #[must_use]
     pub fn has_unsaved_work(&self) -> bool {
-        self.charts.doc.has_unsaved_work() || self.editor_unsaved() || self.model_draft_unsaved()
+        self.charts.doc.has_unsaved_work()
+            || self.editor_unsaved()
+            || self.model_draft_unsaved()
+            || self.has_dirty_step_sql()
     }
 
     /// [`Self::title`] without the unsaved mark: the name of the subject, for
@@ -3618,6 +3625,7 @@ mod situation;
 mod sources;
 mod start;
 mod status;
+mod step_pane;
 mod title_band;
 mod trust;
 mod typed;
@@ -3721,6 +3729,7 @@ pub use status::{
     SHELF_EDIT_STATUS_ID, SHELF_REFUSAL_STATUS_ID, STATUS_LEAD_ID, TEACH_FOR,
     VERSION_SHOWN_STATUS_ID,
 };
+pub use step_pane::{StepPaneSnapshot, StepPreviewStatus, StepSqlBuffer};
 use title_band::{TitleActivity, TopBar};
 pub use title_band::{
     ACTIVITY_CONTROL_NAME, CANCEL_DOWNLOAD_LABEL, DOWNLOAD_ACTIVITY_CONTROL_NAME,

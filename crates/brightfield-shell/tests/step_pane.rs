@@ -1,0 +1,941 @@
+//! End-to-end tests for `StepPane`: vertical split layout, live DuckDB preview
+//! with fade-don't-clear errors, CTE cursor/chip preview, `Cmd+S` rewrite and
+//! two-writer conflict handling, `Run` auto-save and non-blocking DB lock
+//! handoff, `Cmd+W` and `Leaving` lifecycles, untrusted read-only mode, `op:`
+//! and `check:` views, and unsaved `TypedStep` recording.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use brightfield_engine::ProtocolDbGate;
+use brightfield_shell::design::Mode;
+use brightfield_shell::protocol::{Pick, SpineRole};
+use brightfield_shell::run::Runner;
+use brightfield_shell::window::{Boot, CanvasHolds, MeridianApp, StepPreviewStatus, TrustScope};
+use brightfield_shell::{data_grid, own_files, protocols_dir, startup, trust};
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn scratch_root() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("bf-step-pane-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for sub in ["config", "history", "db", "protocols", "work"] {
+            std::fs::create_dir_all(root.join(sub)).expect("mkdir");
+        }
+        std::env::set_var(startup::CONFIG_DIR_VAR, root.join("config"));
+        std::env::set_var(protocols_dir::PROTOCOLS_DIR_VAR, root.join("protocols"));
+        std::env::set_var("ARCFORM_HISTORY_DIR", root.join("history"));
+        std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
+        root
+    })
+}
+
+fn isolate(name: &str) -> (MutexGuard<'static, ()>, PathBuf) {
+    let guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let root = scratch_root();
+    std::env::set_var(startup::CONFIG_DIR_VAR, root.join("config"));
+    std::env::set_var(protocols_dir::PROTOCOLS_DIR_VAR, root.join("protocols"));
+    std::env::set_var("ARCFORM_HISTORY_DIR", root.join("history"));
+    std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
+    let dir = root.join("work").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir test dir");
+    (guard, dir)
+}
+
+fn runner() -> Runner {
+    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
+}
+
+struct TestWin {
+    app: MeridianApp,
+    ctx: egui::Context,
+    screen: egui::Rect,
+    drawn: Vec<(egui::Rect, String)>,
+    time: f64,
+}
+
+impl TestWin {
+    fn new() -> Self {
+        Self {
+            app: MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(runner())),
+            ctx: egui::Context::default(),
+            screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)),
+            drawn: Vec::new(),
+            time: 0.0,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        self.time += 1.0 / 60.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(self.screen),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let out = self.ctx.run_ui(raw, |ui| app.draw(ui));
+        self.drawn.clear();
+        for clipped in &out.shapes {
+            collect_text(&clipped.shape, &mut self.drawn);
+        }
+    }
+
+    fn settle(&mut self) {
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
+    fn wait_until<F: FnMut(&Self) -> bool>(&mut self, timeout: Duration, mut pred: F) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            self.frame(Vec::new());
+            if pred(self) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    fn click(&mut self, at: egui::Pos2) {
+        let btn = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(vec![egui::Event::PointerMoved(at)]);
+        self.frame(vec![btn(true)]);
+        self.frame(vec![btn(false)]);
+        self.settle();
+    }
+
+    fn chord(&mut self, modifiers: egui::Modifiers, key: egui::Key) {
+        self.frame(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]);
+        self.settle();
+    }
+
+    fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.chord(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::B,
+            );
+        }
+    }
+
+    fn click_step_row(&mut self, step: &str) {
+        self.expand_spine();
+        self.settle();
+        let row = self
+            .app
+            .spine_rows()
+            .iter()
+            .find(|r| r.role == SpineRole::Step && r.label == step)
+            .cloned()
+            .unwrap_or_else(|| panic!("no spine step row for {step}"));
+        self.click(row.rect.center());
+    }
+
+    fn open_trusted(&mut self, dir: &Path) {
+        trust::Store::current().trust(dir).expect("trust dir");
+        self.app
+            .open_protocol_path(&self.ctx, &dir.to_string_lossy());
+        self.settle();
+        self.settle();
+    }
+
+    fn open_untrusted(&mut self, dir: &Path) {
+        self.app
+            .open_protocol_path(&self.ctx, &dir.to_string_lossy());
+        self.settle();
+        self.settle();
+    }
+
+    fn has_drawn_containing(&self, needle: &str) -> bool {
+        self.drawn.iter().any(|(_, text)| text.contains(needle))
+    }
+
+    fn said(&self) -> String {
+        self.app
+            .notifications()
+            .iter()
+            .map(|n| format!("{}: {}", n.title, n.body.clone().unwrap_or_default()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
+fn collect_text(shape: &egui::epaint::Shape, into: &mut Vec<(egui::Rect, String)>) {
+    match shape {
+        egui::epaint::Shape::Text(t) => into.push((
+            t.galley.rect.translate(t.pos.to_vec2()),
+            t.galley.text().to_string(),
+        )),
+        egui::epaint::Shape::Vec(shapes) => {
+            for s in shapes {
+                collect_text(s, into);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn write_file(dir: &Path, rel: &str, body: &str) {
+    let path = dir.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("mkdir parent");
+    }
+    std::fs::write(path, body).expect("write file");
+}
+
+fn seed_duckdb(db_path: &Path, sql: &str) {
+    let conn = duckdb::Connection::open(db_path).expect("open duckdb");
+    conn.execute_batch(sql).expect("seed duckdb");
+}
+
+fn run_arc_now(dir: &Path) {
+    let finished = brightfield_shell::run::Run::begin(&runner(), dir, || {}).wait();
+    assert!(finished.succeeded, "arc run failed:\n{}", finished.log);
+}
+
+#[test]
+fn clicking_sql_step_opens_live_split_and_edits_preview_without_flashing_on_syntax_error() {
+    let (_g, dir) = isolate("live_split_and_syntax_error");
+    write_file(&dir, "prices.csv", "price,beds\n10,1\n20,2\n30,3\n40,4\n");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: prices_live\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - prices\n  \
+         - name: high_prices\n    \
+           sql: models/high_prices.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - high_prices\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('./prices.csv');\n",
+    );
+    let initial_sql = "CREATE OR REPLACE TABLE high_prices AS\nSELECT price, beds FROM prices;\n";
+    write_file(&dir, "models/high_prices.sql", initial_sql);
+    seed_duckdb(
+        &dir.join("local.duckdb"),
+        "CREATE TABLE prices AS SELECT * FROM (VALUES (10, 1), (20, 2), (30, 3), (40, 4)) t(price, beds);",
+    );
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("high_prices");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Step {
+            step: "high_prices".to_owned()
+        }
+    );
+    assert_eq!(
+        win.app
+            .step_sql_buffer("high_prices")
+            .map(|b| b.current.as_str()),
+        Some(initial_sql)
+    );
+    let ready = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(
+        ready,
+        "preview did not become ready: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    let snap = win.app.step_pane_snapshot();
+    assert_eq!(snap.preview_rows, 4);
+    assert!(snap.has_statistics_band);
+    assert!(
+        win.has_drawn_containing(data_grid::PREVIEW_STATISTICS)
+            || snap.status_lead.contains("4 rows")
+    );
+
+    // Valid edit updates row count live.
+    let filtered = "CREATE OR REPLACE TABLE high_prices AS\nSELECT price, beds FROM prices WHERE price >= 30;\n";
+    win.app.set_step_sql_text(&win.ctx, "high_prices", filtered);
+    let updated = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready) && s.preview_rows == 2
+    });
+    assert!(
+        updated,
+        "live preview did not update to 2 rows: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
+    // Invalid mid-edit SQL keeps last valid rows visible (faded) beneath one error line.
+    win.app.set_step_sql_text(
+        &win.ctx,
+        "high_prices",
+        "CREATE OR REPLACE TABLE high_prices AS SELECT FROM prices WHERE ;",
+    );
+    let errored = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(
+            w.app.step_pane_snapshot().status,
+            StepPreviewStatus::ErrorStaleRows(_)
+        )
+    });
+    assert!(
+        errored,
+        "expected stale-rows error state: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    let snap = win.app.step_pane_snapshot();
+    assert_eq!(snap.preview_rows, 2, "last valid rows must remain visible");
+    assert!(
+        snap.preview_is_stale_faded,
+        "stale rows must be marked faded"
+    );
+    assert!(snap.error_line.is_some(), "inline error line must appear");
+}
+
+#[test]
+fn cte_cursor_and_chips_preview_active_cte_and_restore_final_select() {
+    let (_g, dir) = isolate("cte_cursor_and_chips");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: cte_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - raw_items\n  \
+         - name: rollup\n    \
+           sql: models/rollup.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - summary\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE raw_items AS SELECT 1 AS id;\n",
+    );
+    let cte_sql = "CREATE OR REPLACE TABLE summary AS\n\
+                   WITH filtered AS (\n  \
+                     SELECT id, grp FROM raw_items WHERE id >= 2\n\
+                   ),\n\
+                   counted AS (\n  \
+                     SELECT grp, count(*) AS n FROM filtered GROUP BY grp\n\
+                   )\n\
+                   SELECT * FROM counted;\n";
+    write_file(&dir, "models/rollup.sql", cte_sql);
+    seed_duckdb(
+        &dir.join("local.duckdb"),
+        "CREATE TABLE raw_items AS SELECT * FROM (VALUES (1, 'a'), (2, 'a'), (3, 'b')) t(id, grp);",
+    );
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("rollup");
+    let ready = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready) && s.ctes.len() == 2
+    });
+    assert!(
+        ready,
+        "CTE chips not discovered: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    assert_eq!(win.app.step_pane_snapshot().preview_rows, 2);
+
+    // Click `filtered` chip and verify active CTE preview and status lead.
+    let filtered_chip = win
+        .app
+        .step_pane_snapshot()
+        .cte_chips
+        .iter()
+        .find(|(name, _)| name == "filtered")
+        .map(|(_, r)| *r)
+        .expect("filtered chip drawn");
+    win.click(filtered_chip.center());
+    let cte_ready = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        s.active_cte.as_deref() == Some("filtered")
+            && matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_columns.iter().any(|c| c == "id")
+    });
+    assert!(
+        cte_ready,
+        "did not preview filtered CTE: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    assert!(
+        win.app
+            .step_pane_snapshot()
+            .status_lead
+            .contains("filtered"),
+        "status lead must name the active CTE"
+    );
+
+    // Click `final SELECT` chip and verify final output returns.
+    let final_chip = win
+        .app
+        .step_pane_snapshot()
+        .final_chip
+        .expect("final SELECT chip drawn");
+    win.click(final_chip.center());
+    let final_ready = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        s.active_cte.is_none()
+            && matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_columns.iter().any(|c| c == "n")
+    });
+    assert!(
+        final_ready,
+        "did not restore final SELECT: {:?}",
+        win.app.step_pane_snapshot()
+    );
+}
+
+#[test]
+fn cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict() {
+    let (_g, dir) = isolate("cmd_s_rewrite_and_conflict");
+    write_file(&dir, "prices.csv", "price\n10\n20\n30\n");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: rewrite_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - prices\n  \
+         - name: chk_positive\n    \
+           check: checks/positive.sql\n    \
+           risk: price must be positive\n    \
+           depends_on:\n      \
+           - load\n  \
+         - name: meas_avg\n    \
+           measure: measures/avg.sql\n    \
+           depends_on:\n      \
+           - load\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('./prices.csv');\n",
+    );
+    write_file(
+        &dir,
+        "checks/positive.sql",
+        "SELECT * FROM prices WHERE price < 0;\n",
+    );
+    write_file(
+        &dir,
+        "measures/avg.sql",
+        "SELECT avg(price) AS avg_price FROM prices;\n",
+    );
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("load");
+    let new_sql = "CREATE OR REPLACE TABLE prices AS SELECT price FROM read_csv('./prices.csv');\n";
+    let new_chk = "SELECT * FROM prices WHERE price <= 0;\n";
+    let new_meas = "SELECT max(price) AS max_price FROM prices;\n";
+    win.app.set_step_sql_text(&win.ctx, "load", new_sql);
+    win.click_step_row("chk_positive");
+    win.app.set_step_sql_text(&win.ctx, "chk_positive", new_chk);
+    win.click_step_row("meas_avg");
+    win.app.set_step_sql_text(&win.ctx, "meas_avg", new_meas);
+
+    win.chord(egui::Modifiers::COMMAND, egui::Key::S);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("models/load.sql")).unwrap(),
+        new_sql
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("checks/positive.sql")).unwrap(),
+        new_chk
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("measures/avg.sql")).unwrap(),
+        new_meas
+    );
+    assert!(!win.app.has_dirty_step_sql());
+    assert_eq!(
+        win.app.protocol_model().pick(),
+        Some(&Pick::Step("meas_avg".to_owned())),
+        "Pick::Step must stay active after Cmd+S so Inspector keeps StepFacts"
+    );
+    assert!(
+        !win.has_drawn_containing("Nothing selected"),
+        "Inspector must never fall back to Nothing selected after Cmd+S"
+    );
+
+    // External modification triggers two-writer conflict on first Cmd+S.
+    let edited = "SELECT min(price) AS min_price FROM prices;\n";
+    win.app.set_step_sql_text(&win.ctx, "meas_avg", edited);
+    let external = "SELECT count(*) AS n FROM prices;\n";
+    write_file(&dir, "measures/avg.sql", external);
+
+    win.chord(egui::Modifiers::COMMAND, egui::Key::S);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("measures/avg.sql")).unwrap(),
+        external,
+        "first Cmd+S must leave external edit untouched"
+    );
+    assert!(win.app.step_sql_buffer("meas_avg").unwrap().conflict_armed);
+    assert!(win.app.step_pane_snapshot().conflict_notice.is_some());
+
+    // Run aborts while conflict is armed.
+    assert!(!win.app.run_protocol(&win.ctx));
+
+    // Second consecutive Cmd+S overwrites disk.
+    win.chord(egui::Modifiers::COMMAND, egui::Key::S);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("measures/avg.sql")).unwrap(),
+        edited
+    );
+    assert!(!win.app.step_sql_buffer("meas_avg").unwrap().conflict_armed);
+
+    // Reload from disk restores disk bytes and clears dirty.
+    win.app
+        .set_step_sql_text(&win.ctx, "meas_avg", "SELECT 1 AS discarded;\n");
+    write_file(&dir, "measures/avg.sql", external);
+    let reload_rect = win
+        .app
+        .step_pane_snapshot()
+        .reload_button
+        .expect("Reload from disk button");
+    win.click(reload_rect.center());
+    assert_eq!(
+        win.app.step_sql_buffer("meas_avg").unwrap().current,
+        external
+    );
+    assert!(!win.app.step_sql_buffer("meas_avg").unwrap().dirty);
+}
+
+#[test]
+fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
+    let (_g, dir) = isolate("run_autosave_and_db_lock");
+    write_file(&dir, "items.csv", "id,val\n1,10\n2,20\n");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: run_handoff\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - items\n  \
+         - name: doubled\n    \
+           sql: models/doubled.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - items_doubled\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE items AS SELECT * FROM read_csv('./items.csv');\n",
+    );
+    write_file(
+        &dir,
+        "models/doubled.sql",
+        "CREATE OR REPLACE TABLE items_doubled AS SELECT id, val * 2 AS val2 FROM items;\n",
+    );
+    run_arc_now(&dir);
+    let db_path = dir.join("local.duckdb");
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("doubled");
+    let ready = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(ready);
+
+    // Edit valid SQL without pressing Cmd+S, then Run.
+    let tripled =
+        "CREATE OR REPLACE TABLE items_doubled AS SELECT id, val * 3 AS val3 FROM items;\n";
+    win.app.set_step_sql_text(&win.ctx, "doubled", tripled);
+    assert!(win.app.run_protocol(&win.ctx));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("models/doubled.sql")).unwrap(),
+        tripled,
+        "Run must auto-save dirty SQL before spawning arc"
+    );
+    let landed = win.wait_until(Duration::from_secs(20), |w| !w.app.run_in_progress());
+    assert!(landed, "run did not finish: {}", win.said());
+    assert!(!ProtocolDbGate::for_db(&db_path).is_run_active());
+    assert_eq!(
+        win.app.protocol_model().pick(),
+        Some(&Pick::Step("doubled".to_owned()))
+    );
+
+    // `own_files::run_preview` succeeds while StepPane preview is open and resets gate.
+    assert!(own_files::run_preview(&dir, &runner()).is_ok());
+    assert!(!ProtocolDbGate::for_db(&db_path).is_run_active());
+
+    // Holding `own_files::protocol_database_lock(dir)` causes StepPane needing a fresh
+    // connection to report RunInProgress promptly without blocking on the lock.
+    {
+        let _held = own_files::protocol_database_lock(&dir);
+        win.app.set_step_sql_text(
+            &win.ctx,
+            "doubled",
+            "CREATE OR REPLACE TABLE items_doubled AS SELECT * FROM read_csv('./items.csv');\n",
+        );
+        win.app.step_pane_trigger_preview_now(&win.ctx, "doubled");
+        let saw_busy = win.wait_until(Duration::from_secs(3), |w| {
+            matches!(
+                w.app.step_pane_snapshot().status,
+                StepPreviewStatus::RunInProgress
+            )
+        });
+        assert!(
+            saw_busy,
+            "expected RunInProgress without blocking: {:?}",
+            win.app.step_pane_snapshot()
+        );
+    }
+
+    // Broken SQL aborts Run and focuses offending step.
+    win.app
+        .set_step_sql_text(&win.ctx, "doubled", "SELECT FROM WHERE ;");
+    assert!(
+        !win.app.run_protocol(&win.ctx),
+        "Run must abort on broken SQL"
+    );
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Step {
+            step: "doubled".to_owned()
+        }
+    );
+    assert!(win.app.step_pane_snapshot().save_error.is_some());
+
+    // Secrets preflight sheet leaves `is_run_active()` false until `launch_run` spawns arc.
+    let (_g2, sdir) = ((), scratch_root().join("work/run_secrets_gate"));
+    let _ = std::fs::remove_dir_all(&sdir);
+    std::fs::create_dir_all(&sdir).expect("mkdir");
+    write_file(
+        &sdir,
+        "arcform.yaml",
+        "name: secret_gate\n\
+         engine: duckdb\n\
+         db: secret.duckdb\n\
+         secrets:\n  \
+         API_TOKEN:\n    \
+           description: test token\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - t\n",
+    );
+    write_file(
+        &sdir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE t AS SELECT 1 AS x;\n",
+    );
+    let mut swin = TestWin::new();
+    swin.open_trusted(&sdir);
+    let _ = swin.app.run_protocol(&swin.ctx);
+    swin.settle();
+    assert!(
+        !ProtocolDbGate::for_db(&sdir.join("secret.duckdb")).is_run_active(),
+        "is_run_active must stay false while waiting on Secrets sheet"
+    );
+    swin.chord(egui::Modifiers::NONE, egui::Key::Escape);
+    assert!(
+        !ProtocolDbGate::for_db(&sdir.join("secret.duckdb")).is_run_active(),
+        "is_run_active must stay false after cancelling Secrets sheet"
+    );
+}
+
+#[test]
+fn cmd_w_keeps_dirty_sql_across_in_place_reload_and_document_swap_clears() {
+    let (_g, dir_a) = isolate("swap_proto_a");
+    let dir_b = scratch_root().join("work/swap_proto_b");
+    let _ = std::fs::remove_dir_all(&dir_b);
+    std::fs::create_dir_all(&dir_b).expect("mkdir b");
+
+    let manifest = "name: proto_a\n\
+                    engine: duckdb\n\
+                    db: local.duckdb\n\
+                    steps:\n  \
+                    - name: load\n    \
+                      sql: models/load.sql\n    \
+                      produces:\n      \
+                      - t_a\n";
+    let sql_a = "CREATE OR REPLACE TABLE t_a AS SELECT 1 AS a;\n";
+    write_file(&dir_a, "arcform.yaml", manifest);
+    write_file(&dir_a, "models/load.sql", sql_a);
+    seed_duckdb(
+        &dir_a.join("local.duckdb"),
+        "CREATE TABLE t_a AS SELECT 1 AS a;",
+    );
+
+    let sql_b = "CREATE OR REPLACE TABLE t_b AS SELECT 2 AS b;\n";
+    write_file(
+        &dir_b,
+        "arcform.yaml",
+        "name: proto_b\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - t_b\n",
+    );
+    write_file(&dir_b, "models/load.sql", sql_b);
+    seed_duckdb(
+        &dir_b.join("local.duckdb"),
+        "CREATE TABLE t_b AS SELECT 2 AS b;",
+    );
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir_a);
+    win.click_step_row("load");
+    let dirty_a = "CREATE OR REPLACE TABLE t_a AS SELECT 999 AS a;\n";
+    win.app.set_step_sql_text(&win.ctx, "load", dirty_a);
+
+    // Cmd+W closes Step tab silently while keeping dirty SQL in memory.
+    win.chord(egui::Modifiers::COMMAND, egui::Key::W);
+    assert!(win.app.has_dirty_step_sql());
+    assert_eq!(
+        win.app.step_sql_buffer("load").map(|b| b.current.as_str()),
+        Some(dirty_a)
+    );
+
+    // Re-click the step row and assert dirty SQL edit survived.
+    win.click_step_row("load");
+    assert_eq!(
+        win.app.step_sql_buffer("load").map(|b| b.current.as_str()),
+        Some(dirty_a)
+    );
+
+    // Home triggers Leaving guard when SQL buffer is dirty.
+    win.app
+        .leave(&win.ctx, brightfield_shell::window::Leaving::Home);
+    assert!(win.app.close_question().is_some());
+    win.app.answer_close_question(
+        &win.ctx,
+        brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
+    );
+    win.settle();
+    assert!(!win.app.has_dirty_step_sql());
+
+    // Open Protocol A, dirty `load`, then swap to Protocol B (also with step `load`).
+    win.open_trusted(&dir_a);
+    win.click_step_row("load");
+    win.app.set_step_sql_text(&win.ctx, "load", dirty_a);
+    win.open_trusted(&dir_b);
+    win.click_step_row("load");
+    assert_eq!(
+        win.app.step_sql_buffer("load").map(|b| b.current.as_str()),
+        Some(sql_b),
+        "second Protocol must show its own SQL with zero leaked buffers"
+    );
+    assert!(!win.app.has_dirty_step_sql());
+}
+
+#[test]
+fn untrusted_protocol_step_pane_is_read_only_with_no_preview_or_save() {
+    let (_g, dir) = isolate("untrusted_step_pane");
+    let sql = "CREATE OR REPLACE TABLE t AS SELECT 42 AS answer;\n";
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: untrusted_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - t\n",
+    );
+    write_file(&dir, "models/load.sql", sql);
+    seed_duckdb(
+        &dir.join("local.duckdb"),
+        "CREATE TABLE t AS SELECT 42 AS answer;",
+    );
+
+    let mut win = TestWin::new();
+    win.open_untrusted(&dir);
+    assert!(win.app.restricted().is_some());
+    win.click_step_row("load");
+    let snap = win.app.step_pane_snapshot();
+    assert!(snap.is_read_only);
+    assert_eq!(snap.status, StepPreviewStatus::NeedsTrust);
+    assert!(!win.app.step_pane_has_warm_preview());
+    assert!(win.has_drawn_containing("needs trusting") || win.has_drawn_containing("read-only"));
+
+    // Trusting keeps StepPane open with Pick::Step restored and turns writable + live preview on.
+    assert!(win.app.trust_restricted(&win.ctx, TrustScope::Protocol));
+    win.settle();
+    assert!(win.app.restricted().is_none());
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Step {
+            step: "load".to_owned()
+        }
+    );
+    assert_eq!(
+        win.app.protocol_model().pick(),
+        Some(&Pick::Step("load".to_owned()))
+    );
+    assert!(!win.app.step_pane_snapshot().is_read_only);
+    let ready = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(
+        ready,
+        "live preview did not start after trust: {:?}",
+        win.app.step_pane_snapshot()
+    );
+}
+
+#[test]
+fn operator_step_renders_step_values_and_output_grid_and_check_zero_rows_passes() {
+    let (_g, dir) = isolate("op_and_check_step");
+    write_file(&dir, "items.csv", "id,val\n1,10\n2,20\n");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: op_check_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - items\n  \
+         - name: export_items\n    \
+           op: parquet_export@1\n    \
+           with:\n      \
+             input: items\n      \
+             dest: build/items.parquet\n  \
+         - name: chk_ok\n    \
+           check: checks/ok.sql\n    \
+           risk: val must be non-negative\n    \
+           depends_on:\n      \
+           - load\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE items AS SELECT * FROM read_csv('./items.csv');\n",
+    );
+    write_file(
+        &dir,
+        "checks/ok.sql",
+        "SELECT * FROM items WHERE val < 0;\n",
+    );
+    run_arc_now(&dir);
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("export_items");
+    let snap = win.app.step_pane_snapshot();
+    assert!(snap.is_op_step);
+    let _ = win.wait_until(Duration::from_secs(10), |w| {
+        w.app.step_values_view().is_some()
+            && !matches!(
+                w.app.step_values_view(),
+                Some(brightfield_shell::protocol::StepValuesView::Pending)
+            )
+    });
+
+    win.click_step_row("chk_ok");
+    let ready = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        s.is_check_step && matches!(s.status, StepPreviewStatus::Ready)
+    });
+    assert!(
+        ready,
+        "check preview not ready: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    assert_eq!(
+        win.app.step_pane_snapshot().check_pass_line.as_deref(),
+        Some("0 failing rows \u{b7} check passes")
+    );
+}
+
+#[test]
+fn typed_step_opens_editable_in_step_pane_and_records_on_save() {
+    let (_g, dir) = isolate("typed_step_save");
+    write_file(&dir, "prices.csv", "price,beds\n10,1\n20,2\n30,3\n");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: typed_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - prices\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('./prices.csv');\n",
+    );
+    run_arc_now(&dir);
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    let typed = brightfield_shell::typed_sql::TypedStep {
+        name: "expensive".to_owned(),
+        statement: "SELECT price FROM prices WHERE price >= 20".to_owned(),
+        reads: vec!["prices".to_owned()],
+        rows: None,
+        operation: None,
+        check: None,
+        patch: None,
+        operator: None,
+        extensions: Vec::new(),
+    };
+    win.app.keep_typed_step_for_test(typed);
+    win.click_step_row("expensive");
+    let edited = "SELECT price FROM prices WHERE price >= 30";
+    win.app.set_step_sql_text(&win.ctx, "expensive", edited);
+    win.chord(egui::Modifiers::COMMAND, egui::Key::S);
+    let manifest = std::fs::read_to_string(dir.join("arcform.yaml")).unwrap();
+    assert!(
+        manifest.contains("expensive"),
+        "expected arc sql record to write expensive step into manifest:\n{manifest}"
+    );
+    assert!(!win.app.has_dirty_step_sql());
+}

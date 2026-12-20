@@ -1786,7 +1786,7 @@ fn duckdb_type_name(dt: &DataType) -> Option<String> {
 /// through its date format. The stored value is kept as the cell's [`CellText::exact`] where the
 /// two differ, and the representation's unit is named in the column's header. A column with no
 /// entry, or whose representation has no format, is shown as above.
-fn tabulate(
+pub(crate) fn tabulate(
     batches: &[RecordBatch],
     hidden: &std::collections::BTreeSet<String>,
     shown: &Shown,

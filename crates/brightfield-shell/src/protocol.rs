@@ -102,7 +102,7 @@ pub use run_state::{
     check_message, format_step_line, run_state_recorded, EditOverlay, Problem, NO_MESSAGE,
     NO_PROBLEMS, NO_RECORD, NO_RECORD_HEADING,
 };
-pub(crate) use spine::{caption, model_step_row, with_pending_steps};
+pub(crate) use spine::{caption, model_step_row, with_dirty_steps, with_pending_steps};
 pub use spine::{
     ModelJoins, NodeView, PreviewedColumn, Spine, SpineMarker, SpineRole, SpineRow, MODEL_STEP,
     UNJOINED_HEADING,
@@ -959,6 +959,9 @@ pub struct ProtocolDoc {
     /// mirrored from the window each frame before the navigator rail draws
     /// (empty when clean or saved).
     pub pending_steps: Vec<crate::spine::PendingSpineStep>,
+    /// Steps whose in-memory SQL buffer holds unsaved edits, mirrored each
+    /// frame before the navigator rail draws.
+    pub dirty_steps: BTreeSet<StepId>,
     /// The step marks drawn in the navigator's [`crate::spine::SpineWidth::Thin`] width on
     /// the last frame, top to bottom. Cleared at the head of each frame.
     pub thin_marks: Vec<ThinMarkDrawn>,
@@ -1500,6 +1503,7 @@ impl ProtocolDoc {
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
             pending_steps: Vec::new(),
+            dirty_steps: BTreeSet::new(),
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
@@ -1544,6 +1548,7 @@ impl ProtocolDoc {
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
             pending_steps: Vec::new(),
+            dirty_steps: BTreeSet::new(),
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,

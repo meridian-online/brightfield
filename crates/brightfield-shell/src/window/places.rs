@@ -840,6 +840,7 @@ impl MeridianApp {
                             && model.table() == Some(table)
                     }
                     crate::spine::Place::Draft { .. } => draft.is_some_and(|d| d.picked),
+                    crate::spine::Place::Step(step) => self.step_pane.is_step_dirty(step),
                     _ => false,
                 },
             })
