@@ -100,7 +100,7 @@ Once trusted, a hand-written Protocol takes new steps as any other does, and onl
 - **Run works before a table is held.** Once trusted, a hand-written Protocol opened through arc's reading with no table held counts as a Protocol Run acts on, and its folder counts as the one the window holds (so Untrust and the folder-gone check see it). When pending steps are held on a trusted, writable manifest-opened Protocol, Run saves them through arc first; otherwise Run starts `arc run` on the folder as written without writing the manifest. When the run lands, Brightfield reloads the Protocol through arc's reading and lets the grid of any table the run made open.
 - **After a run lands, the held table's rows are read again**, unless the chart document holds unsaved work. If the rows cannot be read again, or the run no longer makes the table, a banner says so while the grid keeps the previous run's rows.
 
-Tables of such a Protocol show their `grid` row before one is held, restricted or not, so there is a place to say why a grid has no rows. The grid then says one of:
+Tables of such a Protocol open the Grid directly from their own row before one is held, restricted or not, with no `grid` sub-row, so there is a place to say why a grid has no rows. The grid then says one of:
 
 - the Protocol is not trusted, so its tables are not opened, and to trust it from the restricted Protocol's banner and its Trust actions;
 - this edition cannot run the Protocol, which trust does not lift, and Brightfield Studio runs it;
