@@ -590,7 +590,7 @@ fn after_a_partial_save_the_recorded_condition_cannot_be_edited() {
     assert_eq!(win.app.chart_doc().foot_asking(), None);
     assert!(!win.app.chart_doc_mut().ask_where_at_cursor());
     let said = win.foot_status().expect("the status band says why");
-    assert!(said.contains("recorded"), "{said}");
+    assert!(said.contains("already saved"), "{said}");
     assert!(said.contains(FILTER_STEP), "{said}");
 
     // Emptying the order leaves nothing unrecorded, and the window adopts the
