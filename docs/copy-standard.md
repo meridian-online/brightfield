@@ -71,3 +71,23 @@ A diagnostic names a chart by the first of these it has: its `title`, its `name`
 ## A heading must stay true
 
 When a spec's advisories are all settings that were ignored, their banner says `2 settings in sales.yaml were not used`. When any of them says something was not drawn, was drawn differently or does not work (repeated colours, a layer that drew nothing, a slider that was not shown), the banner says `2 notes about sales.yaml`. The split is a typed classification of each warning, never a search of its words, so rewording a warning cannot make a heading false.
+
+## What the standard leaves alone
+
+- **Components and layout.** The notification layer, toast mechanics, banner placement, severities and the one banner per chart-check rule are unchanged by it. A banner gains no button or quick fix from a rewording.
+- **Names in code and files.** Type and variant names, notification ids, CLI flags and YAML syntax keep their names.
+- **The Run log.** Step names, SQL output and raw error codes stay in the Run log and the editor for whoever opens them. A banner quotes them, it does not replace them.
+- **Words another tool wrote.** A reason arc or the operating system gives is quoted as given, so a banner over it does not re-case or reword it. Sentence case is applied where Brightfield writes the sentence.
+
+## Why it is this way
+
+- **The whole window, in one pass.** Rewording only the chart checks, spec diagnostics and folder sheets would have left `runner`, `panel`, `spine` and stiff passive phrasing in the operational banners, ribbon refusals, modals and toasts. Every notice was brought to the standard together so the window has one voice.
+- **Chart checks dropped their keys, spec diagnostics kept theirs.** A chart check is fixed in the window, so it names the control. A spec diagnostic is fixed in a file, so dropping the key would leave a YAML author unable to search for the setting; the plain phrase comes first for everyone else.
+- **`Chart 1`, `Chart 2` by document order.** A component path such as `root/vconcat[0]` means nothing on screen. A file with one unnamed chart says `This chart`, since a number there would suggest others.
+- **The value-axis check is headed `Value axis without zero`.** It fires on area charts as well as bars, so a heading about bars would be false on some of the charts it covers.
+- **Classification is exhaustive.** Each spec warning is sorted as an unused setting, a drawing note or repeated colours in a match with no catch-all arm, so a new warning cannot be added without choosing its heading. Report captions read the repeated-colours note by that type, not by its words.
+- **The system is named by platform.** A sentence that opens with the system's name says `macOS` on a Mac and `Your system` elsewhere, and a remedy that sends the reader to System Settings is given only on a Mac; elsewhere it says to check the folder's permissions.
+- **A key is read from the registry.** A notice that names a key (`Save (⌘S)`, the Run log's key, Quit's) takes it from the command's binding, so it stays true when a binding changes and on a platform with a different modifier. The failed run's hint names the key that opens the Run log tab, not the one that toggles the console, which would close an open console.
+- **A failed run quotes the last line that carries `error:`.** The first error line in a log is often a warning's echo; the last is the one the run stopped on. A window that cannot open the Run log gives the summary alone.
+- **A reserved command says what is not built.** A greyed command names an input the reader can supply. A reserved one names the feature it waits on, so the reader does not look for something to open or select.
+- **A drawn string changes with its picture.** Where a pixel baseline draws a sentence, the sentence and the baseline are changed in the same commit, on the reference machine, and the commit says what moved.
