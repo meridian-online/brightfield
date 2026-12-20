@@ -1,11 +1,11 @@
 //! Multi-step Protocol database warm preview, prefix replay cache, in-place
 //! mutation honesty guard, and schema introspection.
 //!
-//! [`WarmPreview::open_from_protocol_db`] copies requested tables from a
+//! [`crate::WarmPreview::open_from_protocol_db`] copies requested tables from a
 //! Protocol DuckDB file under a per-database [`ProtocolDbGate`], detaches the
 //! source file before returning, pre-loads literal local file-reader calls that
 //! sit inside the Protocol folder or granted paths, shuts external access, and
-//! locks configuration. [`WarmPreview::preview_step_script`] then caches and
+//! locks configuration. [`crate::WarmPreview::preview_step_script`] then caches and
 //! replays validated DDL/session prefix statements with pristine base-table
 //! shadowing and executes the active query inside a rolled-back transaction so
 //! repeated previews do not drift or leak mutations
@@ -42,8 +42,8 @@ const INTERNAL_PREFIX: &str = "__bf_";
 /// database path so previews and runs share one gate per Protocol database.
 static DB_GATES: OnceLock<Mutex<HashMap<PathBuf, Arc<ProtocolDbGate>>>> = OnceLock::new();
 
-/// Empty table set returned by [`WarmPreview::loaded_tables`] for connections
-/// opened without [`WarmPreview::open_from_protocol_db`].
+/// Empty table set returned by [`crate::WarmPreview::loaded_tables`] for connections
+/// opened without [`crate::WarmPreview::open_from_protocol_db`].
 static EMPTY_TABLES: BTreeSet<String> = BTreeSet::new();
 
 /// Per-database coordination gate between Protocol runs (read-write) and warm
