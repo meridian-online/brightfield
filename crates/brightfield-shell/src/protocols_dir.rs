@@ -37,9 +37,9 @@ impl fmt::Display for ClaimError {
         match self {
             Self::Refused(parent) => write!(
                 f,
-                "Brightfield cannot create a Protocol in {}. Allow Brightfield to use it in System \
-                 Settings > Privacy & Security > Files and Folders, then open the file again.",
-                parent.display()
+                "Brightfield cannot create a Protocol in {}. {}, then open the file again.",
+                parent.display(),
+                how_to_allow(cfg!(target_os = "macos"))
             ),
             Self::Io(message) => f.write_str(message),
         }
@@ -47,6 +47,19 @@ impl fmt::Display for ClaimError {
 }
 
 impl std::error::Error for ClaimError {}
+
+/// What to do about a folder the system would not let Brightfield write in, as the opening of a
+/// sentence that goes on to say what to try again: the privacy setting a Mac refuses a write by
+/// (`on_macos`), and the folder's permissions on a system that has no such setting
+/// (`a_refused_folder_names_system_settings_only_on_a_mac`).
+#[must_use]
+pub const fn how_to_allow(on_macos: bool) -> &'static str {
+    if on_macos {
+        "Allow Brightfield to use it in System Settings > Privacy & Security > Files and Folders"
+    } else {
+        "Check the folder's permissions"
+    }
+}
 
 /// The file in the config directory that keeps the Preferences.
 pub const PREFERENCES_FILE: &str = "preferences.json";
@@ -387,9 +400,9 @@ pub fn set_root_saying(dir: &Path) -> Result<Option<String>, String> {
     let old = granted_root().or_else(chosen);
     let refused = || {
         format!(
-            "Brightfield cannot use {} as the Protocols folder. Allow Brightfield to use it in \
-             System Settings > Privacy & Security > Files and Folders, then choose it again.",
-            dir.display()
+            "Brightfield cannot use {} as the Protocols folder. {}, then choose it again.",
+            dir.display(),
+            how_to_allow(cfg!(target_os = "macos"))
         )
     };
     let check = |e: &std::io::Error| {
@@ -722,5 +735,24 @@ fn classify(error: &std::io::Error, parent: &Path) -> ClaimError {
         ClaimError::Refused(parent.to_path_buf())
     } else {
         ClaimError::Io(format!("{}: {error}", parent.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_folder_names_system_settings_only_on_a_mac() {
+        assert!(how_to_allow(true).contains("System Settings > Privacy & Security"));
+        let elsewhere = how_to_allow(false);
+        assert!(!elsewhere.contains("System Settings"), "{elsewhere}");
+        assert!(elsewhere.contains("permissions"), "{elsewhere}");
+        let said = ClaimError::Refused(PathBuf::from("/data/protocols")).to_string();
+        assert!(
+            said.contains(how_to_allow(cfg!(target_os = "macos"))),
+            "{said}"
+        );
+        assert!(said.ends_with(", then open the file again."), "{said}");
     }
 }

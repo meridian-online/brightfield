@@ -910,7 +910,17 @@ fn a_refused_folder_is_worded_for_making_a_protocol() {
         .find(|n| n.id == meridian_egui::NotificationId::new(NEW_PROTOCOL_BANNER))
         .and_then(|n| n.body.clone())
         .unwrap_or_else(|| panic!("the refusal is said: {}", win.said()));
-    assert!(body.contains("Privacy & Security"), "{body}");
+    assert!(
+        body.contains(brightfield_shell::protocols_dir::how_to_allow(cfg!(
+            target_os = "macos"
+        ))),
+        "{body}"
+    );
+    assert_eq!(
+        body.contains("Privacy & Security"),
+        cfg!(target_os = "macos"),
+        "the privacy setting is named only where there is one: {body}"
+    );
     assert!(body.contains("choose New Protocol again"), "{body}");
     assert!(!body.contains("open the file again"), "{body}");
 }

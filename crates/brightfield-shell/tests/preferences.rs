@@ -645,8 +645,13 @@ fn a_refused_new_folder_says_how_and_keeps_the_old() {
         .map(|n| format!("{} {}", n.title, n.body.clone().unwrap_or_default()))
         .unwrap_or_else(|| panic!("a banner says why: {}", win.said()));
     assert!(
-        banner.contains("System Settings > Privacy & Security > Files and Folders"),
+        banner.contains(protocols_dir::how_to_allow(cfg!(target_os = "macos"))),
         "{banner}"
+    );
+    assert_eq!(
+        banner.contains("System Settings"),
+        cfg!(target_os = "macos"),
+        "the privacy setting is named only where there is one: {banner}"
     );
     assert_eq!(protocols_dir::root(), old, "the old setting is kept");
     assert_eq!(win.app.move_offer(), None);

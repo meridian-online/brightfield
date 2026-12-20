@@ -201,9 +201,9 @@ pub struct AcceptedJoin {
 pub fn create_empty(parent: &Path) -> Result<OwnProtocol, String> {
     let (dir, name) = protocols_dir::claim(parent, UNTITLED).map_err(|e| match e {
         protocols_dir::ClaimError::Refused(parent) => format!(
-            "Brightfield cannot make a Protocol in {}. Allow it under System Settings → Privacy & \
-             Security → Files and Folders, then choose New Protocol again.",
-            parent.display()
+            "Brightfield cannot create a Protocol in {}. {}, then choose New Protocol again.",
+            parent.display(),
+            protocols_dir::how_to_allow(cfg!(target_os = "macos"))
         ),
         protocols_dir::ClaimError::Io(message) => message,
     })?;
