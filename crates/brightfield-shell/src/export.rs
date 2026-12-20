@@ -473,7 +473,7 @@ fn compose_chart(dir: &Path, file: &Path) -> Result<crate::pipeline::Composed, V
         }
         .message()]);
     }
-    // `load_report_charts` takes a `/`-separated path on every platform.
+    // `validate_report_chart_rel` refuses a `\\` in a chart path, so the parts are joined with `/`.
     let rel: Vec<String> = file
         .components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
