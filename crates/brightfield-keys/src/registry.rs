@@ -186,7 +186,7 @@ impl ReservedReason {
                 "Needs keyboard selection of data, which is not built yet"
             }
             ReservedReason::NeedsWorkspaceShell => {
-                "Needs window layout commands, which are not built yet"
+                "Needs the workspace window, which is not built yet"
             }
             ReservedReason::NeedsChartEditing => {
                 "Needs chart editing from the keyboard, which is not built yet"
