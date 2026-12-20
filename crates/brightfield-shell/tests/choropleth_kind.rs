@@ -458,7 +458,7 @@ fn a_choropleth_whose_join_lost_its_relationship_says_so() {
     let body = app
         .notifications()
         .iter()
-        .find(|n| n.title.contains("refused to query"))
+        .find(|n| n.title.contains("Could not load data"))
         .and_then(|n| n.body.clone())
         .expect("the map's fault is raised");
     assert!(body.contains("choose the choropleth again"), "{body}");

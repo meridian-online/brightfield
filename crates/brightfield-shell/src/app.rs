@@ -105,7 +105,7 @@ use shelf_edit::{PlotEditSnapshot, ShelfLoad, ShelfPreview, ShelfUndo, ShelfWork
 /// The headline over a fault the engine itself reported — a mark it would not
 /// run, or a re-composite that produced nothing and left the previous picture
 /// standing.
-const ENGINE_REFUSED: &str = "The chart is missing data the engine refused to query";
+const ENGINE_REFUSED: &str = "Could not load data for this chart";
 
 /// **What is wrong with the picture on screen** — one banner's worth of it.
 ///

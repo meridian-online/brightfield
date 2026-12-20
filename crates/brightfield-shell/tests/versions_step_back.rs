@@ -707,7 +707,7 @@ fn a_version_that_does_not_load_is_not_drawn_and_the_window_says_why() {
         .expect("the window says nothing");
     assert_eq!(fault.title, VERSION_REFUSED);
     assert!(
-        fault.detail.contains("does not read as a chart"),
+        fault.detail.contains("is not a valid chart"),
         "{}",
         fault.detail
     );

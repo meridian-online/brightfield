@@ -99,10 +99,10 @@ pub enum ShelfRefusal {
 impl fmt::Display for ShelfRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ShelfRefusal::NoSuchColumn(name) => write!(f, "the table has no column named {name}"),
+            ShelfRefusal::NoSuchColumn(name) => write!(f, "The table has no column named {name}."),
             ShelfRefusal::Edit(reason) => f.write_str(reason.clone().reason()),
             ShelfRefusal::AmbiguousColourLegend => f.write_str(
-                "this dashboard names saved charts beside a standalone colour legend without for:, so moving the colour legend from the shelf is refused",
+                "This dashboard shows saved charts beside a colour legend that names no chart, so the chart shelf cannot move the legend. Say which chart the legend belongs to (`for:`) in the dashboard's file.",
             ),
         }
     }
@@ -1728,7 +1728,7 @@ fn mark_reason_for_layer(
                 .or_else(|| layer_marks.first().copied())
         })
     }) else {
-        return Some("plot has no mark".to_string());
+        return Some("chart has no mark".to_string());
     };
     if kind == primary.kind {
         return None;
@@ -2326,8 +2326,8 @@ mod layer_tests {
         assert!(
             marks
                 .iter()
-                .any(|m| m.reason.as_deref() == Some("plot has no mark")),
-            "expected 'plot has no mark' reason"
+                .any(|m| m.reason.as_deref() == Some("chart has no mark")),
+            "expected 'chart has no mark' reason"
         );
     }
 

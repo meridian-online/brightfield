@@ -712,7 +712,7 @@ fn the_legend_row_is_muted_while_nothing_is_on_colour_and_writes_nothing() {
     let row = win.row(LEGEND_ROW);
     assert_eq!(
         row.reason.as_deref(),
-        Some("nothing is on colour, so there is no legend to place")
+        Some("Nothing is on colour, so there is no legend to place")
     );
     assert!(!row.set);
     let unsaved = win.unsaved();
@@ -735,19 +735,19 @@ fn the_scale_and_domain_rows_are_muted_while_nothing_is_on_colour_and_write_noth
     for (name, reason) in [
         (
             SCALE_ROW,
-            "nothing is on colour, so there is no scale to set",
+            "Nothing is on colour, so there is no scale to set",
         ),
         (
             DOMAIN_ROW,
-            "nothing is on colour, so there are no ends to set",
+            "Nothing is on colour, so there are no ends to set",
         ),
         (
             PIVOT_ROW,
-            "nothing is on colour, so there is no pivot to set",
+            "Nothing is on colour, so there is no pivot to set",
         ),
         (
             STEPS_ROW,
-            "nothing is on colour, so there are no steps to set",
+            "Nothing is on colour, so there are no steps to set",
         ),
     ] {
         let row = win.row(name);

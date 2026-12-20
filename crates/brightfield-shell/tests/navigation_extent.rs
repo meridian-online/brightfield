@@ -504,7 +504,7 @@ fn a_categorical_axis_refuses_and_the_pane_says_so() {
     );
     let notice = doc.nav_notice().expect("the refusal was recorded");
     assert!(
-        notice.contains("categorical"),
+        notice.contains("shows categories"),
         "the refusal has to say WHY: {notice}"
     );
     assert!(!doc.navigated(), "and nothing was navigated");
@@ -517,7 +517,7 @@ fn a_categorical_axis_refuses_and_the_pane_says_so() {
         .iter()
         .find(|e| e.id == "chart-navigation")
         .expect("the chart pane rails the refusal");
-    assert!(entry.text.contains("categorical"), "{}", entry.text);
+    assert!(entry.text.contains("shows categories"), "{}", entry.text);
 }
 
 /// **A mark that did not rescope is named, and the picture stops being a
@@ -1157,7 +1157,7 @@ fn a_settled_gesture_that_drew_nothing_rolls_the_query_store_back() {
     frame(&mut app, &ctx, Vec::new());
     let said = banner_text(&app);
     assert!(
-        said.iter().any(|b| b.contains("moved off the data")),
+        said.iter().any(|b| b.contains("No data in this view")),
         "a gesture that drew nothing left the window silent, or said it in the \
          engine's words instead of its own; showing {said:?}"
     );
@@ -1166,8 +1166,8 @@ fn a_settled_gesture_that_drew_nothing_rolls_the_query_store_back() {
     let rail = chart_rail(app.chart_doc());
     assert!(
         rail.iter()
-            .all(|(_, text)| !text.contains("nothing to draw")
-                && !text.contains("moved off the data")),
+            .all(|(_, text)| !text.contains("Nothing falls inside")
+                && !text.contains("No data in this view")),
         "the dead end is reported twice — once on the banner and once on the \
          rail: {rail:?}"
     );

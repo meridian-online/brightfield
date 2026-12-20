@@ -130,8 +130,8 @@ impl AxisLock {
     pub fn label(self) -> &'static str {
         match self {
             Self::Both => "both axes",
-            Self::XOnly => "x axis only",
-            Self::YOnly => "y axis only",
+            Self::XOnly => "the x axis only",
+            Self::YOnly => "the y axis only",
         }
     }
 }
@@ -152,9 +152,9 @@ impl AxisRefusal {
     pub fn message(self, axis: &str) -> String {
         match self {
             Self::Categorical => {
-                format!("the {axis} axis is categorical — pan and zoom need a continuous range")
+                format!("The {axis} axis shows categories; pan and zoom require numbers or dates.")
             }
-            Self::Missing => format!("this plot has no {axis} axis to navigate"),
+            Self::Missing => format!("This chart has no {axis} axis to zoom or pan."),
         }
     }
 }
@@ -494,10 +494,17 @@ mod tests {
         let out = pan(&scales, AxisLock::Both, 10.0, 10.0);
         assert_eq!(out.extent.y, None);
         assert_eq!(out.refused, vec![("y", AxisRefusal::Categorical)]);
-        assert!(out
-            .refused
-            .iter()
-            .any(|(a, why)| why.message(a).contains("categorical")));
+        assert_eq!(
+            out.refused
+                .iter()
+                .map(|(a, why)| why.message(a))
+                .collect::<Vec<_>>(),
+            ["The y axis shows categories; pan and zoom require numbers or dates."]
+        );
+        assert_eq!(
+            AxisRefusal::Missing.message("x"),
+            "This chart has no x axis to zoom or pan."
+        );
 
         // Locked to the categorical axis alone, the gesture is wholly inert —
         // which is the case that must never be silent.

@@ -121,9 +121,7 @@ impl ProtocolPanels {
         mode: Mode,
     ) -> Result<Composed, PanelProblem> {
         if index >= self.tiles.len() {
-            return Err(PanelProblem::Failed(format!(
-                "the Protocol has no panel {index}"
-            )));
+            return Err(PanelProblem::Failed(no_chart_at(index)));
         }
         compose_tile(
             source,
@@ -150,21 +148,18 @@ impl ProtocolPanels {
         // is trusted.
         if self.confined {
             return Err(format!(
-                "{} is restricted, so its charts are pictures of the results it came with. Trust \
-                 it to work with them.",
+                "{} is restricted, so its charts show the results it came with and cannot be \
+                 changed. Trust it to work with them.",
                 self.name
             ));
         }
-        let tile = self
-            .tiles
-            .get(index)
-            .ok_or_else(|| format!("the Protocol has no panel {index}"))?;
+        let tile = self.tiles.get(index).ok_or_else(|| no_chart_at(index))?;
         if let Some(problem) = unreadable_table(&tile.source, &self.skipped) {
             return Err(problem.message());
         }
         let text = with_protocol_tables(&tile.source, self.tables.path())?;
         let parsed = brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
-            .map_err(|e| format!("parse error: {e}"))?;
+            .map_err(|e| unread_chart(&e))?;
         let name = tile
             .file
             .file_name()
@@ -172,6 +167,26 @@ impl ProtocolPanels {
         let mut live = LiveDashboard::load_parsed(parsed, name, Some(&self.dir))?;
         let composed = live.present()?;
         Ok((live, composed))
+    }
+}
+
+/// What is said of a tile index the Protocol has no chart at.
+fn no_chart_at(index: usize) -> String {
+    format!("The Protocol has no chart at position {}.", index + 1)
+}
+
+/// What is said of a chart file the parser would not read, with its reason.
+fn unread_chart(error: &dyn std::fmt::Display) -> String {
+    format!("Could not read this chart's file: {error}")
+}
+
+/// A Mosaic feature this build does not draw, as a sentence names it: its
+/// plain name with the word the author wrote beside it, as the blocking banner
+/// pairs them, or the word alone where it has no plain name.
+fn feature_phrase(wire_name: &str) -> String {
+    match brightfield_conformance::plain_feature_name(wire_name) {
+        Some(plain) => format!("the {plain} (`{wire_name}`)"),
+        None => format!("`{wire_name}`"),
     }
 }
 
@@ -226,28 +241,29 @@ pub enum PanelProblem {
 }
 
 impl PanelProblem {
-    /// The problem in plain words. The three arc's panel check finds read as
+    /// The problem in plain words, as a tile's card and the export's stderr
+    /// both say it. The three arc's chart check finds are worded here, not as
     /// arc's report prints them.
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Unreadable(reason) => ChartFinding::Unreadable {
-                reason: reason.clone(),
+            Self::Unreadable(reason) => {
+                format!("This chart's file could not be checked: {reason}")
             }
-            .to_string(),
-            Self::MissingTable { from } => {
-                ChartFinding::MissingTable { from: from.clone() }.to_string()
-            }
-            Self::MissingColumn { from, column } => ChartFinding::MissingColumn {
-                from: from.clone(),
-                column: column.clone(),
-            }
-            .to_string(),
+            Self::MissingTable { from } => format!(
+                "This chart reads the table {from}, which is neither in the chart's own data \
+                 nor made by the Protocol."
+            ),
+            Self::MissingColumn { from, column } => format!(
+                "This chart reads the column {column} from {from}, but {from} has no column of \
+                 that name."
+            ),
             Self::Unsupported(names) => {
-                format!("Brightfield does not draw {} yet", names.join(", "))
+                let features: Vec<String> = names.iter().map(|n| feature_phrase(n)).collect();
+                format!("Brightfield cannot show {} yet.", features.join(", "))
             }
             Self::UnreadableTable { from, reason } => {
-                format!("the table {from} could not be read from the Protocol's database: {reason}")
+                format!("The table {from} could not be read from the Protocol's database: {reason}")
             }
             Self::Failed(reason) => reason.clone(),
         }
@@ -261,7 +277,19 @@ impl PanelProblem {
                 column: column.clone(),
             },
             ChartFinding::Unreadable { reason } => Self::Unreadable(reason.clone()),
-            ChartFinding::MissingChart { .. } => Self::Failed(finding.to_string()),
+            ChartFinding::MissingChart {
+                name,
+                unreadable: false,
+            } => Self::Failed(format!(
+                "This dashboard names the chart {name}, which has no file {CHARTS_DIR}/{name}.yaml."
+            )),
+            ChartFinding::MissingChart {
+                name,
+                unreadable: true,
+            } => Self::Failed(format!(
+                "This dashboard names the chart {name}, but its file {CHARTS_DIR}/{name}.yaml \
+                 is not a valid chart."
+            )),
         }
     }
 }
@@ -306,26 +334,26 @@ impl OpenProblem {
                 format!("{} is not a Protocol: it has no {MANIFEST_FILENAME}", dir.display())
             }
             Self::NotRun { dir } => format!(
-                "the Protocol at {} has not run yet, so there are no tables to draw; run it to make them",
+                "The Protocol at {} has not run yet, so there are no tables to draw. Run it to create them.",
                 dir.display()
             ),
             Self::NoPanels { dir } => format!(
-                "the Protocol at {} has no panels to draw: {PANELS_DIR}/ holds no .yaml file",
+                "The Protocol at {} has no charts to show: {PANELS_DIR}/ holds no .yaml file.",
                 dir.display()
             ),
             Self::Locked { db } => format!(
-                "the Protocol is being run: its database {} is held by the run; open it again when the run has finished",
+                "The Protocol is being run, so its database {} is in use. Open it again when the run has finished.",
                 db.display()
             ),
             Self::EngineMismatch { db, detail } => {
                 let versions = storage_versions(detail).map_or_else(
                     || first_line(detail).to_string(),
                     |(file, readable)| {
-                        format!("the file's storage version is {file}, and this Brightfield reads {readable}")
+                        format!("the file's storage version is {file}, and this version of Brightfield reads {readable}")
                     },
                 );
                 format!(
-                    "the Protocol's database {} was written by a DuckDB this Brightfield cannot read: {versions}",
+                    "The Protocol's database {} was written by a version of DuckDB that this version of Brightfield cannot read: {versions}",
                     db.display()
                 )
             }
@@ -414,7 +442,7 @@ impl Drop for ClearInterrupt<'_> {
 }
 
 fn cancelled_error() -> OpenProblem {
-    OpenProblem::Arc("panel reload was cancelled".to_string())
+    OpenProblem::Arc("Reloading the charts was cancelled.".to_string())
 }
 
 /// Process-wide tracker of active panel-load database reads, keyed by canonical
@@ -528,7 +556,7 @@ pub(crate) fn load_in(
         .tempdir()
         .map_err(|e| {
             OpenProblem::Arc(format!(
-                "could not make a folder for the panels' tables: {e}"
+                "Could not create a folder for the charts' tables: {e}"
             ))
         })?;
     let (checked, skipped) = {
@@ -671,7 +699,7 @@ pub(crate) fn load_shipped_in(
         .tempdir()
         .map_err(|e| {
             OpenProblem::Arc(format!(
-                "could not make a folder for the panels' tables: {e}"
+                "Could not create a folder for the charts' tables: {e}"
             ))
         })?;
     let (db, skipped) = if let Some(db) = shipped_database(dir, &manifest) {
@@ -938,7 +966,7 @@ pub fn load_report_charts(
         .tempdir()
         .map_err(|e| {
             vec![format!(
-                "could not make a folder for the report's tables: {e}"
+                "Could not create a folder for the report's tables: {e}"
             )]
         })?;
 
@@ -1064,7 +1092,7 @@ fn copy_shipped_results(
 ) -> Result<BTreeMap<String, String>, OpenProblem> {
     let root = dir.canonicalize().map_err(|e| {
         OpenProblem::Arc(format!(
-            "could not read the Protocol's folder {}: {e}",
+            "Could not read the Protocol's folder {}: {e}",
             dir.display()
         ))
     })?;
@@ -1116,8 +1144,8 @@ fn copy_shipped_results(
 ///
 /// The panel is not YAML, or is not a mapping.
 pub fn with_protocol_tables(panel: &str, tables_dir: &Path) -> Result<String, String> {
-    let mut doc: Value =
-        serde_yaml::from_str(panel).map_err(|e| format!("the panel is not valid YAML: {e}"))?;
+    let mut doc: Value = serde_yaml::from_str(panel)
+        .map_err(|e| format!("The chart's file is not valid YAML: {e}"))?;
     // A name a query reads is only a guess at a table: one the snapshot holds
     // no copy of is left to the query, rather than pointed at a missing file.
     let mut reads = marked_tables(&doc);
@@ -1127,7 +1155,7 @@ pub fn with_protocol_tables(panel: &str, tables_dir: &Path) -> Result<String, St
             .is_file()
     }));
     let Some(top) = doc.as_mapping_mut() else {
-        return Err("the panel is not a YAML mapping".to_string());
+        return Err("The chart's file is not a YAML mapping.".to_string());
     };
     if !reads.is_empty() {
         let data = top
@@ -1154,7 +1182,8 @@ pub fn with_protocol_tables(panel: &str, tables_dir: &Path) -> Result<String, St
         first.extend(std::mem::take(data));
         *data = first;
     }
-    serde_yaml::to_string(&doc).map_err(|e| format!("the panel could not be written back: {e}"))
+    serde_yaml::to_string(&doc)
+        .map_err(|e| format!("The chart's file could not be written back: {e}"))
 }
 
 /// The tables [`with_protocol_tables`] adds an entry for in `panel`: those its
@@ -1328,7 +1357,7 @@ impl NoteBand {
         let more = notes.len() - shown;
         let mut lines: Vec<String> = notes[..shown].iter().map(|n| (*n).to_string()).collect();
         lines.push(format!(
-            "…and {more} more notes about this panel: hover it for them all"
+            "…and {more} more notes about this chart: hover to read all"
         ));
         Self { lines, cut: true }
     }
@@ -1385,7 +1414,7 @@ fn compose_tile(
         }
     };
     let parsed = brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
-        .map_err(|e| PanelProblem::Failed(format!("parse error: {e}")))?;
+        .map_err(|e| PanelProblem::Failed(unread_chart(&e)))?;
     let mut blocking: Vec<String> = Vec::new();
     for entry in brightfield_conformance::preflight(&parsed.spec).blocking() {
         let name = entry.identity.wire_name().to_string();
@@ -1872,7 +1901,7 @@ fn snapshot_tables_cancellable(
     }
     let failed = |what: &str, e: duckdb::Error| {
         OpenProblem::Arc(format!(
-            "could not read the Protocol's database {}: {what}: {e}",
+            "Could not read the Protocol's database {}: {what}: {e}",
             db.display()
         ))
     };
@@ -2039,7 +2068,7 @@ fn check_problem(dir: &Path, db: &Path, error: &str) -> OpenProblem {
         database_problem(db, error)
     } else {
         OpenProblem::Arc(format!(
-            "arc could not check the panels of the Protocol at {}: {error}",
+            "Could not check the charts of the Protocol at {}: {error}",
             dir.display()
         ))
     }
@@ -2062,7 +2091,7 @@ fn database_problem(db: &Path, error: &str) -> OpenProblem {
         }
     } else {
         OpenProblem::Arc(format!(
-            "could not read the Protocol's database {}: {}",
+            "Could not read the Protocol's database {}: {}",
             db.display(),
             first_line(error)
         ))
@@ -2278,6 +2307,130 @@ mod tests {
         assert!(
             joined.contains("resolves outside the Protocol folder"),
             "expected outside-folder symlink refusal, got: {joined}"
+        );
+    }
+
+    /// A chart with `count` notes, each a sentence of its own.
+    fn with_notes(count: usize) -> Composed {
+        let mut composed = Composed::empty();
+        for i in 0..count {
+            composed
+                .diagnostics
+                .diagnostics
+                .push(brightfield_conformance::Diagnostic {
+                    severity: brightfield_conformance::DiagnosticSeverity::Advisory,
+                    wire_name: String::new(),
+                    surface: "parse",
+                    message: format!("Note {i}."),
+                    advisory_kind: None,
+                });
+        }
+        composed
+    }
+
+    #[test]
+    fn note_band_overflow_line_names_the_chart_and_counts_the_hidden_notes() {
+        // Room for two lines: one note, and the line that counts the rest.
+        let height = MIN_CHART_HEIGHT + 2.0 * NOTE_HEIGHT;
+        let band = NoteBand::of(&with_notes(3), height);
+        assert!(band.cut);
+        assert_eq!(
+            band.lines,
+            [
+                "Note 0.",
+                "\u{2026}and 2 more notes about this chart: hover to read all"
+            ]
+        );
+        assert!(
+            band.lines.iter().all(|line| !line.contains("panel")),
+            "{:?}",
+            band.lines
+        );
+        // Notes that fit are shown whole, with no counting line.
+        let whole = NoteBand::of(&with_notes(2), height);
+        assert!(!whole.cut);
+        assert_eq!(whole.lines, ["Note 0.", "Note 1."]);
+    }
+
+    #[test]
+    fn open_and_panel_problems_use_plain_sentence_case_without_this_brightfield() {
+        let dir = PathBuf::from("Sales");
+        let db = PathBuf::from("Sales/sales.duckdb");
+        let newer = "IO Error: Trying to read a database file with version number 69, but we \
+                     can only read versions between 64 and 68.";
+        let open = [
+            OpenProblem::NotRun { dir: dir.clone() },
+            OpenProblem::NoPanels { dir },
+            OpenProblem::Locked { db: db.clone() },
+            OpenProblem::EngineMismatch {
+                db: db.clone(),
+                detail: newer.to_string(),
+            },
+            OpenProblem::EngineMismatch {
+                db,
+                detail: "not a database".to_string(),
+            },
+            cancelled_error(),
+        ];
+        let panel = [
+            PanelProblem::Unreadable("it is not a mapping".to_string()),
+            PanelProblem::MissingTable {
+                from: "orders".to_string(),
+            },
+            PanelProblem::MissingColumn {
+                from: "orders".to_string(),
+                column: "total".to_string(),
+            },
+            PanelProblem::Unsupported(vec!["waffleY".to_string(), "no-such-mark".to_string()]),
+            PanelProblem::UnreadableTable {
+                from: "orders".to_string(),
+                reason: "its type has no Parquet form".to_string(),
+            },
+            PanelProblem::from_finding(&ChartFinding::MissingChart {
+                name: "sales".to_string(),
+                unreadable: false,
+            }),
+            PanelProblem::from_finding(&ChartFinding::MissingChart {
+                name: "sales".to_string(),
+                unreadable: true,
+            }),
+            PanelProblem::Failed(no_chart_at(0)),
+            PanelProblem::Failed(unread_chart(&"malformed YAML")),
+        ];
+        let said: Vec<String> = open
+            .iter()
+            .map(OpenProblem::message)
+            .chain(panel.iter().map(PanelProblem::message))
+            .collect();
+        assert_eq!(said.len(), open.len() + panel.len());
+        for message in &said {
+            assert!(
+                message.chars().next().is_some_and(char::is_uppercase),
+                "{message}"
+            );
+            for avoided in [
+                "this Brightfield",
+                "pictures of the results",
+                "a mark reads",
+                "this panel",
+                "the panel",
+                "no panel",
+            ] {
+                assert!(!message.contains(avoided), "{avoided:?} in {message}");
+            }
+        }
+        // A folder that is no Protocol leads with the folder, as written.
+        let not_one = OpenProblem::NotAProtocol(PathBuf::from("Sales")).message();
+        assert!(not_one.starts_with("Sales is not a Protocol"), "{not_one}");
+        // A feature with a plain name says it beside the word the file wrote;
+        // one with none is the word alone.
+        assert_eq!(
+            panel[3].message(),
+            "Brightfield cannot show the waffle chart (`waffleY`), `no-such-mark` yet."
+        );
+        assert_eq!(
+            panel[2].message(),
+            "This chart reads the column total from orders, but orders has no column of that name."
         );
     }
 }

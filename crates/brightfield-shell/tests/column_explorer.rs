@@ -1453,7 +1453,7 @@ fn the_banner_over_a_refused_where_leaves_the_rail_uncovered() {
         .app
         .notifications()
         .iter()
-        .find(|n| n.title.contains("refused to query"))
+        .find(|n| n.title.contains("Could not load data"))
         .map(|n| n.body.clone().unwrap_or_default())
         .unwrap_or_else(|| panic!("no refused banner: {}", win.said()));
     assert!(body.contains("no_such_column"), "{body}");
@@ -1479,7 +1479,7 @@ fn the_banner_over_a_refused_where_leaves_the_rail_uncovered() {
     let bottom = win
         .drawn
         .iter()
-        .filter(|(_, text)| text.contains("refused to query") || body.contains(text.as_str()))
+        .filter(|(_, text)| text.contains("Could not load data") || body.contains(text.as_str()))
         .filter(|(_, text)| !text.trim().is_empty())
         .map(|(rect, _)| rect.bottom())
         .fold(f32::MIN, f32::max);

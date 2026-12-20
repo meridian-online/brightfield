@@ -422,7 +422,7 @@ fn a_tile_with_many_notes_caps_them_and_keeps_its_chart_inside() {
         .count();
     assert_eq!(unread, MAX_NOTE_LINES - 1, "{:?}", win.texts);
     assert!(
-        win.drew("…and 5 more notes about this panel"),
+        win.drew("…and 5 more notes about this chart: hover to read all"),
         "the last line counts the rest: {:?}",
         win.texts
     );

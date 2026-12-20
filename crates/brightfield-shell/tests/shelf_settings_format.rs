@@ -366,8 +366,8 @@ fn text_that_is_no_specifier_is_refused_and_an_empty_field_says_what_it_takes() 
         .and_then(|f| f.refusal.clone())
         .expect("refused");
     assert!(
-        refusal.contains("\"~~\" is not a specifier"),
-        "the refusal says it is no specifier: {refusal}"
+        refusal.contains("\"~~\" is not a number format") && refusal.contains(",.0f"),
+        "the refusal says it is no number format and gives one: {refusal}"
     );
     list.feed_events(&[key_event(egui::Key::Backspace)]);
     list.feed_events(&[key_event(egui::Key::Backspace)]);

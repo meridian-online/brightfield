@@ -178,7 +178,7 @@ fn a_broken_panel_fails() {
     assert_eq!(code(&out), 1);
     assert!(
         stderr(&out).contains(&format!(
-            "panels/{CHANGE}.yaml: a mark reads the column change_percent"
+            "panels/{CHANGE}.yaml: This chart reads the column change_percent from"
         )),
         "{}",
         stderr(&out)

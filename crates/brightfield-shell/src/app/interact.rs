@@ -48,10 +48,10 @@ fn mark_faults_said(faults: &[MarkFault]) -> String {
         return String::new();
     };
     let mut said = if first.own {
-        first.to_string()
+        format!("Mark {} did not run: {}", first.mark, first.message)
     } else {
         format!(
-            "mark {} did not run: {}",
+            "Mark {} did not run: {}",
             first.mark,
             super::banner_error(&first.message)
         )
@@ -517,7 +517,7 @@ mod tests {
         ];
         assert_eq!(
             mark_faults_said(&faults),
-            "mark 2 did not run: Colour has no column to read. Pick one on the shelf. \
+            "Mark 2 did not run: Colour has no column to read. Pick one on the shelf. \
              (2 more marks did not run)"
         );
     }
@@ -534,7 +534,7 @@ mod tests {
         ];
         assert_eq!(
             mark_faults_said(&faults),
-            "mark 1 did not run: Binder Error: column \"z\" not found (1 more mark did not run)"
+            "Mark 1 did not run: Binder Error: column \"z\" not found (1 more mark did not run)"
         );
     }
 }

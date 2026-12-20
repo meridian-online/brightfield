@@ -15,7 +15,7 @@ use crate::navigation::NavOutcome;
 /// for and the frame asked about empty space. Filed under the engine's own
 /// wording it would read as a fault in the spec, which is the one thing it is
 /// not.
-const FRAME_OFF_THE_DATA: &str = "The frame moved off the data";
+const FRAME_OFF_THE_DATA: &str = "No data in this view";
 
 impl ChartDoc {
     // -----------------------------------------------------------------------
@@ -87,23 +87,23 @@ impl ChartDoc {
         // someone deciding whether to trust a number on the screen, and
         // "the regressionY, heatmap mark still summarises" reads as a bug.
         let (subject, verb, them) = if kinds.len() == 1 {
-            (format!("the {} mark", kinds[0]), "summarises", "it")
+            (format!("The {} mark", kinds[0]), "summarises", "it")
         } else {
             (
-                format!("the {} marks", kinds.join(", ")),
+                format!("The {} marks", kinds.join(", ")),
                 "summarise",
                 "them",
             )
         };
         Some(format!(
-            "{subject} still {verb} data outside the frame — navigation cannot rescope {them}"
+            "{subject} still {verb} rows outside this view; pan and zoom cannot narrow {them}"
         ))
     }
 
     /// Cycle the axis lock and say so.
     pub fn cycle_axis_lock(&mut self) {
         self.axis_lock = self.axis_lock.cycle();
-        self.nav_notice = Some(format!("navigation moves {}", self.axis_lock.label()));
+        self.nav_notice = Some(format!("Pan and zoom move {}", self.axis_lock.label()));
     }
 
     /// Record one step of a navigation gesture on `plot`: the axes move NOW,
@@ -208,9 +208,8 @@ impl ChartDoc {
             let engine = self.interaction_fault.take().and_then(|fault| fault.log);
             let mut fault = ChartFault::new(
                 FRAME_OFF_THE_DATA,
-                "Nothing to draw in this range. The rows on screen are the \
-                 ones from before the gesture; the axes are where the gesture \
-                 left them. Reset the frame to bring the two back together.",
+                "Nothing falls inside this range. Reset the view to bring the \
+                 chart back to your data.",
             );
             fault.log = engine;
             self.interaction_fault = Some(fault);

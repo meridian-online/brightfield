@@ -298,11 +298,7 @@ fn on_dates_names_and_a_map_the_row_carries_its_reason_and_enter_changes_nothing
     let cases = [
         ("dates", dates(), "a range on a date axis is not read yet"),
         ("names", names(), "an axis of names has no ends to set"),
-        (
-            "a map",
-            map(),
-            "a map's x and y are its projection, which has no axis to set",
-        ),
+        ("a map", map(), "A map has no x or y axis to set"),
     ];
     for (what, drawn, reason) in cases {
         for attrs in ["", "xDomain: [10, 90]"] {
