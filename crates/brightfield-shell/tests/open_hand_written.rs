@@ -1045,11 +1045,12 @@ fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
     );
 }
 
-/// **A click on a step's row never selects the next step's input.** In
+/// **A click on a step's row does not select the next step's input.** In
 /// `two_creators`, the graph gives `load_orders` no node, since the later
 /// `replace_orders` is the table's creator, and the row under it is the file
 /// `replace_orders` reads. Clicking `load_orders` picks the step exclusively
-/// (`Pick::Step`) and never moves the asset selection onto that file.
+/// (`Pick::Step`) and leaves the asset selection empty rather than moving it
+/// onto that file.
 #[test]
 fn a_step_rows_click_never_selects_the_next_steps_input() {
     let (_held, _root) = isolate("step_row_next_input");
