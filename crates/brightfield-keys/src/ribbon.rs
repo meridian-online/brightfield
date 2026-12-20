@@ -200,10 +200,7 @@ const GRAPH: &[Group] = &[
     ],
     &[entry("yank-address", "copy"), entry("remove-step", "trash")],
 ];
-const STEP: &[Group] = &[&[
-    entry("open-steps-sheet", "list"),
-    entry("remove-step", "trash"),
-]];
+const STEP: &[Group] = &[&[entry("remove-step", "trash")]];
 
 /// The groups a stage's tab lists after its operation forms.
 #[must_use]
