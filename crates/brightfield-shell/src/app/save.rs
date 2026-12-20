@@ -123,7 +123,8 @@ impl std::fmt::Display for ChartSaveError {
 
 impl std::error::Error for ChartSaveError {}
 
-/// The spec a version's `text` draws.
+/// The spec a version's `text` draws, together with the component paths of any
+/// `chart:` entries replaced when resolving it.
 ///
 /// A chart or dashboard read from its own file is drawn over `drawn`, and so
 /// is each of its versions: each `chart:` entry replaced and each table it
@@ -144,10 +145,10 @@ fn version_spec(
     text: &str,
     file: Option<&std::path::Path>,
     drawn: Option<&crate::dashboard_file::DrawnOver>,
-) -> Result<brightfield_spec::Spec, String> {
+) -> Result<(brightfield_spec::Spec, Vec<String>), String> {
     use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
     let resolved = match drawn {
-        Some(drawn) => Some(drawn.bind(text)?.text),
+        Some(drawn) => Some(drawn.bind(text)?),
         None => {
             let folder = file.and_then(std::path::Path::parent);
             let in_a_chart_folder = folder
@@ -159,18 +160,20 @@ fn version_spec(
                 .map(|protocol| protocol.join(CHARTS_DIR));
             match charts {
                 Some(charts) if !crate::dashboard_file::chart_names(text).is_empty() => {
-                    Some(crate::dashboard_file::resolve(text, &charts)?.text)
+                    Some(crate::dashboard_file::resolve(text, &charts)?)
                 }
                 _ => None,
             }
         }
     };
-    brightfield_spec::parse_spec(
-        resolved.as_deref().unwrap_or(text),
-        brightfield_spec::Format::Yaml,
-    )
-    .map(|parsed| parsed.spec)
-    .map_err(|e| e.to_string())
+    let (source, named_chart_paths) = match &resolved {
+        Some(resolved) => (resolved.text.as_str(), resolved.named_chart_paths.clone()),
+        None => (text, Vec::new()),
+    };
+    let spec = brightfield_spec::parse_spec(source, brightfield_spec::Format::Yaml)
+        .map(|parsed| parsed.spec)
+        .map_err(|e| e.to_string())?;
+    Ok((spec, named_chart_paths))
 }
 
 impl ChartDoc {
@@ -667,14 +670,17 @@ impl ChartDoc {
         if self.version_shown.as_ref().is_some_and(|v| v.id == id) {
             return true;
         }
-        let spec = match version_spec(text, self.spec_path.as_deref(), self.drawn_over.as_ref()) {
-            Ok(spec) => spec,
-            Err(e) => {
-                self.refuse_version(format!("the version's text does not read as a chart: {e}"));
-                return false;
-            }
-        };
-        match self.rebuild(spec) {
+        let (spec, named_chart_paths) =
+            match version_spec(text, self.spec_path.as_deref(), self.drawn_over.as_ref()) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    self.refuse_version(format!(
+                        "the version's text does not read as a chart: {e}"
+                    ));
+                    return false;
+                }
+            };
+        match self.rebuild_with_named_charts(spec, named_chart_paths) {
             Ok((live, composed)) => {
                 let shown_live = self.live.replace(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
@@ -761,6 +767,7 @@ impl ChartDoc {
             return false;
         };
         let before = shown.kept.0.spec().clone();
+        let before_named_chart_paths = shown.kept.0.named_chart_paths().to_vec();
         let words = format!(
             "stepped back to the version {} at {}",
             crate::versions::as_words(kind),
@@ -776,6 +783,7 @@ impl ChartDoc {
                 words: words.clone(),
                 added: 0,
                 unstep: Some(unstep),
+                before_named_chart_paths,
             },
         );
         self.exploratory_moves
@@ -814,11 +822,13 @@ mod tests {
             brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml).is_err(),
             "the parser reads a chart's name on its own"
         );
-        let spec = version_spec(text, Some(&file), None).expect("the version reads as a chart");
+        let (spec, named) =
+            version_spec(text, Some(&file), None).expect("the version reads as a chart");
         assert!(
             spec.data.contains_key("t"),
             "the named chart's data is merged"
         );
+        assert_eq!(named, ["root/vconcat[0]"]);
 
         // A file under `dashboards/tables/` is a table's copy, in no folder
         // charts are read from: its text is read as it is.
@@ -844,7 +854,9 @@ mod tests {
         };
         let file = dir.path().join("charts").join("a.yaml");
         let text = "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n";
-        let spec = version_spec(text, Some(&file), Some(&drawn)).expect("the version reads");
+        let (spec, named) =
+            version_spec(text, Some(&file), Some(&drawn)).expect("the version reads");
         assert!(spec.data.contains_key("prices"), "the table has no rows");
+        assert!(named.is_empty());
     }
 }

@@ -46,6 +46,9 @@ pub(super) struct ModelDoc {
     /// The Protocol's spine as the pane's model makes it, built on a frame and kept until the
     /// model, the run or the manifest's modification time moves on.
     spine: Option<ModelSpine>,
+    /// Cached Spine warning messages for committed join steps, keyed by
+    /// lowercase step name.
+    join_warnings: std::collections::BTreeMap<String, String>,
 }
 
 /// The Protocol's spine kept for the model pane, with the key it was built for.
@@ -82,6 +85,18 @@ impl ModelDoc {
         self.spine = None;
     }
 
+    /// Update the cached Spine warning marks for committed join steps,
+    /// invalidating the cached spine only when the warning map changed.
+    pub(super) fn set_join_warnings(
+        &mut self,
+        warnings: std::collections::BTreeMap<String, String>,
+    ) {
+        if self.join_warnings != warnings {
+            self.join_warnings = warnings;
+            self.spine = None;
+        }
+    }
+
     /// The spine of the Protocol the pane opened, built again whenever the model's generation,
     /// the last run's id, the manifest's modification time, or the runs folder's modification time
     /// differs from the one it was built for. The manifest is read afresh for each build, and one
@@ -106,7 +121,19 @@ impl ModelDoc {
             let mut inputs = agent_protocol_inputs(&self.doc.protocol.dir);
             inputs.graph_collapsed = inputs.graph_full.clone();
             inputs.model_joins = Some(crate::protocol::ModelJoins::of(&self.doc.model));
-            let model = ProtocolModel::new(inputs, Flow::Vertical);
+            let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+            if !self.join_warnings.is_empty() {
+                let mut keyed = std::collections::BTreeMap::new();
+                for step in model.step_names() {
+                    if let Some(msg) = self.join_warnings.get(&step.to_ascii_lowercase()) {
+                        keyed.insert(step, msg.clone());
+                    }
+                }
+                for (lower, msg) in &self.join_warnings {
+                    keyed.entry(lower.clone()).or_insert_with(|| msg.clone());
+                }
+                model.set_join_warnings(keyed);
+            }
             let mut spine = model.spine_with_joins();
             // The pane always lists the model's step, which the spine leaves out while the model
             // joins no two tables it lists.
@@ -398,6 +425,10 @@ impl MeridianApp {
         if !self.model_draft_unsaved() {
             return true;
         }
+        let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
+            return true;
+        };
+        self.join_workbench.worker.drain_dir(&dir);
         let Some(model) = self.model.as_mut() else {
             return true;
         };
@@ -482,6 +513,16 @@ impl MeridianApp {
         if model.doc.perform(longname) {
             return;
         }
+        let drain_dir = model
+            .doc
+            .reshape_writes_protocol_db(longname)
+            .then(|| model.doc.protocol.dir.clone());
+        if let Some(dir) = drain_dir {
+            self.join_workbench.worker.drain_dir(&dir);
+        }
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
         if let Some(dispatched) = model.doc.perform_reshape(longname) {
             self.report_model_dispatch(ctx, dispatched);
         }
@@ -494,10 +535,9 @@ impl MeridianApp {
         if self.front_door_is_live() {
             return;
         }
-        match self
-            .model_pane()
-            .and_then(|pane| crate::organise_joins::Organise::over(&pane.model))
-        {
+        match self.model_pane().and_then(|pane| {
+            crate::organise_joins::Organise::over_with_dir(&pane.model, Some(&pane.protocol.dir))
+        }) {
             Some(sheet) => self.overlay = Some(Overlay::OrganiseJoins(Box::new(sheet))),
             None => self.toasts.push(Toast::new(
                 Severity::Info,
@@ -508,6 +548,15 @@ impl MeridianApp {
             )),
         }
         ctx.request_repaint();
+    }
+
+    /// The organise sheet's drawn button geometry while it is open: a test hook.
+    #[must_use]
+    pub fn organise_joins_drawn(&self) -> Option<&crate::organise_joins::OrganiseDrawn> {
+        match &self.overlay {
+            Some(Overlay::OrganiseJoins(sheet)) => Some(&sheet.drawn),
+            _ => None,
+        }
     }
 
     /// The organise sheet's rows while it is open, each as it reads and whether it is ticked: a
@@ -596,6 +645,7 @@ impl MeridianApp {
         let discoverer = crate::discovery::Dovetail::new(&runner);
         let doc = match crate::model_pane::ModelPane::open(protocol, runner) {
             Ok(mut doc) => {
+                doc.set_before_run(self.join_workbench.worker.drain_handle());
                 // The open wrote the sample pass's model; the full pass lands while it shows.
                 if full_pass {
                     doc.start_full_pass(discoverer);
@@ -623,6 +673,7 @@ impl MeridianApp {
             grid_join: None,
             places: crate::spine::OpenPlaces::default(),
             spine: None,
+            join_warnings: std::collections::BTreeMap::new(),
         });
         // The canvas shows the model, so the ribbon shows the Model stage's commands rather
         // than Shape's, which a model with no grid open cannot take.
@@ -711,6 +762,7 @@ impl MeridianApp {
             self.open_doc_id.clone(),
             self.canvas_holds.clone(),
         );
+        self.join_workbench.worker.drain_dir(&dir);
         // A reload is no new open: the ribbon keeps the tab the analyst left it on.
         let ribbon = self.ribbon;
         let reloaded = match crate::own_files::reload_multi_table(&dir, &runner) {
@@ -758,6 +810,8 @@ impl MeridianApp {
             prev_grid_target.filter(|target| match target {
                 Selection::Dataset(name) => {
                     crate::model_inspector::materialised(&model.doc.model, name)
+                        || crate::model_inspector::table_exists(&model.doc.protocol.dir, name)
+                            .unwrap_or(false)
                 }
                 Selection::Relationship(name) => model
                     .doc
@@ -832,6 +886,11 @@ impl MeridianApp {
         if self.refuse_if_the_folder_is_gone(ctx) {
             return;
         }
+        if action.writes_protocol_db() {
+            if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                self.join_workbench.worker.drain_dir(&dir);
+            }
+        }
         let Some(model) = self.model.as_mut() else {
             return;
         };
@@ -849,6 +908,14 @@ impl MeridianApp {
     ) {
         if actions.is_empty() || self.refuse_if_the_folder_is_gone(ctx) {
             return;
+        }
+        if actions
+            .iter()
+            .any(crate::model_inspector::ModelAction::writes_protocol_db)
+        {
+            if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                self.join_workbench.worker.drain_dir(&dir);
+            }
         }
         let Some(model) = self.model.as_mut() else {
             return;
@@ -876,15 +943,38 @@ impl MeridianApp {
                 self.open_model_in_grid(ctx, &target);
                 return;
             }
+            crate::model_pane::Dispatched::MaterialiseJoin(name) => {
+                self.open_model_in_grid(
+                    ctx,
+                    &brightfield_render::model_scene::Selection::Relationship(name),
+                );
+                return;
+            }
         };
         self.toasts.push(Toast::new(severity, said));
         ctx.request_repaint();
     }
 
+    /// Reload `self.model` from `model.ossie.yaml` on disk when the open model
+    /// pane holds the Protocol in `dir`, invalidating its cached spine so the
+    /// navigator rail reflects synced join relationships and materialised steps.
+    pub(super) fn reload_open_model_from_disk(&mut self, dir: &std::path::Path) {
+        let Some(model_doc) = self.model.as_mut() else {
+            return;
+        };
+        if model_doc.doc.protocol.dir != dir {
+            return;
+        }
+        if model_doc.doc.reload_from_disk().is_ok() {
+            model_doc.invalidate_spine();
+        }
+    }
+
     /// **Open the rows `target` names in the grid**, with the model pane kept behind it: a
-    /// table's silver rows, or a join's joined rows, opened as an opened Parquet file is, so its
-    /// dashboard and charts are reached as that file's are. The canvas draws the way back to the
-    /// model above it ([`Self::back_to_model`]).
+    /// table's silver rows, or a join materialised as a first-class Spine step, opened as an
+    /// opened Parquet file is, so its dashboard, charts, filters, and downstream operations are
+    /// recorded directly into the Protocol manifest. The canvas draws the way back to the model
+    /// above it ([`Self::back_to_model`]).
     ///
     /// Answers whether the rows opened. When they cannot be, a banner says why and the pane stays.
     pub fn open_model_in_grid(
@@ -895,35 +985,163 @@ impl MeridianApp {
         let Some(mut model) = self.model.take() else {
             return false;
         };
-        let opened = model
-            .doc
-            .grid_snapshot(target)
-            .and_then(|path| crate::data_file::open(&path.to_string_lossy()));
+        if matches!(
+            target,
+            brightfield_render::model_scene::Selection::Relationship(_)
+        ) {
+            self.join_workbench
+                .worker
+                .drain_dir(&model.doc.protocol.dir);
+        }
+        let resolved_table: Result<String, String> = match target {
+            brightfield_render::model_scene::Selection::Dataset(name) => Ok(name.clone()),
+            brightfield_render::model_scene::Selection::Relationship(rel_name) => {
+                let dir = model.doc.protocol.dir.clone();
+                let runner = self
+                    .runner
+                    .clone()
+                    .unwrap_or_else(|| model.doc.runner().clone());
+                match model
+                    .doc
+                    .model
+                    .relationships
+                    .iter()
+                    .find(|r| r.name == *rel_name)
+                    .cloned()
+                {
+                    None => Err(format!("the model has no join named {rel_name}")),
+                    Some(rel) => {
+                        let existing_step_in_manifest =
+                            rel.meta.materialised_step.as_deref().and_then(|s| {
+                                let in_manifest =
+                                    arc::spec::Manifest::load(&dir).ok().is_some_and(|m| {
+                                        m.steps.iter().any(|st| st.name.eq_ignore_ascii_case(s))
+                                    });
+                                in_manifest.then(|| s.to_string())
+                            });
+                        let reusable_step = existing_step_in_manifest.as_deref().and_then(|s| {
+                            crate::join_sync::recorded_step_matches_relationship(&dir, s, &rel)
+                                .then(|| s.to_string())
+                        });
+                        if let Some(step_name) = reusable_step {
+                            let ensure_table =
+                                if crate::model_inspector::table_exists(&dir, &step_name)
+                                    .unwrap_or(false)
+                                {
+                                    Ok(())
+                                } else {
+                                    crate::own_files::run_preview(&dir, &runner)
+                                };
+                            ensure_table.map(|()| step_name)
+                        } else {
+                            let cfg = crate::join_sync::JoinCommitConfig::from_relationship(&rel);
+                            if let Some(existing_step) = existing_step_in_manifest.as_deref() {
+                                match crate::join_sync::check_rewrite_schema_guard(
+                                    &dir,
+                                    existing_step,
+                                    &cfg,
+                                ) {
+                                    Ok(
+                                        crate::join_sync::SchemaGuardResult::NeedsConfirmation {
+                                            removed_columns,
+                                            affected_steps,
+                                            affected_charts,
+                                        },
+                                    ) => {
+                                        let warning =
+                                            super::join_workbench::format_schema_guard_warning(
+                                                &removed_columns,
+                                                &affected_steps,
+                                                &affected_charts,
+                                            );
+                                        model.doc.focus.selected = Some(
+                                            brightfield_render::model_scene::Selection::Relationship(
+                                                rel_name.clone(),
+                                            ),
+                                        );
+                                        self.model = Some(model);
+                                        self.set_pending_model_rewrite_warning(
+                                            rel_name.clone(),
+                                            existing_step.to_string(),
+                                            cfg,
+                                            warning,
+                                        );
+                                        ctx.request_repaint();
+                                        return false;
+                                    }
+                                    Ok(crate::join_sync::SchemaGuardResult::Ok) => {}
+                                    Err(err) => {
+                                        self.model = Some(model);
+                                        self.notifications.raise(
+                                            Notification::new(
+                                                NotificationId::new("open-model-grid"),
+                                                Severity::Error,
+                                                "Could not verify join rewrite safety",
+                                            )
+                                            .body(crate::app::banner_error(&err)),
+                                        );
+                                        ctx.request_repaint();
+                                        return false;
+                                    }
+                                }
+                            }
+                            crate::join_sync::materialise_model_join(
+                                &runner,
+                                &dir,
+                                &model.doc.model,
+                                rel_name,
+                                &cfg,
+                            )
+                            .and_then(|(updated, res)| {
+                                model.doc.adopt_model_update(updated)?;
+                                model.invalidate_spine();
+                                Ok(res.step_name)
+                            })
+                        }
+                    }
+                }
+            }
+        };
+        let opened = resolved_table.and_then(|table_name| {
+            let selection = brightfield_render::model_scene::Selection::Dataset(table_name.clone());
+            model
+                .doc
+                .grid_snapshot(&selection)
+                .and_then(|path| crate::data_file::open(&path.to_string_lossy()))
+                .map(|opened| (table_name, opened))
+        });
         match opened {
-            Ok(mut opened) => {
+            Ok((table_name, mut opened)) => {
                 // The grid is the Protocol's own, as the grid of a Protocol of one source is:
                 // what a Save writes for it goes into the Protocol's folder, never into the
-                // folder its rows were copied to, which holds data only. A view kept on a
-                // table's rows is a step recorded into the Protocol's manifest. A join's rows are
-                // no table a manifest step makes, so a view on them only shows them, and its
-                // chart is saved beside the Protocol's panels under the join's name.
+                // folder its rows were copied to, which holds data only. Both model tables and
+                // materialised join steps are first-class manifest steps, so views and operations
+                // kept on them record into the Protocol's manifest.
                 opened.protocol.dir.clone_from(&model.doc.protocol.dir);
-                let join = matches!(
-                    target,
-                    brightfield_render::model_scene::Selection::Relationship(_)
-                );
-                opened.protocol.model_grid = Some(if join {
-                    crate::one_step::ModelGrid::Join
-                } else {
-                    crate::one_step::ModelGrid::Table
-                });
+                opened.protocol.model_grid = Some(crate::one_step::ModelGrid::Table);
                 // The chart saved for these rows, when one was, from the file a Save writes. One
                 // that will not be read does not keep the rows from opening: they open on their grid,
                 // with their generated chart under Chart, and a warning names the file. The document remembers it was
                 // not adopted, so a Save replaces it with what is shown, keeping its text as a
                 // version, and nothing is placed into it.
                 let chart = opened.protocol.chart_file();
-                let (has_saved_chart, unread) = match Boot::read_saved_chart_tried(&mut opened) {
+                let legacy_join_charts = match target {
+                    brightfield_render::model_scene::Selection::Relationship(rel_name) => vec![
+                        brightfield_model::panel_capture::join_dashboard_file(
+                            &model.doc.protocol.dir,
+                            rel_name,
+                        ),
+                        brightfield_model::panel_capture::join_panel_file(
+                            &model.doc.protocol.dir,
+                            rel_name,
+                        ),
+                    ],
+                    brightfield_render::model_scene::Selection::Dataset(_) => Vec::new(),
+                };
+                let (has_saved_chart, unread) = match Boot::read_saved_chart_tried_with_fallbacks(
+                    &mut opened,
+                    &legacy_join_charts,
+                ) {
                     Ok(saved) => (saved, None),
                     Err(err) => (false, Some(err)),
                 };
@@ -977,25 +1195,10 @@ impl MeridianApp {
                         self.notifications.dismiss(unread_banner);
                     }
                 }
-                self.charts.doc.set_views_are_steps(!join);
-                let showing = match target {
-                    brightfield_render::model_scene::Selection::Dataset(name) => {
-                        format!("Table {name}")
-                    }
-                    brightfield_render::model_scene::Selection::Relationship(name) => {
-                        format!("Join {name}")
-                    }
-                };
-                model.grid_table = match target {
-                    brightfield_render::model_scene::Selection::Dataset(name) => Some(name.clone()),
-                    brightfield_render::model_scene::Selection::Relationship(_) => None,
-                };
-                model.grid_join = match target {
-                    brightfield_render::model_scene::Selection::Dataset(_) => None,
-                    brightfield_render::model_scene::Selection::Relationship(name) => {
-                        Some(name.clone())
-                    }
-                };
+                self.charts.doc.set_views_are_steps(true);
+                let showing = format!("Table {table_name}");
+                model.grid_table = Some(table_name);
+                model.grid_join = None;
                 model.in_grid = Some(showing);
                 self.model = Some(model);
                 self.notifications
@@ -1049,11 +1252,15 @@ impl MeridianApp {
             return false;
         };
         self.adopt_boot(Boot::empty());
+        self.join_workbench.clear_grid_state();
+        self.charts.doc.ephemeral_grid_condition = None;
         model.in_grid = None;
         model.grid_table = None;
         model.grid_join = None;
         model.doc.forget_raster();
         self.model = Some(model);
+        self.ribbon
+            .show_stage(brightfield_keys::ribbon::Stage::Model);
         true
     }
 
@@ -1127,6 +1334,7 @@ impl MeridianApp {
         model.last_run_said = Some(said.clone());
         let landed = model.last_run.is_some();
         self.note_run_landed(&dir, finished.record.is_some());
+        self.join_workbench.invalidate_dir(&dir);
         // The door reads this Protocol's rows afresh.
         self.door_runs.clear();
         if succeeded {

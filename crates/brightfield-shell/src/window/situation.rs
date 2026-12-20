@@ -266,6 +266,16 @@ impl MeridianApp {
             Condition::EditToTakeBack,
         );
         when(self.can_step_back(), Condition::ExploratoryMove);
+        let two_model_tables = model_pane.is_some_and(|pane| {
+            pane.doc
+                .model
+                .datasets
+                .iter()
+                .filter(|d| crate::model_inspector::materialised(&pane.doc.model, &d.name))
+                .count()
+                >= 2
+        });
+        when(two_model_tables, Condition::TwoModelTables);
         when(self.anything_to_save(), Condition::UnsavedWork);
         // What Run acts on: a Protocol a data file or a folder made, one whose
         // panels the window holds as tiles, the model pane's, or a trusted one

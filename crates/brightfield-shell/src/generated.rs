@@ -589,24 +589,35 @@ thread_local! {
     static SQL_STEP_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Read the model `arc sql record` wrote for the SQL step `step_name`: its
-/// first line `CREATE OR REPLACE TABLE "<step_name>" AS`, and then the
-/// statement as typed, which must be exactly one query that reads rows
+/// Read the model `arc sql record` wrote for the SQL step `step_name`: an
+/// optional single leading `-- brightfield-join:` or
+/// `-- brightfield-clean-keys:` comment line, then
+/// `CREATE OR REPLACE TABLE "<step_name>" AS`, and then the statement as typed,
+/// which must be exactly one query that reads rows
 /// ([`brightfield_engine::read_only_statement`]). The step reads the tables
 /// [`brightfield_engine::statement_reading`] finds, and its argument is the
 /// statement without the final newline arc adds.
 ///
 /// # Errors
 ///
-/// A message naming the step, when the first line is not that line, or the
+/// A message naming the step, when the `CREATE` line is not that line, or the
 /// statement is not one query that reads rows.
 pub fn parse_sql_step(step_name: &str, model_sql: &str) -> Result<GeneratedStep, String> {
     #[cfg(test)]
     SQL_STEP_PARSES.with(|n| n.set(n.get() + 1));
     let refuse = |what: &str| Err(format!("step {step_name:?} is not a SQL step: {what}"));
     let model_sql = model_sql.replace("\r\n", "\n");
+    let body = match model_sql.split_once('\n') {
+        Some((line, rest))
+            if line.starts_with(crate::join_sql::BRIGHTFIELD_JOIN_HEADER)
+                || line.starts_with(crate::join_sql::BRIGHTFIELD_CLEAN_KEYS_HEADER) =>
+        {
+            rest
+        }
+        _ => model_sql.as_str(),
+    };
     let want_create = format!("CREATE OR REPLACE TABLE {} AS", quoted(step_name));
-    let Some((first, rest)) = model_sql.split_once('\n') else {
+    let Some((first, rest)) = body.split_once('\n') else {
         return refuse(&format!("its model is not `{want_create}` and a statement"));
     };
     if first != want_create {
@@ -2110,7 +2121,7 @@ fn in_folder(data: &Path, dir: &Path) -> bool {
 /// window names it, as DuckDB resolves it, so a step named in lower case reads
 /// the same as the table it makes.
 /// `a_column_arc_would_refuse_in_a_name_is_slugged` holds the cases.
-fn slug(text: &str) -> String {
+pub(crate) fn slug(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         let c = if c.is_ascii_alphanumeric() {

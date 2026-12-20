@@ -233,6 +233,19 @@ pub struct OperatorStep {
     pub description: Option<String>,
 }
 
+/// What a kept `join-tables` step with inline key cleaning carries beyond its
+/// `StepRequest` and SQL statement: the commit configuration recorded at Save
+/// plus optional DuckDB prelude SQL creating temporary cleaned source tables so
+/// previews work cleanly before Save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptJoinStep {
+    /// Join commit configuration passed to [`crate::join_sync::record_grid_join_with_cleaning`].
+    pub config: crate::join_sync::JoinCommitConfig,
+    /// Optional DuckDB setup SQL creating temporary cleaned tables referenced by
+    /// [`TypedStep::statement`] before Save materialises permanent clean steps.
+    pub setup_sql: Option<String>,
+}
+
 /// **A statement kept from the palette and not yet saved**: a step of the
 /// Protocol that no file records, with the tables it reads and, once counted,
 /// the rows its table holds.
@@ -260,6 +273,11 @@ pub struct TypedStep {
     /// Present for a kept `op:` operator step: Save records it through
     /// `arc operator record` without executing a live DuckDB preview.
     pub operator: Option<OperatorStep>,
+    /// Present for a kept `join-tables` step that carries inline key-cleaning
+    /// rules: previews run `setup_sql` ahead of `statement`, and Save records
+    /// its pre-join clean step(s) and join step via
+    /// [`crate::join_sync::record_grid_join_with_cleaning`].
+    pub join_config: Option<KeptJoinStep>,
     /// DuckDB extensions declared for this step (from `DraftModel.extensions`
     /// when kept from an operation draft).
     pub extensions: Vec<String>,
@@ -308,6 +326,15 @@ impl TypedStep {
                 if on.is_empty() { Vec::new() } else { vec![on] },
                 format!("{}\n{}", patch.setup_sql, self.statement),
             )
+        } else if let Some(join) = &self.join_config {
+            // Before Save, pre-join clean steps are not yet recorded in the
+            // manifest, so preview prepends `setup_sql` ahead of the cleaned
+            // join statement (`kept_cleaned_grid_join_previews_before_save`).
+            let arg = match join.setup_sql.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(setup) => format!("{setup}\n{}", self.statement),
+                None => self.statement.clone(),
+            };
+            (self.reads.clone(), arg)
         } else {
             (self.reads.clone(), self.statement.clone())
         };

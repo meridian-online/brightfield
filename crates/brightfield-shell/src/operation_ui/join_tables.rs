@@ -302,12 +302,16 @@ fn uniqueness_ratio(stats: &JoinColumnStats) -> f64 {
 }
 
 /// Rank candidate join-key pairs from `sampled` using sampled distinct-value
-/// overlap, parent uniqueness, and semantic-type agreement from `seed`.
+/// overlap, parent uniqueness, and semantic-type agreement from `seed`,
+/// returning the winning `(left_column, right_column)` pair.
 ///
 /// Returns `None` when no candidate pair achieves meaningful overlap (avoiding
 /// near-zero-overlap same-name traps such as joining city names to country names).
 #[must_use]
-pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<Keys> {
+pub fn rank_join_key_pair(
+    seed: &JoinKeySeed,
+    sampled: &JoinSampleStats,
+) -> Option<(String, String)> {
     if sampled.pairs.is_empty() {
         return None;
     }
@@ -537,15 +541,26 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
     }
 
     let winner = best?;
-    if winner.same_name && !winner.left_col.contains(',') {
-        Some(Keys::Using(vec![winner.left_col]))
+    Some((winner.left_col, winner.right_col))
+}
+
+/// Rank candidate join-key pairs from `sampled` using sampled distinct-value
+/// overlap, parent uniqueness, and semantic-type agreement from `seed`.
+///
+/// Returns `None` when no candidate pair achieves meaningful overlap (avoiding
+/// near-zero-overlap same-name traps such as joining city names to country names).
+#[must_use]
+pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<Keys> {
+    let (left_col, right_col) = rank_join_key_pair(seed, sampled)?;
+    if left_col.eq_ignore_ascii_case(&right_col) && !left_col.contains(',') {
+        Some(Keys::Using(vec![left_col]))
     } else {
         Some(Keys::Condition(format!(
             "{}.{} = {}.{}",
             seed.quote(&seed.left_table),
-            seed.quote(&winner.left_col),
+            seed.quote(&left_col),
             seed.quote(&seed.right_table),
-            seed.quote(&winner.right_col),
+            seed.quote(&right_col),
         )))
     }
 }

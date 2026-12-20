@@ -68,6 +68,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `front_door.rs` | The front door: what the window draws while nothing is open, its Datasets cards, its Protocols section and its navigator body. |
 | `grants.rs` | The folders the window asks for: the Protocols-folder question and the folder grants an open, a move or the sources browser needs. |
 | `grid_pane.rs` | The grid pane: a table's grid on the canvas, the grid of a node the window does not hold, the header's title and notes, and a selection kept as a filter. |
+| `join_workbench.rs` | The window's side of the collapsible Join Profile workbench: Model-edge and Grid draft/committed docking, async `JoinProfileWorker` polling, Spine warning marks, diagnostic tabs and read-only sub-grids, and schema-guarded in-place rewrites. |
 | `keys.rs` | The window's keys: keystroke tokens read as egui keys, the bindings of the navigation, grid and Versions families, and the handlers that take a command's key. |
 | `menus.rs` | The menu bar: its rows read against what the window holds, and the commands chosen from a menu. |
 | `model_pane.rs` | The model pane of an own-files Protocol: its document and spine, its keys and actions, its rows in the grid, and its drawing. |

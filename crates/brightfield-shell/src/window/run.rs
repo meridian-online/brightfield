@@ -312,6 +312,12 @@ impl MeridianApp {
         kind: asset_gate::RunKind,
         once: secret_gate::OnceSecrets,
     ) {
+        if self.runner.is_none() {
+            return;
+        }
+        // Ensure no background JoinProfileWorker query holds a read-only lock
+        // on this Protocol's DuckDB file before `arc run` opens it for writing.
+        self.join_workbench.worker.drain_dir(&dir);
         let Some(runner) = self.runner.as_ref() else {
             return;
         };
@@ -915,6 +921,7 @@ impl MeridianApp {
         // A step's SQL file is read again for the Editor after a run.
         self.step_sql_read = None;
         let dir = pending.run.dir().to_path_buf();
+        self.join_workbench.invalidate_dir(&dir);
         self.record_telemetry_protocol_run(&dir, &finished);
         let protocol = pending.protocol;
         let shipped = pending.shipped;

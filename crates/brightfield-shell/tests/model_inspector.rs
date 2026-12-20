@@ -1328,14 +1328,37 @@ fn a_log_card_reads_a_model_tables_rows_and_a_joins() {
 
     assert!(win.app.back_to_model());
     win.frame(Vec::new());
-    let join = join_over_transactions(&win);
+    let (join, tx_is_left) = join_over_transactions(&win);
+    let amount_col = if tx_is_left {
+        "amount"
+    } else {
+        "transactions_amount"
+    };
     assert!(win
         .app
         .open_model_in_grid(&ctx, &Selection::Relationship(join.clone())));
     win.frame(Vec::new());
-    win.await_columns_tab(JOINED_AMOUNT);
+    let step_name = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == join))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("opening a relationship materialises a step in model.ossie.yaml");
+    assert!(
+        arc::spec::Manifest::load(&dir)
+            .expect("manifest loads")
+            .steps
+            .iter()
+            .any(|s| s.name == step_name),
+        "materialised join step {step_name} is recorded in arcform.yaml"
+    );
+    assert!(
+        win.app.chart_doc().views_are_steps(),
+        "materialised join opens as a first-class Spine step with views_are_steps = true"
+    );
+    win.await_columns_tab(amount_col);
     let started = win.app.explorer_rebins().started();
-    let joined = log_card_of(&mut win, JOINED_AMOUNT);
+    let joined = log_card_of(&mut win, amount_col);
     assert_eq!(
         joined.picture,
         Picture::Rebinned(brightfield_engine::RebinScale::Log),
@@ -1347,14 +1370,14 @@ fn a_log_card_reads_a_model_tables_rows_and_a_joins() {
         started + 1,
         "one read over the join's rows"
     );
-    let (rows, included) = kept_rebin(&win, JOINED_AMOUNT);
-    assert_eq!(rows.data, snapshot_of(&dir, &join));
+    let (rows, included) = kept_rebin(&win, amount_col);
+    assert_eq!(rows.data, snapshot_of(&dir, &step_name));
     assert_eq!(
         win.app.protocol_model().source().map(|s| s.data.clone()),
         Some(rows.data.clone()),
         "the grid's rows and the card's are one file"
     );
-    let positive = parquet_count(&rows.data, "\"transactions.amount\" > 0");
+    let positive = parquet_count(&rows.data, &format!("\"{amount_col}\" > 0"));
     assert_eq!(
         included,
         Some(positive),
@@ -1379,27 +1402,40 @@ fn a_where_over_a_model_tables_grid_measures_the_rows_it_keeps() {
     win.assert_where_measures(&file, "quantity > 1", "amount");
 }
 
-/// **A `where` over a join's grid is measured over the rows it keeps**, as a table's is.
+/// **A `where` over a materialised join's grid is measured over the rows it keeps**, as a table's is.
 #[test]
 fn a_where_over_a_joins_grid_measures_the_rows_it_keeps() {
     let _held = folder_lock();
     let mut win = Window::over_retail();
     let ctx = win.ctx.clone();
     let dir = win.app.model_pane().unwrap().protocol.dir.clone();
-    let join = join_over_transactions(&win);
+    let (join, tx_is_left) = join_over_transactions(&win);
+    let amount_col = if tx_is_left {
+        "amount"
+    } else {
+        "transactions_amount"
+    };
+    let qty_col = if tx_is_left {
+        "quantity"
+    } else {
+        "transactions_quantity"
+    };
     assert!(win
         .app
         .open_model_in_grid(&ctx, &Selection::Relationship(join.clone())));
     win.frame(Vec::new());
-    win.await_columns_tab(JOINED_AMOUNT);
-    let file = snapshot_of(&dir, &join);
-    win.assert_where_measures(&file, "\"transactions.quantity\" > 1", JOINED_AMOUNT);
+    let step_name = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == join))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("opening a relationship materialises a step in model.ossie.yaml");
+    win.await_columns_tab(amount_col);
+    let file = snapshot_of(&dir, &step_name);
+    win.assert_where_measures(&file, &format!("\"{qty_col}\" > 1"), amount_col);
 }
 
-/// A join names each column by the table it comes from.
-const JOINED_AMOUNT: &str = "transactions.amount";
-
-/// The file the grid's rows of the model table or join `name` are snapshotted to.
+/// The file the grid's rows of the model table or materialised step `name` are snapshotted to.
 fn snapshot_of(dir: &Path, name: &str) -> PathBuf {
     dir.join(".grid").join(format!("{name}.parquet"))
 }
@@ -1430,10 +1466,12 @@ fn kept_rebin(
         .unwrap_or_else(|| panic!("no answer is kept for {column}"))
 }
 
-/// The model's join over `transactions` and another table with rows of its own.
-fn join_over_transactions(win: &Window) -> String {
+/// The model's join over `transactions` and another table with rows of its own,
+/// paired with whether `transactions` is the left (`from`) side of the join.
+fn join_over_transactions(win: &Window) -> (String, bool) {
     let pane = win.app.model_pane().expect("the pane is kept");
-    pane.model
+    let rel = pane
+        .model
         .relationships
         .iter()
         .find(|r| {
@@ -1441,9 +1479,8 @@ fn join_over_transactions(win: &Window) -> String {
                 && model_inspector::materialised(&pane.model, &r.to)
                 && (r.from == "transactions" || r.to == "transactions")
         })
-        .expect("a join over transactions")
-        .name
-        .clone()
+        .expect("a join over transactions");
+    (rel.name.clone(), rel.from == "transactions")
 }
 
 impl Window {

@@ -629,6 +629,9 @@ pub(super) struct GridPaneOutcome {
     pub(super) quarantine_badge: Option<QuarantineBadgeDrawn>,
     pub(super) quarantine_clicked: Option<AssetId>,
     pub(super) buttons: HeaderButtonsDrawn,
+    pub(super) join_actions: Vec<crate::join_profile_ui::JoinWorkbenchAction>,
+    pub(super) join_workbench_drawn: Option<crate::join_profile_ui::JoinWorkbenchDrawn>,
+    pub(super) join_tabs_drawn: Option<crate::join_profile_ui::JoinGridTabsDrawn>,
 }
 
 /// Span of `header` between the leading header content and the trailing
@@ -672,6 +675,9 @@ pub(super) struct GridContent<'a> {
     pub(super) quarantine: Option<&'a QuarantineHeaderControl>,
     /// The `New chart` and `Step back` buttons for the Grid header.
     pub(super) buttons: &'a HeaderButtons,
+    /// Optional top-docked Join Profile workbench, diagnostic tab strip, and
+    /// read-only diagnostic sub-grid rendered directly above Grid rows.
+    pub(super) join_overlay: Option<super::join_workbench::GridJoinOverlay<'a>>,
 }
 
 /// Draw the canvas as **one pane holding the table's grid**: the view a reader
@@ -715,6 +721,7 @@ pub(super) fn draw_canvas_grid_pane(
         mini_map_active,
         quarantine,
         buttons,
+        mut join_overlay,
     } = content;
     let PaneContext {
         ws,
@@ -742,20 +749,34 @@ pub(super) fn draw_canvas_grid_pane(
             .set_plot_placements(hero_placements_for(&charts.doc, false));
     }
     clear_live_chart_surface(&mut charts.doc);
-    draw_chart_body(
-        ui,
-        body,
-        body,
-        charts,
-        PaneContext {
-            ws,
-            mode,
-            focused,
-            requests,
-            affordances,
-        },
-        DATA,
-    );
+    let (table_body, join_actions, join_workbench_drawn, join_tabs_drawn) =
+        if let Some(overlay) = join_overlay.as_mut() {
+            let rest = super::join_workbench::draw_grid_join_in_body(ui, body, overlay, mode);
+            (
+                rest,
+                std::mem::take(&mut overlay.actions),
+                overlay.workbench_drawn.take(),
+                overlay.tabs_drawn.take(),
+            )
+        } else {
+            (Some(body), Vec::new(), None, None)
+        };
+    if let Some(table_body) = table_body {
+        draw_chart_body(
+            ui,
+            table_body,
+            table_body,
+            charts,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
+            DATA,
+        );
+    }
     let header = pane_header_of(rect, body);
     let room = grid_trailing_room(header, header_drawn_right, size_note);
     let (room, quarantine_badge, quarantine_clicked) =
@@ -790,6 +811,9 @@ pub(super) fn draw_canvas_grid_pane(
         quarantine_badge,
         quarantine_clicked,
         buttons: buttons_drawn,
+        join_actions,
+        join_workbench_drawn,
+        join_tabs_drawn,
     }
 }
 

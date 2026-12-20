@@ -126,6 +126,16 @@ impl MeridianApp {
     /// it (`keep_work_a_draft_replaces`,
     /// `new_chart_over_an_edit_versions_cannot_keep_stays_on_the_chart_and_says_why`).
     pub fn open_draft(&mut self, ctx: &egui::Context, table: &AssetId) -> bool {
+        if self.refuse_if_join_subgrid_readonly(ctx, "create a chart") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the chart uses the full joined table.",
+            );
+        }
+        self.auto_collapse_committed_join_for_chart_or_split();
         if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
             return false;
         }
