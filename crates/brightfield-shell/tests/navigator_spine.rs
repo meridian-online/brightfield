@@ -1502,10 +1502,10 @@ fn the_spines_measurements_hold_at_both_windows() {
         );
 
         for row in &rows {
-            // A caption and a column row keep the dense rung; every row the
+            // A caption keeps the dense rung; every row the
             // step row draws is the list row at the grid rung.
             let rung = match row.role {
-                SpineRole::Caption | SpineRole::Column | SpineRole::Unjoined => spacing::ROW_DENSE,
+                SpineRole::Caption | SpineRole::Unjoined => spacing::ROW_DENSE,
                 _ => spacing::ROW_GRID,
             };
             assert!(
@@ -2887,7 +2887,7 @@ fn each_table_carries_a_grid_row_and_its_click_lands_on_that_nodes_grid() {
     let shape: Vec<(SpineRole, String, String, u8)> = win
         .rows()
         .iter()
-        .filter(|row| row.role != SpineRole::Column && row.role != SpineRole::Caption)
+        .filter(|row| row.role != SpineRole::Caption)
         .zip(kinds)
         .map(|(row, kind)| (row.role, row.label.clone(), kind, row.depth))
         .collect();

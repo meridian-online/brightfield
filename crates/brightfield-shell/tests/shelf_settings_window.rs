@@ -192,7 +192,7 @@ fn left_after_backing_out(
 }
 
 // ---------------------------------------------------------------------------
-// AC1: in the Outline.
+// AC1: with the navigator rail open.
 // ---------------------------------------------------------------------------
 
 /// **`Tab`, `Tab`, `Tab`, `j` ends on the columns with the cursor moved, so no
@@ -208,8 +208,8 @@ fn tab_tab_j_ends_on_the_columns_with_the_cursor_moved_and_no_widget_holding_the
     assert_eq!(win.list_channel(), Some(ShelfChannel::X));
     assert_eq!(win.list_tab(), Some(ListTab::Columns));
     assert!(
-        win.app.shelf_card_drawn().is_none(),
-        "the rail is open, so the Outline draws the list and no card is hung"
+        win.app.shelf_card_drawn().is_some(),
+        "the list hangs from the x cell as a card with the rail open"
     );
     let held = win.cursor().expect("the cursor opens on x's column");
     assert!(

@@ -125,8 +125,6 @@ pub enum SpineRole {
     Step,
     /// One view of the node above it.
     View,
-    /// One column of the table.
-    Column,
     /// The model step: the joins a Protocol's model makes between its tables,
     /// listed under the tables it joins.
     Model,

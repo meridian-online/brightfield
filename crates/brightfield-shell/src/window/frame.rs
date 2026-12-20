@@ -431,8 +431,6 @@ impl MeridianApp {
         self.protocol.doc.spine_curves.clear();
         self.protocol.doc.new_chart_chip = None;
         self.protocol.doc.spine_body = None;
-        self.protocol.doc.shelf_list_viewport = None;
-        self.protocol.doc.shelf_list_needs_card = false;
         self.charts.shelf.opened_this_frame = false;
         self.charts.shelf.can_add_layer = self.can_add_layer();
         self.protocol.doc.thin_marks.clear();
@@ -2372,23 +2370,38 @@ impl MeridianApp {
                                         };
                                         // A press in either pane gives it focus, read
                                         // without taking the press from what is under it.
-                                        pane_pressed = ui.input(|i| {
-                                            use crate::node_activity::NodeActivity;
-                                            let at = i
-                                                .pointer
+                                        // A press on a layer drawn over the
+                                        // panes, such as the shelf's card
+                                        // where it hangs past the chart's pane,
+                                        // is that layer's and moves no focus.
+                                        // The layer is asked for once the input
+                                        // has been read and let go, since egui
+                                        // answers it from its memory.
+                                        let own_layer = ui.layer_id().order;
+                                        let pressed_at = ui.input(|i| {
+                                            i.pointer
                                                 .press_origin()
                                                 .filter(|_| i.pointer.primary_pressed())
                                                 .filter(|at| {
                                                     !dropped_row.is_some_and(|r| r.contains(*at))
-                                                })?;
-                                            if rects.hero.contains(at) {
-                                                Some(NodeActivity::Chart)
-                                            } else if rects.grid.contains(at) {
-                                                Some(NodeActivity::Grid)
-                                            } else {
-                                                None
-                                            }
+                                                })
                                         });
+                                        pane_pressed = pressed_at
+                                            .filter(|at| {
+                                                ui.ctx()
+                                                    .layer_id_at(*at)
+                                                    .is_none_or(|layer| layer.order <= own_layer)
+                                            })
+                                            .and_then(|at| {
+                                                use crate::node_activity::NodeActivity;
+                                                if rects.hero.contains(at) {
+                                                    Some(NodeActivity::Chart)
+                                                } else if rects.grid.contains(at) {
+                                                    Some(NodeActivity::Grid)
+                                                } else {
+                                                    None
+                                                }
+                                            });
                                     }
                                     canvas_panes = drawn;
                                     // The edge between the two panes, after both of

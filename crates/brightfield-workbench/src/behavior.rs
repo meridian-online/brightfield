@@ -246,11 +246,27 @@ impl<'a, D: ?Sized> PaneChrome<'a, D> {
             egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.cursor().min.y));
         if ui.rect_contains_pointer(drawn)
             && ui.input(|i| i.pointer.any_pressed())
+            && pressed_on_own_layer(ui)
             && self.focused != Some(key)
         {
             self.requests.push(Request::Focus(key));
         }
     }
+}
+
+/// Whether the pointer is on `ui`'s own layer or one under it, and not on a
+/// layer egui draws over it.
+///
+/// A pane gives itself the focus on a press inside its rect, read from the
+/// context and not through a response, so egui's paint order does not keep a
+/// press on a floating area from the pane that area covers. This does: a
+/// press on a higher layer is left to that layer. With no pointer position
+/// there is nothing over the pane to defer to.
+fn pressed_on_own_layer(ui: &egui::Ui) -> bool {
+    let own = ui.layer_id().order;
+    ui.input(|i| i.pointer.interact_pos())
+        .and_then(|at| ui.ctx().layer_id_at(at))
+        .is_none_or(|layer| layer.order <= own)
 }
 
 impl<D: ?Sized> egui_tiles::Behavior<PaneKey> for PaneChrome<'_, D> {
@@ -432,18 +448,16 @@ impl<D: ?Sized> egui_tiles::Behavior<PaneKey> for PaneChrome<'_, D> {
         // every widget the item just drew and swallow their clicks, so this
         // reads the pointer state the item has already had its chance at.
         //
-        // Known imprecision, written down before anything is built on it:
         // `any_pressed` is global and `outer` is this pane's rect as it was
-        // before the body drew, so a press inside a floating `egui::Area` — a
-        // popup, a context menu, a tooltip with a button in it — that happens
-        // to overlap this pane also raises `Request::Focus` for the pane
-        // underneath. The effect is that window chrome follows the pane the
-        // popup covers rather than the pane that opened it. Cosmetic while
-        // the views have no popups; the fix, when one of them does, is to ask
-        // egui which layer the press landed in rather than only where it was.
+        // before the body drew, so where the press was is not enough: a press
+        // inside a floating `egui::Area` that overlaps this pane, such as a
+        // card a view hangs over its neighbour, is that area's and not the
+        // pane's under it. [`pressed_on_own_layer`] asks egui which layer the
+        // press landed in.
 
         if ui.rect_contains_pointer(outer)
             && ui.input(|i| i.pointer.any_pressed())
+            && pressed_on_own_layer(ui)
             && *focused != Some(key)
         {
             requests.push(Request::Focus(key));

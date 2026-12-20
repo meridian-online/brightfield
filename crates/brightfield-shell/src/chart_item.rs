@@ -548,9 +548,21 @@ impl ChartItem {
                 || doc.regions_switches.iter().any(|s| s.rect.contains(at))
         });
 
+        // **A press on something drawn over the canvas is not the canvas's**,
+        // for the reason a press on a tile's control is not: the gesture
+        // machine reads the pointer out of the context, so egui's paint order
+        // does not keep it from a press that landed on a layer above. The
+        // shelf's list is such a layer, a card hung from its cell over the
+        // plot, and without this a click that kept a column there also
+        // selected the tile under the row and started a brush.
+        let covered = at.is_some_and(|p| {
+            ctx.layer_id_at(p)
+                .is_some_and(|layer| layer.order > ui_layer.order)
+        });
+
         // The drag state machine: press starts a brush in the plot under
         // the pointer, release commits it. Edge-triggered on the button.
-        if down && !self.was_down && !on_chrome {
+        if down && !self.was_down && !on_chrome && !covered {
             // `frame_by` is `Some` wherever `pointer` is — the pointer is
             // page-local against the box that offset named — and taken
             // together rather than unwrapped so the press cannot latch an
@@ -610,7 +622,7 @@ impl ChartItem {
         self.was_down = down;
         // **The click on an axis part is the release**, as a button's is, and
         // it is asked of the window then rather than on the press: the list it
-        // opens is drawn, with the navigator rail shut, as a card that backs out
+        // opens is drawn as a card that backs out
         // of any click it sees land off it, and a list opened on the press frame
         // would see this very click's release. The pointer must still be on the
         // part the press began on.
@@ -643,7 +655,12 @@ impl ChartItem {
             // delta is measured against the pointer's own previous
             // position rather than against the gesture's origin, so each
             // step moves the frame by exactly what the hand moved.
-            if secondary_down && !self.was_secondary_down {
+            // A press on a layer over the chart starts no pan, for the reason
+            // it selects no tile; a pan already under way is still followed
+            // and settled wherever the hand goes.
+            if secondary_down && !self.was_secondary_down && covered {
+                self.pan = None;
+            } else if secondary_down && !self.was_secondary_down {
                 self.pan = pointer.zip(frame_by).and_then(|(p, by)| {
                     plot_at(&doc.composed.plots, p).map(|plot| Pan { plot, last: p, by })
                 });
@@ -683,8 +700,13 @@ impl ChartItem {
             // 32 with no further travel), so "the delta is zero" is not the end
             // of a gesture, it is some frames after it. A frame carrying no
             // wheel event is.
+            //
+            // A wheel turned over a layer drawn over the chart is that layer's:
+            // the shelf's card scrolls its rows there, and the plot under it
+            // does not zoom. A zoom under way when the pointer reaches such a
+            // layer settles on that frame, as on one with no wheel event.
             let scroll = wheel_travel(ctx);
-            let scrolling = scroll.abs() > f64::EPSILON;
+            let scrolling = !covered && scroll.abs() > f64::EPSILON;
             if scrolling {
                 if let Some(p) = pointer {
                     if let Some(plot) = plot_at(&doc.composed.plots, p) {
@@ -798,10 +820,7 @@ impl ChartItem {
         // nobody asked, over ink that is about to become a selection.
         let gesturing =
             down || secondary_down || self.drag.is_some() || self.pan.is_some() || scrolled;
-        let occluded = at.is_some_and(|p| {
-            ctx.layer_id_at(p)
-                .is_some_and(|layer| layer.order > ui_layer.order)
-        });
+        let occluded = covered;
         let axis_candidate = if doc.axis_targets_live && !gesturing && !on_chrome && !occluded {
             pointer.and_then(|p| doc.composed.plots.get(HERO_PLOT)?.axis_part_at(p))
         } else {
@@ -811,13 +830,15 @@ impl ChartItem {
 
         let moved = at != self.hover_at;
         self.hover_at = at;
-        if moved || gesturing || on_outer_axis {
+        if moved || gesturing || on_outer_axis || occluded {
             // What is on screen names a pixel the pointer has left (or an outer
             // axis part, where the axis tooltip owns the pointer instead of a
-            // nearest-mark readout).
+            // nearest-mark readout), or the pointer rests on a layer drawn
+            // over the chart, such as the shelf's card, and a readout there
+            // would name a mark the reader cannot see.
             doc.hover_readout = None;
             self.hover_read_at = None;
-            if at.is_some() && !gesturing && !on_outer_axis {
+            if at.is_some() && !gesturing && !on_outer_axis && !occluded {
                 repaint = true;
             }
         } else if at.is_some() && at != self.hover_read_at {
@@ -853,7 +874,9 @@ impl ChartItem {
         (
             repaint,
             GestureFrame {
-                hovered,
+                // A pointer on a layer over the chart is not over the chart,
+                // so no crosshair is drawn under that layer.
+                hovered: hovered && !occluded,
                 pointer,
                 page,
                 axis_hover,

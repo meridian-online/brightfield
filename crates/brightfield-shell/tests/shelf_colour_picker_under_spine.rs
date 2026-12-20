@@ -1,19 +1,23 @@
-//! **The colour-encoding picker stays visible and clickable beneath a five-step
-//! spine at 1440x900**, opened from the shelf band's colour cell.
+//! **The colour-encoding picker opens as a card under its shelf cell, visible
+//! and clickable beside a five-step spine at 1440x900.**
 //!
 //! When a five-step table workflow opens at 1440x900, the console and
-//! inspector rails open alongside the navigator rail. Without a dedicated
-//! scroll budget for the active shelf picker in the left rail, the five-step
-//! spine pushed the picker below the rail's bottom edge to zero visible rows,
-//! and with the navigator shut, the opening click outside the floating card
-//! must not dismiss the card on the next frame.
+//! inspector rails open alongside the navigator rail. The picker is not drawn
+//! in the navigator rail, where a five-step spine once pushed it below the
+//! rail's foot to no visible row: it hangs from the cell it was opened on,
+//! inside the window above the status band, with at least 180 points for its
+//! list where the window has them. The click or key that opens it must not
+//! dismiss it on the next frame, and the navigator rail never takes the focus.
+//!
+//! Three more tests place the card directly: under a cell with room below it,
+//! over a cell too low for that, and across a cell with room on neither side.
 
 use crate::support::harness::{button, housing};
 
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
-use brightfield_shell::protocol::{load_protocol_str, SpineRole, SHELF_LIST_FALLBACK_FLOOR};
-use brightfield_shell::shelf::Binding;
+use brightfield_shell::protocol::{load_protocol_str, OUTLINE};
+use brightfield_shell::shelf::{card_placement, Binding, CARD_MIN_LIST_HEIGHT, CARD_WIDTH};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_workbench::arrangement;
@@ -155,136 +159,152 @@ fn colour_binding(harness: &Harness<'_, MeridianApp>) -> Binding {
         .clone()
 }
 
-/// Find the visible picker rect (either the Outline rail's clipped picker
-/// viewport or the floating shelf card) and the clickable row rect for
-/// `column`, asserting that the picker is at least 160 px tall and the row is
-/// fully visible inside it.
+fn press_key(harness: &mut Harness<'_, MeridianApp>, key: egui::Key, text: &str) {
+    harness.input_mut().events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text(text.to_owned()));
+    settle(harness);
+}
+
+/// The window above the status band, where the card must stay.
+fn card_bounds(harness: &Harness<'_, MeridianApp>, size: egui::Vec2) -> egui::Rect {
+    let status = harness
+        .state()
+        .region_rect(arrangement::STATUS_BAND)
+        .expect("the status band drew");
+    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(size.x, status.top()))
+}
+
+/// The card and the clickable row for `column`, asserting that the card is at
+/// least [`CARD_MIN_LIST_HEIGHT`] tall, hangs from `cell`, stays inside
+/// `bounds` and holds the row whole.
 fn visible_picker_and_row(
     harness: &Harness<'_, MeridianApp>,
     column: &str,
+    cell: egui::Rect,
+    bounds: egui::Rect,
 ) -> (egui::Rect, egui::Rect) {
-    let app = harness.state();
-    if let Some(card) = app.shelf_card_drawn() {
-        assert!(
-            card.rect.height() >= SHELF_LIST_FALLBACK_FLOOR,
-            "floating colour picker is only {:.1} px tall (expected >= {SHELF_LIST_FALLBACK_FLOOR})",
-            card.rect.height()
-        );
-        let row = card
-            .list
-            .rows
-            .iter()
-            .find(|r| r.column == column)
-            .unwrap_or_else(|| panic!("floating picker missing column {column:?}"));
-        assert!(
-            card.rect.contains_rect(row.rect),
-            "column row {column:?} ({:?}) is clipped outside floating picker {:?}",
-            row.rect,
-            card.rect
-        );
-        return (card.rect, row.rect);
-    }
-    let viewport = app
-        .shelf_list_viewport()
-        .expect("neither the Outline picker viewport nor the floating shelf card is visible");
+    let card = harness
+        .state()
+        .shelf_card_drawn()
+        .expect("the picker drew as a card");
     assert!(
-        viewport.height() >= SHELF_LIST_FALLBACK_FLOOR,
-        "Outline colour picker viewport is only {:.1} px tall (expected >= {SHELF_LIST_FALLBACK_FLOOR})",
-        viewport.height()
+        card.rect.height() >= CARD_MIN_LIST_HEIGHT,
+        "the picker is only {:.1} tall (expected >= {CARD_MIN_LIST_HEIGHT})",
+        card.rect.height()
     );
-    let row = app
-        .spine_rows()
+    assert!(
+        bounds.expand(0.5).contains_rect(card.rect),
+        "the picker {:?} leaves the window above the status band {bounds:?}",
+        card.rect
+    );
+    assert!(
+        (card.rect.top() - cell.bottom()).abs() <= 1.0
+            && (card.rect.left() - cell.left()).abs() <= 1.0,
+        "the picker {:?} does not hang from its cell {cell:?}",
+        card.rect
+    );
+    let row = card
+        .list
+        .rows
         .iter()
-        .find(|r| r.role == SpineRole::Column && r.label == column)
-        .unwrap_or_else(|| panic!("Outline picker missing column {column:?}"));
+        .find(|r| r.column == column)
+        .unwrap_or_else(|| panic!("the picker is missing column {column:?}"));
     assert!(
-        viewport.contains_rect(row.rect),
-        "column row {column:?} ({:?}) is clipped outside Outline picker viewport {:?}",
+        card.rect.contains_rect(row.rect),
+        "column row {column:?} ({:?}) is clipped outside the picker {:?}",
         row.rect,
-        viewport
+        card.rect
     );
-    (viewport, row.rect)
+    (card.rect, row.rect)
 }
 
 #[test]
-fn clicking_colour_shelf_pill_under_five_step_spine_at_1440x900_opens_visible_clickable_picker() {
+fn clicking_colour_pill_on_five_step_protocol_opens_anchored_popover_and_applies_column() {
+    let size = egui::vec2(1440.0, 900.0);
     for mode in [Mode::Light, Mode::Dark] {
-        let mut harness = open_harness(egui::vec2(1440.0, 900.0), mode);
-        assert_eq!(
-            harness.state().protocol_model().sheet().len(),
-            5,
-            "fixture carries five steps"
-        );
-        assert!(
-            !harness
+        for by_key in [false, true] {
+            let mut harness = open_harness(size, mode);
+            assert_eq!(
+                harness.state().protocol_model().sheet().len(),
+                5,
+                "fixture carries five steps"
+            );
+            assert!(
+                !harness
+                    .state()
+                    .rail_is_collapsed(arrangement::NAVIGATOR_RAIL),
+                "navigator rail starts open"
+            );
+            assert_eq!(
+                colour_binding(&harness),
+                Binding::Unset,
+                "point map starts with no colour column"
+            );
+
+            let colour_cell = harness
                 .state()
-                .rail_is_collapsed(arrangement::NAVIGATOR_RAIL),
-            "navigator rail starts open"
-        );
-        assert!(
-            !harness
-                .state()
-                .rail_is_collapsed(arrangement::INSPECTOR_RAIL),
-            "inspector rail starts open on a five-step workflow"
-        );
-        assert!(
-            !harness.state().rail_is_collapsed(arrangement::LEDGER_RAIL),
-            "console rail starts open on a five-step workflow"
-        );
-        assert_eq!(
-            colour_binding(&harness),
-            Binding::Unset,
-            "point map starts with no colour column"
-        );
+                .shelf_drawn()
+                .expect("shelf band drew")
+                .cells[ShelfChannel::Colour.index()];
+            if by_key {
+                press_key(&mut harness, egui::Key::E, "e");
+                press_key(&mut harness, egui::Key::C, "c");
+            } else {
+                click_at(&mut harness, colour_cell.center());
+            }
 
-        let colour_cell = harness
-            .state()
-            .shelf_drawn()
-            .expect("shelf band drew")
-            .cells[ShelfChannel::Colour.index()];
-        click_at(&mut harness, colour_cell.center());
+            assert_eq!(
+                harness
+                    .state()
+                    .protocol_model()
+                    .column_list()
+                    .map(|l| l.channel()),
+                Some(ShelfChannel::Colour),
+                "the colour cell opened its column picker (by key: {by_key})"
+            );
+            assert_ne!(
+                harness.state().focused_pane(),
+                Some(PaneKey::new(OUTLINE)),
+                "the navigator rail did not take the focus"
+            );
+            assert_eq!(
+                harness.state().focused_pane(),
+                Some(PaneKey::new(CHART)),
+                "the chart's pane keeps the focus while its picker is open"
+            );
+            let bounds = card_bounds(&harness, size);
+            let (_, row_rect) =
+                visible_picker_and_row(&harness, "median_house_value", colour_cell, bounds);
 
-        assert_eq!(
-            harness
-                .state()
-                .protocol_model()
-                .column_list()
-                .map(|l| l.channel()),
-            Some(ShelfChannel::Colour),
-            "clicking the colour shelf pill opened the colour column picker"
-        );
-        assert!(
-            harness.state().shelf_list_viewport().is_some(),
-            "at 1440x900 with the navigator rail open the picker draws in the Outline rail"
-        );
-        assert!(
-            harness.state().shelf_card_drawn().is_none(),
-            "at 1440x900 with the navigator rail open no floating card is hung"
-        );
-        let (viewport, row_rect) = visible_picker_and_row(&harness, "median_house_value");
-        assert!(
-            viewport.height() >= 160.0,
-            "colour picker viewport height {:.1} < 160.0 in {mode:?}",
-            viewport.height()
-        );
+            click_at(&mut harness, row_rect.center());
 
-        click_at(&mut harness, row_rect.center());
-
-        assert!(
-            harness.state().protocol_model().column_list().is_none(),
-            "single-clicking a column closed the picker"
-        );
-        assert_eq!(
-            colour_binding(&harness),
-            Binding::Column("median_house_value".to_owned()),
-            "single-clicking median_house_value applied it to the chart's colour channel"
-        );
+            assert!(
+                harness.state().protocol_model().column_list().is_none(),
+                "single-clicking a column closed the picker"
+            );
+            assert!(harness.state().shelf_card_drawn().is_none());
+            assert_eq!(
+                colour_binding(&harness),
+                Binding::Column("median_house_value".to_owned()),
+                "one click on median_house_value put it on the chart's colour channel"
+            );
+        }
     }
 }
 
 #[test]
-fn clicking_colour_shelf_pill_with_navigator_shut_keeps_floating_card_open_and_clickable() {
-    let mut harness = open_harness(egui::vec2(1440.0, 900.0), Mode::Light);
+fn clicking_colour_shelf_pill_with_navigator_shut_keeps_card_open_and_clickable() {
+    let size = egui::vec2(1440.0, 900.0);
+    let mut harness = open_harness(size, Mode::Light);
     let collapse = harness
         .state()
         .rail_collapse_rect(arrangement::NAVIGATOR_RAIL)
@@ -307,10 +327,10 @@ fn clicking_colour_shelf_pill_with_navigator_shut_keeps_floating_card_open_and_c
 
     assert!(
         harness.state().shelf_card_drawn().is_some(),
-        "clicking the colour shelf pill with the navigator shut opened and kept the floating card"
+        "clicking the colour shelf pill with the navigator shut opened and kept the card"
     );
-    let (card_rect, row_rect) = visible_picker_and_row(&harness, "population");
-    assert!(card_rect.height() >= 160.0);
+    let bounds = card_bounds(&harness, size);
+    let (_, row_rect) = visible_picker_and_row(&harness, "population", colour_cell, bounds);
 
     click_at(&mut harness, row_rect.center());
 
@@ -318,32 +338,17 @@ fn clicking_colour_shelf_pill_with_navigator_shut_keeps_floating_card_open_and_c
     assert_eq!(
         colour_binding(&harness),
         Binding::Column("population".to_owned()),
-        "single-clicking population in the floating card applied it to the chart's colour channel"
+        "single-clicking population in the card applied it to the chart's colour channel"
     );
 }
 
 #[test]
-fn short_navigator_rail_falls_back_to_floating_card_instead_of_clipping_picker() {
-    // At 1440x520 with the five-step console open, the left rail body is below
-    // the Outline picker's visibility floor, so clicking the colour shelf pill
-    // falls back to the floating shelf card anchored beneath the cell.
-    let mut harness = open_harness(egui::vec2(1440.0, 520.0), Mode::Light);
-    assert!(
-        !harness
-            .state()
-            .rail_is_collapsed(arrangement::NAVIGATOR_RAIL),
-        "navigator rail is open"
-    );
-    let spine_body = harness
-        .state()
-        .spine_body()
-        .expect("navigator rail drew its spine body");
-    assert!(
-        spine_body.height() < 248.0,
-        "precondition: rail body ({:.1} px) is shorter than the inline split threshold",
-        spine_body.height()
-    );
-
+fn a_short_window_keeps_the_picker_inside_it_with_a_row_to_click() {
+    // At 1440x520 with the five-step console open there is little room under
+    // the shelf band, and the navigator rail's body is shorter still. The card
+    // stays inside the window above the status band and keeps a clickable row.
+    let size = egui::vec2(1440.0, 520.0);
+    let mut harness = open_harness(size, Mode::Light);
     let colour_cell = harness
         .state()
         .shelf_drawn()
@@ -351,22 +356,68 @@ fn short_navigator_rail_falls_back_to_floating_card_instead_of_clipping_picker()
         .cells[ShelfChannel::Colour.index()];
     click_at(&mut harness, colour_cell.center());
 
-    assert!(
-        harness.state().shelf_list_viewport().is_none(),
-        "cramped navigator rail does not render a clipped inline picker"
-    );
-    let (card_rect, row_rect) = visible_picker_and_row(&harness, "median_house_value");
-    assert!(
-        card_rect.height() >= 160.0,
-        "fallback floating card is {:.1} px tall (< 160.0)",
-        card_rect.height()
-    );
+    let bounds = card_bounds(&harness, size);
+    let (_, row_rect) = visible_picker_and_row(&harness, "median_house_value", colour_cell, bounds);
 
     click_at(&mut harness, row_rect.center());
 
     assert_eq!(
         colour_binding(&harness),
         Binding::Column("median_house_value".to_owned()),
-        "single-clicking a column in the fallback card applied it to the chart's colour channel"
+        "single-clicking a column in the card applied it to the chart's colour channel"
     );
+}
+
+#[test]
+fn a_cell_with_room_under_it_hangs_its_card_below() {
+    let bounds = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1440.0, 870.0));
+    let cell = egui::Rect::from_min_size(egui::pos2(400.0, 120.0), egui::vec2(160.0, 28.0));
+    let placed = card_placement(cell, bounds);
+    assert_eq!(placed.pivot, egui::Align2::LEFT_TOP);
+    assert_eq!(placed.at, cell.left_bottom());
+    assert!(placed.room >= CARD_MIN_LIST_HEIGHT);
+    assert!(cell.bottom() + placed.room < bounds.bottom());
+}
+
+#[test]
+fn a_cell_low_in_the_window_stands_its_card_on_its_top_edge() {
+    let bounds = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1440.0, 870.0));
+    let cell = egui::Rect::from_min_size(egui::pos2(400.0, 780.0), egui::vec2(160.0, 28.0));
+    let placed = card_placement(cell, bounds);
+    assert_eq!(
+        placed.pivot,
+        egui::Align2::LEFT_BOTTOM,
+        "62 points under the cell is less than the list's floor, so the card stands on it"
+    );
+    assert_eq!(placed.at, cell.left_top());
+    assert!(placed.room >= CARD_MIN_LIST_HEIGHT);
+    assert!(cell.top() - placed.room > bounds.top());
+}
+
+#[test]
+fn a_cell_with_room_on_neither_side_is_covered_and_one_at_the_edge_is_kept_inside() {
+    // 300 points of window, the cell in its middle: under 180 on either side.
+    let bounds = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(600.0, 300.0));
+    let cell = egui::Rect::from_min_size(egui::pos2(560.0, 136.0), egui::vec2(160.0, 28.0));
+    let placed = card_placement(cell, bounds);
+    assert_eq!(placed.pivot, egui::Align2::LEFT_BOTTOM);
+    assert!(
+        (placed.room - CARD_MIN_LIST_HEIGHT).abs() < 0.01,
+        "the list gets its floor where the window holds it: {}",
+        placed.room
+    );
+    assert!(placed.at.y <= bounds.bottom());
+    assert!(placed.at.y - placed.room >= bounds.top());
+    assert!(
+        placed.at.x + CARD_WIDTH <= bounds.right() + 0.01,
+        "a cell at the window's right edge keeps its card inside: {}",
+        placed.at.x
+    );
+
+    // A window shorter than the floor gives what it has and no more.
+    let squat = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(600.0, 120.0));
+    let low = egui::Rect::from_min_size(egui::pos2(40.0, 60.0), egui::vec2(160.0, 28.0));
+    let placed = card_placement(low, squat);
+    assert!(placed.room <= squat.height());
+    assert!(placed.room > 0.0);
 }

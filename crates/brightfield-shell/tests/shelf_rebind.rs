@@ -21,7 +21,6 @@ use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::LegendSpec;
 use brightfield_shell::pipeline::PlotHandle;
-use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::shelf::Binding;
 use brightfield_shell::shelf_edit::put_colour;
 use brightfield_shell::startup::default_layout;
@@ -274,13 +273,16 @@ impl Window {
             })
     }
 
-    /// The Outline's row for `column` in the open list, as the frame drew it.
+    /// The card's row for `column` in the open list, as the frame drew it.
     fn list_row(&self, column: &str) -> egui::Rect {
         self.app
-            .spine_rows()
+            .shelf_card_drawn()
+            .expect("the open cell hung its list as a card")
+            .list
+            .rows
             .iter()
-            .find(|r| r.role == SpineRole::Column && r.label == column)
-            .unwrap_or_else(|| panic!("the Outline's list drew no row for {column}"))
+            .find(|r| r.column == column)
+            .unwrap_or_else(|| panic!("the card drew no row for {column}"))
             .rect
     }
 

@@ -1,5 +1,5 @@
-//! The navigator rail's Protocol spine, outline, places strip, thin spine,
-//! the shelf's column picker under the spine, and join curves.
+//! The navigator rail's Protocol spine, outline, places strip, thin spine
+//! and join curves.
 
 use brightfield_keys::BindingContext;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind};
@@ -7,7 +7,6 @@ use brightfield_workbench::{chrome, EmptyState, Item, ItemCtx, ItemId, Subject};
 use meridian_design::{control, semantic, spacing};
 
 use crate::design::Mode;
-use crate::shelf::ListReport;
 use crate::spine::SpineState;
 use crate::text_ink;
 
@@ -66,8 +65,6 @@ impl Item<ProtocolDoc> for OutlinePane {
             doc.spine_curves.clear();
             doc.new_chart_chip = None;
             doc.thin_marks.clear();
-            doc.shelf_list_viewport = None;
-            doc.shelf_list_needs_card = false;
             let overridden = doc.spine_override.clone();
             if let Some(o) = overridden {
                 let override_hash = hash_graph(&o.graph);
@@ -246,11 +243,6 @@ impl Item<ProtocolDoc> for OutlinePane {
         let mut new_chart_picked = false;
         let mut new_chart_chip = None;
         let mut fold_family: Option<AssetId> = None;
-        // The list a shelf cell opens takes the columns' place while it is open.
-        // It is taken out of the model for the frame, because drawing it moves
-        // its cursor under a pointer moving over a row and on a click.
-        let mut list = doc.model.column_list.take();
-        let mut list_reports: Vec<ListReport> = Vec::new();
         // Whether the chip is a control here. A Protocol with no node that has
         // views — every Protocol read from a manifest — has nothing for the
         // canvas to hold but the graph, so the chip there is a readout of that
@@ -444,52 +436,11 @@ impl Item<ProtocolDoc> for OutlinePane {
                 }
             }
         };
-        let avail = ui.available_height();
-        let picker_gap = spacing::SPACE_4;
-        let picker_fits_in_rail =
-            avail >= SHELF_LIST_FALLBACK_FLOOR + picker_gap + SPINE_MIN_HEIGHT_WITH_PICKER;
-        if let Some(active_list) = list.as_mut().filter(|_| picker_fits_in_rail) {
-            // Give the open shelf picker its own bounded scroll budget beneath a
-            // capped spine scroll area so a multi-step spine never pushes the
-            // picker off screen, while a short one-step spine shrinks to its own
-            // natural height and keeps the same layout.
-            let list_budget = (avail * 0.62)
-                .max(SHELF_LIST_MIN_HEIGHT)
-                .min(avail - picker_gap - SPINE_MIN_HEIGHT_WITH_PICKER);
-            let spine_cap = (avail - picker_gap - list_budget).max(SPINE_MIN_HEIGHT_WITH_PICKER);
-            egui::ScrollArea::vertical()
-                .id_salt("outline-spine-with-picker")
-                .max_height(spine_cap)
-                .min_scrolled_height(0.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    draw_spine(ui, &mut drawn);
-                });
-            ui.add_space(picker_gap);
-            let picker_viewport = ui.available_rect_before_wrap().intersect(ui.clip_rect());
-            doc.shelf_list_viewport = Some(picker_viewport);
-            doc.shelf_list_needs_card = false;
-            let shown = egui::ScrollArea::vertical()
-                .id_salt("outline-shelf-list")
-                .auto_shrink([false, false])
-                .show(ui, |ui| active_list.show(ui, cx.mode))
-                .inner;
-            drawn.extend(list_records(&shown));
-            list_reports = shown.reports;
-        } else {
-            doc.shelf_list_viewport = None;
-            doc.shelf_list_needs_card = list.is_some();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    draw_spine(ui, &mut drawn);
-                });
-        }
-        doc.model.column_list = list;
-        if !list_reports.is_empty() {
-            doc.model.list_reports.extend(list_reports);
-            cx.request_repaint();
-        }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                draw_spine(ui, &mut drawn);
+            });
         doc.spine_drawn = drawn;
         doc.spine_curves = curves;
         if row_clicked {
@@ -598,19 +549,6 @@ pub fn places_ui(ui: &mut egui::Ui, places: &[PlaceTab]) -> (Vec<PlaceDrawn>, Op
 /// The most of the spine pane's height the open places take before they
 /// scroll in their own area: a third, so the spine keeps the rest.
 pub const PLACES_MAX_SHARE: f32 = 1.0 / 3.0;
-
-/// Target minimum visible height reserved for the active shelf picker in the
-/// left rail so its heading, tab strip, query line, clickable rows, and key
-/// hints stay visible beneath a multi-step spine without scrolling.
-pub const SHELF_LIST_MIN_HEIGHT: f32 = 240.0;
-
-/// Hard visibility floor below which the left rail cannot host the active
-/// shelf picker alongside the spine, falling back to the floating shelf card.
-pub const SHELF_LIST_FALLBACK_FLOOR: f32 = 160.0;
-
-/// Minimum vertical height kept for the spine above an open shelf picker so
-/// the top rows stay visible and scrollable.
-const SPINE_MIN_HEIGHT_WITH_PICKER: f32 = 72.0;
 
 /// Where an open place was drawn, as a test reads it.
 #[derive(Clone, Debug, PartialEq)]
@@ -810,55 +748,6 @@ pub(crate) fn spine_list_ui(
     }
 }
 
-/// The rows of a drawn column list as the pane records them: the heading as a
-/// caption and each column as a column row, the one under the cursor washed.
-fn list_records(shown: &crate::shelf::ListDrawn) -> Vec<SpineRowDrawn> {
-    let heading = SpineRowDrawn {
-        label: shown.heading_text.clone(),
-        kind: String::new(),
-        depth: 0,
-        marker: SpineMarker::None,
-        mark: None,
-        duration: None,
-        fold_rect: None,
-        flag: None,
-        role: SpineRole::Caption,
-        rect: shown.heading,
-        name_rect: shown.heading_name,
-        kind_rect: None,
-        rug: None,
-        on_canvas: None,
-        washed: false,
-        chip: None,
-        control: false,
-        struck: false,
-        muted: false,
-    };
-    std::iter::once(heading)
-        .chain(shown.rows.iter().map(|row| SpineRowDrawn {
-            label: row.column.clone(),
-            kind: row.kind.clone().unwrap_or_default(),
-            depth: 1,
-            marker: SpineMarker::None,
-            mark: None,
-            duration: None,
-            fold_rect: None,
-            flag: None,
-            role: SpineRole::Column,
-            rect: row.rect,
-            name_rect: row.name_rect,
-            kind_rect: row.kind_rect,
-            rug: row.rug.clone(),
-            on_canvas: None,
-            washed: row.bar.is_some(),
-            chip: None,
-            control: true,
-            struck: false,
-            muted: false,
-        }))
-        .collect()
-}
-
 /// A **caption row**: one dense row naming the band under it, in the mono face
 /// at the reduced size the chrome uses for a readout rather than a label.
 ///
@@ -904,7 +793,6 @@ fn caption_row(ui: &mut egui::Ui, text: &str, mode: Mode) -> SpineRowDrawn {
         rect,
         name_rect,
         kind_rect: None,
-        rug: None,
         on_canvas: None,
         washed: false,
         chip: None,
@@ -1023,7 +911,6 @@ fn spine_head_row(
             rect,
             name_rect,
             kind_rect: None,
-            rug: None,
             on_canvas,
             washed: false,
             chip: Some(GraphChipDrawn {
@@ -1294,7 +1181,6 @@ fn spine_row(
             rect,
             name_rect,
             kind_rect: None,
-            rug: None,
             on_canvas: on_canvas.then_some(rect),
             washed: row.selected,
             chip: None,
@@ -1774,7 +1660,6 @@ fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, gutter: f32, mode: Mode)
         rect,
         name_rect: ends.leading,
         kind_rect: Some(ends.trailing),
-        rug: None,
         on_canvas: None,
         washed: false,
         chip: None,
