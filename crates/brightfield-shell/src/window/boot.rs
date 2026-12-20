@@ -1210,12 +1210,21 @@ impl Boot {
     pub(super) fn read_saved_chart_tried(
         opened: &mut crate::data_file::OpenedFile,
     ) -> Result<bool, (std::path::PathBuf, String)> {
-        // Where Save writes, then where a Protocol saved before it did kept the chart.
+        Self::read_saved_chart_tried_with_fallbacks(opened, &[])
+    }
+
+    pub(super) fn read_saved_chart_tried_with_fallbacks(
+        opened: &mut crate::data_file::OpenedFile,
+        fallbacks: &[std::path::PathBuf],
+    ) -> Result<bool, (std::path::PathBuf, String)> {
+        // Where Save writes, then where a Protocol saved before it did kept the chart,
+        // then any caller-supplied legacy fallbacks (such as `dashboards/joins/<rel>.yaml`).
         let chart = [
             opened.protocol.chart_file(),
             opened.protocol.older_chart_file(),
         ]
         .into_iter()
+        .chain(fallbacks.iter().cloned())
         .find(|path| path.is_file());
         if let Some(chart) = chart {
             // Absolute, as Save names the file it wrote: the chart document's
@@ -1899,6 +1908,43 @@ fn load_saved_chart(
     };
     let mut parsed = brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
         .map_err(|e| format!("parse error: {e}"))?;
+    // A saved dashboard that layers marks from another table of the Protocol
+    // reads that table by name without a `data:` path on disk; bind any such
+    // table from the Protocol's last run so reopening draws every layer.
+    let extra_tables: Vec<String> = crate::protocol_panels::protocol_tables(&resolved.text)
+        .into_iter()
+        .filter(|name| {
+            !parsed
+                .spec
+                .data
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(name))
+        })
+        .collect();
+    if !extra_tables.is_empty() {
+        if let Some(proto_dir) = charts.parent() {
+            let into = proto_dir
+                .join(crate::model_inspector::GRID_DIR)
+                .join("chart-rows");
+            if std::fs::create_dir_all(&into).is_ok() {
+                if let Ok(crate::node_rows::NodeRows::Ready { tables, .. }) =
+                    crate::node_rows::rows_from_run_verbatim(proto_dir, &extra_tables, &into, false)
+                {
+                    for (name, path) in tables {
+                        parsed.spec.data.insert(
+                            name,
+                            brightfield_spec::ast::DataSource {
+                                kind: brightfield_spec::ast::DataSourceKind::File(
+                                    path.to_string_lossy().into_owned(),
+                                ),
+                                extras: Default::default(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
     parsed.base_dir = chart.parent().map(std::path::Path::to_path_buf);
     let base = saved_chart_base(&parsed.spec, data);
     let name = chart.file_name().map_or_else(
@@ -1922,7 +1968,7 @@ fn load_saved_chart(
         );
     }
     let mut live = loaded.sampled();
-    live.set_names_charts(resolved.names_charts);
+    live.set_named_chart_paths(resolved.named_chart_paths);
     let composed = live.present()?;
     // The command line's copy of the diagnostics the window raises as banners,
     // as the chart route prints them.

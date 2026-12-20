@@ -49,11 +49,7 @@ pub fn checked_name(
     }
     // A table's own dashboard is saved under its name made a file name, so
     // that is the name compared.
-    if kind == DraftKind::Dashboard
-        && tables
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(&name) || filename_slug(t).eq_ignore_ascii_case(&name))
-    {
+    if kind == DraftKind::Dashboard && crate::dashboard_place::is_a_tables_own(&name, tables) {
         return Err(format!(
             "{name} is the name of a table, whose own dashboard it would be read as: choose \
              another name."

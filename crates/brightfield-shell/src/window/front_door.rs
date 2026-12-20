@@ -771,9 +771,16 @@ impl MeridianApp {
             ctx.request_repaint();
             return;
         }
+        let canonical = dir.canonicalize().ok();
         match crate::rename::rename_with(&dir, name, &crate::rename::FolderOps::system()) {
             Ok(moved) => {
                 self.layout.live_mut().repoint(&dir, &moved.to);
+                let mut from_dirs: Vec<&std::path::Path> = vec![dir.as_path()];
+                if let Some(canonical) = canonical.as_deref().filter(|c| *c != dir.as_path()) {
+                    self.layout.live_mut().repoint(canonical, &moved.to);
+                    from_dirs.push(canonical);
+                }
+                self.repoint_protocol_secret_bindings(&from_dirs, &moved.to);
                 // The tree names the folder by its old name until it is read again.
                 self.forget_door_listing();
                 self.notifications

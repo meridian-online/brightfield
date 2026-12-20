@@ -48,6 +48,24 @@ use crate::extensions_ensure::run_inside_gate_with_ensure;
 use crate::operation::StepRequest;
 use crate::typed_sql::TypedSource;
 
+/// Additional join-workbench inputs passed to [`DraftReads::edit_with_join`]
+/// for a live `join-tables` draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinDraftRead {
+    /// Join profile request evaluated on the open `WarmPreview` connection.
+    pub profile_req: brightfield_engine::join_profile::JoinProfileRequest,
+    /// Optional CTAS SQL replacing `arc`'s generated join model while pre-join
+    /// key cleaning is active on the draft.
+    pub override_sql: Option<String>,
+    /// Optional ephemeral `WHERE` predicate for an active
+    /// `TabMode::SurvivingSlice` tab, applied to preview rows without altering
+    /// `DraftAnswer::model`.
+    pub slice_where: Option<String>,
+    /// Optional read-only diagnostic sub-grid query evaluated when a
+    /// `TabMode::ReadOnlySubGrid` tab is active.
+    pub subgrid_sql: Option<String>,
+}
+
 /// What a read of a draft answered.
 #[derive(Clone, Debug)]
 pub struct DraftAnswer {
@@ -69,6 +87,12 @@ pub struct DraftAnswer {
     /// large to preview, the read ran past its deadline, or the draft reads a
     /// file, whose rows are read once it is kept.
     pub unread: Option<String>,
+    /// Live join quality profile computed on the warm connection for a
+    /// `join-tables` draft, when available.
+    pub join_profile: Option<brightfield_engine::join_profile::JoinProfile>,
+    /// Read-only diagnostic sub-grid page computed on the warm connection when
+    /// a `TabMode::ReadOnlySubGrid` tab is active on a `join-tables` draft.
+    pub join_subgrid: Option<GridPage>,
 }
 
 /// One request sent to the worker.
@@ -77,6 +101,7 @@ struct Ask {
     name: String,
     request: StepRequest,
     prelude: Option<String>,
+    join: Option<JoinDraftRead>,
     stop: PreviewStop,
 }
 
@@ -90,6 +115,16 @@ enum WorkerMsg {
     Answer(u64, Result<Box<DraftAnswer>, String>),
 }
 
+/// The newest draft request sent to the worker, kept so unchanged frames skip
+/// re-running it.
+type AskedDraft = (
+    String,
+    StepRequest,
+    Option<String>,
+    Option<JoinDraftRead>,
+    PreviewStop,
+);
+
 /// **The reads of one draft**, from its start to its being kept or dropped.
 /// Dropping it ends the worker and closes the preview connection.
 pub struct DraftReads {
@@ -97,9 +132,9 @@ pub struct DraftReads {
     told: Receiver<WorkerMsg>,
     /// The number of the newest request sent; 0 before the first.
     newest: u64,
-    /// The newest request sent, with its name, optional prelude SQL, and the
-    /// switch that stops it.
-    asked: Option<(String, StepRequest, Option<String>, PreviewStop)>,
+    /// The newest request sent, with its name, optional prelude SQL, optional
+    /// join profile inputs, and the switch that stops it.
+    asked: Option<AskedDraft>,
     current: Option<DraftAnswer>,
     shown: Option<DraftAnswer>,
     refusal: Option<String>,
@@ -370,8 +405,24 @@ impl DraftReads {
     /// ahead of arc's model on the warm connection (used by `patch-rows` to
     /// materialise staged grid edits without writing to disk).
     pub fn edit_with_prelude(&mut self, name: &str, request: StepRequest, prelude: Option<String>) {
-        if let Some((last_name, last, last_prelude, stop)) = &self.asked {
-            if last_name == name && *last == request && *last_prelude == prelude {
+        self.edit_with_join(name, request, prelude, None);
+    }
+
+    /// [`Self::edit_with_prelude`], additionally carrying live join profile /
+    /// diagnostic sub-grid parameters for `join-tables` drafts.
+    pub fn edit_with_join(
+        &mut self,
+        name: &str,
+        request: StepRequest,
+        prelude: Option<String>,
+        join: Option<JoinDraftRead>,
+    ) {
+        if let Some((last_name, last, last_prelude, last_join, stop)) = &self.asked {
+            if last_name == name
+                && *last == request
+                && *last_prelude == prelude
+                && *last_join == join
+            {
                 return;
             }
             stop.stop();
@@ -385,6 +436,7 @@ impl DraftReads {
             name.to_string(),
             request.clone(),
             prelude.clone(),
+            join.clone(),
             stop.clone(),
         ));
         // A worker that has gone leaves the request unanswered, which the
@@ -395,6 +447,7 @@ impl DraftReads {
                 name: name.to_string(),
                 request,
                 prelude,
+                join,
                 stop,
             });
         }
@@ -503,7 +556,7 @@ impl DraftReads {
     /// for it.
     pub(crate) fn stop(&mut self) {
         self.over.stop();
-        if let Some((_, _, _, stop)) = &self.asked {
+        if let Some((_, _, _, _, stop)) = &self.asked {
             stop.stop();
         }
         self.asks.take();
@@ -617,9 +670,17 @@ fn read(
                 .to_string(),
         ));
     };
-    let model = match draft_model(runner, &ask.name, &ask.request) {
-        Ok(model) => model,
-        Err(why) => return Some(Err(why)),
+    let model = if let Some(custom_sql) = ask.join.as_ref().and_then(|j| j.override_sql.as_ref()) {
+        DraftModel {
+            model: custom_sql.clone(),
+            notes: Vec::new(),
+            extensions: Vec::new(),
+        }
+    } else {
+        match draft_model(runner, &ask.name, &ask.request) {
+            Ok(model) => model,
+            Err(why) => return Some(Err(why)),
+        }
     };
     if is_stopped() {
         return None;
@@ -634,6 +695,8 @@ fn read(
             rows_in,
             missing,
             unread,
+            join_profile: None,
+            join_subgrid: None,
         })))
     };
     let empty = || GridPage {
@@ -894,7 +957,17 @@ fn read(
         Warm::Refused(why) => return Some(Err(why.clone())),
         Warm::Closed => return None,
     };
-    let op = PreviewOp::Model(draft_sql);
+    let preview_sql = match ask
+        .join
+        .as_ref()
+        .and_then(|j| j.slice_where.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(pred) => wrap_ctas_with_ephemeral_where(&draft_sql, pred).unwrap_or(draft_sql),
+        None => draft_sql,
+    };
+    let op = PreviewOp::Model(preview_sql);
     let read_result = hooks.read_inside_until(is_stopped, || {
         warm.read(
             &ask.name,
@@ -904,14 +977,84 @@ fn read(
             &ask.stop,
         )
     })?;
-    match read_result {
-        Ok(page) => answer_page(page),
-        Err(PreviewRefusal::Superseded) => None,
+    let mut out = match read_result {
+        Ok(page) => answer_page(page)?,
+        Err(PreviewRefusal::Superseded) => return None,
         Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
-            answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))
+            answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))?
         }
-        Err(why) => Some(Err(why.to_string())),
+        Err(why) => return Some(Err(why.to_string())),
+    };
+    if let (Ok(ref mut ans), Some(join)) = (&mut out, &ask.join) {
+        ans.join_profile = hooks
+            .read_inside_until(is_stopped, || {
+                warm.compute_join_profile(&join.profile_req, &ask.stop)
+            })?
+            .ok();
+        if let Some(sub_sql) = join.subgrid_sql.as_ref() {
+            let ctas = format!("CREATE OR REPLACE TABLE \"__bf_subgrid\" AS {sub_sql}");
+            let sub_op = PreviewOp::Model(ctas);
+            ans.join_subgrid = match hooks.read_inside_until(is_stopped, || {
+                warm.read("__bf_subgrid", None, &sub_op, PREVIEW_ROWS, &ask.stop)
+            })? {
+                Ok(sub_page) if !sub_page.batches.is_empty() => Some(crate::data_grid::page_of(
+                    &sub_page.batches,
+                    &crate::data_grid::Shown::new(),
+                )),
+                Ok(_) => warm
+                    .describe_sql_columns(sub_sql)
+                    .ok()
+                    .map(|cols| GridPage {
+                        window: 0..0,
+                        columns: cols
+                            .into_iter()
+                            .map(|(name, storage)| crate::data_grid::GridColumn {
+                                name,
+                                numeric: false,
+                                unit: None,
+                                storage: Some(storage),
+                            })
+                            .collect(),
+                        rows: Vec::new(),
+                    }),
+                Err(_) => None,
+            };
+        }
     }
+    Some(out)
+}
+
+/// Wrap the final `CREATE OR REPLACE TABLE ... AS <select>` in `sql` with an
+/// outer `SELECT * FROM (<select>) AS __bf_slice WHERE (<pred>)` so preview
+/// pages reflect an ephemeral surviving-output diagnostic slice without
+/// modifying `DraftAnswer::model`.
+fn wrap_ctas_with_ephemeral_where(sql: &str, pred: &str) -> Option<String> {
+    let mut last_ctas_end = None;
+    let mut offset = 0usize;
+    for line in sql.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+        let trimmed = line.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        if !upper.starts_with("CREATE OR REPLACE TABLE ") {
+            continue;
+        }
+        if upper.ends_with(" AS") {
+            last_ctas_end = Some(offset);
+        } else if let Some(as_pos) = upper.find(" AS ") {
+            let lead_ws = line.len() - line.trim_start().len();
+            last_ctas_end = Some(line_start + lead_ws + as_pos + 4);
+        }
+    }
+    let body_start = last_ctas_end?;
+    let head = &sql[..body_start];
+    let body = sql[body_start..].trim().trim_end_matches(';').trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{head}SELECT * FROM ({body}) AS __bf_slice WHERE ({pred});\n"
+    ))
 }
 
 #[cfg(test)]

@@ -994,6 +994,12 @@ impl ProtocolModel {
         std::borrow::Cow::Owned(collapse_families_except(&self.graph_full, &open))
     }
 
+    /// Replace the cached join quality warning marks shown on committed join
+    /// Spine rows.
+    pub fn set_join_warnings(&mut self, warnings: BTreeMap<StepId, String>) {
+        self.join_warnings = warnings;
+    }
+
     /// The families the spine lists unfolded, by their tiles' ids.
     #[must_use]
     pub fn spine_expanded(&self) -> &BTreeSet<AssetId> {
@@ -1108,6 +1114,11 @@ impl ProtocolModel {
             .get(step)
             .map(|marks| marks.iter().map(StepMark::words).collect())
             .unwrap_or_default();
+        if let Some(warning) = self.join_warnings.get(step) {
+            if !step_row.marks.contains(warning) {
+                step_row.marks.push(warning.clone());
+            }
+        }
         // A step named as the table it makes is drawn by its kind, so the two
         // rows do not read as one name listed twice.
         let names_its_table = graph

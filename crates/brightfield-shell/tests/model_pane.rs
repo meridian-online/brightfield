@@ -266,17 +266,31 @@ fn the_lists_gutter_routes_each_join_between_its_two_rows() {
     assert_eq!(routed, expected, "one connector per placed join");
     assert!(!routed.is_empty());
 
-    // The review queue comes first.
+    // The Joins (N) section comes first, followed by Tables (N).
+    let join_count = model.relationships.len();
+    assert_eq!(
+        drawn.list_sections,
+        vec![
+            format!("Joins ({join_count})"),
+            format!("Tables ({})", model.datasets.len()),
+        ]
+    );
     let possible = model
         .relationships
         .iter()
         .filter(|r| expected.contains(&r.name.as_str()))
-        .filter(|r| r.meta.grade == brightfield_ossie::Grade::Possible)
+        .filter(|r| brightfield_ossie::is_proposal(r))
         .count();
     assert!(possible > 0, "the fixture has a possible join to review");
-    for line in &drawn.body[..possible] {
-        assert!(line.starts_with("Possible join "), "{line}");
-    }
+    assert_eq!(
+        drawn.body[..join_count]
+            .iter()
+            .filter(|line| line.contains(" · possible"))
+            .count(),
+        possible,
+        "{:?}",
+        &drawn.body[..join_count]
+    );
 
     let table_of = |row: usize| drawn.body[row].split(" · ").nth(1).map(str::to_string);
     for r in &drawn.routes {
@@ -666,5 +680,490 @@ custom_extensions:
             .iter()
             .map(|r| &r.name)
             .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn model_header_draws_add_join_and_rediscover_and_dims_add_join_below_two_tables() {
+    let mut win = Window::over_fixture();
+    for view in [ModelView::Diagram, ModelView::List] {
+        win.app.model_pane_mut().unwrap().view = view;
+        win.frame(Vec::new());
+        let buttons = &win.pane().drawn().header_buttons;
+        let add = buttons
+            .iter()
+            .find(|b| b.label == "+ Add join")
+            .unwrap_or_else(|| panic!("+ Add join missing in {view:?}: {buttons:?}"));
+        assert!(!add.dimmed, "+ Add join is active with 3 tables");
+        assert_eq!(add.tooltip, None);
+        let rediscover = buttons
+            .iter()
+            .find(|b| b.label == "Rediscover")
+            .unwrap_or_else(|| panic!("Rediscover missing in {view:?}: {buttons:?}"));
+        assert!(!rediscover.dimmed);
+    }
+
+    // Leave out all but one table so < 2 materialised tables remain.
+    {
+        let pane = win.app.model_pane_mut().unwrap();
+        pane.view = ModelView::Diagram;
+        for d in pane.model.datasets.iter_mut().skip(1) {
+            d.meta.excluded = true;
+        }
+    }
+    win.frame(Vec::new());
+    let add = win
+        .pane()
+        .drawn()
+        .header_buttons
+        .iter()
+        .find(|b| b.label == "+ Add join")
+        .expect("+ Add join stays visible when dimmed")
+        .clone();
+    assert!(add.dimmed, "+ Add join is dimmed with < 2 tables");
+    assert_eq!(
+        add.tooltip.as_deref(),
+        Some("Add join needs at least two tables.")
+    );
+    // Clicking the dimmed button still delivers the refusal message instead of swallowing clicks.
+    win.click(add.rect.center());
+    assert_eq!(
+        win.pane().status(),
+        Some("Add join needs at least two tables.")
+    );
+}
+
+#[test]
+fn list_view_draws_joins_above_tables_with_inline_actions() {
+    let mut pane = retail_list();
+    let drawn = pane.drawn().clone();
+    assert_eq!(
+        drawn.list_sections,
+        vec![
+            format!("Joins ({})", pane.model.relationships.len()),
+            format!("Tables ({})", pane.model.datasets.len()),
+        ]
+    );
+    // Join rows carry inline Materialise step -> / Edit / Keep (for proposals) / Drop buttons.
+    let proposal = pane
+        .model
+        .relationships
+        .iter()
+        .find(|r| brightfield_ossie::is_proposal(r))
+        .expect("retail fixture has a proposal")
+        .name
+        .clone();
+    let likely = pane
+        .model
+        .relationships
+        .iter()
+        .find(|r| !brightfield_ossie::is_proposal(r))
+        .expect("retail fixture has a likely join")
+        .name
+        .clone();
+    let proposal_actions = drawn
+        .list_actions
+        .iter()
+        .find(|a| {
+            a.subject == brightfield_render::model_scene::Selection::Relationship(proposal.clone())
+        })
+        .expect("proposal join row has inline actions");
+    let proposal_labels: Vec<&str> = proposal_actions
+        .buttons
+        .iter()
+        .map(|(l, _)| l.as_str())
+        .collect();
+    assert_eq!(
+        proposal_labels,
+        vec!["Materialise step \u{2192}", "Edit", "Keep", "Drop"]
+    );
+    let likely_actions = drawn
+        .list_actions
+        .iter()
+        .find(|a| {
+            a.subject == brightfield_render::model_scene::Selection::Relationship(likely.clone())
+        })
+        .expect("likely join row has inline actions");
+    let likely_labels: Vec<&str> = likely_actions
+        .buttons
+        .iter()
+        .map(|(l, _)| l.as_str())
+        .collect();
+    assert_eq!(
+        likely_labels,
+        vec!["Materialise step \u{2192}", "Edit", "Drop"]
+    );
+
+    // When a join carries a materialised step, its button switches to Open step.
+    pane.model
+        .relationships
+        .iter_mut()
+        .find(|r| r.name == likely)
+        .unwrap()
+        .meta
+        .materialised_step = Some("transactions_joined_customers".into());
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 800.0),
+        )),
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(raw, |ui| pane.ui(ui, Mode::Light));
+    let materialised_actions = pane
+        .drawn()
+        .list_actions
+        .iter()
+        .find(|a| {
+            a.subject == brightfield_render::model_scene::Selection::Relationship(likely.clone())
+        })
+        .expect("materialised join row has inline actions");
+    assert_eq!(materialised_actions.buttons[0].0, "Open step");
+
+    // Materialised tables carry + Join and Open grid buttons.
+    let table_actions = pane
+        .drawn()
+        .list_actions
+        .iter()
+        .find(|a| {
+            a.subject == brightfield_render::model_scene::Selection::Dataset("transactions".into())
+        })
+        .expect("transactions row has inline actions");
+    let table_labels: Vec<&str> = table_actions
+        .buttons
+        .iter()
+        .map(|(l, _)| l.as_str())
+        .collect();
+    assert_eq!(table_labels, vec!["+ Join", "Open grid"]);
+}
+
+#[test]
+fn dragging_column_port_to_column_adds_join_and_selects_it() {
+    use brightfield_render::model_scene::{card_port_point, PortSide, Selection};
+
+    let mut win = Window::over_fixture();
+    win.frame(Vec::new());
+    let diagram = win.pane().drawn().diagram.expect("diagram laid out");
+    // Pick two cards with preview columns and no existing join between these exact columns.
+    let cards = win.pane().layout().cards.clone();
+    assert!(cards.len() >= 2, "fixture has at least 2 cards");
+    let from_card = &cards[0];
+    let to_card = &cards[1];
+    let from_col = from_card.columns[0].name.clone();
+    let to_col = to_card.columns[0].name.clone();
+    // Ensure this exact pair is not already a relationship so Edit::AddJoin creates a new one.
+    if win.pane().model.relationships.iter().any(|r| {
+        r.from == from_card.dataset
+            && r.to == to_card.dataset
+            && r.from_columns == vec![from_col.clone()]
+            && r.to_columns == vec![to_col.clone()]
+    }) {
+        let rel_name = win
+            .pane()
+            .model
+            .relationships
+            .iter()
+            .find(|r| r.from == from_card.dataset && r.to == to_card.dataset)
+            .unwrap()
+            .name
+            .clone();
+        win.app.perform_model_action(
+            &win.ctx,
+            brightfield_shell::model_inspector::ModelAction::Drop(rel_name),
+        );
+        win.frame(Vec::new());
+    }
+    let from_card = win
+        .pane()
+        .layout()
+        .cards
+        .iter()
+        .find(|c| c.dataset == from_card.dataset)
+        .unwrap()
+        .clone();
+    let to_card = win
+        .pane()
+        .layout()
+        .cards
+        .iter()
+        .find(|c| c.dataset == to_card.dataset)
+        .unwrap()
+        .clone();
+
+    let (fx, fy) = card_port_point(&from_card, Some(&from_col), PortSide::Right);
+    let from_col_mid =
+        diagram.min + egui::vec2((from_card.x + from_card.width / 2.0) as f32, fy as f32);
+    let from_port = diagram.min + egui::vec2(fx as f32, fy as f32);
+    let (_, ty) = card_port_point(&to_card, Some(&to_col), PortSide::Left);
+    let to_col_mid = diagram.min + egui::vec2((to_card.x + to_card.width / 2.0) as f32, ty as f32);
+
+    // Hover the source column so its `+` port becomes visible, then press and drag from the port.
+    win.frame(vec![egui::Event::PointerMoved(from_col_mid)]);
+    win.frame(vec![
+        egui::Event::PointerMoved(from_port),
+        button(from_port, true),
+    ]);
+    let mid = from_port + (to_col_mid - from_port) / 2.0;
+    win.frame(vec![egui::Event::PointerMoved(mid)]);
+    win.frame(vec![egui::Event::PointerMoved(to_col_mid)]);
+    win.frame(vec![button(to_col_mid, false)]);
+    win.frame(Vec::new());
+
+    let added = win
+        .pane()
+        .model
+        .relationships
+        .iter()
+        .find(|r| {
+            r.from == from_card.dataset
+                && r.to == to_card.dataset
+                && r.from_columns == vec![from_col.clone()]
+                && r.to_columns == vec![to_col.clone()]
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "expected new join {}.{} -> {}.{}, got {:?}",
+                from_card.dataset,
+                from_col,
+                to_card.dataset,
+                to_col,
+                win.pane().model.relationships
+            )
+        });
+    assert_eq!(
+        win.pane().focus.selected,
+        Some(Selection::Relationship(added.name.clone())),
+        "new join is immediately selected"
+    );
+}
+
+#[test]
+fn opening_model_view_and_returning_from_grid_activates_model_stage_tab() {
+    use brightfield_keys::ribbon::Stage;
+    use brightfield_render::model_scene::Selection;
+    use brightfield_shell::ribbon::RibbonPick;
+
+    let mut win = Window::over_fixture();
+    assert_eq!(
+        win.app.ribbon().selected,
+        RibbonPick::Stage(Stage::Model),
+        "opening Model view selects the Model stage tab"
+    );
+
+    // Open a table in the grid, switch the ribbon to Shape, then return to Model view.
+    let first = win.pane().model.datasets[0].name.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&win.ctx, &Selection::Dataset(first)));
+    win.frame(Vec::new());
+    let shape_tab = win
+        .app
+        .ribbon_tab_rects()
+        .iter()
+        .find(|(pick, _)| *pick == RibbonPick::Stage(Stage::Shape))
+        .expect("Shape ribbon tab drawn")
+        .1;
+    win.click(shape_tab.center());
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Shape));
+
+    assert!(win.app.back_to_model());
+    win.frame(Vec::new());
+    assert_eq!(
+        win.app.ribbon().selected,
+        RibbonPick::Stage(Stage::Model),
+        "returning to Model view activates the Model stage tab"
+    );
+}
+
+#[test]
+fn sample_best_join_keys_prefers_overlapping_key_over_same_name_trap() {
+    let dir = scratch().join(format!("sample-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "name: sample_keys_trap_test\nsteps: []\n",
+    )
+    .unwrap();
+    let db_path = arc::spec::protocol_db_path(&dir).expect("db path");
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let _ = std::fs::remove_file(&db_path);
+    {
+        let conn = duckdb::Connection::open(&db_path).expect("open temp duckdb");
+        conn.execute_batch(
+            "CREATE TABLE orders (name VARCHAR, country_code VARCHAR);
+             INSERT INTO orders VALUES
+               ('Sydney', 'AU'), ('Melbourne', 'AU'), ('Auckland', 'NZ'), ('London', 'GB');
+             CREATE TABLE countries (name VARCHAR, iso2 VARCHAR);
+             INSERT INTO countries VALUES
+               ('Australia', 'AU'), ('New Zealand', 'NZ'), ('United Kingdom', 'GB');",
+        )
+        .expect("seed tables");
+    }
+    // Build a two-table model matching those two tables.
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../brightfield-ossie/fixtures/retail_extract/model.ossie.yaml");
+    let mut m = brightfield_ossie::read(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+    m.relationships.clear();
+    m.datasets.truncate(2);
+    m.datasets[0].name = "orders".into();
+    m.datasets[0].primary_key.clear();
+    m.datasets[0].fields.truncate(2);
+    m.datasets[0].fields[0].name = "name".into();
+    m.datasets[0].fields[0].meta.finetype = None;
+    m.datasets[0].fields[1].name = "country_code".into();
+    m.datasets[0].fields[1].meta.finetype = Some("geography.location.country_code".into());
+    m.datasets[1].name = "countries".into();
+    m.datasets[1].primary_key = vec!["iso2".into()];
+    m.datasets[1].fields.truncate(2);
+    m.datasets[1].fields[0].name = "name".into();
+    m.datasets[1].fields[0].meta.finetype = None;
+    m.datasets[1].fields[1].name = "iso2".into();
+    m.datasets[1].fields[1].meta.finetype = Some("geography.location.country_code".into());
+    std::fs::write(dir.join("model.ossie.yaml"), brightfield_ossie::write(&m)).unwrap();
+    let protocol = brightfield_shell::own_files::OwnProtocol {
+        dir: dir.clone(),
+        sources: brightfield_engine::sources::SourceSet::default(),
+        profiles: Vec::new(),
+    };
+    let mut pane = ModelPane::open(protocol, runner()).expect("open model pane");
+    assert_eq!(
+        pane.sample_best_join_keys("orders", "countries"),
+        Some(("country_code".into(), "iso2".into())),
+        "overlap-aware ranker must choose country_code = iso2 over zero-overlap name = name"
+    );
+
+    // Clicking a pinned column `+` port on `orders.name` must NOT splice `countries.iso2` from the
+    // unrelated sampled pair (`country_code`, `iso2`); it falls back cleanly to exact-name `name`.
+    use brightfield_render::model_scene::{card_port_point, PortSide};
+    use brightfield_shell::model_inspector::ModelPicker;
+
+    let ctx = egui::Context::default();
+    let step = |pane: &mut ModelPane, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| pane.ui(ui, Mode::Light));
+    };
+    step(&mut pane, Vec::new());
+    let origin = pane.drawn().diagram.expect("diagram laid out").min;
+    let orders = pane
+        .layout()
+        .cards
+        .iter()
+        .find(|c| c.dataset == "orders")
+        .expect("orders card")
+        .clone();
+
+    let (nx, ny) = card_port_point(&orders, Some("name"), PortSide::Right);
+    let name_mid = origin + egui::vec2((orders.x + orders.width / 2.0) as f32, ny as f32);
+    let name_port = origin + egui::vec2(nx as f32, ny as f32);
+    step(&mut pane, vec![egui::Event::PointerMoved(name_mid)]);
+    step(
+        &mut pane,
+        vec![
+            egui::Event::PointerMoved(name_port),
+            button(name_port, true),
+        ],
+    );
+    step(&mut pane, vec![button(name_port, false)]);
+    let Some(ModelPicker::AddJoin {
+        from,
+        to,
+        from_column,
+        to_column,
+        ..
+    }) = pane.picker().cloned()
+    else {
+        panic!("clicking orders.name port should open AddJoin picker");
+    };
+    assert_eq!(
+        (
+            from.as_str(),
+            from_column.as_str(),
+            to.as_str(),
+            to_column.as_str()
+        ),
+        ("orders", "name", "countries", "name"),
+        "pinned orders.name port must not splice unrelated sampled partner iso2"
+    );
+
+    // Conversely, clicking `orders.country_code` port matches the sampled left column and adopts `iso2`.
+    // Re-read the diagram origin after the status line appeared above the view.
+    step(&mut pane, Vec::new());
+    let origin = pane.drawn().diagram.expect("diagram laid out").min;
+    let (cx, cy) = card_port_point(&orders, Some("country_code"), PortSide::Right);
+    let code_mid = origin + egui::vec2((orders.x + orders.width / 2.0) as f32, cy as f32);
+    let code_port = origin + egui::vec2(cx as f32, cy as f32);
+    step(&mut pane, vec![egui::Event::PointerMoved(code_mid)]);
+    step(
+        &mut pane,
+        vec![
+            egui::Event::PointerMoved(code_port),
+            button(code_port, true),
+        ],
+    );
+    step(&mut pane, vec![button(code_port, false)]);
+    let Some(ModelPicker::AddJoin {
+        from_column,
+        to_column,
+        ..
+    }) = pane.picker().cloned()
+    else {
+        panic!("clicking orders.country_code port should open AddJoin picker");
+    };
+    assert_eq!(
+        (from_column.as_str(), to_column.as_str()),
+        ("country_code", "iso2"),
+        "pinned orders.country_code port adopts its matching sampled partner iso2"
+    );
+
+    // A secondary-button (right-click) drag between cards must not start a join drag wire.
+    let countries = pane
+        .layout()
+        .cards
+        .iter()
+        .find(|c| c.dataset == "countries")
+        .expect("countries card")
+        .clone();
+    pane.focus.selected = None;
+    let start = origin
+        + egui::vec2(
+            (orders.x + orders.width / 2.0) as f32,
+            (orders.y + orders.height / 2.0) as f32,
+        );
+    let end = origin
+        + egui::vec2(
+            (countries.x + countries.width / 2.0) as f32,
+            (countries.y + countries.height / 2.0) as f32,
+        );
+    let secondary = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    step(
+        &mut pane,
+        vec![egui::Event::PointerMoved(start), secondary(start, true)],
+    );
+    step(
+        &mut pane,
+        vec![egui::Event::PointerMoved(start + (end - start) / 2.0)],
+    );
+    step(&mut pane, vec![egui::Event::PointerMoved(end)]);
+    step(&mut pane, vec![secondary(end, false)]);
+    assert_eq!(
+        pane.picker(),
+        None,
+        "secondary-button drag must not open the add-join picker"
     );
 }

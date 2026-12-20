@@ -3857,14 +3857,14 @@ impl ChartDoc {
 /// whole of its page, so the table has no row past it to scroll to; a typed
 /// filter's is its first page of the `total` rows the condition keeps, which
 /// were counted off the frame, and the rows past the page draw blank.
-struct PreviewRows<'a> {
+pub(crate) struct PreviewRows<'a> {
     page: &'a GridPage,
     total: u64,
 }
 
 impl<'a> PreviewRows<'a> {
     /// The page as the whole table.
-    fn whole(page: &'a GridPage) -> Self {
+    pub(crate) fn whole(page: &'a GridPage) -> Self {
         Self {
             page,
             total: page.rows.len() as u64,
@@ -4751,8 +4751,28 @@ impl Item<ChartDoc> for DataGridItem {
             reveal: std::mem::take(&mut doc.grid_cursor_reveal),
         };
         // The view the rows are read through: the one applied, or while a
-        // field is edited, the last text of it that parsed.
-        let view = doc.grid_read_view().clone();
+        // field is edited, the last text of it that parsed, combined with any
+        // ephemeral diagnostic join slice kept outside `grid_view` and
+        // `grid_foot`.
+        let mut view = doc.grid_read_view().clone();
+        if let Some(ephemeral) = doc
+            .ephemeral_grid_condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            view.condition = Some(
+                match view
+                    .condition
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(existing) => format!("({existing}) AND ({ephemeral})"),
+                    None => ephemeral.to_string(),
+                },
+            );
+        }
         // **The row at the foot**, carved off the bottom of the pane as the
         // shelf band is carved off the head of the hero's: the table is drawn
         // in what is left.
@@ -4839,6 +4859,14 @@ impl Item<ChartDoc> for DataGridItem {
             let has_patch = doc.making().is_some_and(|m| m.patch.is_some());
             let saved_cursor = doc.grid_cursor;
             let making_snapshot = doc.making().cloned();
+            // The columns the column explorer filters carry the same wash as
+            // those the grid's `where` names.
+            let explorer_filtered: Vec<String> = doc
+                .explorer_filter()
+                .columns()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
             if let Some(coordinator) = doc.live_coordinator() {
                 let generation = coordinator.generation();
                 let instance = coordinator.serial();
@@ -4853,12 +4881,19 @@ impl Item<ChartDoc> for DataGridItem {
                     &mut self.cache,
                 );
                 names = source.columns().iter().map(|c| c.name.clone()).collect();
-                let column_roles = derive_column_roles(
+                let mut column_roles = derive_column_roles(
                     &names,
                     view.condition.as_deref(),
                     making_snapshot.as_ref(),
                     None,
                 );
+                for column in &explorer_filtered {
+                    if names.contains(column) {
+                        column_roles
+                            .entry(column.clone())
+                            .or_insert(ColumnRoleWash::Filtered);
+                    }
+                }
                 drawn = Some(draw(ui, &mut source, &column_roles));
                 if has_patch {
                     let cursor = drawn

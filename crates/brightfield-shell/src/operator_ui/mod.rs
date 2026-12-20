@@ -5,10 +5,11 @@
 //! validation (`arc::words`, `arc::spec::check_operator_with`, `arc operation
 //! describe`, `arc operator record|update`). Each built operator joins
 //! Brightfield's palette, ribbon stage tabs, and menus when its reviewed
-//! [`OperatorUi`] slot is registered in [`OPERATORS`].
-//!
-//! By default [`OPERATORS`] holds no unreviewed production slots; end-to-end
-//! tests register scoped slots on the current thread via [`with_test_slots`].
+//! [`OperatorUi`] slot is registered in [`OPERATORS`]. End-to-end tests may
+//! also register scoped slots on the current thread via [`with_test_slots`].
+
+pub mod convert_charset;
+pub mod encrypt_column;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -100,6 +101,18 @@ impl OperatorDraft {
     }
 }
 
+/// Non-secret metadata for a saved single credential offered by an operator
+/// form's secret picker (never carries a Keychain secret value).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretCandidate {
+    /// Opaque credential entry id in `credentials.json`.
+    pub id: String,
+    /// Human-readable credential label.
+    pub label: String,
+    /// Optional suggested logical environment-variable name.
+    pub suggested_env: Option<String>,
+}
+
 /// Context handed to an operator slot's optional [`OperatorUi::field_widget`]
 /// override hook.
 pub struct OperatorFieldCx<'a> {
@@ -115,8 +128,18 @@ pub struct OperatorFieldCx<'a> {
     pub protocol_dir: Option<&'a Path>,
     /// Available table names in the Protocol.
     pub tables: &'a [String],
+    /// Available column names of the active or input table.
+    pub columns: &'a [String],
     /// Available file/directory asset names in the Protocol.
     pub assets: &'a [String],
+    /// Saved single credentials from the local Credentials vault (metadata only).
+    pub secret_candidates: &'a [SecretCandidate],
+    /// Existing explicit bindings for the open Protocol (`env_var -> (entry_id, label)`).
+    pub protocol_bindings: &'a BTreeMap<String, (String, String)>,
+    /// Pending explicit secret bindings staged by this form (keyed by field name).
+    pub secret_picks: &'a mut BTreeMap<String, crate::secrets_picker::SecretPick>,
+    /// Credentials sheet action raised this frame (`New secret…`, `Manage credentials…`).
+    pub picker_action: &'a mut Option<crate::secrets_picker::PickerAction>,
     /// Set to `true` by the widget when it mutates `draft.with`.
     pub changed: bool,
     /// Active theme mode.
@@ -164,9 +187,10 @@ impl std::fmt::Debug for OperatorUi {
 pub type Slot = fn() -> Option<&'static OperatorUi>;
 
 /// Production operator slots registered in Brightfield's window.
-///
-/// Empty until individual reviewed operator slots flip on.
-pub const OPERATORS: &[(&str, Slot)] = &[];
+pub const OPERATORS: &[(&str, Slot)] = &[
+    ("convert_charset", convert_charset::slot),
+    ("encrypt_column", encrypt_column::slot),
+];
 
 thread_local! {
     static TEST_SLOTS: RefCell<Vec<&'static OperatorUi>> = const { RefCell::new(Vec::new()) };
@@ -376,17 +400,27 @@ mod tests {
     };
 
     #[test]
-    fn default_production_built_slots_are_empty() {
-        assert!(built().is_empty());
+    fn default_production_built_slots_match_registered_operators() {
+        let names: Vec<&str> = built().into_iter().map(|u| u.op_name).collect();
+        assert_eq!(names, vec!["convert_charset", "encrypt_column"]);
+        assert_eq!(
+            by_verb("op-convert-charset").map(|u| u.op_name),
+            Some("convert_charset")
+        );
+        assert_eq!(
+            by_verb("op-encrypt-column").map(|u| u.op_name),
+            Some("encrypt_column")
+        );
         assert!(by_verb("op-parquet-export").is_none());
         assert!(by_op_name("parquet_export").is_none());
     }
 
     #[test]
     fn with_test_slots_exposes_slot_and_restores_on_exit() {
+        let baseline_len = built().len();
         static SLOTS: [&OperatorUi; 1] = [&PARQUET_SLOT];
         with_test_slots(&SLOTS, || {
-            assert_eq!(built().len(), 1);
+            assert_eq!(built().len(), baseline_len + 1);
             assert_eq!(
                 by_verb("op-parquet-export").map(|u| u.op_name),
                 Some("parquet_export")
@@ -403,7 +437,8 @@ mod tests {
             assert_eq!(title("parquet_export@1"), "Export to Parquet");
             assert_eq!(title("ducklake_write"), "Ducklake write");
         });
-        assert!(built().is_empty());
+        assert_eq!(built().len(), baseline_len);
+        assert!(by_verb("op-parquet-export").is_none());
     }
 
     #[test]

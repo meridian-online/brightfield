@@ -829,11 +829,9 @@ impl MeridianApp {
     /// form, or Retype's picker.
     fn rail_still_asked(&self) -> bool {
         self.charts.doc.foot_asking().is_some()
-            || self
-                .charts
-                .doc
-                .making()
-                .is_some_and(|making| making.form().is_some())
+            || self.charts.doc.making().is_some_and(|making| {
+                making.form().is_some() && making.spec.long_name != "join-tables"
+            })
             || self.charts.doc.making_check().is_some()
             || self.charts.doc.making_by_example().is_some()
             || self.charts.doc.making_operator().is_some()
@@ -933,6 +931,14 @@ impl MeridianApp {
     pub(super) fn sync_operation(&mut self, ctx: &egui::Context) {
         use crate::operation::{DescriptionState, Descriptions};
         use crate::operation_panel::Described;
+        // Keep any open operator form's non-secret credential metadata aligned
+        // with the Credentials vault before the Inspector draws (zero Keychain
+        // value reads).
+        let vault = &self.credentials_vault;
+        if let Some(making) = self.charts.doc.making_operator_mut() {
+            let dir = making.protocol_dir.clone();
+            making.sync_vault(vault, dir.as_deref());
+        }
         let Some(hand) = self.charts.doc.operation_in_hand() else {
             // No operation is in hand, however the asking ended (Esc, Enter
             // applying a field, Keep or Cancel), so the rail goes back as it

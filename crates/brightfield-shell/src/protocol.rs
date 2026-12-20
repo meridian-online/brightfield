@@ -288,6 +288,9 @@ pub struct ProtocolModel {
     reading: Option<arc::spec::ProtocolReading>,
     /// See [`ProtocolInputs::marks`].
     marks: BTreeMap<StepId, Vec<StepMark>>,
+    /// Join quality warning marks attached to committed join steps by
+    /// `JoinProfileWorker` (unmatched rows or row multiplication).
+    join_warnings: BTreeMap<StepId, String>,
     /// See [`ProtocolInputs::folder_refused`].
     folder_refused: Option<String>,
     /// See [`ProtocolInputs::reading_refused`].
@@ -410,6 +413,7 @@ impl ProtocolModel {
             edits: inputs.edits,
             reading: inputs.reading,
             marks: inputs.marks,
+            join_warnings: BTreeMap::new(),
             folder_refused: inputs.folder_refused,
             reading_refused: inputs.reading_refused,
             typed: inputs.typed,

@@ -73,6 +73,17 @@ pub enum ModelAction {
     PickRole(String),
     /// Open the selection's rows in the grid: a table's silver rows, or a join's joined rows.
     OpenInGrid(Selection),
+    /// Materialise this join into a Protocol step, or open its existing step in the grid.
+    MaterialiseJoin(String),
+    /// Select and inspect a join's profile and settings.
+    InspectJoin(String),
+    /// Open the add-join picker from the Model header or a table row, with optional endpoints.
+    OpenAddJoin {
+        from: Option<String>,
+        to: Option<String>,
+    },
+    /// Run discovery again around the analyst's decisions.
+    Rediscover,
     /// Make one edit, as a picker answers once its choices are made.
     Edit(Edit),
 }
@@ -96,8 +107,30 @@ impl ModelAction {
             ModelAction::AddJoin(_) => "Add join\u{2026}".into(),
             ModelAction::PickRole(_) => "Change role".into(),
             ModelAction::OpenInGrid(_) => "Open in grid".into(),
+            ModelAction::MaterialiseJoin(_) => "Materialise step \u{2192}".into(),
+            ModelAction::InspectJoin(_) => "Edit".into(),
+            ModelAction::OpenAddJoin { .. } => "+ Add join".into(),
+            ModelAction::Rediscover => "Rediscover".into(),
             ModelAction::Edit(_) => "Apply".into(),
         }
+    }
+
+    /// Whether carrying out this action can open the Protocol database for
+    /// writing (via saving and running loads, rediscovering the model, or
+    /// removing recorded steps).
+    #[must_use]
+    pub const fn writes_protocol_db(&self) -> bool {
+        matches!(
+            self,
+            Self::Keep(_)
+                | Self::Drop(_)
+                | Self::ChangeRole { .. }
+                | Self::Unfold(_)
+                | Self::LeaveOut(_)
+                | Self::Include(_)
+                | Self::Rediscover
+                | Self::Edit(_)
+        )
     }
 }
 
@@ -250,7 +283,7 @@ impl ModelPicker {
 }
 
 /// `dataset`'s columns, without the lineage columns every table carries.
-fn columns(model: &Model, dataset: &str) -> Vec<String> {
+pub(crate) fn columns(model: &Model, dataset: &str) -> Vec<String> {
     model
         .datasets
         .iter()
@@ -454,6 +487,22 @@ pub fn role_picker_for(model: &Model, dataset: &str) -> Result<ModelPicker, Stri
 ///
 /// When `from` has no table of its own, or there is no other table to join it to.
 pub fn add_join_picker(model: &Model, from: &str, to: Option<&str>) -> Result<ModelPicker, String> {
+    add_join_picker_with_default(model, from, to, None)
+}
+
+/// [`add_join_picker`] with an optional overlap-ranked or pre-selected `(from_column, to_column)`
+/// pair. Any pre-selected side that is present on its table takes precedence over name-matching
+/// fallback.
+///
+/// # Errors
+///
+/// When `from` has no table of its own, or there is no other table to join it to.
+pub fn add_join_picker_with_default(
+    model: &Model,
+    from: &str,
+    to: Option<&str>,
+    default_keys: Option<(Option<String>, Option<String>)>,
+) -> Result<ModelPicker, String> {
     if !materialised(model, from) {
         return Err(format!(
             "{from} has no table of its own to join: it is left out or folded into another"
@@ -478,7 +527,26 @@ pub fn add_join_picker(model: &Model, from: &str, to: Option<&str>) -> Result<Mo
         },
     };
     let from_choices = columns(model, from);
-    let (from_column, to_column) = shared_column(&from_choices, &to_columns(&tables, &to));
+    let to_choices = to_columns(&tables, &to);
+    let (fallback_from, fallback_to) = shared_column(&from_choices, &to_choices);
+    let (pref_from, pref_to) = default_keys.unwrap_or((None, None));
+    let pref_to = pref_to.filter(|c| to_choices.contains(c));
+    let from_column = pref_from
+        .filter(|c| from_choices.contains(c))
+        .unwrap_or_else(|| {
+            if let Some(tc) = pref_to.as_ref().filter(|tc| from_choices.contains(tc)) {
+                tc.clone()
+            } else {
+                fallback_from
+            }
+        });
+    let to_column = pref_to.unwrap_or_else(|| {
+        if to_choices.contains(&from_column) {
+            from_column.clone()
+        } else {
+            fallback_to
+        }
+    });
     Ok(ModelPicker::AddJoin {
         from: from.to_string(),
         from_choices,

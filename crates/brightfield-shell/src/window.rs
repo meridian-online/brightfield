@@ -291,7 +291,7 @@ struct ChartView {
     /// [`MeridianApp::follow_grid_condition`]. Apart from
     /// [`Self::column_profiles`], so a read of the inspector's does not stop
     /// one of these, nor one of these the inspector's.
-    grid_rows_profiles: ColumnProfiles,
+    grid_rows_profiles: crate::filter_profiles::FilterProfiles,
     /// The hero pane's shelf: the band carved under its header, and who holds
     /// the keys. See [`ShelfHold`].
     shelf: ShelfHold,
@@ -755,6 +755,8 @@ pub struct MeridianApp {
     report_view: crate::report_view::ReportViewState,
     /// Single-slot background worker rendering Report preview pages with chart PNG caching.
     report_worker: crate::report_view::ReportPreviewWorker,
+    /// Async Join Profile workbench state, diagnostic sub-grid worker, and Spine warnings.
+    join_workbench: join_workbench::JoinWorkbenchHost,
     /// Where the clickable failed-rows quarantine badge (or back link) drew in
     /// the Grid pane header on the last frame. Cleared at the head of each frame.
     quarantine_badge: Option<QuarantineBadgeDrawn>,
@@ -1125,6 +1127,8 @@ pub struct MeridianApp {
     step_back_binding: Option<&'static str>,
     /// The registry's `rename-chart` keystroke, read once.
     rename_chart_binding: Option<&'static str>,
+    /// The registry's `add-chart-to-dashboard` keystroke, read once.
+    add_to_dashboard_binding: Option<&'static str>,
     /// The `run-protocol` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].
     run_binding: Option<&'static str>,
@@ -1642,7 +1646,7 @@ impl MeridianApp {
                 format_record: None,
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
-                grid_rows_profiles: ColumnProfiles::default(),
+                grid_rows_profiles: crate::filter_profiles::FilterProfiles::default(),
                 shelf: ShelfHold::new(),
                 draft: None,
                 four_square: None,
@@ -1744,6 +1748,7 @@ impl MeridianApp {
             step_values_mirrored: None,
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
+            join_workbench: join_workbench::JoinWorkbenchHost::default(),
             quarantine_badge: None,
             header_buttons_drawn: HeaderButtonsDrawn::default(),
             report_view_revision: 0,
@@ -1911,6 +1916,10 @@ impl MeridianApp {
                 .iter()
                 .find(|v| v.longname == chart_rename_sheet::RENAME_CHART)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
+            add_to_dashboard_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == dashboard_add_sheet::ADD_TO_DASHBOARD)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
             run_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == RUN_PROTOCOL)
@@ -2073,6 +2082,8 @@ impl MeridianApp {
         self.charts.four_square_activity_live = false;
         self.charts.draft_stash = None;
         self.charts.cell_picked = None;
+        self.charts.shelf.active_layer = 0;
+        self.charts.shelf.layer_strip = None;
         self.say_load_diagnostics();
     }
 
@@ -2336,6 +2347,11 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::Statement(_))) {
             self.overlay = None;
         }
+        // Add to dashboard's list names the chart and dashboards of the
+        // document it opened over, so it goes with that document.
+        if matches!(self.overlay, Some(Overlay::AddToDashboard(_))) {
+            self.overlay = None;
+        }
         self.refresh_credentials_protocol_context();
         if clear_report_cache {
             if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {
@@ -2370,6 +2386,8 @@ impl MeridianApp {
         self.protocol.doc.shelf_list_viewport = None;
         self.protocol.doc.shelf_list_needs_card = false;
         self.charts.shelf.opened_this_frame = false;
+        self.charts.shelf.active_layer = 0;
+        self.charts.shelf.layer_strip = None;
         self.teaching = None;
         // A document arriving holds the table it opened as. A preview under
         // way runs on, and lands on nothing.
@@ -2387,12 +2405,18 @@ impl MeridianApp {
         if clear_report_cache {
             self.report_worker.clear_cache();
         }
+        self.join_workbench
+            .reset_for_document_change(clear_report_cache);
+        self.charts.doc.ephemeral_grid_condition = None;
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
         // The explorer's cards, filter and scales were the last document's; the
         // tab is chosen afresh unless the rails are kept as they stood.
         self.explorer
             .document_changed(matches!(rails, RailUpdate::Preserve));
+        // The rows a filter kept were the last document's, and so is the
+        // connection they were read on.
+        self.charts.grid_rows_profiles.forget();
         // How the rail stood before an ask belongs to the document the ask was
         // on: another document's first frame must not put it back.
         self.forget_ask_of_another_document();
@@ -3362,7 +3386,12 @@ impl MeridianApp {
         }
         let doc = &self.charts.doc;
         // The shelf band's cells sense a click, each named by the channel's
-        // word it draws.
+        // word it draws, and the layer strip's `+ Add layer` button when drawn.
+        if let Some(strip) = &self.charts.shelf.layer_strip {
+            if let Some(add_rect) = strip.add_layer {
+                controls.push(chrome::NamedControl::labelled(add_rect, "Add layer"));
+            }
+        }
         if let Some(band) = &self.charts.shelf.drawn {
             controls.extend(ShelfChannel::ALL.iter().map(|channel| {
                 chrome::NamedControl::labelled(band.cells[channel.index()], channel.word())
@@ -3586,6 +3615,7 @@ mod chart_rename_sheet;
 mod closing;
 mod column_profiles;
 mod credentials_state;
+mod dashboard_add_sheet;
 pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;
@@ -3600,6 +3630,7 @@ mod frame;
 mod front_door;
 mod grants;
 mod grid_pane;
+mod join_workbench;
 mod keys;
 mod menus;
 mod model_pane;
@@ -3789,15 +3820,17 @@ mod tests {
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::ProtocolFolder)),
         ];
-        // The model pane's reshape verbs: three act on a join, the rest on a
-        // table.
+        // The model pane's reshape verbs: three act on a join, `add-join`
+        // needs at least two materialised tables, and the rest act on a table.
         for verb in crate::model_pane::RESHAPE_VERBS {
-            let on = if matches!(verb, "keep-join" | "drop-join" | "change-join-keys") {
-                Selected::ModelJoin
+            let need = if matches!(verb, "keep-join" | "drop-join" | "change-join-keys") {
+                Need::Selected(Selected::ModelJoin)
+            } else if verb == "add-join" {
+                Need::Condition(Condition::TwoModelTables)
             } else {
-                Selected::ModelTable
+                Need::Selected(Selected::ModelTable)
             };
-            pairs.push((verb, Need::Selected(on)));
+            pairs.push((verb, need));
         }
         for (verb, need) in pairs {
             let said = declared_sentence(verb, need);
@@ -3996,6 +4029,7 @@ mod tests {
                     mini_map_active: false,
                     quarantine: None,
                     buttons: &grid_pane::HeaderButtons::default(),
+                    join_overlay: None,
                 },
                 canvas_panes::PaneContext {
                     ws: &ws,

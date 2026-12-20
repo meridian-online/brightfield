@@ -563,9 +563,14 @@ impl MeridianApp {
                 self.say_not_followed(&Move::Relocate(target_root.to_path_buf()), &warnings);
                 let layout = self.layout.live_mut();
                 layout.repoint(staged, &new);
-                if let Some(canonical) = canonical.filter(|c| c != staged) {
-                    layout.repoint(&canonical, &new);
+                if let Some(canonical) = canonical.as_ref().filter(|c| c.as_path() != staged) {
+                    layout.repoint(canonical, &new);
                 }
+                let mut from_dirs: Vec<&std::path::Path> = vec![staged];
+                if let Some(canonical) = canonical.as_deref().filter(|c| *c != staged) {
+                    from_dirs.push(canonical);
+                }
+                self.repoint_protocol_secret_bindings(&from_dirs, &new);
                 self.remember_own_protocol(&new, false);
                 self.casual_file_drop = false;
                 self.forget_door_listing();
@@ -675,6 +680,7 @@ impl MeridianApp {
                             &op.with,
                             op.description.as_deref(),
                         )?;
+                        self.apply_operator_secret_picks(&dir, &op.secret_picks);
                     } else if let Some(check) = &step.check {
                         crate::operation::record_check(
                             &runner,
@@ -714,14 +720,71 @@ impl MeridianApp {
                             let _ = std::fs::remove_file(&patch_path);
                             return Err(err);
                         }
+                    } else if let Some(join_step) = &step.join_config {
+                        let res = crate::join_sync::record_grid_join_with_cleaning(
+                            &runner,
+                            &dir,
+                            &step.name,
+                            &join_step.config,
+                        )?;
+                        if res.model_synced {
+                            self.reload_open_model_from_disk(&dir);
+                        } else if let Some(why) = res.sync_warning {
+                            self.notifications.raise(
+                                Notification::new(
+                                    NotificationId::new("sync-grid-join-model"),
+                                    Severity::Warning,
+                                    "Could not update model.ossie.yaml",
+                                )
+                                .body(format!(
+                                    "Saved {}, but model.ossie.yaml could not be updated: {why}",
+                                    step.name
+                                )),
+                            );
+                        }
                     } else if let Some(request) = &step.operation {
                         crate::operation::record_step(&runner, &dir, &step.name, request)?;
                     } else {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
                     self.charts.doc.mark_typed_recorded(&name);
+                    let is_join_step = step.join_config.is_none()
+                        && (step
+                            .operation
+                            .as_ref()
+                            .is_some_and(|r| r.long_name == "join-tables")
+                            || crate::join_sql::parse_brightfield_join_header(&step.statement)
+                                .is_some());
+                    if is_join_step {
+                        let header =
+                            crate::join_sql::parse_brightfield_join_header(&step.statement)
+                                .or_else(|| {
+                                    crate::join_sync::header_from_recorded_step(&dir, &step.name)
+                                });
+                        if let Some(header) = header {
+                            match crate::join_sync::sync_grid_join_to_model(
+                                &dir, &step.name, &header,
+                            ) {
+                                Ok(true) => self.reload_open_model_from_disk(&dir),
+                                Ok(false) => {}
+                                Err(why) => {
+                                    self.notifications.raise(
+                                        Notification::new(
+                                            NotificationId::new("sync-grid-join-model"),
+                                            Severity::Warning,
+                                            "Could not update model.ossie.yaml",
+                                        )
+                                        .body(format!(
+                                            "Saved {}, but model.ossie.yaml could not be updated: {why}",
+                                            step.name
+                                        )),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     // A step this edition cannot run is recorded as authored, and said so as it is
-                    // added: the Protocol keeps it, and runs it in the full edition.
+                    // added: the Protocol keeps it, and Brightfield Studio runs it.
                     let beyond = if let Some(op) = &step.operator {
                         crate::beyond_edition::operator_step(
                             &step.name,
@@ -745,9 +808,8 @@ impl MeridianApp {
                             )
                         } else {
                             format!(
-                                "{} The step is kept, and the full edition runs it: {}",
+                                "{} The step is kept, and Brightfield Studio runs it.",
                                 crate::beyond_edition::sentence(&beyond),
-                                crate::edition::full_edition_url()
                             )
                         };
                         self.notifications.raise(
@@ -1096,11 +1158,17 @@ impl MeridianApp {
         if self.holds_a_moved_node() || self.charts.draft.is_some() {
             return;
         }
+        let chart_file = source.chart_file();
+        let tables_before = super::draft_save::chart_file_read_tables(&chart_file);
         let saved = self
             .charts
             .doc
-            .save_chart_at(&source.chart_file(), self.history.as_ref());
-        let _ = self.say_chart_saved(saved);
+            .save_chart_at(&chart_file, self.history.as_ref());
+        if self.say_chart_saved(saved).is_ok()
+            && super::draft_save::chart_file_read_tables(&chart_file) != tables_before
+        {
+            self.adopt_saved_protocol();
+        }
     }
 
     /// What a chart Save came to, said: the chart banner for a chart that was

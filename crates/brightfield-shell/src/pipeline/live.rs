@@ -162,8 +162,10 @@ pub struct LiveDashboard {
     /// and a whole-table read on every gesture would slow the page; emptied
     /// when the spec is reloaded, as the tables may have been made again.
     unmatched: HashMap<String, Option<brightfield_engine::Unmatched>>,
-    /// Whether the dashboard names saved charts, whose plots it does not edit.
-    names_charts: bool,
+    /// Component paths of `chart:` entries resolved when this dashboard was
+    /// loaded. Plots at or inside these paths come from saved chart files and
+    /// take no edits here.
+    named_chart_paths: Vec<String>,
     /// Per-plot placement override that composes the hero alone (`None` uses
     /// the full spec layout).
     plot_placements: Option<Vec<PlotPlacement>>,
@@ -353,7 +355,7 @@ impl LiveDashboard {
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
                 unmatched: HashMap::new(),
-                names_charts: false,
+                named_chart_paths: Vec::new(),
                 plot_placements: None,
                 mark_cache: Vec::new(),
                 mark_cache_sample: None,
@@ -456,7 +458,7 @@ impl LiveDashboard {
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
                 unmatched: HashMap::new(),
-                names_charts: false,
+                named_chart_paths: Vec::new(),
                 plot_placements: None,
                 mark_cache: Vec::new(),
                 mark_cache_sample: None,
@@ -1327,16 +1329,30 @@ impl LiveDashboard {
         self.region_columns = columns;
     }
 
-    /// Record whether the dashboard names saved charts. Such a dashboard takes
-    /// no edits: its file holds an entry for a chart, not the plot's own text.
-    pub fn set_names_charts(&mut self, named: bool) {
-        self.names_charts = named;
+    /// Record the component paths of the `chart:` entries resolved when this
+    /// dashboard was loaded. Plots at or inside these paths come from saved
+    /// chart files and take no edits here.
+    pub fn set_named_chart_paths(&mut self, paths: Vec<String>) {
+        self.named_chart_paths = paths;
     }
 
-    /// Whether the dashboard names saved charts.
+    /// Component paths of the `chart:` entries this dashboard resolved.
+    #[must_use]
+    pub fn named_chart_paths(&self) -> &[String] {
+        &self.named_chart_paths
+    }
+
+    /// Whether `plot_path` comes from a named chart entry (at or inside one of
+    /// [`Self::named_chart_paths`]).
+    #[must_use]
+    pub fn is_named_chart_path(&self, plot_path: &str) -> bool {
+        crate::dashboard_file::path_is_named_chart(&self.named_chart_paths, plot_path)
+    }
+
+    /// Whether the dashboard names any saved charts.
     #[must_use]
     pub fn names_charts(&self) -> bool {
-        self.names_charts
+        !self.named_chart_paths.is_empty()
     }
 
     /// What [`Self::set_region_columns`] was last given.
@@ -1535,7 +1551,7 @@ impl LiveDashboard {
         };
         // The grid's own clause is a filter the grid already shows, not a
         // selection somebody made.
-        self.clauses_apart_from(Some(crate::app::GRID_CONTRIBUTOR))
+        self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
             .iter()
             .any(|(name, _)| *name == by.0)
     }
@@ -1590,19 +1606,57 @@ impl LiveDashboard {
     /// skipped, as it is at emit.
     #[must_use]
     pub fn selection_clauses(&self) -> Vec<(String, Predicate)> {
-        self.clauses_apart_from(None)
+        self.clauses_apart_from(&[])
     }
 
     /// The selection clauses held by chart gestures alone — excluding the
     /// grid's own `where` clause ([`crate::app::GRID_CONTRIBUTOR`]).
     #[must_use]
     pub fn gesture_selection_clauses(&self) -> Vec<(String, Predicate)> {
-        self.clauses_apart_from(Some(crate::app::GRID_CONTRIBUTOR))
+        self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
     }
 
-    /// [`Self::selection_clauses`] without the clause of the contributor at
-    /// `skip`, when one is named.
-    fn clauses_apart_from(&self, skip: Option<&str>) -> Vec<(String, Predicate)> {
+    /// The selection clauses held by gestures on charts alone: without the
+    /// grid's `where` and without the column explorer's condition
+    /// ([`crate::explorer_filter::EXPLORER_CONTRIBUTOR`]).
+    #[must_use]
+    pub fn chart_gesture_clauses(&self) -> Vec<(String, Predicate)> {
+        self.clauses_apart_from(&[
+            crate::app::GRID_CONTRIBUTOR,
+            crate::explorer_filter::EXPLORER_CONTRIBUTOR,
+        ])
+    }
+
+    /// The selection the rows read at [`Self::rows_mark`] are filtered by,
+    /// when that mark names one.
+    #[must_use]
+    pub fn rows_selection(&self) -> Option<String> {
+        let marks = collect_marks(&self.spec);
+        match marks.get(self.rows_mark()).and_then(|m| m.data.as_ref()) {
+            Some(MarkData::From {
+                filter_by: Some(by),
+                ..
+            }) => Some(by.0.clone()),
+            _ => None,
+        }
+    }
+
+    /// **What narrows the rows read at [`Self::rows_mark`], as DuckDB SQL**:
+    /// the clause the selection that mark is filtered by holds, without the
+    /// contributors named in `skip`. `None` when the mark is filtered by no
+    /// selection, or the selection holds no clause apart from theirs.
+    #[must_use]
+    pub fn rows_selection_sql(&self, skip: &[&str]) -> Option<String> {
+        let by = self.rows_selection()?;
+        self.clauses_apart_from(skip)
+            .into_iter()
+            .find(|(name, _)| *name == by)
+            .map(|(_, clause)| clause.to_string())
+    }
+
+    /// [`Self::selection_clauses`] without the clauses of the contributors
+    /// named in `skip`.
+    fn clauses_apart_from(&self, skip: &[&str]) -> Vec<(String, Predicate)> {
         let as_bound = as_bound_selection_default();
         let mut held: Vec<(String, Predicate)> = self
             .coordinator
@@ -1617,7 +1671,7 @@ impl LiveDashboard {
                 };
                 let by_source: Vec<(String, Predicate)> = contributors
                     .iter()
-                    .filter(|(path, _)| skip != Some(path.0.as_str()))
+                    .filter(|(path, _)| !skip.contains(&path.0.as_str()))
                     .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
                     .collect();
                 let clause = compile_selection(node, NO_SELF_EXCLUDE, &by_source);

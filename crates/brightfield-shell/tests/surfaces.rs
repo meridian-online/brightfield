@@ -969,7 +969,44 @@ const OVERLAY_CASES: &[OverlayCase] = &[
         protocol: true,
         prepare: Some(open_a_file_two_protocols_read),
     },
+    OverlayCase {
+        what: "the Secrets for this run sheet over the chart",
+        area: "bf-overlay-secrets-for-run",
+        key: egui::Key::Enter,
+        command: false,
+        narrow: false,
+        protocol: false,
+        prepare: Some(ask_for_two_secrets),
+    },
+    OverlayCase {
+        what: "the Secrets for this run sheet over the protocol graph",
+        area: "bf-overlay-secrets-for-run",
+        key: egui::Key::Enter,
+        command: false,
+        narrow: false,
+        protocol: true,
+        prepare: Some(ask_for_two_secrets),
+    },
 ];
+
+/// Open Secrets for this run over a Protocol that needs two secrets nothing
+/// supplies, with no run behind it: the sheet is drawn from its own state.
+fn ask_for_two_secrets(app: &mut MeridianApp) {
+    use brightfield_shell::secret_check::{CheckConsumer, CheckEntry};
+    let entry = |env: &str, slot: &str| CheckEntry {
+        env_var: env.to_string(),
+        required: true,
+        sensitive: true,
+        present: false,
+        consumers: vec![CheckConsumer {
+            where_used: "step:fetch".to_string(),
+            slot: slot.to_string(),
+            group_hint: None,
+        }],
+    };
+    let (key, token) = (entry("API_KEY", "key"), entry("API_TOKEN", "token"));
+    app.show_secrets_run_sheet(PathBuf::from("/surfaces/protocol"), &[&key, &token]);
+}
 
 /// Push onto `app`'s open queue a data file two Protocols in the scratch
 /// Protocols folder read, which opens the Which Protocol sheet on the next
@@ -1578,6 +1615,23 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          a booted chart or contract fixture with no Protocol folder behind it. \
          Its behaviour is rename_chart.rs's. It is shown through ModalLayer, so \
          its scrim and width are the layer's; what it has is no baseline of its own",
+    ),
+    (
+        "bf-overlay-add-layer",
+        "the table picker behind the shelf's + Add layer, which opens only over a \
+         chart whose Protocol holds a second table to layer, while an OverlayCase \
+         presses a key over a booted chart or contract fixture with one table. \
+         It is shown through ModalLayer, so its scrim and width are the layer's; \
+         what it has is no baseline of its own",
+    ),
+    (
+        "bf-overlay-add-to-dashboard",
+        "the Add to dashboard list, opened by ⇧⌘D. It opens only over a saved \
+         chart file of a Protocol folder, while an OverlayCase presses a key over \
+         a booted chart or contract fixture with no Protocol folder behind it. \
+         Its behaviour is add_chart_to_dashboard.rs's. It is shown through \
+         ModalLayer, so its scrim and width are the layer's; what it has is no \
+         baseline of its own",
     ),
     (
         "bf-overlay-export-report-confirm",

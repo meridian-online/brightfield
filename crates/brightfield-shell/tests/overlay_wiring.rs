@@ -1098,6 +1098,49 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 );
                 let _ = std::fs::remove_dir_all(&dir);
             }
+            // A built packaged operator's verb, over a data file in a directory
+            // this test owns, with the grid's cursor on a cell. Confirming it
+            // from the chart palette starts the operator form (or reports its
+            // pending arc description / refusal on the status band).
+            verb if brightfield_shell::operator_ui::by_verb(verb).is_some() => {
+                let dir = save_fixture_dir();
+                let csv = dir.join("harbour.csv");
+                std::fs::write(
+                    &csv,
+                    "station,reading\nnorth,12\nsouth,31\neast,7\nwest,52\n",
+                )
+                .expect("the fixture writes");
+                let mut win = Window::open(
+                    Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
+                );
+                win.settle();
+                win.app.chart_doc_mut().grid_cursor =
+                    Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 0 });
+                win.settle();
+                if let Some(brightfield_keys::Availability::Missing(sentence)) =
+                    win.app.availability_of(verb)
+                {
+                    win.key(egui::Key::Space);
+                    win.settle();
+                    assert!(
+                        win.app
+                            .open_palette_missing()
+                            .contains(&(verb, sentence.clone())),
+                        "{verb} cannot start here and its row is not greyed with {sentence:?}"
+                    );
+                    let _ = std::fs::remove_dir_all(&dir);
+                    continue;
+                }
+                confirm_chart_verb(&mut win, verb);
+                win.settle();
+                assert!(
+                    win.app.making_operator().is_some()
+                        || win.app.spine_pick().is_some()
+                        || win.app.operation_said().is_some(),
+                    "{verb} started no operator and said nothing"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            }
             verb if brightfield_shell::share_door::Want::from_verb(verb).is_some() => {
                 let want =
                     brightfield_shell::share_door::Want::from_verb(verb).expect("matched above");

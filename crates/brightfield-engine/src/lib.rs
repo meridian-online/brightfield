@@ -11,6 +11,7 @@ pub mod coordinator;
 pub mod error;
 pub mod extensions;
 pub mod facts;
+pub mod join_profile;
 pub mod nearest;
 pub mod preagg;
 pub mod preview;
@@ -50,6 +51,14 @@ pub use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
 pub use extensions::Extensions;
+pub use join_profile::{
+    compute_join_profile_in_db, compute_join_profile_on_conn,
+    compute_join_profile_on_conn_stoppable, describe_query_columns, diagnostic_subgrid_query,
+    diagnostic_subgrid_query_for_tab, normalised_key_expr, rank_fuzzy_suggestions,
+    surviving_slice_predicate, tab_mode, DuplicateKeyEntry, JoinClause, JoinCleaningSpec,
+    JoinGridTab, JoinKeyMapping, JoinKind, JoinNormaliseFlags, JoinProfile, JoinProfileRequest,
+    KeySuggestion, MatchedKeyEntry, ObservedCardinality, ProfileScope, TabMode, UnmatchedKeyEntry,
+};
 pub use load::{Engine, LoadOptions, LoadResult, NetworkPolicy};
 pub use materialise::MATERIALISE_BUDGET_FLOOR_BYTES;
 pub use navigation::{AxisExtent, DeclinedMark, NavigationExtent};
@@ -57,10 +66,10 @@ pub use preview::{
     preview_ddl_stoppable, preview_first_page, preview_first_page_stoppable,
     preview_first_page_with_limit, preview_first_page_within, preview_local_model_stoppable,
     preview_profile_stoppable, preview_row_count_stoppable, preview_standalone_model_stoppable,
-    write_patch_parquet, DdlPreview, FileReader, JoinColumnStats, JoinPairOverlap,
-    JoinSampleRequest, JoinSampleStats, JoinStorageFamily, PreviewBounds, PreviewExtensionRequest,
-    PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop, VettedPolicy, VettedSource,
-    WarmPage, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
+    sample_join_candidates_in_db, write_patch_parquet, DdlPreview, FileReader, JoinColumnStats,
+    JoinPairOverlap, JoinSampleRequest, JoinSampleStats, JoinStorageFamily, PreviewBounds,
+    PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
+    VettedPolicy, VettedSource, WarmPage, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 pub use profile::{
     Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,

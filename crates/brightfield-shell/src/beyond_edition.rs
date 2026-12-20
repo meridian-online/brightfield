@@ -2,8 +2,8 @@
 //!
 //! The managed edition runs arc's own operators and the DuckDB extensions built into the app
 //! ([`crate::edition`]). A Protocol with a step outside that opens restricted, as an untrusted one
-//! does, and its band names the first such step, the reason, and where the full edition is. Trust
-//! does not lift this restriction, so [`crate::trust::refuses_run`] refuses a run of such a
+//! does, and its band names the first such step, the reason, and Brightfield Studio in plain text.
+//! Trust does not lift this restriction, so [`crate::trust::refuses_run`] refuses a run of such a
 //! Protocol however it is trusted (`trust_does_not_lift_the_edition_restriction`).
 //!
 //! A step is beyond the managed edition when it is:
@@ -35,7 +35,7 @@
 //! know, which a Protocol written for a newer arc may hold, is beyond it too
 //! ([`Reason::UnknownOperator`], `a_step_whose_operator_arc_does_not_know_is_beyond_every_edition`):
 //! the Protocol opens restricted, read past that step ([`crate::unknown_operator`]), and the band
-//! says a newer Brightfield may run it rather than sending the analyst to the full edition.
+//! says a newer Brightfield may run it rather than naming Brightfield Studio.
 //!
 //! Which operators start which program is read from arc's operator code at the revision this
 //! workspace pins, and kept in [`OPERATORS`]. An operator not listed there, which a newer arc may
@@ -107,15 +107,29 @@ impl BeyondEdition {
         }
     }
 
-    /// Where the step runs, said after [`sentence`]: the full edition, or a newer Brightfield,
-    /// with where to get it.
+    /// Where the step runs, said after [`sentence`]: Brightfield Studio, or a newer Brightfield.
+    ///
+    /// The managed edition returns plain text with no external URL. The full edition keeps the
+    /// download URL when a newer Brightfield is needed.
     #[must_use]
     pub fn runs_it(&self) -> String {
-        let url = crate::edition::full_edition_url();
+        self.runs_it_for(crate::edition::current())
+    }
+
+    /// Edition-parameterised form of [`Self::runs_it`] so tests can verify both editions in any
+    /// build.
+    #[must_use]
+    pub fn runs_it_for(&self, edition: Edition) -> String {
         if self.wants_newer() {
-            format!("A newer Brightfield may run it: {url}")
+            match edition {
+                Edition::Managed => "A newer Brightfield may run it.".to_string(),
+                Edition::Full => format!(
+                    "A newer Brightfield may run it: {}",
+                    crate::edition::full_edition_url()
+                ),
+            }
         } else {
-            format!("The full edition runs it: {url}")
+            "Brightfield Studio runs it.".to_string()
         }
     }
 }
@@ -156,6 +170,8 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("http_fetch", None),
     ("html_link_discover", None),
     ("ducklake_write", None),
+    ("convert_charset", None),
+    ("encrypt_column", None),
 ];
 
 /// The operator keys that name a DuckDB extension file the step loads.
@@ -707,10 +723,46 @@ mod tests {
     }
 
     #[test]
+    fn runs_it_omits_urls_in_managed_edition_and_names_brightfield_studio() {
+        let command = BeyondEdition {
+            step: "clean".to_string(),
+            reason: Reason::CommandStep("uv".to_string()),
+        };
+        let unknown = BeyondEdition {
+            step: "geocode_places".to_string(),
+            reason: Reason::UnknownOperator("geocode@1".to_string()),
+        };
+
+        assert_eq!(
+            command.runs_it_for(Edition::Managed),
+            "Brightfield Studio runs it."
+        );
+        assert_eq!(
+            unknown.runs_it_for(Edition::Managed),
+            "A newer Brightfield may run it."
+        );
+        assert_eq!(
+            unknown.runs_it_for(Edition::Full),
+            format!(
+                "A newer Brightfield may run it: {}",
+                crate::edition::full_edition_url()
+            )
+        );
+    }
+
+    #[test]
     fn operator_step_checks_edition_and_unknown_operators() {
         let empty = serde_json::json!({});
         assert_eq!(
             operator_step("export", "parquet_export@1", &empty, Edition::Managed),
+            None
+        );
+        assert_eq!(
+            operator_step("charset", "convert_charset@1", &empty, Edition::Managed),
+            None
+        );
+        assert_eq!(
+            operator_step("encrypt", "encrypt_column@1", &empty, Edition::Managed),
             None
         );
         assert_eq!(

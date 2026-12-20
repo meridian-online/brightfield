@@ -782,8 +782,10 @@ pub fn record_sql(runner: &Runner, dir: &Path, sql: &str, name: &str) -> Result<
 }
 
 /// Rewrite the SQL model file for an existing `sql:`, `check:`, or `measure:`
-/// step named `step` in the Protocol in `dir`, as `arc sql rewrite` writes it.
-/// arc runs nothing.
+/// step named `step` in the Protocol in `dir` through
+/// `arc sql rewrite --step <step> -- <sql>`. Preserves the step's name, its
+/// position in `arcform.yaml`, and a history checkpoint of the replaced file.
+/// Runs nothing.
 ///
 /// # Errors
 ///
@@ -791,7 +793,8 @@ pub fn record_sql(runner: &Runner, dir: &Path, sql: &str, name: &str) -> Result<
 /// untouched), or why the runner could not be started.
 pub fn rewrite_sql(runner: &Runner, dir: &Path, step: &str, sql: &str) -> Result<String, String> {
     // No `--dir`, for the reason `record` gives. The statement follows `--`,
-    // so text that opens with `-` is not read as a flag.
+    // so text that opens with `-` (such as a leading SQL comment) is not read
+    // as a flag.
     let out = arc_with_args(runner, dir, &["sql", "rewrite", "--step", step, "--", sql]);
     if out.succeeded {
         Ok(out.stdout.trim().to_string())
@@ -800,6 +803,34 @@ pub fn rewrite_sql(runner: &Runner, dir: &Path, step: &str, sql: &str) -> Result
     }
 }
 
+/// Move the step named `step` immediately before `before` in `arcform.yaml`
+/// through `arc edit-protocol reorder steps name=<step> before=<before>`.
+/// Preserves every other byte of the manifest and records a history checkpoint.
+/// Runs nothing.
+///
+/// # Errors
+///
+/// arc's stderr without its `error: ` prefix when it refuses (with the folder
+/// untouched), or why the runner could not be started.
+pub fn reorder_step_before(
+    runner: &Runner,
+    dir: &Path,
+    step: &str,
+    before: &str,
+) -> Result<String, String> {
+    let from = format!("name={step}");
+    let to = format!("before={before}");
+    let out = arc_with_args(
+        runner,
+        dir,
+        &["edit-protocol", "reorder", "steps", &from, &to],
+    );
+    if out.succeeded {
+        Ok(out.stdout.trim().to_string())
+    } else {
+        Err(refusal(&out.stderr))
+    }
+}
 /// Record an operator step (`op: <op_ref>`) named `name` with `with:` JSON into
 /// the Protocol in `dir` through `arc operator record`. Runs nothing.
 ///

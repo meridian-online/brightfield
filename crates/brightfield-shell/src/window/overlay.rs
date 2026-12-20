@@ -20,8 +20,8 @@ use crate::typed_sql::{TypedAnswer, TypedReads};
 
 use super::closing::Leaving;
 use super::{
-    archive_file_name, chart_choice, chart_rename_sheet, credentials_state, display_name,
-    downloaded_assets_state, protocols_dir_override, ArchiveToSave, CanvasHolds,
+    archive_file_name, chart_choice, chart_rename_sheet, credentials_state, dashboard_add_sheet,
+    display_name, downloaded_assets_state, protocols_dir_override, ArchiveToSave, CanvasHolds,
     ExportReportConfirmSheet, GrantAsk, GrantThen, MeridianApp, ModelDoc,
 };
 
@@ -74,8 +74,13 @@ pub(super) enum Overlay {
     /// The question Chart asks over a table several charts read: which to
     /// open, or a new chart.
     WhichChart(chart_choice::WhichChartSheet),
+    /// The sheet the shelf's `+ Add layer` button opens: pick a table from the
+    /// Protocol to layer marks onto the chart.
+    AddLayer(super::shelf_host::AddLayerSheet),
     /// The name field Rename chart opens over the chart on the canvas.
     RenameChart(chart_rename_sheet::RenameChartSheet),
+    /// Add to dashboard's list of dashboards over the saved chart on the canvas.
+    AddToDashboard(dashboard_add_sheet::AddToDashboardSheet),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
     /// The organise sheet over the Protocol's joins, opened by `o`: tick the ones to keep,
@@ -627,6 +632,7 @@ impl MeridianApp {
         let mut make_in: Option<NewProtocolPlace> = None;
         let mut which_open: Option<(PathBuf, crate::telemetry::events::OpenHow)> = None;
         let mut which_chart = None;
+        let mut add_layer_table = None;
         let mut preferences_action = None;
         // The folders the Preferences sheet listed as trusted this frame, which its Remove names
         // by place in the list.
@@ -634,6 +640,8 @@ impl MeridianApp {
         let mut question_dismissed = false;
         let mut browser_effect = None;
         let mut organise_apply = None;
+        let mut organise_add_join = None;
+        let mut organise_inspect = None;
         let mut default_app_answer = None;
         let mut asset_answer = None;
         let mut downloaded_assets_action = None;
@@ -900,8 +908,16 @@ impl MeridianApp {
                 close = closes;
                 which_chart = answer;
             }
+            Overlay::AddLayer(sheet) => {
+                let (closes, answer) = self.add_layer_ui(ctx, sheet);
+                close = closes;
+                add_layer_table = answer;
+            }
             Overlay::RenameChart(sheet) => {
                 close = self.rename_chart_ui(ctx, sheet);
+            }
+            Overlay::AddToDashboard(sheet) => {
+                close = self.add_to_dashboard_ui(ctx, sheet);
             }
             Overlay::SourcesBrowser(open) => {
                 // A viewport-sized sheet for its three columns, through ModalLayer's sheet rung
@@ -938,8 +954,41 @@ impl MeridianApp {
                 });
                 close =
                     shown.dismissed || !matches!(shown.inner, crate::organise_joins::Effect::None);
-                if let crate::organise_joins::Effect::Apply(actions) = shown.inner {
-                    organise_apply = Some(actions);
+                match shown.inner {
+                    crate::organise_joins::Effect::Apply(actions) => {
+                        organise_apply = Some(actions);
+                    }
+                    crate::organise_joins::Effect::AddJoin {
+                        from,
+                        from_col,
+                        to,
+                        to_col,
+                    } => {
+                        let pending = sheet.changes();
+                        if !pending.is_empty() {
+                            organise_apply = Some(pending);
+                        }
+                        organise_add_join = Some((from, from_col, to, to_col));
+                    }
+                    crate::organise_joins::Effect::InspectProfile(rel) => {
+                        // Preserve any other row ticks/unticks while keeping `rel` alive so
+                        // inspecting an unticked join selects it instead of dropping it first.
+                        let pending: Vec<_> = sheet
+                            .changes()
+                            .into_iter()
+                            .filter(|action| {
+                                !matches!(
+                                    action,
+                                    crate::model_inspector::ModelAction::Drop(r) if r == &rel
+                                )
+                            })
+                            .collect();
+                        if !pending.is_empty() {
+                            organise_apply = Some(pending);
+                        }
+                        organise_inspect = Some(rel);
+                    }
+                    crate::organise_joins::Effect::None | crate::organise_joins::Effect::Close => {}
                 }
             }
             Overlay::Preferences(sheet) => {
@@ -1185,6 +1234,23 @@ impl MeridianApp {
         if let Some(actions) = organise_apply {
             self.apply_organised_joins(ctx, &actions);
         }
+        if let Some((from, from_col, to, to_col)) = organise_add_join {
+            self.perform_model_action(
+                ctx,
+                crate::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::AddJoin {
+                    from,
+                    from_columns: vec![from_col],
+                    to,
+                    to_columns: vec![to_col],
+                }),
+            );
+        }
+        if let Some(rel) = organise_inspect {
+            if self.model_behind_grid() {
+                self.back_to_model();
+            }
+            self.perform_model_action(ctx, crate::model_inspector::ModelAction::InspectJoin(rel));
+        }
         if question_dismissed {
             self.dismiss_close_question(ctx);
         }
@@ -1193,6 +1259,9 @@ impl MeridianApp {
         // looks for the Protocols a file already has.
         if let Some(answer) = which_chart {
             self.answer_which_chart(ctx, answer);
+        }
+        if let Some(table) = add_layer_table {
+            self.add_layer_from_table(ctx, &table);
         }
         if let Some((path, how)) = which_open {
             if path.is_dir() {
@@ -1281,7 +1350,9 @@ impl MeridianApp {
             Overlay::Preferences(_) => "preferences",
             Overlay::WhichProtocol(_) => "which-protocol",
             Overlay::WhichChart(_) => "which-chart",
+            Overlay::AddLayer(_) => "add-layer",
             Overlay::RenameChart(_) => "rename-chart",
+            Overlay::AddToDashboard(_) => "add-to-dashboard",
             Overlay::SourcesBrowser(_) => "sources-browser",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",

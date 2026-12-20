@@ -21,7 +21,7 @@ With the rail shut over a chart, a column is picked by opening the Columns tab: 
 One rule: the Columns tab describes exactly the rows and table the grid's header band describes (`docs/grid-columns.md`).
 
 - **The held table**, a moved-to node's table and the quarantine table included.
-- **Under an applied `where`**, the rows it keeps, measured by the same read as the header band's. While a new read runs the tab holds the last answer under `Reading the rows the filter keeps…`. A `where` whose rows cannot be profiled leaves the whole table's figures, under `Showing whole-table profiles (filter preview limit)`.
+- **Under an applied `where`, a selection on a chart or the tab's own filter**, the rows they keep together, measured by the same read as the header band's. While a new read runs the tab holds the last answer under `Reading the rows the filter keeps…`, or on the filter bar's own line while that bar is drawn. Rows that cannot be profiled leave the whole table's figures, under `Showing whole-table profiles (filter preview limit)`. A column the tab's own filter names is the one exception to the rows the band describes ("Filtering by a column's values").
 - **An unrun step**, from its preview, under `Not run: profiled from a preview of the step's rows`.
 - **A statement on the statement form**, from the statement's own rows, each column keeping the loaded table's type and share of values not valid, as the band does. A new answer to the statement forgets the open cards, the filter and the scales; typing that has not yet brought one leaves them.
 - **Rows with no profile**: `Columns not profiled`, with the reason: the rows of an operation being made, a statement or a step's preview whose profile failed or was stopped, a preview with no data file to read, the rows beside a chart file opened on its own, or a model's table whose source copies could not be made.
@@ -29,7 +29,7 @@ One rule: the Columns tab describes exactly the rows and table the grid's header
 
 Its reads are the grid's own, made on workers, so the rail reads nothing on the UI thread. A Columns tab that is not drawn, behind Inspector or in a shut rail, starts no read of its own: it counts the columns of a read already made, and says plain `Columns` otherwise.
 
-Adopting a document, reloading it or changing the canvas's table forgets the open cards, the filter text, each card's scale and the rebin asks.
+Adopting a document, reloading it or changing the canvas's table forgets the open cards, the filter text, each card's scale and the rebin asks. Opening another document, a change to a chart's encoding and Clear selection also let go of the values and ranges chosen in the cards.
 
 ## The auto-chart mini-map card
 
@@ -57,7 +57,7 @@ A closed row is 25 points tall, divided by hairlines and drawn with no border, i
 
 A row with no picture says why in words: `all null`, `no rows` over a table with none, the storage type of a nested or binary column, and the range (`2024-01-01..2024-12-31`) of a date column the profile gave no bins. No row draws an empty box. A leading value that is one of the strings sources write for a missing value (`\N`, `NA`, `N/A`, `NULL`, `null`, `None`, `NaN`, `-` or the empty string, matched exactly) is drawn in the sentinel ink, so it is not read as data.
 
-Rows the scroll leaves off screen are neither laid out nor painted, so a table of hundreds of columns costs what the visible rows cost.
+Rows the scroll leaves off screen are neither laid out nor painted, so a table of hundreds of columns costs what the visible rows cost. While a row has keyboard focus, the Up and Down arrow keys move focus across the whole kept list (stepping past open cards and clamping at the first and last row) and scroll the focused row into view, so a keyboard reader can reach off-screen columns without using the filter box. Focusing a partially clipped row with Tab scrolls it into view as well, while wheel scrolling over a focused row stays where the reader moved it; arrow navigation stands down whenever an overlay owns the keyboard.
 
 ## An open card
 
@@ -79,6 +79,29 @@ A header strip sits above the rows.
 - **`Examples`**, filled while it is on, puts one value from each column in each closed row in place of its picture: the first non-null value the profile's scan reached (`ColumnProfile::example`), cut short, whole on hover. A row whose picture is words, or whose column gave no value, keeps what it drew. It is one choice for the window, held for the session and never saved.
 
 A change of sort or filter puts the scroll back to the top. At the rail's 220-point minimum width nothing in the strip, a row or a card overlaps or is clipped to nothing. Each control has a name the accessibility tree reads.
+
+## Filtering by a column's values
+
+A click on a value in a category card, or a drag across a number's or a date's histogram, narrows the grid's rows, every chart crossfiltered with them and every other column in the tab. What is chosen is held in `ExplorerFilterState` (`explorer_filter.rs`) on the document.
+
+- **A value row.** A click chooses the value and a second click lets it go. Several values of one column are any of them (`"iata" IN ('LHR', '\N')`); SQL NULL is `IS NULL`, apart from the text `NULL`; a quote in a value is doubled and a backslash is kept as it is. A chosen value is washed and marked, and the values not chosen are drawn quieter. `Other` is not one value, so it takes no click, and a card of words (`Every row is null`, say) has no rows to click. A chosen value that leaves the ten listed stays listed, with no count.
+- **A histogram.** A drag snaps to whole bins and keeps the rows from the first bin's lower edge up to the last bin's upper edge, the last bin of the column closed so its largest value is kept. A click on a brushed histogram lets the range go. A date's range is written as a literal of the column's own type. The histogram is brushed on the bins it draws, so a card on `log` or `symlog` brushes those bins; a range that reaches its first or last bin takes the column's own smallest or largest value there, since the re-binned edges are a rounding away from them.
+- **A card of words keeps a way out.** When the other conditions leave a filtered column no rows, or only nulls, its card has no value or histogram to click, so a line under the words, `Clear this column's filter`, lets that column's filter go alone. A held range the picture no longer reaches paints no brush.
+- **Columns are joined by `AND`**, with the grid's `where` and any selection on a chart.
+- **A filtered column leaves its own filter out.** Its row and card describe the rows every other condition keeps, so the values not chosen stay on screen to be chosen next, and its `log` picture is read over those rows too. Every other column describes the rows the whole filter keeps. Its share of rows not valid is carried to those rows too (`ShownRows::facts`). This is the one place the tab and the grid's header band differ: the band's tile for a filtered column describes the rows the grid shows.
+- **The filter bar** is drawn under the sort words while the tab's filter or a chart's selection holds: `Filtered by <columns>` (or `Chart selection`, for a selection that narrows the grid's rows), `Keep as filter` and `Clear filter`. `Keep as filter` is offered by the predicate the chart toolbar and the status band offer it by (`ChartDoc::can_keep_selection_as_filter`); where that refuses, over a `where` already recorded as a step say, it is drawn dimmed, takes no click and says why on hover. While the rows are read it says `Reading the filtered rows…`, in place of the band over the rows, so a click does not move the rows down and back. A filtered column's closed row is marked, and its grid column carries the wash a column named by the `where` carries.
+- **`Keep as filter`** (also `Shift+W`) writes the filter into the grid's `where`, as it does a brush on a chart (`docs/grid-columns.md`), and lets the chosen values go, so the rows are not filtered twice. The tab then describes the rows the `where` keeps, the kept column included. **`Clear filter`** is Clear selection: it lets go of the tab's filter and any chart's selection, and the whole table's figures are drawn on the next frame from the profiles already held.
+- **Where a card takes no click.** An unrun step's preview holds no table to filter, so each of its cards says `Run the step to brush its columns` under its picture. A statement on the statement form says `Close the statement to filter by a column's values` on hover, and rows no crossfilter selection narrows (a dashboard whose rows mark is not filtered by one) say `These rows cannot be filtered from here` the same way.
+
+How the filter reaches the rows (`app/explorer_filter.rs`): it is published as the `column-explorer` contributor to every crossfilter selection of the document, beside the grid's own `where`, so the grid's rows, the status band's count and the charts follow it through the engine with no path of their own. Each frame the window checks that what is published is what is held (`ChartDoc::publish_explorer_filter`), so a session that was rebuilt or set aside carries the filter again.
+
+How the figures follow (`filter_profiles.rs`, `MeridianApp::follow_grid_condition`): one read on a worker profiles the rows the whole condition keeps and, for each filtered column, that column over the rows the other conditions keep. It runs on the warm preview connection, which keeps the loaded file between reads, under the preview's size, memory and time limits.
+
+- **Only while the figures are on screen.** A read is started while the grid's header band or the Columns tab is drawn, and one under way is stopped when neither is, so a brush on a chart shown alone profiles nothing. The frame that draws either again asks.
+- **A drag waits 100 ms** after the pointer last moved before it is read, and a click is read at once.
+- **A newer condition stops the read under way**, and an answer is tagged with the ask it was made for, so one that lands after its filter was changed, or after another document arrived, is dropped.
+- **The last twelve answers are kept**, so going back to a filter already read reads nothing.
+- **A read that cannot be made** leaves the whole table's figures under the whole-table notice, and is not tried again until the condition or the file changes.
 
 ## Where the figures come from
 
@@ -122,7 +145,7 @@ Why: the five places drew the same columns with different figures, sorts and sta
 
 The shelf keeps its x, y and colour pickers under the spine while a shelf cell is open, since they are the only way to edit an encoding there. `z x`, `z y` and `z c` put the selected column on a channel from the navigator, and the ribbon's chart tab and the column menu do it from anywhere.
 
-What is not in the Columns tab: filtering or brushing from a row or a card, and from the grid's header. A brush on a chart is kept as a filter with `Keep as filter` (`docs/grid-columns.md`).
+The retired `list`'s brushable sparkline came back as the cards' value rows and histograms ("Filtering by a column's values"). The grid's header still takes no brush.
 
 ## Rulings and their reasons
 
@@ -135,4 +158,10 @@ What is not in the Columns tab: filtering or brushing from a row or a card, and 
 - **Quiet text is in the secondary ink.** The muted ink measures 4.08:1 on the light ground, under the 4.5:1 text needs, so the tab's quieter words use the secondary ink.
 - **Cards over rows no connection keeps stay linear and say why**, rather than drawing a `log` picture of other rows or reading the preview again. Rows the window does hold are read, a model's join included: its grid is a snapshot the session loaded, as a table's is.
 - **Only the generated dashboard composes its hero alone.** Its other tiles were drawn only in the grid's list and charts layouts, so with those gone no surface draws them. A dashboard draft, a saved dashboard and an authored one compose their whole page, since the page is what the reader picked or wrote (`docs/charts-and-dashboards.md`).
-- **Say plainly what is not there.** No control, cursor or hover in the tab promises filtering or brushing; `Keep as filter` is reached from a brush on a chart.
+- **A filtered column leaves its own filter out.** A card that described only the rows its own choice keeps would show one bar, with nothing left to choose next or to compare it with.
+- **The tab's filter is a selection, not a step.** It narrows what is on screen and is gone with Clear; `Keep as filter` is the one way it becomes the grid's `where` and a step that can be saved, so a glance at a value never changes the Protocol.
+- **It is one more contributor to the crossfilter selections**, rather than a second filter path, so Keep as filter, Clear selection, the status band and the charts treat it as they treat a brush.
+- **A selection on a chart moves the tab's figures too**, since the grid's rows follow it and the tab describes the grid's rows.
+- **Values are compared as the profile spells them**, against the column itself with no cast, so DuckDB reads the text as the column's type and the condition kept in the `where` reads as a person would write it.
+- **A brush snaps to bins**, since the bins are all the card knows of the values: a range between two edges would promise a precision the picture does not have.
+- **A card that takes no click says why**, and offers no pointer or hover that promises one.

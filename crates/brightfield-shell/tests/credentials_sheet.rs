@@ -8,7 +8,9 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use brightfield_shell::credentials_sheet::{CredentialsAction, PREFERENCES_MANAGE_LABEL, TITLE};
+use brightfield_shell::credentials_sheet::{
+    AddSingleTarget, CredentialsAction, PREFERENCES_MANAGE_LABEL, TITLE,
+};
 use brightfield_shell::design::Mode;
 use brightfield_shell::secrets::{
     CredentialUpdate, CredentialsVault, GroupTemplate, MemorySecretStore,
@@ -362,7 +364,7 @@ fn credentials_sheet_manages_single_and_grouped_entries_and_explicit_bindings() 
             label: "OpenAI personal".into(),
             suggested_env: Some("OPENAI_API_KEY".into()),
             value: Zeroizing::new(secret_val.into()),
-            bind_to: None,
+            target: AddSingleTarget::None,
         },
     );
     let mut group_slots = BTreeMap::new();
@@ -751,7 +753,7 @@ fn degraded_vault_keeps_load_error_visible_and_refuses_mutations() {
             label: "Orphaned".into(),
             suggested_env: None,
             value: Zeroizing::new("secret-must-not-write".into()),
-            bind_to: None,
+            target: AddSingleTarget::None,
         },
     );
     win.frame();

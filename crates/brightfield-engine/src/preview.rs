@@ -2155,6 +2155,101 @@ impl WarmPreview {
         }
         out
     }
+
+    /// Compute a live [`crate::join_profile::JoinProfile`] over two tables
+    /// already present on this warm preview connection without mutating any
+    /// table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PreviewRefusal::Superseded`] when `stop` fires,
+    /// [`PreviewRefusal::TookTooLong`] if the query exceeds [`PREVIEW_DEADLINE`],
+    /// or [`PreviewRefusal::Engine`] when a table is missing or DuckDB refuses
+    /// the query.
+    pub fn compute_join_profile(
+        &self,
+        req: &crate::join_profile::JoinProfileRequest,
+        stop: &PreviewStop,
+    ) -> Result<crate::join_profile::JoinProfile, PreviewRefusal> {
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
+        let has_rel = |name: &str| {
+            self.has_table(name)
+                || self
+                    .extras
+                    .iter()
+                    .any(|e| e.name.eq_ignore_ascii_case(name))
+                || self
+                    .drafted
+                    .as_deref()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(name))
+        };
+        if !has_rel(&req.left_table) || !has_rel(&req.right_table) {
+            return Err(PreviewRefusal::Engine(
+                "join profile tables are not both loaded on the warm preview connection".to_owned(),
+            ));
+        }
+        let bytes = self.bytes;
+        let deadline = PREVIEW_DEADLINE;
+        let (out, fired, stopped) = {
+            let watch = Watchdog::start(&self.conn, deadline, stop.clone());
+            let out = crate::join_profile::compute_join_profile_on_conn(
+                &self.conn,
+                req,
+                crate::join_profile::ProfileScope::DraftPreview,
+            )
+            .map_err(|msg| {
+                watch
+                    .refusal(deadline)
+                    .unwrap_or_else(|| refusal(&msg, bytes))
+            });
+            (out, watch.refusal(deadline), stop.is_stopped())
+        };
+        if stopped {
+            return Err(PreviewRefusal::Superseded);
+        }
+        if let Some(why) = fired {
+            return Err(why);
+        }
+        out
+    }
+
+    /// Describe the output `(column_name, duckdb_type)` pairs of `sql` against
+    /// this warm preview connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns DuckDB's error string if `sql` cannot be described.
+    pub fn describe_sql_columns(&self, sql: &str) -> Result<Vec<(String, String)>, String> {
+        crate::join_profile::describe_query_columns(&self.conn, sql)
+    }
+}
+
+/// Open `db_path` read-only and sample bounded per-column uniqueness and
+/// pairwise distinct-value overlap for default join-key ranking.
+///
+/// # Errors
+///
+/// Returns a descriptive error string when DuckDB cannot open `db_path`
+/// read-only or when candidate sampling fails.
+pub fn sample_join_candidates_in_db(
+    db_path: &Path,
+    req: &JoinSampleRequest<'_>,
+) -> Result<JoinSampleStats, String> {
+    let config = duckdb::Config::default()
+        .access_mode(duckdb::AccessMode::ReadOnly)
+        .map_err(|e| e.to_string())?;
+    let conn = Connection::open_with_flags(db_path, config).map_err(|e| e.to_string())?;
+    let stop = PreviewStop::default();
+    let watch = Watchdog::start(&conn, JOIN_SAMPLE_DEADLINE, stop.clone());
+    let refused = |e: duckdb::Error| {
+        watch
+            .refusal(JOIN_SAMPLE_DEADLINE)
+            .unwrap_or_else(|| refusal(&e.to_string(), 0))
+    };
+    sample_join_candidates_watched(&conn, req, &stop, &watch, &refused)
+        .map_err(|err| err.to_string())
 }
 
 /// Wall-clock budget for default join-key candidate sampling on a warm preview

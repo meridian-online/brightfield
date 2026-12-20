@@ -14,7 +14,7 @@ use std::sync::Arc;
 use meridian_egui::{ModalChrome, ModalLayer};
 
 use crate::credentials_sheet::{
-    CredentialsAction, CredentialsSheet, DeleteConfirmation, ProtocolSecretRow,
+    AddSingleTarget, CredentialsAction, CredentialsSheet, DeleteConfirmation, ProtocolSecretRow,
     ProtocolSecretStatus, ProtocolSecretsContext,
 };
 use crate::secrets::{
@@ -197,6 +197,27 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// Open the Credentials sheet with the **Add secret** form active and pre-seeded with
+    /// `suggested_env`, without auto-binding to the held Protocol on save (used by unsaved
+    /// operator forms so `credentials.json` receives an explicit Protocol binding once
+    /// Save writes `arcform.yaml`;
+    /// `encrypt_column_new_secret_does_not_bind_before_save_and_cancels_cleanly` in
+    /// `tests/operator_column_forms.rs`).
+    pub fn open_credentials_adding_single_unbound(
+        &mut self,
+        ctx: &egui::Context,
+        suggested_env: Option<String>,
+    ) {
+        self.open_credentials(ctx);
+        if self.credentials_load_error.is_some() {
+            return;
+        }
+        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+            sheet.begin_add_single_for_operator(suggested_env);
+        }
+        ctx.request_repaint();
+    }
+
     /// Borrow the open Credentials sheet, when it is active.
     #[must_use]
     pub fn credentials_sheet(&self) -> Option<&CredentialsSheet> {
@@ -230,14 +251,13 @@ impl MeridianApp {
             if prev_dir != next_dir {
                 sheet.binding_picker_for = None;
                 if let Some(crate::credentials_sheet::CredentialEditor::AddSingle {
-                    bind_to, ..
+                    target, ..
                 }) = sheet.editor.as_mut()
                 {
-                    if bind_to
-                        .as_ref()
-                        .is_some_and(|(dir, _)| next_dir.as_ref() != Some(dir))
-                    {
-                        *bind_to = None;
+                    if let AddSingleTarget::BindProtocol(dir, _) = target {
+                        if next_dir.as_ref() != Some(dir) {
+                            *target = AddSingleTarget::None;
+                        }
                     }
                 }
             }
@@ -264,19 +284,46 @@ impl MeridianApp {
                 label,
                 suggested_env,
                 value,
-                bind_to,
+                target,
             } => match self
                 .credentials_vault
                 .add_single(label, suggested_env, value.as_str())
             {
                 Ok(entry) => {
-                    if let Some((dir, env_var)) = bind_to {
-                        if let Err(err) = self
-                            .credentials_vault
-                            .bind_protocol_var(&dir, env_var, &entry.id, None)
-                        {
-                            self.set_credentials_error(err.to_string());
+                    match target {
+                        AddSingleTarget::BindProtocol(dir, env_var) => {
+                            if let Err(err) = self
+                                .credentials_vault
+                                .bind_protocol_var(&dir, env_var, &entry.id, None)
+                            {
+                                self.set_credentials_error(err.to_string());
+                            }
                         }
+                        AddSingleTarget::StageOperatorPick => {
+                            if let Some(making) = self.charts.doc.making_operator_mut() {
+                                if making.draft.op_name == "encrypt_column" {
+                                    let suggested_env = match &entry.kind {
+                                        crate::secrets::CredentialKind::Single {
+                                            suggested_env,
+                                            ..
+                                        } => suggested_env.clone(),
+                                        crate::secrets::CredentialKind::Group { .. } => None,
+                                    };
+                                    let candidate = crate::operator_ui::SecretCandidate {
+                                        id: entry.id.clone(),
+                                        label: entry.label.clone(),
+                                        suggested_env,
+                                    };
+                                    crate::operator_ui::encrypt_column::select_secret_candidate(
+                                        &mut making.draft,
+                                        &mut making.secret_picks,
+                                        &candidate,
+                                    );
+                                    making.revalidate();
+                                }
+                            }
+                        }
+                        AddSingleTarget::None => {}
                     }
                     if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
                         sheet.clear_editor();
@@ -416,6 +463,35 @@ impl MeridianApp {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Relocate explicit local-secrets bindings from `from_dirs` (a Protocol's
+    /// previous path and pre-move canonical path) to `to_dir`, surfacing any
+    /// persistence error as a warning banner rather than failing silently.
+    pub(super) fn repoint_protocol_secret_bindings(&mut self, from_dirs: &[&Path], to_dir: &Path) {
+        match self
+            .credentials_vault
+            .repoint_protocol_bindings(from_dirs, to_dir)
+        {
+            Ok(true) => {
+                self.refresh_credentials_protocol_context();
+                self.check_secrets_on_open();
+            }
+            Ok(false) => {}
+            Err(err) => {
+                self.notifications.raise(
+                    meridian_egui::Notification::new(
+                        meridian_egui::NotificationId::new("operator-secret-bind"),
+                        meridian_egui::Severity::Warning,
+                        "Protocol moved without repointing secret bindings",
+                    )
+                    .body(format!(
+                        "The Protocol moved to {}, but its local credential bindings could not be updated: {err}",
+                        to_dir.display()
+                    )),
+                );
+            }
+        }
     }
 
     fn set_credentials_error(&mut self, msg: String) {

@@ -109,6 +109,7 @@ pub fn menu_bar() -> Vec<Menu> {
                 acts("save-protocol"),
                 asks("rename-protocol"),
                 asks("rename-chart"),
+                asks("add-chart-to-dashboard"),
                 Separator,
                 asks("export-chart-picture"),
             ],

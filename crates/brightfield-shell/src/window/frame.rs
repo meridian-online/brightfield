@@ -286,6 +286,9 @@ impl MeridianApp {
         // A count of a kept statement's rows that arrived since the last
         // frame, for the spine row that says it.
         self.poll_typed_counts();
+        // Background Join Profile and diagnostic sub-grid reads, plus Spine
+        // warning marks for committed join steps.
+        self.poll_join_workbench(&ctx);
         // A view the foot band left with nothing unrecorded since the last
         // frame: the window takes on the Protocol the folder holds now.
         if self.charts.doc.take_pending_settled() {
@@ -323,6 +326,7 @@ impl MeridianApp {
         // pane would draw whatever band the last canvas frame asked for.
         self.charts.doc.grid_density = None;
         self.report_view.begin_frame();
+        self.join_workbench.begin_frame();
         // **The hero's axes are targets on a frame that draws the band, so the
         // flag is cleared here, for every canvas branch.** The band is carved
         // by the two pane-group layouts. A frame that draws one picture, a
@@ -432,6 +436,7 @@ impl MeridianApp {
         self.protocol.doc.shelf_list_viewport = None;
         self.protocol.doc.shelf_list_needs_card = false;
         self.charts.shelf.opened_this_frame = false;
+        self.charts.shelf.can_add_layer = self.can_add_layer();
         self.protocol.doc.thin_marks.clear();
         self.protocol.doc.rail_graph_nodes.clear();
         self.protocol.doc.rail_graph_rect = None;
@@ -556,6 +561,7 @@ impl MeridianApp {
         self.new_chart_key(&ctx);
         self.step_back_key(&ctx);
         self.rename_chart_key(&ctx);
+        self.add_to_dashboard_key(&ctx);
         // The canvas's split, on the same gate.
         self.split_key(&ctx);
         // The console, on the same gate.
@@ -1012,7 +1018,7 @@ impl MeridianApp {
                 self.front_door_ui(ui, &mut requests);
             });
             self.regions.push((canvas.id, drawn.response.rect));
-        } else if let Some(model) = self.model.as_mut().filter(|m| m.shown()) {
+        } else if self.model.as_ref().is_some_and(super::ModelDoc::shown) {
             // The model pane takes the canvas region, with the navigator rail beside it listing
             // the Protocol's spine; the ledger and inspector rails are not drawn, since both
             // documents are empty and they would show only their empty states. No stale door
@@ -1027,12 +1033,31 @@ impl MeridianApp {
             self.door_open_file = None;
             self.door_new_protocol = None;
             self.door_telemetry_rects = None;
+            let show_model_join_wb = self.sync_model_join_workbench(&ctx);
+            let (model_join_left_cols, model_join_right_cols) = if show_model_join_wb {
+                self.join_workbench
+                    .state
+                    .as_ref()
+                    .map(|s| {
+                        (
+                            s.left_table.clone(),
+                            s.right_table.clone(),
+                            s.clauses.clone(),
+                        )
+                    })
+                    .map(|(l, r, c)| self.join_workbench_table_columns(&l, &r, &c))
+                    .unwrap_or_default()
+            } else {
+                (Vec::new(), Vec::new())
+            };
             // ---- the navigator rail beside the pane: the Protocol's spine, with the model's
             // step marked as the one the canvas shows. It is drawn before the canvas, under the
             // ids and sizes the dock's navigator takes, so the rail keeps its width and its
             // collapsed state from one arrangement to the other.
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
             let spine_width = self.spine_width;
+            let model = self.model.as_mut().expect("checked shown above");
+            model.doc.suppress_join_inspector = true;
             let (rail_strip, rail_rect, rail_clicked) = draw_model_navigator_rail(
                 ui,
                 navigator,
@@ -1050,6 +1075,9 @@ impl MeridianApp {
             }
             self.regions.push((navigator.id, rail_rect));
 
+            let mut model_join_actions = Vec::new();
+            let mut model_drop_choice = None;
+            let join_wb = &mut self.join_workbench;
             let drawn = CentralPanel::default()
                 .frame(chrome::region_frame(canvas.frame, ui, mode))
                 .show(ui, |ui| {
@@ -1059,7 +1087,85 @@ impl MeridianApp {
                         canvas_missing_packs.as_ref(),
                         &mut restricted_result,
                         &mut missing_packs_action,
-                        |ui| draw_model_pane(ui, model, mode, &mut requests),
+                        |ui| {
+                            if show_model_join_wb {
+                                let full = ui.max_rect();
+                                let base_h = join_wb.state.as_ref().map_or(0.0, |s| {
+                                    if s.expanded {
+                                        s.height.clamp(
+                                            crate::join_profile_ui::MIN_WORKBENCH_HEIGHT,
+                                            crate::join_profile_ui::MAX_WORKBENCH_HEIGHT,
+                                        )
+                                    } else {
+                                        crate::join_profile_ui::COLLAPSED_STRIP_HEIGHT
+                                    }
+                                });
+                                let extra_h = if join_wb.pending_drop_confirm.is_some() {
+                                    40.0
+                                } else {
+                                    0.0
+                                };
+                                let wb_h = (base_h + extra_h).min(
+                                    (full.height() * 0.55)
+                                        .max(crate::join_profile_ui::COLLAPSED_STRIP_HEIGHT),
+                                );
+                                let split_y = (full.max.y - wb_h).max(full.min.y + 80.0);
+                                let top_rect = egui::Rect::from_min_max(
+                                    full.min,
+                                    egui::pos2(full.max.x, split_y),
+                                );
+                                let bottom_rect = egui::Rect::from_min_max(
+                                    egui::pos2(full.min.x, split_y),
+                                    full.max,
+                                );
+                                let mut top_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(top_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                );
+                                top_ui.shrink_clip_rect(top_rect);
+                                draw_model_pane(&mut top_ui, model, mode, &mut requests);
+
+                                let mut bottom_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(bottom_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                );
+                                bottom_ui.shrink_clip_rect(bottom_rect);
+                                if let Some(confirm) = join_wb.pending_drop_confirm.as_ref() {
+                                    model_drop_choice =
+                                        super::join_workbench::draw_drop_confirm_bar(
+                                            &mut bottom_ui,
+                                            confirm,
+                                            mode,
+                                        );
+                                }
+                                if let (Some(state), Some(mode_ctx)) =
+                                    (join_wb.state.as_mut(), join_wb.mode.as_ref())
+                                {
+                                    let (actions, wb_drawn) = if state.expanded {
+                                        crate::join_profile_ui::draw_workbench(
+                                            &mut bottom_ui,
+                                            state,
+                                            mode_ctx,
+                                            &model_join_left_cols,
+                                            &model_join_right_cols,
+                                            mode,
+                                        )
+                                    } else {
+                                        crate::join_profile_ui::draw_collapsed_strip(
+                                            &mut bottom_ui,
+                                            state,
+                                            mode,
+                                        )
+                                    };
+                                    model_join_actions = actions;
+                                    join_wb.drawn = Some(wb_drawn);
+                                }
+                            } else {
+                                draw_model_pane(ui, model, mode, &mut requests);
+                            }
+                        },
                     );
                 });
             self.regions.push((canvas.id, drawn.response.rect));
@@ -1067,6 +1173,9 @@ impl MeridianApp {
             model_table_clicked = rail_clicked;
             if let Some(id) = rail_collapse_toggled {
                 self.toggle_rail_collapsed(id);
+            }
+            if !model_join_actions.is_empty() || model_drop_choice.is_some() {
+                self.apply_model_join_actions(&ctx, model_join_actions, model_drop_choice);
             }
         } else if let Some(name) = self.empty_protocol.as_ref().map(|p| display_name(&p.dir)) {
             // A Protocol with no sources, across the canvas region in place of the dock, with no
@@ -1127,7 +1236,6 @@ impl MeridianApp {
             let asked = self.charts.inspector_inspected.take_asked();
             let inspected = self.inspected_table(asked);
             self.charts.inspector_inspected.set(inspected);
-            self.follow_grid_condition(ui.ctx());
             let verbs = self.column_verb_commands();
             self.charts.inspector_commands.set(verbs);
             self.close_stale_retype();
@@ -1192,15 +1300,24 @@ impl MeridianApp {
             // The right rail's tab, chosen against what the canvas holds now,
             // before anything below reads which tab is shown.
             let tab_seen = self.tab_seen_now();
+            let grid_drawn = tab_seen.grid;
             self.explorer
                 .follow(tab_seen, self.rail_before_ask.is_some());
             let rail_tab = self.explorer.tab;
+            // The rows a condition keeps are profiled for the grid's header
+            // band and the Columns tab, so only while one of them is drawn,
+            // by the tab this frame shows.
+            let figures_drawn =
+                grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
+            self.follow_grid_condition(ui.ctx(), figures_drawn);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
             let inspector_sections = {
                 let doc = &self.charts.doc;
                 let operation = doc.operation_in_hand().is_some()
-                    || doc.making().is_some_and(|making| making.form().is_some())
+                    || doc.making().is_some_and(|making| {
+                        making.form().is_some() && making.spec.long_name != "join-tables"
+                    })
                     || doc.making_check().is_some()
                     || doc.making_by_example().is_some()
                     || doc.making_operator().is_some();
@@ -1600,16 +1717,50 @@ impl MeridianApp {
             ];
             let mut explorer_state = std::mem::take(&mut self.explorer.state);
             let explorer_rebins = std::mem::take(&mut self.explorer.rebins);
+            let explorer_takes_keys = self.overlay.is_none() && !menus_open;
             explorer_state.sort = grid_sort;
+            let show_grid_join_wb = if !graph_on_canvas
+                && unheld.is_none()
+                && canvas_holds.view() == Some(NodeView::Grid)
+                && grid_unheld.is_none()
+            {
+                self.sync_grid_join_workbench(&ctx)
+            } else {
+                self.reset_join_grid_filters_on_leave();
+                if !graph_on_canvas && unheld.is_none() {
+                    self.auto_collapse_committed_join_for_chart_or_split();
+                }
+                false
+            };
+            let (grid_join_left_cols, grid_join_right_cols) = if show_grid_join_wb {
+                self.join_workbench
+                    .state
+                    .as_ref()
+                    .map(|s| {
+                        (
+                            s.left_table.clone(),
+                            s.right_table.clone(),
+                            s.clauses.clone(),
+                        )
+                    })
+                    .map(|(l, r, c)| self.join_workbench_table_columns(&l, &r, &c))
+                    .unwrap_or_default()
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            let mut grid_join_actions = Vec::new();
+            let mut grid_join_wb_drawn = None;
+            let mut grid_join_tabs_drawn = None;
             let mut columns_drawn: Option<explorer_rail::ColumnsTabDrawn> = None;
             let mut quarantine_clicked: Option<brightfield_protocol::graph::AssetId> = None;
-            let (ws, charts, protocol, affordances, tiles, report_view) = (
+            let (ws, charts, protocol, affordances, tiles, report_view, join_workbench) = (
                 self.layout.workspace_mut(),
                 &mut self.charts,
                 &mut self.protocol,
                 &mut self.affordances,
                 &mut self.tiles,
                 &mut self.report_view,
+                &mut self.join_workbench,
             );
             // A region draws its occupant under its own strip, so the pane's
             // header band is suppressed the same way a tab strip suppresses
@@ -1897,6 +2048,7 @@ impl MeridianApp {
                                     rebins: &explorer_rebins,
                                     mini_map,
                                     mode,
+                                    takes_keys: explorer_takes_keys,
                                 },
                             ));
                         }
@@ -2079,6 +2231,25 @@ impl MeridianApp {
                                 } else {
                                     GridDensity::Compact
                                 });
+                                let join_overlay = if show_grid_join_wb {
+                                    join_workbench.state.as_mut().and_then(|state| {
+                                        let mode_ctx = join_workbench.mode.as_ref()?;
+                                        Some(super::join_workbench::GridJoinOverlay {
+                                            state,
+                                            mode_ctx,
+                                            left_cols: &grid_join_left_cols,
+                                            right_cols: &grid_join_right_cols,
+                                            subgrid_page: join_workbench.subgrid_page.as_ref(),
+                                            subgrid_loading: join_workbench.subgrid_loading,
+                                            subgrid_error: join_workbench.subgrid_error.as_deref(),
+                                            actions: Vec::new(),
+                                            workbench_drawn: None,
+                                            tabs_drawn: None,
+                                        })
+                                    })
+                                } else {
+                                    None
+                                };
                                 let outcome = draw_canvas_grid_pane(
                                     ui,
                                     GridPaneFrame {
@@ -2092,6 +2263,7 @@ impl MeridianApp {
                                         mini_map_active,
                                         quarantine: quarantine_control.as_ref(),
                                         buttons: &header_buttons,
+                                        join_overlay,
                                     },
                                     PaneContext {
                                         ws,
@@ -2105,6 +2277,9 @@ impl MeridianApp {
                                 quarantine_drawn = outcome.quarantine_badge;
                                 quarantine_clicked = outcome.quarantine_clicked;
                                 buttons_drawn = outcome.buttons;
+                                grid_join_actions = outcome.join_actions;
+                                grid_join_wb_drawn = outcome.join_workbench_drawn;
+                                grid_join_tabs_drawn = outcome.join_tabs_drawn;
                             } else {
                                 let mut body = ui.max_rect();
                                 // A tile open as the chart: the way back to every tile,
@@ -2351,6 +2526,11 @@ impl MeridianApp {
             self.pane_header = header_drawn;
             self.quarantine_badge = quarantine_drawn;
             self.header_buttons_drawn = buttons_drawn;
+            self.join_workbench.drawn = grid_join_wb_drawn;
+            self.join_workbench.tabs_drawn = grid_join_tabs_drawn;
+            if !grid_join_actions.is_empty() {
+                self.apply_grid_join_actions(&ctx, grid_join_actions);
+            }
             if let Some(target_node) = quarantine_clicked {
                 self.protocol.doc.model.select_id(target_node.clone());
                 self.canvas_holds = CanvasHolds::View {
@@ -2507,6 +2687,9 @@ impl MeridianApp {
             for id in picks.collapse {
                 self.toggle_rail_collapsed(id);
             }
+        }
+        if self.explorer.drawn.is_none() {
+            crate::column_explorer::clear_focus_memory(&ctx);
         }
 
         for action in model_actions {

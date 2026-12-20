@@ -56,6 +56,7 @@
 
 mod controls;
 mod editor;
+mod explorer_filter;
 mod interact;
 mod navigation;
 mod panes;
@@ -290,8 +291,10 @@ pub(crate) struct ChartStash {
     stacked_tiles: Option<usize>,
     unread_chart: Option<std::path::PathBuf>,
     protocol_tables: Vec<String>,
+    layer_profiles: std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
     active_selections: Vec<(String, ComponentPath)>,
+    explorer_filter: crate::explorer_filter::ExplorerFilterState,
     /// The edits the stashed chart draws and its file does not hold, with
     /// their undo, so the chart put back reads Edited as it draws.
     pending_edits: Vec<ChartEdit>,
@@ -456,6 +459,11 @@ pub struct ChartDoc {
     /// is recorded on this step's table by the next Save. `None` otherwise,
     /// since a view recorded whole leaves the row.
     grid_condition_held: Option<String>,
+    /// Ephemeral diagnostic `WHERE` slice applied by the Join Profile Grid tabs
+    /// (`TabMode::SurvivingSlice`, bar/key cross-filters), kept outside
+    /// `grid_foot` and `PendingWork` on Save
+    /// (`diagnostic_subgrid_disables_shaping_and_chart_while_ephemeral_slice_clears_on_op`).
+    pub(crate) ephemeral_grid_condition: Option<String>,
     /// Set when the applied view has just become fully recorded, or a kept
     /// statement has been recorded, so the window takes on the Protocol the
     /// folder now holds; see [`Self::take_pending_settled`].
@@ -704,6 +712,10 @@ pub struct ChartDoc {
     /// added, which [`Self::save_chart_at`] takes out of what it writes. Empty
     /// for every other document; cleared by [`ChartDoc::open`].
     pub protocol_tables: Vec<String>,
+    /// Cached column profiles for secondary layer tables read by this chart,
+    /// keyed by lowercase table name. Cleared by [`ChartDoc::open`].
+    pub(crate) layer_profiles:
+        std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
     /// What this document is drawn over, when it is a chart or dashboard read
     /// from its own file in a Protocol's `charts/` or `dashboards/` folder:
     /// what its versions and an outside edit are read with. Set where such a
@@ -739,6 +751,11 @@ pub struct ChartDoc {
     /// Selections currently holding a committed gesture, as
     /// `(selection name, contributor)` — what `clear-selection` retracts.
     active_selections: Vec<(String, ComponentPath)>,
+    /// What the reader has filtered by in the column explorer: published to
+    /// the charts and the grid under
+    /// [`crate::explorer_filter::EXPLORER_CONTRIBUTOR`], and let go with the
+    /// gestures (`app/explorer_filter.rs`).
+    explorer_filter: crate::explorer_filter::ExplorerFilterState,
     /// Where each interval slider's handle is *right now*, and which of a
     /// drag's values are still owed a query. Public because the rail writes it
     /// and a headless test drives it; see [`crate::interval_drag`] for why the
@@ -910,6 +927,7 @@ impl ChartDoc {
             grid_cursor_reveal: false,
             grid_view: brightfield_engine::RowsView::default(),
             grid_condition_held: None,
+            ephemeral_grid_condition: None,
             pending_settled: false,
             typed: Vec::new(),
             typed_stamps: Vec::new(),
@@ -966,6 +984,7 @@ impl ChartDoc {
             bench_focused_tile: None,
             spec_path: None,
             protocol_tables: Vec::new(),
+            layer_profiles: std::collections::BTreeMap::new(),
             drawn_over: None,
             draft_text: None,
             moved_spec_text: None,
@@ -974,6 +993,7 @@ impl ChartDoc {
             watch: FileWatcher::new(),
             live: None,
             active_selections: Vec::new(),
+            explorer_filter: crate::explorer_filter::ExplorerFilterState::default(),
             interval_drags: IntervalDrags::new(),
             input_dragging: false,
             interaction_fault: None,
@@ -1021,6 +1041,7 @@ impl ChartDoc {
             grid_cursor_reveal: false,
             grid_view: brightfield_engine::RowsView::default(),
             grid_condition_held: None,
+            ephemeral_grid_condition: None,
             pending_settled: false,
             typed: Vec::new(),
             typed_stamps: Vec::new(),
@@ -1077,6 +1098,7 @@ impl ChartDoc {
             bench_focused_tile: None,
             spec_path: None,
             protocol_tables: Vec::new(),
+            layer_profiles: std::collections::BTreeMap::new(),
             drawn_over: None,
             draft_text: None,
             moved_spec_text: None,
@@ -1085,6 +1107,7 @@ impl ChartDoc {
             watch: FileWatcher::new(),
             live: None,
             active_selections: Vec::new(),
+            explorer_filter: crate::explorer_filter::ExplorerFilterState::default(),
             interval_drags: IntervalDrags::new(),
             input_dragging: false,
             interaction_fault: None,
@@ -1144,6 +1167,7 @@ impl ChartDoc {
         self.composed = composed;
         self.live = None;
         self.active_selections.clear();
+        self.explorer_filter.clear();
         // The handle positions described the replaced document's sliders.
         self.interval_drags.clear();
         self.input_dragging = false;
@@ -1171,6 +1195,7 @@ impl ChartDoc {
         self.authored = None;
         self.spec_path = None;
         self.protocol_tables.clear();
+        self.layer_profiles.clear();
         self.drawn_over = None;
         self.draft_text = None;
         self.moved_spec_text = None;
@@ -1203,6 +1228,7 @@ impl ChartDoc {
         self.grid_cursor_reveal = false;
         self.grid_view = brightfield_engine::RowsView::default();
         self.grid_condition_held = None;
+        self.ephemeral_grid_condition = None;
         self.views_are_steps = true;
         self.unread_chart = None;
         self.pending_settled = false;
@@ -1315,8 +1341,10 @@ impl ChartDoc {
             stacked_tiles: self.stacked_tiles.take(),
             unread_chart: self.unread_chart.take(),
             protocol_tables: std::mem::take(&mut self.protocol_tables),
+            layer_profiles: std::mem::take(&mut self.layer_profiles),
             drawn_over: self.drawn_over.take(),
             active_selections: std::mem::take(&mut self.active_selections),
+            explorer_filter: std::mem::take(&mut self.explorer_filter),
             pending_edits: std::mem::take(&mut self.pending_edits),
             stepped_back: self.stepped_back.take(),
             shelf_undo: std::mem::take(&mut self.shelf_undo),
@@ -1346,8 +1374,10 @@ impl ChartDoc {
         self.stacked_tiles = stash.stacked_tiles;
         self.unread_chart = stash.unread_chart;
         self.protocol_tables = stash.protocol_tables;
+        self.layer_profiles = stash.layer_profiles;
         self.drawn_over = stash.drawn_over;
         self.active_selections = stash.active_selections;
+        self.explorer_filter = stash.explorer_filter;
         self.pending_edits = stash.pending_edits;
         self.stepped_back = stash.stepped_back;
         self.shelf_undo = stash.shelf_undo;
@@ -1827,7 +1857,7 @@ impl ChartDoc {
     #[must_use]
     pub fn grid_band_facts(&self) -> std::rc::Rc<crate::column_header::ColumnBandFacts> {
         match &self.grid_rows_facts {
-            Some((_, facts, _)) if self.grid_condition().is_some() => std::rc::Rc::clone(facts),
+            Some((_, facts, _)) if self.rows_condition().is_some() => std::rc::Rc::clone(facts),
             _ => self.column_facts(),
         }
     }
@@ -1841,7 +1871,7 @@ impl ChartDoc {
     ) -> Option<std::sync::Arc<[brightfield_engine::ColumnProfile]>> {
         self.grid_rows_facts
             .as_ref()
-            .filter(|_| self.grid_condition().is_some())
+            .filter(|_| self.rows_condition().is_some())
             .map(|(_, _, profiles)| std::sync::Arc::clone(profiles))
     }
 
@@ -1851,7 +1881,7 @@ impl ChartDoc {
     pub fn grid_band_condition(&self) -> Option<&str> {
         self.grid_rows_facts
             .as_ref()
-            .filter(|_| self.grid_condition().is_some())
+            .filter(|_| self.rows_condition().is_some())
             .map(|(condition, _, _)| condition.as_str())
     }
 

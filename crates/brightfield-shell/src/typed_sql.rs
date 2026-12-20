@@ -217,7 +217,8 @@ impl From<arc::spec::OperatorStepAsset> for TypedAsset {
 
 /// What a kept `op:` operator step carries beyond its step name: its operator
 /// ref (`name@ver`), `with:` JSON block, resolved typed reads/produces assets,
-/// and optional one-line step description.
+/// optional one-line step description, and any explicit secret bindings staged
+/// by the operator form to record after Save writes `arcform.yaml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperatorStep {
     /// Operator reference written on record (for example `"parquet_export@1"`).
@@ -231,6 +232,23 @@ pub struct OperatorStep {
     pub produces: Vec<TypedAsset>,
     /// Optional one-line step description (`--description`).
     pub description: Option<String>,
+    /// Explicit local-secrets bindings chosen in the operator form, keyed by
+    /// `with:` property name, persisted to `credentials.json` only after
+    /// `arc operator record` succeeds.
+    pub secret_picks: std::collections::BTreeMap<String, crate::secrets_picker::SecretPick>,
+}
+
+/// What a kept `join-tables` step with inline key cleaning carries beyond its
+/// `StepRequest` and SQL statement: the commit configuration recorded at Save
+/// plus optional DuckDB prelude SQL creating temporary cleaned source tables so
+/// previews work cleanly before Save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptJoinStep {
+    /// Join commit configuration passed to [`crate::join_sync::record_grid_join_with_cleaning`].
+    pub config: crate::join_sync::JoinCommitConfig,
+    /// Optional DuckDB setup SQL creating temporary cleaned tables referenced by
+    /// [`TypedStep::statement`] before Save materialises permanent clean steps.
+    pub setup_sql: Option<String>,
 }
 
 /// **A statement kept from the palette and not yet saved**: a step of the
@@ -260,6 +278,11 @@ pub struct TypedStep {
     /// Present for a kept `op:` operator step: Save records it through
     /// `arc operator record` without executing a live DuckDB preview.
     pub operator: Option<OperatorStep>,
+    /// Present for a kept `join-tables` step that carries inline key-cleaning
+    /// rules: previews run `setup_sql` ahead of `statement`, and Save records
+    /// its pre-join clean step(s) and join step via
+    /// [`crate::join_sync::record_grid_join_with_cleaning`].
+    pub join_config: Option<KeptJoinStep>,
     /// DuckDB extensions declared for this step (from `DraftModel.extensions`
     /// when kept from an operation draft).
     pub extensions: Vec<String>,
@@ -308,6 +331,15 @@ impl TypedStep {
                 if on.is_empty() { Vec::new() } else { vec![on] },
                 format!("{}\n{}", patch.setup_sql, self.statement),
             )
+        } else if let Some(join) = &self.join_config {
+            // Before Save, pre-join clean steps are not yet recorded in the
+            // manifest, so preview prepends `setup_sql` ahead of the cleaned
+            // join statement (`kept_cleaned_grid_join_previews_before_save`).
+            let arg = match join.setup_sql.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(setup) => format!("{setup}\n{}", self.statement),
+                None => self.statement.clone(),
+            };
+            (self.reads.clone(), arg)
         } else {
             (self.reads.clone(), self.statement.clone())
         };
@@ -656,7 +688,7 @@ struct ProfileOf {
 /// loaded and the steps a statement reads made, from the first read until the
 /// form closes: the root table and the steps it was opened over, and the
 /// connection, or why it could not be opened.
-struct Warm {
+pub(crate) struct Warm {
     root: String,
     upstream: Vec<(String, PreviewOp)>,
     extensions: Vec<PreviewExtensionRequest>,
@@ -665,18 +697,20 @@ struct Warm {
 
 /// Where a reader keeps its [`Warm`] connection, shared with its workers. A
 /// worker takes it inside the preview gate, so one read uses it at a time.
-type WarmSlot = Arc<Mutex<Option<Warm>>>;
+pub(crate) type WarmSlot = Arc<Mutex<Option<Warm>>>;
 
-struct WarmAsk<'a> {
-    hooks: &'a PreviewHooks,
-    slot: &'a WarmSlot,
-    source: &'a TypedSource,
-    root: &'a str,
-    upstream: &'a [(String, PreviewOp)],
-    required_extensions: &'a [PreviewExtensionRequest],
-    over: &'a PreviewStop,
-    stop: &'a PreviewStop,
-    only_if_empty: bool,
+pub(crate) struct WarmAsk<'a> {
+    pub(crate) hooks: &'a PreviewHooks,
+    pub(crate) slot: &'a WarmSlot,
+    pub(crate) source: &'a TypedSource,
+    pub(crate) root: &'a str,
+    pub(crate) upstream: &'a [(String, PreviewOp)],
+    pub(crate) required_extensions: &'a [PreviewExtensionRequest],
+    pub(crate) over: &'a PreviewStop,
+    pub(crate) stop: &'a PreviewStop,
+    pub(crate) only_if_empty: bool,
+    /// The largest data file the connection is opened over, in bytes.
+    pub(crate) file_limit: u64,
 }
 
 /// **Run `read` on the warm connection over `ask.root` and `ask.upstream`**,
@@ -686,7 +720,7 @@ struct WarmAsk<'a> {
 /// `arc extensions ensure` runs, then re-acquired for a single retry. An open
 /// refused for any reason other than `stop` or a refusal from `ensure` is kept,
 /// so each read of the same tables answers with it at once.
-fn on_warm<T>(
+pub(crate) fn on_warm<T>(
     ask: &WarmAsk<'_>,
     mut read: impl FnMut(&mut WarmPreview) -> Result<T, PreviewRefusal>,
 ) -> Result<T, PreviewRefusal> {
@@ -732,7 +766,7 @@ fn on_warm<T>(
                         ask.source.reader,
                         ask.root,
                         ask.upstream,
-                        PREVIEW_FILE_LIMIT_BYTES,
+                        ask.file_limit,
                         ask.stop,
                         preview_exts,
                     );
@@ -908,6 +942,7 @@ impl TypedReads {
                     over: &over,
                     stop: &over,
                     only_if_empty: true,
+                    file_limit: PREVIEW_FILE_LIMIT_BYTES,
                 },
                 |_| Ok(()),
             );
@@ -1411,6 +1446,7 @@ fn profile_rows(
             over,
             stop,
             only_if_empty: false,
+            file_limit: PREVIEW_FILE_LIMIT_BYTES,
         },
         |preview| preview.chain_profile(statement, &of.table, stop),
     ) {
@@ -1463,6 +1499,7 @@ fn read_typed(
             over,
             stop,
             only_if_empty: false,
+            file_limit: PREVIEW_FILE_LIMIT_BYTES,
         },
         |preview| preview.chain_page(statement, PREVIEW_ROWS, stop),
     ) {
@@ -1507,6 +1544,7 @@ fn read_typed(
                     over,
                     stop,
                     only_if_empty: false,
+                    file_limit: PREVIEW_FILE_LIMIT_BYTES,
                 },
                 |preview| preview.chain_row_count(steps, stop),
             ) {
@@ -1538,6 +1576,7 @@ fn read_typed(
                     over,
                     stop,
                     only_if_empty: false,
+                    file_limit: PREVIEW_FILE_LIMIT_BYTES,
                 },
                 |preview| preview.chain_page(steps, PREVIEW_ROWS, stop),
             ) {
