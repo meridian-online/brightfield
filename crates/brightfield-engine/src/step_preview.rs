@@ -1043,8 +1043,8 @@ fn split_glob_prefix(resolved: &Path) -> Option<(PathBuf, Vec<Component<'_>>)> {
 
 /// Resolve literal local file-reader calls (`read_csv`, `read_parquet`,
 /// `read_json_auto`) inside `protocol_dir` or `granted_paths` and return
-/// sorted, deduplicated `(canonical_path, mtime_nanos, len)` stamps for every
-/// matched file. Globs are expanded via `conn` when provided.
+/// sorted, deduplicated `(canonical_path, mtime_nanos, len)` stamps for matched
+/// files. Globs are expanded via `conn` when provided.
 #[must_use]
 pub fn local_reader_file_stamps(
     conn: Option<&Connection>,

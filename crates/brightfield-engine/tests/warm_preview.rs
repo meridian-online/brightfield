@@ -2126,8 +2126,8 @@ fn upstream_create_view_recreates_post_lock_and_external_view_is_unpreviewable()
     assert_eq!(res.total_rows, 1);
     assert_eq!(scalar_i64(&res.page.batches, "doubled"), 50);
 
-    // An external-file view must never materialise pre-lock and must be recorded
-    // in `unpreviewable_views` rather than appearing missing.
+    // An external-file view is not materialised pre-lock and is recorded in
+    // `unpreviewable_views` rather than appearing missing.
     let warm_ext = open_protocol(
         Some(&db_path),
         &["v_external".to_owned()],
