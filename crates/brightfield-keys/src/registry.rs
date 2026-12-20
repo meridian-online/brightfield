@@ -1376,6 +1376,19 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Remove the step that makes the selected asset, or put back one removed; kept as a draft until Save",
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 5, motor_note: "d d = delete the line (vim); doubled so a stray d removes nothing; d d again puts the step back" }),
         },
+        VerbEntry {
+            longname: "pick-step",
+            label: "Pick step",
+            needs: NEEDS_ASSET,
+            tier: CommandTier::View,
+            binding_specs: vec![proto("s")],
+            scope_applicability: vec![Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Pick the selected asset's step",
+            scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 3, motor_note: "s = step (mnemonic); left-hand home row, Protocol-only so it does not collide with Grid split-column" }),
+        },
         // Open the sources browser over the Protocol, on its first source. Opening it writes
         // nothing, so View; the add the browser then makes is its own Data verb. It is how
         // `read-file` is made, so it applies over a grid or a chart as well, where the chart
@@ -3045,6 +3058,7 @@ mod tests {
             "open-steps-sheet",
             "yank-address",
             "remove-step",
+            "pick-step",
             "open-sources-browser",
             "organise-joins",
             "put-column-on-x",
@@ -3200,6 +3214,7 @@ mod tests {
             "protocol-drill-in",
             "protocol-drill-out",
             "open-steps-sheet",
+            "pick-step",
         ] {
             let v = reg.iter().find(|v| v.longname == name).unwrap();
             assert_eq!(
@@ -3257,6 +3272,7 @@ mod tests {
             v.longname.starts_with("protocol-")
                 || v.longname == "toggle-fold"
                 || v.longname == "open-steps-sheet"
+                || v.longname == "pick-step"
                 || v.longname == "yank-address"
                 || v.longname == "organise-joins"
         }) {
@@ -3831,5 +3847,47 @@ mod tests {
                 v.longname
             );
         }
+    }
+
+    #[test]
+    fn pick_step_binds_s_in_protocol_without_colliding_with_grid_split_column() {
+        let reg = registry();
+        let pick_step = reg
+            .iter()
+            .find(|v| v.longname == "pick-step")
+            .expect("pick-step must be registered");
+        assert_eq!(pick_step.binding_specs.len(), 1);
+        assert_eq!(pick_step.binding_specs[0].keystrokes, "s");
+        assert_eq!(pick_step.binding_specs[0].context, BindingContext::Protocol);
+        assert_eq!(pick_step.scope_applicability, vec![Altitude::Protocol]);
+        assert_eq!(pick_step.tier, CommandTier::View);
+        assert_eq!(pick_step.needs, NEEDS_ASSET);
+        assert_eq!(
+            pick_step
+                .scores
+                .as_ref()
+                .map(|s| (s.frequency, s.mnemonic, s.convention)),
+            Some((3, 5, 3))
+        );
+
+        let split_column = reg
+            .iter()
+            .find(|v| v.longname == "split-column")
+            .expect("split-column must remain registered");
+        assert!(split_column
+            .binding_specs
+            .iter()
+            .any(|b| b.keystrokes == "s" && b.context == BindingContext::Grid));
+
+        let proto_s: Vec<&str> = reg
+            .iter()
+            .filter(|v| {
+                v.binding_specs
+                    .iter()
+                    .any(|b| b.keystrokes == "s" && b.context == BindingContext::Protocol)
+            })
+            .map(|v| v.longname)
+            .collect();
+        assert_eq!(proto_s, vec!["pick-step"]);
     }
 }

@@ -681,11 +681,16 @@ impl ProtocolModel {
     /// that makes it, so it answers `None` too.
     #[must_use]
     pub fn selected_step(&self) -> Option<&StepId> {
-        let node = self.graph_collapsed.nodes.get(self.selected.as_ref()?)?;
-        if node.kind == AssetKind::Source {
-            return None;
+        match self.pick.as_ref()? {
+            super::Pick::Step(step) => Some(step),
+            super::Pick::Asset(id) => {
+                let node = self.graph_collapsed.nodes.get(id)?;
+                if node.kind == AssetKind::Source {
+                    return None;
+                }
+                node.step.as_ref()
+            }
         }
-        node.step.as_ref()
     }
 
     /// **The step `remove-step` would remove**: the selected asset's step
@@ -828,23 +833,43 @@ impl ProtocolModel {
         true
     }
 
-    /// **The Outline's `z` and a channel, its `d d`, and its `A`**: what the
-    /// window feeds the model while a dashboard holds the canvas and the
-    /// Outline holds the keys. The rest of the Protocol grammar drives the
-    /// graph, and is fed while the graph is on the canvas
+    /// **The Outline's `z` and a channel, its `d d`, its `s`, its `A`, and its
+    /// `o`**: what the window feeds the model while a dashboard holds the
+    /// canvas and the Outline holds the keys. The rest of the Protocol grammar
+    /// drives the graph, and is fed while the graph is on the canvas
     /// ([`Self::feed_events`]).
     ///
     /// Returns whether the key was taken: a `z`, or the channel's letter after
-    /// one, a `d` while the selected asset's step can be removed, `A`, which
-    /// opens the sources browser, or `o`, which organises the joins. Any other
-    /// key after a `z` or a `d` lets the chord go and is not taken.
+    /// one, a `d` while the selected asset's or step's step can be removed,
+    /// `s`, which picks the selected asset's step, `A`, which opens the sources
+    /// browser, or `o`, which organises the joins. Any other key after a `z` or
+    /// a `d` lets the chord go and is not taken.
     pub fn feed_column_chord(&mut self, key: egui::Key, mods: egui::Modifiers) -> bool {
+        self.feed_column_chord_on(key, mods, None)
+    }
+
+    /// [`Self::feed_column_chord`] with the canvas node fallback used when no
+    /// spine asset is explicitly selected (for example on a fresh open).
+    pub fn feed_column_chord_on(
+        &mut self,
+        key: egui::Key,
+        mods: egui::Modifiers,
+        canvas_node: Option<&AssetId>,
+    ) -> bool {
+        // `s` picks the selected asset's step from the spine as from the graph.
+        if !self.pending_z && key == egui::Key::S && mods.is_none() {
+            self.pending_d = false;
+            if let Some(verb) = self.key_table.get("s").copied() {
+                return self.key_dispatch(verb, canvas_node);
+            }
+            return false;
+        }
         // `A` opens the sources browser from the spine as it does from the
         // graph: it is a key of the Protocol, not of the graph.
         if !self.pending_z && key == egui::Key::A && mods.shift_only() {
             self.pending_d = false;
             if let Some(verb) = self.key_table.get("shift-a").copied() {
-                return self.key_dispatch(verb, None);
+                return self.key_dispatch(verb, canvas_node);
             }
             return false;
         }
@@ -852,7 +877,7 @@ impl ProtocolModel {
         if !self.pending_z && key == egui::Key::O && mods.is_none() {
             self.pending_d = false;
             if let Some(verb) = self.key_table.get("o").copied() {
-                return self.key_dispatch(verb, None);
+                return self.key_dispatch(verb, canvas_node);
             }
             return false;
         }
@@ -863,7 +888,7 @@ impl ProtocolModel {
             self.pending_z = false;
             if std::mem::take(&mut self.pending_d) {
                 if let Some(verb) = self.key_table.get(REMOVE_STEP_KEYS).copied() {
-                    self.key_dispatch(verb, None);
+                    self.key_dispatch(verb, canvas_node);
                 }
             } else {
                 self.pending_d = true;
@@ -1054,7 +1079,7 @@ impl ProtocolModel {
     /// `h j k l`, a drill and a fold each end here, so the Outline's cursor
     /// leaves a column for a spine row ([`Self::on_column_row`]).
     pub(super) fn select_on_spine(&mut self, id: Option<AssetId>) {
-        self.selected = id;
+        self.pick = id.map(super::Pick::Asset);
         self.on_column_row = false;
     }
 
@@ -1073,7 +1098,7 @@ impl ProtocolModel {
             &self.assets,
             &self.steps,
             &self.statuses,
-            self.selected.as_ref().or(canvas_node),
+            self.selected().or(canvas_node),
         )
     }
 
@@ -1113,8 +1138,16 @@ impl ProtocolModel {
     /// and unselected states.
     #[must_use]
     pub fn inspected_operator_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
-        let id = self.selected.as_ref().or(canvas_node)?;
-        let step = self.graph_collapsed.nodes.get(id)?.step.as_deref()?;
+        let step = match self.pick.as_ref() {
+            Some(super::Pick::Step(step)) => step.as_str(),
+            Some(super::Pick::Asset(id)) => self.graph_collapsed.nodes.get(id)?.step.as_deref()?,
+            None => self
+                .graph_collapsed
+                .nodes
+                .get(canvas_node?)?
+                .step
+                .as_deref()?,
+        };
         let seam = self
             .graph_collapsed
             .seams

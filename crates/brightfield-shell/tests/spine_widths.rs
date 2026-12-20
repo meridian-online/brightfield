@@ -466,3 +466,376 @@ fn clipped_thin_marks_do_not_register_off_screen_named_controls() {
         );
     }
 }
+
+fn two_tables_with_check_and_measure(stem: &str) -> crate::support::scenes::Window {
+    use crate::support::scenes;
+    use brightfield_shell::protocol::load_protocol_str;
+
+    let manifest = "name: prices\n\
+                    engine: duckdb\n\
+                    steps:\n  \
+                    - name: load\n    \
+                    sql: models/load.sql\n    \
+                    depends_on:\n      \
+                    - './prices.csv'\n    \
+                    produces:\n      \
+                    - prices\n  \
+                    - name: bands\n    \
+                    sql: models/bands.sql\n    \
+                    depends_on:\n      \
+                    - prices\n    \
+                    produces:\n      \
+                    - price_bands\n  \
+                    - name: price_check\n    \
+                    check: checks/price_check.sql\n    \
+                    risk: Prices must stay non-negative.\n    \
+                    depends_on:\n      \
+                    - prices\n  \
+                    - name: price_measure\n    \
+                    measure: measures/price_measure.sql\n    \
+                    depends_on:\n      \
+                    - prices\n";
+    let models = [
+        (
+            "models/load.sql",
+            "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('./prices.csv');\n",
+        ),
+        (
+            "models/bands.sql",
+            "CREATE OR REPLACE TABLE price_bands AS SELECT 'low' AS band, 7001 AS total;\n",
+        ),
+        (
+            "checks/price_check.sql",
+            "SELECT * FROM prices WHERE 1 = 0;\n",
+        ),
+        (
+            "measures/price_measure.sql",
+            "SELECT COUNT(*) AS n FROM prices;\n",
+        ),
+    ];
+    let dir = scenes::scratch().join("input").join(stem);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder for the fixture");
+    let data = dir.join("prices.csv");
+    std::fs::write(&data, "price,band\n10,low\n20,high\n").expect("prices csv writes");
+    let mut boot = Boot::data_file(&data.to_string_lossy()).expect("the file opens");
+    let mut inputs = load_protocol_str(manifest, &models).expect("manifest loads");
+    let table = boot.protocol.table.clone().expect("prices table");
+    inputs.hold_table(table);
+    inputs.columns = std::mem::take(&mut boot.protocol.columns);
+    inputs.tiles = std::mem::take(&mut boot.protocol.tiles);
+    inputs.source = boot.protocol.source.take();
+    boot.protocol = inputs;
+    scenes::Window::open(boot)
+}
+
+#[test]
+fn clicking_a_table_row_in_list_opens_grid_and_marks_asset_row_on_canvas() {
+    use crate::support::scenes;
+    use brightfield_shell::protocol::NodeView;
+    use brightfield_shell::window::CanvasHolds;
+
+    let mut win = scenes::two_tables("list-table-click", &[]);
+    win.expand_spine();
+    let rows = win.app.spine_rows().to_vec();
+    assert!(
+        !rows.iter().any(|r| r.role == SpineRole::View),
+        "List spine must not emit redundant SpineRole::View sub-rows: {:?}",
+        rows.iter().map(|r| (r.role, &r.label)).collect::<Vec<_>>()
+    );
+    let bands = rows
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "price_bands")
+        .cloned()
+        .expect("price_bands asset row");
+    win.click(bands.rect.center());
+    win.settle();
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            CanvasHolds::View { node, view: NodeView::Grid } if node == scenes::TWO_TABLES_BANDS
+        ),
+        "clicking price_bands asset row must open its Grid, got {:?}",
+        win.app.canvas_holds()
+    );
+    let after = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "price_bands")
+        .expect("price_bands asset row after click");
+    assert!(
+        after.on_canvas.is_some(),
+        "price_bands asset row must draw on_canvas when its Grid is held"
+    );
+}
+
+#[test]
+fn clicking_thin_step_dot_opens_output_grid_or_step_for_check() {
+    use crate::support::scenes;
+    use brightfield_shell::protocol::NodeView;
+    use brightfield_shell::window::CanvasHolds;
+
+    let mut win = two_tables_with_check_and_measure("thin-step-dot");
+    // Cycle List -> Graph -> Thin.
+    win.press("cmd-shift-b");
+    win.press("cmd-shift-b");
+    assert_eq!(win.app.spine_width(), SpineWidth::Thin);
+
+    let bands_dot = win
+        .app
+        .thin_marks()
+        .iter()
+        .find(|m| m.step == "bands")
+        .cloned()
+        .expect("bands thin mark");
+    win.click(bands_dot.rect.center());
+    win.settle();
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            CanvasHolds::View { node, view: NodeView::Grid } if node == scenes::TWO_TABLES_BANDS
+        ),
+        "clicking bands dot in Thin width must open price_bands Grid, got {:?}",
+        win.app.canvas_holds()
+    );
+
+    let check_dot = win
+        .app
+        .thin_marks()
+        .iter()
+        .find(|m| m.step == "price_check")
+        .cloned()
+        .expect("price_check thin mark");
+    win.click(check_dot.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("price_check"),
+        "clicking check dot in Thin width must activate Pick::Step"
+    );
+
+    let measure_dot = win
+        .app
+        .thin_marks()
+        .iter()
+        .find(|m| m.step == "price_measure")
+        .cloned()
+        .expect("price_measure thin mark");
+    win.click(measure_dot.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("price_measure"),
+        "clicking measure dot in Thin width must activate Pick::Step"
+    );
+}
+
+#[test]
+fn clicking_step_row_in_list_picks_all_its_rows_and_dd_drafts_removal() {
+    use crate::support::scenes;
+    use brightfield_keys::Availability;
+    use brightfield_shell::protocol::OUTLINE;
+
+    let mut win = scenes::two_tables("list-step-dd", &[]);
+    win.expand_spine();
+    let bands_step = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .cloned()
+        .expect("bands step row");
+    assert!(bands_step.control, "step row must be clickable");
+    win.click(bands_step.rect.center());
+    win.settle();
+
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("bands")
+    );
+    assert!(win.app.protocol_model().selected().is_none());
+    let spine = win.app.protocol_model().spine();
+    let matching: Vec<_> = spine
+        .iter()
+        .filter(|r| r.role == SpineRole::Step && r.label == "bands")
+        .collect();
+    assert!(!matching.is_empty());
+    assert!(
+        matching.iter().all(|r| r.selected),
+        "every SpineRow belonging to picked step must be selected"
+    );
+    assert_eq!(
+        win.app.availability_of("remove-step"),
+        Some(Availability::Available),
+        "remove-step palette availability must agree with Pick::Step"
+    );
+
+    win.app.focus_pane(PaneKey::new(OUTLINE));
+    win.settle();
+    win.press("d");
+    win.press("d");
+    win.settle();
+    assert!(
+        win.app.protocol_model().is_removing("bands"),
+        "d d under Pick::Step with Spine focused must draft step removal"
+    );
+}
+
+#[test]
+fn s_key_on_graph_picks_step_drills_part_and_syncs_steps_sheet() {
+    let mut win = Live::over(crosswalk_boot());
+    let total_nodes = win.app.protocol_model().displayed_graph().nodes.len();
+    let press_key = |win: &mut Live, key: egui::Key, shift: bool| {
+        win.frame(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        }]);
+        win.settle();
+    };
+
+    // First select an external input by clicking its spine row and verify `s`
+    // picks its first reading step.
+    let nav_rect = win
+        .app
+        .region_rect(arrangement::NAVIGATOR_RAIL)
+        .expect("navigator rail");
+    let external_label = win
+        .app
+        .protocol_model()
+        .displayed_graph()
+        .nodes
+        .values()
+        .find(|n| {
+            (n.kind == brightfield_protocol::graph::AssetKind::Source || n.step.is_none())
+                && n.kind != brightfield_protocol::graph::AssetKind::Family
+                && win.app.spine_rows().iter().any(|r| {
+                    r.role == SpineRole::Asset
+                        && r.label == n.label
+                        && nav_rect.contains(r.rect.center())
+                })
+        })
+        .map(|n| n.label.clone())
+        .expect("crosswalk has a visible external input");
+    let ext_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == external_label)
+        .cloned()
+        .expect("external file row in spine");
+    win.click(ext_row.rect.center());
+    win.settle();
+    press_key(&mut win, egui::Key::S, false);
+    assert!(
+        win.app.protocol_model().picked_step().is_some(),
+        "s on an external input must pick its first reading step"
+    );
+
+    // Then select a visible produced node by clicking its spine row and press `s`.
+    let produced = win
+        .app
+        .protocol_model()
+        .displayed_graph()
+        .nodes
+        .values()
+        .find(|n| {
+            n.kind != brightfield_protocol::graph::AssetKind::Source
+                && n.step.is_some()
+                && win.app.spine_rows().iter().any(|r| {
+                    r.role == SpineRole::Asset
+                        && r.label == n.label
+                        && nav_rect.contains(r.rect.center())
+                })
+        })
+        .map(|n| (n.label.clone(), n.step.clone().unwrap()))
+        .expect("crosswalk has a visible produced node");
+    let prod_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == produced.0)
+        .cloned()
+        .expect("produced asset row in spine");
+    assert!(
+        nav_rect.contains(prod_row.rect.center()),
+        "prod_row {:?} at {:?} outside nav_rect {:?}",
+        prod_row.label,
+        prod_row.rect,
+        nav_rect
+    );
+    win.click(prod_row.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .selected()
+            .and_then(|id| win.app.protocol_model().label_of(id)),
+        Some(produced.0.as_str()),
+        "clicking {} must select it, got pick {:?}",
+        produced.0,
+        win.app.protocol_model().pick()
+    );
+    press_key(&mut win, egui::Key::S, false);
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some(produced.1.as_str()),
+        "s on a produced node must pick its producing step"
+    );
+    assert!(win.app.protocol_model().selected().is_none());
+
+    // Enter drills scope_graph to the step's part; Esc pops back keeping Pick::Step.
+    press_key(&mut win, egui::Key::Enter, false);
+    assert!(win.app.protocol_model().is_drilled());
+    assert!(
+        win.app.protocol_model().displayed_graph().nodes.len() < total_nodes,
+        "Enter on Pick::Step must narrow scope_graph to the step's part"
+    );
+    press_key(&mut win, egui::Key::Escape, false);
+    assert!(!win.app.protocol_model().is_drilled());
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some(produced.1.as_str())
+    );
+
+    // S opens StepsSheet on picked_step; j/k keeps picked_step synced.
+    press_key(&mut win, egui::Key::S, true);
+    assert!(win.app.protocol_model().show_sheet());
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .sheet()
+            .selected()
+            .map(|r| r.name.as_str()),
+        Some(produced.1.as_str()),
+        "StepsSheet cursor must land on picked_step"
+    );
+    let before = win.app.protocol_model().sheet().cursor();
+    press_key(&mut win, egui::Key::J, false);
+    if win.app.protocol_model().sheet().cursor() != before {
+        assert_eq!(
+            win.app.protocol_model().picked_step().map(String::as_str),
+            win.app
+                .protocol_model()
+                .sheet()
+                .selected()
+                .map(|r| r.name.as_str())
+        );
+    } else {
+        press_key(&mut win, egui::Key::K, false);
+        assert_eq!(
+            win.app.protocol_model().picked_step().map(String::as_str),
+            win.app
+                .protocol_model()
+                .sheet()
+                .selected()
+                .map(|r| r.name.as_str())
+        );
+    }
+}

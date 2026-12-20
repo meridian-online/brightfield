@@ -88,15 +88,33 @@ fn a_click_on_a_sql_steps_row_in_the_spine_opens_its_grid_and_its_sql() {
             )
         });
     assert!(row.control, "the step row does not answer a click");
+    win.click(row.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("bands"),
+        "the click on the List step row did not pick the step exclusively"
+    );
+    assert!(win.app.protocol_model().selected().is_none());
+
+    // Clicking the table's Asset row opens its Grid and puts the step's SQL in
+    // the Editor.
+    let asset = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "price_bands")
+        .cloned()
+        .expect("the spine drew no asset row for price_bands");
     assert!(
         !holds_the_bands_grid(&win),
-        "the canvas held the step's grid before the click"
+        "the canvas held the table's grid before the click"
     );
-    win.click(row.rect.center());
+    win.click(asset.rect.center());
     win.settle();
     assert!(
         holds_the_bands_grid(&win),
-        "the click on the step row did not put its table's grid on the canvas: {:?} {}",
+        "the click on the table row did not put its grid on the canvas: {:?} {}",
         win.app.canvas_holds(),
         win.said()
     );

@@ -81,6 +81,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                     graph: &o.graph,
                     statuses: &o.statuses,
                     marks: &o.marks,
+                    picked_step: None,
                     override_hash,
                 };
                 let clicked = doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode);
@@ -97,6 +98,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                 let statuses = doc.model.statuses.clone();
                 let marks = doc.model.step_marks();
                 let focused = doc.model.selection_site();
+                let picked_step = doc.model.picked_step().cloned();
                 let pending = match doc.pending_steps.as_slice() {
                     [] => None,
                     [one] => Some(one.clone()),
@@ -118,6 +120,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                     graph: &graph,
                     statuses: &statuses,
                     marks: &marks,
+                    picked_step: picked_step.as_ref(),
                     override_hash: 0,
                 };
                 let clicked = if let Some(pending) = &pending {
@@ -234,14 +237,31 @@ impl Item<ProtocolDoc> for OutlinePane {
         let mut drawn: Vec<SpineRowDrawn> = Vec::new();
         let mut curves: Vec<SpineCurveDrawn> = Vec::new();
         let mut clicked: Option<AssetId> = None;
+        let mut step_picked: Option<brightfield_protocol::graph::StepId> = None;
         let mut pick: Option<crate::window::CanvasHolds> = None;
         // The pages a click on a chart or dashboard's own row puts on the
         // canvas, each with the table it reads: the chart the document holds,
         // and every other chart or dashboard node of the graph that reads a
         // table or view.
         let pages = doc.model.row_pages();
-        // The step rows that are controls: those whose step makes a node to select.
-        let makers = steps_that_make_a_node(&doc.model.spine_graph());
+        // Model-override step rows whose target table differs from the table
+        // currently held in the grid.
+        let override_steps: std::collections::BTreeSet<String> = overridden
+            .as_ref()
+            .map(|o| {
+                spine
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, r)| {
+                        r.role == SpineRole::Step
+                            && step_target_table(&spine, *i, &o.tables)
+                                .is_some_and(|t| t != o.selected_table)
+                    })
+                    .map(|(_, r)| r.label.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut graph_picked = false;
         let mut new_chart_picked = false;
         let mut new_chart_chip = None;
@@ -320,14 +340,12 @@ impl Item<ProtocolDoc> for OutlinePane {
                     // reopen the rows it is showing.
                     Some(o) => {
                         row.role == SpineRole::Model
+                            || (row.role == SpineRole::Step && override_steps.contains(&row.label))
                             || o.tables
                                 .table(row)
                                 .is_some_and(|table| table != o.selected_table)
                     }
-                    None => {
-                        default_senses_click(row)
-                            || (row.role == SpineRole::Step && makers.contains(&row.label))
-                    }
+                    None => default_senses_click(row),
                 },
                 muted: &|row| {
                     picking.as_ref().is_some_and(|pick| {
@@ -382,6 +400,11 @@ impl Item<ProtocolDoc> for OutlinePane {
                 {
                     ask = match row.role {
                         SpineRole::Model => Some(SpineAsk::Model),
+                        SpineRole::Step => listed
+                            .clicked
+                            .and_then(|i| step_target_table(&spine, i, &o.tables))
+                            .filter(|t| t != &o.selected_table)
+                            .map(SpineAsk::Table),
                         _ => o.tables.table(row).map(|t| SpineAsk::Table(t.to_string())),
                     };
                 }
@@ -420,25 +443,9 @@ impl Item<ProtocolDoc> for OutlinePane {
                             });
                         }
                     }
-                    // A step row selects what the step makes and puts its grid
-                    // on the canvas, as a step's mark in the thin spine does,
-                    // so the Editor shows the step's SQL.
+                    // A step row selects the step exclusively (`Pick::Step`).
                     (SpineRole::Step, _, _) => {
-                        let target = listed
-                            .clicked
-                            .and_then(|i| step_target_asset(&spine, i, &doc.model.spine_graph()));
-                        if let Some(id) = target {
-                            if doc.model.is_report_node(&id) {
-                                pick =
-                                    Some(crate::window::CanvasHolds::Report { node: id.clone() });
-                            } else if doc.model.has_views() && doc.model.is_tabular_node(&id) {
-                                pick = Some(crate::window::CanvasHolds::View {
-                                    node: id.clone(),
-                                    view: super::NodeView::Grid,
-                                });
-                            }
-                            clicked = Some(id);
-                        }
+                        step_picked = Some(row.label.clone());
                     }
                     _ => {}
                 }
@@ -508,7 +515,15 @@ impl Item<ProtocolDoc> for OutlinePane {
             cx.request_repaint();
         }
         if let Some(id) = clicked {
+            let open_canvas = pick.is_some();
             doc.model.select_id(id);
+            if !open_canvas && holds_graph {
+                doc.model.request_frame();
+            }
+        }
+        if let Some(step) = step_picked {
+            doc.step_pick = Some(step);
+            cx.request_repaint();
         }
         if let Some(pick) = pick {
             doc.canvas_pick = Some(pick);
@@ -687,13 +702,11 @@ pub struct SpineListStyle<'a> {
     pub edit_refusal: Option<&'a str>,
 }
 
-/// The rule the outline pane uses for which spine rows are controls: an asset
-/// or a view row answers a click, and a step or a caption is a readout. The
-/// outline pane's own spine also makes a control of each step row whose step
-/// makes a node ([`steps_that_make_a_node`]), whose click selects that node so
-/// its SQL can be read.
+/// The rule the outline pane uses for which spine rows are controls: every
+/// asset row and every step row answers a click, while captions and pending
+/// rows are readouts.
 pub(crate) fn default_senses_click(row: &SpineRow) -> bool {
-    matches!(row.role, SpineRole::Asset | SpineRole::View)
+    matches!(row.role, SpineRole::Asset | SpineRole::Step)
 }
 
 /// Draws the spine as a list: the head row, each spine row (an `Unjoined` one as
@@ -1864,17 +1877,6 @@ pub(super) fn step_target_asset(
         .iter()
         .find(|(id, _)| made(id))
         .map(|(id, _)| id.clone())
-}
-
-/// The names of the steps in `graph` that make a node that is not a source: the step rows
-/// a click on selects something, and so the step rows the spine draws as controls.
-pub(super) fn steps_that_make_a_node(graph: &AssetGraph) -> std::collections::BTreeSet<String> {
-    graph
-        .nodes
-        .values()
-        .filter(|n| n.kind != AssetKind::Source)
-        .filter_map(|n| n.step.clone())
-        .collect()
 }
 
 /// The model table opened by clicking step row `step_idx` in an overridden

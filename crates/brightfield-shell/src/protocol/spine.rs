@@ -826,11 +826,7 @@ impl ProtocolModel {
     /// no profile stands behind — see [`super::ProtocolInputs::columns`].
     #[must_use]
     pub fn outline(&self) -> Vec<OutlineRow> {
-        let rows = outline_rows(
-            &self.graph_collapsed,
-            &self.statuses,
-            self.selected.as_ref(),
-        );
+        let rows = outline_rows(&self.graph_collapsed, &self.statuses, self.selected());
         let Some(table) = self.table.as_ref() else {
             return rows;
         };
@@ -1084,7 +1080,7 @@ impl ProtocolModel {
             depth: 0,
             marker,
             role: SpineRole::Step,
-            selected: false,
+            selected: self.picked_step().is_some_and(|p| p == step),
             id: None,
             view: None,
             struck,
@@ -1130,7 +1126,7 @@ impl ProtocolModel {
     /// own no asset node when opened through [`super::load_protocol_through_arc`].
     fn spine_units(&self, graph: &AssetGraph) -> Vec<SpineUnit> {
         let timings = self.spine_timings();
-        let assets = outline_rows(graph, &self.statuses, self.selected.as_ref());
+        let assets = outline_rows(graph, &self.statuses, self.selected());
         let mut units = Vec::with_capacity(assets.len());
         let mut listed_steps: BTreeSet<StepId> = BTreeSet::new();
         for row in assets {
@@ -1194,7 +1190,6 @@ impl ProtocolModel {
                             .is_some_and(|meta| meta.materialized || meta.in_place)
                 }
             };
-            let has_views = self.has_views() && row.kind.is_tabular();
             let (kind, marker) = match typed {
                 Some(Some(rows)) => (
                     format!(
@@ -1244,21 +1239,6 @@ impl ProtocolModel {
                 });
             }
             rows.push(asset_row);
-            if has_views {
-                rows.extend(NodeView::ALL.map(|view| {
-                    SpineRow::plain(PlainSpineRow {
-                        label: view.label().to_string(),
-                        kind: "view".to_string(),
-                        depth: 1,
-                        marker: SpineMarker::None,
-                        role: SpineRole::View,
-                        selected: false,
-                        id: Some(row.id.clone()),
-                        view: Some(view),
-                        struck: false,
-                    })
-                }));
-            }
             units.push(SpineUnit {
                 node: row.id,
                 label: row.label,
@@ -1358,7 +1338,7 @@ impl ProtocolModel {
                 .values()
                 .filter(|seam| {
                     !listed_steps.contains(&seam.step)
-                        && (matches!(seam.kind, SeamKind::Check { .. })
+                        && (matches!(seam.kind, SeamKind::Check { .. } | SeamKind::Measure { .. })
                             || (matches!(seam.kind, SeamKind::Op { .. })
                                 && (self.typed.contains_key(&seam.step) || self.source.is_some())))
                 })

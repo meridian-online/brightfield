@@ -859,6 +859,7 @@ impl MeridianApp {
             return;
         }
         let events = ctx.input(|i| i.events.clone());
+        let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
         let taken: Vec<bool> = events
             .iter()
             .map(|event| match event {
@@ -867,7 +868,11 @@ impl MeridianApp {
                     pressed: true,
                     modifiers,
                     ..
-                } => self.protocol.doc.model.feed_column_chord(*key, *modifiers),
+                } => self.protocol.doc.model.feed_column_chord_on(
+                    *key,
+                    *modifiers,
+                    canvas_node.as_ref(),
+                ),
                 _ => false,
             })
             .collect();

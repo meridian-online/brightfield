@@ -754,13 +754,20 @@ impl Window {
             self.app.open_queue().ask_verb("cycle-spine-width");
             self.settle();
         }
-        let grid = self
+        let table = self
+            .app
+            .protocol_model()
+            .table()
+            .and_then(|id| self.app.protocol_model().label_of(id))
+            .expect("held table label")
+            .to_string();
+        let asset = self
             .app
             .spine_rows()
             .iter()
-            .find(|r| r.role == SpineRole::View && r.label == "grid")
-            .expect("grid row on the spine");
-        let pos = grid.rect.center();
+            .find(|r| r.role == SpineRole::Asset && r.label == table)
+            .expect("table asset row on the spine");
+        let pos = asset.rect.center();
         self.run(vec![
             egui::Event::PointerMoved(pos),
             egui::Event::PointerButton {

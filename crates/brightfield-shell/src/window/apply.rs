@@ -173,11 +173,14 @@ impl MeridianApp {
                         ctx.request_repaint();
                     }
                 }
-                // A step removed and an address copied are the Protocol
-                // model's whatever the canvas holds, as a column put on a
-                // channel is.
+                // A step removed, a step picked, and an address copied are the
+                // Protocol model's whatever the canvas holds, as a column put
+                // on a channel is.
                 Request::Verb(verb)
-                    if matches!(verb.as_str(), crate::protocol::REMOVE_STEP | "yank-address") =>
+                    if matches!(
+                        verb.as_str(),
+                        crate::protocol::REMOVE_STEP | crate::protocol::PICK_STEP | "yank-address"
+                    ) =>
                 {
                     let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
                     taken = self
@@ -185,7 +188,12 @@ impl MeridianApp {
                         .doc
                         .model
                         .dispatch(verb.as_str(), canvas_node.as_ref());
-                    self.take_graph_yank(ctx, graph_on_canvas);
+                    if verb.as_str() == "yank-address" {
+                        self.take_graph_yank(ctx, graph_on_canvas);
+                    }
+                    if taken {
+                        ctx.request_repaint();
+                    }
                 }
                 // open-home is the window's verb, not either document's, so
                 // it is handled before the branch rather than inside it. The
@@ -550,6 +558,14 @@ impl MeridianApp {
             };
             if allow {
                 self.canvas_holds = pick;
+                ctx.request_repaint();
+            }
+        }
+        // …and a step clicked in the spine (`List` step row or step-only
+        // `Thin` mark): deselect any open panel tile cleanly first.
+        if let Some(step) = self.protocol.doc.take_step_pick() {
+            if self.deselect_panel_tile_cleanly() {
+                self.protocol.doc.model.select_step(step);
                 ctx.request_repaint();
             }
         }

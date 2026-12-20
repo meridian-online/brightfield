@@ -589,19 +589,15 @@ fn read_columns(win: &mut OpWindow, table: &str) -> Vec<brightfield_shell::one_s
     }
 }
 
-/// Click the `grid` row under the asset row of `table`, putting its grid on
-/// the canvas, without waiting for anything to be read.
+/// Click the asset row of `table`, putting its grid on the canvas, without
+/// waiting for anything to be read.
 fn click_grid_of(win: &mut OpWindow, table: &str) {
     let rows = win.rows();
-    let at = rows
+    let asset = rows
         .iter()
-        .position(|row| row.role == SpineRole::Asset && row.label == table)
+        .find(|row| row.role == SpineRole::Asset && row.label == table)
         .unwrap_or_else(|| panic!("no asset row {table}: {:?}", win.spine_labels()));
-    let grid = rows
-        .get(at + 1)
-        .filter(|row| row.role == SpineRole::View && row.label == "grid")
-        .unwrap_or_else(|| panic!("no grid row under {table}: {:?}", win.spine_labels()));
-    win.click(grid.rect.center());
+    win.click(asset.rect.center());
 }
 
 /// Draw frames until the window draws `text`.

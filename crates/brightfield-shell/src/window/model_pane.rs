@@ -285,6 +285,7 @@ pub(super) fn draw_model_navigator_rail(
                     graph: &model_graph,
                     statuses: &model_statuses,
                     marks: &model_marks,
+                    picked_step: None,
                     override_hash: crate::protocol::hash_graph(&model_graph),
                 };
                 let clicked = protocol_doc.draw_rail_graph_over(&mut child, &input, None, mode);
@@ -302,6 +303,16 @@ pub(super) fn draw_model_navigator_rail(
                         .map(str::to_string);
                 }
             } else {
+                let model_steps: std::collections::BTreeSet<String> = spine
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, r)| {
+                        r.role == SpineRole::Step
+                            && crate::protocol::step_target_table(&spine, *i, &tables).is_some()
+                    })
+                    .map(|(_, r)| r.label.clone())
+                    .collect();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(&mut child, |ui| {
@@ -312,7 +323,11 @@ pub(super) fn draw_model_navigator_rail(
                             chip_live: false,
                             new_chart: None,
                             shows: &|row| row.role == SpineRole::Model,
-                            senses_click: &|row| tables.table(row).is_some(),
+                            senses_click: &|row| {
+                                tables.table(row).is_some()
+                                    || (row.role == SpineRole::Step
+                                        && model_steps.contains(&row.label))
+                            },
                             muted: &|_| false,
                             folds: false,
                             edits_step: &|_| false,
@@ -321,11 +336,14 @@ pub(super) fn draw_model_navigator_rail(
                         let listed = crate::protocol::spine_list_ui(ui, &spine, &style, mode);
                         protocol_doc.spine_drawn = listed.rows;
                         protocol_doc.spine_curves = listed.curves;
-                        rail_clicked = listed
-                            .clicked
-                            .and_then(|i| spine.rows.get(i))
-                            .and_then(|row| tables.table(row))
-                            .map(str::to_string);
+                        rail_clicked = listed.clicked.and_then(|i| {
+                            let row = spine.rows.get(i)?;
+                            if row.role == SpineRole::Step {
+                                crate::protocol::step_target_table(&spine, i, &tables)
+                            } else {
+                                tables.table(row).map(str::to_string)
+                            }
+                        });
                     });
             }
         });

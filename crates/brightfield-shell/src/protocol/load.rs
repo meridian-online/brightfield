@@ -800,7 +800,11 @@ pub(crate) fn embedded_sources(
         .steps
         .iter()
         .filter_map(|step| {
-            let model = step.sql.as_ref()?;
+            let model = step
+                .sql
+                .as_ref()
+                .or(step.check.as_ref())
+                .or(step.measure.as_ref())?;
             let source = match models.iter().find(|(name, _)| name == model) {
                 Some((_, sql)) => Ok((*sql).to_string()),
                 None => {
