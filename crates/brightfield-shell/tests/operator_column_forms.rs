@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use brightfield_shell::credentials_sheet::{CredentialEditor, CredentialsAction};
+use brightfield_shell::credentials_sheet::{AddSingleTarget, CredentialEditor, CredentialsAction};
 use brightfield_shell::data_grid::{use_own_preview_gate_on_this_thread, GridCursor};
 use brightfield_shell::design::Mode;
 use brightfield_shell::open_queue::OpenRequest;
@@ -762,17 +762,18 @@ fn encrypt_column_new_secret_does_not_bind_before_save_and_cancels_cleanly() {
     assert!(win.app.start_operator("op-encrypt-column", &ctx));
     win.wait_for_operator_form();
 
-    // Click "New secret…" -> opens AddSingle with bind_to: None.
+    // Click "New secret…" -> opens AddSingle targeting StageOperatorPick (not BindProtocol).
     let new_pos = win.text_pos(NEW_SECRET).expect("New secret button");
     win.click(new_pos);
     assert_eq!(win.app.open_overlay(), Some("credentials"));
-    let bind_to = match win.app.credentials_sheet().and_then(|s| s.editor.as_ref()) {
-        Some(CredentialEditor::AddSingle { bind_to, .. }) => bind_to.clone(),
+    let target = match win.app.credentials_sheet().and_then(|s| s.editor.as_ref()) {
+        Some(CredentialEditor::AddSingle { target, .. }) => target.clone(),
         other => panic!("expected AddSingle editor, got {other:?}"),
     };
     assert_eq!(
-        bind_to, None,
-        "New secret from an unsaved operator form must not auto-bind to credentials.json before Save"
+        target,
+        AddSingleTarget::StageOperatorPick,
+        "New secret from an unsaved operator form must target StageOperatorPick rather than BindProtocol"
     );
 
     // Submit the new secret with a user-edited suggested env var (PII_NEW_KEY).
@@ -783,7 +784,30 @@ fn encrypt_column_new_secret_does_not_bind_before_save_and_cancels_cleanly() {
             label: "Fresh PII Key".to_string(),
             suggested_env: Some("PII_NEW_KEY".to_string()),
             value: Zeroizing::new("fresh-secret-key-0123456789".to_string()),
-            bind_to: None,
+            target: AddSingleTarget::StageOperatorPick,
+        },
+    );
+    win.settle();
+    let fresh_id = win
+        .app
+        .credentials_vault()
+        .entries()
+        .iter()
+        .find(|e| e.label == "Fresh PII Key")
+        .expect("Fresh PII Key saved")
+        .id
+        .clone();
+
+    // Adding an unrelated single secret via Manage credentials / Saved credentials
+    // (AddSingleTarget::None) while encrypt_column is open must leave the form untouched.
+    let ctx = win.ctx.clone();
+    win.app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::AddSingle {
+            label: "Unrelated API Key".to_string(),
+            suggested_env: Some("UNRELATED_API_KEY".to_string()),
+            value: Zeroizing::new("unrelated-secret-0123456789".to_string()),
+            target: AddSingleTarget::None,
         },
     );
     win.settle();
@@ -815,8 +839,9 @@ fn encrypt_column_new_secret_does_not_bind_before_save_and_cancels_cleanly() {
             making
                 .secret_picks
                 .get("key_env")
-                .map(|p| p.env_var.as_str()),
-            Some("PII_NEW_KEY")
+                .map(|p| (p.env_var.as_str(), p.entry_id.as_str())),
+            Some(("PII_NEW_KEY", fresh_id.as_str())),
+            "unrelated AddSingleTarget::None secret must not overwrite the staged pick"
         );
     }
 

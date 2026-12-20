@@ -567,29 +567,7 @@ impl MeridianApp {
                 if let Some(canonical) = canonical.as_deref().filter(|c| *c != staged) {
                     from_dirs.push(canonical);
                 }
-                match self
-                    .credentials_vault
-                    .repoint_protocol_bindings(&from_dirs, &new)
-                {
-                    Ok(true) => {
-                        self.refresh_credentials_protocol_context();
-                        self.check_secrets_on_open();
-                    }
-                    Ok(false) => {}
-                    Err(err) => {
-                        self.notifications.raise(
-                            Notification::new(
-                                NotificationId::new("operator-secret-bind"),
-                                Severity::Warning,
-                                "Protocol moved without repointing secret bindings",
-                            )
-                            .body(format!(
-                                "The Protocol moved to {}, but its local credential bindings could not be updated: {err}",
-                                new.display()
-                            )),
-                        );
-                    }
-                }
+                self.repoint_protocol_secret_bindings(&from_dirs, &new);
                 self.remember_own_protocol(&new, false);
                 self.casual_file_drop = false;
                 self.forget_door_listing();
