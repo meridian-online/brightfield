@@ -1732,8 +1732,8 @@ fn draw_multi_mark_scene_with_appearance(
 /// Why a layer that had rows laid down no ink, in words, for the note its
 /// plot shows: what it needed that its rows or its scales did not give it.
 ///
-/// A fragment that finishes "The `barY` layer drew nothing: ", so it starts
-/// in lower case and has no full stop. A position is named as a reader sees
+/// A fragment that follows the colon of the note's sentence, so it starts in
+/// lower case and has no full stop. A position is named as a reader sees
 /// it, with its key beside it. Asked of a layer [`DrawnPlot::blank`] names.
 /// The first answer that holds is the one given:
 ///
