@@ -1075,7 +1075,7 @@ pub fn is_operation_verb(longname: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Each explorer-facing operator carries an `OP_*_BUILT` flag of its own.
 // Production slots flip on when their reviewed window slot lands in
-// `brightfield_shell::operator_ui` (`default_production_operator_verbs_are_empty_and_entries_are_well_formed`).
+// `brightfield_shell::operator_ui` (`only_built_operators_join_the_registry_and_entries_are_well_formed`).
 
 const OP_HTTP_FETCH_BUILT: bool = false;
 const OP_OPENDAL_FETCH_BUILT: bool = false;
@@ -1085,8 +1085,8 @@ const OP_UV_BUILT: bool = false;
 const OP_FINETYPE_VALIDATE_BUILT: bool = false;
 const OP_FRICTIONLESS_VALIDATE_BUILT: bool = false;
 const OP_RUN_PROTOCOL_BUILT: bool = false;
-const OP_CONVERT_CHARSET_BUILT: bool = false;
-const OP_ENCRYPT_COLUMN_BUILT: bool = false;
+const OP_CONVERT_CHARSET_BUILT: bool = true;
+const OP_ENCRYPT_COLUMN_BUILT: bool = true;
 const OP_SPLINK_BUILT: bool = false;
 const OP_UMAP_PROJECT_BUILT: bool = false;
 const OP_TEXT_EMBED_BUILT: bool = false;
@@ -1460,20 +1460,17 @@ mod tests {
     }
 
     #[test]
-    fn default_production_operator_verbs_are_empty_and_entries_are_well_formed() {
-        assert!(
-            operator_verbs().is_empty(),
-            "no unreviewed production operator verbs should be enabled by default"
-        );
+    fn only_built_operators_join_the_registry_and_entries_are_well_formed() {
+        let built_expected: Vec<&str> = all_operator_entries()
+            .into_iter()
+            .filter_map(|(built, _, entry)| built.then_some(entry.longname))
+            .collect();
+        let verbs: Vec<&str> = operator_verbs().iter().map(|v| v.longname).collect();
+        assert_eq!(verbs, built_expected);
         let reg = registry();
         let mut seen_names = std::collections::BTreeSet::new();
         let mut seen_labels = std::collections::BTreeSet::new();
         for (built, stage, entry) in all_operator_entries() {
-            assert!(
-                !built,
-                "{} should stay unbuilt until its slot lands",
-                entry.longname
-            );
             assert!(
                 entry.longname.starts_with("op-"),
                 "{} should carry op- prefix",
@@ -1489,9 +1486,11 @@ mod tests {
                 "duplicate operator label {}",
                 entry.label
             );
-            assert!(
-                !reg.iter().any(|v| v.longname == entry.longname),
-                "unbuilt {} should not be in registry()",
+            let held = reg.iter().filter(|v| v.longname == entry.longname).count();
+            assert_eq!(
+                held,
+                usize::from(built),
+                "{} presence in registry() must match its OP_*_BUILT flag",
                 entry.longname
             );
             assert_eq!(entry.tier, CommandTier::View, "{}", entry.longname);

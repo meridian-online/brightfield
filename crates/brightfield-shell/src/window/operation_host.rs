@@ -4477,13 +4477,23 @@ impl MeridianApp {
 
         let existing_step_names: Vec<String> = self.taken_step_names().into_iter().collect();
 
-        let (draft, corrects_name) = if let Some(kept) = corrects {
+        let (draft, corrects_name, restored_picks) = if let Some(kept) = corrects {
             let op = kept.operator.as_ref().expect("filtered on operator");
             let with: BTreeMap<String, serde_json::Value> = op
                 .with
                 .as_object()
                 .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default();
+            let picks: BTreeMap<String, crate::secrets_picker::SecretPick> = op
+                .secret_picks
+                .iter()
+                .filter_map(|pick| {
+                    let field_key = with.iter().find_map(|(k, v)| {
+                        (v.as_str() == Some(pick.env_var.as_str())).then(|| k.clone())
+                    })?;
+                    Some((field_key, pick.clone()))
+                })
+                .collect();
             (
                 crate::operator_ui::OperatorDraft {
                     op_name: slot.op_name.to_string(),
@@ -4493,6 +4503,7 @@ impl MeridianApp {
                     description: op.description.clone().unwrap_or_default(),
                 },
                 Some(kept.name),
+                picks,
             )
         } else {
             let begin = crate::operator_ui::OperatorBegin {
@@ -4552,12 +4563,12 @@ impl MeridianApp {
             };
             let base = (slot.name_rule)(&draft);
             draft.step_name = crate::operator_ui::unique_step_name(&base, &existing_step_names);
-            (draft, None)
+            (draft, None, BTreeMap::new())
         };
 
         let tables = self.available_operator_tables(&cx);
         let assets = self.protocol.doc.model.file_assets();
-        let making =
+        let mut making =
             crate::operator_form::MakingOperator::new(crate::operator_form::OperatorFormInit {
                 mode: crate::operator_form::OperatorFormMode::Create,
                 slot: Some(slot),
@@ -4565,11 +4576,14 @@ impl MeridianApp {
                 draft,
                 corrects: corrects_name,
                 original_description: None,
-                protocol_dir,
+                protocol_dir: protocol_dir.clone(),
                 tables,
+                columns: front.columns,
                 assets,
                 existing_step_names,
             });
+        making.secret_picks = restored_picks;
+        making.sync_vault(&self.credentials_vault, protocol_dir.as_deref());
         self.operation.said = None;
         self.charts.doc.set_making_operator(making);
         self.open_rail_on_form();
@@ -4807,9 +4821,19 @@ impl MeridianApp {
         };
         let cx = self.operation_context();
         let tables = self.available_operator_tables(&cx);
+        let input_table = draft.with.get("input").and_then(serde_json::Value::as_str);
+        let columns = input_table
+            .and_then(|name| {
+                cx.tables
+                    .iter()
+                    .find(|(t, _)| t.eq_ignore_ascii_case(name))
+                    .and_then(|(_, cols)| cols.clone())
+            })
+            .or_else(|| cx.in_front.as_ref().map(|f| f.columns.clone()))
+            .unwrap_or_default();
         let assets = self.protocol.doc.model.file_assets();
         let existing_step_names: Vec<String> = self.taken_step_names().into_iter().collect();
-        let making =
+        let mut making =
             crate::operator_form::MakingOperator::new(crate::operator_form::OperatorFormInit {
                 mode: crate::operator_form::OperatorFormMode::Edit,
                 slot: crate::operator_ui::by_op_name(&op_name),
@@ -4817,11 +4841,13 @@ impl MeridianApp {
                 draft,
                 corrects: None,
                 original_description: description_line,
-                protocol_dir: Some(dir),
+                protocol_dir: Some(dir.clone()),
                 tables,
+                columns,
                 assets,
                 existing_step_names,
             });
+        making.sync_vault(&self.credentials_vault, Some(&dir));
         self.operation.said = None;
         self.charts.doc.set_making_operator(making);
         self.open_rail_on_form();
@@ -4892,6 +4918,7 @@ impl MeridianApp {
             self.say_operation(ctx, format!("Could not save {step}: {why}"));
             return false;
         }
+        self.apply_operator_secret_picks(&dir, &op_step.secret_picks);
         self.drop_operator_form(ctx);
         // Laying the Protocol out again selects its newest step's table; the
         // selection goes back to what was selected (the edited step's output
@@ -4950,6 +4977,26 @@ impl MeridianApp {
                 }
             }
         }
+        let picker_action = self
+            .charts
+            .doc
+            .making_operator_mut()
+            .and_then(|making| making.picker_action.take());
+        if let Some(action) = picker_action {
+            match action {
+                crate::secrets_picker::PickerAction::NewSecret { env_var } => {
+                    let suggested = (!env_var.is_empty()
+                        && crate::secrets::is_valid_env_var_name(&env_var))
+                    .then_some(env_var);
+                    self.open_credentials_adding_single(ctx, suggested);
+                }
+                crate::secrets_picker::PickerAction::ManageCredentials
+                | crate::secrets_picker::PickerAction::NewSet { .. } => {
+                    self.open_credentials(ctx);
+                }
+                crate::secrets_picker::PickerAction::Picked(_) => {}
+            }
+        }
         let asked = self.charts.doc.making_operator_mut().map(|making| {
             std::mem::replace(
                 &mut making.event,
@@ -4973,6 +5020,66 @@ impl MeridianApp {
         }
         if self.charts.doc.making_operator().is_some() && self.charts.doc.foot_asking().is_some() {
             self.drop_operator_form(ctx);
+        }
+    }
+
+    /// Persist explicit local-secrets bindings chosen in an operator form into
+    /// `credentials.json` after `arc operator record` or `arc operator update`
+    /// has written `arcform.yaml`. Surfaces any vault write error as a warning
+    /// banner rather than failing silently.
+    pub(super) fn apply_operator_secret_picks(
+        &mut self,
+        dir: &std::path::Path,
+        picks: &[crate::secrets_picker::SecretPick],
+    ) {
+        if picks.is_empty() {
+            return;
+        }
+        if let Some(load_err) = self.credentials_load_error.clone() {
+            self.notifications.raise(
+                meridian_egui::Notification::new(
+                    meridian_egui::NotificationId::new("operator-secret-bind"),
+                    meridian_egui::Severity::Warning,
+                    "Saved step without binding secret",
+                )
+                .body(format!(
+                    "The step was written to arcform.yaml, but local credential bindings could not be saved: {load_err}"
+                )),
+            );
+            return;
+        }
+        let mut errors = Vec::new();
+        for pick in picks {
+            if !crate::secrets::is_valid_env_var_name(&pick.env_var) {
+                errors.push(format!(
+                    "'{}' is not a valid environment variable name",
+                    pick.env_var
+                ));
+                continue;
+            }
+            if let Err(err) = self.credentials_vault.bind_protocol_var(
+                dir,
+                &pick.env_var,
+                &pick.entry_id,
+                pick.slot.clone(),
+            ) {
+                errors.push(format!("{}: {err}", pick.env_var));
+            }
+        }
+        self.refresh_credentials_protocol_context();
+        self.check_secrets_on_open();
+        if !errors.is_empty() {
+            self.notifications.raise(
+                meridian_egui::Notification::new(
+                    meridian_egui::NotificationId::new("operator-secret-bind"),
+                    meridian_egui::Severity::Warning,
+                    "Saved step without binding secret",
+                )
+                .body(format!(
+                    "The step was written to arcform.yaml, but binding failed: {}",
+                    errors.join("; ")
+                )),
+            );
         }
     }
 }

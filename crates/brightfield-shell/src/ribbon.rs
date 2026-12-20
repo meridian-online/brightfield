@@ -296,6 +296,12 @@ mod tests {
         let verbs: Vec<_> = operation_ui::built()
             .filter(|f| f.stage == Stage::Shape)
             .map(|f| f.verb)
+            .chain(
+                crate::operator_ui::built()
+                    .into_iter()
+                    .filter(|op| op.stage == Stage::Shape)
+                    .map(|op| op.verb),
+            )
             .collect();
         assert_eq!(longnames(&stage_commands(Stage::Shape)[0]), verbs);
         assert_eq!(verbs[..2], ["filter-rows-at-cursor", "sort-rows-at-cursor"]);
@@ -391,8 +397,14 @@ mod tests {
     #[test]
     fn every_built_form_names_an_icon_the_design_system_carries() {
         let missing: Vec<_> = operation_ui::built()
-            .filter(|f| meridian_egui::Icon::by_name(f.icon).is_none())
-            .map(|f| format!("{} names {:?}", f.verb, f.icon))
+            .map(|f| (f.verb, f.icon))
+            .chain(
+                crate::operator_ui::built()
+                    .into_iter()
+                    .map(|op| (op.verb, op.icon)),
+            )
+            .filter(|&(_, icon)| meridian_egui::Icon::by_name(icon).is_none())
+            .map(|(verb, icon)| format!("{verb} names {icon:?}"))
             .collect();
         assert!(operation_ui::built().count() > 0);
         assert!(

@@ -45,9 +45,14 @@ const YAML_AREA_MAX_HEIGHT: f32 = 160.0;
 /// or object-array cards) inside the form so lower fields stay reachable.
 const REPEATABLE_LIST_MAX_HEIGHT: f32 = 220.0;
 
-/// Maximum number of quick-pick suggestion chips shown beneath a table or
-/// file/directory role input.
+/// Maximum number of quick-pick suggestion chips shown beneath a table,
+/// column, or file/directory role input.
 const MAX_SUGGESTION_CHIPS: usize = 6;
+
+/// Maximum number of enum choices rendered inline as chips before switching to
+/// a compact drop-down selector (for large lists such as the 38 WHATWG
+/// character sets).
+const ENUM_CHIP_LIMIT: usize = 8;
 
 /// Whether the shared operator form is creating a new unsaved step or editing
 /// an existing saved `op:` step.
@@ -427,8 +432,22 @@ pub struct MakingOperator {
     pub protocol_dir: Option<PathBuf>,
     /// Available tables in the Protocol (for quick-picks and `field_widget`).
     pub tables: Vec<String>,
+    /// Columns of the active or input table (for `column` role quick-picks and
+    /// `field_widget`).
+    pub columns: Vec<String>,
     /// Available file/directory assets in the Protocol (for quick-picks and `field_widget`).
     pub assets: Vec<String>,
+    /// Non-secret metadata for saved single credentials in `CredentialsVault`
+    /// (refreshed before draw; never holds Keychain values).
+    pub secret_candidates: Vec<operator_ui::SecretCandidate>,
+    /// Existing explicit bindings for the open Protocol (`env_var -> (entry_id, label)`).
+    pub protocol_bindings: BTreeMap<String, (String, String)>,
+    /// Pending explicit secret bindings chosen in this form, keyed by `with:`
+    /// field name, persisted to `credentials.json` only after Save succeeds.
+    pub secret_picks: BTreeMap<String, crate::secrets_picker::SecretPick>,
+    /// Credential sheet action raised on the most recent frame (`New secret…`
+    /// or `Manage credentials…`), drained by the window host.
+    pub picker_action: Option<crate::secrets_picker::PickerAction>,
     /// Existing step and table names taken in the Protocol when this form
     /// opened, used to keep automatic `name_rule` updates deduplicated.
     pub existing_step_names: Vec<String>,
@@ -477,6 +496,8 @@ pub struct OperatorFormInit {
     pub protocol_dir: Option<PathBuf>,
     /// Available tables in the Protocol.
     pub tables: Vec<String>,
+    /// Columns of the active or input table.
+    pub columns: Vec<String>,
     /// Available file/directory assets in the Protocol.
     pub assets: Vec<String>,
     /// Existing step and table names taken in the Protocol when opening.
@@ -499,7 +520,12 @@ impl MakingOperator {
             original_description: init.original_description,
             protocol_dir: init.protocol_dir,
             tables: init.tables,
+            columns: init.columns,
             assets: init.assets,
+            secret_candidates: Vec::new(),
+            protocol_bindings: BTreeMap::new(),
+            secret_picks: BTreeMap::new(),
+            picker_action: None,
             existing_step_names: init.existing_step_names,
             yaml_buffers: BTreeMap::new(),
             number_buffers: BTreeMap::new(),
@@ -649,6 +675,49 @@ impl MakingOperator {
         let with = self.draft.with_object();
         self.check =
             arc::spec::check_operator_with(&self.draft.op_ref, &with).map_err(|e| e.to_string());
+    }
+
+    /// Refresh non-secret saved credential metadata and current Protocol
+    /// bindings from `vault` without reading any Keychain secret value.
+    pub fn sync_vault(
+        &mut self,
+        vault: &crate::secrets::CredentialsVault,
+        protocol_dir: Option<&std::path::Path>,
+    ) {
+        self.secret_candidates = vault
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                crate::secrets::CredentialKind::Single { suggested_env, .. } => {
+                    Some(operator_ui::SecretCandidate {
+                        id: entry.id.clone(),
+                        label: entry.label.clone(),
+                        suggested_env: suggested_env.clone(),
+                    })
+                }
+                crate::secrets::CredentialKind::Group { .. } => None,
+            })
+            .collect();
+        self.protocol_bindings.clear();
+        if let Some(dir) = protocol_dir {
+            if let Some(bindings) = vault.bindings_for_protocol(dir) {
+                for (env_var, binding) in bindings {
+                    if let Some(entry) = vault.entry(&binding.entry_id) {
+                        if entry.item_id_for_slot(binding.slot.as_deref()).is_some() {
+                            let label = match binding.slot.as_deref() {
+                                Some(slot) => format!("{} ({slot})", entry.label),
+                                None => entry.label.clone(),
+                            };
+                            self.protocol_bindings
+                                .insert(env_var.clone(), (entry.id.clone(), label));
+                        }
+                    }
+                }
+            }
+        }
+        // Drop any pending pick referencing a credential that was deleted.
+        self.secret_picks
+            .retain(|_, pick| self.secret_candidates.iter().any(|c| c.id == pick.entry_id));
     }
 
     /// Title drawn at the top of the form: catalogue title when present,
@@ -877,12 +946,26 @@ impl MakingOperator {
             let trimmed = self.draft.description.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         };
+        let secret_picks: Vec<crate::secrets_picker::SecretPick> = self
+            .secret_picks
+            .iter()
+            .filter(|(field_key, pick)| {
+                self.draft
+                    .with
+                    .get(field_key.as_str())
+                    .and_then(serde_json::Value::as_str)
+                    == Some(pick.env_var.as_str())
+                    && crate::secrets::is_valid_env_var_name(&pick.env_var)
+            })
+            .map(|(_, pick)| pick.clone())
+            .collect();
         Ok(OperatorStep {
             op_ref: self.draft.op_ref.clone(),
             with: self.draft.with_object(),
             reads,
             produces,
             description,
+            secret_picks,
         })
     }
 }
@@ -1005,6 +1088,7 @@ struct FieldRenderCx<'a> {
     style: &'a DrawStyle,
     example: &'a str,
     tables: &'a [String],
+    columns: &'a [String],
     assets: &'a [String],
     yaml_buffers: &'a mut BTreeMap<String, String>,
     number_buffers: &'a mut BTreeMap<String, String>,
@@ -1082,6 +1166,7 @@ impl FieldRenderCx<'_> {
 struct PropMeta<'a> {
     path: &'a str,
     label: &'a str,
+    section: FieldSection,
     schema: &'a serde_json::Value,
     required: bool,
     dual_read_write: bool,
@@ -1380,7 +1465,12 @@ fn draw_top_level_field(
             fault: fault.as_deref(),
             protocol_dir: making.protocol_dir.as_deref(),
             tables: &making.tables,
+            columns: &making.columns,
             assets: &making.assets,
+            secret_candidates: &making.secret_candidates,
+            protocol_bindings: &making.protocol_bindings,
+            secret_picks: &mut making.secret_picks,
+            picker_action: &mut making.picker_action,
             changed: false,
             mode: style.mode,
         };
@@ -1411,6 +1501,7 @@ fn draw_top_level_field(
         style,
         example: &making.description.example,
         tables: &making.tables,
+        columns: &making.columns,
         assets: &making.assets,
         yaml_buffers: &mut making.yaml_buffers,
         number_buffers: &mut making.number_buffers,
@@ -1424,6 +1515,7 @@ fn draw_top_level_field(
     let meta = PropMeta {
         path: &field.key,
         label: &field.key,
+        section: field.section,
         schema: &field.schema,
         required: field.required,
         dual_read_write: field.dual_read_write,
@@ -1561,6 +1653,42 @@ fn draw_enum_widget(
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
     let effective = current.as_deref().or(default_val);
+
+    if choices.len() > ENUM_CHIP_LIMIT {
+        let selected_text = match (current.as_deref(), default_val) {
+            (Some(c), _) => c.to_string(),
+            (None, Some(d)) => format!("{d} (default)"),
+            (None, None) => "Select\u{2026}".to_string(),
+        };
+        egui::ComboBox::from_id_salt(("op-enum-combo", meta.path))
+            .selected_text(egui::RichText::new(selected_text).font(rcx.style.code_font.clone()))
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for choice in choices {
+                    let active = effective == Some(choice);
+                    let row_text = if default_val == Some(choice) {
+                        format!("{choice} (default)")
+                    } else {
+                        choice.to_string()
+                    };
+                    if ui
+                        .selectable_label(
+                            active,
+                            egui::RichText::new(row_text).font(rcx.style.code_font.clone()),
+                        )
+                        .clicked()
+                    {
+                        if !meta.required && default_val == Some(choice) {
+                            *value = None;
+                        } else {
+                            *value = Some(serde_json::Value::String(choice.to_string()));
+                        }
+                        rcx.changed = true;
+                    }
+                }
+            });
+        return;
+    }
 
     ui.horizontal_wrapped(|ui| {
         for choice in choices {
@@ -1714,6 +1842,7 @@ fn draw_string_widget(
     } else {
         match meta.role_kind {
             Some("table") => "Table name".to_string(),
+            Some("column") => "Column name".to_string(),
             Some("file") => "Relative file path".to_string(),
             Some("directory") => "Relative directory path".to_string(),
             _ => String::new(),
@@ -1735,9 +1864,10 @@ fn draw_string_widget(
         }
     }
 
-    // Quick-pick completions for table and file/directory roles.
+    // Quick-pick completions for read-table, column, and file/directory roles.
     let suggestions: &[String] = match meta.role_kind {
-        Some("table") => rcx.tables,
+        Some("table") if meta.section == FieldSection::Reads => rcx.tables,
+        Some("column") => rcx.columns,
         Some("file" | "directory") => rcx.assets,
         _ => &[],
     };
@@ -2058,6 +2188,7 @@ fn draw_fixed_object_widget(
                 let sub_meta = PropMeta {
                     path: &sub_path,
                     label: sub_k,
+                    section: meta.section,
                     schema: sub_schema,
                     required: reqs.contains(sub_k.as_str()),
                     dual_read_write: false,
@@ -2153,6 +2284,7 @@ fn draw_object_array_widget(
                         let sub_meta = PropMeta {
                             path: &sub_path,
                             label: sub_k,
+                            section: meta.section,
                             schema: sub_schema,
                             required: reqs.contains(sub_k.as_str()),
                             dual_read_write: false,
@@ -2549,6 +2681,7 @@ mod tests {
             original_description: None,
             protocol_dir: None,
             tables: Vec::new(),
+            columns: Vec::new(),
             assets: Vec::new(),
             existing_step_names: Vec::new(),
         });
@@ -2628,6 +2761,7 @@ mod tests {
             original_description: None,
             protocol_dir: None,
             tables: Vec::new(),
+            columns: Vec::new(),
             assets: Vec::new(),
             existing_step_names: Vec::new(),
         });
@@ -2729,6 +2863,7 @@ mod tests {
             original_description: None,
             protocol_dir: None,
             tables: vec!["orders".to_string()],
+            columns: Vec::new(),
             assets: Vec::new(),
             existing_step_names: Vec::new(),
         });
@@ -2809,6 +2944,7 @@ mod tests {
             original_description: None,
             protocol_dir: None,
             tables: vec!["orders".to_string()],
+            columns: Vec::new(),
             assets: Vec::new(),
             existing_step_names: vec!["export_orders".to_string()],
         });
@@ -2844,6 +2980,7 @@ mod tests {
             original_description: None,
             protocol_dir: None,
             tables: vec!["orders".to_string()],
+            columns: Vec::new(),
             assets: Vec::new(),
             existing_step_names: vec!["export_orders".to_string()],
         });

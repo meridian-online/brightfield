@@ -931,6 +931,14 @@ impl MeridianApp {
     pub(super) fn sync_operation(&mut self, ctx: &egui::Context) {
         use crate::operation::{DescriptionState, Descriptions};
         use crate::operation_panel::Described;
+        // Keep any open operator form's non-secret credential metadata aligned
+        // with the Credentials vault before the Inspector draws (zero Keychain
+        // value reads).
+        let vault = &self.credentials_vault;
+        if let Some(making) = self.charts.doc.making_operator_mut() {
+            let dir = making.protocol_dir.clone();
+            making.sync_vault(vault, dir.as_deref());
+        }
         let Some(hand) = self.charts.doc.operation_in_hand() else {
             // No operation is in hand, however the asking ended (Esc, Enter
             // applying a field, Keep or Cancel), so the rail goes back as it

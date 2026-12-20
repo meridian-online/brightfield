@@ -672,6 +672,7 @@ impl MeridianApp {
                             &op.with,
                             op.description.as_deref(),
                         )?;
+                        self.apply_operator_secret_picks(&dir, &op.secret_picks);
                     } else if let Some(check) = &step.check {
                         crate::operation::record_check(
                             &runner,

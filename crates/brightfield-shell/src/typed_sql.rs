@@ -217,7 +217,8 @@ impl From<arc::spec::OperatorStepAsset> for TypedAsset {
 
 /// What a kept `op:` operator step carries beyond its step name: its operator
 /// ref (`name@ver`), `with:` JSON block, resolved typed reads/produces assets,
-/// and optional one-line step description.
+/// optional one-line step description, and any explicit secret bindings staged
+/// by the operator form to record after Save writes `arcform.yaml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperatorStep {
     /// Operator reference written on record (for example `"parquet_export@1"`).
@@ -231,6 +232,9 @@ pub struct OperatorStep {
     pub produces: Vec<TypedAsset>,
     /// Optional one-line step description (`--description`).
     pub description: Option<String>,
+    /// Explicit local-secrets bindings chosen in the operator form, persisted
+    /// to `credentials.json` only after `arc operator record` succeeds.
+    pub secret_picks: Vec<crate::secrets_picker::SecretPick>,
 }
 
 /// What a kept `join-tables` step with inline key cleaning carries beyond its

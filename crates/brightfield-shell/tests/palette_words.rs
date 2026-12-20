@@ -932,10 +932,37 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
     use brightfield_shell::overlays::protocol_palette_verbs;
     use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
 
-    // Zero unreviewed production slots enabled by default.
+    // Built production slots (convert_charset, encrypt_column) are present;
+    // unbuilt slots (parquet_export, http_fetch) stay off until registered.
+    let baseline: Vec<&str> = operator_ui::built()
+        .into_iter()
+        .map(|u| u.op_name)
+        .collect();
+    assert_eq!(baseline, vec!["convert_charset", "encrypt_column"]);
+    assert!(operator_ui::by_op_name("parquet_export").is_none());
+    assert!(operator_ui::by_op_name("http_fetch").is_none());
+
+    // Production Shape operators appear under Shape and match by title, long name, and aliases.
+    let mut prod = chart_palette();
+    prod.update_query("");
+    let shape_rows = rows_under_heading(&prod, "Shape");
     assert!(
-        operator_ui::built().is_empty(),
-        "production operator_ui::built() must be empty by default"
+        shape_rows.contains(&"op-convert-charset"),
+        "convert_charset should sit under Shape: {shape_rows:?}"
+    );
+    assert!(
+        shape_rows.contains(&"op-encrypt-column"),
+        "encrypt_column should sit under Shape: {shape_rows:?}"
+    );
+    prod.update_query("iconv");
+    assert_eq!(
+        prod.candidate(0).map(|c| c.longname),
+        Some("op-convert-charset")
+    );
+    prod.update_query("AES-256-SIV");
+    assert_eq!(
+        prod.candidate(0).map(|c| c.longname),
+        Some("op-encrypt-column")
     );
 
     static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET_EXPORT_SLOT, &TEST_HTTP_FETCH_SLOT];
@@ -1064,7 +1091,13 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
         assert_eq!(proto_fetch.title, format!("{}\u{2026}", fetch_words.title));
     });
 
-    assert!(operator_ui::built().is_empty());
+    let after: Vec<&str> = operator_ui::built()
+        .into_iter()
+        .map(|u| u.op_name)
+        .collect();
+    assert_eq!(after, baseline);
+    assert!(operator_ui::by_op_name("parquet_export").is_none());
+    assert!(operator_ui::by_op_name("http_fetch").is_none());
 }
 
 #[test]
