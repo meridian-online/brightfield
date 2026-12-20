@@ -1665,6 +1665,125 @@ fn upstream_create_view_step_previews_ready_without_missing_upstream() {
     );
 }
 
+#[test]
+fn vanished_manifest_and_dropped_typed_step_buffers_are_pruned() {
+    let (_g, dir) = isolate("vanished_step_buffers");
+    write_file(&dir, "prices.csv", "price\n10\n20\n");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: vanish_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - prices\n  \
+         - name: extra\n    \
+           sql: models/extra.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - extra_tbl\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('./prices.csv');\n",
+    );
+    write_file(
+        &dir,
+        "models/extra.sql",
+        "CREATE OR REPLACE TABLE extra_tbl AS SELECT price * 2 AS p FROM prices;\n",
+    );
+    run_arc_now(&dir);
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+
+    // Dirty a manifest step, remove it from arcform.yaml on disk, and reload.
+    win.click_step_row("extra");
+    win.app.set_step_sql_text(
+        &win.ctx,
+        "extra",
+        "CREATE OR REPLACE TABLE extra_tbl AS SELECT price * 9 AS p FROM prices;\n",
+    );
+    assert!(win.app.has_dirty_step_sql());
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: vanish_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - prices\n",
+    );
+    win.app.open_protocol_path(&win.ctx, &dir.to_string_lossy());
+    win.settle();
+    assert!(
+        win.app.step_sql_buffer("extra").is_none(),
+        "removed manifest step buffer must be pruned on reload"
+    );
+    assert!(
+        !win.app.has_dirty_step_sql(),
+        "dirty flag must clear once removed step is pruned"
+    );
+
+    // Cmd+S and Run must proceed cleanly with no error for the removed step.
+    win.chord(egui::Modifiers::COMMAND, egui::Key::S);
+    assert!(
+        !win.said().contains("extra"),
+        "Cmd+S must not try to rewrite removed step: {}",
+        win.said()
+    );
+    assert!(
+        win.app.run_protocol(&win.ctx),
+        "Run must not abort because of a vanished dirty step"
+    );
+    let ran = win.wait_until(Duration::from_secs(20), |w| !w.app.run_outstanding());
+    assert!(ran, "vanish_proto run did not finish");
+
+    // Dirty a pending TypedStep, peel it off via Step back, and assert Cmd+S
+    // does not resurrect it into arcform.yaml.
+    let typed = brightfield_shell::typed_sql::TypedStep {
+        name: "discarded_step".to_owned(),
+        statement: "SELECT price FROM prices WHERE price > 10".to_owned(),
+        reads: vec!["prices".to_owned()],
+        rows: None,
+        operation: None,
+        check: None,
+        patch: None,
+        operator: None,
+        join_config: None,
+        extensions: Vec::new(),
+    };
+    win.app.keep_typed_step_for_test(typed);
+    win.click_step_row("discarded_step");
+    win.app.set_step_sql_text(
+        &win.ctx,
+        "discarded_step",
+        "SELECT price FROM prices WHERE price > 15",
+    );
+    assert!(win.app.has_dirty_step_sql());
+    assert!(win.app.step_back(&win.ctx));
+    win.settle();
+    assert!(
+        win.app.step_sql_buffer("discarded_step").is_none(),
+        "dropped pending TypedStep buffer must be pruned"
+    );
+    assert!(!win.app.has_dirty_step_sql());
+    win.chord(egui::Modifiers::COMMAND, egui::Key::S);
+    let manifest = std::fs::read_to_string(dir.join("arcform.yaml")).expect("read manifest");
+    assert!(
+        !manifest.contains("discarded_step"),
+        "Cmd+S must not resurrect dropped pending TypedStep:\n{manifest}"
+    );
+}
+
 fn step_sql_path_in_manifest(manifest: &str, step_name: &str) -> Option<String> {
     let mut in_step = false;
     for line in manifest.lines() {

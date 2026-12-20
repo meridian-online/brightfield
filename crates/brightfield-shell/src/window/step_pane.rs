@@ -1176,19 +1176,98 @@ impl MeridianApp {
             && self.editable_protocol_dir().is_some()
     }
 
-    /// True when any step SQL buffer in memory holds unsaved edits.
-    #[must_use]
-    pub fn has_dirty_step_sql(&self) -> bool {
-        self.step_pane.buffers.values().any(|b| b.dirty)
+    fn step_exists_in_protocol_or_typed(&self, step: &str) -> bool {
+        self.protocol.doc.model.knows_step(step)
+            || self.charts.doc.typed_steps().iter().any(|t| t.name == step)
     }
 
-    /// Names of all steps currently holding unsaved SQL edits.
+    /// Drop buffers and side-state for steps absent from both the Protocol
+    /// manifest and pending `TypedStep` list. Dirty manifest-backed drafts push
+    /// a warning toast; dropped pending `TypedStep` drafts clear quietly.
+    pub(super) fn reconcile_step_buffers_with_model(&mut self) {
+        let removed: Vec<(String, bool, bool)> = self
+            .step_pane
+            .buffers
+            .iter()
+            .filter(|(step, _)| !self.step_exists_in_protocol_or_typed(step))
+            .map(|(step, buf)| (step.clone(), buf.dirty, buf.path.is_some()))
+            .collect();
+        for (step, dirty, had_path) in removed {
+            self.step_pane.buffers.remove(&step);
+            self.step_pane.editor.remove(&step);
+            self.step_pane.conflict_notice.take_if(|(s, _)| s == &step);
+            self.step_pane.save_error.take_if(|(s, _)| s == &step);
+            self.step_pane
+                .recognised_badge
+                .take_if(|(s, _, _)| s == &step);
+            if self
+                .step_pane
+                .last_valid
+                .as_ref()
+                .is_some_and(|v| v.step == step)
+            {
+                self.step_pane.last_valid = None;
+            }
+            if dirty && had_path {
+                self.toasts.push(Toast::new(
+                    Severity::Warning,
+                    format!(
+                        "{step} was removed from the Protocol; its unsaved SQL draft was dropped."
+                    ),
+                ));
+            }
+        }
+        let stale_editors: Vec<String> = self
+            .step_pane
+            .editor
+            .keys()
+            .filter(|step| !self.step_exists_in_protocol_or_typed(step))
+            .cloned()
+            .collect();
+        for step in stale_editors {
+            self.step_pane.editor.remove(&step);
+        }
+        if let Some((step, _)) = &self.step_pane.conflict_notice {
+            if !self.step_exists_in_protocol_or_typed(step) {
+                self.step_pane.conflict_notice = None;
+            }
+        }
+        if let Some((step, _)) = &self.step_pane.save_error {
+            if !self.step_exists_in_protocol_or_typed(step) {
+                self.step_pane.save_error = None;
+            }
+        }
+        if let Some((step, _, _)) = &self.step_pane.recognised_badge {
+            if !self.step_exists_in_protocol_or_typed(step) {
+                self.step_pane.recognised_badge = None;
+            }
+        }
+        if self
+            .step_pane
+            .last_valid
+            .as_ref()
+            .is_some_and(|v| !self.step_exists_in_protocol_or_typed(&v.step))
+        {
+            self.step_pane.last_valid = None;
+        }
+    }
+
+    /// True when any step SQL buffer for an existing step holds unsaved edits.
+    #[must_use]
+    pub fn has_dirty_step_sql(&self) -> bool {
+        self.step_pane
+            .buffers
+            .iter()
+            .any(|(step, b)| b.dirty && self.step_exists_in_protocol_or_typed(step))
+    }
+
+    /// Names of all existing steps currently holding unsaved SQL edits.
     #[must_use]
     pub fn dirty_step_sql_names(&self) -> BTreeSet<String> {
         self.step_pane
             .buffers
             .iter()
-            .filter(|(_, b)| b.dirty)
+            .filter(|(step, b)| b.dirty && self.step_exists_in_protocol_or_typed(step))
             .map(|(name, _)| name.clone())
             .collect()
     }
@@ -1309,6 +1388,7 @@ impl MeridianApp {
     /// Refresh clean (`!dirty`) buffers' disk bytes and update every buffer's
     /// `writable` flag after a reload, run, save, or trust change.
     pub(super) fn refresh_clean_step_buffers(&mut self) {
+        self.reconcile_step_buffers_with_model();
         let writable = self.step_sql_writable();
         let Some(dir) = self.step_protocol_dir() else {
             return;
@@ -1452,6 +1532,7 @@ impl MeridianApp {
     /// Poll debounced preview asks, worker replies, and recognition replies at
     /// the head of `MeridianApp::draw`.
     pub(super) fn poll_step_preview(&mut self, ctx: &egui::Context) {
+        self.reconcile_step_buffers_with_model();
         if let Some((step_id, stmt, badge)) = self.step_pane.recognise_worker.poll() {
             self.step_pane.recognised_badge = badge.map(|b| (step_id, stmt, b));
         }
@@ -1652,11 +1733,12 @@ impl MeridianApp {
     /// and `typed_step_opens_editable_in_step_pane_and_records_on_save` in
     /// `tests/step_pane.rs`). Returns `true` when clean or saved.
     pub(super) fn save_dirty_step_sql_buffers(&mut self, ctx: &egui::Context) -> bool {
+        self.reconcile_step_buffers_with_model();
         let dirty_steps: Vec<String> = self
             .step_pane
             .buffers
             .iter()
-            .filter(|(_, b)| b.dirty)
+            .filter(|(step, b)| b.dirty && self.step_exists_in_protocol_or_typed(step))
             .map(|(k, _)| k.clone())
             .collect();
         if dirty_steps.is_empty() {
@@ -1848,6 +1930,7 @@ impl MeridianApp {
     /// (whose constructor seeds `pick` with the first source asset) so the
     /// Inspector keeps `StepFacts` and the spine keeps the step marked.
     pub(super) fn restore_step_pick_after_open(&mut self) {
+        self.reconcile_step_buffers_with_model();
         if let CanvasHolds::Step { step } = &self.canvas_holds {
             if self.protocol.doc.model.knows_step(step) {
                 self.protocol.doc.model.select_step(step.clone());
@@ -1858,6 +1941,7 @@ impl MeridianApp {
     /// Before `Run` spawns `arc`, auto-save dirty step SQL buffers or abort on
     /// armed conflict / parse refusal. Returns `None` when Run may proceed.
     pub(super) fn save_dirty_step_sql_before_run(&mut self, ctx: &egui::Context) -> Option<bool> {
+        self.reconcile_step_buffers_with_model();
         if !self.has_dirty_step_sql() {
             return None;
         }
@@ -1872,7 +1956,7 @@ impl MeridianApp {
             .step_pane
             .buffers
             .iter()
-            .find(|(_, b)| b.dirty && b.conflict_armed)
+            .find(|(s, b)| b.dirty && b.conflict_armed && self.step_exists_in_protocol_or_typed(s))
             .map(|(s, _)| (s.clone(), ()))
         {
             self.canvas_holds = CanvasHolds::Step { step: step.clone() };
@@ -2498,16 +2582,22 @@ impl MeridianApp {
                         for cte in &a.ctes {
                             let selected = a.active_cte.as_deref() == Some(cte.name.as_str());
                             let resp = strip_ui.selectable_label(selected, &cte.name);
-                            self.step_pane
-                                .drawn_cte_chips
-                                .push((cte.name.clone(), resp.rect));
+                            let visible = strip_ui.clip_rect().intersect(resp.rect);
+                            if visible.is_positive() {
+                                self.step_pane
+                                    .drawn_cte_chips
+                                    .push((cte.name.clone(), visible));
+                            }
                             if resp.clicked() {
                                 clicked_cte_byte = Some(cte.body_span.start);
                             }
                         }
                         let final_selected = a.active_cte.is_none();
                         let resp = strip_ui.selectable_label(final_selected, "final SELECT");
-                        self.step_pane.drawn_final_chip = Some(resp.rect);
+                        let visible = strip_ui.clip_rect().intersect(resp.rect);
+                        if visible.is_positive() {
+                            self.step_pane.drawn_final_chip = Some(visible);
+                        }
                         if resp.clicked() {
                             let end_byte = self
                                 .step_pane
@@ -2532,9 +2622,12 @@ impl MeridianApp {
                             .unwrap_or(out_id.as_str());
                         let resp =
                             strip_ui.selectable_label(active_out.as_ref() == Some(&out_id), label);
-                        self.step_pane
-                            .drawn_output_tabs
-                            .push((out_id.clone(), resp.rect));
+                        let visible = strip_ui.clip_rect().intersect(resp.rect);
+                        if visible.is_positive() {
+                            self.step_pane
+                                .drawn_output_tabs
+                                .push((out_id.clone(), visible));
+                        }
                         if resp.clicked() {
                             action.select_output = Some((step.to_owned(), out_id));
                         }
