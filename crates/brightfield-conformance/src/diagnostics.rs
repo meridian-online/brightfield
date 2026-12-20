@@ -39,7 +39,7 @@ impl CheckRule {
     #[must_use]
     pub const fn heading(self) -> &'static str {
         match self {
-            Self::ZeroBaseline => "Bars on an axis without zero",
+            Self::ZeroBaseline => "Value axis without zero",
             Self::RedGreenPalette => "Hard to tell apart with red-green colour blindness",
         }
     }
@@ -1259,10 +1259,7 @@ mod tests {
             found.checks_for(CheckRule::ZeroBaseline)[0].to_string(),
             "This chart uses a log scale on its vertical axis."
         );
-        assert_eq!(
-            CheckRule::ZeroBaseline.heading(),
-            "Bars on an axis without zero"
-        );
+        assert_eq!(CheckRule::ZeroBaseline.heading(), "Value axis without zero");
         assert_eq!(
             CheckRule::RedGreenPalette.heading(),
             "Hard to tell apart with red-green colour blindness"

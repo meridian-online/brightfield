@@ -13,7 +13,7 @@ use brightfield_render::scale::own_diverging_range;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::{compose_spec_str, LiveDashboard};
 use brightfield_shell::shelf::{
-    ChannelSettings, Ends, RowEdit, SettingValue, ShelfChannels, RANGE_ROW, SCALE_ROW,
+    ChannelSettings, Ends, RowEdit, SettingValue, ShelfChannels, RANGE_ROW, SCALE_ROW, SCHEME_ROW,
 };
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -67,6 +67,30 @@ fn check_banners(app: &MeridianApp) -> Vec<&meridian_egui::Notification> {
         .collect()
 }
 
+/// Why the shelf's scheme row does not apply to the one chart `source` writes,
+/// read against the scales `app` drew it with, and `None` when the row applies.
+fn shelf_scheme_reason(source: &str, app: &MeridianApp) -> Option<String> {
+    let spec = parse_spec(source, Format::Yaml).expect("parses").spec;
+    let plot = plot_at_path(&spec, "root").expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let handle = &app.chart_doc().composed.plots[0];
+    let settings = ChannelSettings::of_plot_marked(
+        &spec,
+        plot,
+        "root",
+        &channels,
+        &handle.scales,
+        &handle.marks,
+    );
+    settings
+        .rows(ShelfChannel::Colour)
+        .iter()
+        .find(|r| r.name == SCHEME_ROW)
+        .expect("colour's scheme row")
+        .reason
+        .clone()
+}
+
 // ---------------------------------------------------------------------------
 // 1. Zero-baseline checks
 // ---------------------------------------------------------------------------
@@ -114,7 +138,31 @@ fn zero_baseline_log_symlog_and_omitted_domain_draw_and_raise_info_banner() {
             "mark: areaY\n    data: { from: t }\n    x: seq\n    y: val",
             "yDomain: [10, 40]",
             "This chart's vertical axis starts at 10 instead of 0, which can exaggerate \
-             differences in bar height. Clear the axis range in the chart shelf to include zero.",
+             differences in the filled area's height. Clear the axis range in the chart shelf \
+             to include zero.",
+        ),
+        (
+            "areaY with yScale: log",
+            "mark: areaY\n    data: { from: t }\n    x: seq\n    y: val",
+            "yScale: log",
+            "This chart uses a log scale on its vertical axis, where filled areas cannot be \
+             compared proportionally. Switch the axis scale to linear in the chart shelf.",
+        ),
+        (
+            "areaX with xDomain: [10, 40]",
+            "mark: areaX\n    data: { from: t }\n    x: val\n    y: seq",
+            "xDomain: [10, 40]",
+            "This chart's horizontal axis starts at 10 instead of 0, which can exaggerate \
+             differences in the filled area's width. Clear the axis range in the chart shelf \
+             to include zero.",
+        ),
+        (
+            "areaY over a rectY histogram with yDomain: [1, 4]",
+            "mark: rectY\n    data: { from: t }\n    x: { bin: seq }\n    y: { count: }\n  - mark: areaY\n    data: { from: t }\n    x: seq\n    y: val",
+            "yDomain: [1, 4]",
+            "This chart's vertical axis starts at 1 instead of 0, which can exaggerate \
+             differences in the size of the bars and filled areas. Clear the axis range in the \
+             chart shelf to include zero.",
         ),
         (
             "rectY histogram with yScale: symlog",
@@ -159,6 +207,10 @@ fn zero_baseline_log_symlog_and_omitted_domain_draw_and_raise_info_banner() {
         assert_eq!(banners[0].title, CheckRule::ZeroBaseline.heading());
         let body = banners[0].body.as_deref().unwrap_or("");
         assert_eq!(body, expected_line, "{label}");
+        // A chart with no bar on the axis is not told about bars.
+        if label.starts_with("area") && !label.contains("rectY") {
+            assert!(!body.contains("bar"), "{label}: `bar` in:\n{body}");
+        }
         // A check line is about the window, so it shows no YAML key, no
         // component path and no surface prefix.
         for leaked in ["root", "plot `", "Scale`", "Domain`"] {
@@ -263,7 +315,8 @@ vconcat:
     assert_eq!(
         palette[0].to_string(),
         "In Chart 2, colours 1 (#d62728) and 2 (#2ca02c) look too similar with red-green colour \
-         blindness. Pick a colour-blind-safe palette in the chart shelf."
+         blindness. Change one of them, or remove the custom colours (`colorRange`) from the \
+         chart's file to use Brightfield's default colours."
     );
     assert_eq!(palette[0].wire_name, "colorRange");
 }
@@ -404,14 +457,39 @@ fn red_green_categorical_stepped_continuous_and_diverging_ranges_are_reported() 
                 "{label}: expected `{sub}` to open the banner body:\n{body}"
             );
         }
-        assert!(
-            body.ends_with(
-                " with red-green colour blindness. Pick a colour-blind-safe palette in the \
-                 chart shelf."
-            ),
-            "{label}:\n{body}"
+        // The shelf's scheme row does not apply to a colour that paints
+        // names, so that line's remedy is in the chart's file and names the
+        // key it is written under. A ramp's remedy is the shelf's scheme row.
+        let paints_names = label.starts_with("categorical");
+        let reason = shelf_scheme_reason(&spec, &app);
+        assert_eq!(
+            reason.is_some(),
+            paints_names,
+            "{label}: the shelf's scheme row applies only to a ramp: {reason:?}"
         );
-        for leaked in ["root", "plot `", "colorRange", "ΔE"] {
+        if paints_names {
+            assert!(
+                body.ends_with(
+                    " with red-green colour blindness. Change one of them, or remove the \
+                     custom colours (`colorRange`) from the chart's file to use Brightfield's \
+                     default colours."
+                ),
+                "{label}:\n{body}"
+            );
+            for absent in ["shelf", "palette", "scheme"] {
+                assert!(!body.contains(absent), "{label}: `{absent}` in:\n{body}");
+            }
+        } else {
+            assert!(
+                body.ends_with(
+                    " with red-green colour blindness. Pick a colour-blind-safe palette in the \
+                     chart shelf."
+                ),
+                "{label}:\n{body}"
+            );
+            assert!(!body.contains("colorRange"), "{label}:\n{body}");
+        }
+        for leaked in ["root", "plot `", "ΔE"] {
             assert!(!body.contains(leaked), "{label}: `{leaked}` in:\n{body}");
         }
     }

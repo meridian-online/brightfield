@@ -1662,8 +1662,9 @@ fn rgba_hex(c: [f32; 4]) -> String {
 ///
 /// `chart` is the chart's label from `chart_label`, and `None` for a file's
 /// one unnamed chart, which the line calls "This chart". The line names the
-/// axis as a reader sees it and gives a remedy in the chart shelf; the key it
-/// is about stays in the diagnostic's `wire_name`.
+/// axis as a reader sees it, calls the marks on it bars or filled areas as
+/// [`BaselineShape`] reads them, and gives a remedy in the chart shelf; the
+/// key it is about stays in the diagnostic's `wire_name`.
 fn zero_baseline_checks(
     chart: Option<&str>,
     plot_marks: &[MarkKind],
@@ -1702,11 +1703,11 @@ fn zero_baseline_checks(
                     "plot",
                     scale_key,
                     format!(
-                        "{} uses a {word} scale on its {} axis, where bar lengths cannot be \
-                         compared proportionally. Switch the axis scale to linear in the chart \
-                         shelf.",
+                        "{} uses a {word} scale on its {} axis, where {} cannot be compared \
+                         proportionally. Switch the axis scale to linear in the chart shelf.",
                         chart.unwrap_or("This chart"),
                         axis_side(channel),
+                        BaselineShape::on(plot_marks, channel).compared(),
                     ),
                 ));
             }
@@ -1730,19 +1731,15 @@ fn zero_baseline_checks(
                                 Some(name) => format!("{name} {verb} its {side} axis"),
                                 None => format!("This chart's {side} axis {verb}"),
                             };
-                            let extent = if channel == Channel::X {
-                                "length"
-                            } else {
-                                "height"
-                            };
+                            let extent = BaselineShape::on(plot_marks, channel).extent(channel);
                             out.push(Diagnostic::check(
                                 CheckRule::ZeroBaseline,
                                 "plot",
                                 *key,
                                 format!(
                                     "{opening} at {} instead of 0, which can exaggerate \
-                                     differences in bar {extent}. Clear the axis range in the \
-                                     chart shelf to include zero.",
+                                     differences in {extent}. Clear the axis range in the chart \
+                                     shelf to include zero.",
                                     format_check_end(end),
                                 ),
                             ));
@@ -1753,6 +1750,57 @@ fn zero_baseline_checks(
         }
     }
     out
+}
+
+/// What a zero-baseline check line calls the marks that measure from zero on
+/// one axis: bars (`barX`/`barY` and the `rectX`/`rectY` of a histogram),
+/// filled areas (`areaX`/`areaY`), or both when a chart layers them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BaselineShape {
+    Bars,
+    Areas,
+    Both,
+}
+
+impl BaselineShape {
+    /// The shape of the marks in `plot_marks` whose value axis is `channel`.
+    fn on(plot_marks: &[MarkKind], channel: Channel) -> Self {
+        let (mut bars, mut areas) = (false, false);
+        for &kind in plot_marks {
+            if zero_baseline_channel_for(kind) == Some(channel) {
+                if matches!(kind, MarkKind::AreaX | MarkKind::AreaY) {
+                    areas = true;
+                } else {
+                    bars = true;
+                }
+            }
+        }
+        match (bars, areas) {
+            (true, true) => Self::Both,
+            (false, true) => Self::Areas,
+            _ => Self::Bars,
+        }
+    }
+
+    /// What a non-linear scale leaves a reader unable to compare.
+    fn compared(self) -> &'static str {
+        match self {
+            Self::Bars => "bar lengths",
+            Self::Areas => "filled areas",
+            Self::Both => "bars and filled areas",
+        }
+    }
+
+    /// What a range without zero exaggerates, measured along `channel`.
+    fn extent(self, channel: Channel) -> &'static str {
+        match (self, channel == Channel::X) {
+            (Self::Bars, true) => "bar length",
+            (Self::Bars, false) => "bar height",
+            (Self::Areas, true) => "the filled area's width",
+            (Self::Areas, false) => "the filled area's height",
+            (Self::Both, _) => "the size of the bars and filled areas",
+        }
+    }
 }
 
 /// The side of the chart a positional channel's axis runs along, as a reader
@@ -1776,8 +1824,11 @@ fn axis_side(channel: Channel) -> &'static str {
 /// the house palette gate); continuous and diverging ramps test their outer
 /// endpoints so smooth multi-stop ramps never false-alarm. Emits at most one
 /// finding per plot naming the worst failing pair by its places in the palette
-/// and its colours, with a remedy in the chart shelf. `chart` is as
-/// [`zero_baseline_checks`] takes it.
+/// and its colours. A ramp's remedy is the chart shelf's scheme row. A colour
+/// that paints names has no remedy there, since the shelf marks that row as
+/// not applying to it, so its line says to change one of the two colours or
+/// remove the custom colours and names the key the file writes them under.
+/// `chart` is as [`zero_baseline_checks`] takes it.
 fn red_green_palette_checks(
     chart: Option<&str>,
     node: &PlotNode,
@@ -1795,6 +1846,7 @@ fn red_green_palette_checks(
     // Match the exact channels and scale kinds where `apply_colour_override`
     // actually draws `colour_override.range`: Fill first, falling back to Stroke.
     let mut discrete: Option<bool> = None;
+    let mut paints_names = false;
     for ch in [Channel::Fill, Channel::Stroke] {
         let Some(scale) = scales.get(ch) else {
             continue;
@@ -1803,6 +1855,7 @@ fn red_green_palette_checks(
         match scale {
             Scale::Colour { .. } => {
                 discrete = Some(true);
+                paints_names = true;
                 break;
             }
             Scale::Quantized { .. } if !ignored_ramp => {
@@ -1865,13 +1918,18 @@ fn red_green_palette_checks(
             .map(|s| (*s).to_string())
             .unwrap_or_else(|| rgba_hex(range[idx]))
     };
+    let remedy = if paints_names {
+        "Change one of them, or remove the custom colours (`colorRange`) from the chart's file \
+         to use Brightfield's default colours."
+    } else {
+        "Pick a colour-blind-safe palette in the chart shelf."
+    };
     vec![Diagnostic::check(
         CheckRule::RedGreenPalette,
         "plot",
         "colorRange",
         format!(
-            "{} {} ({}) and {} ({}) look too similar with red-green colour blindness. Pick a \
-             colour-blind-safe palette in the chart shelf.",
+            "{} {} ({}) and {} ({}) look too similar with red-green colour blindness. {remedy}",
             match chart {
                 Some(name) => format!("In {name}, colours"),
                 None => "Colours".to_string(),
