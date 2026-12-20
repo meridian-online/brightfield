@@ -57,16 +57,18 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `chart_choice.rs` | Chart over any table or view: which chart a node opens, the Which chart sheet and New chart. |
 | `chart_rename_sheet.rs` | Rename chart: the name field over the chart on the canvas and what follows the new name. |
 | `closing.rs` | Leaving the Protocol the window holds: where the window is going, the close question and its answers, and the close that waits for runs to land. |
-| `column_profiles.rs` | Column profiles: a table's columns as the inspector and the grid's header band read them, and the worker read behind each. |
-| `columns_pane.rs` | The grid's column views: the list and charts layouts, the list beside the rows on a wide pane, and the same views over a step's preview. |
+| `column_profiles.rs` | Column profiles: a table's columns as the Columns tab, the inspector and the grid's header band read them, and the worker read behind each. |
+| `credentials_state.rs` | The window's state, Keychain vault integration, and action handlers for the Credentials sheet. |
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
+| `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, the re-binning reads its cards ask for, and the filter its cards edit (`ShownRows`, `FilterFeed`). |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |
 | `frame.rs` | One frame of the window: `MeridianApp::draw`, with the tab strip set before it renders and read back after. |
 | `front_door.rs` | The front door: what the window draws while nothing is open, its Datasets cards, its Protocols section and its navigator body. |
 | `grants.rs` | The folders the window asks for: the Protocols-folder question and the folder grants an open, a move or the sources browser needs. |
-| `grid_pane.rs` | The grid pane: a table's grid on the canvas, the grid of a node the window does not hold, the header's switches of layout and scale, and a selection kept as a filter. |
+| `grid_pane.rs` | The grid pane: a table's grid on the canvas, the grid of a node the window does not hold, the header's title and notes, and a selection kept as a filter. |
+| `join_workbench.rs` | The window's side of the collapsible Join Profile workbench: Model-edge and Grid draft/committed docking, async `JoinProfileWorker` polling, Spine warning marks, diagnostic tabs and read-only sub-grids, and schema-guarded in-place rewrites. |
 | `keys.rs` | The window's keys: keystroke tokens read as egui keys, the bindings of the navigation, grid and Versions families, and the handlers that take a command's key. |
 | `menus.rs` | The menu bar: its rows read against what the window holds, and the commands chosen from a menu. |
 | `model_pane.rs` | The model pane of an own-files Protocol: its document and spine, its keys and actions, its rows in the grid, and its drawing. |
@@ -80,13 +82,14 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `preferences.rs` | Preferences and what the sheet reaches: choosing the Protocols folder, the default-app question, and usage telemetry. |
 | `preview_run.rs` | A node no run has reached running on its own as a preview, one at a time, and the move that completes when it lands. |
 | `protocol_folder.rs` | The folder of the Protocol the window holds: renaming the Protocol or moving its folder, and what the window says when the folder is gone. |
-| `rails.rs` | The navigator rail, the inspector rail and the console: their widths and collapse, the inspector's sections, and the extents a rail declares. |
+| `rails.rs` | The navigator rail, the right rail and the console: their widths and collapse, the inspector's sections, what an ask borrows of the right rail and gives back (`RailBeforeAsk`), and the extents a rail declares. |
 | `recents.rs` | Recents bookkeeping: the id a document is remembered under, and putting an own-files Protocol at the head of the list. |
+| `secret_gate.rs` | A run waiting for the secrets its steps read: the open-time check behind the canvas banner, the `arc secrets check --runnable` worker, and Secrets for this run ahead of the pack gate. |
 | `ribbon.rs` | The ribbon in the window: its keys and verbs, the commands its selected tab lists, its command row, and the sentence a greyed command or refused key says. |
 | `run.rs` | Running a Protocol: what Run writes and starts, the runs the window waits on, the run state, and landing a finished run. |
 | `save.rs` | Saving: what Cmd+S saves, the unsaved work recorded through arc as steps, and taking on the Protocol the folder holds once written. |
 | `share.rs` | Share: its menu, the Save a copy to share dialog, and the Protocol archive it saves. |
-| `shelf_host.rs` | The chart's shelf in the window: its band under the hero's header, its keys, its list and the Outline's chips. |
+| `shelf_host.rs` | The chart's shelf in the window: its band under the hero's header, its keys, and its list of columns under the spine. |
 | `situation.rs` | What the window tells the command registry, and the commands the inspector's Column section lists for a selected column, retyping it and choosing its format among them. |
 | `sources.rs` | The open Protocol's sources: the sources browser, New Protocol, adding files and folders as sources, and selecting a source on the spine. |
 | `start.rs` | The window's starts: the way back to the front door, the shipped starting points, a start fetched on a worker, and a Protocol archive from a link or from this Mac. |
@@ -100,6 +103,16 @@ Code for a region goes in that region's module. What a verb does once its key or
 ## The one long function
 
 `MeridianApp::draw` lives whole in `frame.rs`. At about 2,900 lines it is the one long function left in the family, and the reason `frame.rs` is allowed past the 3,500-line limit of the other modules. Cutting it into a function per region changes code, so it is not a move and is not done as part of a split.
+
+## The column explorer's modules
+
+`crates/brightfield-shell/src/column_explorer.rs` holds the explorer's module doc comment, `mod` declarations and `pub use` re-exports, `ExplorerColumn` and `explorer_columns`, `ColumnExplorerState`, `ExplorerInput`, `RebinState`, `ExplorerAction`, `ColumnExplorerDrawn`, the header strip (filter, sort words and the `Examples` switch), `listed` and `draw_column_explorer`. It paints over profiles and reads no database. The window's side is `window/explorer_rail.rs`, and the worker reads of a card's `log` or `symlog` bins are `explorer_rebin.rs` (`ExplorerRebins`, `RebinKey`, `RebinFrom`). What the cards filter by is `explorer_filter.rs` (`ExplorerFilterState`, `RangeFilter`, the quoting of a name and a value, and the condition a filter becomes), which reads no database either; the document's side of it is `app/explorer_filter.rs`, and the worker reads of the rows a filter keeps are `filter_profiles.rs` (`FilterProfiles`, `FilterAsk`, `FilterAnswer`). `docs/column-explorer.md` says what each draws.
+
+| Module | Holds |
+| --- | --- |
+| `row.rs` | `RowDrawn`, `VisualKind`, a column's shape (`shape_of`), the rows the scroll shows, and each closed row's glyph, name, picture, summary and share of rows not valid. |
+| `card.rs` | `CardDrawn`, `CardParts`, `NumericCardDrawn`, `TemporalCardDrawn`, `CategoryRowDrawn`, `Picture`, the type-tinted header strip, and the numeric, temporal, categorical and words bodies with the scale switch. |
+| `words.rs` | Compact counts and ranges, `value_label`, `not_valid_share`, span words, and `is_known_sentinel`. |
 
 ## The render crate's mark and scale modules
 
@@ -134,7 +147,7 @@ Code for a region goes in that region's module. What a verb does once its key or
 | `infer.rs` | Single- and multi-layer scale inference, scale unioning, radial range inference, `AxisClass`, and Arrow `Decimal128` conversion helpers. |
 | `pin.rs` | `PinnedDomain`, `PinnedDomains`, `ColourPin`, `ColourOverride`, and written-end/colour-pin application. |
 
-In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, `draw_plot_with_appearance`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes`, `draw_multi_mark_scene`, and `draw_multi_mark_scene_with_appearance`.
+In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes` and `draw_multi_mark_scene`.
 
 ## The engine crate's modules
 
@@ -186,7 +199,7 @@ In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resour
 | `inspector_pane.rs` | `InspectorPane`, `checks_and_measures_ui`, `inspector_body`, `field`, `kind_gloss`, `run_state_field`, and inspector drawing tests. |
 | `load.rs` | `ProtocolInputs`, offline/arc/contract loading (`load_protocol_offline`, `load_protocol_through_arc`, `load_protocol_through_arc_with_typed`, `load_protocol_str`, `load_manifest`, `load_contract_str`), run adoption, stale-edit marking, and stale-edit loading tests. |
 | `nav.rs` | Protocol key dispatch (`protocol_key_table`, verb constants, `PUT_COLUMN_VERBS`, `chord_letter`, `key_token`), keyboard navigation, drilling, folding (families, SQL CTEs, chain contraction), yanking, `ProtocolModel::perform`, and navigation/fold tests. |
-| `outline_pane.rs` | `OutlinePane`, `places_ui` and open-place types (`PlaceTab`, `PlaceDrawn`, `PlaceAsk`), `spine_list_ui`, `spine_thin_ui`, column verb chips, join curves, and `caption_font`. |
+| `outline_pane.rs` | `OutlinePane`, `places_ui` and open-place types (`PlaceTab`, `PlaceDrawn`, `PlaceAsk`), `spine_list_ui`, `spine_thin_ui`, the shelf's column picker under the spine, join curves, and `caption_font`. |
 | `queries.rs` | `readers_in`, graph/table/chart/column/step-removal/inspector-fact/breadcrumb queries on `ProtocolModel`, outline column chords, and the shelf column list (`show_column_list_card`). |
 | `run_state.rs` | `Problem`, `check_message`, `run_header`, `format_step_line`, `EditOverlay`, `run_state_recorded`, status/gloss wording, `human_bytes`, `ProtocolModel` run/log/problem/status methods, and run-state tests. |
 | `spine.rs` | `PreviewedColumn`, `NodeView`, `SpineMarker`, `SpineRole`, `ModelJoins`, `Spine`, `SpineRow` (with private `PlainSpineRow`), lane geometry, model-first join ordering, `ProtocolModel` spine/outline builders, and file-row label tests. |
@@ -195,15 +208,16 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 
 ## The shell's app, pipeline and shelf modules
 
-`crates/brightfield-shell/src/app.rs` holds the chart view's module doc comment, `mod` declarations and `pub use` re-exports, `ChartFault`, `Authored`, `ChartStash`, `ChartDoc`, `CanvasKey`, `ChartDoc` construction, lifecycle, layout, column facts, raster presentation, `ModuleHost`, and cross-module tests. Its seven child modules under `crates/brightfield-shell/src/app/` hold:
+`crates/brightfield-shell/src/app.rs` holds the chart view's module doc comment, `mod` declarations and `pub use` re-exports, `ChartFault`, `Authored`, `ChartStash`, `ChartDoc`, `CanvasKey`, `ChartDoc` construction, lifecycle, layout, column facts, raster presentation, `ModuleHost`, and cross-module tests. Its eight child modules under `crates/brightfield-shell/src/app/` hold:
 
 | Module | Holds |
 | --- | --- |
 | `controls.rs` | `CHART`, `CONTROLS`, `publish_item_ids`, `CHART_PANE`, `CONTROLS_SHARE`, `chart_registry`, `chart_registry_with`, `ControlsPane`, and `readable_clause`. |
 | `editor.rs` | `Making`, `EditorDrawn`, `PendingWork`, step SQL, editor buffer/save bridges, typed SQL steps, step removal toggles, grid view recording, and grid cursor state. |
+| `explorer_filter.rs` | The Columns tab's filter on the document: choosing a value or a range, publishing the filter as a contributor to the crossfilter selections, `rows_condition` and each filtered column's condition without its own filter. |
 | `interact.rs` | `GRID_CONTRIBUTOR`, `conjunctive_selection_names`, live coordinator access, nearest/bin probing, crossfilter selection clauses, interaction dispatch, and interval drags. |
 | `navigation.rs` | Continuous pan/zoom navigation, axis lock, dense-region polling, and parameter value updates. |
-| `panes.rs` | `MIN_CHART_EXTENT`, `PaneViews`, `PaneSplit`, `page_offset`, `plot_window_rect`, `HoverReadout`, `AxisRowValues`, `ShelfListState`, and per-frame drawn switch/chrome records (plus `GridLayout`, `GridScale`, `GridSort`, `SortField` re-exports). |
+| `panes.rs` | `MIN_CHART_EXTENT`, `page_offset`, `plot_window_rect`, `HoverReadout`, `AxisRowValues`, `ShelfListState`, and per-frame drawn switch/chrome records (plus `GridSort` and `SortField` re-exports). |
 | `save.rs` | `VERSION_REFUSED`, `NO_STORE`, `ChartSaveError`, `SaveText`, `SteppedBack`, `VersionShown`, `version_spec`, saving, canonical edit paths, and Versions panel cursor/step-back navigation. |
 | `shelf_edit.rs` | `NAMED_CHARTS_REFUSAL`, worker-backed shelf page loading (`ShelfWorker`, `ShelfLoad`), shelf previews, shelf undo (`ShelfUndo`), expression/SQL column scanners, and plot/axis shelf editing. |
 
@@ -213,8 +227,8 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 | --- | --- |
 | `compose.rs` | Automatic/resolved sampling, unsampled facts, active-mark filtering, `compose_from_results`, `ComposeInputs`, `PlotAxisSettings`, repeated-colour and crossed-format checks, and `inert_axis_instructions`. |
 | `handles.rs` | `PlotHandle`, `AxisPart`, `AxisHit`, `HoverKind`, `HoverLayer`, `ShapeLayer`, dead shape-toggle diagnostics, and hover/shape layer extraction helpers. |
-| `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `wide_hero_placements`, `GridAttrTarget`, `ViewExtents`, `PlotPins`, `view_extent_of`, `WIDE_GRID_TILE_LIMIT`, live re-querying, overlay inking, and committed-selection painting. |
-| `reshape.rs` | Spec geometry helpers for tile heights, grid scale overrides, hero bound spacers, and column-stack path rewriting (`canonical_path_for_stacked`, `stacked_path_for_canonical`). |
+| `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `hero_placements`, `ViewExtents`, `PlotPins`, `view_extent_of`, live re-querying, overlay inking, and committed-selection painting. |
+| `reshape.rs` | Spec geometry helpers that set a plot's declared width. |
 
 In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` groups the read-only composition inputs shared by one-shot `compose_with` and `LiveDashboard::present` into `compose_from_results` (keeping `&mut PlotPins` and `&mut Option<Vec<RightBand>>` as explicit mutable parameters), and private `PlotAxisSettings` groups the five resolved per-plot axis instruction values checked by `inert_axis_instructions`.
 
@@ -230,11 +244,11 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 ## Other parameter structs
 
 - In `crates/brightfield-shell/src/capture.rs`, `WindowCapture` groups the boot payload, saved layout, theme mode, scale, logical size, destination path, and scripted events shared by `capture_png_at_with_layout`, `capture_png_prepared`, `capture_png_staged`, `capture_png_awaiting`, and private `capture_window`; private `CaptureHost` groups the borrowed egui/wgpu context, renderer, device, queue, screen size, and scale shared by `run_ui_frames` and `finish_capture`.
-- In `crates/brightfield-shell/src/column_list.rs`, `ColumnListView` groups the borrowed column profiles, tile index, sort, scale, brushing flag, and theme mode shared by `draw_column_list`, `draw_column_list_at`, and `draw_column_list_planned`.
 - In `crates/brightfield-shell/src/data_grid.rs`, `TableOptions` groups the column-width policy, header style, reader-dragged widths, and cell cursor passed to `show_table_sized`.
 - In `crates/brightfield-workbench/src/persist.rs`, `SavedLayout::remember` takes `Recent` directly in place of seven positional fields.
 - In `crates/brightfield-sql/src/lower.rs`, private `HexbinInputs` groups the borrowed table, axis columns, bin width, plot dimensions, aggregate, and filter passed to `build_hexbin_plan`.
 - In `crates/brightfield-bench/src/frames.rs`, `InteractionDrag` groups the drag gesture, brushed column, domain, selection, and contributor passed to `frames_interaction`.
+- In `crates/brightfield-shell/src/filter_profiles.rs`, `FilterRequest` groups the source and its key, the ask, the file limit, the preview gate, whether to read at once, the moment of the ask and the window to wake, passed to `FilterProfiles::read`. In `crates/brightfield-shell/src/column_explorer/`, private `RowState` groups a closed row's open, examples and filtered flags passed to `draw_row`, and private `BodyArea` groups a card body's rect and clip passed to `draw_temporal`.
 
 ## What is left to split
 

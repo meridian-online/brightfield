@@ -56,7 +56,8 @@ use brightfield_keys::{Altitude, BindingContext};
 use brightfield_ossie::{merge_discovery, Edit, Evidence, ListRow, Model, ModelLayout};
 use brightfield_render::canvas_host::{Color, PixelSize};
 use brightfield_render::model_scene::{
-    dataset_lit, hit_test, relationship_lit, render_model, ModelFocus, Selection,
+    card_port_point, dataset_lit, hit_test_detailed, relationship_lit, render_model_interactive,
+    DragWire, ModelFocus, ModelHit, ModelHover, Selection,
 };
 use brightfield_workbench::registry::Slot;
 use brightfield_workbench::{
@@ -84,6 +85,10 @@ const ICON_MODEL: Icon = Icon("model");
 
 /// The verb that steps through the three views.
 pub const CYCLE_MODEL_VIEW: &str = "cycle-model-view";
+
+/// Why the model window's Run does not run a Protocol whose steps read a secret.
+pub const MODEL_RUN_NEEDS_SECRETS: &str = "A step of this Protocol reads a secret. Run it from \
+     its Protocol window, which asks for the secrets it is missing first.";
 /// The verbs that show one view each, in the order `v` steps through them.
 const SHOW_VIEW: [(&str, ModelView); 3] = [
     ("show-model-diagram", ModelView::Diagram),
@@ -187,6 +192,28 @@ pub fn model_registry() -> ItemRegistry<ModelPane> {
     }])
 }
 
+/// A header action button drawn beside the view switch (`+ Add join`, `Rediscover`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeaderButtonDrawn {
+    /// The label on the button.
+    pub label: String,
+    /// Where the button was laid out.
+    pub rect: egui::Rect,
+    /// Whether the button was styled dimmed (still clickable so clicks report why).
+    pub dimmed: bool,
+    /// Optional tooltip / refusal reason when dimmed.
+    pub tooltip: Option<String>,
+}
+
+/// Inline action buttons drawn on one row of the List view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListRowActionsDrawn {
+    /// The join or table the row represents.
+    pub subject: Selection,
+    /// Each inline button's label and rect, in visual left-to-right order.
+    pub buttons: Vec<(String, egui::Rect)>,
+}
+
 /// What the pane drew in the last frame it was drawn in: the view, and the text of each line it
 /// handed the painter, in order. Recorded so a test reads what was drawn rather than what the
 /// document holds.
@@ -196,6 +223,12 @@ pub struct ModelDrawn {
     pub view: Option<ModelView>,
     /// The summary line and, when files were passed over, the line naming them.
     pub header: Vec<String>,
+    /// The header action buttons beside the view switch (`+ Add join`, `Rediscover`).
+    pub header_buttons: Vec<HeaderButtonDrawn>,
+    /// The section headings drawn in List view (`Joins (N)`, `Tables (N)`).
+    pub list_sections: Vec<String>,
+    /// Inline buttons drawn on each List view row.
+    pub list_actions: Vec<ListRowActionsDrawn>,
     /// The body's lines: the list's rows or the file's lines. Empty for the diagram.
     pub body: Vec<String>,
     /// Where the diagram's raster was laid out, in window-space logical points.
@@ -229,6 +262,8 @@ struct DiagramKey {
     dev: PixelSize,
     dark: bool,
     selected: Option<Selection>,
+    hover: ModelHover,
+    drag: Option<DragWire>,
 }
 
 /// The model document: the Protocol folder an open made, its model, and how it is shown.
@@ -287,10 +322,21 @@ pub struct ModelPane {
     actions: Vec<ModelAction>,
     /// The choice the inspector is asking for, while one is open.
     picker: Option<ModelPicker>,
+    /// When the host docks the Join Profile workbench below the Model canvas,
+    /// relationship selections hide the right-side [`model_inspector`] panel
+    /// (unless an explicit inspector picker is open).
+    pub(crate) suppress_join_inspector: bool,
     /// What came of the last action, for the status line.
     status: Option<String>,
-    /// The table a drag on the diagram started on, while the drag lasts.
-    drag_from: Option<String>,
+    /// Current pointer hover target on the diagram.
+    hover: ModelHover,
+    /// Active drag wire on the diagram, while a card or connector port drag lasts.
+    drag_wire: Option<DragWire>,
+    /// Whether the active drag started from a `+` connector port (column-port-to-column drops
+    /// immediately create a join; card-body drags open the add-join picker).
+    drag_from_port: bool,
+    /// Relationship whose edge pill was right-clicked on the diagram, while its context menu lasts.
+    context_edge: Option<String>,
     /// Discovery's full pass, while it runs on its worker.
     full_pass: Option<FullPass>,
     /// The full pass's answer once it has landed, while it waits for the file view's edit to be
@@ -299,6 +345,10 @@ pub struct ModelPane {
     /// When a held full pass next tries the write of an edit whose file could not be written, on
     /// the frame clock, so a folder that refuses it is not written to on every poll.
     write_retry_due: Option<u64>,
+    /// Optional pre-run drain handle invoked before any `arc` subprocess opens
+    /// the Protocol database for writing (including editor pause and full-pass
+    /// discovery runs).
+    before_run: Option<crate::join_profile_worker::JoinProfileDrainHandle>,
 }
 
 /// What became of a [`ModelAction`] the pane dispatched.
@@ -312,6 +362,20 @@ pub enum Dispatched {
     Failed(String),
     /// The action opens rows in the grid, which is the window's to do.
     OpenInGrid(Selection),
+    /// The action materialises a join into a Protocol step (or opens its existing step).
+    MaterialiseJoin(String),
+}
+
+/// Partition `model.relationships` into relationships whose endpoints are both
+/// in `model.datasets` (acted on by the pane) and foreign-table relationships
+/// set aside into [`Kept`].
+fn partition_kept_relationships(model: &mut Model) -> Vec<brightfield_ossie::Relationship> {
+    let tables: Vec<String> = model.datasets.iter().map(|d| d.name.clone()).collect();
+    let (acted, set_aside): (Vec<_>, Vec<_>) = std::mem::take(&mut model.relationships)
+        .into_iter()
+        .partition(|r| tables.contains(&r.from) && tables.contains(&r.to));
+    model.relationships = acted;
+    set_aside
 }
 
 impl ModelPane {
@@ -332,11 +396,7 @@ impl ModelPane {
         // sets one aside: left out of the diagram and the silver steps, and written back with the
         // model at each Save.
         let file_base = model.clone();
-        let tables: Vec<String> = model.datasets.iter().map(|d| d.name.clone()).collect();
-        let (acted, set_aside): (Vec<_>, Vec<_>) = std::mem::take(&mut model.relationships)
-            .into_iter()
-            .partition(|r| tables.contains(&r.from) && tables.contains(&r.to));
-        model.relationships = acted;
+        let set_aside = partition_kept_relationships(&mut model);
         let mut pane = Self {
             protocol,
             layout: brightfield_ossie::layout(&model),
@@ -372,11 +432,16 @@ impl ModelPane {
             inspected: None,
             actions: Vec::new(),
             picker: None,
+            suppress_join_inspector: false,
             status: None,
-            drag_from: None,
+            hover: ModelHover::default(),
+            drag_wire: None,
+            drag_from_port: false,
+            context_edge: None,
             full_pass: None,
             landed: None,
             write_retry_due: None,
+            before_run: None,
         };
         // A Protocol already run has silver tables to measure the joins over; one not yet run
         // has none, and nothing is measured.
@@ -693,7 +758,7 @@ impl ModelPane {
     /// verb with no join selected, say. `None` when `longname` is not a reshape verb.
     #[must_use]
     pub fn reshape_action(&self, longname: &str) -> Option<Result<ModelAction, String>> {
-        use brightfield_keys::{Need, Selected};
+        use brightfield_keys::{Condition, Need, Selected};
         if !RESHAPE_VERBS.contains(&longname) {
             return None;
         }
@@ -710,11 +775,34 @@ impl ModelPane {
             Some(Selection::Dataset(name)) => Ok(name.clone()),
             _ => Err(declared(Selected::ModelTable)),
         };
+        let add_join_table = || {
+            let mut materialised = self
+                .model
+                .datasets
+                .iter()
+                .filter(|d| model_inspector::materialised(&self.model, &d.name))
+                .map(|d| d.name.as_str());
+            let first = materialised.next();
+            let second = materialised.next();
+            if first.is_none() || second.is_none() {
+                return Err(brightfield_keys::sentence(
+                    "add-join",
+                    Need::Condition(Condition::TwoModelTables),
+                )
+                .unwrap_or_default());
+            }
+            match &self.focus.selected {
+                Some(Selection::Dataset(name)) => Ok(name.clone()),
+                None | Some(Selection::Relationship(_)) => {
+                    Ok(first.unwrap_or_default().to_string())
+                }
+            }
+        };
         Some(match longname {
             "keep-join" => join().map(ModelAction::Keep),
             "drop-join" => join().map(ModelAction::Drop),
             "change-join-keys" => join().map(ModelAction::ChangeKeys),
-            "add-join" => table().map(ModelAction::AddJoin),
+            "add-join" => add_join_table().map(ModelAction::AddJoin),
             "set-role" => table().map(ModelAction::PickRole),
             "fold-table" => table().map(ModelAction::FoldInto),
             "unfold-table" => table().and_then(|name| {
@@ -755,6 +843,19 @@ impl ModelPane {
             .datasets
             .iter()
             .any(|d| d.name == name && d.meta.excluded)
+    }
+
+    /// Whether performing reshape verb `longname` on the current selection can
+    /// open the Protocol database for writing.
+    #[must_use]
+    pub fn reshape_writes_protocol_db(&self, longname: &str) -> bool {
+        if longname == REDISCOVER_MODEL {
+            return true;
+        }
+        matches!(
+            self.reshape_action(longname),
+            Some(Ok(action)) if action.writes_protocol_db()
+        )
     }
 
     /// Perform reshape verb `longname` on the selection, or Rediscover on the whole model, and
@@ -841,6 +942,7 @@ impl ModelPane {
         }
         let mut model = self.model.clone();
         let mut answers = Vec::new();
+        let mut drop_plans = Vec::new();
         for action in actions {
             let edit = match action {
                 ModelAction::Keep(relationship) => Edit::KeepJoin {
@@ -856,9 +958,20 @@ impl ModelPane {
                     continue;
                 }
             };
+            let drop_plan = match &edit {
+                Edit::DropJoin { relationship } => Some(crate::join_sync::drop_model_join_plan(
+                    &self.protocol.dir,
+                    &model,
+                    relationship,
+                )),
+                _ => None,
+            };
             match brightfield_ossie::apply(&model, &edit) {
                 Ok(next) => {
                     model = next;
+                    if let Some(plan) = drop_plan {
+                        drop_plans.push(plan);
+                    }
                     answers.push(Dispatched::Done(edit_said(&edit)));
                 }
                 Err(e) => answers.push(Dispatched::Failed(e.0)),
@@ -869,6 +982,14 @@ impl ModelPane {
             if let Err(e) = self.save_model(model) {
                 answers.retain(|a| !matches!(a, Dispatched::Done(_)));
                 answers.push(Dispatched::Failed(e));
+            } else {
+                for plan in &drop_plans {
+                    if let Some(step) = plan.materialised_step.as_deref() {
+                        answers.push(Dispatched::Done(format!(
+                            "kept step {step} in the Protocol"
+                        )));
+                    }
+                }
             }
             // A dropped join is gone from the model, and so is anything selected on it.
             if let Some(Selection::Relationship(name)) = &self.focus.selected {
@@ -881,6 +1002,70 @@ impl ModelPane {
             self.say(answer);
         }
         answers
+    }
+
+    /// Rank the best default `(from_column, to_column)` join keys between `from` and `to` using
+    /// bounded distinct-value overlap, parent uniqueness, and semantic-type agreement over the
+    /// Protocol's DuckDB database. Returns `None` when the database does not exist or no candidate
+    /// pair achieves meaningful overlap.
+    #[must_use]
+    pub fn sample_best_join_keys(&self, from: &str, to: &str) -> Option<(String, String)> {
+        sample_best_join_keys_in(&self.protocol.dir, &self.model, from, to)
+    }
+
+    fn materialised_datasets(&self) -> Vec<String> {
+        self.model
+            .datasets
+            .iter()
+            .filter(|d| model_inspector::materialised(&self.model, &d.name))
+            .map(|d| d.name.clone())
+            .collect()
+    }
+
+    fn open_add_join_picker_ranked(
+        &mut self,
+        from: &str,
+        to: Option<&str>,
+        prefill: Option<(Option<String>, Option<String>)>,
+    ) -> Dispatched {
+        let target = to.map(str::to_string).or_else(|| {
+            self.materialised_datasets()
+                .into_iter()
+                .find(|name| name != from)
+        });
+        let default_keys = match prefill {
+            Some((Some(fc), Some(tc))) => Some((Some(fc), Some(tc))),
+            Some((Some(fc), None)) => {
+                let sampled_partner = target
+                    .as_deref()
+                    .and_then(|t| self.sample_best_join_keys(from, t))
+                    .and_then(|(sf, st)| (sf == fc).then_some(st));
+                Some((Some(fc), sampled_partner))
+            }
+            Some((None, Some(tc))) => {
+                let sampled_partner = target
+                    .as_deref()
+                    .and_then(|t| self.sample_best_join_keys(from, t))
+                    .and_then(|(sf, st)| (st == tc).then_some(sf))
+                    .or_else(|| {
+                        model_inspector::columns(&self.model, from)
+                            .into_iter()
+                            .find(|c| c.eq_ignore_ascii_case(&tc))
+                    });
+                Some((sampled_partner, Some(tc)))
+            }
+            Some((None, None)) | None => target
+                .as_deref()
+                .and_then(|t| self.sample_best_join_keys(from, t))
+                .map(|(fc, tc)| (Some(fc), Some(tc))),
+        };
+        let picker = model_inspector::add_join_picker_with_default(
+            &self.model,
+            from,
+            target.as_deref(),
+            default_keys,
+        );
+        self.open_picker(picker)
     }
 
     fn carry_out(&mut self, action: ModelAction) -> Dispatched {
@@ -897,6 +1082,64 @@ impl ModelPane {
                 return Dispatched::Done("Showing the Ossie file".to_string());
             }
             ModelAction::OpenInGrid(selection) => return Dispatched::OpenInGrid(selection),
+            ModelAction::MaterialiseJoin(relationship) => {
+                if !self
+                    .model
+                    .relationships
+                    .iter()
+                    .any(|r| r.name == relationship)
+                {
+                    return Dispatched::Failed(format!(
+                        "the model has no join named {relationship}"
+                    ));
+                }
+                self.focus.selected = Some(Selection::Relationship(relationship.clone()));
+                self.picker = None;
+                return Dispatched::MaterialiseJoin(relationship);
+            }
+            ModelAction::InspectJoin(relationship) => {
+                if !self
+                    .model
+                    .relationships
+                    .iter()
+                    .any(|r| r.name == relationship)
+                {
+                    return Dispatched::Failed(format!(
+                        "the model has no join named {relationship}"
+                    ));
+                }
+                self.focus.selected = Some(Selection::Relationship(relationship.clone()));
+                self.picker = None;
+                return Dispatched::Picking(format!("Inspecting join {relationship}"));
+            }
+            ModelAction::OpenAddJoin { from, to } => {
+                let materialised = self.materialised_datasets();
+                if materialised.len() < 2 {
+                    let sentence = brightfield_keys::sentence(
+                        "add-join",
+                        brightfield_keys::Need::Condition(
+                            brightfield_keys::Condition::TwoModelTables,
+                        ),
+                    )
+                    .unwrap_or_else(|| "Add join needs at least two tables.".to_string());
+                    return Dispatched::Failed(sentence);
+                }
+                let start = from
+                    .or_else(|| match &self.focus.selected {
+                        Some(Selection::Dataset(name))
+                            if model_inspector::materialised(&self.model, name) =>
+                        {
+                            Some(name.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| materialised[0].clone());
+                return self.open_add_join_picker_ranked(&start, to.as_deref(), None);
+            }
+            ModelAction::Rediscover => {
+                let dovetail = Dovetail::new(&self.runner);
+                return self.rediscovered(Box::new(dovetail));
+            }
             ModelAction::ChangeKeys(relationship) => {
                 let picker = model_inspector::keys_picker(&self.model, &relationship);
                 return self.open_picker(picker);
@@ -910,8 +1153,7 @@ impl ModelPane {
                 return self.open_picker(picker);
             }
             ModelAction::AddJoin(dataset) => {
-                let picker = model_inspector::add_join_picker(&self.model, &dataset, None);
-                return self.open_picker(picker);
+                return self.open_add_join_picker_ranked(&dataset, None, None);
             }
             ModelAction::PickRole(dataset) => {
                 let picker = model_inspector::role_picker_for(&self.model, &dataset);
@@ -922,12 +1164,29 @@ impl ModelPane {
             return Dispatched::Failed(e);
         }
         let said = edit_said(&edit);
+        let is_add_join = matches!(edit, Edit::AddJoin { .. });
+        let drop_plan = match &edit {
+            Edit::DropJoin { relationship } => Some(crate::join_sync::drop_model_join_plan(
+                &self.protocol.dir,
+                &self.model,
+                relationship,
+            )),
+            _ => None,
+        };
         let model = match brightfield_ossie::apply(&self.model, &edit) {
             Ok(model) => model,
             Err(e) => return Dispatched::Failed(e.0),
         };
+        let added_rel = is_add_join
+            .then(|| model.relationships.last().map(|r| r.name.clone()))
+            .flatten();
         self.picker = None;
         let saved = self.save_model(model);
+        if let Some(rel_name) = added_rel {
+            if self.model.relationships.iter().any(|r| r.name == rel_name) {
+                self.focus.selected = Some(Selection::Relationship(rel_name));
+            }
+        }
         // A dropped join is gone from the model, and so is anything selected on it.
         if let Some(Selection::Relationship(name)) = &self.focus.selected {
             if !self.model.relationships.iter().any(|r| r.name == *name) {
@@ -935,7 +1194,16 @@ impl ModelPane {
             }
         }
         match saved {
-            Ok(()) => Dispatched::Done(said),
+            Ok(()) => {
+                if let Some(step) = drop_plan
+                    .as_ref()
+                    .and_then(|plan| plan.materialised_step.as_deref())
+                {
+                    Dispatched::Done(format!("{said}; kept step {step} in the Protocol"))
+                } else {
+                    Dispatched::Done(said)
+                }
+            }
             Err(e) => Dispatched::Failed(e),
         }
     }
@@ -1080,7 +1348,7 @@ impl ModelPane {
             Dispatched::Done(said) | Dispatched::Picking(said) | Dispatched::Failed(said) => {
                 self.status = Some(said.clone());
             }
-            Dispatched::OpenInGrid(_) => {}
+            Dispatched::OpenInGrid(_) | Dispatched::MaterialiseJoin(_) => {}
         }
     }
 
@@ -1108,12 +1376,21 @@ impl ModelPane {
     pub fn grid_snapshot(&self, target: &Selection) -> Result<PathBuf, String> {
         let (name, sql) = match target {
             Selection::Dataset(name) => {
-                if !model_inspector::materialised(&self.model, name) {
-                    return Err(format!(
-                        "{name} has no table of its own: it is left out, folded into another or a part of a combination"
-                    ));
+                if self.model.datasets.iter().any(|d| d.name == *name) {
+                    if !model_inspector::materialised(&self.model, name) {
+                        return Err(format!(
+                            "{name} has no table of its own: it is left out, folded into another or a part of a combination"
+                        ));
+                    }
+                    (name.clone(), model_inspector::silver_rows_sql(name))
+                } else {
+                    if !model_inspector::table_exists(&self.protocol.dir, name)? {
+                        return Err(format!(
+                            "No run has made {name} yet. Run the Protocol first."
+                        ));
+                    }
+                    return model_inspector::snapshot_table(&self.protocol.dir, name);
                 }
-                (name.clone(), model_inspector::silver_rows_sql(name))
             }
             Selection::Relationship(name) => {
                 let sql = brightfield_protocol::preview::join_rows_sql(&self.model, name);
@@ -1201,6 +1478,12 @@ impl ModelPane {
         self.settle_file_edit()?;
         own_files::write_silver(&self.protocol, &self.model)?;
         own_files::drop_unmade_silver(&self.protocol, &self.model)?;
+        // The model window's run hands `arc` no secret, so a step that reads one waits for the
+        // Protocol window's Run, which asks for it. Asked after the silver steps are written, so
+        // it reads the steps this run would execute.
+        if crate::secret_check::preview_needs_secrets(&self.runner, &self.protocol.dir) {
+            return Err(MODEL_RUN_NEEDS_SECRETS.to_string());
+        }
         // This run is the one the edit was owed, so it measures the joins afterwards as that run
         // would have, and so does a run after one that stopped short of measuring them. With
         // neither, the joins were measured over the model's last run, and the model is not
@@ -1224,6 +1507,19 @@ impl ModelPane {
         Ok(finished)
     }
 
+    /// Register a pre-run drain handle invoked before any `arc` subprocess
+    /// opens this Protocol's database for writing (including `tick_file_edit`
+    /// and `poll_discovery` silver runs).
+    pub fn set_before_run(&mut self, handle: crate::join_profile_worker::JoinProfileDrainHandle) {
+        self.before_run = Some(handle);
+    }
+
+    fn drain_before_run(&self) {
+        if let Some(handle) = &self.before_run {
+            handle.drain_dir(&self.protocol.dir);
+        }
+    }
+
     /// Rewrite the silver steps for the pane's model, run the Protocol and measure the joins
     /// again, as [`Self::save_model`] does after writing the file. A run the editor's text owed is
     /// paid by it, whether it succeeds or not, so a failed run is said once and not retried each
@@ -1232,6 +1528,7 @@ impl ModelPane {
         self.run_owed = false;
         // Until the measurement below succeeds, the next Run owes it.
         self.joins_unmeasured = true;
+        self.drain_before_run();
         own_files::write_silver(&self.protocol, &self.model)?;
         own_files::drop_unmade_silver(&self.protocol, &self.model)?;
         own_files::run_loads(&self.protocol, &self.runner)?;
@@ -1256,6 +1553,149 @@ impl ModelPane {
         self.draft_refused = false;
         self.file_pause = None;
         self.file_error = None;
+        self.hover = ModelHover::default();
+        self.drag_wire = None;
+        self.drag_from_port = false;
+        self.context_edge = None;
+        self.generation += 1;
+        Ok(())
+    }
+
+    /// The runner this model pane executes `arc` steps with.
+    #[must_use]
+    pub fn runner(&self) -> &Runner {
+        &self.runner
+    }
+
+    /// Adopt an updated [`Model`] produced by synced join materialisation or
+    /// rewrite, writing it back with any preserved [`Kept`] entries, bumping
+    /// the model generation, and clearing the inspector cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if writing `model.ossie.yaml` fails.
+    pub fn adopt_model_update(&mut self, model: Model) -> Result<(), String> {
+        let kept = model_file::still_kept(&model, &self.kept);
+        self.write_model(model, kept, false)?;
+        self.inspected = None;
+        Ok(())
+    }
+
+    /// Project a live [`brightfield_engine::join_profile::JoinProfile`] onto
+    /// `relationship`'s in-memory evidence, cardinality, verification scope,
+    /// and warning without writing `model.ossie.yaml`, invalidating the cached
+    /// diagram raster when any displayed metric changes
+    /// (`selecting_model_edge_docks_workbench_below_canvas_and_hides_right_model_inspector`).
+    pub fn project_live_join_profile(
+        &mut self,
+        relationship: &str,
+        profile: &brightfield_engine::join_profile::JoinProfile,
+    ) -> bool {
+        let Some(existing) = self
+            .model
+            .relationships
+            .iter()
+            .find(|r| r.name == relationship)
+            .cloned()
+        else {
+            return false;
+        };
+        // Preserve `Evidence::value_overlap`'s distinct-key semantics (matching
+        // `brightfield_ossie::verify`): compute exact distinct-key overlap when
+        // `matched_keys` sums to `left_matched_rows`, keep existing verified
+        // `value_overlap` when truncated, and fall back to row overlap when
+        // unmeasured.
+        let matched_rows_covered: u64 = profile.matched_keys.iter().map(|k| k.left_rows).sum();
+        let exact_distinct =
+            !profile.is_custom_condition && matched_rows_covered == profile.left_matched_rows;
+        let value_overlap = if exact_distinct {
+            let matched_distinct = profile.matched_keys.len() as u64;
+            let total_distinct = matched_distinct.saturating_add(profile.left_unmatched_distinct);
+            if total_distinct > 0 {
+                (matched_distinct as f64 / total_distinct as f64).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        } else if existing.meta.verified != brightfield_ossie::Verified::Unmeasured
+            && existing.meta.evidence.value_overlap > 0.0
+        {
+            existing.meta.evidence.value_overlap
+        } else if profile.left_total_rows > 0 {
+            (profile.left_matched_rows as f64 / profile.left_total_rows as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let measured = Evidence {
+            value_overlap,
+            orphans: profile.left_unmatched_rows,
+            child_rows: profile.left_total_rows,
+            parent_duplicates: profile.right_duplicate_keys,
+            ..existing.meta.evidence.clone()
+        };
+        let mut updated = brightfield_ossie::apply_evidence(&self.model, relationship, measured);
+        if let Some(rel) = updated
+            .relationships
+            .iter_mut()
+            .find(|r| r.name == relationship)
+        {
+            rel.meta.cardinality = profile.cardinality.label().to_string();
+            rel.meta.verified = match profile.scope {
+                brightfield_engine::join_profile::ProfileScope::VerifiedFullData => {
+                    brightfield_ossie::Verified::Full
+                }
+                brightfield_engine::join_profile::ProfileScope::DraftPreview => {
+                    brightfield_ossie::Verified::Sample
+                }
+            };
+            if rel.meta.warning.is_none() {
+                if let Some(mark) = crate::join_profile_worker::join_profile_warning_mark(profile) {
+                    rel.meta.warning = Some(mark);
+                }
+            }
+        }
+        if updated == self.model {
+            return false;
+        }
+        self.layout = brightfield_ossie::layout(&updated);
+        self.model = updated;
+        self.inspected = None;
+        self.generation += 1;
+        self.forget_raster();
+        true
+    }
+
+    /// Reload `model.ossie.yaml` from disk after an external or Grid-side sync
+    /// updated it, partitioning foreign-table relationships into [`Kept`],
+    /// updating layout and draft text, clearing stale editor error state and
+    /// inspector cache, and bumping generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `model.ossie.yaml` cannot be read or parsed.
+    pub fn reload_from_disk(&mut self) -> Result<(), String> {
+        let path = self.protocol.dir.join(MODEL_FILE);
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut model =
+            brightfield_ossie::read(&text).map_err(|e| format!("{}: {e:?}", path.display()))?;
+        let file_base = model.clone();
+        let set_aside = partition_kept_relationships(&mut model);
+        self.layout = brightfield_ossie::layout(&model);
+        self.model = model;
+        self.file_base = file_base;
+        self.kept = Kept {
+            relationships: set_aside,
+            roles: Vec::new(),
+        };
+        self.file_text = text;
+        if !self.file_focused {
+            self.resync_draft();
+        }
+        self.file_pause = None;
+        self.file_error = None;
+        self.draft_refused = false;
+        self.draft_unwritten = false;
+        self.inspected = None;
         self.generation += 1;
         Ok(())
     }
@@ -1297,16 +1737,20 @@ impl ModelPane {
             },
             dark: mode.is_dark(),
             selected: self.focus.selected.clone(),
+            hover: self.hover.clone(),
+            drag: self.drag_wire.clone(),
         };
         if self.raster.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
         let mut scene = vello::Scene::new();
-        render_model(
+        render_model_interactive(
             &mut scene,
             &self.model,
             &self.layout,
             &self.focus,
+            &self.hover,
+            self.drag_wire.as_ref(),
             mode.is_dark(),
         );
         let mut scaled = vello::Scene::new();
@@ -1337,6 +1781,7 @@ impl ModelPane {
             ui.label(egui::RichText::new(status).color(secondary));
             drawn.header.push(status.clone());
         }
+        let can_add_join = self.materialised_datasets().len() >= 2;
         ui.horizontal(|ui| {
             for (_, view) in SHOW_VIEW {
                 if ui
@@ -1346,6 +1791,57 @@ impl ModelPane {
                     self.view = view;
                 }
             }
+            ui.add_space(spacing::SPACE_3);
+            if can_add_join {
+                let resp = ui.button("+ Add join");
+                if resp.clicked() {
+                    self.actions.push(ModelAction::OpenAddJoin {
+                        from: None,
+                        to: None,
+                    });
+                }
+                drawn.header_buttons.push(HeaderButtonDrawn {
+                    label: "+ Add join".to_string(),
+                    rect: resp.rect,
+                    dimmed: false,
+                    tooltip: None,
+                });
+            } else {
+                let reason = brightfield_keys::sentence(
+                    "add-join",
+                    brightfield_keys::Need::Condition(brightfield_keys::Condition::TwoModelTables),
+                )
+                .unwrap_or_else(|| "Add join needs at least two tables.".to_string());
+                let btn = egui::Button::new(
+                    egui::RichText::new("+ Add join").color(chrome::colour(sem.text.disabled)),
+                )
+                .fill(chrome::colour(sem.surfaces.sunken))
+                .stroke(egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)));
+                let resp = ui.add(btn).on_hover_text(&reason);
+                if resp.clicked() {
+                    self.status = Some(reason.clone());
+                    self.actions.push(ModelAction::OpenAddJoin {
+                        from: None,
+                        to: None,
+                    });
+                }
+                drawn.header_buttons.push(HeaderButtonDrawn {
+                    label: "+ Add join".to_string(),
+                    rect: resp.rect,
+                    dimmed: true,
+                    tooltip: Some(reason),
+                });
+            }
+            let rediscover = ui.button("Rediscover");
+            if rediscover.clicked() {
+                self.actions.push(ModelAction::Rediscover);
+            }
+            drawn.header_buttons.push(HeaderButtonDrawn {
+                label: "Rediscover".to_string(),
+                rect: rediscover.rect,
+                dimmed: false,
+                tooltip: None,
+            });
         });
         ui.add_space(spacing::SPACE_2);
 
@@ -1360,16 +1856,22 @@ impl ModelPane {
         {
             self.picker = None;
         }
-        let inspector = self.inspected().cloned().map(|inspected| {
-            let rect = egui::Rect::from_min_max(
-                egui::pos2(
-                    (area.right() - model_inspector::INSPECTOR_WIDTH).max(area.left()),
-                    area.top(),
-                ),
-                area.max,
-            );
-            (rect, inspected)
-        });
+        let hide_join_inspector = self.suppress_join_inspector
+            && matches!(self.focus.selected, Some(Selection::Relationship(_)))
+            && self.picker.is_none();
+        let inspector = (!hide_join_inspector)
+            .then(|| self.inspected().cloned())
+            .flatten()
+            .map(|inspected| {
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(
+                        (area.right() - model_inspector::INSPECTOR_WIDTH).max(area.left()),
+                        area.top(),
+                    ),
+                    area.max,
+                );
+                (rect, inspected)
+            });
         let view_rect = match &inspector {
             Some((rect, _)) => egui::Rect::from_min_max(
                 area.min,
@@ -1382,19 +1884,15 @@ impl ModelPane {
             self.file_scrolled_for = None;
             self.file_focused = false;
         }
+        if self.view != ModelView::Diagram {
+            self.hover = ModelHover::default();
+            self.drag_wire = None;
+            self.drag_from_port = false;
+            self.context_edge = None;
+        }
         match self.view {
             ModelView::Diagram => self.diagram_ui(&mut view_ui, &mut drawn),
-            ModelView::List => {
-                if let Some(selected) = list_ui(
-                    &mut view_ui,
-                    &self.model,
-                    self.focus.selected.as_ref(),
-                    mode,
-                    &mut drawn,
-                ) {
-                    self.focus.selected = selected;
-                }
-            }
+            ModelView::List => self.list_ui(&mut view_ui, mode, &mut drawn),
             ModelView::File => self.file_ui(&mut view_ui, mode, &mut drawn),
         }
         if let Some((rect, inspected)) = inspector {
@@ -1498,9 +1996,16 @@ impl ModelPane {
 
     fn diagram_ui(&mut self, ui: &mut egui::Ui, drawn: &mut ModelDrawn) {
         let size = egui::vec2(self.layout.width as f32, self.layout.height as f32);
-        let mut clicked = None;
-        let mut drag_from = self.drag_from.clone();
-        let mut dragged = None;
+        let mut clicked_hit: Option<Option<ModelHit>> = None;
+        let mut drag_wire = self.drag_wire.clone();
+        let mut drag_from_port = self.drag_from_port;
+        let mut drop_direct: Option<(String, String, String, String)> = None;
+        let mut drop_picker: Option<(String, String, Option<String>, Option<String>)> = None;
+        let mut next_hover = self.hover.clone();
+        let mut context_edge = self.context_edge.clone();
+        let mut context_actions = Vec::new();
+        let mut needs_repaint = false;
+
         egui::ScrollArea::both()
             .id_salt("model-diagram")
             .auto_shrink([false, false])
@@ -1515,43 +2020,759 @@ impl ModelPane {
                         egui::Color32::WHITE,
                     );
                 }
-                let under = |at: egui::Pos2| {
+                let hit_at = |at: egui::Pos2, hover: &ModelHover, drag: Option<&DragWire>| {
                     let local = at - rect.min;
-                    hit_test(&self.layout, f64::from(local.x), f64::from(local.y))
+                    hit_test_detailed(
+                        &self.model,
+                        &self.layout,
+                        &self.focus,
+                        hover,
+                        drag,
+                        f64::from(local.x),
+                        f64::from(local.y),
+                    )
                 };
-                let table_under = |at: Option<egui::Pos2>| match at.and_then(under) {
-                    Some(Selection::Dataset(name)) => Some(name),
-                    _ => None,
-                };
-                if response.clicked() {
-                    if let Some(at) = response.interact_pointer_pos() {
-                        clicked = Some(under(at));
-                    }
-                }
-                // A drag from one card to another asks for the join between them.
-                if response.drag_started() {
-                    drag_from = table_under(ui.input(|i| i.pointer.press_origin()));
-                }
-                if response.drag_stopped() {
-                    let to = table_under(ui.input(|i| i.pointer.latest_pos()));
-                    if let (Some(from), Some(to)) = (drag_from.take(), to) {
-                        if from != to {
-                            dragged = Some((from, to));
+
+                // Start a drag before updating hover, so a port visible on press still hit-tests
+                // cleanly on the first drag motion frame.
+                if response.drag_started_by(egui::PointerButton::Primary) {
+                    if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                        let local = origin - rect.min;
+                        match hit_at(origin, &next_hover, None) {
+                            Some(ModelHit::CardPort {
+                                dataset,
+                                column,
+                                side,
+                            }) => {
+                                let from_pos = self
+                                    .layout
+                                    .cards
+                                    .iter()
+                                    .find(|c| c.dataset == dataset)
+                                    .map_or((f64::from(local.x), f64::from(local.y)), |c| {
+                                        card_port_point(c, column.as_deref(), side)
+                                    });
+                                drag_from_port = true;
+                                drag_wire = Some(DragWire {
+                                    from_dataset: dataset,
+                                    from_column: column,
+                                    from_pos,
+                                    cursor_pos: (f64::from(local.x), f64::from(local.y)),
+                                    hover_target: None,
+                                });
+                                needs_repaint = true;
+                            }
+                            Some(
+                                ModelHit::CardColumn { dataset, .. } | ModelHit::Dataset(dataset),
+                            ) => {
+                                drag_from_port = false;
+                                drag_wire = Some(DragWire {
+                                    from_dataset: dataset,
+                                    from_column: None,
+                                    from_pos: (f64::from(local.x), f64::from(local.y)),
+                                    cursor_pos: (f64::from(local.x), f64::from(local.y)),
+                                    hover_target: None,
+                                });
+                                needs_repaint = true;
+                            }
+                            _ => {}
                         }
                     }
                 }
+
+                // Track the live drag wire and drop target while dragging.
+                if let Some(wire) = drag_wire.as_mut() {
+                    if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
+                        let local = pos - rect.min;
+                        wire.cursor_pos = (f64::from(local.x), f64::from(local.y));
+                        let target = match hit_at(pos, &next_hover, Some(wire)) {
+                            Some(
+                                ModelHit::CardColumn { dataset, column }
+                                | ModelHit::CardPort {
+                                    dataset,
+                                    column: Some(column),
+                                    ..
+                                },
+                            ) if dataset != wire.from_dataset => Some((dataset, Some(column))),
+                            Some(
+                                ModelHit::Dataset(dataset)
+                                | ModelHit::CardOpenGrid(dataset)
+                                | ModelHit::CardPort {
+                                    dataset,
+                                    column: None,
+                                    ..
+                                },
+                            ) if dataset != wire.from_dataset => Some((dataset, None)),
+                            _ => None,
+                        };
+                        wire.hover_target = target;
+                        needs_repaint = true;
+                    }
+                }
+
+                if response.drag_stopped() {
+                    let dropped_hit = ui
+                        .input(|i| i.pointer.latest_pos())
+                        .and_then(|pos| hit_at(pos, &next_hover, drag_wire.as_ref()));
+                    if let Some(wire) = drag_wire.take() {
+                        let target = match dropped_hit {
+                            Some(
+                                ModelHit::CardColumn { dataset, column }
+                                | ModelHit::CardPort {
+                                    dataset,
+                                    column: Some(column),
+                                    ..
+                                },
+                            ) if dataset != wire.from_dataset => Some((dataset, Some(column))),
+                            Some(
+                                ModelHit::Dataset(dataset)
+                                | ModelHit::CardOpenGrid(dataset)
+                                | ModelHit::CardPort {
+                                    dataset,
+                                    column: None,
+                                    ..
+                                },
+                            ) if dataset != wire.from_dataset => Some((dataset, None)),
+                            _ => wire.hover_target.clone(),
+                        };
+                        if let Some((to_ds, to_col)) = target {
+                            if drag_from_port {
+                                if let (Some(from_col), Some(to_col)) =
+                                    (wire.from_column.clone(), to_col.clone())
+                                {
+                                    drop_direct =
+                                        Some((wire.from_dataset, from_col, to_ds, to_col));
+                                } else {
+                                    drop_picker =
+                                        Some((wire.from_dataset, to_ds, wire.from_column, to_col));
+                                }
+                            } else {
+                                drop_picker = Some((wire.from_dataset, to_ds, None, None));
+                            }
+                        }
+                        drag_from_port = false;
+                        needs_repaint = true;
+                    }
+                }
+
+                if response.clicked() {
+                    if let Some(at) = response.interact_pointer_pos() {
+                        clicked_hit = Some(hit_at(at, &next_hover, drag_wire.as_ref()));
+                    }
+                }
+
+                if response.secondary_clicked() {
+                    context_edge = response
+                        .interact_pointer_pos()
+                        .and_then(|at| hit_at(at, &next_hover, drag_wire.as_ref()))
+                        .and_then(|hit| match hit {
+                            ModelHit::Relationship(name) => Some(name),
+                            _ => None,
+                        });
+                }
+
+                if let Some(rel_name) = context_edge.clone() {
+                    if let Some(rel) = self.model.relationships.iter().find(|r| r.name == rel_name)
+                    {
+                        let is_prop = brightfield_ossie::is_proposal(rel);
+                        let step_label = if rel.meta.materialised_step.is_some() {
+                            "Open step"
+                        } else {
+                            "Materialise step \u{2192}"
+                        };
+                        response.context_menu(|ui| {
+                            if ui.button("Inspect profile").clicked() {
+                                context_actions.push(ModelAction::InspectJoin(rel_name.clone()));
+                                ui.close();
+                            }
+                            if ui.button(step_label).clicked() {
+                                context_actions
+                                    .push(ModelAction::MaterialiseJoin(rel_name.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Change keys\u{2026}").clicked() {
+                                context_actions.push(ModelAction::ChangeKeys(rel_name.clone()));
+                                ui.close();
+                            }
+                            if is_prop && ui.button("Keep").clicked() {
+                                context_actions.push(ModelAction::Keep(rel_name.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Drop").clicked() {
+                                context_actions.push(ModelAction::Drop(rel_name.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Open joined rows in grid").clicked() {
+                                context_actions.push(ModelAction::OpenInGrid(
+                                    Selection::Relationship(rel_name.clone()),
+                                ));
+                                ui.close();
+                            }
+                        });
+                    } else {
+                        context_edge = None;
+                    }
+                }
+
+                if drag_wire.is_none() {
+                    let hovered = if response.hovered() {
+                        response
+                            .hover_pos()
+                            .and_then(|at| hit_at(at, &next_hover, None))
+                    } else {
+                        None
+                    };
+                    if hovered != next_hover.hovered {
+                        next_hover.hovered = hovered;
+                        needs_repaint = true;
+                    }
+                }
             });
-        self.drag_from = drag_from;
-        if let Some(selected) = clicked {
-            self.focus.selected = selected;
+
+        self.hover = next_hover;
+        self.drag_wire = drag_wire;
+        self.drag_from_port = drag_from_port;
+        self.context_edge = context_edge;
+        self.actions.extend(context_actions);
+
+        if let Some(hit) = clicked_hit {
+            match hit {
+                Some(ModelHit::CardOpenGrid(dataset)) => {
+                    self.actions
+                        .push(ModelAction::OpenInGrid(Selection::Dataset(dataset)));
+                }
+                Some(ModelHit::CardPort {
+                    dataset, column, ..
+                }) => {
+                    let dispatched =
+                        self.open_add_join_picker_ranked(&dataset, None, Some((column, None)));
+                    if let Dispatched::Picking(said) | Dispatched::Failed(said) = dispatched {
+                        self.status = Some(said);
+                    }
+                }
+                Some(ModelHit::Relationship(name)) => {
+                    self.focus.selected = Some(Selection::Relationship(name));
+                }
+                Some(ModelHit::CardColumn { dataset, .. } | ModelHit::Dataset(dataset)) => {
+                    self.focus.selected = Some(Selection::Dataset(dataset));
+                }
+                None => {
+                    self.focus.selected = None;
+                }
+            }
+            needs_repaint = true;
         }
-        if let Some((from, to)) = dragged {
-            let picker = model_inspector::add_join_picker(&self.model, &from, Some(&to));
-            let dispatched = self.open_picker(picker);
+
+        if let Some((from, from_col, to, to_col)) = drop_direct {
+            self.actions.push(ModelAction::Edit(Edit::AddJoin {
+                from,
+                from_columns: vec![from_col],
+                to,
+                to_columns: vec![to_col],
+            }));
+            needs_repaint = true;
+        } else if let Some((from, to, from_col, to_col)) = drop_picker {
+            let prefill = (from_col.is_some() || to_col.is_some()).then_some((from_col, to_col));
+            let dispatched = self.open_add_join_picker_ranked(&from, Some(&to), prefill);
             if let Dispatched::Picking(said) | Dispatched::Failed(said) = dispatched {
                 self.status = Some(said);
             }
+            needs_repaint = true;
         }
+
+        if needs_repaint {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The list view: `Joins (N)` at the top with inline step/edit/keep/drop actions, then
+    /// `Tables (N)` below with gutter routes and inline `+ Join` and `Open grid` actions.
+    fn list_ui(&mut self, ui: &mut egui::Ui, mode: Mode, drawn: &mut ModelDrawn) {
+        let sem = semantic(mode.is_dark());
+        let primary = chrome::colour(sem.text.primary);
+        let secondary = chrome::colour(sem.text.secondary);
+        let likely = chrome::colour(sem.borders.default_);
+        let proposal = chrome::colour(sem.role(meridian_design::Role::Neutral).foreground.base);
+        let warning_ink = chrome::colour(sem.role(meridian_design::Role::Warning).foreground.base);
+        let dimmed = chrome::colour(sem.text.disabled);
+        let chosen_fill = chrome::colour(sem.rows.selected_background);
+        let can_add_join = self.materialised_datasets().len() >= 2;
+        let selected = self.focus.selected.clone();
+
+        let table_rows: Vec<ListRow> = brightfield_ossie::list_rows(&self.model)
+            .into_iter()
+            .filter(|r| !matches!(r, ListRow::Review { .. }))
+            .collect();
+        let routes = gutter_routes(&self.model, &table_rows);
+        let lanes = routes.iter().map(|r| r.lane + 1).max().unwrap_or(0);
+        let gutter = GUTTER_PAD * 2.0 + LANE * lanes as f32;
+
+        let mut clicked_selection: Option<Option<Selection>> = None;
+        let mut clicked_actions: Vec<ModelAction> = Vec::new();
+        let mut clicked_status: Option<String> = None;
+
+        let joins_heading = format!("Joins ({})", self.model.relationships.len());
+        let tables_heading = format!("Tables ({})", self.model.datasets.len());
+        drawn.list_sections.push(joins_heading.clone());
+        drawn.list_sections.push(tables_heading.clone());
+
+        egui::ScrollArea::vertical()
+            .id_salt("model-list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(&joins_heading)
+                        .font(crate::protocol::ui_font())
+                        .strong()
+                        .color(primary),
+                );
+                ui.add_space(spacing::SPACE_1);
+
+                if self.model.relationships.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "No joins yet. Use + Add join or drag between cards in Diagram view.",
+                        )
+                        .font(crate::protocol::ui_font())
+                        .color(secondary),
+                    );
+                } else {
+                    let width = ui.available_width();
+                    for (i, rel) in self.model.relationships.iter().enumerate() {
+                        let (rect, _) = ui
+                            .allocate_exact_size(egui::vec2(width, LIST_ROW), egui::Sense::hover());
+                        let this = Selection::Relationship(rel.name.clone());
+                        let lit = relationship_lit(&self.model, selected.as_ref(), &rel.name);
+                        if selected.as_ref() == Some(&this) {
+                            ui.painter().rect_filled(rect, 0.0, chosen_fill);
+                        }
+
+                        // Inline buttons on the right, placed right-to-left so visual order is
+                        // `Materialise step ->` (or `Open step`), `Edit`, `Keep` (if proposal), `Drop`.
+                        let is_prop = brightfield_ossie::is_proposal(rel);
+                        let step_label = if rel.meta.materialised_step.is_some() {
+                            "Open step"
+                        } else {
+                            "Materialise step \u{2192}"
+                        };
+                        let mut buttons_spec: Vec<(&str, ModelAction)> = vec![
+                            (step_label, ModelAction::MaterialiseJoin(rel.name.clone())),
+                            ("Edit", ModelAction::InspectJoin(rel.name.clone())),
+                        ];
+                        if is_prop {
+                            buttons_spec.push(("Keep", ModelAction::Keep(rel.name.clone())));
+                        }
+                        buttons_spec.push(("Drop", ModelAction::Drop(rel.name.clone())));
+
+                        let mut btn_left = rect.right();
+                        let mut drawn_btns: Vec<(String, egui::Rect)> = Vec::new();
+                        let mut right_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        );
+                        right_ui.spacing_mut().item_spacing.x = spacing::SPACE_1;
+                        for (label, action) in buttons_spec.into_iter().rev() {
+                            let resp = right_ui.add(egui::Button::new(label).small());
+                            if resp.clicked() {
+                                clicked_actions.push(action);
+                            }
+                            btn_left = btn_left.min(resp.rect.left());
+                            drawn_btns.push((label.to_string(), resp.rect));
+                        }
+                        drawn_btns.reverse();
+                        drawn.list_actions.push(ListRowActionsDrawn {
+                            subject: this.clone(),
+                            buttons: drawn_btns,
+                        });
+
+                        let click_rect = egui::Rect::from_min_max(
+                            rect.min,
+                            egui::pos2(
+                                (btn_left - spacing::SPACE_2).max(rect.left()),
+                                rect.bottom(),
+                            ),
+                        );
+                        if ui
+                            .interact(
+                                click_rect,
+                                ui.id().with(("model-list-join", i)),
+                                egui::Sense::click(),
+                            )
+                            .clicked()
+                        {
+                            clicked_selection =
+                                Some((selected.as_ref() != Some(&this)).then(|| this.clone()));
+                        }
+
+                        let text = join_list_line(rel);
+                        let base_ink = if rel.meta.warning.is_some() {
+                            warning_ink
+                        } else if is_prop {
+                            proposal
+                        } else {
+                            primary
+                        };
+                        let ink = if lit { base_ink } else { dimmed };
+                        let clipped = ui
+                            .painter()
+                            .with_clip_rect(ui.clip_rect().intersect(click_rect));
+                        clipped.text(
+                            egui::pos2(rect.left() + spacing::SPACE_2, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            &text,
+                            crate::protocol::ui_font(),
+                            ink,
+                        );
+                        drawn.list_rows.push(click_rect);
+                        drawn.list_lit.push(lit);
+                        drawn.body.push(text);
+                    }
+                }
+
+                ui.add_space(spacing::SPACE_3);
+                ui.label(
+                    egui::RichText::new(&tables_heading)
+                        .font(crate::protocol::ui_font())
+                        .strong()
+                        .color(primary),
+                );
+                ui.add_space(spacing::SPACE_1);
+
+                let join_row_offset = drawn.list_rows.len();
+                let width = ui.available_width();
+                let (area, _) = ui.allocate_exact_size(
+                    egui::vec2(width, LIST_ROW * table_rows.len() as f32),
+                    egui::Sense::hover(),
+                );
+                let row_rect = |i: usize| {
+                    egui::Rect::from_min_size(
+                        area.min + egui::vec2(0.0, LIST_ROW * i as f32),
+                        egui::vec2(width, LIST_ROW),
+                    )
+                };
+                for (i, row) in table_rows.iter().enumerate() {
+                    let rect = row_rect(i);
+                    let this = row_selection(row);
+                    let lit = row_lit(&self.model, selected.as_ref(), row);
+                    if selected.as_ref() == Some(&this) {
+                        ui.painter().rect_filled(rect, 0.0, chosen_fill);
+                    }
+
+                    let mut btn_left = rect.right();
+                    if let ListRow::Table { name, .. } = row {
+                        let mut drawn_btns: Vec<(String, egui::Rect)> = Vec::new();
+                        let mut right_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        );
+                        right_ui.spacing_mut().item_spacing.x = spacing::SPACE_1;
+
+                        let open_resp = right_ui.add(egui::Button::new("Open grid").small());
+                        if open_resp.clicked() {
+                            clicked_actions
+                                .push(ModelAction::OpenInGrid(Selection::Dataset(name.clone())));
+                        }
+                        btn_left = btn_left.min(open_resp.rect.left());
+                        drawn_btns.push(("Open grid".to_string(), open_resp.rect));
+
+                        if can_add_join {
+                            let join_resp = right_ui.add(egui::Button::new("+ Join").small());
+                            if join_resp.clicked() {
+                                clicked_actions.push(ModelAction::OpenAddJoin {
+                                    from: Some(name.clone()),
+                                    to: None,
+                                });
+                            }
+                            btn_left = btn_left.min(join_resp.rect.left());
+                            drawn_btns.push(("+ Join".to_string(), join_resp.rect));
+                        } else {
+                            let reason = brightfield_keys::sentence(
+                                "add-join",
+                                brightfield_keys::Need::Condition(
+                                    brightfield_keys::Condition::TwoModelTables,
+                                ),
+                            )
+                            .unwrap_or_else(|| "Add join needs at least two tables.".to_string());
+                            let btn =
+                                egui::Button::new(egui::RichText::new("+ Join").color(dimmed))
+                                    .small()
+                                    .fill(chrome::colour(sem.surfaces.sunken))
+                                    .stroke(egui::Stroke::new(
+                                        1.0,
+                                        chrome::colour(sem.borders.subtle),
+                                    ));
+                            let join_resp = right_ui.add(btn).on_hover_text(&reason);
+                            if join_resp.clicked() {
+                                clicked_status = Some(reason);
+                                clicked_actions.push(ModelAction::OpenAddJoin {
+                                    from: Some(name.clone()),
+                                    to: None,
+                                });
+                            }
+                            btn_left = btn_left.min(join_resp.rect.left());
+                            drawn_btns.push(("+ Join".to_string(), join_resp.rect));
+                        }
+                        drawn_btns.reverse();
+                        drawn.list_actions.push(ListRowActionsDrawn {
+                            subject: this.clone(),
+                            buttons: drawn_btns,
+                        });
+                    }
+
+                    let click_rect = egui::Rect::from_min_max(
+                        rect.min,
+                        egui::pos2(
+                            (btn_left - spacing::SPACE_2).max(rect.left()),
+                            rect.bottom(),
+                        ),
+                    );
+                    if ui
+                        .interact(
+                            click_rect,
+                            ui.id().with(("model-list-row", i)),
+                            egui::Sense::click(),
+                        )
+                        .clicked()
+                    {
+                        clicked_selection =
+                            Some((selected.as_ref() != Some(&this)).then(|| this.clone()));
+                    }
+
+                    let (text, ink) = match row {
+                        ListRow::Review { .. } => (list_line(row), proposal),
+                        ListRow::Table { .. } => (list_line(row), primary),
+                        ListRow::Folded { .. } | ListRow::LeftOut { .. } => {
+                            (list_line(row), secondary)
+                        }
+                    };
+                    let ink = if lit { ink } else { dimmed };
+                    // A folded table stands indented under its host's row.
+                    let indent = if matches!(row, ListRow::Folded { .. }) {
+                        spacing::SPACE_6
+                    } else {
+                        0.0
+                    };
+                    let clipped = ui
+                        .painter()
+                        .with_clip_rect(ui.clip_rect().intersect(click_rect));
+                    clipped.text(
+                        egui::pos2(
+                            rect.left() + gutter + spacing::SPACE_2 + indent,
+                            rect.center().y,
+                        ),
+                        egui::Align2::LEFT_CENTER,
+                        &text,
+                        crate::protocol::ui_font(),
+                        ink,
+                    );
+                    drawn.list_rows.push(click_rect);
+                    drawn.list_lit.push(lit);
+                    drawn.body.push(text);
+                }
+
+                let painter = ui.painter();
+                let tick_end = area.left() + gutter - GUTTER_PAD / 2.0;
+                for mut route in routes {
+                    let x = area.left() + GUTTER_PAD + LANE * (route.lane as f32 + 0.5);
+                    let ticks = (
+                        row_rect(route.from_row).center().y,
+                        row_rect(route.to_row).center().y,
+                    );
+                    let ink =
+                        if !relationship_lit(&self.model, selected.as_ref(), &route.relationship) {
+                            dimmed
+                        } else if route.possible {
+                            proposal
+                        } else {
+                            likely
+                        };
+                    let stroke = egui::Stroke::new(1.5, ink);
+                    let path = [
+                        egui::pos2(tick_end, ticks.0),
+                        egui::pos2(x, ticks.0),
+                        egui::pos2(x, ticks.1),
+                        egui::pos2(tick_end, ticks.1),
+                    ];
+                    if route.possible {
+                        painter.extend(egui::Shape::dashed_line(
+                            &path,
+                            stroke,
+                            GUTTER_DASH.0,
+                            GUTTER_DASH.1,
+                        ));
+                    } else {
+                        painter.add(egui::Shape::line(path.to_vec(), stroke));
+                    }
+                    route.from_row += join_row_offset;
+                    route.to_row += join_row_offset;
+                    drawn.routes.push(RouteDrawn {
+                        route,
+                        x,
+                        ticks,
+                        tick_end,
+                    });
+                }
+            });
+
+        if let Some(selected) = clicked_selection {
+            self.focus.selected = selected;
+        }
+        if let Some(said) = clicked_status {
+            self.status = Some(said);
+        }
+        self.actions.extend(clicked_actions);
+    }
+}
+
+/// Format a percentage (`0.0..=100.0`) using the same rounding rule as diagram edge pills:
+/// incomplete matches (`!complete`) cap at `99.9%` rather than falsely rounding up to `100%`.
+#[must_use]
+pub(crate) fn format_overlap_pct(pct: f64, complete: bool) -> String {
+    let clamped = pct.clamp(0.0, 100.0);
+    let rounded = if complete {
+        (clamped * 10.0).round() / 10.0
+    } else {
+        ((clamped * 10.0).round() / 10.0).min(99.9)
+    };
+    if (rounded - rounded.round()).abs() < 0.05 {
+        format!("{rounded:.0}%")
+    } else {
+        format!("{rounded:.1}%")
+    }
+}
+
+/// Format a relationship's measured match percentage using the same rounding rule as diagram edge
+/// pills: never falsely rounds up to `100%` when orphans exist or `value_overlap < 1.0`.
+#[must_use]
+pub(crate) fn format_relationship_match_pct(r: &brightfield_ossie::Relationship) -> Option<String> {
+    let measured = r.meta.verified != brightfield_ossie::Verified::Unmeasured
+        || r.meta.evidence.child_rows > 0;
+    if !measured {
+        return None;
+    }
+    let pct = (r.meta.evidence.value_overlap * 100.0).clamp(0.0, 100.0);
+    let complete = r.meta.evidence.value_overlap >= 1.0 && r.meta.evidence.orphans == 0;
+    Some(format_overlap_pct(pct, complete))
+}
+
+/// One join row's text in the List view's `Joins (N)` section.
+fn join_list_line(r: &brightfield_ossie::Relationship) -> String {
+    let mut text = format!(
+        "{}.{} = {}.{} \u{b7} {}",
+        r.from,
+        r.from_columns.join(", "),
+        r.to,
+        r.to_columns.join(", "),
+        r.meta.cardinality
+    );
+    if let Some(pct) = format_relationship_match_pct(r) {
+        text.push_str(&format!(" \u{b7} {pct}"));
+    }
+    if brightfield_ossie::is_proposal(r) {
+        text.push_str(" \u{b7} possible");
+    }
+    if let Some(step) = &r.meta.materialised_step {
+        text.push_str(&format!(" \u{b7} step {step}"));
+    }
+    if let Some(w) = &r.meta.warning {
+        text.push_str(&format!(" \u{b7} {w}"));
+    }
+    text
+}
+
+/// Rank the best default `(from_column, to_column)` join keys between `from` and `to` over the
+/// Protocol database in `dir`, reusing `brightfield_engine::sample_join_candidates_in_db` and
+/// [`crate::operation_ui::join_tables::rank_join_key_pair`].
+pub(crate) fn sample_best_join_keys_in(
+    dir: &Path,
+    model: &Model,
+    from: &str,
+    to: &str,
+) -> Option<(String, String)> {
+    use crate::operation_ui::join_tables::{rank_join_key_pair, JoinColumnMeta, JoinKeySeed};
+
+    let db_path = arc::spec::protocol_db_path(dir).ok()?;
+    if !db_path.is_file() {
+        return None;
+    }
+    let meta_for = |dataset: &str| -> Option<Vec<JoinColumnMeta>> {
+        let d = model.datasets.iter().find(|d| d.name == dataset)?;
+        Some(
+            d.fields
+                .iter()
+                .filter(|f| !brightfield_ossie::LINEAGE.contains(&f.name.as_str()))
+                .map(|f| JoinColumnMeta {
+                    name: f.name.clone(),
+                    finetype: f.meta.finetype.clone(),
+                    is_primary_key: d.primary_key.len() == 1 && d.primary_key[0] == f.name,
+                })
+                .collect(),
+        )
+    };
+    let seed = JoinKeySeed {
+        left_table: from.to_string(),
+        right_table: to.to_string(),
+        cursor_column: None,
+        left_columns: meta_for(from)?,
+        right_columns: meta_for(to)?,
+        spelled: std::collections::BTreeMap::new(),
+    };
+    let left_names = seed.left_column_names();
+    let right_names = seed.right_column_names();
+    let left_priority = seed.left_priority_columns();
+    let right_priority = seed.right_priority_columns();
+    let semantic_pairs = seed.semantic_pairs();
+    let req = brightfield_engine::JoinSampleRequest {
+        left_table: from,
+        right_table: to,
+        left_columns: &left_names,
+        right_columns: &right_names,
+        left_priority: &left_priority,
+        right_priority: &right_priority,
+        semantic_pairs: &semantic_pairs,
+        cursor_column: None,
+    };
+    let sampled = brightfield_engine::sample_join_candidates_in_db(&db_path, &req).ok()?;
+    rank_join_key_pair(&seed, &sampled)
+}
+
+/// Sample the distinct-value overlap percentage (`0.0..=100.0`) of `from.from_col` values present
+/// in `to.to_col` over the Protocol database in `dir`. Returns `None` when the database does not
+/// exist or sampling fails.
+pub(crate) fn sample_pair_overlap_pct(
+    dir: &Path,
+    from: &str,
+    from_col: &str,
+    to: &str,
+    to_col: &str,
+) -> Option<f64> {
+    let db_path = arc::spec::protocol_db_path(dir).ok()?;
+    if !db_path.is_file() {
+        return None;
+    }
+    let left_cols = [from_col.to_string()];
+    let right_cols = [to_col.to_string()];
+    let req = brightfield_engine::JoinSampleRequest {
+        left_table: from,
+        right_table: to,
+        left_columns: &left_cols,
+        right_columns: &right_cols,
+        left_priority: &left_cols,
+        right_priority: &right_cols,
+        semantic_pairs: &[],
+        cursor_column: None,
+    };
+    let sampled = brightfield_engine::sample_join_candidates_in_db(&db_path, &req).ok()?;
+    let pair = sampled.pairs.iter().find(|p| {
+        p.left_column.eq_ignore_ascii_case(from_col) && p.right_column.eq_ignore_ascii_case(to_col)
+    });
+    match pair {
+        Some(p) if p.left_sampled > 0 => {
+            Some(((p.left_in_right as f64 / p.left_sampled as f64) * 100.0).clamp(0.0, 100.0))
+        }
+        _ => Some(0.0),
     }
 }
 
@@ -1640,7 +2861,7 @@ pub struct RouteDrawn {
 }
 
 /// The height of one list row, in logical points.
-const LIST_ROW: f32 = 24.0;
+const LIST_ROW: f32 = 28.0;
 /// The width of one gutter lane.
 const LANE: f32 = 8.0;
 /// Space either side of the gutter's lanes.
@@ -1668,135 +2889,6 @@ fn row_lit(model: &Model, selected: Option<&Selection>, row: &ListRow) -> bool {
     }
 }
 
-/// The list view: possible joins waiting on the analyst first, then a row per table with its
-/// metadata, and the joins routed in a narrow gutter on the left linking the rows they join.
-///
-/// A click on a row selects what it stands for, and a click on the selected row lets it go: the
-/// answer is the new selection when a row was clicked. With a selection, the rows and routes not
-/// connected to it are drawn in the dimmed ink.
-fn list_ui(
-    ui: &mut egui::Ui,
-    model: &Model,
-    selected: Option<&Selection>,
-    mode: Mode,
-    drawn: &mut ModelDrawn,
-) -> Option<Option<Selection>> {
-    let sem = semantic(mode.is_dark());
-    let primary = chrome::colour(sem.text.primary);
-    let secondary = chrome::colour(sem.text.secondary);
-    let likely = chrome::colour(sem.borders.default_);
-    let proposal = chrome::colour(sem.role(meridian_design::Role::Neutral).foreground.base);
-    let dimmed = chrome::colour(sem.text.disabled);
-    let chosen_fill = chrome::colour(sem.rows.selected_background);
-    let rows = brightfield_ossie::list_rows(model);
-    let routes = gutter_routes(model, &rows);
-    let lanes = routes.iter().map(|r| r.lane + 1).max().unwrap_or(0);
-    let gutter = GUTTER_PAD * 2.0 + LANE * lanes as f32;
-    let mut clicked = None;
-    egui::ScrollArea::vertical()
-        .id_salt("model-list")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let width = ui.available_width();
-            let (area, _) = ui.allocate_exact_size(
-                egui::vec2(width, LIST_ROW * rows.len() as f32),
-                egui::Sense::hover(),
-            );
-            let row_rect = |i: usize| {
-                egui::Rect::from_min_size(
-                    area.min + egui::vec2(0.0, LIST_ROW * i as f32),
-                    egui::vec2(width, LIST_ROW),
-                )
-            };
-            for (i, row) in rows.iter().enumerate() {
-                let rect = row_rect(i);
-                let this = row_selection(row);
-                if ui
-                    .interact(
-                        rect,
-                        ui.id().with(("model-list-row", i)),
-                        egui::Sense::click(),
-                    )
-                    .clicked()
-                {
-                    clicked = Some((selected != Some(&this)).then(|| this.clone()));
-                }
-            }
-            let painter = ui.painter();
-            for (i, row) in rows.iter().enumerate() {
-                let rect = row_rect(i);
-                let lit = row_lit(model, selected, row);
-                if selected == Some(&row_selection(row)) {
-                    painter.rect_filled(rect, 0.0, chosen_fill);
-                }
-                let (text, ink) = match row {
-                    ListRow::Review { .. } => (list_line(row), proposal),
-                    ListRow::Table { .. } => (list_line(row), primary),
-                    ListRow::Folded { .. } | ListRow::LeftOut { .. } => (list_line(row), secondary),
-                };
-                let ink = if lit { ink } else { dimmed };
-                // A folded table stands indented under its host's row.
-                let indent = if matches!(row, ListRow::Folded { .. }) {
-                    spacing::SPACE_6
-                } else {
-                    0.0
-                };
-                painter.text(
-                    egui::pos2(
-                        rect.left() + gutter + spacing::SPACE_2 + indent,
-                        rect.center().y,
-                    ),
-                    egui::Align2::LEFT_CENTER,
-                    &text,
-                    crate::protocol::ui_font(),
-                    ink,
-                );
-                drawn.list_rows.push(rect);
-                drawn.list_lit.push(lit);
-                drawn.body.push(text);
-            }
-            let tick_end = area.left() + gutter - GUTTER_PAD / 2.0;
-            for route in routes {
-                let x = area.left() + GUTTER_PAD + LANE * (route.lane as f32 + 0.5);
-                let ticks = (
-                    row_rect(route.from_row).center().y,
-                    row_rect(route.to_row).center().y,
-                );
-                let ink = if !relationship_lit(model, selected, &route.relationship) {
-                    dimmed
-                } else if route.possible {
-                    proposal
-                } else {
-                    likely
-                };
-                let stroke = egui::Stroke::new(1.5, ink);
-                let path = [
-                    egui::pos2(tick_end, ticks.0),
-                    egui::pos2(x, ticks.0),
-                    egui::pos2(x, ticks.1),
-                    egui::pos2(tick_end, ticks.1),
-                ];
-                if route.possible {
-                    painter.extend(egui::Shape::dashed_line(
-                        &path,
-                        stroke,
-                        GUTTER_DASH.0,
-                        GUTTER_DASH.1,
-                    ));
-                } else {
-                    painter.add(egui::Shape::line(path.to_vec(), stroke));
-                }
-                drawn.routes.push(RouteDrawn {
-                    route,
-                    x,
-                    ticks,
-                    tick_end,
-                });
-            }
-        });
-    clicked
-}
-
 /// One list row's text: a possible join's review line, a table's metadata, a folded table under
 /// its host, or a table left out.
 fn list_line(row: &ListRow) -> String {
@@ -1820,7 +2912,10 @@ fn list_line(row: &ListRow) -> String {
         } => {
             let mut text = format!("{} · {name}", model_inspector::role_label(*role));
             if let Some(rows) = rows {
-                text.push_str(&format!(" · {rows} rows"));
+                text.push_str(&format!(
+                    " · {} rows",
+                    brightfield_model::profile_model::thousands(*rows)
+                ));
             }
             if !key.is_empty() {
                 text.push_str(&format!(" · key {}", key.join(", ")));
@@ -1943,6 +3038,8 @@ fn edit_said(edit: &Edit) -> String {
             field,
             finetype,
         } => format!("{dataset}.{field} is now {finetype}"),
+        Edit::UpdateJoinMeta(update) => format!("Updated join {}", update.relationship),
+        Edit::SyncJoin(sync) => format!("Synced join {} to {}", sync.from, sync.to),
     }
 }
 
@@ -2009,4 +3106,192 @@ pub fn skipped_line_of(skipped: &[(std::path::PathBuf, String)]) -> Option<Strin
         if skipped.len() == 1 { "file" } else { "files" },
         named.join(", ")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_pane() -> (ModelPane, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("bf-model-pane-test-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp model dir");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../brightfield-ossie/fixtures/retail_extract/model.ossie.yaml");
+        std::fs::copy(&fixture, dir.join(MODEL_FILE)).expect("copy model fixture");
+        let protocol = OwnProtocol {
+            dir: dir.clone(),
+            sources: brightfield_engine::sources::SourceSet {
+                tables: Vec::new(),
+                skipped: Vec::new(),
+            },
+            profiles: Vec::new(),
+        };
+        let pane = ModelPane::open(protocol, Runner::at("arc")).expect("open model pane");
+        (pane, dir)
+    }
+
+    #[test]
+    fn reshape_action_add_join_works_without_selected_card_and_refuses_single_table() {
+        let (mut pane, dir) = test_pane();
+        let first_materialised = pane
+            .model
+            .datasets
+            .iter()
+            .find(|d| model_inspector::materialised(&pane.model, &d.name))
+            .expect("first materialised dataset")
+            .name
+            .clone();
+
+        // With nothing selected, add-join falls back to the first materialised dataset.
+        pane.focus.selected = None;
+        assert_eq!(
+            pane.reshape_action("add-join"),
+            Some(Ok(ModelAction::AddJoin(first_materialised.clone())))
+        );
+
+        // With a relationship selected, add-join still falls back cleanly.
+        pane.focus.selected = Some(Selection::Relationship("transactions_customers".into()));
+        assert_eq!(
+            pane.reshape_action("add-join"),
+            Some(Ok(ModelAction::AddJoin(first_materialised.clone())))
+        );
+
+        // With a materialised table selected, add-join uses that table.
+        pane.focus.selected = Some(Selection::Dataset("stores".into()));
+        assert_eq!(
+            pane.reshape_action("add-join"),
+            Some(Ok(ModelAction::AddJoin("stores".into())))
+        );
+
+        // With an explicitly selected non-materialised (folded) dataset, preserve that target so
+        // `add_join_picker` refuses cleanly instead of silently jumping to another table.
+        pane.focus.selected = Some(Selection::Dataset("categories".into()));
+        assert_eq!(
+            pane.reshape_action("add-join"),
+            Some(Ok(ModelAction::AddJoin("categories".into())))
+        );
+
+        // With fewer than two materialised tables, add-join refuses with the declared sentence.
+        for d in pane.model.datasets.iter_mut().skip(1) {
+            d.meta.excluded = true;
+        }
+        pane.focus.selected = None;
+        assert_eq!(
+            pane.reshape_action("add-join"),
+            Some(Err("Add join needs at least two tables.".into()))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_overlap_pct_caps_incomplete_values_below_hundred() {
+        assert_eq!(format_overlap_pct(99.8, false), "99.8%");
+        assert_eq!(format_overlap_pct(99.96, false), "99.9%");
+        assert_eq!(format_overlap_pct(100.0, false), "99.9%");
+        assert_eq!(format_overlap_pct(100.0, true), "100%");
+        assert_eq!(format_overlap_pct(0.0, false), "0%");
+    }
+
+    #[test]
+    fn reload_from_disk_preserves_foreign_table_relationships_in_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "brightfield-model-pane-reload-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let yaml = "\
+version: 0.2.0.dev0
+name: reload_test
+datasets:
+  - name: cities
+    source: cities.csv
+    primary_key: [id]
+    fields:
+      - name: id
+        expression:
+          sql: id
+        custom_extensions:
+          - vendor_name: MERIDIAN
+            data: '{\"decided_by\":\"analyst\"}'
+      - name: country
+        expression:
+          sql: country
+        custom_extensions:
+          - vendor_name: MERIDIAN
+            data: '{\"decided_by\":\"analyst\"}'
+    custom_extensions:
+      - vendor_name: MERIDIAN
+        data: '{\"role\":\"event\",\"role_evidence\":[],\"excluded\":false,\"decided_by\":\"analyst\",\"source_file\":\"cities.csv\"}'
+  - name: countries
+    source: countries.csv
+    primary_key: [name]
+    fields:
+      - name: name
+        expression:
+          sql: name
+        custom_extensions:
+          - vendor_name: MERIDIAN
+            data: '{\"decided_by\":\"analyst\"}'
+    custom_extensions:
+      - vendor_name: MERIDIAN
+        data: '{\"role\":\"reference\",\"role_evidence\":[],\"excluded\":false,\"decided_by\":\"analyst\",\"source_file\":\"countries.csv\"}'
+relationships:
+  - name: cities_countries
+    from: cities
+    to: countries
+    from_columns: [country]
+    to_columns: [name]
+    custom_extensions:
+      - vendor_name: MERIDIAN
+        data: '{\"grade\":\"likely\",\"evidence\":{\"value_overlap\":1.0,\"orphans\":0,\"child_rows\":10,\"types_agree\":true,\"name_similarity\":0.5},\"cardinality\":\"N:1\",\"verified\":\"full\",\"decided_by\":\"analyst\"}'
+  - name: cities_boundaries
+    from: cities
+    to: natural_earth_countries
+    from_columns: [country]
+    to_columns: [name]
+    custom_extensions:
+      - vendor_name: MERIDIAN
+        data: '{\"grade\":\"likely\",\"evidence\":{\"value_overlap\":1.0,\"orphans\":0,\"child_rows\":10,\"types_agree\":true,\"name_similarity\":0.5},\"cardinality\":\"N:1\",\"verified\":\"full\",\"decided_by\":\"analyst\"}'
+";
+        std::fs::write(dir.join(MODEL_FILE), yaml).expect("write model file");
+        let protocol = OwnProtocol {
+            dir: dir.clone(),
+            sources: brightfield_engine::sources::SourceSet::default(),
+            profiles: Vec::new(),
+        };
+        let mut pane = ModelPane::open(protocol, Runner::at("arc")).expect("open model pane");
+        assert_eq!(pane.model.relationships.len(), 1);
+        assert_eq!(pane.kept.relationships.len(), 1);
+        assert_eq!(pane.kept.relationships[0].name, "cities_boundaries");
+
+        // Simulate stale editor error state before a disk sync reload.
+        pane.file_error = Some("stale error".to_string());
+        pane.draft_refused = true;
+        pane.file_pause = Some(("stale".to_string(), 100));
+
+        pane.reload_from_disk().expect("reload from disk");
+        assert_eq!(
+            pane.model.relationships.len(),
+            1,
+            "in-model relationship stays in model.relationships"
+        );
+        assert_eq!(
+            pane.kept.relationships.len(),
+            1,
+            "foreign-table relationship stays in kept"
+        );
+        assert_eq!(pane.kept.relationships[0].name, "cities_boundaries");
+        assert!(pane.file_error.is_none());
+        assert!(!pane.draft_refused);
+        assert!(pane.file_pause.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

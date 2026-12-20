@@ -297,6 +297,20 @@ All regions stayed positive this week.
     // Clicking the Report row in the spine selects it and shows the Inspector summary.
     let texts = click_and_settle(&mut app, &ctx, center);
     assert_eq!(app.protocol_model().selected(), Some(&report_id));
+    // A report on the canvas has no columns to list: the rail shows its
+    // Inspector tab, which draws the summary read below.
+    assert!(
+        matches!(
+            app.canvas_holds(),
+            brightfield_shell::window::CanvasHolds::Report { .. }
+        ),
+        "{:?}",
+        app.canvas_holds()
+    );
+    assert_eq!(
+        app.right_rail_tab(),
+        brightfield_shell::window::RightRailTab::Inspector
+    );
     let facts = app.protocol_model().inspector(None);
     assert!(facts.present);
     assert_eq!(facts.address, report_id);

@@ -164,6 +164,17 @@ pub struct ColumnFacts {
     /// band states and draws. `None` for a column the engine defines no moment
     /// over: see [`ColumnMoments`](brightfield_engine::ColumnMoments).
     pub moments: Option<brightfield_engine::ColumnMoments>,
+    /// Distinct non-null values in the column, as reported by the profiler
+    /// (clamped to non-null rows on display).
+    pub distinct: u64,
+    /// Whether [`Self::distinct`] came from an approximate estimator.
+    pub distinct_approximate: bool,
+    /// Exact counts for the leading categorical/text values, ordered descending
+    /// by count (up to 10), used by compact categorical headers.
+    pub top_values: Vec<brightfield_engine::TopValue>,
+    /// Temporal quantiles and 24-bin distribution for date/time/timestamp
+    /// columns, used by compact and full temporal headers.
+    pub temporal: Option<brightfield_engine::profile::TemporalQuantiles>,
     /// The catalogue's display title for [`Self::label`] (`Email Address`),
     /// which the compact header band names the type by. `None` for a column
     /// opened with no catalogue, or whose label it has no title for.
@@ -463,6 +474,8 @@ impl OneStepProtocol {
                     dir: self.dir.clone(),
                     root_table: self.name.clone(),
                     steps: Vec::new(),
+                    load_extensions: Vec::new(),
+                    extension_pins: manifest.extensions.clone(),
                 })
                 .steps;
             for step in typed {
@@ -473,6 +486,8 @@ impl OneStepProtocol {
                         check.severity,
                     )?);
                     sources.insert(step.name.clone(), Ok(step.statement.clone()));
+                } else if let Some(op) = &step.operator {
+                    manifest.steps.push(operator_manifest_step(&step.name, op)?);
                 } else {
                     manifest.steps.push(typed_manifest_step(&step.name)?);
                     sources.insert(step.name.clone(), Ok(crate::typed_sql::lineage_model(step)));
@@ -488,10 +503,22 @@ impl OneStepProtocol {
             manifest.name,
             self.name.to_lowercase()
         ));
-        inputs.add_chart_files(&crate::chart_files::chart_files_in(
-            &self.dir,
-            Some(&self.name),
-        ));
+        let mut chart_files = crate::chart_files::chart_files_in(&self.dir, Some(&self.name));
+        // If this table's own saved dashboard also layers marks from another
+        // table, attach those edges onto its already-held dashboard node
+        // without creating a second node.
+        if let Ok(text) = std::fs::read_to_string(self.chart_file()) {
+            let reads = crate::protocol_panels::protocol_tables(&text);
+            if !reads.is_empty() {
+                chart_files.push(brightfield_protocol::chart_file::ChartFile {
+                    kind: brightfield_protocol::chart_file::ChartFileKind::Dashboard,
+                    name: self.name.to_lowercase(),
+                    reads,
+                    names: crate::dashboard_file::chart_names(&text),
+                });
+            }
+        }
+        inputs.add_chart_files(&chart_files);
         inputs.attach_report_node(&self.dir);
         inputs.columns.clone_from(&self.columns);
         inputs.tiles.clone_from(&self.tiles);
@@ -534,6 +561,8 @@ impl OneStepProtocol {
                     dir: self.dir.clone(),
                     root_table: self.name.clone(),
                     steps: Vec::new(),
+                    load_extensions: Vec::new(),
+                    extension_pins: manifest.extensions.clone(),
                 })
                 .steps;
             steps.extend(typed.iter().map(crate::typed_sql::TypedStep::as_generated));
@@ -606,17 +635,32 @@ impl OneStepProtocol {
         // runs, and no step after it. Asked before the tables are, because a join can be named
         // as one of the folder's tables is, and must not take that table's steps.
         if self.is_join() && crate::own_files::own_protocol_dir(&self.dir).is_some() {
+            let extension_pins = brightfield_protocol::parse_manifest_str(text)
+                .map(|m| m.extensions)
+                .unwrap_or_default();
             return Ok(Some(crate::generated::GeneratedProtocol {
                 data: self.data.clone(),
                 dir: self.dir.clone(),
                 root_table: self.name.clone(),
                 steps: Vec::new(),
+                load_extensions: Vec::new(),
+                extension_pins,
             }));
         }
         if let Some(made_with) = crate::own_files::folder_table_steps(&self.dir, &self.name) {
             return Ok(crate::generated::generated_protocol_of_folder_table(
                 text, &self.dir, self, &made_with,
             ));
+        }
+        // A derived step table opened directly from a multi-table Protocol's model spine (such as
+        // a saved `join-tables` step) still belongs to the folder's manifest, with any later steps
+        // chained after it.
+        if self.model_grid == Some(ModelGrid::Table) {
+            if let Some(made_with) = crate::own_files::folder_made_with_steps(&self.dir) {
+                return Ok(crate::generated::generated_protocol_of_folder_table(
+                    text, &self.dir, self, &made_with,
+                ));
+            }
         }
         let Some((table, made_with)) = crate::own_files::one_source_steps(&self.dir) else {
             return Ok(None);
@@ -755,6 +799,31 @@ pub(crate) fn check_manifest_step(
         .map_err(|e| format!("the check step {name:?} will not make a manifest step: {e}"))
 }
 
+/// The manifest step for a kept `op:` operator step: carries `op:`, `with:`,
+/// and any `description:` so the lineage graph derives real typed reads,
+/// writes, and remote sources before Save writes `arcform.yaml`.
+pub(crate) fn operator_manifest_step(
+    name: &str,
+    operator: &crate::typed_sql::OperatorStep,
+) -> Result<brightfield_protocol::Step, String> {
+    let mut step = serde_yaml::Mapping::new();
+    step.insert("name".into(), name.into());
+    step.insert("op".into(), operator.op_ref.as_str().into());
+    let with_yaml = serde_yaml::to_value(&operator.with)
+        .map_err(|e| format!("the operator step {name:?} has an invalid with: block: {e}"))?;
+    step.insert("with".into(), with_yaml);
+    if let Some(desc) = operator
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        step.insert("description".into(), desc.into());
+    }
+    serde_yaml::from_value(serde_yaml::Value::Mapping(step))
+        .map_err(|e| format!("the operator step {name:?} will not make a manifest step: {e}"))
+}
+
 /// The manifest step for a step made from typed SQL: a `sql:` step whose
 /// model is at `models/typed/<name>.sql`, a path no file is written at, since
 /// the graph is handed the model's text. Built through YAML because arc's
@@ -771,11 +840,12 @@ pub(crate) fn typed_manifest_step(name: &str) -> Result<brightfield_protocol::St
 /// manifest it may write beside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SaveWrites {
-    /// The manifest and the load's model: the folder has no manifest, or one
-    /// of at most one step.
+    /// The manifest and the load's model: the folder has no manifest yet.
     Both,
-    /// Nothing: the manifest holds steps arc generated after this file's own
-    /// load, and the load's model on disk is the one brightfield writes.
+    /// Nothing: the manifest holds this file's own load (alone or followed by
+    /// steps arc generated), and the load's model on disk is the one
+    /// brightfield writes. Leaving an existing valid manifest untouched
+    /// preserves any comments or formatting already in it.
     Nothing,
     /// The load's model alone: as [`Self::Nothing`], with the model missing
     /// from the folder, so it is written back for the manifest to load.
@@ -785,12 +855,15 @@ enum SaveWrites {
 impl OneStepProtocol {
     /// What [`Self::save_to`] may write for the manifest at `path` in `dir`.
     ///
-    /// A manifest of several steps is this file's when its first step is
-    /// brightfield's load of this file — the file named by its one
-    /// `depends_on:` entry, its model at [`MODEL_PATH`] and that model making
-    /// this file's table — and the steps after it are ones arc generated.
+    /// A manifest is this file's when its first step is brightfield's load of
+    /// this file — the file named by its one `depends_on:` entry, its model at
+    /// [`MODEL_PATH`] and that model making this file's table — and any steps
+    /// after it are ones arc generated. An existing one-step or multi-step
+    /// manifest matching that check is left as written (keeping user comments),
+    /// returning [`SaveWrites::Nothing`] when the model is on disk or
+    /// [`SaveWrites::LoadModel`] when the model needs writing back.
     /// **A load model missing from the folder is written back** when the
-    /// manifest names this file at [`MODEL_PATH`] and the steps read as
+    /// manifest names this file at [`MODEL_PATH`] and any later steps read as
     /// generated over the model brightfield would write: the manifest still
     /// says what the model was, and writing it is what makes the folder run
     /// again. That is decided before anything is written, so a folder refused
@@ -817,12 +890,36 @@ impl OneStepProtocol {
         };
         let text = std::fs::read_to_string(path).map_err(|e| refuse(&e))?;
         let manifest = brightfield_protocol::parse_manifest_str(&text).map_err(|e| refuse(&e))?;
-        let Some(load) = manifest.steps.first().filter(|_| manifest.steps.len() > 1) else {
-            return Ok(SaveWrites::Both);
-        };
         let same_file = |d: &Path| match (d.canonicalize(), self.data.canonicalize()) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
+        };
+        if manifest.steps.len() == 1 {
+            let load = &manifest.steps[0];
+            let same_load = data_file_of_load(load, dir)
+                .as_deref()
+                .is_some_and(same_file)
+                && load
+                    .sql
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p) == Path::new(MODEL_PATH));
+            if same_load {
+                let model = dir.join(MODEL_PATH);
+                if !model.exists() {
+                    return Ok(SaveWrites::LoadModel);
+                }
+                let makes_ours = std::fs::read_to_string(&model)
+                    .ok()
+                    .and_then(|m| crate::generated::load_table(&m))
+                    .is_some_and(|t| t.eq_ignore_ascii_case(&self.name));
+                if makes_ours {
+                    return Ok(SaveWrites::Nothing);
+                }
+            }
+            return Ok(SaveWrites::Both);
+        }
+        let Some(load) = manifest.steps.first().filter(|_| manifest.steps.len() > 1) else {
+            return Ok(SaveWrites::Both);
         };
         match data_file_of_load(load, dir) {
             None => {
@@ -1206,6 +1303,10 @@ fn build_facts(
         min: profile.min.clone(),
         max: profile.max.clone(),
         moments: profile.moments.clone(),
+        distinct: profile.distinct,
+        distinct_approximate: profile.distinct_approximate,
+        top_values: profile.top_values.clone(),
+        temporal: profile.temporal.clone(),
         title: None,
         icon: None,
         representation: dashboard.representation(&profile.name),
@@ -1237,6 +1338,10 @@ pub fn facts_of_column(profile: &ColumnProfile) -> ColumnFacts {
         min: profile.min.clone(),
         max: profile.max.clone(),
         moments: profile.moments.clone(),
+        distinct: profile.distinct,
+        distinct_approximate: profile.distinct_approximate,
+        top_values: profile.top_values.clone(),
+        temporal: profile.temporal.clone(),
         title: None,
         icon: None,
         representation: crate::representation::Representation::default(),
@@ -1277,10 +1382,8 @@ pub fn header_name(name: &str, unit: Option<&str>) -> String {
 /// whose kind is the binned histogram, so the pair's two rows drew no
 /// linear/log control at all before the kind was read straight off the tile
 /// here; carrying `because` and `paired` the same way is what this finishes.
-/// `tests/tile_scale_switch.rs::every_histogram_tile_carries_a_scale_switch_inside_its_own_box`
-/// reads the kind back;
 /// `a_coordinate_columns_own_histogram_reports_its_own_reason_and_no_pair`
-/// below reads `because` and `paired`.
+/// below reads the kind, `because` and `paired` back.
 pub(crate) fn tiles_in_plot_order(
     columns: &[ColumnProfile],
     dashboard: &Dashboard,
@@ -1518,7 +1621,7 @@ mod tests {
             let hero = spec.tiles.first().expect("a pair stands the map as hero");
             assert_eq!(hero.tile.as_deref(), Some("point-map"));
             assert_eq!(
-                crate::window::map_pane_title(Some(hero), None),
+                crate::window::map_pane_title(Some(hero), None, None),
                 "Map \u{b7} latitude \u{d7} longitude \u{b7} equirectangular",
                 "the map pane's title moved with the tile order"
             );

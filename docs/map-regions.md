@@ -10,7 +10,7 @@ A plot has regions when one of its layers is a `dot` or a `hexbin` whose `x` and
 
 The rows are the layer's own, with the spec's parameters as they stand and no selection from any other plot. Brushing elsewhere on the page does not move the regions; they follow only the plot's own view and the parameters that filter its layer. A layer over inline rows rather than a `from:` source cannot be read off the UI thread, so its plot has no regions and no switch.
 
-Regions are on by default and easy to turn off. Line, area, bar and rule marks, and plots with a categorical axis, never have them.
+Regions are on by default and easy to turn off. A scatter picked from New chart's four-square is the exception: it is written with `regions: off`, and its switch turns them on. Line, area, bar and rule marks, and plots with a categorical axis, never have them.
 
 ## The pipeline
 
@@ -54,13 +54,13 @@ These are named constants in the modules above, with the same reasons beside the
 
 ## Naming
 
-Names are the rows' own words. They never come from a language model, a network call or a shipped list of place names. Columns are tried in the table's order, skipping the plot's two axis columns, and the first column that passes its test names the region. If no column passes, the region has an outline and no name, since no name is better than clutter.
+Names are the rows' own words. They never come from a language model, a network call or a shipped list of place names. Columns are tried in the table's order (text and category columns first, then numeric ranges only when no word or category names the region), skipping the plot's two axis columns and any un-transformed numeric sibling of a transformed axis (such as `training_compute_flop` alongside `training_compute_log10`), and the first column that passes its test names the region. If no column passes, the region has an outline and no name, since no name is better than clutter.
 
 A column's role comes from its storage type and its measured distinct count first, so a session without FineType types columns the way one with FineType does on the same data. The gate's tests run with no FineType bundle, so the baselines pin this untyped path.
 
 - **Text**: a string column with more distinct values than the column header draws one bar each for. Its name is the word or two-word phrase most typical of the region by class-based TF-IDF, with each region and the rest of the view as the classes: the term's share of the region's rows times `ln(1 + A / f)`, where `A` is the average rows per class and `f` the rows in the whole view that hold the term. A term must clear the 50% share before it is scored. Ties go to the longer phrase, then to the term that sorts first.
 - **Category**: a string column with few distinct values, or an enum. Its name is the region's most common value, when it holds at least three alphabetic characters (`MIN_CATEGORY_LETTERS`), clears the 60% share and clears the 2 × lift.
-- **Number**: an integer, float or decimal column. Its name is `<column title> <lo>–<hi>`, the region's interquartile range, when it does not overlap or touch the interquartile range of the rest of the view and enough rows hold a number. Each end is rounded to two significant figures of the larger one, so a range reads like an axis's ticks, and printed in the column's own format as its axis prints it (money as money, percentages as percentages). The title is the column's axis title where the spec gives one, otherwise its name. A range whose two ends print the same is no range and gives no name.
+- **Number**: an integer, float or decimal column. Its name is `<column title> <lo>–<hi>`, the region's interquartile range, when it does not overlap or touch the interquartile range of the rest of the view and enough rows hold a number. Each end is rounded to two significant figures of the larger one, so a range reads like an axis's ticks, and printed in the column's own format as its axis prints it (money as money, percentages as percentages). The title is the column's axis title where the spec gives one, otherwise its name. A range whose two ends print the same, whose rounding collapses a positive lower quartile to zero across orders of magnitude, or whose ends require raw scientific notation (`e+`/`e-`) gives no name.
 - **Skipped**: identifiers (an integer or string column whose distinct count is near its row count), booleans, dates, times and timestamps, lists, structs, blobs, and the axis columns.
 
 On a geographic point map (a plot that carries a `geo` backdrop layer, or whose axes are a geographic coordinate pair by FineType label or longitude/latitude column name), naming avoids falling back to unrelated attributes or raw numeric ranges over continents:
@@ -124,6 +124,7 @@ The switch is offered by the plot's spec and scales, not by its row count, so a 
 ## Design decisions
 
 - **On by default.** Regions appear on every qualifying plot with no spec change, as long as they are easy to turn off, which the switch makes them.
+- **A new scatter starts with them off.** Two measures plotted against each other, such as altitude against latitude, are not a map: the outlines a density finds over them were read as stair-step polygons laid over the dots, when the explorer had asked to see the dots. So the scatter New chart writes carries `regions: off` (`chart_kinds::scatter_tile`), and the switch, which stays on the plot, removes it. A point map over a coordinate pair keeps its regions on.
 - **Layers come from zooming, recomputed over the view.** Three ways to show coarse and fine regions were weighed: recompute on each settled zoom, compute one merge tree over the whole table and pick a level by zoom, or draw both layers at once. Recomputing shows fine structure at any depth with one label size and the least clutter. A name may change as the view narrows, which is how maps behave: precision refines the view at lower levels. One merge tree would keep names fixed, but a 100 × 100 grid over the whole table turns blocky far in. Two layers at once would be the most crowded and need collision handling across two label sizes.
 - **A single cloud still has structure.** A plot whose whole view has one peak still has clusters inside it that zooming reveals, which is why layers come from zooming rather than from a fixed set of named regions.
 - **Numbers name a region cleanly or not at all.** A neat range such as `$300k–$450k` can name a region, but only when it stands apart from the rest of the view; otherwise no name is better than clutter.

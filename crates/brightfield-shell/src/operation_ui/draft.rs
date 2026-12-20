@@ -34,6 +34,9 @@ pub struct DraftModel {
     pub model: String,
     /// arc's notes, in arc's order.
     pub notes: Vec<String>,
+    /// DuckDB extensions declared on the recorded step in the scratch manifest
+    /// (`step.extensions`), in arc's order.
+    pub extensions: Vec<String>,
 }
 
 /// A folder under the system's temporary folder, removed when dropped.
@@ -107,16 +110,20 @@ pub fn draft_model(
         .map_err(|e| format!("the draft's manifest did not read back: {e}"))?;
     let parsed = brightfield_protocol::parse_manifest_str(&text)
         .map_err(|e| format!("the draft's manifest did not read back: {e}"))?;
-    let path = parsed
+    let step = parsed
         .steps
         .iter()
         .find(|step| step.name == name)
-        .and_then(|step| step.sql.as_ref())
+        .ok_or_else(|| format!("arc recorded no step for {name}"))?;
+    let path = step
+        .sql
+        .as_ref()
         .ok_or_else(|| format!("arc recorded no model for {name}"))?;
     let model = std::fs::read_to_string(dir.join(path))
         .map_err(|e| format!("arc's model for {name} did not read back: {e}"))?;
     Ok(DraftModel {
         model,
         notes: recorded.notes,
+        extensions: step.extensions.clone(),
     })
 }

@@ -81,6 +81,8 @@
 //!   records it leaves beside the spec, read back newest first.
 //! - [`secrets`] — the local credential vault, macOS Keychain [`secrets::SecretStore`]
 //!   backend, non-secret `credentials.json` index, and explicit per-Protocol bindings.
+//! - [`credentials_sheet`] — the Credentials sheet UI for **This Protocol** bindings and
+//!   machine-wide saved credentials.
 //! - [`open_queue`] — the window's ways in as one queue of requests, and where each path goes:
 //!   a Protocol opened where it is, or a new one made of the data.
 //! - [`beyond_edition`] — the first step of a Protocol this edition cannot run, and why: what
@@ -135,15 +137,16 @@ pub mod chart_kinds;
 pub mod chart_picture;
 pub mod chart_rename;
 pub mod check_form;
+pub mod column_explorer;
 pub mod column_format;
 pub mod column_header;
-pub mod column_list;
 pub mod column_order;
 pub mod column_profiles;
 pub mod column_record;
-pub mod column_rows;
+pub mod credentials_sheet;
 pub mod dashboard;
 pub mod dashboard_file;
+pub mod dashboard_place;
 pub mod data_file;
 pub mod data_grid;
 pub mod default_app;
@@ -154,8 +157,12 @@ pub mod downloaded_assets;
 pub mod draft;
 pub mod edition;
 pub mod editor;
+pub mod explorer_filter;
+pub mod explorer_rebin;
 pub mod export;
+pub mod extensions_ensure;
 pub mod file_protocols;
+pub mod filter_profiles;
 pub(crate) mod flat_cast;
 pub mod four_square;
 pub mod gallery;
@@ -163,9 +170,14 @@ pub mod generated;
 pub mod grants;
 pub mod grid_foot;
 pub mod grid_scale;
+pub mod grid_shading;
 pub mod housing;
 pub mod inspector;
 pub mod interval_drag;
+pub mod join_profile_ui;
+pub mod join_profile_worker;
+pub mod join_sql;
+pub mod join_sync;
 pub mod legend;
 // One of the crate's three modules that write `unsafe`, beside `mac_open` and `mac_menu`:
 // Foundation's security-scoped bookmark calls behind the grant store.
@@ -184,6 +196,7 @@ pub mod mac_menu;
 pub mod mac_open;
 pub mod mac_prefs;
 pub mod menu_bar;
+pub mod mini_map_card;
 pub mod model_file;
 pub mod model_inspector;
 pub mod model_pane;
@@ -196,6 +209,8 @@ pub mod open_queue;
 pub mod operation;
 pub mod operation_panel;
 pub mod operation_ui;
+pub mod operator_form;
+pub mod operator_ui;
 pub mod organise_joins;
 pub mod organise_joins_view;
 pub mod overlays;
@@ -221,7 +236,11 @@ pub mod resample;
 pub mod ribbon;
 pub mod rosetta;
 pub mod run;
+pub mod secret_check;
 pub mod secrets;
+pub mod secrets_picker;
+pub mod secrets_probe;
+pub mod secrets_run_sheet;
 pub mod share_dialog;
 pub mod share_door;
 pub mod share_menu;
@@ -235,6 +254,7 @@ pub mod spine_pick;
 mod sql_ident;
 pub mod starts;
 pub mod startup;
+pub mod startup_trace;
 pub mod step_values;
 pub mod table_session;
 pub mod telemetry;

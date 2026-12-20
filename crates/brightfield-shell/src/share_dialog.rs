@@ -27,6 +27,10 @@ pub const BRING_IN_FIRST_REASON: &str = "Bring the files in first.";
 /// Label on the Managed datasets door link shown beside a blocker callout.
 pub const MANAGED_DATASETS_LABEL: &str = "Managed datasets \u{2197}";
 
+/// Detail copy shown beside each declared secret env var in the Share dialog.
+pub const KEYCHAIN_SECRET_DETAIL: &str =
+    "stays here: stored in your Keychain (names only travel in arcform.yaml)";
+
 /// Live state held by the window while the Save a copy to share dialog is open.
 #[derive(Debug, Clone)]
 pub struct ShareDialogState {
@@ -196,6 +200,15 @@ pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> Share
                         "outside the folder, can't travel",
                         primary_ink,
                         warning_ink,
+                    );
+                }
+                Credential::KeychainDeclared { env_var } => {
+                    list_entry_row(
+                        ui,
+                        env_var,
+                        KEYCHAIN_SECRET_DETAIL,
+                        primary_ink,
+                        secondary_ink,
                     );
                 }
             }

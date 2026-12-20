@@ -12,15 +12,13 @@
 use std::path::PathBuf;
 
 use brightfield_engine::ColumnProfile;
-use brightfield_render::channel::Channel;
-use brightfield_render::scale::Scale;
 use brightfield_shell::app::ChartDoc;
 use brightfield_shell::column_record;
 use brightfield_shell::data_file::{self, OpenOptions};
 use brightfield_shell::design::Mode;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_spec::ast::{PlotNode, SpecValue};
+use brightfield_spec::ast::{Component, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::plot_at_path;
 use brightfield_workbench::channel::ShelfChannel;
 
@@ -117,8 +115,22 @@ fn text(value: &str) -> SpecValue {
     SpecValue::String(value.to_string())
 }
 
+/// The column `plot`'s first mark reads on `x`, when it names one plainly.
+fn x_column(plot: &PlotNode) -> Option<&str> {
+    plot.items.iter().find_map(|item| match item {
+        Component::Mark(mark) => match mark.options.get("x") {
+            Some(ValueOrParamRef::Value(SpecValue::String(column))) => Some(column.as_str()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// The edit is read off the year tile's plot, whose bars read `notes` over a
+/// band no listed domain pins to years. The window composes a generated
+/// dashboard's hero alone, so the tile itself is not drawn to check.
 #[test]
-fn a_column_put_on_the_year_tile_drops_its_listed_years_and_draws_its_own_bars() {
+fn a_column_put_on_the_year_tile_drops_its_listed_years_and_reads_the_new_column() {
     let (mut app, table) = window();
     let doc = app.chart_doc_mut();
     let year = tile_of(doc, "year");
@@ -135,14 +147,12 @@ fn a_column_put_on_the_year_tile_drops_its_listed_years_and_draws_its_own_bars()
         None,
         "the run of years goes with the year"
     );
-    let Some(Scale::Band { categories, .. }) = doc.composed.plots[year].scales.get(Channel::X)
-    else {
-        panic!("the notes draw on a band");
-    };
-    assert!(
-        categories.iter().any(|c| c.starts_with("note ")),
-        "the band holds the notes, not the years: {categories:?}"
+    assert_eq!(
+        x_column(&before),
+        Some("year"),
+        "fixture check: the tile reads year"
     );
+    assert_eq!(x_column(&after), Some("notes"), "the bars read the notes");
 }
 
 #[test]

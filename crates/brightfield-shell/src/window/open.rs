@@ -194,6 +194,20 @@ impl MeridianApp {
         self.opening.as_ref().map(|opening| opening.path.as_str())
     }
 
+    /// Whether an asynchronous open queued at startup is still in flight (`open_queue` non-empty,
+    /// `pending_open` waiting for a frame, a protocol worker `opening` still running, or an open
+    /// held behind a grant / Protocols-folder / Which Protocol sheet).
+    #[must_use]
+    pub fn has_pending_startup_open(&self) -> bool {
+        !self.open_queue.is_empty()
+            || self.pending_open.is_some()
+            || self.opening.is_some()
+            || self.grant_ask.is_some()
+            || self.protocols_folder_ask.is_some()
+            || !self.held_for_question.is_empty()
+            || matches!(self.overlay, Some(Overlay::WhichProtocol(_)))
+    }
+
     /// Open the data file at `chosen` into the chart document: the file as a
     /// live DuckDB view, the dashboard generated over it, and the Data pane
     /// beside the chart reading the file's own rows back.
@@ -296,7 +310,16 @@ impl MeridianApp {
         opened: crate::data_file::OpenedFile,
         preserve_chrome: bool,
     ) {
-        self.adopt_opened_boot_inner(ctx, Boot::of_opened_file(opened), preserve_chrome);
+        let prev_staged = self.staged_protocol_dir();
+        self.adopt_opened_boot_inner(
+            ctx,
+            Boot::of_opened_file(opened),
+            preserve_chrome,
+            None,
+            None,
+        );
+        self.discard_replaced_staged(prev_staged);
+        self.note_first_file_opened();
     }
 
     /// Take the one table of the own-files Protocol `protocol` into the window, `opened` being its
@@ -361,23 +384,37 @@ impl MeridianApp {
         kind: OneSourceOpenKind,
         preserve_chrome: bool,
     ) {
+        let prev_staged = self.staged_protocol_dir();
         let OneSourceRead {
             boot,
             protocol,
             source_path,
             refused,
         } = read;
-        self.adopt_opened_boot_inner(ctx, boot, preserve_chrome);
-        self.remember_own_protocol(&protocol.dir, true);
-        self.own_protocol = Some(protocol);
+        let dir = protocol.dir.clone();
+        // A fresh raw-file open confirms the source filename the explorer opened (e.g.
+        // `airports.csv`), never the internal `.grid/<table>.parquet` copy behind `boot`.
+        // Reopens and reloads confirm the Protocol folder once `own_protocol` is attached.
+        let opened_name = match kind {
+            OneSourceOpenKind::New => Some(display_name(&source_path)),
+            OneSourceOpenKind::Reopen | OneSourceOpenKind::Reload => None,
+        };
+        self.adopt_opened_boot_inner(ctx, boot, preserve_chrome, Some(protocol), opened_name);
+        self.remember_own_protocol(&dir, true);
+        self.discard_replaced_staged(prev_staged);
         match kind {
             OneSourceOpenKind::New => {
+                self.casual_file_drop =
+                    self.opening_surface == super::OpeningSurface::RawSingleFile;
                 self.record_telemetry_file_opened(&source_path);
                 self.record_telemetry_chart_made_current();
+                self.note_first_file_opened();
             }
             OneSourceOpenKind::Reopen => {
+                self.casual_file_drop = false;
                 self.record_telemetry_file_opened(&source_path);
                 self.front_the_last_recorded_step();
+                self.note_first_file_opened();
             }
             OneSourceOpenKind::Reload => {}
         }
@@ -410,7 +447,11 @@ impl MeridianApp {
                         .join(crate::model_inspector::GRID_DIR)
                         .join("countries.backdrop.parquet");
                     let options = crate::data_file::OpenOptions {
-                        countries: backdrop.is_file().then_some(backdrop),
+                        countries: if backdrop.is_file() {
+                            crate::data_file::CountriesBackdrop::File(backdrop)
+                        } else {
+                            crate::data_file::CountriesBackdrop::Bundled
+                        },
                         ..crate::data_file::OpenOptions::default()
                     };
                     let (mut opened, _) =
@@ -452,7 +493,11 @@ impl MeridianApp {
         let mut from_the_table = vec![generated.root_table.to_lowercase()];
         let mut last: Option<(String, String)> = None;
         for step in &generated.steps {
-            if matches!(step.effect, crate::generated::StepEffect::Check { .. }) {
+            if matches!(
+                step.effect,
+                crate::generated::StepEffect::Check { .. }
+                    | crate::generated::StepEffect::Operator { .. }
+            ) {
                 continue;
             }
             if step
@@ -522,18 +567,32 @@ impl MeridianApp {
     }
 
     /// Take `boot`, an opened data file's, into the window and say so.
-    fn adopt_opened_boot_inner(&mut self, ctx: &egui::Context, boot: Boot, preserve_chrome: bool) {
+    ///
+    /// Attaches `own_protocol` after `adopt_boot` clears outgoing document state and before
+    /// reading [`Self::title`] for the toast and OS window title, so a single-source Protocol
+    /// does not report its internal `.grid/<table>.parquet` grid copy
+    /// (`the_window_title_names_the_open_protocol`,
+    /// `opening_a_csv_from_the_welcome_screen_toasts_the_csv_filename`). When `opened_name` is
+    /// provided, the confirmation toast names it in place of [`Self::title`].
+    fn adopt_opened_boot_inner(
+        &mut self,
+        ctx: &egui::Context,
+        boot: Boot,
+        preserve_chrome: bool,
+        own_protocol: Option<crate::own_files::OwnProtocol>,
+        opened_name: Option<String>,
+    ) {
         if preserve_chrome {
             self.adopt_boot_reloading(boot);
         } else {
             self.adopt_boot(boot);
         }
+        self.own_protocol = own_protocol;
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
-        self.toasts.push(Toast::new(
-            Severity::Success,
-            format!("Opened {}", self.title()),
-        ));
+        let label = opened_name.unwrap_or_else(|| self.title());
+        self.toasts
+            .push(Toast::new(Severity::Success, format!("Opened {label}")));
         self.retitle(ctx);
         ctx.request_repaint();
     }
@@ -586,14 +645,17 @@ impl MeridianApp {
         ) {
             return;
         }
-        // Data with no Protocol of its own has one made of it in the Protocols folder. An archive
-        // among it asks as it begins to unpack.
+        // Data with no Protocol of its own has one made of it in the Protocols folder once one is
+        // granted, or staged inside the app container on the managed edition until first Save or
+        // New Protocol. When a previously chosen Protocols folder is out of reach, ask to re-grant
+        // it first. An archive among it asks as it begins to unpack.
         if paths.iter().all(|p| {
             matches!(
                 crate::open_queue::route(p),
                 crate::open_queue::Route::New(_)
             )
-        }) && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Paths(paths.clone(), how))
+        }) && crate::protocols_dir::out_of_reach().is_some()
+            && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Paths(paths.clone(), how))
         {
             return;
         }
@@ -975,9 +1037,11 @@ impl MeridianApp {
         }
     }
 
-    /// **Leave for `request`, an open that makes a Protocol in the Protocols folder**, once that
-    /// folder is granted: before then the Protocols-folder ask is taken first, before the close
-    /// question over a draft, so a cancel leaves the draft as it was.
+    /// **Leave for `request`, an open that makes a Protocol of raw data**: when a previously
+    /// chosen Protocols folder is out of reach in the managed edition, re-granting it is asked for
+    /// first before the close question over a draft, so a cancel leaves the draft as it was. When
+    /// no Protocols folder has been chosen yet, raw data stages inside the app container until
+    /// first Save or New Protocol.
     pub(super) fn leave_to_make_a_protocol(
         &mut self,
         ctx: &egui::Context,
@@ -985,6 +1049,7 @@ impl MeridianApp {
         how: crate::telemetry::events::OpenHow,
     ) {
         if !self.close_after_runs
+            && crate::protocols_dir::out_of_reach().is_some()
             && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Open(request.clone(), how))
         {
             return;
@@ -1184,6 +1249,69 @@ impl MeridianApp {
             .map(|p| p.dir.clone())
             .or_else(|| self.model.as_ref().map(|m| m.doc.protocol.dir.clone()))
             .or_else(|| self.empty_protocol.as_ref().map(|p| p.dir.clone()))
+    }
+
+    /// The folder of the open Protocol when it is staged inside the app container awaiting its
+    /// first Save into a persistent Protocols folder, or `None` otherwise.
+    #[must_use]
+    pub fn staged_protocol_dir(&self) -> Option<PathBuf> {
+        self.open_protocol_dir()
+            .filter(|dir| crate::protocols_dir::is_staged(dir))
+    }
+
+    /// Remove an abandoned container-staged Protocol folder `dir` once nothing in this window
+    /// holds or writes into it. If a background run is still writing into `dir`, queue it for
+    /// removal as soon as its run lands ([`Self::cleanup_abandoned_staged_dirs`]).
+    pub(super) fn discard_staged_dir(&mut self, dir: &std::path::Path) {
+        if !crate::protocols_dir::is_staged(dir) || !dir.is_dir() {
+            return;
+        }
+        if self.open_protocol_dir().as_deref() == Some(dir) {
+            return;
+        }
+        if self.running.iter().any(|r| r.run.dir() == dir) {
+            if !self
+                .abandoned_staged_dirs
+                .iter()
+                .any(|queued| queued == dir)
+            {
+                self.abandoned_staged_dirs.push(dir.to_path_buf());
+            }
+            return;
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Retry removing abandoned staged Protocol folders whose background runs have finished.
+    pub(super) fn cleanup_abandoned_staged_dirs(&mut self) {
+        if self.abandoned_staged_dirs.is_empty() {
+            return;
+        }
+        let open = self.open_protocol_dir();
+        let running: Vec<PathBuf> = self
+            .running
+            .iter()
+            .map(|r| r.run.dir().to_path_buf())
+            .collect();
+        self.abandoned_staged_dirs.retain(|dir| {
+            if !crate::protocols_dir::is_staged(dir) || !dir.is_dir() {
+                return false;
+            }
+            if open.as_deref() == Some(dir.as_path()) || running.iter().any(|r| r == dir) {
+                return true;
+            }
+            let _ = std::fs::remove_dir_all(dir);
+            false
+        });
+    }
+
+    /// Remove a previously open staged Protocol folder once a different document has replaced it.
+    pub(super) fn discard_replaced_staged(&mut self, previous: Option<PathBuf>) {
+        if let Some(dir) = previous {
+            if self.held_protocol_dir().as_deref() != Some(dir.as_path()) {
+                self.discard_staged_dir(&dir);
+            }
+        }
     }
 
     /// Open the Protocol saved at `path` — the route a front door row for a
@@ -1479,7 +1607,11 @@ impl MeridianApp {
         else {
             return;
         };
-        if opened.is_ok() && (self.close_after_runs || self.carries_unsaved_mark()) {
+        if opened.is_ok()
+            && (self.close_after_runs
+                || self.carries_unsaved_mark()
+                || self.staged_protocol_dir().is_some())
+        {
             self.notifications
                 .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
             // A close question already up for another way out is not replaced: the open is held
@@ -1689,10 +1821,13 @@ impl MeridianApp {
                 return;
             }
         };
+        let prev_staged = self.staged_protocol_dir();
         self.adopt_boot(boot);
+        self.discard_replaced_staged(prev_staged);
         if let ProtocolOpenTelemetry::User(how) = telemetry {
             self.telemetry_open_how = how;
             self.record_telemetry_file_opened(std::path::Path::new(path));
+            self.note_first_file_opened();
             if self.telemetry.is_recording() {
                 if let Ok(text) = std::fs::read_to_string(path) {
                     let urls = crate::starts::fetch_urls(&text);
@@ -1718,21 +1853,20 @@ impl MeridianApp {
         // first frame draws it.** Read here rather than in `adopt_boot`
         // because this is the path that knows the document's *id* — the
         // string the row was remembered under — and the record is keyed by
-        // it. A document this file has no row for opens on its rows, which is
-        // what `GridLayout::default()` is.
+        // it. A document this file has no row for opens with its columns in
+        // the table's own order.
         let id = remembered_id(path);
         self.restore_grid_view(&id);
-        // A Protocol opens split; a standalone chart opens as one pane.
-        self.split_open = !self.is_standalone_chart();
+        // Standalone charts, bundled gallery starts, authored dashboards, and
+        // saved charts open full-width; other Protocols start with split ready.
+        self.split_open = self.default_split_open();
         self.layout
             .live_mut()
             .remember(brightfield_workbench::Recent {
                 id,
                 name,
                 run,
-                grid_layout: self.grid_layout,
                 grid_sort: self.grid_sort,
-                grid_scale: self.grid_scale,
                 opened_at: now_secs(),
             });
         self.toasts.push(Toast::new(
@@ -1766,37 +1900,47 @@ impl MeridianApp {
             .and_then(|path| path.to_str())
     }
 
-    /// Reload the data file behind the open chart document: re-run
-    /// [`Self::open_data_file`] on the same path.
+    /// Reload the data behind the open Protocol or data-file document.
     ///
-    /// This is deliberately the same route a fresh open takes rather than a
-    /// second one that patches the live session in place. A materialised
-    /// source cannot be safely re-copied on top of itself — the view it
-    /// backs no longer reads the file once it has been copied once — so the
-    /// way to read a change on disk is a session that starts over
-    /// against the file, which is exactly what [`crate::data_file::open`]
-    /// already does. It also means the budget fallback needs no second
-    /// implementation: a file that has grown past the copy threshold, or
-    /// whose table no longer fits the memory budget, takes the same view
-    /// branch an ordinary open of that file would.
+    /// For a flat data file, this re-runs [`Self::open_data_file`] on the same
+    /// path rather than patching the live session in place: a materialised
+    /// source cannot be safely re-copied on top of itself, and taking the fresh
+    /// open path means the copy-threshold fallback needs no second
+    /// implementation. For a single-source own-files Protocol, it re-runs the
+    /// load steps, refreshes packages and silver steps, and reopens the grid
+    /// copy. For a multi-table own-files Protocol, it re-runs all source loads,
+    /// refreshes packages, model fields, silver steps, and downstream steps,
+    /// and returns to the active Model pane, table grid, or join grid without
+    /// discarding the Protocol.
     ///
     /// Refuses rather than racing when a remote start is still fetching
     /// its own sources into this window (the private `fetching` field) —
     /// that fetch ends by adopting its own boot, and running this at the same time
     /// would leave whichever finished last as the only one that happened.
-    /// It is also a no-op when the canvas holds no data-file document to
-    /// reload: the click that raised this verb named a file the window no
-    /// longer has open, and there is nothing left to race.
+    /// It is also a no-op when `has_data_to_reload` returns `false`.
     ///
     /// A reload opens the Protocol afresh, which replaces the chart, the grid
     /// view, the statements and the removals the window holds, so it goes
     /// through [`Self::leave`] as `Leaving::Reload`: over a draft the close
     /// question asks first, and the reload waits for its answer.
     pub fn reload_data_file(&mut self, ctx: &egui::Context) {
-        if self.fetching.is_some() || self.data_file_to_reload().is_none() {
+        if self.fetching.is_some() || !self.has_data_to_reload() {
             return;
         }
         self.leave(ctx, Leaving::Reload);
+    }
+
+    /// Whether the window holds a data source that `reload-data` can reload:
+    /// an own-files Protocol (single-table or multi-table) or a standalone
+    /// data-file dashboard, never a temporary run-table copy or panel snapshot.
+    pub(super) fn has_data_to_reload(&self) -> bool {
+        if self.model.is_some() || self.own_protocol.is_some() {
+            return true;
+        }
+        if self.run_table_copy.is_some() || self.tiles.is_some() {
+            return false;
+        }
+        self.data_file_to_reload().is_some()
     }
 
     /// The data file the open chart document reads, the one a reload reads again.
@@ -1807,15 +1951,16 @@ impl MeridianApp {
             .and_then(|live| live.data_files(live.base_dir()).into_iter().next())
     }
 
-    /// Reload the data file once the close question is answered or not needed, as
+    /// Reload the data once the close question is answered or not needed, as
     /// [`Self::reload_data_file`] describes.
     pub(super) fn reload_now(&mut self, ctx: &egui::Context) {
         if self.fetching.is_some() {
             return;
         }
-        let Some(path) = self.data_file_to_reload() else {
+        if self.model.is_some() {
+            self.reload_model_protocol(ctx);
             return;
-        };
+        }
         // The grid of a Protocol's one table reads the Protocol's copy of it, which was written
         // once, so the Protocol is read again from the analyst's file, its columns as they are
         // now, and the copy is written afresh from it.
@@ -1835,29 +1980,28 @@ impl MeridianApp {
             }
             return;
         }
+        if self.run_table_copy.is_some() || self.tiles.is_some() {
+            return;
+        }
+        let Some(path) = self.data_file_to_reload() else {
+            return;
+        };
         self.open_keeping_grid(ctx, &path);
     }
 
-    /// Open the flat `file` in place of the one open, keeping the grid's layout, sort and scale,
-    /// the open document's id, and the reader's canvas and rail choices, as a reload does.
+    /// Open the flat `file` in place of the one open, keeping the Columns tab's order, the open
+    /// document's id, and the reader's canvas and rail choices, as a reload does.
     pub(super) fn open_keeping_grid(&mut self, ctx: &egui::Context, file: &std::path::Path) {
         self.keeping_grid(|app| app.open_data_file_inner(ctx, &file.to_string_lossy(), true));
     }
 
-    /// Run `open`, which opens a document in place of this one, and put the grid's layout, sort
-    /// and scale and the open document's id back as they were before it.
+    /// Run `open`, which opens a document in place of this one, and put the Columns tab's order
+    /// and the open document's id back as they were before it.
     pub(super) fn keeping_grid(&mut self, open: impl FnOnce(&mut Self)) {
-        let preserved = (
-            self.grid_layout,
-            self.grid_sort,
-            self.grid_scale,
-            self.open_doc_id.clone(),
-        );
+        let preserved = (self.grid_sort, self.open_doc_id.clone());
         open(self);
-        self.grid_layout = preserved.0;
-        self.grid_sort = preserved.1;
-        self.grid_scale = preserved.2;
-        self.open_doc_id = preserved.3;
+        self.grid_sort = preserved.0;
+        self.open_doc_id = preserved.1;
     }
 
     /// Whether a worker is still making a Protocol or running one through arc for an open,

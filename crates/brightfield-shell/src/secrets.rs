@@ -1149,6 +1149,67 @@ impl CredentialsVault {
     }
 }
 
+/// Inspect declared `manifest.dotenv` files inside `protocol_dir` and return the set of
+/// environment-variable names that have non-empty values, without retaining secret values in
+/// memory.
+///
+/// Paths that resolve outside `protocol_dir` or cannot be read are skipped
+/// (`dotenv_defined_keys_handles_export_quotes_overrides_and_outside_paths`).
+#[must_use]
+pub fn dotenv_defined_keys(protocol_dir: &Path, dotenv_paths: &[String]) -> BTreeSet<String> {
+    let Ok(canon_dir) = std::fs::canonicalize(protocol_dir) else {
+        return BTreeSet::new();
+    };
+    let mut keys = BTreeSet::new();
+    for rel in dotenv_paths {
+        let candidate = protocol_dir.join(rel);
+        let Ok(canon_file) = std::fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !canon_file.starts_with(&canon_dir) || !canon_file.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&canon_file) else {
+            continue;
+        };
+        let contents = Zeroizing::new(raw);
+        for line in contents.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let body = trimmed
+                .strip_prefix("export ")
+                .or_else(|| trimmed.strip_prefix("export\t"))
+                .map_or(trimmed, str::trim_start);
+            let Some((raw_key, raw_val)) = body.split_once('=') else {
+                continue;
+            };
+            let key = raw_key.trim();
+            if !is_valid_env_var_name(key) {
+                continue;
+            }
+            let val = raw_val.trim();
+            let effective = if val.len() >= 2
+                && ((val.starts_with('"') && val.ends_with('"'))
+                    || (val.starts_with('\'') && val.ends_with('\'')))
+            {
+                &val[1..val.len() - 1]
+            } else if val.starts_with('#') {
+                ""
+            } else {
+                val.split(" #").next().unwrap_or(val).trim()
+            };
+            if effective.trim().is_empty() {
+                keys.remove(key);
+            } else {
+                keys.insert(key.to_string());
+            }
+        }
+    }
+    keys
+}
+
 fn validate_label(raw: &str) -> Result<String, SecretStoreError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1440,5 +1501,36 @@ mod tests {
             1,
             "staged replacement Keychain item must be cleaned up on rollback"
         );
+    }
+
+    #[test]
+    fn dotenv_defined_keys_handles_export_quotes_overrides_and_outside_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let proto = root.path().join("proto");
+        std::fs::create_dir_all(&proto).unwrap();
+        std::fs::write(root.path().join("outside.env"), "OUTSIDE_SECRET=nope\n").unwrap();
+        std::fs::write(
+            proto.join(".env"),
+            "# comment\nPLAIN=abc\nexport QUOTED=\"xyz\"\nEMPTY=\nCOMMENT_ONLY= # fill me in\nHASH_ONLY=#comment\nCLEARED=was_set\n",
+        )
+        .unwrap();
+        std::fs::write(proto.join(".env.local"), "CLEARED=\nEXTRA='123'\n").unwrap();
+
+        let keys = dotenv_defined_keys(
+            &proto,
+            &[
+                "../outside.env".to_string(),
+                ".env".to_string(),
+                ".env.local".to_string(),
+            ],
+        );
+        assert!(keys.contains("PLAIN"));
+        assert!(keys.contains("QUOTED"));
+        assert!(keys.contains("EXTRA"));
+        assert!(!keys.contains("EMPTY"));
+        assert!(!keys.contains("COMMENT_ONLY"));
+        assert!(!keys.contains("HASH_ONLY"));
+        assert!(!keys.contains("CLEARED"));
+        assert!(!keys.contains("OUTSIDE_SECRET"));
     }
 }

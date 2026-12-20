@@ -394,6 +394,7 @@ fn a_selected_row_keeps_its_wash_and_the_ring_is_drawn_over_it() {
                     header: HeaderStyle::Plain,
                     set: &SetWidths::new(),
                     cursor: Some(cursor),
+                    column_roles: None,
                 },
             ));
         });

@@ -78,6 +78,7 @@ impl Item<ProtocolDoc> for CanvasPane {
         };
         let mut chips: Vec<CanvasChipDrawn> = Vec::new();
         let mut hit: Option<CanvasHit> = None;
+        let mut double_clicked = false;
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -123,9 +124,17 @@ impl Item<ProtocolDoc> for CanvasPane {
                 }
 
                 // Click → hit-test canvas-local coords against the layout. A
-                // chip moves the canvas and a card moves the selection, and
-                // which of the two this was is `hit_test`'s to say.
-                if resp.clicked() {
+                // chip moves the canvas, a single click on a card moves the
+                // selection, and a double-click on a tabular card opens its
+                // Grid view directly.
+                if resp.double_clicked() {
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        let lx = f64::from(p.x - rect.min.x);
+                        let ly = f64::from(p.y - rect.min.y);
+                        hit = hit_test(doc.model.layout(), lx, ly);
+                        double_clicked = true;
+                    }
+                } else if resp.clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let lx = f64::from(p.x - rect.min.x);
                         let ly = f64::from(p.y - rect.min.y);
@@ -138,6 +147,13 @@ impl Item<ProtocolDoc> for CanvasPane {
             Some(CanvasHit::Node(id)) => {
                 if doc.model.is_report_node(&id) {
                     doc.canvas_pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
+                    cx.request_repaint();
+                } else if double_clicked && doc.model.has_views() && doc.model.is_tabular_node(&id)
+                {
+                    doc.canvas_pick = Some(crate::window::CanvasHolds::View {
+                        node: id.clone(),
+                        view: NodeView::Grid,
+                    });
                     cx.request_repaint();
                 }
                 doc.model.select_id(id);

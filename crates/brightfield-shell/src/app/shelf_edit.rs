@@ -19,9 +19,10 @@ use crate::design::Mode;
 use crate::pipeline::{Composed, LiveDashboard};
 use crate::shelf::{Binding, RowEdit, ShelfChannels};
 
-/// What a refused edit says on a dashboard that arranges saved charts.
+/// What a refused edit says on a plot that comes from a saved chart on a
+/// dashboard.
 pub const NAMED_CHARTS_REFUSAL: &str =
-    "This dashboard arranges saved charts, so it takes no edits here; open a chart to change it.";
+    "This plot comes from a saved chart, so it takes no edits here; open the chart to change it.";
 
 /// The headline over a column the shelf could not put on a channel, the chart
 /// left as it was kept.
@@ -38,6 +39,8 @@ type LoadedPage = Result<(LiveDashboard, Composed), String>;
 /// on a worker ([`ChartDoc::set_shelf_pages_on_a_worker`]) keeps drawing the page
 /// it has until this lands.
 pub(super) struct ShelfLoad {
+    /// The editable layer index in `shelf_layers` this load targets.
+    layer: usize,
     /// The channel the column is drawn on.
     channel: ShelfChannel,
     /// The column under the list's cursor. Empty where [`Self::row`] is held.
@@ -47,7 +50,7 @@ pub(super) struct ShelfLoad {
     /// The edits that put it there, onto the kept spec.
     ///
     /// Nothing replaces the kept page while this loads: every edit to it (a
-    /// switch, a settings row, an undo, another column, a restack in columns),
+    /// switch, a settings row, an undo, another column),
     /// a version drawn and a document handed over either lets a kept load land
     /// first or drops a preview's. What may change meanwhile is the page's layout, which the pane
     /// writes into its spec as it resizes, and a landed page takes the layout
@@ -60,23 +63,30 @@ pub(super) struct ShelfLoad {
     answer: std::sync::mpsc::Receiver<LoadedPage>,
 }
 
-/// **Load a page from `spec`**, set to what the window decided about the page
-/// it replaces: its viewport, ink mode, the profiled columns the region names
-/// read, and whether it is stacked in columns. `dir` is the base the first load
-/// resolved relative `file:` sources against.
-fn load_page(
+/// Inputs to [`load_page`]: the spec to load, the base directory for relative
+/// `file:` sources, and the window state carried onto the rebuilt dashboard.
+struct PageLoad {
     spec: brightfield_spec::ast::Spec,
-    dir: Option<&std::path::Path>,
+    dir: Option<std::path::PathBuf>,
     viewport: brightfield_spec::layout::Rect,
     mode: Mode,
     region_columns: Vec<crate::regions::KnownColumn>,
-    stacked: bool,
-) -> LoadedPage {
-    LiveDashboard::load(spec, dir).and_then(|mut live| {
-        live.set_viewport(viewport);
-        live.set_mode(mode);
-        live.set_region_columns(region_columns);
-        live.set_column_stacked_flag(stacked);
+    placements: Option<Vec<crate::pipeline::PlotPlacement>>,
+    named_chart_paths: Vec<String>,
+}
+
+/// **Load a page from `load.spec`**, set to what the window decided about the
+/// page it replaces: its viewport, ink mode, the profiled columns the region
+/// names read, the component paths of any named chart entries, and which plots
+/// are composed (`placements`, `None` for each). `dir` is the base the first
+/// load resolved relative `file:` sources against.
+fn load_page(load: PageLoad) -> LoadedPage {
+    LiveDashboard::load(load.spec, load.dir.as_deref()).and_then(|mut live| {
+        live.set_viewport(load.viewport);
+        live.set_mode(load.mode);
+        live.set_region_columns(load.region_columns);
+        live.set_named_chart_paths(load.named_chart_paths);
+        let _ = live.set_plot_placements(load.placements);
         live.present().map(|composed| (live, composed))
     })
 }
@@ -84,12 +94,7 @@ fn load_page(
 /// A page asked of [`ShelfWorker`]: what [`load_page`] takes, and where to send
 /// the page.
 struct PageRequest {
-    spec: brightfield_spec::ast::Spec,
-    dir: Option<std::path::PathBuf>,
-    viewport: brightfield_spec::layout::Rect,
-    mode: Mode,
-    region_columns: Vec<crate::regions::KnownColumn>,
-    stacked: bool,
+    load: PageLoad,
     send: std::sync::mpsc::Sender<LoadedPage>,
 }
 
@@ -191,29 +196,13 @@ impl ShelfWorker {
         loop {
             if let Some(r) = take() {
                 begun.fetch_add(1, Ordering::Relaxed);
-                let PageRequest {
-                    spec,
-                    dir,
-                    viewport,
-                    mode,
-                    region_columns,
-                    stacked,
-                    send,
-                } = r;
+                let PageRequest { load, send } = r;
                 // A load that panics fails its own request and no other: the
                 // thread goes on serving the slot, so a keep waiting on a later
                 // load is not left waiting on a thread that has gone.
-                let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    load_page(
-                        spec,
-                        dir.as_deref(),
-                        viewport,
-                        mode,
-                        region_columns,
-                        stacked,
-                    )
-                }))
-                .unwrap_or_else(|_| Err("loading the chart's page failed".to_string()));
+                let page =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_page(load)))
+                        .unwrap_or_else(|_| Err("loading the chart's page failed".to_string()));
                 // A request replaced since has dropped its receiver.
                 let _ = send.send(page);
                 continue;
@@ -244,6 +233,8 @@ impl ShelfWorker {
 /// because the kept spec was never edited: the preview's edits went onto a
 /// copy.
 pub(super) struct ShelfPreview {
+    /// The editable layer index in `shelf_layers` this preview targets.
+    layer: usize,
     /// The channel the column is drawn on.
     channel: ShelfChannel,
     /// The column under the list's cursor. Empty where [`Self::row`] is held.
@@ -268,12 +259,12 @@ pub(super) struct KeptShelfEdit {
     /// How many of [`ChartDoc::pending_edits`] keeping it added, which undo
     /// takes off the end again.
     pub(super) added: usize,
-    /// Whether the spec snapshot in `before` was stacked by
-    /// [`LiveDashboard::set_column_stack`].
-    pub(super) stacked: bool,
     /// For a step back, the unsaved change it went over, which undo puts back
     /// whole; `None` for a column kept.
     pub(super) unstep: Option<Unstep>,
+    /// The dashboard's named-chart entry paths before this edit, restored on
+    /// undo so a step back or legend move recovers the exact prior paths.
+    pub(super) before_named_chart_paths: Vec<String>,
 }
 
 /// **What a step back went over**: the edits held and the version stepped back
@@ -332,6 +323,29 @@ impl ShelfUndo {
         self.stack.commit_barrier();
         self.kept.clear();
     }
+
+    /// Take the current shelf undo stack aside and leave an empty sealed stack
+    /// in place, so `Step back` over a subsequent `edit_plot` can restore it.
+    pub(super) fn take_for_seal(&mut self) -> Self {
+        let saved = std::mem::take(self);
+        self.stack.commit_barrier();
+        saved
+    }
+
+    /// Restore a shelf undo stack saved by [`Self::take_for_seal`].
+    pub(super) fn restore_sealed(&mut self, saved: Self) {
+        *self = saved;
+    }
+}
+
+/// Pre-edit state for a single `edit_plot` move (axis scale, plot attribute, or
+/// regions switch) so `Step back` restores the exact prior chart and shelf undo
+/// stack.
+pub(super) struct PlotEditSnapshot {
+    pub(super) previous_spec: brightfield_spec::ast::Spec,
+    pub(super) pending_len_before: usize,
+    pub(super) sealed_undo: ShelfUndo,
+    pub(super) summary: String,
 }
 
 /// Whether a mark of `plot` binds `channel` to an expression over `column` alone: the
@@ -491,31 +505,57 @@ impl ChartDoc {
         self.set_plot_attribute(plot, key, kind.wire_name(), "the scale switch was refused")
     }
 
-    /// **Write one plot's `stackOffset` and rebuild the page from it** — the
-    /// normalise control's half of [`Self::set_plot_scale`], through the same
-    /// edit, the same reload gate and the same rebuild.
+    /// **Toggle one plot's `stackOffset` (`count · share`) in memory and
+    /// re-present the page.**
     ///
-    /// Returns whether the picture changed, refusing on the same five
-    /// conditions the scale switch does.
+    /// This is a view-only interaction toggle: it updates the live spec and
+    /// re-presents while preserving active crossfilter selections, leaving
+    /// `pending_edits`, `shelf_undo`, and [`Self::has_unsaved_edit`] untouched
+    /// (`throwing_the_normalise_control_leaves_the_title_unmarked`,
+    /// `online_retail_count_share_toggle_preserves_colours_axis_crossfilter_and_clean_state`).
+    ///
+    /// Returns whether the picture updated cleanly, leaving the previous page
+    /// standing and recording [`Self::chart_fault`] on refusal.
     pub fn set_plot_stack_offset(&mut self, plot: usize, offset: StackOffset) -> bool {
-        self.set_plot_attribute(
-            plot,
-            STACK_OFFSET_KEY,
-            offset.wire_name(),
-            "the normalise control was refused",
-        )
+        self.settle_shelf_keep();
+        self.drop_shelf_preview();
+        self.return_to_now();
+        let Some(path) = self.composed.plots.get(plot).map(|h| h.path.clone()) else {
+            return false;
+        };
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        self.activity.begin(Activity::EngineQuery);
+        let result = live.set_plot_stack_offset(&path, offset);
+        self.activity.end(Activity::EngineQuery);
+        match result {
+            Ok(Some(composed)) => {
+                self.composed = composed;
+                self.interaction_fault = None;
+                self.canvas.invalidate();
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                self.interaction_fault =
+                    Some(ChartFault::engine("the normalise control was refused", e));
+                false
+            }
+        }
     }
 
     /// Write one string attribute onto one plot's node in the LIVE spec and
     /// rebuild the page from it.
     ///
-    /// The one write path both tile controls take, so what survives a pick —
-    /// the viewport, the hero bound, the ink mode; not the engine session —
-    /// cannot come to depend on which control was thrown. It holds the edit
-    /// for the next Save, which marks the document [`Self::has_unsaved_edit`],
-    /// after the rebuild succeeds: a refused switch leaves the previous page
-    /// standing, and a page rebuilt over the spec it already had is not an
-    /// edit.
+    /// Shared by the saved tile controls (`set_plot_scale` and
+    /// `set_plot_regions`; the view-only `count · share` normalise toggle goes
+    /// through [`Self::set_plot_stack_offset`] instead), so what survives a
+    /// pick — the viewport, the hero bound, the ink mode; not the engine
+    /// session — stays consistent across them. It holds the edit for the next
+    /// Save, which marks the document [`Self::has_unsaved_edit`], after the
+    /// rebuild succeeds: a refused switch leaves the previous page standing,
+    /// and a page rebuilt over the spec it already had is not an edit.
     fn set_plot_attribute(&mut self, plot: usize, key: &str, value: &str, refused: &str) -> bool {
         let edit = |plot| ChartEdit::SetPlotAttribute {
             plot,
@@ -552,17 +592,39 @@ impl ChartDoc {
         }
     }
 
-    /// Whether the dashboard names saved charts, in which case the edit is
-    /// refused: the file holds an entry for each such chart where the edit would
-    /// need the plot's own text. Raises [`NAMED_CHARTS_REFUSAL`] as the fault.
-    fn refuse_edit_on_named_charts(&mut self) -> bool {
-        if !self.live.as_ref().is_some_and(LiveDashboard::names_charts) {
+    /// Whether the plot at `path` comes from a `chart:` entry rather than from
+    /// this dashboard file's own text, in which case the edit is refused with
+    /// [`NAMED_CHARTS_REFUSAL`].
+    fn refuse_edit_on_named_chart_path(&mut self, path: &str) -> bool {
+        if !self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.is_named_chart_path(path))
+        {
             return false;
         }
-        self.interaction_fault = Some(ChartFault {
-            title: NAMED_CHARTS_REFUSAL.to_string(),
-            detail: String::new(),
-        });
+        self.interaction_fault = Some(ChartFault::new(NAMED_CHARTS_REFUSAL, String::new()));
+        true
+    }
+
+    /// Whether the kept page's plot at `plot` comes from a `chart:` entry,
+    /// checked against the true kept ("now") page without disturbing any
+    /// in-flight worker load. Raises [`NAMED_CHARTS_REFUSAL`] on refusal.
+    fn refuse_edit_on_named_chart_plot(&mut self, plot: usize) -> bool {
+        let kept = match &self.version_shown {
+            Some(shown) => Some((&shown.kept.0, &shown.kept.1)),
+            None => self.shelf_kept_page(),
+        };
+        let is_named = kept
+            .and_then(|(live, composed)| {
+                let path = &composed.plots.get(plot)?.path;
+                Some(live.is_named_chart_path(path))
+            })
+            .unwrap_or(false);
+        if !is_named {
+            return false;
+        }
+        self.interaction_fault = Some(ChartFault::new(NAMED_CHARTS_REFUSAL, String::new()));
         true
     }
 
@@ -580,9 +642,6 @@ impl ChartDoc {
         // switch's edit is not made on a spec whose other edit is never saved.
         // A version the Versions panel's cursor draws is put back for the same
         // reason.
-        if self.refuse_edit_on_named_charts() {
-            return false;
-        }
         // A column kept while its page loads is on the page this edit is made to.
         self.settle_shelf_keep();
         self.drop_shelf_preview();
@@ -591,45 +650,52 @@ impl ChartDoc {
             return false;
         };
         let path = ComponentPath(handle.path.clone());
+        if self.refuse_edit_on_named_chart_path(&path.0) {
+            return false;
+        }
         let Some(live) = self.live.as_ref() else {
             return false;
         };
-        let stacked = live.is_column_stacked();
-        let mut spec = live.spec_without_grid_scales();
+        let mut spec = live.spec().clone();
         let clean_before = spec.clone();
         let edit = edit(path);
         if let Err(reason) = edit::apply(&mut spec, &edit) {
-            self.interaction_fault = Some(ChartFault {
-                title: refused.to_string(),
-                detail: reason.reason().to_string(),
-            });
+            self.interaction_fault = Some(ChartFault::new(refused, reason.reason().to_string()));
             return false;
         }
         // A pick of the state already showing writes the value the spec holds,
         // and that is not an edit: it rebuilds the page and leaves the file
         // exactly as it was.
         let changed = spec != clean_before;
-        match self.rebuild(spec, stacked) {
+        match self.rebuild(spec) {
             Ok((live, composed)) => {
                 self.live = Some(live);
                 self.composed = composed;
                 self.forget_gestures();
                 self.publish_grid_condition();
                 if changed {
-                    let canonical = self.canonicalize_edit(edit);
-                    self.pending_edits.push(canonical);
+                    let pending_len_before = self.pending_edits.len();
+                    let summary = self.describe_edit(&edit);
+                    self.pending_edits.push(edit);
                     // The shelf's snapshots are whole specs, so one older than
-                    // this switch would take the switch back with it.
-                    self.shelf_undo.seal();
+                    // this switch would take the switch back with it; stash the
+                    // sealed stack inside `plot_edit_undo` so `Step back` can
+                    // reverse this switch and expose earlier shelf tweaks again.
+                    let sealed_undo = self.shelf_undo.take_for_seal();
+                    self.plot_edit_undo.push(PlotEditSnapshot {
+                        previous_spec: clean_before,
+                        pending_len_before,
+                        sealed_undo,
+                        summary: summary.clone(),
+                    });
+                    self.exploratory_moves
+                        .push(super::ExploratoryMove::PlotEdit { summary });
                 }
                 self.canvas.invalidate();
                 true
             }
             Err(e) => {
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e,
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
                 false
             }
         }
@@ -643,19 +709,55 @@ impl ChartDoc {
     pub(super) fn forget_gestures(&mut self) {
         self.active_selections
             .retain(|(_, c)| c.0 == GRID_CONTRIBUTOR);
+        self.explorer_filter.clear();
+    }
+
+    /// **The plots a page loaded from `spec` composes on its first `present`**:
+    /// for a generated tile grid (a shown version of one included) its first
+    /// plot alone, by the rule a data file opens with
+    /// ([`crate::pipeline::opening_placements`]), and `None`, each plot, for
+    /// any other page, so an authored dashboard and its versions compose
+    /// their whole page
+    /// (`a_page_loaded_again_composes_its_hero_alone_only_on_a_generated_tile_grid`).
+    /// The window's own placements replace these at its next reflow.
+    pub(super) fn opening_placements_for(
+        &self,
+        spec: &brightfield_spec::ast::Spec,
+    ) -> Option<Vec<crate::pipeline::PlotPlacement>> {
+        self.supports_plot_placements().then(|| {
+            crate::pipeline::opening_placements(
+                brightfield_spec::layout::collect_plot_nodes(spec).len(),
+            )
+        })
     }
 
     /// **Load the page again from `spec`**, with what the window decided about
     /// the page it replaces put back onto it: the viewport, the ink mode, the
-    /// table's profiled columns the region names read, and `stacked` for
-    /// whether `spec` is currently stacked in columns layout.
+    /// table's profiled columns the region names read, and the plots it
+    /// composes ([`Self::opening_placements_for`]).
     /// The engine session is the new load's, so a committed selection is not
     /// carried. `Err` with the engine's words for a spec it would not load or
     /// present. The one rebuild the tile switches and the shelf both take.
     pub(super) fn rebuild(
         &mut self,
         spec: brightfield_spec::ast::Spec,
-        stacked: bool,
+    ) -> Result<(LiveDashboard, Composed), String> {
+        let named_chart_paths = self
+            .live
+            .as_ref()
+            .map(|live| live.named_chart_paths().to_vec())
+            .unwrap_or_default();
+        self.rebuild_with_named_charts(spec, named_chart_paths)
+    }
+
+    /// As [`Self::rebuild`], installing `named_chart_paths` on the rebuilt
+    /// dashboard instead of copying the current dashboard's paths: used when a
+    /// version with a different set of `chart:` entries is shown or when a
+    /// legend move shifts or restores sibling paths.
+    pub(super) fn rebuild_with_named_charts(
+        &mut self,
+        spec: brightfield_spec::ast::Spec,
+        named_chart_paths: Vec<String>,
     ) -> Result<(LiveDashboard, Composed), String> {
         // A column kept while its page loads lands before another page replaces
         // the one it was kept over.
@@ -677,14 +779,16 @@ impl ChartDoc {
         // with the engine's refusal to query a file that is not there.
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         self.activity.begin(Activity::EngineQuery);
-        let rebuilt = load_page(
+        let placements = self.opening_placements_for(&spec);
+        let rebuilt = load_page(PageLoad {
             spec,
-            dir.as_deref(),
+            dir,
             viewport,
             mode,
             region_columns,
-            stacked,
-        );
+            placements,
+            named_chart_paths,
+        });
         self.activity.end(Activity::EngineQuery);
         // A page that drew is a new picture, and the fault described the last.
         if rebuilt.is_ok() {
@@ -717,11 +821,22 @@ impl ChartDoc {
         column: &str,
         table: &[ColumnProfile],
     ) -> bool {
-        if self
-            .shelf_load
-            .as_ref()
-            .is_some_and(|l| l.row.is_none() && l.channel == channel && l.column == column)
-        {
+        self.preview_shelf_column_layer(plot, 0, channel, column, table)
+    }
+
+    /// As [`Self::preview_shelf_column`], targeting `layer` in
+    /// [`crate::shelf_edit::shelf_layers`].
+    pub fn preview_shelf_column_layer(
+        &mut self,
+        plot: usize,
+        layer: usize,
+        channel: ShelfChannel,
+        column: &str,
+        table: &[ColumnProfile],
+    ) -> bool {
+        if self.shelf_load.as_ref().is_some_and(|l| {
+            l.layer == layer && l.row.is_none() && l.channel == channel && l.column == column
+        }) {
             // Its page is already loading, as a preview or kept: asked for
             // again, as a chip still under the pointer after its click asks, it
             // is not waited for.
@@ -733,19 +848,21 @@ impl ChartDoc {
         // A version the Versions panel's cursor draws is not the chart the
         // shelf edits: the chart as it is now is put back first.
         self.return_to_now();
-        if self
-            .shelf_preview
-            .as_ref()
-            .is_some_and(|p| p.row.is_none() && p.channel == channel && p.column == column)
-        {
+        if self.shelf_preview.as_ref().is_some_and(|p| {
+            p.layer == layer && p.row.is_none() && p.channel == channel && p.column == column
+        }) {
             // The cursor came back to the column drawn: a page loading for
             // another is not wanted.
             self.cancel_shelf_load();
             return false;
         }
-        let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
+        let Some((path, mut spec)) = self.shelf_kept_target(plot) else {
             return false;
         };
+        if self.refuse_edit_on_named_chart_plot(plot) {
+            self.drop_shelf_preview();
+            return false;
+        }
         let put = match channel {
             ShelfChannel::X | ShelfChannel::Y => {
                 let axis = if channel == ShelfChannel::X {
@@ -753,20 +870,25 @@ impl ChartDoc {
                 } else {
                     PlotAxis::Y
                 };
-                let old = self.rule_written(plot, &spec, &path, axis);
-                crate::shelf_edit::put_column_over(&mut spec, &path, axis, column, table, &old)
+                let old = if layer == 0 {
+                    self.rule_written(plot, &spec, &path, axis)
+                } else {
+                    crate::shelf_edit::RuleWritten::default()
+                };
+                crate::shelf_edit::put_column_layer(
+                    &mut spec, &path, layer, axis, column, table, &old,
+                )
             }
-            ShelfChannel::Colour => crate::shelf_edit::put_colour(&mut spec, &path, column, table),
+            ShelfChannel::Colour => {
+                crate::shelf_edit::put_colour_layer(&mut spec, &path, layer, column, table)
+            }
             ShelfChannel::Mark => return false,
         };
         let edits = match put {
             Ok(edits) => edits,
             Err(refusal) => {
                 self.drop_shelf_preview();
-                self.interaction_fault = Some(ChartFault {
-                    title: SHELF_REFUSED.to_string(),
-                    detail: refusal.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
                 return false;
             }
         };
@@ -774,7 +896,7 @@ impl ChartDoc {
             // The kept spec already has the column there.
             return self.drop_shelf_preview();
         }
-        self.install_shelf_preview(spec, channel, column.to_string(), None, edits, stacked)
+        self.install_shelf_preview(spec, layer, channel, column.to_string(), None, edits)
     }
 
     /// **Preview `kind` as the mark of `plot`**, without marking the window
@@ -785,35 +907,44 @@ impl ChartDoc {
     /// for the kind the kept plot already holds drops the preview and restores
     /// the kept page.
     pub fn preview_shelf_mark(&mut self, plot: usize, kind: MarkKind) -> bool {
+        self.preview_shelf_mark_layer(plot, 0, kind)
+    }
+
+    /// As [`Self::preview_shelf_mark`], targeting `layer` in
+    /// [`crate::shelf_edit::shelf_layers`].
+    pub fn preview_shelf_mark_layer(&mut self, plot: usize, layer: usize, kind: MarkKind) -> bool {
         let wire = kind.wire_name();
-        if self
-            .shelf_load
-            .as_ref()
-            .is_some_and(|l| l.row.is_none() && l.channel == ShelfChannel::Mark && l.column == wire)
-        {
+        if self.shelf_load.as_ref().is_some_and(|l| {
+            l.layer == layer
+                && l.row.is_none()
+                && l.channel == ShelfChannel::Mark
+                && l.column == wire
+        }) {
             return false;
         }
         self.settle_shelf_keep();
         self.return_to_now();
-        if self
-            .shelf_preview
-            .as_ref()
-            .is_some_and(|p| p.row.is_none() && p.channel == ShelfChannel::Mark && p.column == wire)
-        {
+        if self.shelf_preview.as_ref().is_some_and(|p| {
+            p.layer == layer
+                && p.row.is_none()
+                && p.channel == ShelfChannel::Mark
+                && p.column == wire
+        }) {
             self.cancel_shelf_load();
             return false;
         }
-        let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
+        let Some((path, mut spec)) = self.shelf_kept_target(plot) else {
             return false;
         };
-        let edits = match crate::shelf_edit::put_mark(&mut spec, &path, kind) {
+        if self.refuse_edit_on_named_chart_plot(plot) {
+            self.drop_shelf_preview();
+            return false;
+        }
+        let edits = match crate::shelf_edit::put_mark_layer(&mut spec, &path, layer, kind) {
             Ok(edits) => edits,
             Err(refusal) => {
                 self.drop_shelf_preview();
-                self.interaction_fault = Some(ChartFault {
-                    title: SHELF_REFUSED.to_string(),
-                    detail: refusal.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
                 return false;
             }
         };
@@ -822,11 +953,11 @@ impl ChartDoc {
         }
         self.install_shelf_preview(
             spec,
+            layer,
             ShelfChannel::Mark,
             wire.to_string(),
             None,
             edits,
-            stacked,
         )
     }
 
@@ -840,28 +971,24 @@ impl ChartDoc {
         }
     }
 
-    /// Plot path, kept spec, and column-stack state for the page a shelf
-    /// preview edits: `preview.kept` when a preview is already up, or
-    /// `self.live` otherwise.
+    /// Plot path and kept spec for the page a shelf preview edits:
+    /// `preview.kept` when a preview is already up, or `self.live` otherwise.
     fn shelf_kept_target(
         &self,
         plot: usize,
-    ) -> Option<(ComponentPath, brightfield_spec::ast::Spec, bool)> {
+    ) -> Option<(ComponentPath, brightfield_spec::ast::Spec)> {
         match (&self.shelf_preview, &self.live) {
-            (Some(preview), _) => preview.kept.1.plots.get(plot).map(|h| {
-                (
-                    ComponentPath(h.path.clone()),
-                    preview.kept.0.spec_without_grid_scales(),
-                    preview.kept.0.is_column_stacked(),
-                )
-            }),
-            (None, Some(live)) => self.composed.plots.get(plot).map(|h| {
-                (
-                    ComponentPath(h.path.clone()),
-                    live.spec_without_grid_scales(),
-                    live.is_column_stacked(),
-                )
-            }),
+            (Some(preview), _) => preview
+                .kept
+                .1
+                .plots
+                .get(plot)
+                .map(|h| (ComponentPath(h.path.clone()), preview.kept.0.spec().clone())),
+            (None, Some(live)) => self
+                .composed
+                .plots
+                .get(plot)
+                .map(|h| (ComponentPath(h.path.clone()), live.spec().clone())),
             (None, None) => None,
         }
     }
@@ -879,17 +1006,41 @@ impl ChartDoc {
     fn install_shelf_preview(
         &mut self,
         spec: brightfield_spec::ast::Spec,
+        layer: usize,
         channel: ShelfChannel,
         column: String,
         row: Option<&'static str>,
         edits: Vec<ChartEdit>,
-        stacked: bool,
     ) -> bool {
         if self.shelf_pages_on_a_worker {
-            return self.begin_shelf_load(spec, channel, column, row, edits, stacked);
+            return self.begin_shelf_load(spec, layer, channel, column, row, edits);
         }
-        let rebuilt = self.rebuild(spec, stacked);
-        self.show_shelf_page(rebuilt, channel, column, row, edits)
+        let rebuilt = self.rebuild(spec);
+        self.show_shelf_page(rebuilt, layer, channel, column, row, edits)
+    }
+
+    /// Benchmark hook exposing `install_shelf_preview` so the benchmark
+    /// harness can drive worker-backed shelf previews directly.
+    #[cfg(feature = "bench-hooks")]
+    pub fn bench_install_shelf_preview(
+        &mut self,
+        spec: brightfield_spec::ast::Spec,
+        channel: ShelfChannel,
+        column: String,
+        row: Option<&'static str>,
+        edits: Vec<ChartEdit>,
+    ) -> bool {
+        let ok = self.install_shelf_preview(spec, 0, channel, column, row, edits);
+        self.bench_preview_pinned = ok;
+        ok
+    }
+
+    /// Whether a preview or in-flight load installed by
+    /// [`Self::bench_install_shelf_preview`] is still active.
+    #[cfg(feature = "bench-hooks")]
+    #[must_use]
+    pub(crate) fn bench_preview_pinned(&self) -> bool {
+        self.bench_preview_pinned && (self.shelf_load.is_some() || self.shelf_preview.is_some())
     }
 
     /// Draw `page`, when it loaded, as the shelf's preview of `column` (or of
@@ -898,6 +1049,7 @@ impl ChartDoc {
     fn show_shelf_page(
         &mut self,
         page: LoadedPage,
+        layer: usize,
         channel: ShelfChannel,
         column: String,
         row: Option<&'static str>,
@@ -917,6 +1069,7 @@ impl ChartDoc {
                     },
                 };
                 self.shelf_preview = Some(ShelfPreview {
+                    layer,
                     channel,
                     column,
                     row,
@@ -929,10 +1082,7 @@ impl ChartDoc {
             }
             Err(e) => {
                 self.drop_shelf_preview();
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e,
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
                 false
             }
         }
@@ -946,19 +1096,6 @@ impl ChartDoc {
     /// answering for as long as each column under the list's cursor took.
     pub fn set_shelf_pages_on_a_worker(&mut self, on: bool) {
         self.shelf_pages_on_a_worker = on;
-    }
-
-    /// The column, and its channel, the shelf last asked to draw as a preview:
-    /// the one whose page is loading on a worker, or else the one drawn
-    /// ([`Self::shelf_preview`]).
-    #[must_use]
-    pub fn shelf_preview_asked(&self) -> Option<(ShelfChannel, &str)> {
-        match self.shelf_load.as_ref() {
-            Some(load) if load.keep.is_none() && load.row.is_none() => {
-                Some((load.channel, load.column.as_str()))
-            }
-            _ => self.shelf_preview(),
-        }
     }
 
     /// How many of the shelf's pages have begun loading on its worker.
@@ -981,11 +1118,11 @@ impl ChartDoc {
     fn begin_shelf_load(
         &mut self,
         spec: brightfield_spec::ast::Spec,
+        layer: usize,
         channel: ShelfChannel,
         column: String,
         row: Option<&'static str>,
         edits: Vec<ChartEdit>,
-        stacked: bool,
     ) -> bool {
         // A keep under way is never replaced: it lands first.
         self.settle_shelf_keep();
@@ -995,15 +1132,20 @@ impl ChartDoc {
         let viewport = live.viewport();
         let mode = live.mode();
         let region_columns = live.region_columns().to_vec();
+        let named_chart_paths = live.named_chart_paths().to_vec();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
+        let placements = self.opening_placements_for(&spec);
         let (send, answer) = std::sync::mpsc::channel();
         let asked = self.shelf_worker.ask(PageRequest {
-            spec,
-            dir,
-            viewport,
-            mode,
-            region_columns,
-            stacked,
+            load: PageLoad {
+                spec,
+                dir,
+                viewport,
+                mode,
+                region_columns,
+                placements,
+                named_chart_paths,
+            },
             send,
         });
         if let Err(e) = asked {
@@ -1016,6 +1158,7 @@ impl ChartDoc {
             self.activity.begin(Activity::EngineQuery);
         }
         self.shelf_load = Some(ShelfLoad {
+            layer,
             channel,
             column,
             row,
@@ -1118,6 +1261,7 @@ impl ChartDoc {
             self.interaction_fault = None;
         }
         let ShelfLoad {
+            layer,
             channel,
             column,
             row,
@@ -1125,9 +1269,9 @@ impl ChartDoc {
             keep,
             ..
         } = load;
-        let shown = self.show_shelf_page(page, channel, column.clone(), row, edits);
+        let shown = self.show_shelf_page(page, layer, channel, column.clone(), row, edits);
         if let (true, Some(plot)) = (shown, keep) {
-            if self.keep_standing_preview(plot, channel, &column) {
+            if self.keep_standing_preview(plot, layer, channel, &column) {
                 self.shelf_keep_landed = true;
             }
         }
@@ -1149,20 +1293,31 @@ impl ChartDoc {
         column: &str,
         table: &[ColumnProfile],
     ) -> bool {
-        if self.refuse_edit_on_named_charts() {
+        self.keep_shelf_column_layer(plot, 0, channel, column, table)
+    }
+
+    /// As [`Self::keep_shelf_column`], targeting `layer` in
+    /// [`crate::shelf_edit::shelf_layers`].
+    pub fn keep_shelf_column_layer(
+        &mut self,
+        plot: usize,
+        layer: usize,
+        channel: ShelfChannel,
+        column: &str,
+        table: &[ColumnProfile],
+    ) -> bool {
+        if self.refuse_edit_on_named_chart_plot(plot) {
             return false;
         }
-        self.preview_shelf_column(plot, channel, column, table);
-        if let Some(load) = self
-            .shelf_load
-            .as_mut()
-            .filter(|l| l.row.is_none() && l.channel == channel && l.column == column)
-        {
+        self.preview_shelf_column_layer(plot, layer, channel, column, table);
+        if let Some(load) = self.shelf_load.as_mut().filter(|l| {
+            l.layer == layer && l.row.is_none() && l.channel == channel && l.column == column
+        }) {
             // Its page is loading on a worker: it is kept when it lands.
             load.keep = Some(plot);
             return true;
         }
-        self.keep_standing_preview(plot, channel, column)
+        self.keep_standing_preview(plot, layer, channel, column)
     }
 
     /// **Keep `kind` as the mark of `plot`**: the page is drawn with it, as
@@ -1170,57 +1325,246 @@ impl ChartDoc {
     /// edits join the edits Save writes, marking the window
     /// [`Self::has_unsaved_edit`].
     pub fn keep_shelf_mark(&mut self, plot: usize, kind: MarkKind) -> bool {
-        if self.refuse_edit_on_named_charts() {
+        self.keep_shelf_mark_layer(plot, 0, kind)
+    }
+
+    /// As [`Self::keep_shelf_mark`], targeting `layer` in
+    /// [`crate::shelf_edit::shelf_layers`].
+    pub fn keep_shelf_mark_layer(&mut self, plot: usize, layer: usize, kind: MarkKind) -> bool {
+        if self.refuse_edit_on_named_chart_plot(plot) {
             return false;
         }
         let wire = kind.wire_name();
-        self.preview_shelf_mark(plot, kind);
-        if let Some(load) = self
-            .shelf_load
-            .as_mut()
-            .filter(|l| l.row.is_none() && l.channel == ShelfChannel::Mark && l.column == wire)
-        {
+        self.preview_shelf_mark_layer(plot, layer, kind);
+        if let Some(load) = self.shelf_load.as_mut().filter(|l| {
+            l.layer == layer
+                && l.row.is_none()
+                && l.channel == ShelfChannel::Mark
+                && l.column == wire
+        }) {
             load.keep = Some(plot);
             return true;
         }
-        self.keep_standing_preview(plot, ShelfChannel::Mark, wire)
+        self.keep_standing_preview(plot, layer, ShelfChannel::Mark, wire)
+    }
+
+    /// **Append a mark layer reading `table_name` (backed by `data_path`) onto
+    /// `plot`**, rebuild the live session with `table_name` loaded, record the
+    /// edit for Save and `u` undo, and return the new layer's index in
+    /// [`crate::shelf_edit::shelf_layers`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a plain-English refusal when `plot` comes from a named chart,
+    /// has no live session or plot at `plot`, or the engine rejects the spec.
+    pub fn add_shelf_layer(
+        &mut self,
+        plot: usize,
+        table_name: &str,
+        data_path: &std::path::Path,
+        table_profiles: &[ColumnProfile],
+    ) -> Result<usize, String> {
+        self.settle_shelf_keep();
+        self.drop_shelf_preview();
+        self.return_to_now();
+        let Some(handle) = self.composed.plots.get(plot) else {
+            return Err("no plot is on the canvas to add a layer to".to_string());
+        };
+        let path = ComponentPath(handle.path.clone());
+        if self.refuse_edit_on_named_chart_path(&path.0) {
+            return Err(NAMED_CHARTS_REFUSAL.to_string());
+        }
+        let Some(live) = self.live.as_ref() else {
+            return Err("no live session is behind this chart".to_string());
+        };
+        let before = live.spec().clone();
+        let before_named_chart_paths = live.named_chart_paths().to_vec();
+        let mut spec = before.clone();
+        let already_in_data = spec.data.keys().any(|k| k.eq_ignore_ascii_case(table_name));
+        if !already_in_data {
+            spec.data.insert(
+                table_name.to_string(),
+                brightfield_spec::ast::DataSource {
+                    kind: brightfield_spec::ast::DataSourceKind::File(
+                        data_path.to_string_lossy().into_owned(),
+                    ),
+                    extras: Default::default(),
+                },
+            );
+        }
+        let (edits, new_layer_index) =
+            crate::shelf_edit::add_layer(&mut spec, &path, table_name, table_profiles)
+                .map_err(|e| e.to_string())?;
+        let added = edits.len();
+        match self.rebuild(spec) {
+            Ok((live, composed)) => {
+                self.live = Some(live);
+                self.composed = composed;
+                self.forget_gestures();
+                self.publish_grid_condition();
+                self.layer_profiles
+                    .insert(table_name.to_lowercase(), table_profiles.to_vec());
+                if !self
+                    .protocol_tables
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(table_name))
+                {
+                    self.protocol_tables.push(table_name.to_string());
+                }
+                if let Some(drawn) = self.drawn_over.as_mut() {
+                    if !drawn
+                        .rows
+                        .iter()
+                        .any(|(t, _)| t.eq_ignore_ascii_case(table_name))
+                    {
+                        drawn
+                            .rows
+                            .push((table_name.to_string(), data_path.to_path_buf()));
+                    }
+                }
+                let words = format!("add layer: {table_name}");
+                self.shelf_undo.push(
+                    before,
+                    KeptShelfEdit {
+                        words: words.clone(),
+                        added,
+                        unstep: None,
+                        before_named_chart_paths,
+                    },
+                );
+                self.exploratory_moves
+                    .push(super::ExploratoryMove::ChartTweak { summary: words });
+                self.pending_edits.extend(edits);
+                self.canvas.invalidate();
+                Ok(new_layer_index)
+            }
+            Err(e) => {
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e.clone()));
+                Err(e)
+            }
+        }
+    }
+
+    /// **Remove `layer` from `plot`**, rebuild the live session, and record
+    /// the edit for Save and `u` undo. Returns whether a layer was removed.
+    pub fn remove_shelf_layer(&mut self, plot: usize, layer: usize) -> bool {
+        self.settle_shelf_keep();
+        self.drop_shelf_preview();
+        self.return_to_now();
+        let Some(handle) = self.composed.plots.get(plot) else {
+            return false;
+        };
+        let path = ComponentPath(handle.path.clone());
+        if self.refuse_edit_on_named_chart_path(&path.0) {
+            return false;
+        }
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let before = live.spec().clone();
+        let before_named_chart_paths = live.named_chart_paths().to_vec();
+        let label = edit::plot_at_path(&before, &path.0)
+            .and_then(|p| crate::shelf_edit::shelf_layers(p).into_iter().nth(layer))
+            .and_then(|l| l.table)
+            .unwrap_or_else(|| format!("layer {}", layer + 1));
+        let mut spec = before.clone();
+        let edits = match crate::shelf_edit::remove_layer(&mut spec, &path, layer) {
+            Ok(edits) => edits,
+            Err(refusal) => {
+                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
+                return false;
+            }
+        };
+        let added = edits.len();
+        match self.rebuild(spec) {
+            Ok((live, composed)) => {
+                self.live = Some(live);
+                self.composed = composed;
+                self.forget_gestures();
+                self.publish_grid_condition();
+                let words = format!("remove layer: {label}");
+                self.shelf_undo.push(
+                    before,
+                    KeptShelfEdit {
+                        words: words.clone(),
+                        added,
+                        unstep: None,
+                        before_named_chart_paths,
+                    },
+                );
+                self.exploratory_moves
+                    .push(super::ExploratoryMove::ChartTweak { summary: words });
+                self.pending_edits.extend(edits);
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
+                false
+            }
+        }
+    }
+
+    /// Cached or lazily-profiled column profiles for a table loaded in this
+    /// chart's live DuckDB session (e.g. a second table layered on a reopened
+    /// saved chart).
+    pub(crate) fn layer_table_profiles(&mut self, table_name: &str) -> Option<&[ColumnProfile]> {
+        let key = table_name.to_lowercase();
+        if !self.layer_profiles.contains_key(&key) {
+            let live = self.live.as_mut()?;
+            let source_name = live
+                .spec()
+                .data
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(table_name))
+                .cloned()
+                .unwrap_or_else(|| table_name.to_string());
+            let outcome = live.coordinator().session().profile_source(&source_name);
+            if let brightfield_engine::ProfileOutcome::Profiled { columns, .. } = outcome {
+                self.layer_profiles.insert(key.clone(), columns);
+            }
+        }
+        self.layer_profiles.get(&key).map(Vec::as_slice)
     }
 
     /// Keep the shelf's preview of `column` on `channel` standing on the plot at
     /// `plot`: the tail of [`Self::keep_shelf_column`]. Returns whether an edit
     /// was kept; a preview standing of another column is backed out of.
-    fn keep_standing_preview(&mut self, plot: usize, channel: ShelfChannel, column: &str) -> bool {
+    fn keep_standing_preview(
+        &mut self,
+        plot: usize,
+        layer: usize,
+        channel: ShelfChannel,
+        column: &str,
+    ) -> bool {
         let Some(preview) = self.shelf_preview.take() else {
             return false;
         };
-        if preview.channel != channel || preview.column != column {
+        if preview.layer != layer || preview.channel != channel || preview.column != column {
             // The preview standing is another column's: put it back.
             self.shelf_preview = Some(preview);
             self.drop_shelf_preview();
             return false;
         }
-        let before = preview.kept.0.spec_without_grid_scales();
-        let stacked = preview.kept.0.is_column_stacked();
+        let before = preview.kept.0.spec().clone();
+        let before_named_chart_paths = preview.kept.0.named_chart_paths().to_vec();
         let words = format!(
             "{}{}",
-            Self::shelf_words(plot, channel, &preview.kept.1, &before, column),
+            Self::shelf_words(plot, layer, channel, &preview.kept.1, &before, column),
             self.range_note(plot, channel, &preview.kept.1, &before, &preview.edits)
         );
         self.shelf_undo.push(
             before,
             KeptShelfEdit {
-                words,
+                words: words.clone(),
                 added: preview.edits.len(),
-                stacked,
                 unstep: None,
+                before_named_chart_paths,
             },
         );
-        let canonical: Vec<ChartEdit> = preview
-            .edits
-            .into_iter()
-            .map(|e| self.canonicalize_edit_for(e, stacked))
-            .collect();
-        self.pending_edits.extend(canonical);
+        self.exploratory_moves
+            .push(super::ExploratoryMove::ChartTweak { summary: words });
+        self.pending_edits.extend(preview.edits);
         // The preview's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
         true
@@ -1241,9 +1585,6 @@ impl ChartDoc {
     /// same edit, so the one `u` takes both back.
     /// Returns whether the picture changed.
     pub fn set_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
-        if self.refuse_edit_on_named_charts() {
-            return false;
-        }
         // A column kept while its page loads is on the page this edit is made to.
         self.settle_shelf_keep();
         self.drop_shelf_preview();
@@ -1252,22 +1593,36 @@ impl ChartDoc {
             return false;
         };
         let path = ComponentPath(handle.path.clone());
+        if self.refuse_edit_on_named_chart_path(&path.0) {
+            return false;
+        }
         let Some(live) = self.live.as_ref() else {
             return false;
         };
-        let stacked = live.is_column_stacked();
-        let before = live.spec_without_grid_scales();
-        let (spec, applied) = match Self::axis_row_written(&before, &path, edit) {
+        let before = live.spec().clone();
+        let before_named_chart_paths = live.named_chart_paths().to_vec();
+        let (spec, applied) = match Self::axis_row_written(
+            &before,
+            &path,
+            edit,
+            !before_named_chart_paths.is_empty(),
+        ) {
             Ok(Some(written)) => written,
             Ok(None) => return false,
             Err(refusal) => {
-                self.interaction_fault = Some(ChartFault {
-                    title: SHELF_REFUSED.to_string(),
-                    detail: refusal.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
                 return false;
             }
         };
+        let mut after_named_chart_paths = before_named_chart_paths.clone();
+        if !after_named_chart_paths.is_empty() {
+            let mut cur_spec = before.clone();
+            for applied_edit in &applied {
+                after_named_chart_paths =
+                    edit::component_paths_after(&cur_spec, applied_edit, &after_named_chart_paths);
+                let _ = edit::apply_for_fresh_load(&mut cur_spec, applied_edit);
+            }
+        }
         let was = self.setting_text(plot, &before, &path, edit.channel, edit.row);
         // Only an axis has a range, and a scale change there is the one write of
         // more than one edit that takes it out; colour's scale writes several
@@ -1281,7 +1636,7 @@ impl ChartDoc {
             String::new()
         };
         let added = applied.len();
-        match self.rebuild(spec, stacked) {
+        match self.rebuild_with_named_charts(spec, after_named_chart_paths) {
             Ok((live, composed)) => {
                 // The plot is read where the rebuilt page holds it: a legend
                 // moved below wraps the plot in a `vconcat`, and one moved from
@@ -1295,32 +1650,28 @@ impl ChartDoc {
                 self.composed = composed;
                 self.forget_gestures();
                 self.publish_grid_condition();
+                let words = format!(
+                    "{} {}: {was} \u{2192} {now}{range_note}",
+                    edit.channel.word(),
+                    edit.row
+                );
                 self.shelf_undo.push(
                     before,
                     KeptShelfEdit {
-                        words: format!(
-                            "{} {}: {was} \u{2192} {now}{range_note}",
-                            edit.channel.word(),
-                            edit.row
-                        ),
+                        words: words.clone(),
                         added,
-                        stacked,
                         unstep: None,
+                        before_named_chart_paths,
                     },
                 );
-                let canonical: Vec<ChartEdit> = applied
-                    .into_iter()
-                    .map(|e| self.canonicalize_edit(e))
-                    .collect();
-                self.pending_edits.extend(canonical);
+                self.exploratory_moves
+                    .push(super::ExploratoryMove::ChartTweak { summary: words });
+                self.pending_edits.extend(applied);
                 self.canvas.invalidate();
                 true
             }
             Err(e) => {
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e,
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
                 false
             }
         }
@@ -1340,25 +1691,29 @@ impl ChartDoc {
     pub fn preview_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
         self.settle_shelf_keep();
         self.return_to_now();
-        let Some((path, kept_spec, stacked)) = self.shelf_kept_target(plot) else {
+        let Some((path, kept_spec)) = self.shelf_kept_target(plot) else {
             return false;
         };
-        match Self::axis_row_written(&kept_spec, &path, edit) {
+        if self.refuse_edit_on_named_chart_plot(plot) {
+            self.drop_shelf_preview();
+            return false;
+        }
+        let has_named_charts = self
+            .shelf_kept_page()
+            .is_some_and(|(live, _)| live.names_charts());
+        match Self::axis_row_written(&kept_spec, &path, edit, has_named_charts) {
             Ok(Some((spec, applied))) => self.install_shelf_preview(
                 spec,
+                0,
                 edit.channel,
                 String::new(),
                 Some(edit.row),
                 applied,
-                stacked,
             ),
             Ok(None) => self.drop_shelf_preview(),
             Err(refusal) => {
                 self.drop_shelf_preview();
-                self.interaction_fault = Some(ChartFault {
-                    title: SHELF_REFUSED.to_string(),
-                    detail: refusal.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
                 false
             }
         }
@@ -1377,6 +1732,7 @@ impl ChartDoc {
         before: &brightfield_spec::ast::Spec,
         path: &ComponentPath,
         edit: &RowEdit,
+        has_named_charts: bool,
     ) -> Result<
         Option<(brightfield_spec::ast::Spec, Vec<ChartEdit>)>,
         crate::shelf_edit::ShelfRefusal,
@@ -1468,6 +1824,16 @@ impl ChartDoc {
         // writes, so a file with no legend node is given one at the right
         // rather than the choice being dropped as a default.
         if edit.channel == ShelfChannel::Colour && edit.row == crate::shelf::LEGEND_ROW {
+            if has_named_charts
+                && brightfield_spec::layout::collect_legend_nodes(before)
+                    .into_iter()
+                    .any(|(_, legend)| {
+                        legend.channel == brightfield_spec::vocab::LegendChannel::Color
+                            && !legend.options.contains_key("for")
+                    })
+            {
+                return Err(crate::shelf_edit::ShelfRefusal::AmbiguousColourLegend);
+            }
             let at = match &edit.value {
                 SettingValue::Word(word) => edit::LegendPlacement::from_wire(word),
                 SettingValue::Auto => Some(edit::LegendPlacement::Right),
@@ -1478,13 +1844,36 @@ impl ChartDoc {
                 return Ok(None);
             }
             let mut spec = before.clone();
+            let mut edits = Vec::new();
+            // When moving an unnamed inline plot's legend below on a dashboard
+            // with `chart:` entries, pin the fresh name chosen against the
+            // resolved spec (which sees plot names inside named charts) before
+            // `PlaceColourLegend` runs, so `write_chart_edit` writes that exact
+            // name rather than re-picking `chart` against stand-in entries.
+            let needs_pinned_name = has_named_charts
+                && at == edit::LegendPlacement::Below
+                && edit::colour_legends_below(before, &path.0).is_none()
+                && edit::plot_at_path(before, &path.0).is_some_and(|p| {
+                    !matches!(p.attributes.get("name"), Some(SpecValue::String(_)))
+                });
+            if needs_pinned_name {
+                let name_edit = ChartEdit::SetPlotAttribute {
+                    plot: path.clone(),
+                    key: "name".to_string(),
+                    value: SpecValue::String(edit::fresh_plot_name(before)),
+                };
+                edit::apply_for_fresh_load(&mut spec, &name_edit)
+                    .map_err(crate::shelf_edit::ShelfRefusal::Edit)?;
+                edits.push(name_edit);
+            }
             let placed = ChartEdit::PlaceColourLegend {
                 plot: path.clone(),
                 at,
             };
             edit::apply_for_fresh_load(&mut spec, &placed)
                 .map_err(crate::shelf_edit::ShelfRefusal::Edit)?;
-            return Ok(Some((spec, vec![placed])));
+            edits.push(placed);
+            return Ok(Some((spec, edits)));
         }
         let Some(key) = crate::shelf::row_key(edit.channel, edit.row) else {
             return Ok(None);
@@ -1731,6 +2120,7 @@ impl ChartDoc {
     /// [`crate::shelf::AN_EXPRESSION`].
     fn shelf_words(
         plot: usize,
+        layer: usize,
         channel: ShelfChannel,
         composed: &Composed,
         before: &brightfield_spec::ast::Spec,
@@ -1741,7 +2131,7 @@ impl ChartDoc {
                 .plots
                 .get(plot)
                 .and_then(|h| edit::plot_at_path(before, &h.path))
-                .and_then(ShelfChannels::of_plot)
+                .and_then(|p| ShelfChannels::of_plot_layer(p, layer))
                 .map(|c| c.mark)
                 .unwrap_or_else(|| "none".to_string());
             return format!("{}: {was} \u{2192} {column}", channel.word());
@@ -1750,7 +2140,7 @@ impl ChartDoc {
             .plots
             .get(plot)
             .and_then(|h| edit::plot_at_path(before, &h.path))
-            .and_then(ShelfChannels::of_plot)
+            .and_then(|p| ShelfChannels::of_plot_layer(p, layer))
             .map(|c| match channel {
                 ShelfChannel::X => c.x,
                 ShelfChannel::Y => c.y,
@@ -1778,11 +2168,50 @@ impl ChartDoc {
     /// leaves the edit kept and says why in [`Self::chart_fault`]. Returns
     /// the words of the edit taken back.
     pub fn undo_shelf_edit(&mut self) -> Option<String> {
+        self.undo_shelf_edit_inner(true)
+    }
+
+    /// Take back the last shelf edit without touching `exploratory_moves`
+    /// (called by `Step back` after it has already popped the top `ChartTweak`).
+    pub(crate) fn undo_shelf_edit_from_step_back(&mut self) -> Option<String> {
+        self.undo_shelf_edit_inner(false)
+    }
+
+    /// Copy each plot's current view-only `stackOffset` from `self.live` into
+    /// `restored` so taking back a shelf or plot edit does not silently flip
+    /// `count · share`.
+    fn preserve_stack_offsets(&self, restored: &mut brightfield_spec::ast::Spec) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let current_offsets: Vec<(String, Option<SpecValue>)> =
+            brightfield_spec::layout::collect_plot_nodes(live.spec())
+                .into_iter()
+                .map(|(path, node)| (path, node.attributes.get(STACK_OFFSET_KEY).cloned()))
+                .collect();
+        for (path, current_offset) in current_offsets {
+            if let Some(plot) = edit::plot_at_path_mut(restored, &path) {
+                match current_offset {
+                    Some(val) => {
+                        plot.attributes.insert(STACK_OFFSET_KEY.to_string(), val);
+                    }
+                    None => {
+                        plot.attributes.shift_remove(STACK_OFFSET_KEY);
+                    }
+                }
+            }
+        }
+    }
+
+    fn undo_shelf_edit_inner(&mut self, sync_moves: bool) -> Option<String> {
         self.settle_shelf_keep();
         self.drop_shelf_preview();
         self.return_to_now();
         let (before, edit) = self.shelf_undo.take()?;
-        match self.rebuild(before.clone(), edit.stacked) {
+        let mut restored = before.clone();
+        self.preserve_stack_offsets(&mut restored);
+        let named_chart_paths = edit.before_named_chart_paths.clone();
+        match self.rebuild_with_named_charts(restored, named_chart_paths) {
             Ok((live, composed)) => {
                 self.live = Some(live);
                 self.composed = composed;
@@ -1791,8 +2220,8 @@ impl ChartDoc {
                 let KeptShelfEdit {
                     words,
                     added,
-                    stacked: _,
                     unstep,
+                    ..
                 } = edit;
                 if let Some(unstep) = unstep {
                     // A step back taken back: the change it went over is held
@@ -1803,15 +2232,50 @@ impl ChartDoc {
                     let kept = self.pending_edits.len().saturating_sub(added);
                     self.pending_edits.truncate(kept);
                 }
+                if sync_moves {
+                    if let Some(pos) = self
+                        .exploratory_moves
+                        .iter()
+                        .rposition(|m| matches!(m, super::ExploratoryMove::ChartTweak { .. }))
+                    {
+                        self.exploratory_moves.remove(pos);
+                    }
+                }
                 self.canvas.invalidate();
                 Some(words)
             }
             Err(e) => {
                 self.shelf_undo.push(before, edit);
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e,
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
+                None
+            }
+        }
+    }
+
+    /// Take back the latest plot-level chart edit (`edit_plot`) popped by
+    /// `Step back`, restoring the pre-edit spec, pending edits, and sealed
+    /// shelf undo stack.
+    pub fn undo_plot_edit_from_step_back(&mut self) -> Option<String> {
+        self.settle_shelf_keep();
+        self.drop_shelf_preview();
+        self.return_to_now();
+        let snapshot = self.plot_edit_undo.pop()?;
+        let mut restored = snapshot.previous_spec.clone();
+        self.preserve_stack_offsets(&mut restored);
+        match self.rebuild(restored) {
+            Ok((live, composed)) => {
+                self.live = Some(live);
+                self.composed = composed;
+                self.forget_gestures();
+                self.publish_grid_condition();
+                self.pending_edits.truncate(snapshot.pending_len_before);
+                self.shelf_undo.restore_sealed(snapshot.sealed_undo);
+                self.canvas.invalidate();
+                Some(snapshot.summary)
+            }
+            Err(e) => {
+                self.plot_edit_undo.push(snapshot);
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
                 None
             }
         }
@@ -1880,6 +2344,16 @@ impl ChartDoc {
         self.composed = composed;
         self.publish_grid_condition();
         self.canvas.invalidate();
+        self.session_put_back = true;
+    }
+
+    /// Whether a kept session was put back as the page drawn since this was
+    /// last called. A read the window could not start while that session was
+    /// away (a column card's log picture) waits on it, and an idle window
+    /// draws no frame to start it, so the window asks for one when this says
+    /// so.
+    pub fn take_session_put_back(&mut self) -> bool {
+        std::mem::take(&mut self.session_put_back)
     }
 
     /// The column the shelf's list is drawing and has not kept, and the

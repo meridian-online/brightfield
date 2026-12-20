@@ -893,8 +893,9 @@ fn frames_until(win: &mut Window, what: &str, done: &dyn Fn(&Window) -> bool) {
     }
 }
 
-/// Going back to every tile would drop an edit no file holds, so the window
-/// stays on the open tile and says why.
+/// Going back to all panels over an unsaved panel edit refuses cleanly with a
+/// warning banner when no Versions store is configured, and moves at once after
+/// recording an unsaved Versions entry once a store is available.
 #[test]
 fn going_back_is_refused_while_the_open_tile_has_unsaved_edits() {
     let ran = ran_fixture(CO2);
@@ -910,11 +911,105 @@ fn going_back_is_refused_while_the_open_tile_has_unsaved_edits() {
     assert!(win.app.chart_doc_mut().set_axis_row(0, &title));
     win.settle();
 
+    // Without a Versions store, going back refuses and keeps the edit held.
     assert!(!win.app.back_to_panel_tiles(), "it went back over the edit");
     win.settle();
     assert_eq!(win.app.panel_tiles().unwrap().selected(), Some(at));
     assert!(win.app.chart_doc().has_unsaved_work());
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
+        "expected Versions refusal banner"
+    );
     assert!(win.drew("All panels"), "the way back is still drawn");
+
+    // Once a Versions store is configured, going back succeeds without blocking
+    // and records an unsaved entry for the panel file.
+    let history_root = ran.dir.join(".versions-test");
+    let store = brightfield_protocol::HistoryStore::At(history_root.clone());
+    let panel_file = win
+        .app
+        .chart_doc()
+        .spec_path
+        .clone()
+        .expect("open panel path");
+    win.app.set_history(Some(store));
+    assert!(
+        win.app.back_to_panel_tiles(),
+        "going back with a Versions store must succeed without blocking"
+    );
+    win.settle();
+    assert_eq!(win.app.panel_tiles().unwrap().selected(), None);
+    let history = brightfield_protocol::chart_history::LocalHistory::at_root(history_root);
+    let entries = history
+        .entries_for_file(&panel_file)
+        .expect("versions read");
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.kind == brightfield_protocol::chart_history::HistoryKind::Unsaved),
+        "expected an Unsaved version entry for {panel_file:?}: {entries:?}"
+    );
+}
+
+/// Attempting to open an out-of-range panel tile while unsaved work is held
+/// leaves the current edits untouched, records no Versions entry, and raises
+/// no Versions-refusal banner.
+#[test]
+fn failed_panel_open_leaves_unsaved_work_and_versions_untouched() {
+    let ran = ran_fixture(CO2);
+    let mut win = Window::over(open(&ran.dir));
+    let history_root = ran.dir.join(".versions-failed-open");
+    win.app
+        .set_history(Some(brightfield_protocol::HistoryStore::At(
+            history_root.clone(),
+        )));
+    let at = win.tile_index(CHANGE);
+    assert!(win.app.open_panel_with_grid(at));
+    win.settle();
+    let panel_file = win
+        .app
+        .chart_doc()
+        .spec_path
+        .clone()
+        .expect("open panel path");
+    let title = RowEdit {
+        channel: ShelfChannel::X,
+        row: TITLE_ROW,
+        value: SettingValue::Text("kept across failed open".to_owned()),
+    };
+    assert!(win.app.chart_doc_mut().set_axis_row(0, &title));
+    win.settle();
+    assert!(win.app.chart_doc().has_unsaved_work());
+
+    let bogus_index = win.panels().tiles.len() + 5;
+    assert!(
+        !win.app.open_panel_with_grid(bogus_index),
+        "opening an out-of-range tile must fail"
+    );
+    win.settle();
+    assert_eq!(win.app.panel_tiles().unwrap().selected(), Some(at));
+    assert!(
+        win.app.chart_doc().has_unsaved_work(),
+        "unsaved edits must stay held after a failed tile open"
+    );
+    assert!(
+        !win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
+        "a failed tile open must not raise a Versions refusal banner"
+    );
+    let history = brightfield_protocol::chart_history::LocalHistory::at_root(history_root);
+    let entries = history
+        .entries_for_file(&panel_file)
+        .expect("versions read");
+    assert!(
+        entries.is_empty(),
+        "a failed tile open must not write a spurious Versions entry: {entries:?}"
+    );
 }
 
 /// A run that lands while a tile is open waits: the open tile's session reads
@@ -1135,7 +1230,8 @@ fn escape_puts_a_dropped_ribbon_row_away_before_it_goes_back_to_the_tiles() {
     assert_eq!(win.selected(), None, "the next Esc did not go back");
 }
 
-/// Each way back stands down while the open panel holds an edit no file does.
+/// Each way back stands down when no Versions store can keep the open panel's
+/// unsaved edit, and moves non-blockingly once a Versions store is present.
 #[test]
 fn every_way_back_is_refused_over_an_unsaved_edit() {
     let ran = ran_fixture(CO2);
@@ -1149,6 +1245,7 @@ fn every_way_back_is_refused_over_an_unsaved_edit() {
     assert!(win.app.chart_doc_mut().set_axis_row(0, &title));
     win.settle();
 
+    // Without a Versions store, Esc, crumb, and the All panels control all refuse.
     win.key(egui::Key::Escape);
     assert_eq!(win.selected(), Some(at), "Esc went back over the edit");
     let crumb = win.app.crumb_link_rect().expect("the crumb");
@@ -1166,6 +1263,25 @@ fn every_way_back_is_refused_over_an_unsaved_edit() {
         "the control went back over the edit"
     );
     assert!(win.app.chart_doc().has_unsaved_work());
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
+        "expected Versions refusal banner"
+    );
+
+    // With a Versions store configured, Esc returns to All panels at once.
+    win.app
+        .set_history(Some(brightfield_protocol::HistoryStore::At(
+            ran.dir.join(".versions-way-back"),
+        )));
+    win.key(egui::Key::Escape);
+    assert_eq!(
+        win.selected(),
+        None,
+        "Esc with a Versions store must return to All panels"
+    );
 }
 
 /// The rail reads the steps' outcomes from the Protocol's newest run, as a
@@ -1248,11 +1364,11 @@ fn grid_drew(win: &Window) -> (u64, usize) {
     (drawn.rows, drawn.columns)
 }
 
-/// A Protocol's panel opens as the chart document with the Data pane beside
-/// it, as a data file's dashboard does, and the grid lists the table the
-/// panel's marks read: the bar panel reads the one-row-per-country change
-/// table (nine countries, nine columns), not the per-year table it is built
-/// from (hundreds of rows, seven columns).
+/// A Protocol's panel opens full-width as the chart document by default, and
+/// Split (`⌘\`) toggles the Data pane beside it listing the table the panel's
+/// marks read: the bar panel reads the one-row-per-country change table (nine
+/// countries, nine columns), not the per-year table it is built from (hundreds
+/// of rows, seven columns).
 #[test]
 fn a_protocol_panel_opens_beside_the_grid_of_the_table_it_reads() {
     let ran = ran_fixture(CO2);
@@ -1267,8 +1383,17 @@ fn a_protocol_panel_opens_beside_the_grid_of_the_table_it_reads() {
 
     let panes = win.app.canvas_panes();
     assert!(
+        panes.pane("map").is_some() && panes.pane("grid").is_none(),
+        "an open protocol panel should start full-width without the split grid"
+    );
+    assert!(!win.app.split_is_open());
+
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    let panes = win.app.canvas_panes();
+    assert!(
         panes.pane("map").is_some() && panes.pane("grid").is_some(),
-        "the canvas did not draw the panel beside its grid"
+        "Split did not open the panel beside its grid"
     );
     assert_eq!(
         grid_drew(&win),
@@ -1276,18 +1401,7 @@ fn a_protocol_panel_opens_beside_the_grid_of_the_table_it_reads() {
         "the grid lists a table other than the one the panel reads"
     );
 
-    // A panel has no column of tiles to read as rows, so the grid stays a
-    // table when the window's grid layout is the transposed one.
-    win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
-    win.settle();
-    assert_eq!(
-        grid_drew(&win),
-        (countries as u64, 9),
-        "under the transposed layout the panel's grid drew no table"
-    );
-    // …and its foot row takes a filter there, as it does in the rows layout:
-    // an ask opened under the transposed layout outlives the frame.
+    // Its foot row takes a filter, and an ask opened there outlives the frame.
     win.app.chart_doc_mut().foot_offer(
         brightfield_shell::grid_foot::FootField::Where,
         "grouping = 'G7'".into(),
@@ -1296,10 +1410,6 @@ fn a_protocol_panel_opens_beside_the_grid_of_the_table_it_reads() {
     assert!(
         win.app.chart_doc().foot_asking().is_some(),
         "the frame put back the filter being typed in the panel's grid"
-    );
-    assert!(
-        win.app.chart_doc().grid_layout_switch.is_none(),
-        "a panel with no column to read as rows drew the layout switch"
     );
 
     // The committed panel declares no crossfilter selection: a typed filter
@@ -1344,6 +1454,8 @@ fn a_typed_grid_filter_narrows_a_protocol_panels_charts() {
     .unwrap();
     let mut win = Window::over(open(&ran.dir));
     assert!(win.app.open_panel_with_grid(0), "the panel opens");
+    win.settle();
+    win.app.open_queue().ask_verb("split-canvas");
     win.settle();
     let bars = |win: &Window| match win.app.chart_doc().composed.plots[0].scales.get(Channel::Y) {
         Some(Scale::Band { categories, .. }) => categories.len(),
@@ -1635,6 +1747,8 @@ fn opening_a_tile_while_a_reload_is_in_flight_cancels_the_reload_and_keeps_the_s
         snapshot_dir.is_dir(),
         "the open tile's snapshot folder was removed"
     );
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
     assert_eq!(grid_drew(&win).0, 10, "the open panel's grid still draws");
 
     assert!(win.app.back_to_panel_tiles());

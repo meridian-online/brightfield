@@ -101,7 +101,7 @@ impl Upstream {
 
     /// Whether the node needs the step `step`, which writes `out`. Knowing
     /// nothing of the node, it needs every step.
-    fn needs(&self, step: &str, out: Option<&str>) -> bool {
+    pub(crate) fn needs(&self, step: &str, out: Option<&str>) -> bool {
         if self.steps.is_empty() && self.files.is_empty() {
             return true;
         }
@@ -123,7 +123,7 @@ struct NetworkStep {
 
 /// The file a step writes, by its `with:`: `out`, or `to` as `opendal_fetch`
 /// names it.
-fn written_by(step: &arc::spec::Step) -> Option<String> {
+pub(crate) fn written_by(step: &arc::spec::Step) -> Option<String> {
     let with = step.with.as_ref()?;
     with.get("out")
         .or_else(|| with.get("to"))

@@ -466,8 +466,11 @@ impl MeridianApp {
             self.close_model_place(ctx, index);
             return;
         }
-        // A draft's place closes with the draft. A draft that holds work no
-        // file does asks first, as any way out of it does.
+        // A draft's place closes with the draft. A draft holding its own work
+        // (a picked cell, a column on the shelf) or an edited YAML buffer
+        // routes through `leave(Leaving::CloseDraft)` so that work is kept in
+        // Versions before closing; the table's own work stays live on the
+        // chart put back.
         let draft = matches!(
             self.places.places().get(index),
             Some(crate::spine::Place::Draft { .. })
@@ -480,7 +483,7 @@ impl MeridianApp {
             self.drop_the_draft();
         } else if self.places.places().len() > 1
             && self.places.current() == Some(index)
-            && self.has_unsaved_work()
+            && self.has_evictable_chart_or_editor_work()
         {
             let mut after = self.places.clone();
             if let Some(closing) = after.close(index) {
@@ -491,7 +494,9 @@ impl MeridianApp {
                             || model.table() != Some(table)
                             || self.charts.draft.is_some()
                     }
-                    Some(crate::spine::Place::Grid(table)) => model.table() != Some(table),
+                    Some(crate::spine::Place::Grid(table)) => {
+                        model.table() != Some(table) || self.grid_needs_table_session(table)
+                    }
                     _ => false,
                 };
                 if replaces {
@@ -547,11 +552,10 @@ impl MeridianApp {
         if self.places.close(at).is_none() {
             return;
         }
-        if let Some(CanvasHolds::Dashboard { node, table }) =
-            self.places.current_place().map(crate::spine::Place::holds)
-        {
-            if self.protocol.doc.model.held_chart() != Some(&node)
-                || self.protocol.doc.model.table() != Some(&table)
+        match self.places.current_place().map(crate::spine::Place::holds) {
+            Some(CanvasHolds::Dashboard { node, table })
+                if self.protocol.doc.model.held_chart() != Some(&node)
+                    || self.protocol.doc.model.table() != Some(&table) =>
             {
                 if self.open_chart_now(ctx, &node, &table) {
                     return;
@@ -561,6 +565,20 @@ impl MeridianApp {
                     return;
                 }
             }
+            Some(CanvasHolds::View {
+                node,
+                view: crate::protocol::NodeView::Grid,
+            }) if self.protocol.doc.model.table() != Some(&node)
+                || self.grid_needs_table_session(&node) =>
+            {
+                self.focus_now(ctx, &node, crate::node_activity::NodeActivity::Grid);
+                if self.protocol.doc.model.table() == Some(&node)
+                    && !self.grid_needs_table_session(&node)
+                {
+                    return;
+                }
+            }
+            _ => {}
         }
         self.show_current_place();
     }
@@ -662,7 +680,8 @@ impl MeridianApp {
                         | CanvasHolds::Dashboard { .. }
                         | CanvasHolds::Draft { .. }
                         | CanvasHolds::Report { .. }
-                ) {
+                ) || (self.tiles.is_some() && matches!(self.canvas_holds, CanvasHolds::Chart))
+                {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                 }
             }
@@ -683,6 +702,12 @@ impl MeridianApp {
         if matches!(holds, CanvasHolds::Report { .. }) && !self.deselect_panel_tile_cleanly() {
             return;
         }
+        if matches!(holds, CanvasHolds::View { .. })
+            && self.tiles.is_some()
+            && !self.prepare_leave_panel_for_grid()
+        {
+            return;
+        }
         self.canvas_holds = holds;
     }
 
@@ -699,8 +724,11 @@ impl MeridianApp {
             self.teaching = None;
             return;
         }
-        // The model's places are its own, and stand while the model does.
+        // The model's places are its own, and stand while the model does. Rebuild the spine
+        // first when a save or run invalidated it so derived step tables stay retained in
+        // Open Places while still dropping tables genuinely removed from the Protocol.
         if let Some(model) = self.model.as_mut() {
+            let _ = model.spine();
             let mut kept = std::mem::take(&mut model.places);
             kept.retain(|place| model.has_place(place));
             kept.open(model.place_shown());
@@ -729,13 +757,14 @@ impl MeridianApp {
 
     /// **Whether the open places are drawn above the spine**, and so whether
     /// their keys are offered. Not on the front door, and not while the panel
-    /// tiles hold the canvas, since a tile is no place. While the window holds
-    /// a Report preview over a panel-tile Protocol, the Report tab shows above
-    /// the spine; while the window holds the model the list drawn is the
-    /// model's own (`ModelDoc::places`).
+    /// gallery or an open panel tile holds the canvas, since a tile is no
+    /// place. When a panel-tile Protocol leaves the panel view for its
+    /// workflow graph, a standalone table Grid, or a Report preview, open
+    /// places show above the spine; while the window holds the model the list
+    /// drawn is the model's own (`ModelDoc::places`).
     pub(super) fn places_shown(&self) -> bool {
         !self.front_door_is_live()
-            && (self.tiles.is_none() || matches!(self.canvas_holds, CanvasHolds::Report { .. }))
+            && (self.tiles.is_none() || !matches!(self.canvas_holds, CanvasHolds::Chart))
     }
 
     /// **Whether the window holds a table of the Protocol's own**: not on the

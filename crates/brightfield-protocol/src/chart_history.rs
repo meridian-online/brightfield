@@ -66,8 +66,7 @@ use arc::spec::{
 };
 use brightfield_spec::layout::collect_plot_nodes;
 use brightfield_spec::{
-    parse_spec, serialise_value, Component, Format, Mark, PlotNode, Spec, SpecValue,
-    ValueOrParamRef,
+    serialise_value, Component, Mark, PlotNode, Spec, SpecValue, ValueOrParamRef,
 };
 use sha2::{Digest, Sha256};
 
@@ -288,24 +287,36 @@ pub fn record_unsaved(
     let folder = file
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty());
-    let made = match folder {
-        Some(folder) if !folder.exists() => {
-            std::fs::create_dir(folder).map_err(|e| {
-                NotRecorded::new(format!(
-                    "the folder {} cannot be made: {e}",
-                    folder.display()
-                ))
-            })?;
-            Some(folder)
+    let mut made: Vec<&Path> = Vec::new();
+    if let Some(folder) = folder {
+        let mut missing = Vec::new();
+        let mut cur = Some(folder);
+        while let Some(dir) = cur {
+            if dir.as_os_str().is_empty() || dir.exists() {
+                break;
+            }
+            missing.push(dir);
+            cur = dir.parent();
         }
-        _ => None,
-    };
+        for dir in missing.into_iter().rev() {
+            if let Err(e) = std::fs::create_dir(dir) {
+                for created in made.into_iter().rev() {
+                    let _ = std::fs::remove_dir(created);
+                }
+                return Err(NotRecorded::new(format!(
+                    "the folder {} cannot be made: {e}",
+                    dir.display()
+                )));
+            }
+            made.push(dir);
+        }
+    }
     match history.record_unsaved_for_file(file, &text) {
         Ok(_) => Ok(()),
         Err(e) => {
-            if let Some(folder) = made {
-                // Only the folder made here, and only while it is empty.
-                let _ = std::fs::remove_dir(folder);
+            for created in made.into_iter().rev() {
+                // Only the folders made here, and only while each is empty.
+                let _ = std::fs::remove_dir(created);
             }
             Err(NotRecorded::new(e.to_string()))
         }
@@ -542,7 +553,10 @@ pub enum ChartChange {
     Channel {
         /// The plot's path, as `root/hconcat[0]/vconcat[1]` names it.
         plot: String,
-        /// The mark's ordinal among the plot's marks, from 0.
+        /// The mark's ordinal among the plot's data marks, from 0, excluding
+        /// any automatic countries backdrop layer (`is_countries_backdrop`); on
+        /// a map carrying that backdrop this ordinal is shifted relative to raw
+        /// YAML layer indices and `ChartEdit` mark ordinals.
         mark: usize,
         /// The channel's key, as the chart spells it (`x`).
         channel: String,
@@ -1207,15 +1221,16 @@ fn time_of(at: &str) -> Option<SystemTime> {
 #[must_use]
 pub fn changes_between(before: &str, after: &str) -> Vec<ChartChange> {
     let parsed = (
-        parse_spec(before, Format::Yaml),
-        parse_spec(after, Format::Yaml),
+        crate::chart_text::parse_for_edit(before),
+        crate::chart_text::parse_for_edit(after),
     );
     let (Ok(old), Ok(new)) = parsed else {
         return outside(before, after);
     };
     let (old, new) = (old.spec, new.spec);
     let mut changes = named_changes(&old, &new);
-    let beyond = without_channels(&old) != without_channels(&new);
+    let beyond = without_channels(&old) != without_channels(&new)
+        || backdrop_edited_outside_projection_switch(&old, &new);
     if beyond || (changes.is_empty() && before != after) {
         changes.extend(outside(before, after));
     }
@@ -1271,12 +1286,48 @@ fn named_changes(old: &Spec, new: &Spec) -> Vec<ChartChange> {
     changes
 }
 
-/// The marks among a plot's items, in order. A legend or an interactor is not
-/// one, which is how a [`ChartEdit`](brightfield_spec::edit::ChartEdit) counts
-/// a mark's ordinal.
+/// Whether any paired plot edited its countries backdrop layer directly (its
+/// fill, stroke, filter, or presence without a matching `projectionType`
+/// switch between a map and a non-map).
+fn backdrop_edited_outside_projection_switch(old: &Spec, new: &Spec) -> bool {
+    fn backdrops(plot: &PlotNode) -> Vec<&Mark> {
+        plot.items
+            .iter()
+            .filter_map(|item| match item {
+                Component::Mark(mark) if brightfield_spec::vocab::is_countries_backdrop(mark) => {
+                    Some(mark)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let new_plots = collect_plot_nodes(new);
+    for (path, old_plot) in collect_plot_nodes(old) {
+        let Some((_, new_plot)) = new_plots.iter().find(|(p, _)| *p == path) else {
+            continue;
+        };
+        let old_b = backdrops(old_plot);
+        let new_b = backdrops(new_plot);
+        if old_b == new_b {
+            continue;
+        }
+        let projection_switched =
+            old_plot.attributes.get("projectionType") != new_plot.attributes.get("projectionType");
+        let switched_presence = old_b.is_empty() != new_b.is_empty();
+        if !(switched_presence && projection_switched) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The data marks among a plot's items, in order, excluding any automatic
+/// countries backdrop layer. A legend or an interactor is not a mark.
 fn marks(plot: &PlotNode) -> impl Iterator<Item = &Mark> {
     plot.items.iter().filter_map(|item| match item {
-        Component::Mark(mark) => Some(mark),
+        Component::Mark(mark) if !brightfield_spec::vocab::is_countries_backdrop(mark) => {
+            Some(mark)
+        }
         _ => None,
     })
 }
@@ -1345,6 +1396,9 @@ fn strip(component: &mut Component) {
     match component {
         Component::Plot(plot) => {
             plot.attributes.clear();
+            plot.items.retain(|item| {
+                !matches!(item, Component::Mark(mark) if brightfield_spec::vocab::is_countries_backdrop(mark))
+            });
             for item in &mut plot.items {
                 if let Component::Mark(mark) = item {
                     mark.options.clear();
@@ -1466,6 +1520,60 @@ hconcat:
         assert_eq!(
             rewrite_log_line_file("not json", "charts/a.yaml", "charts/spread.yaml"),
             None
+        );
+    }
+
+    #[test]
+    fn editing_backdrop_style_alongside_named_change_reports_edited_outside_channels() {
+        let before = "\
+plot:
+  - mark: geo
+    data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }
+    fill: \"#7f7a7530\"
+  - mark: dot
+    data: { from: pts }
+    x: longitude
+    y: latitude
+projectionType: equirectangular
+";
+        let after_backdrop_edit = "\
+plot:
+  - mark: geo
+    data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }
+    fill: \"#cccccc\"
+  - mark: dot
+    data: { from: pts }
+    x: lon_2
+    y: latitude
+projectionType: equirectangular
+";
+        let changes = changes_between(before, after_backdrop_edit);
+        assert!(
+            changes
+                .iter()
+                .any(|c| matches!(c, ChartChange::Channel { channel, .. } if channel == "x")),
+            "expected named x channel change: {changes:?}"
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|c| matches!(c, ChartChange::EditedOutsideChannels { .. })),
+            "editing the backdrop fill must still report EditedOutsideChannels: {changes:?}"
+        );
+
+        let after_projection_switch = "\
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: income
+    y: latitude
+";
+        let switched = changes_between(before, after_projection_switch);
+        assert!(
+            !switched
+                .iter()
+                .any(|c| matches!(c, ChartChange::EditedOutsideChannels { .. })),
+            "removing the automatic backdrop alongside projectionType must not report EditedOutsideChannels: {switched:?}"
         );
     }
 }

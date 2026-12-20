@@ -71,7 +71,9 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `show-grid` | `cmd-alt-g` | 4 / 5 / 3 | ⌘⌥ and G for grid, since a bare g is the chart grammar's broadcast: shows the rows of the table or view in focus |
 | `show-chart` | `cmd-alt-c` | 4 / 5 / 3 | ⌘⌥ and C for chart, since a bare c is the chart grammar's and ⌥C the Connect tab: shows the chart that reads the table or view in focus |
 | `new-chart` | `cmd-alt-n` | 3 / 4 / 3 | ⌘⌥ and N for new, beside ⌘⌥C's Chart, since ⌘N alone is New Protocol: starts a new chart over the table or view in focus on the suggestion four-square |
+| `step-back` | `cmd-alt-z` | 4 / 5 / 4 | ⌘⌥ and Z for step back, peeling off the last uncommitted exploratory move (filter, sort, summary/kept step, or chart tweak) without stealing ⌘Z from text fields or the shelf |
 | `rename-chart` | `shift-f2` | 1 / 2 / 3 | ⇧F2, beside F2's rename of the Protocol, the rename key of Windows Explorer, VS Code and most file managers; global, since no text field reads a function key: renames the chart on the canvas, a saved chart's file and the dashboards that name it, or a new chart's name before its Save |
+| `add-chart-to-dashboard` | `cmd-shift-d` | 2 / 4 / 2 | ⇧⌘D, D for dashboard, and a browser's add of the open tabs to its bookmarks; ⌥⌘D is the Mac's show and hide of the Dock: adds the saved chart on the canvas to a dashboard the window has open, another of the Protocol's, or a new one |
 | `relate` | `cmd-alt-m` | 3 / 4 / 3 | ⌘⌥ and M for model, since ⌥M alone is the Model tab: shows the model that relates the Protocol's sources |
 | `quick-open` | `cmd-p` | 4 / 4 / 5 | ⌘P, the quick open of code editors and browsers' address bars: opens any table or view of the Protocol by its DuckDB name, from whatever holds the canvas |
 | `next-place` | `cmd-shift-]` | 3 / 4 / 5 | ⇧⌘], a browser's next tab: makes the open place below the current one current |
@@ -259,6 +261,9 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `list-files` | `ctrl-d` | 2 / 4 / 2 | `ctrl-d` = directory listing; Control avoids every bare and shifted Grid letter |
 | `generate-rows` | `ctrl-g` | 2 / 5 / 2 | `ctrl-g` = generate rows; Control avoids every bare and shifted Grid letter |
 | `manage-ddl` | `ctrl-t` | 2 / 4 / 2 | `ctrl-t` = table DDL; Control avoids every bare and shifted Grid letter |
+| `read-columnar` | `ctrl-k` | 2 / 4 / 2 | `ctrl-k` = columnar table read; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
+| `parse-xml` | `ctrl-m` | 2 / 4 / 2 | `ctrl-m` = XML markup parse; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
+| `tokenise-text` | `ctrl-l` | 2 / 4 / 2 | `ctrl-l` = lex / language tokenise; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

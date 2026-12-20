@@ -223,3 +223,36 @@ fn dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent() {
         );
     }
 }
+
+/// `dot` reads `channels:` mappings of `(label -> column)` for hover tooltips,
+/// while unreadable shapes (sequences, empty maps, or non-string values) still
+/// warn as unconsumed.
+#[test]
+fn dot_channels_mapping_stays_silent_while_unreadable_shapes_warn() {
+    let valid = unconsumed(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: lon\n    y: lat\n    \
+         channels: { name: name, city: city, country: country }\n",
+    );
+    assert!(
+        valid.is_empty(),
+        "plain string-to-string channels mapping on dot must stay silent: {valid:?}"
+    );
+
+    let seq = unconsumed(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: lon\n    y: lat\n    \
+         channels: [name]\n",
+    );
+    assert!(
+        seq.contains("dot:channels"),
+        "sequence-shaped channels on dot must warn: {seq:?}"
+    );
+
+    let non_string = unconsumed(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: lon\n    y: lat\n    \
+         channels: { name: 42 }\n",
+    );
+    assert!(
+        non_string.contains("dot:channels"),
+        "non-string channel value on dot must warn: {non_string:?}"
+    );
+}

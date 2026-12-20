@@ -11,9 +11,10 @@ use meridian_egui::{Notification, NotificationId, Severity};
 use crate::editor::EDITOR;
 use crate::overlays::{CloseAnswer, CloseQuestion};
 
+use super::save::PromoteReopen;
 use super::{
     display_name, draft_chart, CanvasHolds, LandedOpen, MeridianApp, Move, OpenRead, Overlay,
-    NO_PROTOCOL_TO_KEEP_BESIDE,
+    ProtocolsFolderThen, NO_PROTOCOL_TO_KEEP_BESIDE,
 };
 
 /// **Where the window is going when it leaves the Protocol it holds**: what the
@@ -81,6 +82,52 @@ pub enum Leaving {
     /// and extras with it.
     Landed,
 }
+
+impl Leaving {
+    /// Whether carrying out this way out switches views, tables, charts, or
+    /// nodes inside the currently open document rather than closing, quitting,
+    /// replacing, moving, or reloading the Protocol.
+    pub(super) fn is_internal_navigation(&self) -> bool {
+        matches!(
+            self,
+            Self::Focus { .. }
+                | Self::OpenChart { .. }
+                | Self::OpenReport { .. }
+                | Self::CloseDraft
+                | Self::ClosePlace(_)
+        )
+    }
+
+    /// Whether carrying out this way out replaces or leaves the currently open Protocol rather
+    /// than staying on and acting within it.
+    pub(super) fn replaces_document(&self) -> bool {
+        match self {
+            Self::Close
+            | Self::Home
+            | Self::Quit
+            | Self::Make(_)
+            | Self::MoveAll { .. }
+            | Self::Landed => true,
+            Self::Open(request) => !matches!(
+                request,
+                crate::open_queue::OpenRequest::AddSource(_)
+                    | crate::open_queue::OpenRequest::AddSources(_)
+                    | crate::open_queue::OpenRequest::AddJoined(..)
+            ),
+            Self::Move(_)
+            | Self::Reload
+            | Self::Focus { .. }
+            | Self::OpenChart { .. }
+            | Self::OpenReport { .. }
+            | Self::CloseDraft
+            | Self::ClosePlace(_) => false,
+        }
+    }
+}
+
+/// The banner that says a move inside the window was refused because Versions
+/// could not keep the unsaved work it would drop.
+const UNSAVED_NOT_KEPT_BANNER: &str = "internal-move-unsaved";
 
 /// The banner that says the window closes once the runs it started land.
 const CLOSING_AFTER_RUN_BANNER: &str = "closing-after-run";
@@ -169,10 +216,31 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// Whether the window holds a casually explored, unsaved dropped file
+    /// rather than an already-saved Protocol or saved chart/dashboard file.
+    pub(super) fn is_casual_unsaved_drop(&self) -> bool {
+        if !self.casual_file_drop {
+            return false;
+        }
+        if self.saved_chart_file().is_some()
+            || self.open_tile_path().is_some()
+            || self
+                .protocol
+                .doc
+                .model
+                .source()
+                .is_some_and(|source| source.chart_file().is_file())
+        {
+            return false;
+        }
+        true
+    }
+
     /// **Open the close question, as a close request over the unsaved mark
     /// does**, and answer whether the window is asking: `false` for a window
-    /// without the mark and for one whose close was already decided
-    /// ([`Self::allow_close`]), which a close request lets through.
+    /// without the mark, for casual exploration of an unsaved dropped file, and
+    /// for one whose close was already decided ([`Self::allow_close`]), which a
+    /// close request lets through.
     ///
     /// The question replaces whatever overlay was open; one already up is left
     /// as it is, with what it says. Public because a close request is raised
@@ -180,7 +248,10 @@ impl MeridianApp {
     /// photographs the question opens it here, the entry the request reaches
     /// ([`crate::capture::capture_png_staged`]).
     pub fn ask_before_closing(&mut self) -> bool {
-        if self.closing || !self.carries_unsaved_mark() {
+        if self.closing
+            || self.is_casual_unsaved_drop()
+            || (!self.carries_unsaved_mark() && self.staged_protocol_dir().is_none())
+        {
             return false;
         }
         self.ask(Leaving::Close);
@@ -190,14 +261,20 @@ impl MeridianApp {
     /// **Leave the Protocol this window holds for `to`, asking first when a
     /// draft is pending**: the one door every way out goes through.
     ///
-    /// Over a window that carries the unsaved mark the close question opens,
-    /// and `to` waits for its answer ([`Self::answer_close_question`]): *Save*
-    /// saves and then goes, *Close without saving* keeps the drafts as a
-    /// version and then goes, and *Keep editing* stays and drops `to`. A way
-    /// out asked for while the question is up takes the place of the one it
-    /// was asked for, so the latest choice is the one that goes; an open from
-    /// the queue is held behind the question instead, and taken after it. Without
-    /// the mark, `to` goes at once.
+    /// Internal navigation (`to.is_internal_navigation()`) keeps unsaved edits
+    /// in Versions history and moves at once without opening the close question;
+    /// if keeping in Versions fails, the move is refused with a warning banner
+    /// so edits are not dropped silently. Casual exploration of an unsaved
+    /// dropped file closes without prompting (keeping unsaved edits in Versions
+    /// when a store is available). For saved Protocols and standalone saved
+    /// charts carrying the unsaved mark, the close question opens and `to`
+    /// waits for its answer ([`Self::answer_close_question`]): *Save* saves and
+    /// then goes, *Close without saving* keeps the drafts as a version and then
+    /// goes, and *Keep editing* stays and drops `to`. A way out asked for while
+    /// the question is up takes the place of the one it was asked for, so the
+    /// latest choice is the one that goes; an open from the queue is held behind
+    /// the question instead, and taken after it. Without the mark, `to` goes at
+    /// once.
     ///
     /// Going is `Self::open_home` for Home and for the window's close, the
     /// open itself for an open, and the app's end for a quit, which waits for
@@ -274,11 +351,96 @@ impl MeridianApp {
         if matches!(to, Leaving::Home) && self.front_door_is_live() {
             return;
         }
-        if self.carries_unsaved_mark() {
+        // Internal navigation (switching tables, views, charts, dashboards,
+        // reports, or closing an open place) preserves uncommitted edits in
+        // Versions history and moves without raising a blocking Save modal. If
+        // Versions cannot keep the edits (for example, no history store or a
+        // moved Protocol folder), refuse the switch with a warning so edits are
+        // not silently dropped.
+        if to.is_internal_navigation() {
+            match to {
+                // `Focus` keeps unsaved work and drops the editor buffer inside
+                // `focus_now_internal` when the target node replaces the chart
+                // document, leaving unrun-node previews untouched and avoiding
+                // duplicate Versions entries.
+                Leaving::Focus { node, then } => {
+                    self.focus_now_internal(ctx, &node, then);
+                }
+                // `OpenReport` leaves `charts.doc` and any YAML editor buffer
+                // in place when no draft is open, and dismisses an open draft
+                // after keeping the draft's own work and an edited YAML buffer
+                // in Versions; the table's own work stays live on the chart
+                // put back.
+                Leaving::OpenReport { node } => {
+                    if self.draft_holds_work() {
+                        if let Err(why) = self.keep_unsaved_chart_and_editor() {
+                            self.put_the_canvas_back(&node);
+                            self.say_unsaved_not_kept(&why);
+                            ctx.request_repaint();
+                            return;
+                        }
+                    }
+                    self.unsaved_kept();
+                    self.go(ctx, Leaving::OpenReport { node });
+                }
+                other => {
+                    if self.has_evictable_chart_or_editor_work() {
+                        if let Err(why) = self.keep_unsaved_chart_and_editor() {
+                            self.put_back_for_refused_navigation(&other);
+                            self.say_unsaved_not_kept(&why);
+                            ctx.request_repaint();
+                            return;
+                        }
+                        self.drop_editor_buffer();
+                    }
+                    self.unsaved_kept();
+                    self.go(ctx, other);
+                }
+            }
+            return;
+        }
+        // Casual exploration on an unsaved dropped file closes without
+        // prompting on window close, quit, or going Home, while still recording
+        // uncommitted edits in Versions history when a store is available.
+        if matches!(to, Leaving::Close | Leaving::Quit | Leaving::Home)
+            && self.is_casual_unsaved_drop()
+        {
+            if self.has_unsaved_work() {
+                if let Err(why) = self.keep_unsaved() {
+                    eprintln!("could not keep casual exploratory edits in Versions: {why}");
+                }
+                self.drop_editor_buffer();
+            }
+            let staged = matches!(to, Leaving::Close | Leaving::Home)
+                .then(|| self.staged_protocol_dir())
+                .flatten();
+            self.go(ctx, to);
+            if let Some(staged) = staged {
+                self.discard_staged_dir(&staged);
+            }
+            return;
+        }
+        if self.carries_unsaved_mark()
+            || (self.staged_protocol_dir().is_some() && to.replaces_document())
+        {
             self.ask(to);
             ctx.request_repaint();
         } else {
             self.go(ctx, to);
+        }
+    }
+
+    /// Put the canvas back onto what the window holds after an internal switch
+    /// was refused because unsaved edits could not be preserved in Versions.
+    fn put_back_for_refused_navigation(&mut self, to: &Leaving) {
+        match to {
+            Leaving::Focus { node, .. } | Leaving::OpenReport { node } => {
+                self.put_the_canvas_back(node);
+            }
+            Leaving::OpenChart { chart, .. } => {
+                self.put_the_canvas_back(chart);
+            }
+            _ => {}
         }
     }
 
@@ -342,7 +504,7 @@ impl MeridianApp {
 
     /// Drop what an archive's open would say of the files handed over with it, when `to` is that
     /// open and it is not going ahead.
-    fn forget_rest_not_opened_for(&mut self, to: &Leaving) {
+    pub(super) fn forget_rest_not_opened_for(&mut self, to: &Leaving) {
         match to {
             Leaving::Open(crate::open_queue::OpenRequest::Path(asked)) => {
                 self.rest_not_opened.retain(|(dir, ..)| dir != asked);
@@ -384,12 +546,20 @@ impl MeridianApp {
         {
             self.drop_the_draft();
         }
+        let replaces = to.replaces_document();
         match to {
             // The window's close shows the door and leaves the app running, so a run the window
             // started goes on and lands as it does after Home.
             Leaving::Close | Leaving::Home => self.open_home(ctx),
             Leaving::Quit => self.close_once_runs_land(ctx),
             Leaving::Open(request) => {
+                if replaces {
+                    if let Some(staged) = self.staged_protocol_dir() {
+                        self.empty_documents();
+                        self.discard_staged_dir(&staged);
+                        self.retitle(ctx);
+                    }
+                }
                 let how = self
                     .leaving_open_how
                     .take()
@@ -397,7 +567,14 @@ impl MeridianApp {
                 self.take_open_request_how(ctx, request, how);
             }
             Leaving::Move(to) => self.move_open_protocol(ctx, &to),
-            Leaving::Make(parent) => self.make_new_protocol_in(ctx, &parent),
+            Leaving::Make(parent) => {
+                if let Some(staged) = self.staged_protocol_dir() {
+                    self.empty_documents();
+                    self.discard_staged_dir(&staged);
+                    self.retitle(ctx);
+                }
+                self.make_new_protocol_in(ctx, &parent);
+            }
             Leaving::MoveAll { from, to } => self.move_all_protocols(ctx, &from, &to, false),
             Leaving::Reload => self.reload_now(ctx),
             // A draft not saved is dropped as the window leaves it; the close
@@ -616,6 +793,9 @@ impl MeridianApp {
                 || file.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             ),
+            (None, None) if self.editable_protocol_dir().is_some() => {
+                brightfield_protocol::MANIFEST_FILENAME.to_string()
+            }
             (None, _) => "This chart".to_string(),
         };
         let tiles = self.charts.doc.tile_names();
@@ -657,6 +837,9 @@ impl MeridianApp {
             if target.is_none() && self.model_draft_unsaved() {
                 file = crate::discovery::MODEL_FILE.to_string();
             }
+        }
+        if self.staged_protocol_dir().is_some() {
+            edits.push("Not saved to a Protocols folder yet".to_string());
         }
         let protocol = self.open_protocol_dir().map_or_else(
             || match self.protocol.doc.model.protocol.as_str() {
@@ -750,7 +933,13 @@ impl MeridianApp {
                 let told = self.close_question().is_some_and(|q| q.not_kept.is_some());
                 // The loss is chosen for the quit it answers, and for nothing else.
                 self.unkept_accepted = told && matches!(self.leaving, Some(Leaving::Quit));
-                let kept = if told { Ok(()) } else { self.keep_unsaved() };
+                let discarding_staged = self.staged_protocol_dir().is_some()
+                    && self.leaving.as_ref().is_none_or(Leaving::replaces_document);
+                let kept = if told || discarding_staged {
+                    Ok(())
+                } else {
+                    self.keep_unsaved()
+                };
                 match kept {
                     Ok(()) => {
                         self.put_the_question_down();
@@ -774,20 +963,22 @@ impl MeridianApp {
                 }
             }
             CloseAnswer::SaveAndClose => {
+                if self.staged_protocol_dir().is_some() && self.protocols_folder_ask.is_some() {
+                    self.raise_protocols_folder_waiting();
+                    ctx.request_repaint();
+                    return;
+                }
                 self.put_the_question_down();
                 let to = self.leaving.take().unwrap_or(Leaving::Close);
-                if self.save_for_close(ctx) {
-                    self.go(ctx, to);
-                } else {
-                    // The save failed, so the way out is dropped, as Keep editing drops it.
-                    self.forget_rest_not_opened_for(&to);
-                    if let Leaving::MoveAll { from, .. } = &to {
-                        self.say_protocols_stayed(
-                            from,
-                            "The Protocol open could not be saved, so no Protocol was moved.",
-                        );
-                    }
+                if self.staged_protocol_dir().is_some()
+                    && self.hold_for_protocols_folder(
+                        ctx,
+                        ProtocolsFolderThen::SaveAndLeave(to.clone()),
+                    )
+                {
+                    return;
                 }
+                self.finish_save_and_leave(ctx, to);
             }
         }
         ctx.request_repaint();
@@ -816,6 +1007,37 @@ impl MeridianApp {
         }
     }
 
+    /// Whether the chart document or YAML editor holds uncommitted work that an
+    /// internal view/table/panel/model transition would evict (excluding the
+    /// model pane's own draft, which stays intact in `self.model`).
+    pub(super) fn has_evictable_chart_or_editor_work(&self) -> bool {
+        self.charts.doc.has_unsaved_work() || self.editor_unsaved()
+    }
+
+    /// **Say that a move inside the window was refused** because Versions
+    /// could not keep the unsaved work it would drop, `why` being the store's
+    /// reason: the one banner switching views, leaving a draft and New chart
+    /// raise.
+    pub(super) fn say_unsaved_not_kept(&mut self, why: &str) {
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(UNSAVED_NOT_KEPT_BANNER),
+                Severity::Warning,
+                "Could not keep unsaved edits in Versions",
+            )
+            .body(format!(
+                "{why} Save with Cmd+S or Step back before switching."
+            )),
+        );
+    }
+
+    /// Take down [`Self::say_unsaved_not_kept`]'s banner, once a move it
+    /// refused has gone through.
+    pub(super) fn unsaved_kept(&mut self) {
+        self.notifications
+            .dismiss(NotificationId::new(UNSAVED_NOT_KEPT_BANNER));
+    }
+
     /// Keep the chart as a Save would write it as a version of its chart file,
     /// writing no file: the first half of a close without saving.
     ///
@@ -824,12 +1046,32 @@ impl MeridianApp {
     /// Why it could not be kept: a window with no Protocol to keep the
     /// chart's versions beside, and [`crate::app::ChartDoc::keep_unsaved_at`]'s.
     pub(super) fn keep_unsaved(&mut self) -> Result<(), String> {
-        self.keep_editor_buffer()?;
-        self.keep_model_draft()?;
+        self.keep_unsaved_inner(true)
+    }
+
+    /// Keep uncommitted chart and YAML-editor edits in Versions without
+    /// touching the model pane's own draft, for internal transitions that leave
+    /// `self.model` intact.
+    pub(super) fn keep_unsaved_chart_and_editor(&mut self) -> Result<(), String> {
+        self.keep_unsaved_inner(false)
+    }
+
+    fn keep_unsaved_inner(&mut self, include_model: bool) -> Result<(), String> {
+        // Attempt each unsaved surface so a failure on one (for example, an
+        // editor buffer) does not skip keeping the others in Versions.
+        let mut first_err: Option<String> = None;
+        if let Err(err) = self.keep_editor_buffer() {
+            first_err.get_or_insert(err);
+        }
+        if include_model {
+            if let Err(err) = self.keep_model_draft() {
+                first_err.get_or_insert(err);
+            }
+        }
         // A column kept while its page loaded is one of the edits kept.
         self.charts.doc.settle_shelf_keep();
         if !self.charts.doc.has_unsaved_work() {
-            return Ok(());
+            return first_err.map_or(Ok(()), Err);
         }
         // A Protocol's panel open from its tile is kept as a version of its
         // own file, the file its Save records versions against.
@@ -839,30 +1081,55 @@ impl MeridianApp {
                 .doc
                 .keep_unsaved_at(&file, self.history.as_ref());
             self.charts.doc.versions_mut().invalidate();
-            return kept;
-        }
-        let own_file_alone = self.chart_has_its_own_file() && !self.charts.doc.has_protocol_work();
-        if !own_file_alone {
-            if let Some(why) = self.moved_save_refusal() {
-                return Err(why);
+            if let Err(err) = kept {
+                first_err.get_or_insert(err);
             }
+            return first_err.map_or(Ok(()), Err);
         }
-        let Some(source) = self.protocol.doc.model.source() else {
-            return Err(NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
+        let file = if let Some(source) = self.protocol.doc.model.source() {
+            // A draft is kept as a version of the file its Save would write, a
+            // saved chart as one of its own file, and edits over a moved table
+            // under that table's own dashboard companion path so they never
+            // collide with the opened table's chart history or trap navigation.
+            self.draft_target()
+                .or_else(|| self.saved_chart_file())
+                .unwrap_or_else(|| {
+                    if let Some(moved) = self.moved.as_ref() {
+                        let label = self
+                            .protocol
+                            .doc
+                            .model
+                            .tabular_label_of(&moved.node)
+                            .or_else(|| self.protocol.doc.model.label_of(&moved.node))
+                            .unwrap_or(&moved.node);
+                        brightfield_model::panel_capture::table_dashboard_file(&source.dir, label)
+                    } else {
+                        source.chart_file()
+                    }
+                })
+        } else if let Some(dir) = self.editable_protocol_dir() {
+            // Never key unsaved pending steps against `arcform.yaml`: a
+            // comment-only version recorded under the manifest path would count
+            // against the manifest's retention bound and overwrite
+            // `arcform.yaml` if restored. Key them under a dedicated
+            // non-manifest companion path in the Protocol folder instead.
+            self.draft_target()
+                .or_else(|| self.saved_chart_file())
+                .unwrap_or_else(|| dir.join(".brightfield-unsaved-steps.yaml"))
+        } else {
+            first_err.get_or_insert_with(|| NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
+            return first_err.map_or(Ok(()), Err);
         };
-        // A draft is kept as a version of the file its Save would write, and a
-        // saved chart as one of its own file.
-        let file = self
-            .draft_target()
-            .or_else(|| self.saved_chart_file())
-            .unwrap_or_else(|| source.chart_file());
         let kept = self
             .charts
             .doc
             .keep_unsaved_at(&file, self.history.as_ref());
         // A version may have been recorded; the panel reads the store again.
         self.charts.doc.versions_mut().invalidate();
-        kept
+        if let Err(err) = kept {
+            first_err.get_or_insert(err);
+        }
+        first_err.map_or(Ok(()), Err)
     }
 
     /// Keep the YAML editor's unsaved buffer as a version of the file it
@@ -906,8 +1173,41 @@ impl MeridianApp {
             );
         }
         self.node_preview.clear_landed();
+        let staged = self.staged_protocol_dir();
+        if staged.is_some() {
+            self.empty_documents();
+        }
+        if let Some(dir) = staged {
+            self.discard_staged_dir(&dir);
+        }
+        self.cleanup_abandoned_staged_dirs();
         self.allow_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Complete `CloseAnswer::SaveAndClose` after any deferred Protocols-folder grant finishes:
+    /// skip reopening a promoted staged Protocol when the destination replaces or leaves the
+    /// document, and reopen it synchronously when the destination acts on the same Protocol so
+    /// worker opens cannot empty the window under `AddSource`, `Focus`, `OpenChart`, `OpenReport`,
+    /// `Move`, `Reload`, `CloseDraft`, or `ClosePlace`.
+    pub(super) fn finish_save_and_leave(&mut self, ctx: &egui::Context, to: Leaving) {
+        let reopen_promoted = if to.replaces_document() {
+            PromoteReopen::None
+        } else {
+            PromoteReopen::Sync
+        };
+        if self.save_for_close_with_reopen(ctx, reopen_promoted) {
+            self.go(ctx, to);
+        } else {
+            // The save failed, so the way out is dropped, as Keep editing drops it.
+            self.forget_rest_not_opened_for(&to);
+            if let Leaving::MoveAll { from, .. } = &to {
+                self.say_protocols_stayed(
+                    from,
+                    "The Protocol open could not be saved, so no Protocol was moved.",
+                );
+            }
+        }
     }
 
     /// Save for the close question, answering whether the chart is written.
@@ -918,17 +1218,21 @@ impl MeridianApp {
     /// where the Save verb writes no file and this cannot write one either;
     /// that window says so in the chart banner rather than closing over an
     /// edit it did not keep.
-    fn save_for_close(&mut self, ctx: &egui::Context) -> bool {
+    fn save_for_close_with_reopen(
+        &mut self,
+        ctx: &egui::Context,
+        reopen_promoted: PromoteReopen,
+    ) -> bool {
         // The YAML editor's buffer first, as Cmd+S saves it; a window whose
         // only unsaved work was the buffer has nothing left to write. The model pane's draft is
         // settled with it.
         if !self.save_editor_buffer() || !self.save_model_draft(ctx) {
             return false;
         }
-        if !self.has_unsaved_work() {
+        if !self.has_unsaved_work() && self.staged_protocol_dir().is_none() {
             return true;
         }
-        match self.save_protocol(ctx) {
+        match self.save_protocol_with_reopen(ctx, reopen_promoted) {
             Some(Ok(_)) => !self.has_unsaved_work(),
             Some(Err(_)) => false,
             None => {
@@ -973,7 +1277,7 @@ impl MeridianApp {
     /// Put a fresh YAML editor in the old one's place, which drops its
     /// buffer: what a close without saving does to the buffer once it is kept,
     /// when the window then holds something else.
-    fn drop_editor_buffer(&mut self) {
+    pub(super) fn drop_editor_buffer(&mut self) {
         if let Some(editor) = self.charts.items.get_mut(&PaneKey::new(EDITOR)) {
             *editor = Box::new(crate::editor::EditorPane::new());
         }

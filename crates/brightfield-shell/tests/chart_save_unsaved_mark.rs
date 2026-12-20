@@ -1,23 +1,27 @@
-//! **A tile's scale or normalise switch marks the window title unsaved.**
+//! **A tile's scale switch marks the window title unsaved; the view-only
+//! `count · share` normalise toggle leaves it clean.**
 //!
-//! A switch rewrites the live spec and rebuilds the page from it, and the
-//! file on disk keeps the spec it had. The window says so by appending
-//! [`UNSAVED_MARK`] to [`MeridianApp::title`], and the assertions here read
-//! that title: the sentence a reader sees, rather than the flag behind it.
+//! A scale switch rewrites the live spec, records a pending edit, and rebuilds
+//! the page while the file on disk keeps the spec it had. The window says so
+//! by appending [`UNSAVED_MARK`] to [`MeridianApp::title`], and the assertions
+//! here read that title: the sentence a reader sees, rather than the flag
+//! behind it. The `count · share` normalise toggle is a view-only interaction
+//! toggle that updates the rendered view without recording an unsaved edit.
 //!
 //! # What is covered and what is not
 //!
-//! Covered: the two switches marking the title, through the real gesture and
-//! through the document's own entry point; a refused switch leaving it
-//! unmarked, on both refusals that leave the previous page standing; a file
-//! opened, a brush swept, a focus moved and a pick of the state already showing
-//! leaving it unmarked; and a second file opened after an edit starting clean.
-//! Not covered: Save clearing the mark, which `tests/chart_save_writes_chart.rs`
-//! holds.
+//! Covered: the scale switch marking the title, through the real gesture and
+//! through the document's own entry point; the view-only normalise toggle
+//! changing the displayed reading while leaving the title unmarked; a refused
+//! switch leaving it unmarked, on both refusals that leave the previous page
+//! standing; a file opened, a brush swept, a focus moved and a pick of the
+//! state already showing leaving it unmarked; and a second file opened after
+//! an edit starting clean. Not covered: Save clearing the mark, which
+//! `tests/chart_save_writes_chart.rs` holds.
 
 use crate::support::harness::housing;
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::{GridLayout, CHART};
+use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
 use brightfield_shell::editor::EDITOR;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
@@ -170,32 +174,6 @@ impl Live {
         ]);
     }
 
-    /// Put the grid in its columns layout, the one where each histogram tile
-    /// is on screen with its switch — untransposed the tiles are composed
-    /// outside the hero pane's clip and a click has nothing to land on. See
-    /// `Live::transpose` in `tests/tile_scale_switch.rs`.
-    fn transpose(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Charts)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(
-            self.app.grid_layout(),
-            GridLayout::Charts,
-            "the click at {at:?} did not throw the switch"
-        );
-    }
-
     /// Throw the scale switch on `column`'s tile to `kind`.
     fn switch_to(&mut self, column: &str, kind: ScaleType) {
         let drawn = self.app.chart_doc().scale_switches.clone();
@@ -265,13 +243,7 @@ impl Live {
 
     /// The plot the tile for `column` draws on.
     fn plot_of(&self, column: &str) -> usize {
-        self.app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .plot
+        crate::support::harness::tile_plot(self.app.chart_doc(), column)
     }
 }
 
@@ -339,7 +311,10 @@ fn throwing_a_switch_re_titles_the_os_window() {
 /// control calls, and it takes the axis.
 #[test]
 fn a_y_scale_write_marks_the_title() {
-    let mut live = Live::open(housing_boot());
+    // `population` is the hero of a table with no coordinates, and the one
+    // histogram the dashboard composes.
+    let (dir, boot) = no_coord_housing_boot("y-scale-marks");
+    let mut live = Live::open(boot);
     live.settle();
     live.show_chart();
     let before = clean_title(&live);
@@ -356,13 +331,14 @@ fn a_y_scale_write_marks_the_title() {
         live.app.chart_doc().chart_fault()
     );
     assert_eq!(live.app.title(), marked(&before));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **AC2.** Throwing the normalise control marks the title the same way. The
-/// fixture is authored with the offset on, so a click on the reading already
-/// showing leaves the title alone and the click that turns it off marks it.
+/// **AC2.** Throwing the `count · share` normalise control is a view-only
+/// interaction toggle: it updates the rendered stack offset without marking
+/// the window title unsaved or recording pending edits.
 #[test]
-fn throwing_the_normalise_control_marks_the_title() {
+fn throwing_the_normalise_control_leaves_the_title_unmarked() {
     let mut live = Live::open(grouped_boot());
     live.settle();
     let before = clean_title(&live);
@@ -375,11 +351,31 @@ fn throwing_the_normalise_control_marks_the_title() {
     );
 
     live.normalise_to(StackOffset::None);
-
+    assert_eq!(
+        live.app.chart_doc().normalise_switches[0].active,
+        StackOffset::None,
+        "clicking count must switch the displayed reading to count"
+    );
     assert_eq!(
         live.app.title(),
-        marked(&before),
-        "the normalise control changed the chart and the title says nothing"
+        before,
+        "toggling count · share must not mark a view-only toggle as an unsaved edit"
+    );
+    assert!(
+        !live.app.chart_doc().has_unsaved_work(),
+        "toggling count · share must not record unsaved work"
+    );
+
+    live.normalise_to(StackOffset::Normalize);
+    assert_eq!(
+        live.app.chart_doc().normalise_switches[0].active,
+        StackOffset::Normalize,
+        "clicking share must switch the displayed reading back to share"
+    );
+    assert_eq!(
+        live.app.title(),
+        before,
+        "toggling back to share must keep the title unmarked"
     );
 }
 
@@ -449,13 +445,14 @@ fn a_switch_the_chart_refuses_leaves_the_title_unmarked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **AC4.** A file opened with no chart change, a brush swept on a tile, and
+/// A file opened with no chart change, a brush swept on its hero, and
 /// focus moved between panes each leave the title unmarked.
 #[test]
 fn opening_brushing_and_moving_focus_leave_the_title_unmarked() {
-    let mut live = Live::open(housing_boot());
+    let (dir, boot) = no_coord_housing_boot("brush-unmarked");
+    let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
+    live.show_chart();
     let before = clean_title(&live);
 
     let plot = live
@@ -490,6 +487,7 @@ fn opening_brushing_and_moving_focus_leave_the_title_unmarked() {
         before,
         "moving focus to the chart pane marked the title"
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// **A write of the value the spec already holds is not an edit.** The switch

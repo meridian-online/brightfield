@@ -12,12 +12,25 @@ use meridian_egui::{Severity, Toast};
 
 use super::{declared_sentence, MeridianApp, Overlay, COPY_CHART_PICTURE};
 
+/// How many frames a save dialog waits after the frame its verb ran in.
+///
+/// The dialog blocks the window until it is answered, so whatever the screen
+/// showed when it was raised stays there behind it. The Share menu that asked
+/// for it closes in the frame its row is picked, but that frame was drawn with
+/// the menu open; the next frame is drawn without it, and is on the screen
+/// only once the frame after it begins. Two frames, then, and the dialog opens
+/// over a window that no longer shows the menu.
+pub(super) const SAVE_DIALOG_WAIT_FRAMES: u8 = 2;
+
 /// A picture the export verb drew, held for the save dialog that runs after
 /// the frame: the pixels, the folder the dialog opens in and the name it offers.
 pub(super) struct PictureToSave {
     pub(super) image: image::RgbaImage,
     pub(super) dir: Option<PathBuf>,
     pub(super) stem: String,
+    /// Frames still to draw before the dialog opens
+    /// ([`SAVE_DIALOG_WAIT_FRAMES`]).
+    pub(super) wait: u8,
 }
 
 /// A table's rows a save verb asked for, held for the save dialog that runs
@@ -29,6 +42,9 @@ pub(super) struct RowsToSave {
     pub(super) format: crate::export::DataFormat,
     pub(super) dir: Option<PathBuf>,
     pub(super) file_name: String,
+    /// Frames still to draw before the dialog opens
+    /// ([`SAVE_DIALOG_WAIT_FRAMES`]).
+    pub(super) wait: u8,
 }
 
 /// A bound report PDF export waiting for the save dialog that runs after the frame.
@@ -445,7 +461,9 @@ impl MeridianApp {
     /// Where an exported picture is offered and under what name: a panel open
     /// from its tile goes to its Protocol's `exports/` under the panel's name, as
     /// `brightfield export png` writes it; a data file's Protocol to its
-    /// `exports/` under the chart's title; a chart spec beside the spec under its
+    /// `exports/` under the chart's own name (a draft's, or its saved file's),
+    /// or under its title when the canvas holds the table's generated
+    /// dashboard; a chart spec beside the spec under its
     /// name. A chart with no file behind it offers its title and no folder.
     fn picture_destination(&self, plot: usize) -> (Option<PathBuf>, String) {
         let composed = &self.charts.doc.composed;
@@ -462,7 +480,10 @@ impl MeridianApp {
                 stem_of(&file),
             )
         } else if let Some(source) = self.protocol.doc.model.source() {
-            (Some(crate::chart_picture::exports_dir(&source.dir)), title)
+            // The chart's own name, as Rename chart shows it, before its
+            // heading: an untitled chart would otherwise be offered as `chart`.
+            let base = self.chart_name_on_canvas().unwrap_or(title);
+            (Some(crate::chart_picture::exports_dir(&source.dir)), base)
         } else if let Some(spec) = self.charts.doc.spec_path.as_deref() {
             (spec.parent().map(Path::to_path_buf), stem_of(spec))
         } else {
@@ -504,7 +525,12 @@ impl MeridianApp {
             if let Some(into) = self.exports_dir.clone() {
                 self.save_picture(ctx, &image, &into.join(format!("{stem}.png")));
             } else {
-                self.picture_to_save = Some(PictureToSave { image, dir, stem });
+                self.picture_to_save = Some(PictureToSave {
+                    image,
+                    dir,
+                    stem,
+                    wait: SAVE_DIALOG_WAIT_FRAMES,
+                });
             }
         }
         ctx.request_repaint();
@@ -595,6 +621,7 @@ impl MeridianApp {
                 format,
                 dir: Some(crate::chart_picture::exports_dir(&dir)),
                 file_name,
+                wait: SAVE_DIALOG_WAIT_FRAMES,
             });
         }
         ctx.request_repaint();
@@ -617,7 +644,17 @@ impl MeridianApp {
             self.say_if_the_folder_is_gone(ctx);
             return;
         }
-        let written = crate::export::export_table(db, table, format, path);
+        let protocol_dir = self
+            .protocol
+            .doc
+            .model
+            .source()
+            .map(|s| s.dir.as_path())
+            .or_else(|| self.protocol.doc.model.manifest_dir());
+        let written = match protocol_dir {
+            Some(dir) => crate::export::export_table_in(dir, db, table, format, path),
+            None => crate::export::export_table(db, table, format, path),
+        };
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),

@@ -977,6 +977,101 @@ fn a_trusted_hand_written_protocol_takes_a_new_step_through_arc() {
     );
 }
 
+/// **A click on a hand-written step's row in the spine opens its table's grid,
+/// and the Editor shows the file the step's `sql:` names.** Opened from its
+/// folder, run and trusted, the Protocol carries a generated record that lists
+/// only steps arc recorded from a grid, so the author's own step is read from
+/// its file.
+#[test]
+fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
+    let (_held, _root) = isolate("hand_written_step_row_sql");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    let row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "create_orders")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "no step row for create_orders: {:?}",
+                spine_step_names(&win)
+            )
+        });
+    assert!(row.control, "the step row does not answer a click");
+    // A step that makes no node of its own, as this upsert into the table the
+    // step before it created, has nothing for a click to select.
+    let upsert = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "upsert_orders")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "no step row for upsert_orders: {:?}",
+                spine_step_names(&win)
+            )
+        });
+    assert!(
+        !upsert.control,
+        "a step row with nothing to select is drawn as a control"
+    );
+    win.click(row.rect.center());
+    win.settle();
+    assert_eq!(
+        win.held_table().as_deref(),
+        Some("orders"),
+        "the click did not hold the table the step makes"
+    );
+    let want = std::fs::read_to_string(dir.path().join("models/create_orders.sql"))
+        .expect("the step's file reads");
+    assert_eq!(
+        win.app.chart_doc().step_sql(),
+        Some(&("create_orders".to_string(), want)),
+        "the Editor is not given the hand-written step's SQL"
+    );
+}
+
+/// **A click on a step's row does not select the next step's input.** In
+/// `two_creators`, the graph gives `load_orders` no node, since the later
+/// `replace_orders` is the table's creator, and the row under it is the file
+/// `replace_orders` reads. The step row is no control, and a click on it
+/// leaves the selection where it was rather than putting it on that file.
+#[test]
+fn a_step_rows_click_never_selects_the_next_steps_input() {
+    let (_held, _root) = isolate("step_row_next_input");
+    let dir = hand_written::fixture("two_creators");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    let rows = win.app.spine_rows().to_vec();
+    let row = rows
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "load_orders")
+        .cloned()
+        .unwrap_or_else(|| panic!("no step row for load_orders: {:?}", spine_step_names(&win)));
+    assert!(
+        !row.control,
+        "a step that makes nothing of its own is drawn as a control"
+    );
+    let before = win.app.protocol_model().selected().cloned();
+    win.click(row.rect.center());
+    win.settle();
+    let after = win.app.protocol_model().selected().cloned();
+    assert_eq!(
+        after, before,
+        "a click on load_orders moved the selection, to {after:?}"
+    );
+}
+
 #[test]
 fn an_untrusted_hand_written_protocol_records_nothing() {
     let (_held, _root) = isolate("an_untrusted_records_nothing");
@@ -1178,6 +1273,10 @@ fn a_held_table_offers_no_column_format() {
     win.show_grid_of("orders");
     assert_eq!(win.held_table().as_deref(), Some("orders"));
     win.app.chart_doc_mut().select_column("amount");
+    // The format drop-down is the Inspector tab's; a grid opens the rail on
+    // Columns, where no drop-down draws whatever the table.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         win.app
@@ -1185,6 +1284,14 @@ fn a_held_table_offers_no_column_format() {
             .selected_column()
             .is_some_and(|c| c.column == "amount"),
         "amount is selected"
+    );
+    assert!(
+        win.app
+            .inspector_sections()
+            .iter()
+            .any(|(section, _)| *section == brightfield_shell::inspector::Section::Column),
+        "the Inspector drew the column's section: {:?}",
+        win.app.inspector_sections()
     );
     assert_eq!(win.app.inspector_format().get(), None);
 }

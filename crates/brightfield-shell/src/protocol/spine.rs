@@ -133,6 +133,9 @@ pub enum SpineRole {
     /// The heading the sources with no join are listed under, after the model
     /// step.
     Unjoined,
+    /// A pending draft step for an unrecorded grid-footer `where` or `order by`
+    /// transformation waiting to be saved with `⌘S`.
+    Pending,
 }
 
 /// **The joins a Protocol's model makes between its tables**: what the spine
@@ -231,6 +234,9 @@ pub struct SpineRow {
     /// What the row's thing produced: a table's row count, or how many tables
     /// a step that ran made. `None` on a row whose thing a run has not measured.
     pub output: Option<String>,
+    /// Measured row count on an asset row when known (used to surface failed-rows
+    /// quarantine cues without parsing [`Self::output`]).
+    pub row_count: Option<u64>,
     /// When the step ran within the run and how long it took, on a step row
     /// whose record measured it.
     pub timing: Option<Timing>,
@@ -298,6 +304,7 @@ impl SpineRow {
             struck: row.struck,
             state: None,
             output: None,
+            row_count: None,
             timing: None,
             fold: None,
             lanes: Lanes::default(),
@@ -426,6 +433,92 @@ struct SpineUnit {
     at: usize,
     /// The rows, in the order the spine lists them.
     rows: Vec<SpineRow>,
+}
+
+/// Build a pending draft [`SpineRow`] for an unrecorded grid-footer filter or
+/// sort, carrying its tooltip in `marks` and `unsaved` as its trailing output.
+pub(crate) fn pending_step_row(pending: &crate::spine::PendingSpineStep) -> SpineRow {
+    let mut row = SpineRow::plain(PlainSpineRow {
+        label: pending.label().to_string(),
+        kind: format!("pending \u{b7} {}", pending.summary),
+        depth: 0,
+        marker: SpineMarker::Unrecorded,
+        role: SpineRole::Pending,
+        selected: false,
+        id: None,
+        view: None,
+        struck: false,
+    });
+    row.shown = Some(pending.summary.clone());
+    row.output = Some("unsaved".to_string());
+    row.marks = vec![pending.tooltip()];
+    row
+}
+
+/// Splice a [`SpineRole::Pending`] draft row into `spine` immediately beneath
+/// `pending.parent_table`'s unit (after its asset row, any view rows, and any
+/// earlier pending rows), inheriting that table's gutter lane so a dashed
+/// connector leads into it, and shifting any downstream `join_curves` row
+/// indices to stay aligned.
+pub(crate) fn with_pending_step(
+    mut spine: Spine,
+    pending: &crate::spine::PendingSpineStep,
+) -> Spine {
+    let mut row = pending_step_row(pending);
+    let parent_idx = spine.rows.iter().position(|r| {
+        r.role == SpineRole::Asset && r.label.eq_ignore_ascii_case(&pending.parent_table)
+    });
+    let insert_at = if let Some(idx) = parent_idx {
+        let parent_lane = spine.rows[idx].lanes.node.unwrap_or(0);
+        row.lanes.node = Some(parent_lane);
+        row.lanes.from_above.push(parent_lane);
+        let mut after = idx + 1;
+        while after < spine.rows.len()
+            && matches!(spine.rows[after].role, SpineRole::View | SpineRole::Pending)
+        {
+            if !spine.rows[after].lanes.through.contains(&parent_lane) {
+                spine.rows[after].lanes.through.push(parent_lane);
+            }
+            after += 1;
+        }
+        after
+    } else {
+        row.lanes.node = Some(0);
+        row.lanes.from_above.push(0);
+        spine.rows.len()
+    };
+    if let Some(next_row) = spine.rows.get(insert_at) {
+        let through: BTreeSet<u8> = next_row
+            .lanes
+            .through
+            .iter()
+            .chain(&next_row.lanes.from_above)
+            .copied()
+            .collect();
+        row.lanes.through = through.into_iter().collect();
+    }
+    spine.rows.insert(insert_at, row);
+    for (from, to) in &mut spine.join_curves {
+        if *from >= insert_at {
+            *from += 1;
+        }
+        if *to >= insert_at {
+            *to += 1;
+        }
+    }
+    spine
+}
+
+/// Splice the listed pending exploratory draft steps into `spine` in
+/// chronological order.
+pub(crate) fn with_pending_steps(
+    mut spine: Spine,
+    pending: &[crate::spine::PendingSpineStep],
+) -> Spine {
+    for step in pending {
+        spine = with_pending_step(spine, step);
+    }
+    spine
 }
 
 /// The model step's row: the joins the model makes, counted.
@@ -771,31 +864,6 @@ impl ProtocolModel {
         out
     }
 
-    /// The column rows the outline lists beneath the spine — the outline's rows
-    /// with the assets taken out, because the spine above already lists those.
-    ///
-    /// Filtered out of [`ProtocolModel::outline`] rather than derived beside it:
-    /// two derivations of one list is how the rail and the render proof would
-    /// come to disagree about which columns a table has.
-    #[must_use]
-    pub fn column_rows(&self) -> Vec<OutlineRow> {
-        // While the grid previews a step, the rows are that step's columns
-        // and not the held table's, which the outline lists under its own row.
-        let previewed = self
-            .previewed_columns
-            .as_ref()
-            .map(|(node, _)| column_row_id(node, ""));
-        self.outline()
-            .into_iter()
-            .filter(|row| row.depth > 0)
-            .filter(|row| {
-                previewed
-                    .as_ref()
-                    .is_none_or(|prefix| row.id.starts_with(prefix.as_str()))
-            })
-            .collect()
-    }
-
     /// **The spine**: the Protocol as an ordered list of what it reads, what it
     /// does to it, and what that makes.
     ///
@@ -819,9 +887,8 @@ impl ProtocolModel {
     /// whose click the next frame's reconciliation takes back.
     ///
     /// For Protocols not opened through arc's reading, the order is the
-    /// outline's topological order and is not re-derived here, for the reason
-    /// [`ProtocolModel::column_rows`] is a filter: the rail, the canvas and the
-    /// render proof read one topological order. A Protocol opened through
+    /// outline's topological order and is not re-derived here: the rail, the
+    /// canvas and the render proof read one topological order. A Protocol opened through
     /// [`super::load_protocol_through_arc`] instead orders units by manifest step
     /// index so steps with no data declaration, in-place changes, and shared
     /// targets stay in the Protocol's run order. A Protocol whose model joins
@@ -909,6 +976,12 @@ impl ProtocolModel {
                 .filter(|id| !self.graph_collapsed.nodes.contains_key(id)),
         );
         std::borrow::Cow::Owned(collapse_families_except(&self.graph_full, &open))
+    }
+
+    /// Replace the cached join quality warning marks shown on committed join
+    /// Spine rows.
+    pub fn set_join_warnings(&mut self, warnings: BTreeMap<StepId, String>) {
+        self.join_warnings = warnings;
     }
 
     /// The families the spine lists unfolded, by their tiles' ids.
@@ -1025,6 +1098,11 @@ impl ProtocolModel {
             .get(step)
             .map(|marks| marks.iter().map(StepMark::words).collect())
             .unwrap_or_default();
+        if let Some(warning) = self.join_warnings.get(step) {
+            if !step_row.marks.contains(warning) {
+                step_row.marks.push(warning.clone());
+            }
+        }
         // A step named as the table it makes is drawn by its kind, so the two
         // rows do not read as one name listed twice.
         let names_its_table = graph
@@ -1159,14 +1237,12 @@ impl ProtocolModel {
                     asset_row.marks.push(issue.clone());
                 }
             } else {
-                asset_row.output = match typed {
-                    Some(typed_rows) => typed_rows.map(rows_output),
-                    None => self
-                        .assets
-                        .get(&row.id)
-                        .and_then(|meta| meta.row_count)
-                        .map(rows_output),
+                let rows_measured = match typed {
+                    Some(typed_rows) => *typed_rows,
+                    None => self.assets.get(&row.id).and_then(|meta| meta.row_count),
                 };
+                asset_row.row_count = rows_measured;
+                asset_row.output = rows_measured.map(rows_output);
             }
             if row.kind == AssetKind::Family {
                 asset_row.fold = Some(SpineFold {
@@ -1199,10 +1275,12 @@ impl ProtocolModel {
                 rows,
             });
         }
-        // On a Protocol opened through arc's reading, every non-gate step appears
-        // in the spine in manifest run order, including steps that change an
-        // existing asset (upsert/update) or earlier creators of a shared asset
-        // that own no asset node of their own.
+        // On a Protocol opened through arc's reading, manifest steps (including
+        // write-nothing and gate steps such as `finetype_validate`, steps that
+        // change an existing asset via upsert/update, and earlier creators of a
+        // shared asset that own no asset node of their own) appear in the spine
+        // in manifest run order
+        // (`write_nothing_operator_step_overlays_step_only_row_without_bogus_table_node`).
         if self.reading.is_some() {
             let family_nodes: BTreeSet<&AssetId> = graph
                 .nodes
@@ -1211,10 +1289,7 @@ impl ProtocolModel {
                 .map(|(id, _)| id)
                 .collect();
             for seam in graph.seams.values() {
-                if seam.gate
-                    || listed_steps.contains(&seam.step)
-                    || family_nodes.contains(&seam.step)
-                {
+                if listed_steps.contains(&seam.step) || family_nodes.contains(&seam.step) {
                     continue;
                 }
                 let status = self
@@ -1279,19 +1354,25 @@ impl ProtocolModel {
             indexed.sort_by_key(|(pos, unit)| unit_key(unit, *pos));
             units = indexed.into_iter().map(|(_, unit)| unit).collect();
         } else {
-            // A `check:` step makes no table, so it is not among the outline's
-            // asset rows; list it as a step-only row in manifest order so the
-            // spine shows kept and recorded checks on a data-file Protocol too.
-            let mut checks: Vec<_> = graph
+            // A `check:` step or a write-nothing `op:` step (such as
+            // `finetype_validate`) makes no asset node, so it is not among the
+            // outline's asset rows; list it as a step-only row in manifest
+            // order so the spine shows kept and recorded checks and operator
+            // steps on a data-file Protocol too (without altering offline
+            // manifest baselines where `self.source` is absent and nothing is
+            // typed).
+            let mut step_only: Vec<_> = graph
                 .seams
                 .values()
                 .filter(|seam| {
-                    matches!(seam.kind, SeamKind::Check { .. })
-                        && !listed_steps.contains(&seam.step)
+                    !listed_steps.contains(&seam.step)
+                        && (matches!(seam.kind, SeamKind::Check { .. })
+                            || (matches!(seam.kind, SeamKind::Op { .. })
+                                && (self.typed.contains_key(&seam.step) || self.source.is_some())))
                 })
                 .collect();
-            checks.sort_by_key(|seam| seam.index);
-            for seam in checks {
+            step_only.sort_by_key(|seam| seam.index);
+            for seam in step_only {
                 let status = self
                     .statuses
                     .get(&seam.step)
@@ -1364,32 +1445,6 @@ impl ProtocolModel {
     pub fn spine_caption(&self) -> String {
         caption(&["SPINE", &counted(self.step_count(), "step")])
     }
-
-    /// The outline's caption: how many columns stand beneath it.
-    ///
-    /// **It does not name the table, and that is a measurement rather than a
-    /// preference.** `OUTLINE · california_housing_sample · 9 columns` does
-    /// not fit the mono caption face inside this pane's declared 248-point
-    /// rail — `the_spines_measurements_hold_at_both_windows` holds each
-    /// caption's galley rect inside the pane at two window sizes, so a
-    /// caption too wide fails there rather than being cropped quietly by the
-    /// clip rect, which is what naming the table did on its first render:
-    /// the caption clipped mid-word and took the count — the half a reader
-    /// cannot get anywhere else — off the edge with it. The table's own name
-    /// is on its own row three lines above, in full and unclipped, so the
-    /// clause that did not fit is also the only one that was already said.
-    ///
-    /// What is left has the shape [`ProtocolModel::spine_caption`] has, which
-    /// is the other reason to prefer it: two captions in one grammar, both
-    /// leaving their trailing ends clear — the spine's for the graph chip.
-    #[must_use]
-    pub fn outline_caption(&self) -> String {
-        let columns = self
-            .previewed_columns
-            .as_ref()
-            .map_or(self.columns.len(), |(_, columns)| columns.len());
-        caption(&["OUTLINE", &counted(columns, "column")])
-    }
 }
 
 #[cfg(test)]
@@ -1457,5 +1512,52 @@ steps:
         assert_eq!(by_label("raw/items.csv").shown(), "raw/items.csv");
         assert_eq!(file_row_shown("./"), None);
         assert_eq!(file_row_shown("././a.csv").as_deref(), Some("a.csv"));
+    }
+
+    #[test]
+    fn with_pending_step_shifts_downstream_join_curves() {
+        use super::{with_pending_step, PlainSpineRow, Spine, SpineMarker, SpineRow};
+        use crate::spine::{PendingSpineStep, PendingStepKind};
+
+        let mut table_a = SpineRow::plain(PlainSpineRow {
+            label: "orders".to_string(),
+            kind: "table".to_string(),
+            depth: 0,
+            marker: SpineMarker::Filled,
+            role: SpineRole::Asset,
+            selected: false,
+            id: Some("asset.orders".to_string()),
+            view: None,
+            struck: false,
+        });
+        table_a.lanes.node = Some(0);
+        let mut table_b = SpineRow::plain(PlainSpineRow {
+            label: "customers".to_string(),
+            kind: "table".to_string(),
+            depth: 0,
+            marker: SpineMarker::Filled,
+            role: SpineRole::Asset,
+            selected: false,
+            id: Some("asset.customers".to_string()),
+            view: None,
+            struck: false,
+        });
+        table_b.lanes.from_above = vec![0];
+        let spine = Spine {
+            rows: vec![table_a, table_b],
+            join_curves: vec![(0, 1)],
+        };
+        let pending = PendingSpineStep {
+            kind: PendingStepKind::Filter,
+            summary: "filter total > 0".to_string(),
+            parent_table: "orders".to_string(),
+        };
+        let next = with_pending_step(spine, &pending);
+        assert_eq!(next.rows.len(), 3);
+        assert_eq!(next.rows[0].label, "orders");
+        assert_eq!(next.rows[1].role, SpineRole::Pending);
+        assert_eq!(next.rows[1].lanes.through, vec![0]);
+        assert_eq!(next.rows[2].label, "customers");
+        assert_eq!(next.join_curves, vec![(0, 2)]);
     }
 }

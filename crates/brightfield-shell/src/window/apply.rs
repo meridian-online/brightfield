@@ -12,12 +12,13 @@ use crate::protocol::NodeView;
 
 use super::keys::{navigation_verb, registered_longname};
 use super::{
-    chart_rename_sheet, console_tab_of, declared_sentence, place_move_verb, CanvasHolds, Leaving,
-    MeridianApp, Overlay, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE, CYCLE_SPINE_WIDTH,
-    EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE, KEEP_SELECTION_AS_FILTER,
-    NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB,
-    QUICK_OPEN, QUIT, RELOAD_DATA, RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV,
-    SAVE_ROWS_EXCEL, SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
+    chart_rename_sheet, console_tab_of, dashboard_add_sheet, declared_sentence, place_move_verb,
+    CanvasHolds, Leaving, MeridianApp, Overlay, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE,
+    CYCLE_SPINE_WIDTH, EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE,
+    KEEP_SELECTION_AS_FILTER, NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_CREDENTIALS,
+    OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB, QUICK_OPEN, QUIT, RELOAD_DATA,
+    RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV, SAVE_ROWS_EXCEL, SHARE_PROTOCOL,
+    SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
 };
 
 /// The banner's title when a step later steps read is asked to be removed.
@@ -107,8 +108,15 @@ impl MeridianApp {
         &mut self,
         ctx: &egui::Context,
         graph_on_canvas: bool,
-        requests: Vec<Request>,
+        mut requests: Vec<Request>,
     ) {
+        // The spine head's New chart chip asks for the verb the pane
+        // header's New chart button does, by pointer.
+        if self.protocol.doc.take_new_chart_pick() {
+            requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
+                brightfield_keys::activity::NEW_CHART,
+            )));
+        }
         for request in requests {
             let (request, by_pointer) = match request {
                 Request::VerbByPointer(verb) => (Request::Verb(verb), true),
@@ -215,6 +223,12 @@ impl MeridianApp {
                 Request::Verb(verb) if crate::operation_ui::by_verb(verb.as_str()).is_some() => {
                     taken = self.start_operation_verb(ctx, verb.as_str());
                 }
+                // A built operator slot starts its schema-driven form in the
+                // Inspector's Operation section (or SpinePick for Spine-scoped
+                // operators), or reports why it cannot start.
+                Request::Verb(verb) if crate::operator_ui::by_verb(verb.as_str()).is_some() => {
+                    taken = self.start_operator(verb.as_str(), ctx);
+                }
                 // Retype, from the inspector's Column section over the rows the model pane
                 // opened: the pane is behind the grid, so the inspector asks for the type.
                 Request::Verb(verb)
@@ -248,7 +262,7 @@ impl MeridianApp {
                     taken = self.toggle_console(ctx);
                 }
                 // The grid's stored values are the window's: one view for
-                // every grid, as the column list's example values are.
+                // every grid, as the Columns tab's example values are.
                 Request::Verb(verb) if verb.as_str() == SHOW_STORED_VALUES => {
                     taken = self.toggle_stored_values(ctx);
                 }
@@ -292,6 +306,10 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == brightfield_keys::activity::NEW_CHART => {
                     taken = self.new_chart(ctx);
                 }
+                // Step back peels off the last uncommitted exploratory move.
+                Request::Verb(verb) if verb.as_str() == brightfield_keys::activity::STEP_BACK => {
+                    taken = self.step_back(ctx);
+                }
                 // Rename chart is the window's for the same reason.
                 Request::Verb(verb) if verb.as_str() == chart_rename_sheet::RENAME_CHART => {
                     taken = matches!(
@@ -300,6 +318,16 @@ impl MeridianApp {
                     );
                     if taken {
                         self.open_rename_chart();
+                    }
+                }
+                // Add to dashboard is the window's for the same reason.
+                Request::Verb(verb) if verb.as_str() == dashboard_add_sheet::ADD_TO_DASHBOARD => {
+                    taken = matches!(
+                        self.availability_of(dashboard_add_sheet::ADD_TO_DASHBOARD),
+                        Some(brightfield_keys::Availability::Available)
+                    );
+                    if taken {
+                        self.open_add_to_dashboard();
                     }
                 }
                 // The open places are the window's for the same reason.
@@ -330,6 +358,10 @@ impl MeridianApp {
                 // open-downloaded-assets opens the Downloaded assets sheet from either palette.
                 Request::Verb(verb) if verb.as_str() == OPEN_DOWNLOADED_ASSETS => {
                     self.open_downloaded_assets(ctx);
+                }
+                // open-credentials opens the Credentials sheet from either palette.
+                Request::Verb(verb) if verb.as_str() == OPEN_CREDENTIALS => {
+                    self.open_credentials(ctx);
                 }
                 Request::Verb(verb) if verb.as_str() == RENAME_PROTOCOL => {
                     self.open_place_field(PlaceField::Name);
@@ -484,18 +516,16 @@ impl MeridianApp {
         // The one place the two documents' idea of "which column" is
         // reconciled, and it is here because both borrows are over by this
         // point: an `Item` is handed its own document and no other, so the
-        // outline records a pick and this carries it. The mirror back is
+        // Columns tab records a pick and this carries it. The mirror back is
         // unconditional — a tile click writes the chart document directly and
         // the rail's highlight has to follow it too.
         if let Some(column) = self.protocol.doc.model.take_column_pick() {
             self.charts.doc.select_column(&column);
             ctx.request_repaint();
         }
-        // …and a column the Outline put on a channel, by its keys, a chip or
-        // the palette, then the chip the pointer is on: kept first, so a click
-        // on the chip previewed keeps the column it was previewing.
+        // …and a column the Outline put on a channel, by its keys or the
+        // palette.
         self.outline_put(graph_on_canvas);
-        self.outline_chip_preview(graph_on_canvas);
         // …and the same shape for a view row: the rail reports the gesture, the
         // window decides what the canvas holds. It is applied unconditionally
         // rather than while a chart is on the canvas, because the next frame's
@@ -511,11 +541,20 @@ impl MeridianApp {
                         false
                     }
                 }
+                CanvasHolds::View { .. } if self.tiles.is_some() => {
+                    if self.prepare_leave_panel_for_grid() {
+                        self.graph_reached_from = None;
+                        true
+                    } else {
+                        false
+                    }
+                }
                 CanvasHolds::Dashboard { node, table } => {
-                    self.can_move()
-                        || self.takes_run_tables()
-                        || (self.protocol.doc.model.held_chart() == Some(node)
-                            && self.protocol.doc.model.table() == Some(table))
+                    self.tiles.is_none()
+                        && (self.can_move()
+                            || self.takes_run_tables()
+                            || (self.protocol.doc.model.held_chart() == Some(node)
+                                && self.protocol.doc.model.table() == Some(table)))
                 }
                 _ => true,
             };
@@ -569,9 +608,15 @@ impl MeridianApp {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                     self.canvas_holds = CanvasHolds::Graph;
                 }
+                CanvasHolds::Chart if self.tiles.is_some() => {
+                    self.graph_reached_from = Some(CanvasHolds::Chart);
+                    self.canvas_holds = CanvasHolds::Graph;
+                }
                 CanvasHolds::Graph => {
                     if let Some(left) = self.graph_reached_from.take() {
                         self.canvas_holds = left;
+                    } else if self.tiles.is_some() {
+                        self.canvas_holds = CanvasHolds::Chart;
                     }
                 }
                 CanvasHolds::Chart => {}
@@ -617,8 +662,9 @@ impl MeridianApp {
     /// **The SQL of the step whose grid the canvas holds**, as the step's name and its text, for
     /// the Editor: arc's model for the operation being made, as its last edit read; else arc's
     /// model for a step an operation made, kept or recorded, as the Protocol was laid out with
-    /// it; else the model file of a recorded filter or sort. `None` when the canvas holds another
-    /// view, the loaded table's grid, or the grid of a statement, which is read on its form.
+    /// it; else the model file of a recorded filter or sort; else, for a step of a hand-written
+    /// Protocol, the file its `sql:` names. `None` when the canvas holds another view, the loaded
+    /// table's grid, or the grid of a statement Brightfield made, which is read on its form.
     ///
     /// A filter's or a sort's file is read when the step comes to the front and kept until
     /// another step does or the Protocol is laid out again, so a frame reads no file.
@@ -636,18 +682,39 @@ impl MeridianApp {
                 return None;
             };
             let model = &self.protocol.doc.model;
-            let generated = model.generated()?;
             let label = model.label_of(node)?.to_lowercase();
-            let step = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
-                model.is_typed(&s.name)
-            })?;
+            let step = model.generated().and_then(|generated| {
+                crate::generated::find_step_for_label(&generated.steps, &label, |s| {
+                    model.is_typed(&s.name)
+                })
+                .map(|step| (step, &generated.dir))
+            });
+            // A step no generated step stands for, such as a hand-written one, keeps its
+            // statement in the file its `sql:` names, read as a filter's is. A hand-written
+            // Protocol's generated record lists only the steps arc recorded from a grid, so
+            // its own steps land here. The one node left out is the table a data file
+            // Brightfield made a Protocol of opened as: its load's grid shows no SQL.
+            let Some((step, dir)) = step else {
+                if model
+                    .source()
+                    .is_some_and(|s| !s.through_arc && s.name.to_lowercase() == label)
+                {
+                    return None;
+                }
+                let name = model.node_step(node)?.to_string();
+                let dir = model
+                    .manifest_dir()
+                    .map(std::path::Path::to_path_buf)
+                    .or_else(|| model.source().map(|s| s.dir.clone()))?;
+                return Some(Err((name, dir)));
+            };
             match &step.effect {
                 // The model as arc wrote it is what the grid runs, kept or recorded, so the
                 // Editor shows that text and no file is read.
                 StepEffect::Generated(_) => Some(Ok((step.name.clone(), step.argument.clone()))),
                 // A filter's or a sort's step keeps its clause alone, so its file is read.
-                StepEffect::Operation(_) => Some(Err((step.name.clone(), generated.dir.clone()))),
-                StepEffect::Sql | StepEffect::Check { .. } => None,
+                StepEffect::Operation(_) => Some(Err((step.name.clone(), dir.clone()))),
+                StepEffect::Sql | StepEffect::Check { .. } | StepEffect::Operator { .. } => None,
             }
         })();
         let (name, dir) = match found {
@@ -661,7 +728,14 @@ impl MeridianApp {
                 return None;
             }
         };
-        if self.step_sql_read.as_ref().map(|(step, _)| step) != Some(&name) {
+        // Keyed by the folder as well as the step, so a step of the same name in another
+        // Protocol is read again.
+        if self
+            .step_sql_read
+            .as_ref()
+            .map(|(step, folder, _)| (step, folder))
+            != Some((&name, &dir))
+        {
             let text = std::fs::read_to_string(dir.join("arcform.yaml"))
                 .ok()
                 .and_then(|text| brightfield_protocol::parse_manifest_str(&text).ok())
@@ -669,9 +743,9 @@ impl MeridianApp {
                     let step = manifest.steps.iter().find(|s| s.name == name)?;
                     std::fs::read_to_string(dir.join(step.sql.as_ref()?)).ok()
                 });
-            self.step_sql_read = Some((name.clone(), text));
+            self.step_sql_read = Some((name.clone(), dir.clone(), text));
         }
-        let (_, text) = self.step_sql_read.as_ref()?;
+        let (_, _, text) = self.step_sql_read.as_ref()?;
         text.clone().map(|text| (name, text))
     }
 
@@ -689,6 +763,9 @@ impl MeridianApp {
     /// of a removal: it leaves the spine, and a step kept after it that reads its table refuses
     /// that, named in the banner (`remove_step_takes_a_kept_draft_back`).
     fn ask_remove_step(&mut self, step: &str) {
+        if self.protocol.doc.model.source().is_none() && self.editable_protocol_dir().is_none() {
+            return;
+        }
         let banner = NotificationId::new("remove-step");
         if self.protocol.doc.model.is_typed(step) {
             match self.charts.doc.discard_kept(step) {
@@ -739,6 +816,160 @@ impl MeridianApp {
                 Notification::new(banner, Severity::Warning, REMOVE_STEP_REFUSED)
                     .body(readers_sentence(step, &readers)),
             );
+        }
+    }
+
+    /// Whether the window currently holds at least one uncommitted exploratory
+    /// move (filter, sort, kept summary/step, chart tweak, or picked draft)
+    /// that [`Self::step_back`] can peel off without modifying the saved
+    /// Protocol.
+    pub(super) fn can_step_back(&self) -> bool {
+        !self.front_door_is_live()
+            && (self.charts.doc.top_exploratory_move().is_some()
+                || self.charts.doc.has_shelf_keep_in_flight())
+    }
+
+    /// **Step back**: peel off the most recent uncommitted exploratory move
+    /// (popping the top dashed pending draft mark on the thin spine for
+    /// filters, sorts, summaries/kept steps, or chart tweaks) without
+    /// modifying the saved Protocol.
+    pub fn step_back(&mut self, ctx: &egui::Context) -> bool {
+        if self.front_door_is_live() {
+            return false;
+        }
+        self.charts.doc.settle_shelf_keep();
+        let Some(mv) = self.charts.doc.pop_exploratory_move() else {
+            return false;
+        };
+        match mv {
+            crate::app::ExploratoryMove::GridFilter { previous, summary } => {
+                self.charts.doc.restore_grid_filter(previous);
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    format!("Stepped back: {summary}"),
+                ));
+                ctx.request_repaint();
+                true
+            }
+            crate::app::ExploratoryMove::GridSort { previous, summary } => {
+                self.charts.doc.restore_grid_order(previous);
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    format!("Stepped back: {summary}"),
+                ));
+                ctx.request_repaint();
+                true
+            }
+            crate::app::ExploratoryMove::KeptStep { name, summary } => {
+                let banner = NotificationId::new("remove-step");
+                match self.charts.doc.discard_kept(&name) {
+                    Ok(()) => {
+                        self.notifications.dismiss(banner);
+                        self.typed_in_grid = None;
+                        let viewing_discarded = match &self.canvas_holds {
+                            super::CanvasHolds::View { node, .. } => self
+                                .protocol
+                                .doc
+                                .model
+                                .node_step(node)
+                                .is_some_and(|s| s == name),
+                            _ => false,
+                        };
+                        self.lay_out_typed_steps();
+                        if viewing_discarded {
+                            if let Some(table) = self.protocol.doc.model.table().cloned() {
+                                self.canvas_holds = super::CanvasHolds::View {
+                                    node: table,
+                                    view: crate::protocol::NodeView::Grid,
+                                };
+                                self.settled_canvas = self.canvas_holds.clone();
+                            }
+                        }
+                        self.toasts.push(Toast::new(
+                            Severity::Info,
+                            format!("Stepped back: {summary}"),
+                        ));
+                        ctx.request_repaint();
+                        true
+                    }
+                    Err(readers) => {
+                        self.charts.doc.push_exploratory_move(
+                            crate::app::ExploratoryMove::KeptStep {
+                                name: name.clone(),
+                                summary,
+                            },
+                        );
+                        self.notifications.raise(
+                            Notification::new(banner, Severity::Warning, REMOVE_STEP_REFUSED)
+                                .body(readers_sentence(&name, &readers)),
+                        );
+                        ctx.request_repaint();
+                        false
+                    }
+                }
+            }
+            crate::app::ExploratoryMove::ChartTweak { summary } => {
+                if let Some(words) = self.charts.doc.undo_shelf_edit_from_step_back() {
+                    self.rebind_shelf();
+                    self.toasts
+                        .push(Toast::new(Severity::Info, format!("Stepped back: {words}")));
+                    ctx.request_repaint();
+                    true
+                } else {
+                    self.charts
+                        .doc
+                        .push_exploratory_move(crate::app::ExploratoryMove::ChartTweak { summary });
+                    ctx.request_repaint();
+                    false
+                }
+            }
+            crate::app::ExploratoryMove::PlotEdit { summary } => {
+                if let Some(words) = self.charts.doc.undo_plot_edit_from_step_back() {
+                    self.rebind_shelf();
+                    self.toasts
+                        .push(Toast::new(Severity::Info, format!("Stepped back: {words}")));
+                    ctx.request_repaint();
+                    true
+                } else {
+                    self.charts
+                        .doc
+                        .push_exploratory_move(crate::app::ExploratoryMove::PlotEdit { summary });
+                    ctx.request_repaint();
+                    false
+                }
+            }
+            crate::app::ExploratoryMove::DraftPicked { summary } => {
+                if self.charts.draft.is_some() {
+                    self.drop_the_draft();
+                    self.restore_settled_canvas();
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        format!("Stepped back: {summary}"),
+                    ));
+                    ctx.request_repaint();
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// Perform `step-back` if the registry's `step-back` keystroke (`⌥⌘Z`) is
+    /// down this frame. Gated like `new_chart_key`; refuses with its sentence
+    /// when no pending exploratory move exists.
+    pub(super) fn step_back_key(&mut self, ctx: &egui::Context) {
+        use brightfield_keys::activity::STEP_BACK;
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self
+            .step_back_binding
+            .is_some_and(|t| super::consume_token(ctx, t))
+            && !self.refuse_key(ctx, STEP_BACK)
+        {
+            self.answered(STEP_BACK);
+            self.step_back(ctx);
         }
     }
 }

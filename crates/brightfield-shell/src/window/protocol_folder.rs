@@ -41,7 +41,7 @@ pub const OPEN_WRITING: &str =
 
 /// The banner that names what is left of a Protocol's old folder after a move to another volume
 /// could not remove all of it.
-const LEFT_BEHIND_BANNER: &str = "move-protocol-left-behind";
+pub(super) const LEFT_BEHIND_BANNER: &str = "move-protocol-left-behind";
 
 /// The banner that says what did not follow a renamed or moved Protocol: its sources, its
 /// recorded place, or its working database.

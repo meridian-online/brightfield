@@ -75,6 +75,7 @@ pub(crate) struct SessionEntry {
 /// Everything the window checks out when moving the canvas onto a ran step's
 /// table.
 pub(crate) struct CheckedOutSession {
+    pub(crate) spec: String,
     pub(crate) live: LiveDashboard,
     pub(crate) composed: Composed,
     pub(crate) profiles: Vec<ColumnProfile>,
@@ -172,6 +173,7 @@ impl TableSessions {
                 &entry.spec,
                 &entry.profiles,
                 &entry.columns,
+                entry.tiles.len(),
             )?;
             entry.live = Some(live);
         }
@@ -284,10 +286,12 @@ impl TableSessions {
                 &entry.spec,
                 &entry.profiles,
                 &entry.columns,
+                entry.tiles.len(),
             )?,
         };
         let active_selections = std::mem::take(&mut entry.active_selections);
         Ok(CheckedOutSession {
+            spec: entry.spec.clone(),
             live,
             composed,
             profiles: entry.profiles.clone(),
@@ -693,7 +697,12 @@ fn build_entry(
         ..OpenOptions::default()
     };
     let profiles = columns_of(snapshot, &options)?;
-    let dashboard = dashboard_for(snapshot, &profiles)?;
+    let mut dashboard = dashboard_for(snapshot, &profiles)?;
+    if dashboard.has_point_map() {
+        if let Some(countries) = options.countries.resolve() {
+            dashboard = dashboard.with_countries(countries);
+        }
+    }
     let spec = dashboard.to_spec();
     let mut columns = facts(&profiles, &dashboard);
     let mut tiles = tiles_in_plot_order(&profiles, &dashboard);
@@ -705,7 +714,13 @@ fn build_entry(
             }
         }
     }
-    let (live, composed) = load_live_dashboard(snapshot, &spec, &profiles, &columns)?;
+    let (live, composed) = load_live_dashboard(
+        snapshot,
+        &spec,
+        &profiles,
+        &columns,
+        dashboard.tiles().len(),
+    )?;
     let authored = dashboard.sole_tile().map(|tile| Authored {
         kind: tile.kind(),
         fields: vec![tile.field().clone()],
@@ -734,6 +749,7 @@ fn load_live_dashboard(
     spec: &str,
     profiles: &[ColumnProfile],
     columns: &[ColumnFacts],
+    plots: usize,
 ) -> Result<(LiveDashboard, Composed), String> {
     // Loaded unsampled, so the count that decides a sample reads the copy below and not the file.
     let mut loaded = LiveDashboard::load_str_unsampled(spec, None)
@@ -755,6 +771,7 @@ fn load_live_dashboard(
             })
             .collect(),
     );
+    let _ = live.set_plot_placements(Some(crate::pipeline::opening_placements(plots)));
     let composed = live
         .present()
         .map_err(|e| format!("{}: {e}", snapshot.display()))?;
@@ -803,6 +820,9 @@ mod tests {
             chain: (table.to_string(), Vec::<(String, PreviewOp)>::new()),
             data: snapshot.to_path_buf(),
             files: Vec::new(),
+            extensions: Vec::new(),
+            protocol_trusted: false,
+            edition: crate::edition::current(),
         }
     }
 
@@ -865,6 +885,36 @@ mod tests {
                 },
             }
         }
+    }
+
+    /// **A move to a ran step's table composes its hero alone on its first
+    /// page**, as opening a data file does: the session's first `present`
+    /// already skips the column tiles, so no frame after the move draws or
+    /// queries them.
+    #[test]
+    fn a_checked_out_tables_first_page_composes_its_hero_alone() {
+        let tmp = TempDir::new("first-page");
+        let snapshot = tmp.path().join("housing.parquet");
+        write_housing(&snapshot);
+        let mut sessions = TableSessions::new();
+        let cold = tmp.path().join("cold_ext");
+        std::fs::create_dir_all(&cold).unwrap();
+        sessions.set_type_source(None, Some(cold));
+
+        let out = sessions
+            .checkout_for(&test_key("step_0", &snapshot), &snapshot)
+            .expect("the table checks out");
+        assert!(
+            out.composed.plots.len() > 1,
+            "the table earned one plot, so skipping the rest says nothing"
+        );
+        let composed = out
+            .composed
+            .plots
+            .iter()
+            .filter(|plot| plot.rect.width > 0.0 && plot.rect.height > 0.0)
+            .count();
+        assert_eq!(composed, 1, "the first page composed its column tiles");
     }
 
     #[test]
@@ -1320,6 +1370,9 @@ mod tests {
             chain: ("out_tbl".into(), Vec::new()),
             data: protocol.join("input.csv"),
             files: Vec::new(),
+            extensions: Vec::new(),
+            protocol_trusted: false,
+            edition: crate::edition::current(),
         };
 
         let NodeRows::Ready { tables: first, .. } = sessions

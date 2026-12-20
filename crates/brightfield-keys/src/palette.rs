@@ -259,7 +259,7 @@ pub fn rank_verb(query: &str, longname: &str, help: &str) -> Option<(u8, i32)> {
         return None;
     }
     let long_name = normalise(longname);
-    let long_words = long_name.replace('-', " ");
+    let long_words = long_name.replace(['-', '_'], " ");
     let names = [long_name.as_str(), long_words.as_str()];
 
     // Tier 1: exact match on the long name (hyphenated or space-separated).

@@ -1,14 +1,12 @@
 //! **The colour-encoding picker stays visible and clickable beneath a five-step
-//! spine at 1440x900**, whether opened from the shelf band's colour cell or
-//! from the right Inspector's Encoding section.
+//! spine at 1440x900**, opened from the shelf band's colour cell.
 //!
 //! When a five-step table workflow opens at 1440x900, the console and
 //! inspector rails open alongside the navigator rail. Without a dedicated
 //! scroll budget for the active shelf picker in the left rail, the five-step
 //! spine pushed the picker below the rail's bottom edge to zero visible rows,
-//! and clicking `colour · add a column` in the Inspector left no visible
-//! picker (and with the rail shut, the opening click outside the floating card
-//! dismissed the card on the next frame).
+//! and with the navigator shut, the opening click outside the floating card
+//! must not dismiss the card on the next frame.
 
 use crate::support::harness::{button, housing};
 
@@ -285,60 +283,7 @@ fn clicking_colour_shelf_pill_under_five_step_spine_at_1440x900_opens_visible_cl
 }
 
 #[test]
-fn clicking_inspector_colour_row_under_five_step_spine_at_1440x900_opens_visible_clickable_picker()
-{
-    let mut harness = open_harness(egui::vec2(1440.0, 900.0), Mode::Light);
-    assert_eq!(colour_binding(&harness), Binding::Unset);
-
-    let colour_row = harness
-        .state()
-        .inspector_encoding()
-        .into_iter()
-        .find(|row| row.channel == ShelfChannel::Colour)
-        .expect("Inspector Encoding lists the colour row");
-    assert_eq!(colour_row.label, "colour \u{b7} add a column");
-
-    click_at(&mut harness, colour_row.rect.center());
-
-    assert_eq!(
-        harness
-            .state()
-            .protocol_model()
-            .column_list()
-            .map(|l| l.channel()),
-        Some(ShelfChannel::Colour),
-        "clicking Inspector colour row opened the colour picker"
-    );
-    assert!(
-        harness.state().shelf_list_viewport().is_some(),
-        "at 1440x900 with the navigator rail open the Inspector row opens the picker in the Outline rail"
-    );
-    assert!(
-        harness.state().shelf_card_drawn().is_none(),
-        "at 1440x900 with the navigator rail open no floating card is hung"
-    );
-    let (viewport, row_rect) = visible_picker_and_row(&harness, "median_income");
-    assert!(
-        viewport.height() >= 160.0,
-        "colour picker viewport height {:.1} < 160.0",
-        viewport.height()
-    );
-
-    click_at(&mut harness, row_rect.center());
-
-    assert!(
-        harness.state().protocol_model().column_list().is_none(),
-        "single-clicking a column closed the picker"
-    );
-    assert_eq!(
-        colour_binding(&harness),
-        Binding::Column("median_income".to_owned()),
-        "single-clicking median_income applied it to the chart's colour channel"
-    );
-}
-
-#[test]
-fn clicking_inspector_colour_row_with_navigator_shut_keeps_floating_card_open_and_clickable() {
+fn clicking_colour_shelf_pill_with_navigator_shut_keeps_floating_card_open_and_clickable() {
     let mut harness = open_harness(egui::vec2(1440.0, 900.0), Mode::Light);
     let collapse = harness
         .state()
@@ -353,17 +298,16 @@ fn clicking_inspector_colour_row_with_navigator_shut_keeps_floating_card_open_an
         "navigator rail collapsed"
     );
 
-    let colour_row = harness
+    let colour_cell = harness
         .state()
-        .inspector_encoding()
-        .into_iter()
-        .find(|row| row.channel == ShelfChannel::Colour)
-        .expect("Inspector Encoding lists the colour row");
-    click_at(&mut harness, colour_row.rect.center());
+        .shelf_drawn()
+        .expect("shelf band drew")
+        .cells[ShelfChannel::Colour.index()];
+    click_at(&mut harness, colour_cell.center());
 
     assert!(
         harness.state().shelf_card_drawn().is_some(),
-        "clicking the Inspector colour row with the navigator shut opened and kept the floating card"
+        "clicking the colour shelf pill with the navigator shut opened and kept the floating card"
     );
     let (card_rect, row_rect) = visible_picker_and_row(&harness, "population");
     assert!(card_rect.height() >= 160.0);

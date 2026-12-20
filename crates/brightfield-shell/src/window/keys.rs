@@ -84,6 +84,10 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "cmd-shift-b" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::B))
         }
+        // Add to dashboard.
+        "cmd-shift-d" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::D))
+        }
         "cmd-b" => ctx.input_mut(|i| {
             !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::B)
         }),
@@ -106,6 +110,9 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         }
         "cmd-alt-n" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::N))
+        }
+        "cmd-alt-z" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Z))
         }
         // C with the command key held arrives as `Event::Copy`, as for
         // cmd-shift-c below, here with ⌥ held and Shift not.
@@ -182,6 +189,24 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
                 && !i.modifiers.alt
                 && !i.modifiers.mac_cmd
                 && i.consume_key(Modifiers::CTRL, Key::T)
+        }),
+        "ctrl-k" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::K)
+        }),
+        "ctrl-m" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::M)
+        }),
+        "ctrl-l" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::L)
         }),
         // The console's tabs.
         "cmd-shift-l" => {
@@ -631,6 +656,7 @@ impl MeridianApp {
             if self.charts.doc.making().is_none()
                 && self.charts.doc.making_check().is_none()
                 && self.charts.doc.making_by_example().is_none()
+                && self.charts.doc.making_operator().is_none()
                 && self.refuse_key(ctx, SAVE_PROTOCOL)
             {
                 return;
@@ -916,10 +942,7 @@ impl MeridianApp {
     ///
     /// A key that starts an operation goes to
     /// [`Self::start_operation_verb`], the filter's and the sort's with the
-    /// rest. One that cannot start says what it needs on the status band: in
-    /// the columns layout, where the foot row is not drawn, the filter's key
-    /// says it needs a table's rows
-    /// (`a_key_off_a_cell_says_why_instead_of_nothing`).
+    /// rest. One that cannot start says what it needs on the status band.
     pub(super) fn grid_cursor_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         if graph_on_canvas
             || self.overlay.is_some()
@@ -964,6 +987,17 @@ impl MeridianApp {
                         i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
                     });
                     self.start_operation_verb(ctx, longname);
+                    ctx.request_repaint();
+                }
+                continue;
+            }
+            // A built operator slot with a key binding starts its operator form.
+            if crate::operator_ui::by_verb(longname).is_some() {
+                if self.took(ctx, token, longname) {
+                    ctx.input_mut(|i| {
+                        i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+                    });
+                    self.start_operator(longname, ctx);
                     ctx.request_repaint();
                 }
                 continue;

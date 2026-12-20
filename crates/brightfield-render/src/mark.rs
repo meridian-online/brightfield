@@ -37,7 +37,7 @@ mod rule;
 mod text;
 
 pub use area::{AreaAxis, AreaRenderer};
-pub use bar::{BarAxis, BarRenderer, BAR_LABEL_SIZE};
+pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
 pub use cell::CellRenderer;
 pub use contour::ContourRenderer;
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};

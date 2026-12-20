@@ -164,7 +164,7 @@ impl CheckSeverity {
 }
 
 /// What a step does to make its table: an operation arc generated, a SQL
-/// statement, or a `check:` step returning failing rows.
+/// statement, a `check:` step returning failing rows, or an `op:` operator step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepEffect {
     /// A `filter-rows` or `sort-rows` arc generated, on the one table it reads.
@@ -180,6 +180,13 @@ pub enum StepEffect {
         risk: String,
         /// `error` or `warn`.
         severity: CheckSeverity,
+    },
+    /// An `op:` operator step: executes on Run rather than in a live DuckDB preview.
+    Operator {
+        /// Operator reference as written in `op:` (for example `"parquet_export@1"`).
+        op_ref: String,
+        /// Table name produced by the operator, when it writes a table relation.
+        produces_table: Option<String>,
     },
 }
 
@@ -199,6 +206,9 @@ pub struct GeneratedStep {
     /// A `filter-rows` condition or a `sort-rows` ordering, another
     /// operation's whole model, or a statement, as written.
     pub argument: String,
+    /// DuckDB extensions declared on this step (`step.extensions` in
+    /// `arcform.yaml` or from [`crate::operation_ui::draft::DraftModel`]).
+    pub extensions: Vec<String>,
 }
 
 /// A folder holding a data-file load and then steps arc generated.
@@ -211,6 +221,11 @@ pub struct GeneratedProtocol {
     pub root_table: String,
     /// The generated steps, in manifest order.
     pub steps: Vec<GeneratedStep>,
+    /// DuckDB extensions declared on the load step (or pre-existing own-files
+    /// steps), if any.
+    pub load_extensions: Vec<String>,
+    /// Top-level `extensions:` SHA-256 pins from `arcform.yaml`.
+    pub extension_pins: crate::extensions_ensure::ExtensionPins,
 }
 
 /// `name` as arc writes a quoted identifier.
@@ -399,6 +414,7 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
         on: on.to_string(),
         reads: vec![on.to_string()],
         argument: argument.to_string(),
+        extensions: Vec::new(),
     })
 }
 
@@ -483,20 +499,39 @@ pub fn parse_any_generated(
             on: reads.first().cloned().unwrap_or_default(),
             reads,
             argument: model_sql,
+            extensions: Vec::new(),
         });
     }
     let mut idx = 0usize;
+    // Skip any leading `LOAD <ext> [FROM <repo>];` statements arc emits at
+    // the head of extension-backed operation models.
+    while idx < all_sql.len() {
+        let trimmed = all_sql[idx].trim();
+        if trimmed.is_empty() {
+            idx += 1;
+            continue;
+        }
+        let stmts = brightfield_engine::extensions::statements(trimmed);
+        if stmts.len() == 1
+            && stmts[0].verb == brightfield_engine::extensions::Verb::Load
+            && trimmed.ends_with(';')
+        {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
     let mut makes_it = false;
-    if all_sql.first().copied().is_some_and(is_target_create) {
+    if all_sql.get(idx).copied().is_some_and(is_target_create) {
         makes_it = true;
-        idx = 1;
-    } else if all_sql.first().is_some_and(|line| {
+        idx += 1;
+    } else if all_sql.get(idx).is_some_and(|line| {
         *line == "BEGIN TRANSACTION;"
             || line.starts_with("SET VARIABLE ")
             || line.starts_with("SELECT setseed(")
     }) {
-        if all_sql[0] == "BEGIN TRANSACTION;" {
-            idx = 1;
+        if all_sql[idx] == "BEGIN TRANSACTION;" {
+            idx += 1;
         }
         // Only `SET VARIABLE …;`, `SELECT setseed(…);`, and `SELECT CASE WHEN …;`
         // pre-check statements may sit ahead of the step's `CREATE OR REPLACE TABLE`.
@@ -544,6 +579,7 @@ pub fn parse_any_generated(
         on: tables.first().cloned().unwrap_or_default(),
         reads: tables.to_vec(),
         argument: model_sql,
+        extensions: Vec::new(),
     })
 }
 
@@ -553,24 +589,35 @@ thread_local! {
     static SQL_STEP_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Read the model `arc sql record` wrote for the SQL step `step_name`: its
-/// first line `CREATE OR REPLACE TABLE "<step_name>" AS`, and then the
-/// statement as typed, which must be exactly one query that reads rows
+/// Read the model `arc sql record` wrote for the SQL step `step_name`: an
+/// optional single leading `-- brightfield-join:` or
+/// `-- brightfield-clean-keys:` comment line, then
+/// `CREATE OR REPLACE TABLE "<step_name>" AS`, and then the statement as typed,
+/// which must be exactly one query that reads rows
 /// ([`brightfield_engine::read_only_statement`]). The step reads the tables
 /// [`brightfield_engine::statement_reading`] finds, and its argument is the
 /// statement without the final newline arc adds.
 ///
 /// # Errors
 ///
-/// A message naming the step, when the first line is not that line, or the
+/// A message naming the step, when the `CREATE` line is not that line, or the
 /// statement is not one query that reads rows.
 pub fn parse_sql_step(step_name: &str, model_sql: &str) -> Result<GeneratedStep, String> {
     #[cfg(test)]
     SQL_STEP_PARSES.with(|n| n.set(n.get() + 1));
     let refuse = |what: &str| Err(format!("step {step_name:?} is not a SQL step: {what}"));
     let model_sql = model_sql.replace("\r\n", "\n");
+    let body = match model_sql.split_once('\n') {
+        Some((line, rest))
+            if line.starts_with(crate::join_sql::BRIGHTFIELD_JOIN_HEADER)
+                || line.starts_with(crate::join_sql::BRIGHTFIELD_CLEAN_KEYS_HEADER) =>
+        {
+            rest
+        }
+        _ => model_sql.as_str(),
+    };
     let want_create = format!("CREATE OR REPLACE TABLE {} AS", quoted(step_name));
-    let Some((first, rest)) = model_sql.split_once('\n') else {
+    let Some((first, rest)) = body.split_once('\n') else {
         return refuse(&format!("its model is not `{want_create}` and a statement"));
     };
     if first != want_create {
@@ -590,6 +637,7 @@ pub fn parse_sql_step(step_name: &str, model_sql: &str) -> Result<GeneratedStep,
         on: reads.first().cloned().unwrap_or_default(),
         reads,
         argument: statement.to_string(),
+        extensions: Vec::new(),
     })
 }
 
@@ -632,7 +680,74 @@ pub fn parse_check_step(
         on: reads.first().cloned().unwrap_or_default(),
         reads,
         argument: query.to_string(),
+        extensions: step.extensions.clone(),
     })
+}
+
+/// Read an `op:` operator step from a manifest into a [`GeneratedStep`],
+/// extracting any table reads and produced table from arc's operator roles.
+///
+/// # Errors
+///
+/// A message naming the step if it carries no `op:` field.
+pub fn parse_operator_step(step: &brightfield_protocol::Step) -> Result<GeneratedStep, String> {
+    let op_ref = step
+        .op
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("step {:?} is not an operator step", step.name))?;
+    let assets = brightfield_protocol::graph::operator_step_assets(op_ref, step.with.as_ref());
+    let reads = assets
+        .as_ref()
+        .map(|a| a.read_tables.clone())
+        .unwrap_or_default();
+    let produces_table = assets.and_then(|a| a.write_tables.into_iter().next());
+    let on = reads.first().cloned().unwrap_or_default();
+    Ok(GeneratedStep {
+        name: step.name.clone(),
+        effect: StepEffect::Operator {
+            op_ref: op_ref.to_string(),
+            produces_table,
+        },
+        on,
+        reads,
+        argument: op_ref.to_string(),
+        extensions: step.extensions.clone(),
+    })
+}
+
+/// Declared `step.extensions` across `load_extensions` and the steps in
+/// `steps` whose name appears in `chain` (matched ASCII case-insensitively),
+/// deduplicated in order.
+#[must_use]
+pub fn declared_extensions_for_chain(
+    load_extensions: &[String],
+    steps: &[GeneratedStep],
+    chain: &[(String, brightfield_engine::PreviewOp)],
+) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut push = |ext: &str| {
+        let lower = ext.trim().to_ascii_lowercase();
+        if !lower.is_empty() && seen.insert(lower.clone()) {
+            out.push(lower);
+        }
+    };
+    for ext in load_extensions {
+        push(ext);
+    }
+    for (chain_name, _) in chain {
+        if let Some(step) = steps
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(chain_name))
+        {
+            for ext in &step.extensions {
+                push(ext);
+            }
+        }
+    }
+    out
 }
 
 /// **The steps a preview of `step` makes**: the steps it reads, and theirs,
@@ -716,10 +831,16 @@ pub fn preview_chain_for_display(
     }
     let idx = steps
         .iter()
-        .rposition(|s| step_produced_table(s).is_some_and(|t| t.to_lowercase() == lower))
+        .rposition(|s| {
+            !matches!(s.effect, StepEffect::Operator { .. })
+                && step_produced_table(s).is_some_and(|t| t.to_lowercase() == lower)
+        })
         .or_else(|| {
             steps.iter().rposition(|s| {
-                !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == lower
+                !matches!(
+                    s.effect,
+                    StepEffect::Check { .. } | StepEffect::Operator { .. }
+                ) && s.name.to_lowercase() == lower
             })
         });
     let Some(idx) = idx else {
@@ -739,7 +860,10 @@ pub fn preview_chain_for_exact_step(
 ) -> Vec<(String, brightfield_engine::PreviewOp)> {
     let lower = step_name.to_lowercase();
     let Some(idx) = steps.iter().rposition(|s| {
-        !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == lower
+        !matches!(
+            s.effect,
+            StepEffect::Check { .. } | StepEffect::Operator { .. }
+        ) && s.name.to_lowercase() == lower
     }) else {
         return Vec::new();
     };
@@ -767,6 +891,7 @@ pub(crate) fn operation_record_args(
 pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
     match &step.effect {
         StepEffect::Check { .. } => None,
+        StepEffect::Operator { produces_table, .. } => produces_table.clone(),
         StepEffect::Generated(long) if long == "manage-ddl" => {
             manage_ddl_produced_table(&step.name, &step.argument)
         }
@@ -777,11 +902,12 @@ pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
 /// Table or view whose rows `step`'s grid displays: `inspect` for `manage-ddl`
 /// (the created, renamed, altered, or truncated relation, or `None` for
 /// `drop_*` and `*_index` steps that display a calm Run summary), `None` for
-/// checks, and `Some(step.name)` otherwise.
+/// checks and operator steps (which execute on Run rather than in preview),
+/// and `Some(step.name)` otherwise.
 #[must_use]
 pub fn step_display_table(step: &GeneratedStep) -> Option<String> {
     match &step.effect {
-        StepEffect::Check { .. } => None,
+        StepEffect::Check { .. } | StepEffect::Operator { .. } => None,
         StepEffect::Generated(long) if long == "manage-ddl" => {
             match manage_ddl_op(&step.name, &step.argument) {
                 brightfield_engine::PreviewOp::Ddl { inspect, .. } => inspect,
@@ -792,12 +918,12 @@ pub fn step_display_table(step: &GeneratedStep) -> Option<String> {
     }
 }
 
-/// Find the latest non-check step in `steps` owning a lowercased graph node
-/// `label`. Recorded steps (`!is_typed(s)`) are matched by
+/// Find the latest non-check, non-operator step in `steps` owning a lowercased
+/// graph node `label`. Recorded steps (`!is_typed(s)`) are matched by
 /// [`step_produced_table`] first (so a later recorded DDL step that replaces a
-/// table wins, matching [`preview_chain_reading`]), then any non-check step is
-/// matched by `step.name` (pre-save kept steps whose spine node is named after
-/// `step.name`, and non-producing DDL steps).
+/// table wins, matching [`preview_chain_reading`]), then any non-check,
+/// non-operator step is matched by `step.name` (pre-save kept steps whose spine
+/// node is named after `step.name`, and non-producing DDL steps).
 #[must_use]
 pub fn find_step_for_label<'a>(
     steps: &'a [GeneratedStep],
@@ -807,12 +933,16 @@ pub fn find_step_for_label<'a>(
     steps
         .iter()
         .rfind(|s| {
-            !is_typed(s) && step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower)
+            !is_typed(s)
+                && !matches!(s.effect, StepEffect::Operator { .. })
+                && step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower)
         })
         .or_else(|| {
             steps.iter().rfind(|s| {
-                !matches!(s.effect, StepEffect::Check { .. })
-                    && s.name.to_lowercase() == label_lower
+                !matches!(
+                    s.effect,
+                    StepEffect::Check { .. } | StepEffect::Operator { .. }
+                ) && s.name.to_lowercase() == label_lower
             })
         })
 }
@@ -1054,6 +1184,51 @@ pub(crate) fn list_files_op(model: &str, dir: Option<&Path>) -> brightfield_engi
         path: resolved,
         model: rewritten,
     }
+}
+
+/// How a `read-columnar` step previews: a local file or glob for Parquet, Avro,
+/// ORC, or Arrow IPC runs arc's columnar reader (`read_parquet`, `read_avro`,
+/// `read_orc`, or `read_arrow`) after pre-lock extension loading and before
+/// external access is shut. Delta Lake and Apache Iceberg table scans (whose
+/// metadata can reference external paths or URLs), URLs, and `~` paths are left
+/// to a Run.
+pub(crate) fn read_columnar_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    use brightfield_engine::PreviewOp;
+    const FILE_FUNCS: [&str; 4] = ["read_parquet", "read_avro", "read_orc", "read_arrow"];
+    if let Some((spelled, resolved, rewritten)) = FILE_FUNCS
+        .iter()
+        .find_map(|func| resolve_sql_func_path(model, func, dir))
+    {
+        let local = !spelled.contains("://") && !spelled.starts_with('~');
+        if !local {
+            return PreviewOp::NotPreviewed(format!(
+                "Brightfield previews a local file or glob for read-columnar; Run reads {spelled}."
+            ));
+        }
+        if !spelled.contains(['*', '?', '[']) && resolved.is_dir() {
+            return PreviewOp::NotPreviewed(format!(
+                "Brightfield previews a local file or glob for read-columnar, not a folder; Run reads {spelled}."
+            ));
+        }
+        return PreviewOp::ReadColumnar {
+            path: resolved,
+            model: rewritten,
+        };
+    }
+    for (func, label) in [
+        ("delta_scan", "Delta Lake"),
+        ("iceberg_scan", "Apache Iceberg"),
+    ] {
+        if let Some((spelled, _, _)) = resolve_sql_func_path(model, func, dir) {
+            return PreviewOp::NotPreviewed(format!(
+                "Brightfield leaves {label} table scans to Run because their metadata can reference external paths or URLs; Run reads {spelled}."
+            ));
+        }
+    }
+    PreviewOp::NotPreviewed(
+        "Brightfield could not find the path this step reads in its model; Run reads it."
+            .to_string(),
+    )
 }
 
 /// Read a double-quoted SQL identifier at the start of `text`, unescaping `""`.
@@ -1334,7 +1509,10 @@ pub(crate) fn with_file_roots(
 
 /// Whether `step` makes or mutates `name_lower` (compared case-insensitively).
 fn step_makes_or_mutates(step: &GeneratedStep, name_lower: &str) -> bool {
-    if matches!(step.effect, StepEffect::Check { .. }) {
+    if matches!(
+        step.effect,
+        StepEffect::Check { .. } | StepEffect::Operator { .. }
+    ) {
         return false;
     }
     if matches!(&step.effect, StepEffect::Generated(long) if long == "manage-ddl") {
@@ -1367,7 +1545,10 @@ fn index_of(steps: &[GeneratedStep], name: &str) -> Option<usize> {
     steps
         .iter()
         .rposition(|s| {
-            !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == lower
+            !matches!(
+                s.effect,
+                StepEffect::Check { .. } | StepEffect::Operator { .. }
+            ) && s.name.to_lowercase() == lower
         })
         .or_else(|| last_writer_before(steps, steps.len(), name))
 }
@@ -1447,11 +1628,14 @@ fn chain_of(
             StepEffect::Generated(long_name) if long_name == "list-files" => {
                 list_files_op(&s.argument, dir)
             }
+            StepEffect::Generated(long_name) if long_name == "read-columnar" => {
+                read_columnar_op(&s.argument, dir)
+            }
             StepEffect::Generated(long_name) if long_name == "manage-ddl" => {
                 manage_ddl_op(&s.name, &s.argument)
             }
             StepEffect::Generated(_) => PreviewOp::Model(s.argument.clone()),
-            StepEffect::Check { .. } => continue,
+            StepEffect::Check { .. } | StepEffect::Operator { .. } => continue,
         };
         chain.push((s.name.clone(), op));
         previous = &s.name;
@@ -1573,6 +1757,15 @@ fn read_generated(
     let mut sql_parsed: Vec<Option<Result<GeneratedStep, String>>> = vec![None; rest.len()];
     let mut of_a_shape = false;
     for ((step, model), parsed) in rest.iter().zip(&models).zip(&mut sql_parsed) {
+        if step.op.is_some() {
+            let op = parse_operator_step(step);
+            of_a_shape = op.is_ok();
+            *parsed = Some(op);
+            if of_a_shape {
+                break;
+            }
+            continue;
+        }
         let Some(model) = model.as_deref() else {
             continue;
         };
@@ -1635,6 +1828,8 @@ fn read_generated(
         dir: dir.to_path_buf(),
         root_table,
         steps,
+        load_extensions: load.extensions.clone(),
+        extension_pins: manifest.extensions,
     }))
 }
 
@@ -1657,19 +1852,24 @@ fn read_steps<'a>(
 ) -> Result<Vec<GeneratedStep>, String> {
     let mut read = Vec::new();
     for ((step, model), sql) in steps {
-        let Some(model) = model else {
-            return Err(format!(
-                "step {:?} has no model file to read beside the generated steps",
-                step.name
-            ));
-        };
-        let mut parsed = if step.check.is_some() {
-            sql.unwrap_or_else(|| parse_check_step(step, &model))?
-        } else if has_header(&model) {
-            parse_generated(&step.name, &model)?
+        let mut parsed = if step.op.is_some() {
+            sql.unwrap_or_else(|| parse_operator_step(step))?
         } else {
-            sql.unwrap_or_else(|| parse_sql_step(&step.name, &model))?
+            let Some(model) = model else {
+                return Err(format!(
+                    "step {:?} has no model file to read beside the generated steps",
+                    step.name
+                ));
+            };
+            if step.check.is_some() {
+                sql.unwrap_or_else(|| parse_check_step(step, &model))?
+            } else if has_header(&model) {
+                parse_generated(&step.name, &model)?
+            } else {
+                sql.unwrap_or_else(|| parse_sql_step(&step.name, &model))?
+            }
         };
+        parsed.extensions.clone_from(&step.extensions);
         // arc writes a header's tables bare, a comma and a space between them,
         // so a table whose own name holds those reads as two. The model
         // settles it: arc spells such a name in quotes there. When the header's
@@ -1699,7 +1899,11 @@ fn read_steps<'a>(
             ));
         }
         if matches!(&parsed.effect, StepEffect::Generated(long) if long == "manage-ddl") {
-            if let Some(produced) = manage_ddl_produced_table(&step.name, &model) {
+            if let Some(produced) = manage_ddl_produced_table(&step.name, &parsed.argument) {
+                made.insert(produced.to_lowercase());
+            }
+        } else if let StepEffect::Operator { produces_table, .. } = &parsed.effect {
+            if let Some(produced) = produces_table {
                 made.insert(produced.to_lowercase());
             }
         } else if !is_check {
@@ -1770,6 +1974,8 @@ pub fn generated_protocol_of_one_source(
         dir: dir.to_path_buf(),
         root_table: source.name.clone(),
         steps,
+        load_extensions: Vec::new(),
+        extension_pins: manifest.extensions,
     }))
 }
 
@@ -1801,31 +2007,40 @@ pub fn generated_protocol_of_folder_table(
         .iter()
         .filter(|step| !made_with.contains(&step.name))
     {
-        let Some(model) = step
-            .sql
-            .as_ref()
-            .or(step.check.as_ref())
-            .and_then(|p| std::fs::read_to_string(dir.join(p)).ok())
-        else {
-            continue;
-        };
-        let parsed = if step.check.is_some() {
-            parse_check_step(step, &model)
-        } else if has_header(&model) {
-            parse_generated(&step.name, &model)
+        let parsed = if step.op.is_some() {
+            parse_operator_step(step)
         } else {
-            parse_sql_step(&step.name, &model)
+            let Some(model) = step
+                .sql
+                .as_ref()
+                .or(step.check.as_ref())
+                .and_then(|p| std::fs::read_to_string(dir.join(p)).ok())
+            else {
+                continue;
+            };
+            if step.check.is_some() {
+                parse_check_step(step, &model)
+            } else if has_header(&model) {
+                parse_generated(&step.name, &model)
+            } else {
+                parse_sql_step(&step.name, &model)
+            }
         };
-        let Ok(parsed) = parsed else {
+        let Ok(mut parsed) = parsed else {
             continue;
         };
+        parsed.extensions.clone_from(&step.extensions);
         if parsed
             .reads
             .iter()
             .any(|table| chain.contains(&table.to_lowercase()))
         {
             if matches!(&parsed.effect, StepEffect::Generated(long) if long == "manage-ddl") {
-                if let Some(produced) = manage_ddl_produced_table(&step.name, &model) {
+                if let Some(produced) = manage_ddl_produced_table(&step.name, &parsed.argument) {
+                    chain.insert(produced.to_lowercase());
+                }
+            } else if let StepEffect::Operator { produces_table, .. } = &parsed.effect {
+                if let Some(produced) = produces_table {
                     chain.insert(produced.to_lowercase());
                 }
             } else if !matches!(parsed.effect, StepEffect::Check { .. }) {
@@ -1847,6 +2062,8 @@ pub fn generated_protocol_of_folder_table(
         dir: dir.to_path_buf(),
         root_table: source.name.clone(),
         steps,
+        load_extensions: Vec::new(),
+        extension_pins: manifest.extensions,
     })
 }
 
@@ -1904,7 +2121,7 @@ fn in_folder(data: &Path, dir: &Path) -> bool {
 /// window names it, as DuckDB resolves it, so a step named in lower case reads
 /// the same as the table it makes.
 /// `a_column_arc_would_refuse_in_a_name_is_slugged` holds the cases.
-fn slug(text: &str) -> String {
+pub(crate) fn slug(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         let c = if c.is_ascii_alphanumeric() {
@@ -2052,6 +2269,7 @@ mod tests {
             on: reads.first().map(|r| (*r).to_string()).unwrap_or_default(),
             reads: reads.iter().map(|r| (*r).to_string()).collect(),
             argument: String::new(),
+            extensions: Vec::new(),
         };
         let steps = [
             step("old", &["housing"]),
@@ -2626,6 +2844,38 @@ mod tests {
             list_files_op(remote_list, Some(dir)),
             PreviewOp::NotPreviewed(_)
         ));
+        let avro_model = "-- generated: read-columnar\nLOAD avro;\nCREATE OR REPLACE TABLE \"a\" AS\nSELECT *\nFROM read_avro('data/items.avro', filename = true);\n";
+        assert_eq!(
+            read_columnar_op(avro_model, Some(dir)),
+            PreviewOp::ReadColumnar {
+                path: dir.join("data/items.avro"),
+                model: "-- generated: read-columnar\nLOAD avro;\nCREATE OR REPLACE TABLE \"a\" AS\nSELECT *\nFROM read_avro('/protocols/p/data/items.avro', filename = true);\n".to_string(),
+            }
+        );
+        let delta_model = "-- generated: read-columnar\nLOAD delta;\nCREATE OR REPLACE TABLE \"d\" AS\nSELECT *\nFROM delta_scan('warehouse/orders');\n";
+        assert!(matches!(
+            read_columnar_op(delta_model, Some(dir)),
+            PreviewOp::NotPreviewed(ref why) if why.contains("Delta Lake")
+        ));
+        let iceberg_model = "-- generated: read-columnar\nLOAD iceberg;\nCREATE OR REPLACE TABLE \"i\" AS\nSELECT *\nFROM iceberg_scan('warehouse/ice');\n";
+        assert!(matches!(
+            read_columnar_op(iceberg_model, Some(dir)),
+            PreviewOp::NotPreviewed(ref why) if why.contains("Apache Iceberg")
+        ));
+        let remote_col = "-- generated: read-columnar\nCREATE OR REPLACE TABLE \"r\" AS\nSELECT *\nFROM read_parquet('s3://bucket/data.parquet');\n";
+        assert!(matches!(
+            read_columnar_op(remote_col, Some(dir)),
+            PreviewOp::NotPreviewed(_)
+        ));
+        let folder_dir = tempfile::tempdir().expect("temp folder");
+        let folder_model = format!(
+            "-- generated: read-columnar\nCREATE OR REPLACE TABLE \"dir_pq\" AS\nSELECT *\nFROM read_parquet('{}');\n",
+            folder_dir.path().display()
+        );
+        assert!(matches!(
+            read_columnar_op(&folder_model, None),
+            PreviewOp::NotPreviewed(ref why) if why.contains("not a folder")
+        ));
     }
 
     #[test]
@@ -2636,6 +2886,7 @@ mod tests {
             on: "root".to_string(),
             reads: vec!["root".to_string()],
             argument: "SELECT 1 AS a".to_string(),
+            extensions: Vec::new(),
         };
         let alter_sql = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"alter_table\",\"target\":\"items\",\"alter_action\":\"add_column\",\"column\":\"b\",\"column_type\":\"INTEGER\"}}\nALTER TABLE \"items\" ADD COLUMN \"b\" INTEGER;\n";
         let alter = parse_generated("alter_items", alter_sql).expect("alter parses");
@@ -2645,6 +2896,7 @@ mod tests {
             on: "items".to_string(),
             reads: vec!["items".to_string()],
             argument: "b IS NULL".to_string(),
+            extensions: Vec::new(),
         };
         let chain = preview_chain_reading(
             "root",
@@ -2667,6 +2919,7 @@ mod tests {
             on: "items".to_string(),
             reads: vec!["items".to_string()],
             argument: "ALTER TABLE \"items\" ADD COLUMN \"b\" INTEGER;\n".to_string(),
+            extensions: Vec::new(),
         };
         let unsaved =
             preview_chain_reading("root", &[create, unsaved_alter], &["items".to_string()]);
@@ -2798,6 +3051,71 @@ steps:
             .map(|s| s.name.as_str()),
             Some("table_ddl_create_view"),
             "unsaved typed replacing DDL step still matches its own step name"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_any_generated_accepts_leading_load_statements_and_collects_manifest_extensions() {
+        let model = "-- generated: tokenise-text on docs\n\
+                     -- operation: {\"operation\":\"tokenise-text\",\"on\":\"docs\",\"arguments\":{}}\n\
+                     LOAD fts;\n\
+                     LOAD textplot FROM query_farm;\n\
+                     CREATE OR REPLACE TABLE \"docs_tokens\" AS\n\
+                     SELECT * FROM \"docs\";\n";
+        let step = parse_generated("docs_tokens", model).expect("leading LOADs parse cleanly");
+        assert_eq!(step.name, "docs_tokens");
+        assert_eq!(step.reads, vec!["docs".to_string()]);
+
+        let dir = std::env::temp_dir().join(format!(
+            "bf-generated-exts-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(dir.join("models")).expect("create models dir");
+        std::fs::write(dir.join("docs.csv"), "id,body\n1,hello\n").expect("write csv");
+        std::fs::write(
+            dir.join(MODEL_PATH),
+            "CREATE OR REPLACE TABLE \"docs\" AS SELECT * FROM read_csv('docs.csv');\n",
+        )
+        .expect("write load model");
+        std::fs::write(dir.join("models/02_docs_tokens.sql"), model).expect("write step model");
+        let manifest = format!(
+            "name: ext_demo\n\
+             extensions:\n\
+             \x20 textplot:\n\
+             \x20   v2.0.1:\n\
+             \x20     osx_arm64: {}\n\
+             steps:\n\
+             \x20 - name: load\n\
+             \x20   sql: {MODEL_PATH}\n\
+             \x20   depends_on:\n\
+             \x20     - docs.csv\n\
+             \x20 - name: docs_tokens\n\
+             \x20   sql: models/02_docs_tokens.sql\n\
+             \x20   extensions:\n\
+             \x20     - fts\n\
+             \x20     - textplot\n",
+            "a".repeat(64)
+        );
+        let proto = generated_protocol_in(&manifest, &dir)
+            .expect("parse protocol")
+            .expect("protocol recognised");
+        assert_eq!(proto.steps.len(), 1);
+        assert_eq!(
+            proto.steps[0].extensions,
+            vec!["fts".to_string(), "textplot".to_string()]
+        );
+        assert_eq!(
+            crate::extensions_ensure::resolve_pin_for(
+                &proto.extension_pins,
+                "textplot",
+                "v2.0.1",
+                "osx_arm64"
+            ),
+            Some("a".repeat(64))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -72,10 +72,12 @@ pub mod merge_tables;
 pub mod normalise_table;
 pub mod number_rows;
 pub mod open;
+pub mod parse_xml;
 pub mod patch_rows;
 pub mod pick_survivor;
 pub mod pivot_table;
 pub mod promote_headers;
+pub mod read_columnar;
 pub mod read_delimited;
 pub mod read_file;
 pub mod reads;
@@ -92,6 +94,7 @@ pub mod sort_rows;
 pub mod split_column;
 pub mod split_table;
 pub mod summarise_rows;
+pub mod tokenise_text;
 pub mod transpose_table;
 pub mod unpivot_table;
 pub mod walk_graph;
@@ -544,7 +547,7 @@ impl NameRule {
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 55] = [
+pub const OPERATIONS: [(&str, Slot); 58] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -600,6 +603,9 @@ pub const OPERATIONS: [(&str, Slot); 55] = [
     ("list-files", list_files::ui),
     ("generate-rows", generate_rows::ui),
     ("manage-ddl", manage_ddl::ui),
+    ("read-columnar", read_columnar::ui),
+    ("parse-xml", parse_xml::ui),
+    ("tokenise-text", tokenise_text::ui),
 ];
 
 /// The built operation arc calls `long_name`.
@@ -637,11 +643,13 @@ pub fn title(long_name: &str) -> String {
     }
 }
 
-/// The catalogue title of the built operation `verb` starts, if `verb` is an
-/// operation's verb.
+/// The catalogue title of the built operation or operator `verb` starts, if
+/// `verb` is one.
 #[must_use]
 pub fn verb_title(verb: &str) -> Option<String> {
-    by_verb(verb).map(|ui| title(ui.long_name))
+    by_verb(verb).map(|ui| title(ui.long_name)).or_else(|| {
+        crate::operator_ui::by_verb(verb).map(|ui| crate::operator_ui::title(ui.op_name))
+    })
 }
 
 /// What `verb` is called where the window lists a command: the operation's

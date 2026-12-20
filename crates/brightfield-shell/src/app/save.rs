@@ -123,7 +123,8 @@ impl std::fmt::Display for ChartSaveError {
 
 impl std::error::Error for ChartSaveError {}
 
-/// The spec a version's `text` draws.
+/// The spec a version's `text` draws, together with the component paths of any
+/// `chart:` entries replaced when resolving it.
 ///
 /// A chart or dashboard read from its own file is drawn over `drawn`, and so
 /// is each of its versions: each `chart:` entry replaced and each table it
@@ -144,10 +145,10 @@ fn version_spec(
     text: &str,
     file: Option<&std::path::Path>,
     drawn: Option<&crate::dashboard_file::DrawnOver>,
-) -> Result<brightfield_spec::Spec, String> {
+) -> Result<(brightfield_spec::Spec, Vec<String>), String> {
     use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
     let resolved = match drawn {
-        Some(drawn) => Some(drawn.bind(text)?.text),
+        Some(drawn) => Some(drawn.bind(text)?),
         None => {
             let folder = file.and_then(std::path::Path::parent);
             let in_a_chart_folder = folder
@@ -159,18 +160,20 @@ fn version_spec(
                 .map(|protocol| protocol.join(CHARTS_DIR));
             match charts {
                 Some(charts) if !crate::dashboard_file::chart_names(text).is_empty() => {
-                    Some(crate::dashboard_file::resolve(text, &charts)?.text)
+                    Some(crate::dashboard_file::resolve(text, &charts)?)
                 }
                 _ => None,
             }
         }
     };
-    brightfield_spec::parse_spec(
-        resolved.as_deref().unwrap_or(text),
-        brightfield_spec::Format::Yaml,
-    )
-    .map(|parsed| parsed.spec)
-    .map_err(|e| e.to_string())
+    let (source, named_chart_paths) = match &resolved {
+        Some(resolved) => (resolved.text.as_str(), resolved.named_chart_paths.clone()),
+        None => (text, Vec::new()),
+    };
+    let spec = brightfield_spec::parse_spec(source, brightfield_spec::Format::Yaml)
+        .map(|parsed| parsed.spec)
+        .map_err(|e| e.to_string())?;
+    Ok((spec, named_chart_paths))
 }
 
 impl ChartDoc {
@@ -233,15 +236,36 @@ impl ChartDoc {
         panel: &std::path::Path,
         history: Option<&HistoryStore>,
     ) -> Result<Option<NotRecorded>, ChartSaveError> {
+        self.save_chart_at_with_backdrop(panel, history, true)
+    }
+
+    /// As [`Self::save_chart_at`], stripping any automatic countries backdrop
+    /// layer from the saved YAML when `keep_countries_backdrop` is `false` so
+    /// a draft saved into a Protocol without a `countries` step leaves no
+    /// dangling `from: countries` reference
+    /// (`saving_a_backdrop_draft_with_no_runner_omits_unbound_countries`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::save_chart_at`].
+    pub fn save_chart_at_with_backdrop(
+        &mut self,
+        panel: &std::path::Path,
+        history: Option<&HistoryStore>,
+        keep_countries_backdrop: bool,
+    ) -> Result<Option<NotRecorded>, ChartSaveError> {
         self.settle_shelf_keep();
         let Some(SaveText {
             target,
             replaced,
-            text: placed,
+            text: mut placed,
         }) = self.save_text(panel)?
         else {
             return Ok(None);
         };
+        if !keep_countries_backdrop {
+            placed = crate::protocol_panels::strip_countries_backdrop_layers(&placed);
+        }
         // Begun after every edit has gone in, so a Save that places nothing
         // records nothing; the text recorded as replaced is the file's, and a
         // chart file that is not there yet replaces none.
@@ -261,6 +285,15 @@ impl ChartDoc {
         self.unread_chart = None;
         // What the Save wrote is in the file: `u` takes back no edit before it.
         self.shelf_undo.seal();
+        self.plot_edit_undo.clear();
+        self.exploratory_moves.retain(|m| {
+            !matches!(
+                m,
+                super::ExploratoryMove::ChartTweak { .. }
+                    | super::ExploratoryMove::PlotEdit { .. }
+                    | super::ExploratoryMove::DraftPicked { .. }
+            )
+        });
         if self.spec_path.as_deref() == Some(path.as_path()) {
             // The watch already holds this file; the write was ours.
             self.watch.note_own_write(&path);
@@ -293,6 +326,8 @@ impl ChartDoc {
                 } else if let Some(draft) = &self.draft_text {
                     // A draft's first Save writes the text it was loaded from.
                     (draft.clone(), false)
+                } else if let Some(moved_spec) = &self.moved_spec_text {
+                    (moved_spec.clone(), false)
                 } else {
                     let Some(from) = self.spec_path.clone() else {
                         // Nothing to write when nothing was edited; an edit
@@ -445,9 +480,17 @@ impl ChartDoc {
                 }
                 PendingWork::Typed(name) => {
                     let step = self.typed.iter().find(|s| s.name == name)?;
+                    let sql = if let Some(op) = &step.operator {
+                        let body = serde_yaml::to_string(&op.with)
+                            .or_else(|_| serde_json::to_string_pretty(&op.with))
+                            .unwrap_or_default();
+                        format!("# op: {}\n{body}", op.op_ref)
+                    } else {
+                        step.statement.clone()
+                    };
                     Some(brightfield_protocol::PendingStep {
                         words: kept_words(step),
-                        sql: step.statement.clone(),
+                        sql,
                     })
                 }
                 // A removal carries no SQL of its own: the step is still in
@@ -528,7 +571,7 @@ impl ChartDoc {
                 } else {
                     facts.column.clone()
                 };
-                Some((self.canonical_plot_path(&plot.path), name))
+                Some((plot.path.clone(), name))
             })
             .collect()
     }
@@ -569,8 +612,8 @@ impl ChartDoc {
     /// What `edit` is about, in words a reader who never saw a plot path can
     /// follow: the edit and the tile it was made on, by the column the tile
     /// draws, or by the plot's path for a plot no tile is recorded for.
-    fn describe_edit(&self, edit: &ChartEdit) -> String {
-        let plot = self.live_plot_path(edit.plot_path());
+    pub(super) fn describe_edit(&self, edit: &ChartEdit) -> String {
+        let plot = edit.plot_path();
         let tile = self
             .composed
             .plots
@@ -581,48 +624,6 @@ impl ChartDoc {
             Some(facts) => format!("{} on the {} tile", edit.summary(), facts.column),
             None => format!("{} on the plot at {plot}", edit.summary()),
         }
-    }
-
-    pub(super) fn is_column_stacked(&self) -> bool {
-        self.drawn_over.is_none()
-            && !self.tile_columns.is_empty()
-            && self
-                .live
-                .as_ref()
-                .is_some_and(LiveDashboard::is_column_stacked)
-    }
-
-    fn canonical_plot_path(&self, path: &str) -> String {
-        if self.is_column_stacked() {
-            crate::pipeline::canonical_path_for_stacked(path)
-        } else {
-            path.to_string()
-        }
-    }
-
-    fn live_plot_path(&self, path: &str) -> String {
-        if self.is_column_stacked() {
-            crate::pipeline::stacked_path_for_canonical(path)
-        } else {
-            path.to_string()
-        }
-    }
-
-    pub(super) fn canonicalize_edit(&self, edit: ChartEdit) -> ChartEdit {
-        self.canonicalize_edit_for(
-            edit,
-            self.live
-                .as_ref()
-                .is_some_and(LiveDashboard::is_column_stacked),
-        )
-    }
-
-    pub(super) fn canonicalize_edit_for(&self, mut edit: ChartEdit, stacked: bool) -> ChartEdit {
-        if self.drawn_over.is_none() && !self.tile_columns.is_empty() && stacked {
-            let next = crate::pipeline::canonical_path_for_stacked(edit.plot_path());
-            edit.plot_path_mut().0 = next;
-        }
-        edit
     }
 
     /// **Move the Versions panel's cursor a row and draw the chart as the
@@ -669,14 +670,17 @@ impl ChartDoc {
         if self.version_shown.as_ref().is_some_and(|v| v.id == id) {
             return true;
         }
-        let spec = match version_spec(text, self.spec_path.as_deref(), self.drawn_over.as_ref()) {
-            Ok(spec) => spec,
-            Err(e) => {
-                self.refuse_version(format!("the version's text does not read as a chart: {e}"));
-                return false;
-            }
-        };
-        match self.rebuild(spec, false) {
+        let (spec, named_chart_paths) =
+            match version_spec(text, self.spec_path.as_deref(), self.drawn_over.as_ref()) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    self.refuse_version(format!(
+                        "the version's text does not read as a chart: {e}"
+                    ));
+                    return false;
+                }
+            };
+        match self.rebuild_with_named_charts(spec, named_chart_paths) {
             Ok((live, composed)) => {
                 let shown_live = self.live.replace(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
@@ -709,11 +713,10 @@ impl ChartDoc {
     }
 
     /// Leave the chart as it is drawn and say why a version was not drawn.
+    /// `why` can carry the engine's or the parser's words after
+    /// Brightfield's, so the banner says its first line and the log the rest.
     fn refuse_version(&mut self, why: String) {
-        self.interaction_fault = Some(ChartFault {
-            title: VERSION_REFUSED.to_string(),
-            detail: why,
-        });
+        self.interaction_fault = Some(ChartFault::engine(VERSION_REFUSED, why));
     }
 
     /// **Draw the chart as it was before the Versions panel's cursor moved**:
@@ -763,8 +766,8 @@ impl ChartDoc {
         let Some(shown) = self.version_shown.take() else {
             return false;
         };
-        let before = shown.kept.0.spec_without_grid_scales();
-        let stacked = shown.kept.0.is_column_stacked();
+        let before = shown.kept.0.spec().clone();
+        let before_named_chart_paths = shown.kept.0.named_chart_paths().to_vec();
         let words = format!(
             "stepped back to the version {} at {}",
             crate::versions::as_words(kind),
@@ -777,12 +780,14 @@ impl ChartDoc {
         self.shelf_undo.push(
             before,
             KeptShelfEdit {
-                words,
+                words: words.clone(),
                 added: 0,
-                stacked,
                 unstep: Some(unstep),
+                before_named_chart_paths,
             },
         );
+        self.exploratory_moves
+            .push(super::ExploratoryMove::ChartTweak { summary: words });
         self.stepped_back = Some(SteppedBack { id, text });
         self.versions.clear_cursor();
         // The version's page, drawn from a fresh session, is now the kept one.
@@ -817,11 +822,13 @@ mod tests {
             brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml).is_err(),
             "the parser reads a chart's name on its own"
         );
-        let spec = version_spec(text, Some(&file), None).expect("the version reads as a chart");
+        let (spec, named) =
+            version_spec(text, Some(&file), None).expect("the version reads as a chart");
         assert!(
             spec.data.contains_key("t"),
             "the named chart's data is merged"
         );
+        assert_eq!(named, ["root/vconcat[0]"]);
 
         // A file under `dashboards/tables/` is a table's copy, in no folder
         // charts are read from: its text is read as it is.
@@ -847,7 +854,9 @@ mod tests {
         };
         let file = dir.path().join("charts").join("a.yaml");
         let text = "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n";
-        let spec = version_spec(text, Some(&file), Some(&drawn)).expect("the version reads");
+        let (spec, named) =
+            version_spec(text, Some(&file), Some(&drawn)).expect("the version reads");
         assert!(spec.data.contains_key("prices"), "the table has no rows");
+        assert!(named.is_empty());
     }
 }

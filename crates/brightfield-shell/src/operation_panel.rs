@@ -37,7 +37,7 @@ use crate::app::ChartDoc;
 use crate::design::Mode;
 use crate::grid_foot::FootField;
 use crate::operation::{OperationDescription, Parameter};
-use crate::protocol::ui_font;
+use crate::protocol::{mono_font, ui_font};
 
 /// The panel's stable id.
 pub const OPERATION: ItemId = ItemId::new("operation-inspector");
@@ -203,10 +203,11 @@ impl Item<ChartDoc> for OperationPane {
     /// Empty while no operation is in hand: it names the keys that put one
     /// there.
     fn empty_state(&self, doc: &ChartDoc) -> Option<EmptyState> {
-        // An operation, check, or derive-by-example form is in hand too.
+        // An operation, check, derive-by-example, or operator form is in hand too.
         if doc.making().is_some_and(|making| making.form().is_some())
             || doc.making_check().is_some()
             || doc.making_by_example().is_some()
+            || doc.making_operator().is_some()
         {
             return None;
         }
@@ -235,6 +236,14 @@ impl Item<ChartDoc> for OperationPane {
         if let Some(making) = doc.making_by_example_mut() {
             let event = crate::by_example::draw_by_example_form(making, ui, cx.mode);
             if event != crate::by_example::ByExampleEvent::None {
+                making.event = event;
+                cx.request_repaint();
+            }
+            return;
+        }
+        if let Some(making) = doc.making_operator_mut() {
+            let event = crate::operator_form::draw_operator_form(making, ui, cx.mode);
+            if event != crate::operator_form::OperatorFormEvent::None {
                 making.event = event;
                 cx.request_repaint();
             }
@@ -287,83 +296,140 @@ impl Item<ChartDoc> for OperationPane {
         let primary = chrome::colour(sem.text.primary);
         let secondary = chrome::colour(sem.text.secondary);
 
-        // Shrunk to its content's height, since this is one section of the
-        // inspector and the sections below it follow where it ends.
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
+        // Draw straight into the Inspector section's own scroll area rather
+        // than nesting a second ScrollArea here (matching `Step` in
+        // `docs/inspector.md`), avoiding inner-viewport clipping and
+        // overlapping scroll bars.
+        ui.label(
+            egui::RichText::new(crate::operation_ui::title(hand.long_name))
+                .font(ui_font())
+                .color(primary),
+        );
+        let description = match doc.described() {
+            Described::Ready(d) => d,
+            Described::Reading | Described::Nothing => {
                 ui.label(
-                    egui::RichText::new(crate::operation_ui::title(hand.long_name))
-                        .font(ui_font())
-                        .color(primary),
+                    egui::RichText::new(format!(
+                        "Reading arc's description of {}\u{2026}",
+                        hand.long_name
+                    ))
+                    .font(ui_font())
+                    .color(secondary),
                 );
-                let description = match doc.described() {
-                    Described::Ready(d) => d,
-                    Described::Reading | Described::Nothing => {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Reading arc's description of {}\u{2026}",
-                                hand.long_name
-                            ))
-                            .font(ui_font())
-                            .color(secondary),
-                        );
-                        return;
-                    }
-                    Described::Missing(why) => {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "No description of {}: {why}",
-                                hand.long_name
-                            ))
-                            .font(ui_font())
-                            .color(secondary),
-                        );
-                        return;
-                    }
-                };
+                return;
+            }
+            Described::Missing(why) => {
                 ui.label(
-                    egui::RichText::new(&description.summary)
+                    egui::RichText::new(format!("No description of {}: {why}", hand.long_name))
                         .font(ui_font())
                         .color(secondary),
                 );
+                return;
+            }
+        };
+        prose_label(ui, mode, &description.summary);
 
-                ui.add_space(spacing::SPACE_4);
-                caption(ui, mode, "TARGET");
-                for role in &description.reads {
-                    let (value, from) = match role.kind.as_str() {
-                        "table" => (Some(hand.table.as_str()), hand.table_from),
-                        "column" => (hand.column.as_deref(), hand.column_from),
-                        _ => (None, ValueFrom::Asked),
-                    };
-                    row(
-                        ui,
-                        mode,
-                        &role.name,
-                        value,
-                        value.map(|_| from),
-                        &role.description,
-                    );
-                }
+        ui.add_space(spacing::SPACE_4);
+        caption(ui, mode, "TARGET");
+        for role in &description.reads {
+            let (value, from) = match role.kind.as_str() {
+                "table" => (Some(hand.table.as_str()), hand.table_from),
+                "column" => (hand.column.as_deref(), hand.column_from),
+                _ => (None, ValueFrom::Asked),
+            };
+            row(
+                ui,
+                mode,
+                &role.name,
+                value,
+                value.map(|_| from),
+                &role.description,
+            );
+        }
 
-                ui.add_space(spacing::SPACE_4);
-                caption(ui, mode, "VALUES");
-                for parameter in &description.parameters {
-                    // The field's own parameter reads as asked even while the
-                    // field holds nothing.
-                    let held = field.is_some_and(|f| parameter_of(f) == parameter.key);
-                    row(
-                        ui,
-                        mode,
-                        &parameter.key,
-                        hand.value.as_deref().filter(|_| held),
-                        held.then_some(ValueFrom::Asked),
-                        &parameter.description,
-                    );
-                    offered(ui, mode, parameter);
-                }
-            });
+        ui.add_space(spacing::SPACE_4);
+        caption(ui, mode, "VALUES");
+        for parameter in &description.parameters {
+            // The field's own parameter reads as asked even while the
+            // field holds nothing.
+            let held = field.is_some_and(|f| parameter_of(f) == parameter.key);
+            row(
+                ui,
+                mode,
+                &parameter.key,
+                hand.value.as_deref().filter(|_| held),
+                held.then_some(ValueFrom::Asked),
+                &parameter.description,
+            );
+            offered(ui, mode, parameter);
+        }
     }
+}
+
+/// One span parsed from arc's markdown help prose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InlineSpan<'a> {
+    Prose(&'a str),
+    Code(&'a str),
+}
+
+/// Split `text` into plain prose and inline-code spans delimited by single
+/// backticks (such as `` `ORDER BY` ``). Empty pairs and unmatched backticks
+/// remain literal prose so nothing is dropped.
+fn parse_inline_code(text: &str) -> Vec<InlineSpan<'_>> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('`') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('`') else {
+            break;
+        };
+        if close == 0 {
+            let split_at = open + 2;
+            spans.push(InlineSpan::Prose(&rest[..split_at]));
+            rest = &rest[split_at..];
+            continue;
+        }
+        if open > 0 {
+            spans.push(InlineSpan::Prose(&rest[..open]));
+        }
+        spans.push(InlineSpan::Code(&after_open[..close]));
+        rest = &after_open[close + 1..];
+    }
+    if !rest.is_empty() {
+        spans.push(InlineSpan::Prose(rest));
+    }
+    spans
+}
+
+/// `text` as the operation panel renders it, with inline markdown code
+/// backticks stripped so rendered text reads naturally as prose and monospace
+/// SQL spans.
+#[must_use]
+pub fn plain_prose(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for span in parse_inline_code(text) {
+        match span {
+            InlineSpan::Prose(s) | InlineSpan::Code(s) => out.push_str(s),
+        }
+    }
+    out
+}
+
+/// Render arc's help prose with inline `` `code` `` spans styled in monospace
+/// and primary ink rather than showing raw markdown backticks.
+fn prose_label(ui: &mut egui::Ui, mode: Mode, text: &str) {
+    let sem = semantic(mode.is_dark());
+    let prose_format = egui::TextFormat::simple(ui_font(), chrome::colour(sem.text.secondary));
+    let code_format = egui::TextFormat::simple(mono_font(), chrome::colour(sem.text.primary));
+    let mut job = egui::text::LayoutJob::default();
+    for span in parse_inline_code(text) {
+        match span {
+            InlineSpan::Prose(s) => job.append(s, 0.0, prose_format.clone()),
+            InlineSpan::Code(s) => job.append(s, 0.0, code_format.clone()),
+        }
+    }
+    ui.label(job);
 }
 
 /// A small heading over a block of rows.
@@ -389,28 +455,27 @@ fn row(
     let sem = semantic(mode.is_dark());
     let muted = chrome::colour(sem.text.muted);
     ui.add_space(spacing::SPACE_2);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(name).font(ui_font()).color(muted));
-        if let Some(value) = value {
-            ui.label(
-                egui::RichText::new(value)
-                    .font(ui_font())
-                    .color(chrome::colour(sem.text.primary)),
-            );
-        }
-        if let Some(from) = from {
-            ui.label(
-                egui::RichText::new(from.words())
-                    .font(ui_font())
-                    .color(muted),
-            );
-        }
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(name).font(ui_font()).color(muted));
+            if let Some(value) = value {
+                ui.label(
+                    egui::RichText::new(value)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.primary)),
+                );
+            }
+            if let Some(from) = from {
+                ui.label(
+                    egui::RichText::new(from.words())
+                        .font(ui_font())
+                        .color(muted),
+                );
+            }
+        });
     });
-    ui.label(
-        egui::RichText::new(said)
-            .font(ui_font())
-            .color(chrome::colour(sem.text.secondary)),
-    );
+    prose_label(ui, mode, said);
 }
 
 /// The words arc offers for a value, each with the sign it is written as.
@@ -419,19 +484,51 @@ fn offered(ui: &mut egui::Ui, mode: Mode, parameter: &Parameter) {
         return;
     }
     let sem = semantic(mode.is_dark());
-    ui.horizontal_wrapped(|ui| {
-        for offer in &parameter.offered {
-            ui.label(
-                egui::RichText::new(&offer.word)
-                    .font(ui_font())
-                    .color(chrome::colour(sem.text.primary)),
-            );
-            ui.label(
-                egui::RichText::new(&offer.sign)
-                    .font(ui_font())
-                    .color(chrome::colour(sem.text.muted)),
-            );
-            ui.add_space(spacing::SPACE_2);
-        }
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal_wrapped(|ui| {
+            for offer in &parameter.offered {
+                ui.label(
+                    egui::RichText::new(&offer.word)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.primary)),
+                );
+                ui.label(
+                    egui::RichText::new(&offer.sign)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.muted)),
+                );
+                ui.add_space(spacing::SPACE_2);
+            }
+        });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_code_strips_paired_backticks_and_preserves_unmatched() {
+        assert_eq!(
+            parse_inline_code("Orders the rows of a table by a SQL `ORDER BY` clause."),
+            vec![
+                InlineSpan::Prose("Orders the rows of a table by a SQL "),
+                InlineSpan::Code("ORDER BY"),
+                InlineSpan::Prose(" clause."),
+            ]
+        );
+        assert_eq!(
+            plain_prose("Orders the rows of a table by a SQL `ORDER BY` clause."),
+            "Orders the rows of a table by a SQL ORDER BY clause."
+        );
+        assert_eq!(
+            plain_prose("Keeps `a` and `b` intact."),
+            "Keeps a and b intact."
+        );
+        assert_eq!(
+            plain_prose("Unmatched `backtick stays."),
+            "Unmatched `backtick stays."
+        );
+    }
 }

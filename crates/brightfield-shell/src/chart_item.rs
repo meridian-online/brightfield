@@ -293,9 +293,8 @@ struct Drag {
     /// [`crate::app::page_offset`] answered at the press edge.
     ///
     /// [`Self::start`] is in this origin and so is [`Self::current`], for as
-    /// long as the button is down: the sweep is the difference between them,
-    /// and a difference across two origins is not a distance. See
-    /// `a_brush_across_the_pane_boundary_commits_what_it_swept`.
+    /// long as the button is down, so a sweep that leaves the hero pane keeps
+    /// measuring the hand rather than losing the page under the pointer.
     by: egui::Vec2,
     /// **This is a move, not a draw** — `Some` with the committed rectangle
     /// as it stood at the press edge, raster-local and in the same origin as
@@ -311,11 +310,12 @@ struct Drag {
 }
 
 impl Drag {
-    /// The two opposite corners `drag_rect` (paint) and `resolve_gesture`
-    /// (commit) resolve the rectangle against — the moved committed
-    /// rectangle for a move, the press and the pointer for a draw. Both
-    /// callers already take two corner points for a fresh sweep, so this is
-    /// the one seam that lets a move reuse them unchanged.
+    /// The two opposite corners `drag_rect` resolves the rectangle against,
+    /// for the paint and for the commit (`resolve_gesture` reads
+    /// `drag_rect`): the moved committed rectangle for a move, the press and
+    /// the pointer for a draw. This is the one seam that lets a move reuse
+    /// the sweep's rectangle unchanged, so a brush moved against the data
+    /// area's edge narrows there, in its ink and its clause alike.
     fn corners(&self) -> (kurbo::Point, kurbo::Point) {
         match self.move_from {
             Some(origin) => {
@@ -335,8 +335,7 @@ impl Drag {
 /// pointer was last frame, and the page origin the press latched.
 ///
 /// The latch is here for the same reason it is on [`Drag`] — the pan's step is
-/// `p - last`, and `last` was read a frame ago. See
-/// `a_pan_across_the_pane_boundary_moves_by_what_the_hand_moved`.
+/// `p - last`, and `last` was read a frame ago.
 #[derive(Clone, Copy, Debug)]
 struct Pan {
     /// The plot index the pan is moving.
@@ -473,28 +472,6 @@ impl ChartItem {
         vec![entry, keep, reset]
     }
 
-    /// The vertical height consumed by the chart toolbar row and run-state pill
-    /// before [`ChartItem::ui`] lays out the dashboard raster beneath them.
-    pub(crate) fn header_height(doc: &ChartDoc, ui: &mut egui::Ui, width: f32, mode: Mode) -> f32 {
-        let entries = Self::toolbar_entries(doc);
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("chart-toolbar-sizing")
-                .max_rect(egui::Rect::from_min_size(
-                    ui.max_rect().min,
-                    egui::vec2(width.max(1.0), ui.max_rect().height().max(1.0)),
-                ))
-                .layout(egui::Layout::top_down(egui::Align::Min))
-                .sizing_pass()
-                .invisible(),
-        );
-        let start_y = probe.cursor().min.y;
-        let _ = chrome::Toolbar::new(&entries).show(&mut probe, mode);
-        if let Some(state) = doc.composed.run_state {
-            run_state_pill(&mut probe, state);
-        }
-        (probe.cursor().min.y - start_y).max(0.0)
-    }
     /// The pointer gesture machine: the brush drag, the pan, the wheel zoom
     /// and the settled navigation's one re-query.
     ///
@@ -515,17 +492,16 @@ impl ChartItem {
         ui_layer: egui::LayerId,
     ) -> (bool, GestureFrame) {
         let mut repaint = false;
-        // **The page's two origins, and which of them each reader gets.**
-        // `raster` is the page as it was painted, at the first view's origin;
-        // the second view shows the same page moved up. `page_offset` decides
-        // the offset, and takes a gesture's latched origin when there is one —
+        // **Where the page is for each reader.** `raster` is the page as it
+        // was painted. `page_offset` answers no page for a pointer outside the
+        // hero pane, and takes a gesture's latched origin when there is one;
         // read its docs for why a frame and a gesture answer differently.
         let at = ctx.input(|i| i.pointer.hover_pos());
         let page_of = |latched: Option<egui::Vec2>| {
-            doc.page_offset_at(raster, latched, at)
+            doc.page_offset_at(latched, at)
                 .map(|by| page_at(raster, by))
         };
-        let frame_by = doc.page_offset_at(raster, None, at);
+        let frame_by = doc.page_offset_at(None, at);
         let frame_page = page_of(None);
         let drag_page = page_of(self.drag.map(|d| d.by));
         let pan_page = page_of(self.pan.map(|p| p.by));
@@ -535,12 +511,15 @@ impl ChartItem {
         //
         // Read against THIS frame's origin: the press edge, the hover
         // crosshair and the wheel zoom below are all facts about one frame.
-        // The two gesture updates read `drag_page` and `pan_page` instead.
+        // The two gesture updates read `drag_page` and `pan_page` instead,
+        // wherever the hand is: the page is the hero alone, so a sweep or a
+        // pan that leaves it, into the grid pane or past the pane's edge, is
+        // still measured, and the brush is clamped to its plot's data area.
         let input = surface_input(ctx, frame_page);
         let hovered = input.hovered;
         let pointer = input.pointer_pos;
-        let drag_pointer = page_local(at, drag_page);
-        let pan_pointer = page_local(at, pan_page);
+        let drag_pointer = hand_on_page(at, drag_page);
+        let pan_pointer = hand_on_page(at, pan_page);
         let down = matches!(
             input.pointer_primary,
             brightfield_render::canvas_host::ButtonState::Down
@@ -669,10 +648,9 @@ impl ChartItem {
                     plot_at(&doc.composed.plots, p).map(|plot| Pan { plot, last: p, by })
                 });
             } else if secondary_down {
-                // Both points in the origin the press latched. `last` was read
-                // a frame ago, so a pan that crosses the boundary would
-                // otherwise step by the hand's travel plus the offset between
-                // the views.
+                // Both points in the origin the press latched, so a pan that
+                // leaves the hero pane keeps stepping by the hand's travel
+                // rather than stopping where the page is not drawn.
                 if let (Some(pan), Some(p)) = (self.pan, pan_pointer) {
                     let lock = doc.axis_lock;
                     let outcome = doc.composed.plots.get(pan.plot).map(|handle| {
@@ -705,20 +683,7 @@ impl ChartItem {
             // 32 with no further travel), so "the delta is zero" is not the end
             // of a gesture, it is some frames after it. A frame carrying no
             // wheel event is.
-            // **Zero, on a frame whose wheel already has a consumer.** The
-            // canvas takes the wheel when the pointer is over the pane that
-            // scrolls its page — see [`ChartDoc::wheel_taken`] — and one wheel
-            // event read twice is one gesture doing two things: the column
-            // scrolled and the tile under the cursor zoomed out of its own
-            // domain at the same time. The test is
-            // `a_wheel_over_the_column_does_not_zoom_the_tile_under_it`, and
-            // `a_wheel_over_the_map_does_not_scroll_the_column` is the other
-            // direction.
-            let scroll = if doc.wheel_taken {
-                0.0
-            } else {
-                wheel_travel(ctx)
-            };
+            let scroll = wheel_travel(ctx);
             let scrolling = scroll.abs() > f64::EPSILON;
             if scrolling {
                 if let Some(p) = pointer {
@@ -879,18 +844,12 @@ impl ChartItem {
         });
 
         // The origin the transient ink is painted in: the drag's own while one
-        // is in progress, and this frame's otherwise. A page drawn in two views
-        // has two origins, and the brush rectangle belongs to the gesture, so
-        // it stays where the sweep is rather than jumping the instant the
-        // pointer crosses into the other pane.
+        // is in progress, and this frame's otherwise. The brush rectangle
+        // belongs to the gesture, so it stays with the sweep when the pointer
+        // leaves the hero pane, where this frame reads no page.
         let page = self
             .drag
             .map_or(frame_page, |d| Some(page_at(raster, d.by)));
-        // What the canvas reads back next frame, before it decides the scroll:
-        // a gesture holding an origin is a gesture the page must not move
-        // under. Both latches, because a pan's step is differenced against a
-        // point read a frame ago in the same way a sweep's is.
-        doc.gesture_latched = self.drag.is_some() || self.pan.is_some();
         (
             repaint,
             GestureFrame {
@@ -1027,7 +986,18 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
     };
     match target {
         HoverTarget::Rows(probe) => {
-            let read = doc.nearest_row(layer.mark, &probe)?;
+            let read = match doc.try_nearest_row(layer.mark, &probe)? {
+                Ok(read) => read,
+                Err(e) if !layer.tooltip_channels.is_empty() => {
+                    eprintln!("warning: hover read on mark {}: {e}", layer.mark);
+                    let fallback = hover_probe_channels_only(&probe, &layer);
+                    doc.nearest_row(layer.mark, &fallback)?
+                }
+                Err(e) => {
+                    eprintln!("warning: hover read on mark {}: {e}", layer.mark);
+                    return None;
+                }
+            };
             if read.cells.is_empty() {
                 return None;
             }
@@ -1037,7 +1007,14 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                 lines: read
                     .cells
                     .iter()
-                    .map(|cell| hover_line(facts.shown(), &layer, &cell.column, &cell.value))
+                    .map(|cell| {
+                        let label = layer
+                            .tooltip_channels
+                            .iter()
+                            .find(|(_, col)| col == &cell.column)
+                            .map(|(label, _)| label.as_str());
+                        hover_line(facts.shown(), &layer, label, &cell.column, &cell.value)
+                    })
                     .collect(),
             })
         }
@@ -1204,10 +1181,14 @@ fn tip_number(value: f64) -> String {
 fn hover_line(
     shown: &crate::data_grid::Shown,
     layer: &HoverLayer,
+    label_override: Option<&str>,
     column: &str,
     value: &str,
 ) -> String {
     let Some(rep) = shown.get(column) else {
+        if let Some(label) = label_override {
+            return format!("{label}: {value}");
+        }
         let mut quoted = shown
             .keys()
             .filter(|name| column.contains(&format!("\"{name}\"")));
@@ -1230,7 +1211,8 @@ fn hover_line(
             .unwrap_or_else(|| value.to_string()),
         Err(_) => value.to_string(),
     };
-    format!("{column}: {text}")
+    let display = label_override.unwrap_or(column);
+    format!("{display}: {text}")
 }
 
 /// The probe a rest at `p` (page-local logical pixels) on `plot` means.
@@ -1256,11 +1238,17 @@ fn hover_probe(plot: &PlotHandle, layer: &HoverLayer, p: kurbo::Point) -> Option
             per_pixel: crate::pipeline::units_per_pixel(scale)?,
         })
     };
-    // The columns to read back: the layer's own channels in readout order,
-    // with a column bound to two channels asked for once. The probe's
-    // projection is exactly this list, so the shell cannot come to hold a
-    // column no channel of this plot encodes.
+    // The columns to read back: declared tooltip channels first (so identity
+    // columns such as name, city and country lead the readout), followed by the
+    // layer's own encoded channels in readout order, with each column asked for
+    // once. The probe's projection is exactly this list, so the shell cannot
+    // come to hold a column no channel of this plot declares.
     let mut read: Vec<String> = Vec::new();
+    for (_, column) in &layer.tooltip_channels {
+        if !read.iter().any(|c| c == column) {
+            read.push(column.clone());
+        }
+    }
     for (_, column) in &layer.channels {
         if !read.iter().any(|c| c == column) {
             read.push(column.clone());
@@ -1272,6 +1260,23 @@ fn hover_probe(plot: &PlotHandle, layer: &HoverLayer, p: kurbo::Point) -> Option
         read,
         radius: HOVER_RADIUS,
     })
+}
+
+/// Narrow `probe` to only the layer's own encoded channels, used as a fallback
+/// when a hand-written `channels:` entry names a missing column or expression.
+fn hover_probe_channels_only(probe: &NearestProbe, layer: &HoverLayer) -> NearestProbe {
+    let mut read: Vec<String> = Vec::new();
+    for (_, column) in &layer.channels {
+        if !read.iter().any(|c| c == column) {
+            read.push(column.clone());
+        }
+    }
+    NearestProbe {
+        x: probe.x.clone(),
+        y: probe.y.clone(),
+        read,
+        radius: probe.radius,
+    }
 }
 
 /// The shared Meridian overlay card frame used by the chart's hover readout and
@@ -1608,15 +1613,15 @@ fn draw_axis_chrome(
     let (Some(plot), Some(raster)) = (doc.composed.plots.get(HERO_PLOT), doc.raster_rect) else {
         return;
     };
-    let hero_rect = doc.plot_window_rect_at(raster, HERO_PLOT, plot);
+    let hero_rect = doc.plot_window_rect_at(raster, plot);
     let area = plot.data_area();
     let data = egui::Rect::from_min_size(
         raster.min + egui::vec2(area.x as f32, area.y as f32),
         egui::vec2(area.width as f32, area.height as f32),
     );
-    let pane = doc.pane_views.map_or(ui.clip_rect(), |views| {
-        views.first.intersect(ui.clip_rect())
-    });
+    let pane = doc
+        .hero_pane
+        .map_or(ui.clip_rect(), |hero| hero.intersect(ui.clip_rect()));
     let painter = ui.painter().with_clip_rect(pane);
 
     let open_bar = doc.axis_list_open.and_then(|channel| {
@@ -1688,26 +1693,23 @@ fn draw_axis_chrome(
 
 /// `raster` moved by `by` — the page as the view with that translation draws it.
 ///
-/// A page drawn in two views has two origins, and a pointer position is only
-/// meaningful against the one it is read in: against the wrong one, a press on
-/// a scrolled tile lands on whichever tile is that far up the page, which is a
-/// brush filtering a column the reader did not touch
-/// (`a_brush_on_a_scrolled_tile_lands_on_the_tile_under_the_pointer`). Which
-/// offset applies is [`crate::app::page_offset`]'s answer.
+/// A pointer position is only meaningful against the origin it is read in.
+/// Which offset applies is [`crate::app::page_offset`]'s answer.
 fn page_at(raster: egui::Rect, by: egui::Vec2) -> egui::Rect {
     raster.translate(by)
 }
 
-/// A window-space point in page-local logical pixels, or `None` when it is off
-/// that page.
+/// A window-space point in the origin of `page`, on the page or off it: where
+/// a gesture's hand is once the press has latched the page. A sweep or a pan
+/// that leaves the page keeps following the hand, and the brush it draws is
+/// clamped to its plot's data area (`drag_rect`).
 ///
-/// [`surface_input`]'s own mapping, for the pages this frame's input was *not*
-/// read against — the origins a drag and a pan latched. `page` is an
-/// [`Option`] for the reason [`surface_input`]'s rect is: there are frames on
-/// which the pointer is reading no page, and a caller that had to remember to
-/// check would be the caller that forgot.
-fn page_local(at: Option<egui::Pos2>, page: Option<egui::Rect>) -> Option<kurbo::Point> {
-    let (p, page) = at.zip(page).filter(|(p, page)| page.contains(*p))?;
+/// For the pages this frame's input was *not* read against, the origins a
+/// drag and a pan latched. `page` is an [`Option`] for the reason
+/// [`surface_input`]'s rect is: there are frames on which the pointer is
+/// reading no page.
+fn hand_on_page(at: Option<egui::Pos2>, page: Option<egui::Rect>) -> Option<kurbo::Point> {
+    let (p, page) = at.zip(page)?;
     Some(kurbo::Point::new(
         f64::from(p.x - page.min.x),
         f64::from(p.y - page.min.y),
@@ -1991,18 +1993,15 @@ impl Item<ChartDoc> for ChartItem {
             // would aim this frame's gestures at a raster that is not there.
             doc.raster_rect = None;
             doc.gesture_ink = None;
-            // **The first view's own clip.** A page drawn in a pane group is
-            // drawn in the boxes `PaneViews` names and nowhere else, and the
-            // box this paint is laid out in is their union — which, since the
-            // two panes stand side by side at the same height, reaches past
-            // the map pane's own right edge into the grid pane beside it, not
-            // below either pane's own frame. The clip is narrowed to the first
-            // view for the paint and put back afterwards, because
-            // `Ui::interact` takes its hit rect from the clip and the gestures
-            // below are aimed at the whole page across both views.
+            // **The hero pane's own clip.** A page laid out wider than the
+            // hero pane (`ChartDoc::hero_pane`) reaches past the pane's right
+            // edge into the grid pane beside it. The clip is narrowed to the
+            // hero pane for the paint and put back afterwards, because
+            // `Ui::interact` takes its hit rect from the clip and a gesture
+            // that started on the chart keeps its drag past the pane's edge.
             let laid = ui.clip_rect();
-            if let Some(views) = doc.pane_views {
-                ui.shrink_clip_rect(views.first);
+            if let Some(hero) = doc.hero_pane {
+                ui.shrink_clip_rect(hero);
             }
             let rect = match module_of(doc) {
                 Some(mut module) => {
@@ -2024,51 +2023,6 @@ impl Item<ChartDoc> for ChartItem {
                 return;
             };
 
-            // **The second pane's view of the same page**, when a canvas is
-            // drawing this document across two panes. The same texture,
-            // painted again at the origin that pane reads the page from and
-            // clipped to that pane, which is what makes one composition — one
-            // session, one selection — two views.
-            //
-            // Drawn whether or not the second view has scrolled, because the
-            // paint above is clipped to the *first* view: at a scroll of zero
-            // the two are the same pixels in a box the first paint did not
-            // reach rather than a second copy of pixels already there.
-            if let Some(view) = doc.pane_views {
-                if let Some(texture) = doc.canvas_texture() {
-                    let painter = ui.painter().with_clip_rect(view.second);
-                    if !doc.rehomed_plots.is_empty() {
-                        #[allow(clippy::cast_precision_loss)]
-                        let w = (doc.composed.width as f32).max(1.0);
-                        #[allow(clippy::cast_precision_loss)]
-                        let h = (doc.composed.height as f32).max(1.0);
-                        for (i, plot) in doc.composed.plots.iter().enumerate() {
-                            let Some(Some(target_rect)) = doc.rehomed_plots.get(i) else {
-                                continue;
-                            };
-                            if !target_rect.intersects(view.second) {
-                                continue;
-                            }
-                            #[allow(clippy::cast_possible_truncation)]
-                            let uv = egui::Rect::from_min_max(
-                                egui::pos2(plot.rect.x as f32 / w, plot.rect.y as f32 / h),
-                                egui::pos2(
-                                    (plot.rect.x + plot.rect.width) as f32 / w,
-                                    (plot.rect.y + plot.rect.height) as f32 / h,
-                                ),
-                            );
-                            painter.image(texture, *target_rect, uv, egui::Color32::WHITE);
-                        }
-                    } else {
-                        painter.image(
-                            texture,
-                            rect.translate(view.moved(rect)),
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    }
-                }
-            }
             // **Each histogram tile's own scale switch**, drawn over the page
             // the two paints above just put down and recorded on the document
             // — [`ChartDoc::scale_switches`].
@@ -2115,9 +2069,9 @@ impl Item<ChartDoc> for ChartItem {
             // Same gestures with a device and without one. The overlay is the
             // only thing a headless document loses: it has nowhere to paint.
             //
-            // The page as it was painted goes in; which of its two origins each
-            // reader gets is decided inside, because a press and a sweep do not
-            // get the same answer — `crate::app::page_offset`.
+            // The page as it was painted goes in; where each reader finds it
+            // is decided inside, because a press and a sweep do not get the
+            // same answer outside the hero pane: `crate::app::page_offset`.
             let (repaint, gesture) = self.drive_gestures(doc, &ctx, rect, ui.layer_id());
             if repaint {
                 cx.request_repaint();
@@ -2135,15 +2089,16 @@ impl Item<ChartDoc> for ChartItem {
                     cx.request_repaint();
                 }
             }
-            // The normalise pick, on the same footing and through the same
-            // rebuild — see [`ChartDoc::set_plot_stack_offset`].
+            // The normalise pick is a view-only interaction toggle that
+            // re-presents in memory while preserving active selections — see
+            // [`ChartDoc::set_plot_stack_offset`].
             if let Some((plot, state)) = normalise_picked {
                 if doc.set_plot_stack_offset(plot, state) {
                     cx.request_repaint();
                 }
             }
-            // The regions pick, on the same footing — see
-            // [`ChartDoc::set_plot_regions`].
+            // The regions pick follows the scale switch's saved-edit path —
+            // see [`ChartDoc::set_plot_regions`].
             if let Some((plot, on)) = regions_picked {
                 if doc.set_plot_regions(plot, on) {
                     cx.request_repaint();
@@ -2169,28 +2124,7 @@ impl Item<ChartDoc> for ChartItem {
             if textured {
                 if let Some((page, r)) = ink {
                     let tokens = overlay_tokens(mode);
-                    let overlay_clip = doc.pane_views.map(|views| {
-                        let drag_plot = self.drag.map(|d| d.plot);
-                        let is_second = drag_plot.is_some_and(|idx| {
-                            if !doc.rehomed_plots.is_empty() {
-                                doc.rehomed_plots.get(idx).and_then(|rect| *rect).is_some()
-                            } else {
-                                #[allow(clippy::cast_possible_truncation)]
-                                let cx = doc
-                                    .composed
-                                    .plots
-                                    .get(idx)
-                                    .map_or(0.0, |p| (p.rect.x + p.rect.width / 2.0) as f32);
-                                views.second_draws(cx)
-                            }
-                        });
-                        if is_second {
-                            views.second
-                        } else {
-                            views.first
-                        }
-                    });
-                    if let Some(clip) = overlay_clip {
+                    if let Some(clip) = doc.hero_pane {
                         ui.scope(|ui| {
                             ui.shrink_clip_rect(clip);
                             let mut painter = EguiOverlay::new(ui, page);
@@ -2227,30 +2161,7 @@ impl Item<ChartDoc> for ChartItem {
                                 }
                                 painter.fill_circle(p, 3.0, stroke);
                             };
-                            let crosshair_clip = doc.pane_views.and_then(|views| {
-                                (!doc.rehomed_plots.is_empty()).then(|| {
-                                    let is_second =
-                                        plot_at(&doc.composed.plots, p).is_some_and(|idx| {
-                                            doc.rehomed_plots
-                                                .get(idx)
-                                                .and_then(|rect| *rect)
-                                                .is_some()
-                                        });
-                                    if is_second {
-                                        views.second
-                                    } else {
-                                        views.first
-                                    }
-                                })
-                            });
-                            if let Some(clip) = crosshair_clip {
-                                ui.scope(|ui| {
-                                    ui.shrink_clip_rect(clip);
-                                    paint_crosshair(ui);
-                                });
-                            } else {
-                                paint_crosshair(ui);
-                            }
+                            paint_crosshair(ui);
                         }
                     }
                     set_surface_cursor(ui.ctx(), SurfaceCursor::Grab);
@@ -2317,9 +2228,9 @@ impl Item<ChartDoc> for ChartItem {
                 // ring's outer side lies on the edge and is still drawn. On the
                 // canvas the clip spans the grid's view as well, so the edge is
                 // the hero's own view.
-                let pane = doc.pane_views.map_or(ui.clip_rect(), |views| {
-                    views.first.intersect(ui.clip_rect())
-                });
+                let pane = doc
+                    .hero_pane
+                    .map_or(ui.clip_rect(), |hero| hero.intersect(ui.clip_rect()));
                 ui.painter().rect_stroke(
                     legend::ring_rect(block, data).intersect(pane),
                     0.0,
@@ -2364,7 +2275,7 @@ const SCALE_STATE_SEPARATOR: &str = "·";
 /// it re-cuts the bins in the transformed space, which is a thing to offer
 /// where there are bins and nowhere else. The hero point map on the generated
 /// dashboard binds two raw columns and bins neither, so it draws none —
-/// `the_hero_point_map_draws_no_scale_switch`.
+/// `only_a_histogram_hero_carries_a_scale_switch_inside_its_own_box`.
 const SWITCHABLE_TILE: brightfield_workbench::registry::ChartKindId =
     crate::chart_kinds::BINNED_HISTOGRAM;
 
@@ -2407,11 +2318,10 @@ pub(crate) fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
 
 /// The words the control offers on hover: what it is, and which tile's.
 ///
-/// It names the column because nine controls stand on one page and a tooltip
-/// that said only *scale* would read the same over all of them — which is also
-/// a readback that could not tell a control aimed at the wrong plot from one
-/// aimed at the right one. `each_switch_names_its_own_column_in_its_hover_text`
-/// reads nine different strings.
+/// It names the column so the tooltip says which tile the control acts on,
+/// which is also a readback that can tell a control aimed at the wrong plot
+/// from one aimed at the right one.
+/// `the_switch_names_its_own_column_in_its_hover_text` reads it.
 fn scale_switch_hover(column: &str) -> String {
     format!("scale: {column}")
 }
@@ -2524,9 +2434,9 @@ fn draw_scale_switch(
 
     // The head of the tile's own box, at its trailing end — the corner a
     // long-tailed histogram leaves empty. A tile with no room for the control
-    // draws no control rather than drawing one over its neighbour, and the
-    // list `every_histogram_tile_carries_a_scale_switch_inside_its_own_box`
-    // compares is what reddens if a tile ever gets that small.
+    // draws no control rather than drawing one over its neighbour, and
+    // `only_a_histogram_hero_carries_a_scale_switch_inside_its_own_box`
+    // reddens if the hero ever gets that small.
     let inset = spacing::SPACE_2;
     let left = tile.right() - inset - total;
     let top = head_control_top(bounds, left, height, inset, gap)?;
@@ -2757,42 +2667,10 @@ fn draw_normalise_switch(
     ))
 }
 
-/// Resolve whether plot `i`'s overlay switch belongs in the second view (vs
-/// the first/unsplit view) and the pane clip rect it should paint into. Returns
-/// `None` when a re-homed plot is off-screen or its view pane is empty.
-fn plot_switch_clip(
-    doc: &ChartDoc,
-    i: usize,
-    plot: &PlotHandle,
-    laid: egui::Rect,
-) -> Option<(bool, egui::Rect)> {
-    let Some(views) = doc.pane_views else {
-        return Some((false, laid));
-    };
-    if !doc.rehomed_plots.is_empty() {
-        return match doc.rehomed_plots.get(i).and_then(|r| *r) {
-            Some(target) => target
-                .intersects(views.second)
-                .then_some((true, views.second)),
-            None => {
-                #[allow(clippy::cast_possible_truncation)]
-                let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-                (!views.second_draws(centre) && views.first.is_positive())
-                    .then_some((false, views.first))
-            }
-        };
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-    let is_second = views.second_draws(centre);
-    Some((
-        is_second,
-        if is_second { views.second } else { views.first },
-    ))
-}
-
-fn is_bare_sparkline(plot: &PlotHandle) -> bool {
-    plot.axes.x.is_none() && plot.rect.height <= f64::from(crate::column_list::LINE_HEIGHT)
+/// The pane clip rect a plot's overlay switch paints into: the hero pane, or
+/// `laid` on a page drawn in one view.
+fn plot_switch_clip(doc: &ChartDoc, laid: egui::Rect) -> egui::Rect {
+    doc.hero_pane.unwrap_or(laid)
 }
 
 /// **Every grouped histogram's normalise control on this page**, drawn and
@@ -2800,10 +2678,10 @@ fn is_bare_sparkline(plot: &PlotHandle) -> bool {
 ///
 /// The offer is read off [`PlotHandle::group_column`], which the composition
 /// writes from the mark's own channel map — so the control appears exactly
-/// where a stack was drawn, and nowhere a stack was not. The generator gives
-/// each tile one column, so no tile it composes carries a group and the
-/// housing dashboard draws none of these;
-/// `the_housing_dashboard_draws_no_normalise_control` is that half.
+/// where a stack was drawn, and nowhere a stack was not.
+/// `a_histogram_hero_with_no_colour_group_draws_no_normalise_control` holds
+/// that half: a histogram hero with no colour group draws its scale switch
+/// and no normalise control.
 ///
 /// `switches` is the scale-switch record this frame has already written, and
 /// it decides only where this control ENDS: beside the switch on a tile that
@@ -2819,16 +2697,11 @@ fn draw_normalise_switches(
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
-        if is_bare_sparkline(plot) {
-            continue;
-        }
         let Some(group) = plot.group_column.as_deref() else {
             continue;
         };
-        let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
-            continue;
-        };
-        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, i, plot), plot);
+        let clip = plot_switch_clip(doc, laid);
+        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, plot), plot);
         let scale_rect = switches.iter().find(|s| s.plot == i).map(|s| s.rect);
         let Some((record, picked)) = draw_normalise_switch(
             ui,
@@ -3021,16 +2894,11 @@ fn draw_regions_switches(
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
-        if is_bare_sparkline(plot) {
-            continue;
-        }
         if !live.offers_regions_switch(plot) {
             continue;
         }
-        let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
-            continue;
-        };
-        let tile = doc.plot_window_rect_at(page, i, plot);
+        let clip = plot_switch_clip(doc, laid);
+        let tile = doc.plot_window_rect_at(page, plot);
         // A count of rows past the end of x drawn at the right is written at
         // the right of this row, where the switch would sit; one at the left
         // leaves the corner free. The low end is at the right on an axis that
@@ -3108,22 +2976,14 @@ fn draw_unmatched_notes(
 ) -> Vec<UnmatchedNoteDrawn> {
     let sem = semantic(mode.is_dark());
     let font = egui::FontId::proportional(typography::CHART_LABEL_SIZE);
-    let views = doc.pane_views;
-    let laid = ui.clip_rect();
+    let clip = doc.hero_pane.unwrap_or_else(|| ui.clip_rect());
     let inset = spacing::SPACE_2;
     let mut drawn = Vec::new();
     for (i, plot) in doc.composed.plots.iter().enumerate() {
         let Some(text) = plot.shapes.as_ref().and_then(|s| s.unmatched_note()) else {
             continue;
         };
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        #[allow(clippy::cast_possible_truncation)]
-        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-        let clip = match views {
-            Some(view) if view.second_draws(centre) => view.second,
-            Some(view) => view.first,
-            None => laid,
-        };
+        let tile = crate::app::plot_window_rect(page, plot);
         let mut job = egui::text::LayoutJob::simple_singleline(
             text.clone(),
             font.clone(),
@@ -3164,7 +3024,6 @@ fn draw_scale_switches(
     page: egui::Rect,
     mode: Mode,
 ) -> (Vec<ScaleSwitchDrawn>, Option<(usize, PlotAxis, ScaleType)>) {
-    let views = doc.pane_views;
     let laid = ui.clip_rect();
     let mut drawn = Vec::new();
     let mut pick = None;
@@ -3172,21 +3031,21 @@ fn draw_scale_switches(
         if facts.tile.as_deref() != Some(SWITCHABLE_TILE.as_str()) {
             continue;
         }
-        let Some(plot) = doc.composed.plots.get(i) else {
+        // A skipped tile is a zero-sized stub: nothing is drawn there, so
+        // no switch is either.
+        let Some(plot) = doc
+            .composed
+            .plots
+            .get(i)
+            .filter(|plot| plot.rect.width > 0.0 && plot.rect.height > 0.0)
+        else {
             continue;
         };
         let Some(axis) = binned_axis(plot, &facts.column) else {
             continue;
         };
-        let Some((is_second, clip)) = plot_switch_clip(doc, i, plot, laid) else {
-            continue;
-        };
-        if is_second
-            && views.is_some_and(|view| matches!(view.split, crate::app::PaneSplit::Rehomed { .. }))
-        {
-            continue;
-        }
-        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, i, plot), plot);
+        let clip = plot_switch_clip(doc, laid);
+        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, plot), plot);
         let subject = SwitchSubject {
             plot: i,
             column: &facts.column,
@@ -3249,7 +3108,10 @@ fn crosshair_segments(
 
 /// The brush rectangle a drag paints, clamped to its plot's data area and
 /// axis-locked to the binding's brush kind (an x-interval sweeps the data
-/// area's full height, a y-interval its full width).
+/// area's full height, a y-interval its full width). It is also the
+/// rectangle a sweep commits (`resolve_gesture`), so the clause covers what
+/// the ink covers and no more
+/// (`a_sweep_past_a_zoomed_heros_edge_commits_only_what_is_in_view`).
 ///
 /// The data area, not the allocation: the margins around it hold the tick
 /// labels and the axis titles, and a rectangle spanning the allocation paints
@@ -3375,8 +3237,34 @@ fn resolve_gesture(
                     },
                 });
             }
-            let (a, b) = drag.corners();
-            let predicate = interval_predicate(binding, plot, a, b)?;
+            // The rectangle the ink paints, so the clause is what the reader
+            // sees covered: a sweep the hand carried past the plot's data
+            // area, into the grid pane or off a zoomed plot's edge, stops at
+            // that edge in the clause as it does on the screen.
+            let inked = drag_rect(plot, drag);
+            // Ink with no width on an axis the brush sweeps covers no row:
+            // a drag wholly past the data area's edge, in its margin, or a
+            // level drag on a brush that sweeps both axes. A sweep then
+            // commits nothing and leaves any standing brush as it was, and a
+            // move leaves the brush where the press found it
+            // (`a_gesture_with_no_width_on_a_swept_axis_commits_nothing`).
+            let sweeps_x = !matches!(binding.kind, BrushKind::IntervalY);
+            let sweeps_y = !matches!(binding.kind, BrushKind::IntervalX);
+            if (sweeps_x && inked.width <= 0.0) || (sweeps_y && inked.height <= 0.0) {
+                return None;
+            }
+            let a = kurbo::Point::new(inked.x, inked.y);
+            let b = kurbo::Point::new(inked.x + inked.width, inked.y + inked.height);
+            // A sweep's bounds are cut outward, so the clause covers the ink.
+            // A move's rectangle is the stored clause's own, already on its
+            // digits, shifted: cut to the nearest digit it keeps its width,
+            // where an outward cut would widen the brush on every move.
+            let cut = if drag.move_from.is_some() {
+                Cut::Nearest
+            } else {
+                Cut::Outward
+            };
+            let predicate = interval_predicate(binding, plot, a, b, cut)?;
             Some(Interaction::Select {
                 name: binding.selection.clone(),
                 contributor: binding.contributor.clone(),
@@ -3426,6 +3314,7 @@ fn interval_predicate(
     plot: &PlotHandle,
     a: kurbo::Point,
     b: kurbo::Point,
+    cut: Cut,
 ) -> Option<SqlPredicate> {
     let mut clauses = Vec::new();
     if matches!(binding.kind, BrushKind::IntervalX | BrushKind::IntervalXY) {
@@ -3438,6 +3327,7 @@ fn interval_predicate(
             Channel::X,
             a.x - plot.rect.x,
             b.x - plot.rect.x,
+            cut,
         )?);
     }
     if matches!(binding.kind, BrushKind::IntervalY | BrushKind::IntervalXY) {
@@ -3450,6 +3340,7 @@ fn interval_predicate(
             Channel::Y,
             a.y - plot.rect.y,
             b.y - plot.rect.y,
+            cut,
         )?);
     }
     match clauses.len() {
@@ -3487,6 +3378,25 @@ fn interval_predicate(
 ///
 /// The inversion runs BEFORE the bounds are ordered, because `reflect-y`'s
 /// inverse decreases: ordering first would name a `lo` above its `hi`.
+///
+/// # Bounds a reader can read
+///
+/// A map's data area is wider than the globe whenever the plot's shape is not
+/// the projection's, so a sweep near a pole inverts to a latitude past 90°. A
+/// geographic bound is held to the globe (latitude within ±90°, longitude
+/// within -180° to 360°, which takes in both the ±180° and the 0° to 360°
+/// conventions): no row holds a coordinate past it, so the rows selected are
+/// the same and the clause no longer names a place that does not exist.
+///
+/// Each numeric bound is then cut to the digits one pixel can tell apart
+/// ([`snap_to_pixel`]), as `cut` says. A fresh sweep cuts `lo` down and `hi`
+/// up, so the clause covers the rows the ink covers and at most a pixel's
+/// worth more (`a_bound_is_cut_outward_to_the_digits_a_pixel_tells_apart`).
+/// A move cuts each bound to its nearest digit, which can leave it up to half
+/// a pixel inside the ink, so the brush keeps its width however often it is
+/// moved (`a_brush_moved_there_and_back_keeps_its_width_and_its_bounds`). The rounding happens here,
+/// before the clause is stored, so the status band's readout is still the
+/// string DuckDB runs, only without the sixteen digits no pointer chose.
 fn axis_interval(
     field: &ChannelField,
     scale: &Scale,
@@ -3494,25 +3404,104 @@ fn axis_interval(
     axis: Channel,
     p0: f64,
     p1: f64,
+    cut: Cut,
 ) -> Option<SqlPredicate> {
-    let (v0, v1) = (scale.inverse_f64(p0)?, scale.inverse_f64(p1)?);
-    let unproject = |v: f64| match (projection, axis) {
-        (None, _) => Some(v),
-        (Some(p), Channel::Y) => p.invert_lat(v),
-        (Some(p), _) => p.invert_lon(v),
+    let globe = match (projection, axis) {
+        (Some(Projection::Equirectangular | Projection::Mercator), Channel::Y) => {
+            Some((-90.0, 90.0))
+        }
+        (Some(Projection::Equirectangular | Projection::Mercator), _) => Some((-180.0, 360.0)),
+        _ => None,
     };
-    let (v0, v1) = (unproject(v0)?, unproject(v1)?);
-    let (lo, hi) = min_max(v0, v1);
-    let bound = |v: f64| match scale {
+    let invert = |p: f64| {
+        let v = scale.inverse_f64(p)?;
+        let v = match (projection, axis) {
+            (None, _) => Some(v),
+            (Some(proj), Channel::Y) => proj.invert_lat(v),
+            (Some(proj), _) => proj.invert_lon(v),
+        }?;
+        Some(globe.map_or(v, |(lo, hi)| v.clamp(lo, hi)))
+    };
+    let (v0, v1) = (invert(p0)?, invert(p1)?);
+    let ((lo, lo_px), (hi, hi_px)) = if v0 <= v1 {
+        ((v0, p0), (v1, p1))
+    } else {
+        ((v1, p1), (v0, p0))
+    };
+    // What one pixel spans in the column's units at each end: a log or a
+    // Mercator axis spans a different amount at each.
+    let pixel_at = |p: f64| match (invert(p - 0.5), invert(p + 0.5)) {
+        (Some(a), Some(b)) => (b - a).abs(),
+        _ => f64::NAN,
+    };
+    let bound = |v: f64, px: f64, toward: Toward| match scale {
         Scale::Time { .. } => ScalarValue::TimestampMicros(v.round() as i64),
-        _ => ScalarValue::Float(v),
+        _ => ScalarValue::Float(snap_to_pixel(v, pixel_at(px), toward)),
+    };
+    let (down, up) = match cut {
+        Cut::Outward => (Toward::Down, Toward::Up),
+        Cut::Nearest => (Toward::Nearest, Toward::Nearest),
     };
     Some(SqlPredicate::Interval {
         column: field.clause(crate::sql_ident::quote),
-        lo: bound(lo),
-        hi: bound(hi),
+        lo: bound(lo, lo_px, down),
+        hi: bound(hi, hi_px, up),
         meta: None,
     })
+}
+
+/// How a brush's bounds are cut to a pixel's digits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cut {
+    /// A fresh sweep: the low bound down and the high bound up, so the clause
+    /// covers every row the ink does.
+    Outward,
+    /// A committed brush moved: each bound to its nearest digit, so the brush
+    /// keeps its width however often it is moved.
+    Nearest,
+}
+
+/// Which way [`snap_to_pixel`] cuts one bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Toward {
+    Down,
+    Up,
+    Nearest,
+}
+
+/// `v` cut to the decimal digits a pixel spanning `pixel` (in `v`'s units) can
+/// tell apart, in the direction `toward` names: down or up moves it by less
+/// than one pixel, nearest by at most half of one. The result is parsed from its
+/// decimal spelling, so it prints as those digits and no float noise after
+/// them (`117.6`, not `117.60000000000001`). `v` is returned as it was when
+/// `pixel` is not a finite, positive span.
+fn snap_to_pixel(v: f64, pixel: f64, toward: Toward) -> f64 {
+    if !(v.is_finite() && pixel.is_finite() && pixel > 0.0) {
+        return v;
+    }
+    // The fewest digits whose last place is no wider than a pixel. Held under
+    // f64's own precision, past which there is nothing left to cut.
+    // The log of a power of ten can land a hair past its integer, which would
+    // ask for one digit more than the pixel tells apart.
+    let digits = ((-pixel.log10() - 1e-9).ceil() as i32).min(15);
+    let scaled = v * 10f64.powi(digits);
+    if !scaled.is_finite() {
+        return v;
+    }
+    // A bound already on a digit, give or take the inversion's float noise,
+    // stays on it rather than stepping a whole place outward. `+ 0.0` turns a
+    // `-0` into `0`, so a bound at zero does not print as `-0`.
+    let near = scaled.round();
+    let whole = if (scaled - near).abs() < 1e-6 {
+        near
+    } else {
+        match toward {
+            Toward::Down => scaled.floor(),
+            Toward::Up => scaled.ceil(),
+            Toward::Nearest => near,
+        }
+    } + 0.0;
+    format!("{whole}e{}", -digits).parse().unwrap_or(v)
 }
 
 /// The structured point clause a click at `p` (raster-local) means: the
@@ -3522,11 +3511,11 @@ fn axis_interval(
 /// its column verbatim, and the names reaching here are file column names and
 /// [`crate::resample`]'s bucket columns — which always carry spaces
 /// (`observed by hour`), so the unquoted form was a parser error that took
-/// every OTHER tile's query down with it. The spaces are the ` by ` a bucket
+/// every OTHER query over the table down with it. The spaces are the ` by ` a bucket
 /// name is built around, pinned by the test
-/// `a_derived_name_steps_aside_for_a_column_that_owns_it`, and the gesture that
-/// takes the whole page down without the quoting is
-/// `a_click_on_a_timestamp_tile_leaves_its_sibling_tiles_on_the_page` in
+/// `a_derived_name_steps_aside_for_a_column_that_owns_it`, and the gesture whose
+/// clause no other query could read without the quoting is
+/// `a_click_on_a_timestamp_tile_publishes_a_clause_the_count_reads` in
 /// `tests/data_file.rs`.
 fn point_predicate(
     binding: &GestureBinding,
@@ -3596,16 +3585,17 @@ mod tests {
         let layer = HoverLayer {
             mark: 0,
             channels: Vec::new(),
+            tooltip_channels: Vec::new(),
             tick_formats: brightfield_spec::layout::TickFormats::default(),
             kind: HoverKind::Rows,
         };
         assert_eq!(
-            hover_line(&shown, &layer, "\"revenue\" / 1e9", "2.4"),
+            hover_line(&shown, &layer, None, "\"revenue\" / 1e9", "2.4"),
             "revenue: 2.4"
         );
-        assert_eq!(hover_line(&shown, &layer, "other", "x"), "other: x");
+        assert_eq!(hover_line(&shown, &layer, None, "other", "x"), "other: x");
         assert_eq!(
-            hover_line(&shown, &layer, "\"revenue\" / \"price\"", "2"),
+            hover_line(&shown, &layer, None, "\"revenue\" / \"price\"", "2"),
             "\"revenue\" / \"price\": 2"
         );
     }
@@ -3648,6 +3638,7 @@ mod tests {
             hover: Some(HoverLayer {
                 mark: 0,
                 channels: vec![(Channel::X, "x".to_string()), (Channel::Y, "y".to_string())],
+                tooltip_channels: Vec::new(),
                 tick_formats: brightfield_spec::layout::TickFormats::default(),
                 kind: HoverKind::Rows,
             }),
@@ -3660,6 +3651,8 @@ mod tests {
             legend_right: None,
             axes: brightfield_render::axis::PlotAxes::default(),
             title_box: None,
+            y_tick_label_boxes: Vec::new(),
+            bar_label_boxes: Vec::new(),
         }
     }
 
@@ -3677,6 +3670,7 @@ mod tests {
             &plot,
             kurbo::Point::new(20.0, 5.0),
             kurbo::Point::new(80.0, 60.0),
+            Cut::Outward,
         )
         .expect("a sweep inverts");
         let SqlPredicate::Interval { column, lo, hi, .. } = &predicate else {
@@ -3704,6 +3698,7 @@ mod tests {
             &plot,
             kurbo::Point::new(80.0, 0.0),
             kurbo::Point::new(20.0, 0.0),
+            Cut::Outward,
         )
         .expect("inverts") else {
             panic!("structured clause");
@@ -3727,6 +3722,7 @@ mod tests {
             &plot,
             kurbo::Point::new(10.0, 10.0),
             kurbo::Point::new(90.0, 90.0),
+            Cut::Outward,
         )
         .expect("inverts");
         let SqlPredicate::And(clauses) = &predicate else {
@@ -3774,6 +3770,7 @@ mod tests {
             &plot,
             kurbo::Point::new(0.0, 20.0),
             kurbo::Point::new(0.0, 80.0),
+            Cut::Outward,
         )
         .expect("a sweep over a separable projection inverts") else {
             panic!("structured clause");
@@ -3783,9 +3780,11 @@ mod tests {
         };
         // Pixels 80 and 20 on a flipped 100→0 range are `v = 0.2·v_top` and
         // `v = 0.8·v_top`; through the Gudermannian those are latitudes.
+        // Each bound is cut to a pixel's digits, outward, so it lies within one
+        // pixel's worth of latitude outside the exact one (under a degree here).
         let (want_lo, want_hi) = (gudermannian(0.2 * v_top), gudermannian(0.8 * v_top));
         assert!(
-            (lo - want_lo).abs() < 1e-9 && (hi - want_hi).abs() < 1e-9,
+            lo <= want_lo && want_lo - lo < 1.0 && hi >= want_hi && hi - want_hi < 1.0,
             "the clause must name latitudes [{want_lo}, {want_hi}]; got [{lo}, {hi}]"
         );
         // And the control that makes this a real inversion rather than a
@@ -3794,6 +3793,142 @@ mod tests {
         assert!(
             hi > 4.0 * (0.8 * v_top),
             "the planar `v` and the latitude must be far apart at this span"
+        );
+    }
+
+    /// **A map brush swept past a pole names the pole, in a pixel's digits.**
+    ///
+    /// An equirectangular plot whose data area runs from 140°S to 140°N (a map
+    /// drawn into a plot taller than the globe) inverts a sweep at its top edge
+    /// to a latitude past 90°, and a raw inversion names it to sixteen digits.
+    /// Both bounds must land on the globe, and each must print as a short
+    /// decimal, as the status band reads it.
+    #[test]
+    fn a_map_brush_past_a_pole_is_held_to_the_globe_in_a_pixels_digits() {
+        let mut scales = ScaleSet::new();
+        scales.insert(Channel::X, linear((0.0, 100.0), (-250.0, 250.0)));
+        scales.insert(Channel::Y, linear((100.0, 0.0), (-140.0, 140.0)));
+        scales.set_projection(Projection::Equirectangular, None);
+        let plot = plot(scales, BrushKind::IntervalXY);
+        let binding = plot.gesture.clone().expect("bound");
+        // From the top-left corner to a point inside: x from -250°, past 180°W,
+        // and y from 140°, past 90°N.
+        let predicate = interval_predicate(
+            &binding,
+            &plot,
+            kurbo::Point::new(0.0, 0.0),
+            kurbo::Point::new(63.0, 41.0),
+            Cut::Outward,
+        )
+        .expect("inverts");
+        let SqlPredicate::And(clauses) = &predicate else {
+            panic!("an XY sweep is a conjunction, got {predicate:?}");
+        };
+        let bounds = |c: &SqlPredicate| {
+            let SqlPredicate::Interval { lo, hi, .. } = c else {
+                panic!("structured clause");
+            };
+            let (ScalarValue::Float(lo), ScalarValue::Float(hi)) = (lo, hi) else {
+                panic!("linear bounds are floats");
+            };
+            (*lo, *hi)
+        };
+        let (lon_lo, lon_hi) = bounds(&clauses[0]);
+        let (lat_lo, lat_hi) = bounds(&clauses[1]);
+        assert_eq!(lon_lo, -180.0, "a longitude past 180°W is 180°W");
+        assert_eq!(lat_hi, 90.0, "a latitude past the pole is the pole");
+        // Exact: x 63 is 65°, y 41 is 25.2°. At 5° and 2.8° a pixel, both are
+        // cut to whole degrees outward.
+        assert_eq!(lon_hi, 65.0);
+        assert_eq!(lat_lo, 25.0);
+        let text = predicate.to_string();
+        assert!(
+            !text.contains("250") && !text.contains("140"),
+            "no bound past the globe is named: {text}"
+        );
+        for token in text.split(|c: char| c.is_whitespace() || c == '(' || c == ')') {
+            if let Ok(value) = token.parse::<f64>() {
+                assert!(
+                    token.trim_start_matches('-').len() <= 6,
+                    "bound {value} prints to more digits than a pixel tells apart: {text}"
+                );
+            }
+        }
+    }
+
+    /// **A moved brush keeps its width.** A move's rectangle is the stored
+    /// clause's bounds put back through the scale and shifted, so cutting it
+    /// outward again would widen the brush a digit at each end on every move.
+    /// Moved by 7.3 pixels and back, it holds its width both times and comes
+    /// back to the bounds the sweep committed.
+    #[test]
+    fn a_brush_moved_there_and_back_keeps_its_width_and_its_bounds() {
+        let mut scales = ScaleSet::new();
+        // A pixel is 0.1 of the column, so bounds are cut to one decimal.
+        scales.insert(Channel::X, linear((0.0, 100.0), (0.0, 10.0)));
+        scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, 10.0)));
+        let plot = plot(scales, BrushKind::IntervalX);
+        let binding = plot.gesture.clone().expect("bound");
+        let bounds = |a: f64, b: f64, cut: Cut| {
+            let SqlPredicate::Interval { lo, hi, .. } = interval_predicate(
+                &binding,
+                &plot,
+                kurbo::Point::new(a, 0.0),
+                kurbo::Point::new(b, 0.0),
+                cut,
+            )
+            .expect("inverts") else {
+                panic!("structured clause");
+            };
+            let (ScalarValue::Float(lo), ScalarValue::Float(hi)) = (lo, hi) else {
+                panic!("linear bounds are floats");
+            };
+            (lo, hi)
+        };
+        let swept = bounds(13.37, 47.21, Cut::Outward);
+        assert_eq!(swept, (1.3, 4.8), "a sweep is cut outward");
+        // The stored bounds back in pixels, shifted as a move shifts them.
+        let px = |v: f64| v * 10.0;
+        let moved = bounds(px(swept.0) + 7.3, px(swept.1) + 7.3, Cut::Nearest);
+        assert!(
+            ((moved.1 - moved.0) - (swept.1 - swept.0)).abs() < 1e-9,
+            "a move widened the brush from {swept:?} to {moved:?}"
+        );
+        let back = bounds(px(moved.0) - 7.3, px(moved.1) - 7.3, Cut::Nearest);
+        assert_eq!(
+            back, swept,
+            "moved there and back, the brush is not where it was"
+        );
+        // The control: cut outward, the same move widens the brush.
+        let widened = bounds(px(swept.0) + 7.3, px(swept.1) + 7.3, Cut::Outward);
+        assert!(widened.1 - widened.0 > swept.1 - swept.0 + 0.05);
+    }
+
+    /// The pixel cut: digits enough that one place is no wider than a pixel,
+    /// down for a low bound and up for a high one, and a bound already on a
+    /// digit left there rather than stepped outward by float noise.
+    #[test]
+    fn a_bound_is_cut_outward_to_the_digits_a_pixel_tells_apart() {
+        assert_eq!(snap_to_pixel(117.528_753_5, 0.28, Toward::Up), 117.6);
+        assert_eq!(snap_to_pixel(117.528_753_5, 0.28, Toward::Down), 117.5);
+        assert_eq!(snap_to_pixel(-33.871_234_5, 0.004, Toward::Down), -33.872);
+        assert_eq!(snap_to_pixel(8.600_000_000_000_001, 0.1, Toward::Down), 8.6);
+        assert_eq!(snap_to_pixel(4.999_999_999_9, 0.1, Toward::Down), 5.0);
+        assert_eq!(snap_to_pixel(12_345.0, 250.0, Toward::Up), 12_400.0);
+        assert_eq!(snap_to_pixel(-0.04, 0.1, Toward::Up).to_string(), "0");
+        assert_eq!(
+            snap_to_pixel(1.234, f64::NAN, Toward::Up),
+            1.234,
+            "no span, no cut"
+        );
+        assert_eq!(
+            snap_to_pixel(1.234, 0.0, Toward::Up),
+            1.234,
+            "no span, no cut"
+        );
+        assert_eq!(
+            snap_to_pixel(0.1 + 0.2, 0.01, Toward::Up).to_string(),
+            "0.3"
         );
     }
 
@@ -3818,6 +3953,7 @@ mod tests {
                 &curved,
                 kurbo::Point::new(10.0, 10.0),
                 kurbo::Point::new(90.0, 90.0),
+                Cut::Outward,
             )
             .is_none(),
             "an orthographic plot's brush has no per-axis inverse, so it names nothing"
@@ -3835,6 +3971,7 @@ mod tests {
                 &unprojected,
                 kurbo::Point::new(10.0, 10.0),
                 kurbo::Point::new(90.0, 90.0),
+                Cut::Outward,
             )
             .is_some(),
             "control: an unprojected plot's brush still filters"
@@ -3915,6 +4052,127 @@ mod tests {
         };
         let binding = point.gesture.clone().expect("bound");
         assert_eq!(resolve_gesture(&binding, &point, sweep, None, None), None);
+    }
+
+    /// **A sweep or a move whose ink has no width on a swept axis commits
+    /// nothing**: a sweep made wholly past the data area's edge, in its
+    /// margin, and a committed rectangle moved wholly past that edge, would
+    /// otherwise commit the edge alone, a clause that keeps almost no row and
+    /// a rectangle one pixel wide that cannot be grabbed. `None` is what the
+    /// window keeps the standing brush on, and a move's brush where it was.
+    /// The control in each case is the same gesture kept inside the area,
+    /// which still selects.
+    #[test]
+    fn a_gesture_with_no_width_on_a_swept_axis_commits_nothing() {
+        let mut scales = ScaleSet::new();
+        scales.insert(Channel::X, linear((0.0, 100.0), (0.0, 10.0)));
+        scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, 10.0)));
+        for kind in [BrushKind::IntervalX, BrushKind::IntervalXY] {
+            let p = plot(scales.clone(), kind);
+            let binding = p.gesture.clone().expect("bound");
+            let area = p.data_area();
+            let (left, right) = (area.x, area.x + area.width);
+            let (top, bottom) = (area.y, area.y + area.height);
+            let mid_y = top + area.height * 0.5;
+            let drag = |start: (f64, f64), current: (f64, f64)| Drag {
+                plot: 0,
+                start: kurbo::Point::new(start.0, start.1),
+                current: kurbo::Point::new(current.0, current.1),
+                by: egui::Vec2::ZERO,
+                move_from: None,
+            };
+
+            // A sweep wholly past the right edge, and one wholly past the left.
+            for sweep in [
+                drag((right + 4.0, mid_y - 10.0), (right + 30.0, mid_y + 10.0)),
+                drag((left - 30.0, mid_y - 10.0), (left - 4.0, mid_y + 10.0)),
+            ] {
+                assert_eq!(
+                    resolve_gesture(&binding, &p, sweep, None, None),
+                    None,
+                    "{kind:?}: a sweep wholly past the x edge committed"
+                );
+            }
+            let inside = drag((left + 10.0, mid_y - 10.0), (left + 40.0, mid_y + 10.0));
+            assert!(
+                matches!(
+                    resolve_gesture(&binding, &p, inside, None, None),
+                    Some(Interaction::Select { .. })
+                ),
+                "{kind:?}: control: the same sweep inside the area selects"
+            );
+
+            // A committed rectangle moved wholly past the right edge.
+            let committed = kurbo::Rect::new(left + 20.0, top + 20.0, left + 40.0, bottom - 20.0);
+            let press = committed.center();
+            let away = Drag {
+                plot: 0,
+                start: press,
+                current: kurbo::Point::new(press.x + area.width, press.y),
+                by: egui::Vec2::ZERO,
+                move_from: Some(committed),
+            };
+            assert_eq!(
+                resolve_gesture(&binding, &p, away, None, None),
+                None,
+                "{kind:?}: a move wholly past the x edge committed"
+            );
+            let nudged = Drag {
+                current: kurbo::Point::new(press.x + 10.0, press.y),
+                ..away
+            };
+            assert!(
+                matches!(
+                    resolve_gesture(&binding, &p, nudged, None, None),
+                    Some(Interaction::Select { .. })
+                ),
+                "{kind:?}: control: a move that stays inside commits"
+            );
+        }
+
+        // A two-axis brush swept, or moved, wholly below the area: its y has
+        // no height.
+        let xy = plot(scales, BrushKind::IntervalXY);
+        let binding = xy.gesture.clone().expect("bound");
+        let area = xy.data_area();
+        let bottom = area.y + area.height;
+        let below = Drag {
+            plot: 0,
+            start: kurbo::Point::new(area.x + 10.0, bottom + 4.0),
+            current: kurbo::Point::new(area.x + 40.0, bottom + 30.0),
+            by: egui::Vec2::ZERO,
+            move_from: None,
+        };
+        assert_eq!(
+            resolve_gesture(&binding, &xy, below, None, None),
+            None,
+            "a two-axis sweep wholly below the y edge committed"
+        );
+        // A two-axis sweep exactly level inside the area has no height either.
+        let mid = area.y + area.height * 0.5;
+        let level = Drag {
+            start: kurbo::Point::new(area.x + 10.0, mid),
+            current: kurbo::Point::new(area.x + 60.0, mid),
+            ..below
+        };
+        assert_eq!(
+            resolve_gesture(&binding, &xy, level, None, None),
+            None,
+            "a level two-axis sweep committed"
+        );
+        let committed =
+            kurbo::Rect::new(area.x + 10.0, area.y + 10.0, area.x + 40.0, area.y + 30.0);
+        let down = Drag {
+            start: committed.center(),
+            current: kurbo::Point::new(committed.center().x, committed.center().y + area.height),
+            move_from: Some(committed),
+            ..below
+        };
+        assert_eq!(
+            resolve_gesture(&binding, &xy, down, None, None),
+            None,
+            "a two-axis move wholly below the y edge committed"
+        );
     }
 
     /// A click on a region selects its cells, a click on the region already
@@ -4526,8 +4784,8 @@ hconcat:
         let binding = histogram.gesture.clone().expect("bound");
         let scale = histogram.scales.get(Channel::X).expect("an x scale");
         let at = |v: f64| kurbo::Point::new(histogram.rect.x + scale.map_f64(v), histogram.rect.y);
-        let predicate =
-            interval_predicate(&binding, histogram, at(1.0), at(2.0)).expect("a sweep inverts");
+        let predicate = interval_predicate(&binding, histogram, at(1.0), at(2.0), Cut::Outward)
+            .expect("a sweep inverts");
         let SqlPredicate::Interval { column, .. } = &predicate else {
             panic!("expected one interval clause, got {predicate:?}");
         };

@@ -127,6 +127,51 @@ impl Margins {
             left,
         }
     }
+
+    /// Reclaim unused vertical margin padding above `top_floor` and below
+    /// `bottom_floor` when a categorical band y-axis has `band_count` rows
+    /// that would otherwise be compressed below a legible 14 px row pitch.
+    ///
+    /// Margins that already leave at least `band_count * 14.0` px of plot
+    /// height are returned unchanged, and neither margin is ever trimmed
+    /// below its own floor (so headings above and x-axis labels/titles below
+    /// stay clear of the frame).
+    #[must_use]
+    pub fn fit_band_y(
+        self,
+        height: f64,
+        band_count: usize,
+        top_floor: f64,
+        bottom_floor: f64,
+    ) -> Self {
+        /// Target vertical pitch (px) per horizontal bar row: clears default
+        /// `LABEL_SIZE` (11 px with 0.25 descent = 13.75 px) and `BAR_LABEL_SIZE`.
+        const BAND_Y_ROW_PITCH: f64 = 14.0;
+        if !height.is_finite() || height <= 0.0 || band_count == 0 {
+            return self;
+        }
+        let target_plot = (band_count as f64) * BAND_Y_ROW_PITCH;
+        let current_plot = (height - self.top - self.bottom).max(0.0);
+        if current_plot >= target_plot {
+            return self;
+        }
+        let needed = target_plot - current_plot;
+        let spare_top = (self.top - top_floor.clamp(0.0, self.top)).max(0.0);
+        let spare_bottom = (self.bottom - bottom_floor.clamp(0.0, self.bottom)).max(0.0);
+        let spare = spare_top + spare_bottom;
+        if spare <= 0.0 {
+            return self;
+        }
+        let trim = needed.min(spare);
+        let trim_top = trim * (spare_top / spare);
+        let trim_bottom = trim - trim_top;
+        Self {
+            top: self.top - trim_top,
+            right: self.right,
+            bottom: self.bottom - trim_bottom,
+            left: self.left,
+        }
+    }
 }
 
 impl ChartLayout {
@@ -390,5 +435,37 @@ mod tests {
             "top margin {} encroached on the heading floor 37.5",
             fitted.top
         );
+    }
+
+    #[test]
+    fn fit_band_y_reclaims_spare_margins_for_eight_row_bars_without_breaching_floors() {
+        let margins = Margins {
+            top: 70.0,
+            right: 20.0,
+            bottom: 50.0,
+            left: 130.0,
+        };
+        let fitted = margins.fit_band_y(190.0, 8, 44.0, 37.0);
+        let layout = ChartLayout::with_margins(380.0, 190.0, fitted);
+        assert!(
+            fitted.top >= 44.0 - 1e-9,
+            "top margin {} dipped below heading floor 44",
+            fitted.top
+        );
+        assert!(
+            fitted.bottom >= 37.0 - 1e-9,
+            "bottom margin {} dipped below axis floor 37",
+            fitted.bottom
+        );
+        assert!(
+            layout.plot_height() >= 108.0,
+            "expected reclaimed plot height for 8 rows, got {}",
+            layout.plot_height()
+        );
+
+        // Spacious 3-bar chart stays untouched.
+        let untouched = margins.fit_band_y(190.0, 3, 44.0, 37.0);
+        assert_eq!(untouched.top, margins.top);
+        assert_eq!(untouched.bottom, margins.bottom);
     }
 }

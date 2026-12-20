@@ -406,6 +406,101 @@ vconcat:
     width: 300
 ";
 
+/// **Appending a second-table mark preserves existing comments and accepts
+/// subsequent channel rebinds on the appended mark.**
+#[test]
+fn appending_a_second_table_mark_keeps_comments_and_accepts_channel_edits() {
+    let source = "\
+# Sales over time
+plot:
+  # Primary layer
+  - mark: dot
+    data: { from: sales }
+    x: month
+    y: revenue
+width: 480
+";
+    let plot = ComponentPath("root".to_string());
+    let mark = brightfield_spec::ast::Mark {
+        kind: MarkKind::LineY,
+        status: MarkKind::LineY.status(),
+        data: Some(brightfield_spec::ast::MarkData::From {
+            source: "targets".to_string(),
+            filter_by: None,
+            extras: Default::default(),
+        }),
+        options: Default::default(),
+    };
+    let after_insert = write_chart_edit(
+        source,
+        &ChartEdit::InsertMark {
+            plot: plot.clone(),
+            mark_ordinal: 1,
+            mark: Box::new(mark),
+        },
+    )
+    .expect("appending mark succeeds");
+    assert!(
+        after_insert.contains("# Sales over time") && after_insert.contains("# Primary layer"),
+        "existing comments preserved:\n{after_insert}"
+    );
+    assert!(
+        after_insert.contains("from: targets"),
+        "second table present:\n{after_insert}"
+    );
+    let after_x = write_chart_edit(
+        &after_insert,
+        &ChartEdit::SetChannel {
+            plot: plot.clone(),
+            mark_ordinal: 1,
+            channel: "x".to_string(),
+            column: "period".to_string(),
+        },
+    )
+    .expect("set x on appended mark");
+    let after_y = write_chart_edit(
+        &after_x,
+        &ChartEdit::SetChannel {
+            plot,
+            mark_ordinal: 1,
+            channel: "y".to_string(),
+            column: "goal".to_string(),
+        },
+    )
+    .expect("set y on appended mark");
+    let parsed = parse_spec(&after_y, Format::Yaml)
+        .expect("result parses")
+        .spec;
+    let brightfield_spec::Component::Plot(p) = parsed.root.expect("root plot") else {
+        panic!("expected root plot");
+    };
+    assert_eq!(p.items.len(), 2);
+    let brightfield_spec::Component::Mark(first) = &p.items[0] else {
+        panic!("first mark");
+    };
+    let brightfield_spec::Component::Mark(second) = &p.items[1] else {
+        panic!("second mark");
+    };
+    assert_eq!(
+        first.options.get("x"),
+        Some(&brightfield_spec::ast::ValueOrParamRef::Value(
+            SpecValue::String("month".to_string())
+        ))
+    );
+    assert_eq!(
+        second.options.get("x"),
+        Some(&brightfield_spec::ast::ValueOrParamRef::Value(
+            SpecValue::String("period".to_string())
+        ))
+    );
+    assert_eq!(
+        second.options.get("y"),
+        Some(&brightfield_spec::ast::ValueOrParamRef::Value(
+            SpecValue::String("goal".to_string())
+        ))
+    );
+}
+
 /// **A mark taken out of a plot of two is written as that item gone**, the
 /// comment above it with it, and the comments on the items around it kept
 /// where they were; the text reads back as the edited spec.
@@ -2023,4 +2118,217 @@ hconcat:
     name: chart
 ",
     );
+}
+
+/// A dashboard holding an inline plot beside a `chart:` entry with a trailing
+/// comment, plus a second nested flow-style `chart:` entry.
+const DASHBOARD_WITH_NAMED_CHARTS: &str = "\
+# Mixed dashboard
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  - plot:
+      # inline points
+      - mark: dot
+        data: { from: t }
+        x: 'a'
+        y: b
+        fill: c
+    width: 300
+    height: 240
+  - chart: view   # kept byte for byte
+  - vconcat:
+      - { chart: summary }
+";
+
+#[test]
+fn inline_plot_edits_beside_chart_entries_keep_named_charts_byte_for_byte() {
+    let scale = set("root/hconcat[0]", "xScale", "log");
+    let written = write_chart_edit(DASHBOARD_WITH_NAMED_CHARTS, &scale)
+        .expect("scale edit on inline plot succeeds");
+    assert_eq!(
+        written,
+        "\
+# Mixed dashboard
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  - plot:
+      # inline points
+      - mark: dot
+        data: { from: t }
+        x: 'a'
+        y: b
+        fill: c
+    width: 300
+    height: 240
+    xScale: log
+  - chart: view   # kept byte for byte
+  - vconcat:
+      - { chart: summary }
+"
+    );
+
+    // Channel edit on the same inline plot keeps quotes and both chart entries.
+    let chan = ChartEdit::SetChannel {
+        plot: ComponentPath("root/hconcat[0]".to_string()),
+        mark_ordinal: 0,
+        channel: "x".to_string(),
+        column: "c".to_string(),
+    };
+    let after_chan = write_chart_edit(&written, &chan).expect("channel edit succeeds");
+    assert!(after_chan.contains("x: 'c'"), "{after_chan}");
+    assert!(
+        after_chan.contains("  - chart: view   # kept byte for byte\n"),
+        "{after_chan}"
+    );
+    assert!(
+        after_chan.contains("      - { chart: summary }\n"),
+        "{after_chan}"
+    );
+
+    // Mark type edit and legend placement below/right also keep chart entries.
+    let mark = ChartEdit::ChangeMarkType {
+        plot: ComponentPath("root/hconcat[0]".to_string()),
+        mark_ordinal: 0,
+        new_kind: brightfield_spec::vocab::MarkKind::Line,
+    };
+    let after_mark = write_chart_edit(&after_chan, &mark).expect("mark edit succeeds");
+    assert!(after_mark.contains("- mark: line"), "{after_mark}");
+    assert!(
+        after_mark.contains("  - chart: view   # kept byte for byte\n"),
+        "{after_mark}"
+    );
+
+    let below = place("root/hconcat[0]", LegendPlacement::Below);
+    let after_below = write_chart_edit(&after_mark, &below).expect("legend below succeeds");
+    assert!(
+        after_below.contains("  - chart: view   # kept byte for byte\n"),
+        "{after_below}"
+    );
+    assert!(
+        after_below.contains("      - { chart: summary }\n"),
+        "{after_below}"
+    );
+
+    let back_right = place("root/hconcat[0]/vconcat[0]", LegendPlacement::Right);
+    let after_right = write_chart_edit(&after_below, &back_right).expect("legend right succeeds");
+    assert!(
+        after_right.contains("  - chart: view   # kept byte for byte\n"),
+        "{after_right}"
+    );
+    assert!(
+        after_right.contains("      - { chart: summary }\n"),
+        "{after_right}"
+    );
+
+    // Version diffing reads structured changes on inline plots beside `chart:`
+    // entries and flags a changed `chart:` entry as outside-channels.
+    let diff =
+        brightfield_protocol::chart_history::changes_between(DASHBOARD_WITH_NAMED_CHARTS, &written);
+    assert_eq!(
+        diff,
+        vec![brightfield_protocol::ChartChange::PlotAttribute {
+            plot: "root/hconcat[0]".to_string(),
+            key: "xScale".to_string(),
+            before: None,
+            after: Some("log".to_string()),
+        }]
+    );
+    let renamed_chart = DASHBOARD_WITH_NAMED_CHARTS.replace("chart: view", "chart: other");
+    let chart_diff = brightfield_protocol::chart_history::changes_between(
+        DASHBOARD_WITH_NAMED_CHARTS,
+        &renamed_chart,
+    );
+    assert!(
+        matches!(
+            chart_diff.as_slice(),
+            [brightfield_protocol::ChartChange::EditedOutsideChannels { .. }]
+        ),
+        "changing a named chart entry reports an outside-channels edit: {chart_diff:?}"
+    );
+}
+
+#[test]
+fn edits_targeting_a_chart_entry_or_descendant_are_refused() {
+    let direct = write_chart_edit(
+        DASHBOARD_WITH_NAMED_CHARTS,
+        &set("root/hconcat[1]", "xScale", "log"),
+    )
+    .expect_err("direct edit on chart entry is refused");
+    assert_eq!(
+        direct,
+        ChartTextRefusal::NamedChart {
+            plot: "root/hconcat[1]".to_string(),
+            chart: "view".to_string(),
+        }
+    );
+
+    // A named chart whose own file wraps its plot in a vconcat (e.g. legend
+    // below) resolves to a descendant path under the entry path.
+    let nested = write_chart_edit(
+        DASHBOARD_WITH_NAMED_CHARTS,
+        &set("root/hconcat[1]/vconcat[0]", "xScale", "log"),
+    )
+    .expect_err("descendant edit inside chart entry is refused");
+    assert_eq!(
+        nested,
+        ChartTextRefusal::NamedChart {
+            plot: "root/hconcat[1]/vconcat[0]".to_string(),
+            chart: "view".to_string(),
+        }
+    );
+
+    let nested_entry = write_chart_edit(
+        DASHBOARD_WITH_NAMED_CHARTS,
+        &set("root/hconcat[2]/vconcat[0]", "xScale", "log"),
+    )
+    .expect_err("nested chart entry is refused");
+    assert_eq!(
+        nested_entry,
+        ChartTextRefusal::NamedChart {
+            plot: "root/hconcat[2]/vconcat[0]".to_string(),
+            chart: "summary".to_string(),
+        }
+    );
+}
+
+#[test]
+fn placing_colour_legend_with_unnamed_standalone_legend_and_chart_entry_is_refused() {
+    const AMBIGUOUS: &str = "\
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+        fill: c
+    width: 300
+  - legend: color
+  - chart: view
+";
+    for at in [
+        LegendPlacement::Below,
+        LegendPlacement::Right,
+        LegendPlacement::None,
+    ] {
+        let refusal = write_chart_edit(AMBIGUOUS, &place("root/hconcat[0]", at))
+            .expect_err("ambiguous legend move on dashboard with chart entry is refused");
+        assert_eq!(
+            refusal,
+            ChartTextRefusal::AmbiguousColourLegend {
+                plot: "root/hconcat[0]".to_string(),
+            }
+        );
+    }
+
+    // Non-legend edits on the inline plot still succeed and preserve both the
+    // standalone legend and the `chart:` entry.
+    let scaled = write_chart_edit(AMBIGUOUS, &set("root/hconcat[0]", "xScale", "log"))
+        .expect("scale edit still succeeds beside unnamed standalone legend");
+    assert!(scaled.contains("xScale: log"), "{scaled}");
+    assert!(scaled.contains("  - legend: color\n"), "{scaled}");
+    assert!(scaled.contains("  - chart: view\n"), "{scaled}");
 }

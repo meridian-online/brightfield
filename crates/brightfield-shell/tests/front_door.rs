@@ -353,9 +353,7 @@ fn layout_remembering(recents: &[(&str, &str, RunState, u64)]) -> SavedLayout {
             // The door draws no column for it, so the fixture states the
             // default rather than varying it — a row's grid layout is what
             // reopening it restores, not what listing it draws.
-            grid_layout: brightfield_workbench::GridLayout::default(),
             grid_sort: Default::default(),
-            grid_scale: Default::default(),
             opened_at: now - ago,
         })
         .collect();

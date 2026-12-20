@@ -968,8 +968,8 @@ fn kept_answer() -> (Option<String>, Option<String>) {
 }
 
 impl Window {
-    /// One headless window built as a launch from the app builds it, which may ask the
-    /// default-app question.
+    /// One headless window built as a launch from the app builds it, which may offer the
+    /// default-app question after the first file opens.
     fn from_the_app() -> Self {
         Self::offering(true)
     }
@@ -987,6 +987,16 @@ impl Window {
         win.settle();
         win
     }
+
+    /// Open a sample CSV so the window crosses the first-file-open threshold that makes the
+    /// deferred default-app offer eligible.
+    fn open_first_file(&mut self) {
+        let csv = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let ctx = self.ctx.clone();
+        self.app.open_data_file(&ctx, &csv.to_string_lossy());
+        self.settle();
+    }
 }
 
 #[test]
@@ -997,8 +1007,14 @@ fn the_default_app_question_is_asked_once_and_remembered() {
     let mut first = Window::from_the_app();
     assert_eq!(
         first.app.open_overlay(),
+        None,
+        "cold launch stays modal-free before a file is opened"
+    );
+    first.open_first_file();
+    assert_eq!(
+        first.app.open_overlay(),
         Some("default-app"),
-        "the first launch asks"
+        "the question opens after the first file opens"
     );
     // Esc is Not now.
     first.run(vec![press(egui::Key::Escape, egui::Modifiers::NONE)]);
@@ -1018,11 +1034,12 @@ fn the_default_app_question_is_asked_once_and_remembered() {
     );
     assert_eq!(protocols_dir::root(), old);
 
-    let second = Window::from_the_app();
+    let mut second = Window::from_the_app();
+    second.open_first_file();
     assert_eq!(
         second.app.open_overlay(),
         None,
-        "the next launch does not ask"
+        "the next launch does not ask even after opening a file"
     );
     assert_eq!(kept_answer().0.as_deref(), Some("declined"));
 }
@@ -1033,6 +1050,8 @@ fn accepting_the_default_app_question_asks_macos_and_is_remembered() {
     let _ = roots("default_app_accept");
     unasked();
     let mut win = Window::from_the_app();
+    assert_eq!(win.app.open_overlay(), None);
+    win.open_first_file();
     assert_eq!(win.app.open_overlay(), Some("default-app"));
     // Enter is Make Brightfield the Default.
     win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
@@ -1040,7 +1059,8 @@ fn accepting_the_default_app_question_asks_macos_and_is_remembered() {
     assert_eq!(win.app.open_overlay(), None);
     assert_eq!(win.app.default_app_asks(), 1, "macOS is asked once");
     assert_eq!(kept_answer().0.as_deref(), Some("accepted"));
-    let again = Window::from_the_app();
+    let mut again = Window::from_the_app();
+    again.open_first_file();
     assert_eq!(again.app.open_overlay(), None, "and not asked again");
 }
 
@@ -1051,14 +1071,17 @@ fn a_launch_not_from_the_app_leaves_the_question_unasked() {
     let _serial = serial();
     let _ = roots("default_app_not_app");
     unasked();
-    let win = Window::offering(false);
+    let mut win = Window::offering(false);
+    win.open_first_file();
     assert_eq!(win.app.open_overlay(), None, "it does not ask");
     assert_eq!(kept_answer().0, None, "nothing is kept");
-    let app = Window::from_the_app();
+    let mut app = Window::from_the_app();
+    assert_eq!(app.app.open_overlay(), None, "cold launch stays modal-free");
+    app.open_first_file();
     assert_eq!(
         app.app.open_overlay(),
         Some("default-app"),
-        "the app's first launch still asks"
+        "the app's first file open still asks"
     );
 }
 
@@ -1068,6 +1091,7 @@ fn preferences_makes_brightfield_the_default_at_any_time() {
     let _ = roots("default_app_preferences");
     unasked();
     let mut win = Window::from_the_app();
+    win.open_first_file();
     win.run(vec![press(egui::Key::Escape, egui::Modifiers::NONE)]);
     win.settle();
     assert_eq!(kept_answer().0.as_deref(), Some("declined"));
@@ -1085,14 +1109,15 @@ fn preferences_makes_brightfield_the_default_at_any_time() {
     );
 }
 
-/// Opening Preferences over the question and making Brightfield the default there answers the
-/// question too, so it does not come back once Preferences closes.
+/// Opening Preferences before or over the question and making Brightfield the default there
+/// answers the question too, so it does not come back once Preferences closes or a file opens.
 #[test]
 fn making_the_default_from_preferences_answers_the_question() {
     let _serial = serial();
     let _ = roots("default_app_answered_there");
     unasked();
     let mut win = Window::from_the_app();
+    win.open_first_file();
     assert_eq!(win.app.open_overlay(), Some("default-app"));
     win.app.open_preferences();
     win.settle();
@@ -1111,6 +1136,7 @@ fn the_question_waits_out_another_sheet() {
     let _ = roots("default_app_waits");
     unasked();
     let mut win = Window::from_the_app();
+    win.open_first_file();
     win.app.open_preferences();
     win.settle();
     assert_eq!(win.app.open_overlay(), Some("preferences"));

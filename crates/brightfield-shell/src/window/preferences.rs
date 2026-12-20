@@ -160,6 +160,9 @@ impl MeridianApp {
             crate::preferences::PreferencesAction::OpenDownloadedAssets => {
                 self.open_downloaded_assets(ctx);
             }
+            crate::preferences::PreferencesAction::OpenCredentials => {
+                self.open_credentials(ctx);
+            }
         }
     }
 
@@ -332,21 +335,29 @@ impl MeridianApp {
         });
     }
 
-    /// **Ask once whether to make Brightfield the default app**, at this window's first free
-    /// moment, where `from_the_app` says this launch can ask macOS and the Preferences file keeps
+    /// **Offer once to make Brightfield the default app**, after the explorer opens their first
+    /// file, where `from_the_app` says this launch can ask macOS and the Preferences file keeps
     /// no answer ([`crate::default_app::due`]). `main` passes whether macOS can be asked
     /// ([`crate::default_app::available`]), so a build run from the repo leaves the question for
-    /// the app's first launch.
+    /// the app's first launch, and cold launch itself stays modal-free.
     #[must_use]
     pub fn offering_default_app(mut self, from_the_app: bool) -> Self {
         if from_the_app && crate::default_app::due() {
-            self.default_app_question = DefaultAppQuestion::Due;
+            self.default_app_question = DefaultAppQuestion::AfterFirstFile;
         }
         self
     }
 
-    /// Yield the first-launch default-app modal back to `Due` while a native folder-grant or
-    /// Protocols-folder sheet takes precedence, so the native sheet does not stack over the modal
+    /// Record that the explorer has opened a file in this launch so a deferred default-app offer
+    /// can be presented once the modal slot is free and no folder-grant sheet is active.
+    pub(super) fn note_first_file_opened(&mut self) {
+        if self.default_app_question == DefaultAppQuestion::AfterFirstFile {
+            self.default_app_question = DefaultAppQuestion::Due;
+        }
+    }
+
+    /// Yield the default-app modal back to `Due` while a native folder-grant or Protocols-folder
+    /// sheet takes precedence, so the native sheet does not stack over the modal
     /// (`default_app_modal_yields_when_a_folder_grant_sheet_opens_and_returns_after`).
     pub(super) fn yield_default_app_for_folder_panel(&mut self) {
         if matches!(self.overlay, Some(Overlay::DefaultApp)) {
@@ -357,26 +368,29 @@ impl MeridianApp {
         }
     }
 
-    /// Whether another first-launch onboarding prompt (folder-grant sheet, default-app modal, or
-    /// macOS's default-app confirmation prompts) is pending or active, so the front-door usage
-    /// telemetry card waits until the explorer finishes with it.
+    /// Whether an active or imminent onboarding prompt (folder-grant sheet, default-app modal, or
+    /// macOS's default-app confirmation prompts) should hold off the front-door usage telemetry
+    /// card so onboarding prompts never stack. A default-app offer waiting on the first file open
+    /// does not block cold launch's non-blocking front-door card.
     pub(super) fn onboarding_prompt_blocks_telemetry_card(&self) -> bool {
         self.folder_panel_active()
-            || self.first_launch_protocols_folder_due()
-            || self.default_app_question != DefaultAppQuestion::Settled
+            || matches!(
+                self.default_app_question,
+                DefaultAppQuestion::Due | DefaultAppQuestion::Shown
+            )
             || self.default_app_asking.is_some()
     }
 
-    /// Put the default-app question up once the modal slot is free, no folder-grant or
-    /// Protocols-folder sheet is pending or active, and no open is waiting, and back up once
-    /// another sheet that took its place before it was answered has closed.
+    /// Put the default-app question up once the first file has opened, the modal slot is free, no
+    /// folder-grant or Protocols-folder sheet is pending or active, and no open is waiting, and
+    /// back up once another sheet that took its place before it was answered has closed.
     pub(super) fn raise_default_app_question(&mut self) {
         if self.default_app_question == DefaultAppQuestion::Shown
             && !matches!(self.overlay, Some(Overlay::DefaultApp))
         {
             self.default_app_question = DefaultAppQuestion::Due;
         }
-        if self.folder_panel_active() || self.first_launch_protocols_folder_due() {
+        if self.folder_panel_active() {
             self.yield_default_app_for_folder_panel();
             return;
         }

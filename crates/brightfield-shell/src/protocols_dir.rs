@@ -169,11 +169,11 @@ pub fn root() -> PathBuf {
 ///
 /// `$BRIGHTFIELD_PROTOCOLS_DIR` wins in every edition. Otherwise the full edition always has one:
 /// the folder chosen in Preferences, else `~/Documents/Protocols`. The managed edition has one
-/// once the analyst has chosen it and the grant store covers it, which the first launch asks for
-/// ([`PROPOSED_NAME`]); until then it answers `None`, and New Protocol, or an open that makes a
-/// Protocol, asks for the folder first
+/// once the analyst has chosen it and the grant store covers it ([`PROPOSED_NAME`]); until then
+/// cold launch asks for nothing, opened raw data files stage inside [`staging_root`], and first
+/// Save or New Protocol asks for the folder
 /// (`cancelling_leaves_the_door_open_and_asks_again_on_new_protocol`,
-/// `an_open_that_makes_a_protocol_asks_for_the_folder_first`).
+/// `opening_raw_data_stages_in_container_and_defers_folder_grant_until_save`).
 #[must_use]
 pub fn granted_root() -> Option<PathBuf> {
     // A grant that did not open at launch, its drive since plugged back in, is tried again here.
@@ -192,7 +192,7 @@ pub fn root_now() -> PathBuf {
 /// The Protocols folder the Preferences sheet shows, which it asks on each frame it draws: the
 /// folder [`root_now`] answers once this edition may use one, else the folder Preferences holds
 /// though it is out of reach this launch, else `None`: the managed edition before the analyst
-/// chooses a folder (`an_open_that_makes_a_protocol_asks_for_the_folder_first`). Like [`root_now`], it does not try again a grant that did not open.
+/// chooses a folder (`opening_raw_data_stages_in_container_and_defers_folder_grant_until_save`). Like [`root_now`], it does not try again a grant that did not open.
 #[must_use]
 pub fn shown_now() -> Option<PathBuf> {
     granted_with(|dir| crate::grants::store().covers_now(dir)).or_else(chosen)
@@ -242,6 +242,54 @@ fn default_root() -> PathBuf {
         .unwrap_or_default()
         .join("Documents")
         .join("Protocols")
+}
+
+/// The folder inside the app's own data container where the managed edition stages Protocols made
+/// from opened or dropped raw data files until the explorer first saves or creates a persistent
+/// Protocol. Under App Sandbox this sits inside the app's container and needs no folder grant.
+#[must_use]
+pub fn staging_root() -> PathBuf {
+    crate::startup::config_dir()
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("brightfield-staged-{}", std::process::id()))
+        })
+        .join("staged-protocols")
+}
+
+/// Where a newly opened raw data file's Protocol is created: the granted Protocols folder when one
+/// is available (the full edition's folder, or the managed edition's once chosen), or
+/// [`staging_root`] in the managed edition before the explorer grants a Protocols folder.
+#[must_use]
+pub fn new_protocol_parent() -> PathBuf {
+    granted_root().unwrap_or_else(staging_root)
+}
+
+/// Resolve `path`'s nearest existing ancestor through symbolic links while keeping any trailing
+/// segments, so `/var/...` and `/private/var/...` compare equal even before the folder exists.
+fn resolve_for_prefix(path: &Path) -> PathBuf {
+    let mut tail = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            return tail.iter().rev().fold(real, |p, c| p.join(c));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_os_string());
+                at = parent;
+            }
+            _ => return std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+        }
+    }
+}
+
+/// Whether `dir` sits inside [`staging_root`], meaning it is a container-staged Protocol waiting
+/// for its first Save to move into a persistent Protocols folder.
+#[must_use]
+pub fn is_staged(dir: &Path) -> bool {
+    let root = resolve_for_prefix(&staging_root());
+    let path = resolve_for_prefix(dir);
+    path.starts_with(&root) && path != root
 }
 
 /// The name the first launch's panel proposes for the Protocols folder.

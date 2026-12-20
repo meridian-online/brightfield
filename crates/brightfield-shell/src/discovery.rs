@@ -551,6 +551,33 @@ fn on_disk(protocol: &OwnProtocol) -> Result<Option<Model>, String> {
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
+/// Construct a Dovetail-decided Ossie [`Field`] from a profiled raw column.
+pub(crate) fn field_from_profile(c: &brightfield_engine::ColumnProfile) -> Field {
+    Field {
+        name: c.name.clone(),
+        expression_sql: c.name.clone(),
+        dialects: Vec::new(),
+        dialects_only: false,
+        extras: Default::default(),
+        datatype: None,
+        meta: FieldMeta {
+            finetype: usable_finetype_label(c),
+            decided_by: DecidedBy::Dovetail,
+            other: serde_json::Map::new(),
+        },
+        other_extensions: Vec::new(),
+    }
+}
+
+/// The usable FineType label reported for a profiled column, if any.
+pub(crate) fn usable_finetype_label(c: &brightfield_engine::ColumnProfile) -> Option<String> {
+    c.semantic
+        .is_usable()
+        .then(|| c.semantic.label())
+        .flatten()
+        .map(str::to_string)
+}
+
 /// Every table of `protocol` as an `unclear` dataset: its columns and FineType labels from the
 /// profile, no keys and no joins.
 fn unclear_tables(protocol: &OwnProtocol) -> Model {
@@ -569,25 +596,7 @@ fn unclear_tables(protocol: &OwnProtocol) -> Model {
             let fields = columns
                 .iter()
                 .filter(|c| !LINEAGE.contains(&c.name.as_str()))
-                .map(|c| Field {
-                    name: c.name.clone(),
-                    expression_sql: c.name.clone(),
-                    dialects: Vec::new(),
-                    dialects_only: false,
-                    extras: Default::default(),
-                    datatype: None,
-                    meta: FieldMeta {
-                        finetype: c
-                            .semantic
-                            .is_usable()
-                            .then(|| c.semantic.label())
-                            .flatten()
-                            .map(str::to_string),
-                        decided_by: DecidedBy::Dovetail,
-                        other: serde_json::Map::new(),
-                    },
-                    other_extensions: Vec::new(),
-                })
+                .map(field_from_profile)
                 .collect();
             Dataset {
                 name: table.name.clone(),

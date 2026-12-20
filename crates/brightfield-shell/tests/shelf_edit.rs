@@ -131,7 +131,11 @@ fn open_with(name: &str, countries: bool) -> Opened {
     let path = dir.0.join("housing.csv");
     std::fs::write(&path, csv()).expect("the fixture writes");
     let options = data_file::OpenOptions {
-        countries: countries.then(|| countries_file(&dir.0)),
+        countries: if countries {
+            data_file::CountriesBackdrop::File(countries_file(&dir.0))
+        } else {
+            data_file::CountriesBackdrop::None
+        },
         ..data_file::OpenOptions::default()
     };
     let (mut file, _) = data_file::open_traced(path.to_str().expect("utf-8 path"), &options)

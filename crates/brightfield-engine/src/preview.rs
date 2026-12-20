@@ -65,14 +65,17 @@
 //! reads a local file is loaded with the data file, before the connection is
 //! shut, and held to the same size limit.
 
+use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duckdb::Connection;
+use sha2::{Digest, Sha256};
 
-use crate::RecordBatch;
+use crate::{Extensions, RecordBatch};
 
 /// The largest data file a preview reads, in bytes on disk: 256 MiB.
 pub const PREVIEW_FILE_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
@@ -166,6 +169,16 @@ pub enum PreviewOp {
         /// arc's SQL model with any relative path/glob resolved against the Protocol folder.
         model: String,
     },
+    /// A `read-columnar` step over a local file or glob: its path or matched
+    /// files are held to `file_limit_bytes` and its arc-generated model
+    /// (`read_parquet`, `read_avro`, `read_orc`, or `read_arrow`) runs after
+    /// pre-lock extension loading and before external access is shut.
+    ReadColumnar {
+        /// The resolved local file or glob checked before execution.
+        path: PathBuf,
+        /// arc's SQL model with any relative path resolved against the Protocol folder.
+        model: String,
+    },
     /// A `manage-ddl` step run once external access is shut. `inspect` names
     /// the table or view to read after the DDL runs, or `None` for drop/index
     /// statements that validate cleanly and leave no table to display.
@@ -231,6 +244,72 @@ impl<'a> PreviewBounds<'a> {
     }
 }
 
+/// A DuckDB extension requested for a preview connection, optionally carrying
+/// the Protocol manifest's pinned SHA-256 hex digest for the active DuckDB
+/// version and platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewExtensionRequest {
+    /// Plain lowercase extension name (for example `"fts"`, `"webbed"`, or `"textplot"`).
+    pub name: String,
+    /// Expected lowercase hex SHA-256 of the on-disk `.duckdb_extension` file
+    /// when pinned in the Protocol manifest for this DuckDB version and platform.
+    pub pin_sha256: Option<String>,
+}
+
+/// The vetted third-party repository an admitted DuckDB extension installs from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VettedSource {
+    /// DuckDB's community extension registry (`FROM community`).
+    Community,
+    /// Query.Farm's extension repository (`FROM query_farm`).
+    QueryFarm,
+}
+
+/// Pure, read-only vetted-extension policy passed into preview reads by callers
+/// so `brightfield-engine` remains free of any `arc` Cargo dependency.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VettedPolicy {
+    /// Admitted third-party extensions paired with their repository source.
+    pub entries: Vec<(String, VettedSource)>,
+    /// Expected URL prefix of the pinned `query_farm` repository.
+    pub query_farm_prefix: String,
+    /// Expected `sha256:<hex>` signing-key fingerprints registered on `query_farm`.
+    pub query_farm_key_fingerprints: Vec<String>,
+}
+
+/// Extension pre-loading configuration for a preview read or warm connection.
+#[derive(Clone, Copy, Debug)]
+pub struct PreviewExtensions<'a> {
+    /// Extensions to verify and load before locking the preview connection.
+    pub requests: &'a [PreviewExtensionRequest],
+    /// Vetted third-party allowlist and pinned Query.Farm repository metadata.
+    pub vetted: &'a VettedPolicy,
+    /// Extension acquisition mode for this preview connection: installable
+    /// extensions ([`Extensions::Installable`]) or built-in extensions
+    /// ([`Extensions::BuiltIn`], enforced by
+    /// `built_in_mode_refuses_non_built_in_and_loads_built_in_without_file_pin`
+    /// in `tests/preview_extensions.rs`).
+    pub mode: Extensions,
+}
+
+static EMPTY_VETTED_POLICY: VettedPolicy = VettedPolicy {
+    entries: Vec::new(),
+    query_farm_prefix: String::new(),
+    query_farm_key_fingerprints: Vec::new(),
+};
+
+impl PreviewExtensions<'_> {
+    /// No extensions requested, under the linked DuckDB's extension mode.
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            requests: &[],
+            vetted: &EMPTY_VETTED_POLICY,
+            mode: Extensions::linked(),
+        }
+    }
+}
+
 /// Why a preview has no rows to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewRefusal {
@@ -251,6 +330,13 @@ pub enum PreviewRefusal {
     /// The read's [`PreviewStop`] was stopped, because the text it previews
     /// changed, and its connection was interrupted.
     Superseded,
+    /// One or more core or vetted extensions (or the pinned `query_farm`
+    /// repository registration they need) are missing locally and must be
+    /// installed before previewing.
+    ExtensionsMissing(Vec<String>),
+    /// An extension was refused: invalid name, unvetted extension, manifest
+    /// SHA-256 pin mismatch, or outside the managed edition's built-in set.
+    ExtensionRefused(String),
 }
 
 impl std::fmt::Display for PreviewRefusal {
@@ -266,6 +352,12 @@ impl std::fmt::Display for PreviewRefusal {
             ),
             Self::Engine(msg) => f.write_str(msg),
             Self::Superseded => f.write_str("the preview was stopped because the text changed"),
+            Self::ExtensionsMissing(names) => write!(
+                f,
+                "required DuckDB extension(s) are not installed locally: {}",
+                names.join(", ")
+            ),
+            Self::ExtensionRefused(msg) => f.write_str(msg),
         }
     }
 }
@@ -362,17 +454,23 @@ pub fn preview_first_page_within(
             deadline,
             stop: &stop,
         },
+        PreviewExtensions::none(),
     )
 }
 
 /// [`preview_first_page_within`] that also ends when `bounds.stop` is stopped:
 /// the connection is interrupted within about ten milliseconds of the stop, as
 /// it is at the deadline, and the read ends as [`PreviewRefusal::Superseded`].
+/// Any extensions named in `extensions` are verified and loaded before files
+/// are read and before configuration is locked.
 ///
 /// # Errors
 ///
-/// As [`preview_first_page_within`], and [`PreviewRefusal::Superseded`] for a
-/// read stopped through `bounds.stop`.
+/// As [`preview_first_page_within`], [`PreviewRefusal::Superseded`] for a
+/// read stopped through `bounds.stop`, [`PreviewRefusal::ExtensionsMissing`]
+/// when a core or vetted extension (or pinned `query_farm` repository) is not
+/// ready locally, and [`PreviewRefusal::ExtensionRefused`] for an unvetted,
+/// pin-mismatched, or non-built-in extension.
 pub fn preview_first_page_stoppable(
     data: &Path,
     reader: FileReader,
@@ -380,12 +478,17 @@ pub fn preview_first_page_stoppable(
     chain: &[(String, PreviewOp)],
     limit: u64,
     bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
 ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
     with_chain(
-        data,
-        reader,
-        root_table,
-        chain,
+        ChainInput {
+            data,
+            reader,
+            root_table,
+            steps: chain,
+            file_limit_bytes: bounds.file_limit_bytes,
+            extensions,
+        },
         bounds,
         |conn, last, refused, _| {
             first_page(conn, last, chain.last().map(|(_, op)| op), limit, refused)
@@ -430,6 +533,7 @@ fn first_page(
             | PreviewOp::Model(_)
             | PreviewOp::ReadDelimited { .. }
             | PreviewOp::ListFiles { .. }
+            | PreviewOp::ReadColumnar { .. }
             | PreviewOp::Ddl { .. },
         ) => {
             format!("{rows_sql} LIMIT {limit}")
@@ -492,12 +596,17 @@ pub fn preview_row_count_stoppable(
     root_table: &str,
     chain: &[(String, PreviewOp)],
     bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
 ) -> Result<u64, PreviewRefusal> {
     with_chain(
-        data,
-        reader,
-        root_table,
-        chain,
+        ChainInput {
+            data,
+            reader,
+            root_table,
+            steps: chain,
+            file_limit_bytes: bounds.file_limit_bytes,
+            extensions,
+        },
         bounds,
         |conn, last, refused, _| {
             if let Some((
@@ -538,12 +647,17 @@ pub fn preview_profile_stoppable(
     chain: &[(String, PreviewOp)],
     table: &str,
     bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
 ) -> Result<(u64, Vec<crate::ColumnProfile>), PreviewRefusal> {
     with_chain(
-        data,
-        reader,
-        root_table,
-        chain,
+        ChainInput {
+            data,
+            reader,
+            root_table,
+            steps: chain,
+            file_limit_bytes: bounds.file_limit_bytes,
+            extensions,
+        },
         bounds,
         |conn, last, _, refused_in| {
             let target = match chain.last() {
@@ -565,16 +679,34 @@ pub fn preview_profile_stoppable(
     )
 }
 
-/// Loads `data`, shuts and locks the connection, makes each step of `chain`
-/// as a table, and hands `read` the connection, the last table's name, the
-/// map from a DuckDB error to a refusal, and the same map from DuckDB's words.
-/// One watch of `bounds.deadline` and `bounds.stop`
+/// Inputs that travel together into [`with_chain`] and [`load_and_shut`].
+struct ChainInput<'a> {
+    data: &'a Path,
+    reader: FileReader,
+    root_table: &'a str,
+    steps: &'a [(String, PreviewOp)],
+    file_limit_bytes: u64,
+    extensions: PreviewExtensions<'a>,
+}
+
+/// Extensions verified and loaded pre-lock on a preview connection.
+#[derive(Debug, Default)]
+struct LoadedPreviewExtensions {
+    /// Every requested extension loaded pre-lock (lowercased).
+    all: BTreeSet<String>,
+    /// Subset loaded via `LOAD <ext> FROM query_farm;` (lowercased), so
+    /// post-lock step SQL can strip `FROM query_farm` on those statements
+    /// without re-reading the repository file on disk.
+    query_farm: BTreeSet<String>,
+}
+
+/// Loads extensions and `input.data`, shuts and locks the connection, makes
+/// each step of `input.steps` as a table, and hands `read` the connection, the
+/// last table's name, the map from a DuckDB error to a refusal, and the same
+/// map from DuckDB's words. One watch of `bounds.deadline` and `bounds.stop`
 /// covers the load, the steps and `read`.
 fn with_chain<T>(
-    data: &Path,
-    reader: FileReader,
-    root_table: &str,
-    chain: &[(String, PreviewOp)],
+    input: ChainInput<'_>,
     bounds: PreviewBounds<'_>,
     read: impl FnOnce(
         &Connection,
@@ -586,7 +718,7 @@ fn with_chain<T>(
     if bounds.stop.is_stopped() {
         return Err(PreviewRefusal::Superseded);
     }
-    let bytes = size_within(data, bounds.file_limit_bytes)?;
+    let bytes = size_within(input.data, bounds.file_limit_bytes)?;
     let conn = Connection::open_in_memory().map_err(|e| refusal(&e.to_string(), bytes))?;
     // Taken before any SQL runs, and dropped (stopping the watch) on every
     // way out of this function.
@@ -597,19 +729,11 @@ fn with_chain<T>(
             .unwrap_or_else(|| refusal(msg, bytes))
     };
     let refused = |e: duckdb::Error| refused_in(&e.to_string());
-    load_and_shut(
-        &conn,
-        data,
-        reader,
-        root_table,
-        chain,
-        bounds.file_limit_bytes,
-        &refused,
-    )?;
+    let loaded = load_and_shut(&conn, &input, &refused, || watch.refusal(bounds.deadline))?;
 
-    let mut previous = root_table.to_owned();
-    for (name, op) in chain {
-        make_step(&conn, &previous, name, op, &refused)?;
+    let mut previous = input.root_table.to_owned();
+    for (name, op) in input.steps {
+        make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
         match op {
             PreviewOp::Ddl {
                 inspect: Some(target),
@@ -640,25 +764,30 @@ fn size_within(file: &Path, limit: u64) -> Result<u64, PreviewRefusal> {
     Ok(bytes)
 }
 
-/// Sets the connection's limits, loads `data` as `root_table`, each
-/// [`PreviewOp::ReadFile`] of `steps`, and each AST-validated
-/// [`PreviewOp::ReadDelimited`] or [`PreviewOp::ListFiles`] model
+/// DuckDB reader table functions accepted inside a pre-shut `read-columnar`
+/// local preview model. Multi-file table formats whose metadata can reference
+/// arbitrary external paths or URLs (`delta_scan`, `iceberg_scan`) stay out of
+/// pre-shut previews and run on `Run`.
+const READ_COLUMNAR_FUNCS: &[&str] = &["read_parquet", "read_avro", "read_orc", "read_arrow"];
+
+/// Sets the connection's limits, verifies and loads declared extensions, loads
+/// `input.data` as `input.root_table`, each [`PreviewOp::ReadFile`] of
+/// `input.steps`, and each AST-validated [`PreviewOp::ReadDelimited`],
+/// [`PreviewOp::ListFiles`], or [`PreviewOp::ReadColumnar`] model
 /// ([`validate_local_file_model`]), then shuts the connection to what is
 /// outside it and locks it shut. Every other step's text runs after the shut.
 fn load_and_shut(
     conn: &Connection,
-    data: &Path,
-    reader: FileReader,
-    root_table: &str,
-    steps: &[(String, PreviewOp)],
-    file_limit_bytes: u64,
+    input: &ChainInput<'_>,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
-) -> Result<(), PreviewRefusal> {
+    watch_refusal: impl Fn() -> Option<PreviewRefusal>,
+) -> Result<LoadedPreviewExtensions, PreviewRefusal> {
     // The limit and the spill before the load, so the load is held to them.
     conn.execute_batch(&format!(
         "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B';"
     ))
     .map_err(refused)?;
+    let loaded = load_preview_extensions(conn, input.extensions, refused, watch_refusal)?;
     let load = |table: &str, file: &Path, reader: FileReader| {
         let path = file.to_string_lossy().replace('\'', "''");
         conn.execute_batch(&format!(
@@ -668,17 +797,23 @@ fn load_and_shut(
         ))
         .map_err(refused)
     };
-    load(root_table, data, reader)?;
-    for (name, op) in steps {
+    load(input.root_table, input.data, input.reader)?;
+    for (name, op) in input.steps {
         match op {
             PreviewOp::ReadFile { path, reader } => {
-                size_within(path, file_limit_bytes)?;
+                size_within(path, input.file_limit_bytes)?;
                 load(name, path, *reader)?;
             }
             PreviewOp::ReadDelimited { path, model } => {
-                size_within(path, file_limit_bytes)?;
-                let validated =
-                    validate_local_file_model(conn, name, model, &["read_csv", "read_text"], path)?;
+                size_within(path, input.file_limit_bytes)?;
+                let validated = validate_local_file_model(
+                    conn,
+                    name,
+                    model,
+                    &["read_csv", "read_text"],
+                    path,
+                    &BTreeSet::new(),
+                )?;
                 conn.execute_batch(&validated.sql).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
                     Some(e) => refused(e),
@@ -686,10 +821,44 @@ fn load_and_shut(
                 })?;
             }
             PreviewOp::ListFiles { path, model } => {
-                let validated = validate_local_file_model(conn, name, model, &["read_blob"], path)?;
+                let validated = validate_local_file_model(
+                    conn,
+                    name,
+                    model,
+                    &["read_blob"],
+                    path,
+                    &BTreeSet::new(),
+                )?;
                 if validated.selects_content {
-                    check_list_files_size(conn, &validated.reader_arg, file_limit_bytes, refused)?;
+                    check_list_files_size(
+                        conn,
+                        &validated.reader_arg,
+                        input.file_limit_bytes,
+                        refused,
+                    )?;
                 }
+                conn.execute_batch(&validated.sql).map_err(refused)?;
+                made_its_table(conn, name).map_err(|e| match e {
+                    Some(e) => refused(e),
+                    None => PreviewRefusal::Engine(no_table_of_its_name(name)),
+                })?;
+            }
+            PreviewOp::ReadColumnar { path, model } => {
+                let validated = validate_local_file_model(
+                    conn,
+                    name,
+                    model,
+                    READ_COLUMNAR_FUNCS,
+                    path,
+                    &loaded.all,
+                )?;
+                check_columnar_path_size(
+                    conn,
+                    path,
+                    &validated.reader_arg,
+                    input.file_limit_bytes,
+                    refused,
+                )?;
                 conn.execute_batch(&validated.sql).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
                     Some(e) => refused(e),
@@ -700,8 +869,512 @@ fn load_and_shut(
         }
     }
     // Shut, and locked shut, before any other step's text runs.
-    conn.execute_batch("SET enable_external_access = false; SET lock_configuration = true;")
-        .map_err(refused)
+    lock_preview_connection(conn, refused)?;
+    Ok(loaded)
+}
+
+/// Shut external access, automatic extension install/load, and lock
+/// configuration on `conn`.
+fn lock_preview_connection(
+    conn: &Connection,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<(), PreviewRefusal> {
+    conn.execute_batch(
+        "SET autoload_known_extensions = false; \
+         SET autoinstall_known_extensions = false; \
+         SET enable_external_access = false; \
+         SET lock_configuration = true;",
+    )
+    .map_err(refused)
+}
+
+/// Core extensions statically compiled into DuckDB releases.
+const STATIC_CORE_EXTENSIONS: &[&str] = &[
+    "core_functions",
+    "icu",
+    "json",
+    "parquet",
+    "autocomplete",
+    "shell",
+];
+
+/// Classified repository source of one requested preview extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClassifiedSource {
+    Core,
+    Community,
+    QueryFarm,
+}
+
+/// One row from `system.main.duckdb_extensions()`.
+#[derive(Debug)]
+struct CatalogExtension {
+    name: String,
+    aliases: Vec<String>,
+    installed: bool,
+    install_mode: String,
+    installed_from: String,
+    install_path: Option<PathBuf>,
+}
+
+/// One row from `system.main.duckdb_extension_repositories()`.
+#[derive(Debug)]
+struct CatalogRepository {
+    name: String,
+    prefix: String,
+    key_fingerprints: Vec<String>,
+}
+
+/// Extension search roots resolved from `conn`'s DuckDB settings.
+#[derive(Debug)]
+struct RepoSearchPaths {
+    version: String,
+    platform: String,
+    roots: Vec<PathBuf>,
+}
+
+/// Whether `name` is a plain lowercase ASCII DuckDB extension identifier
+/// (`[a-z][a-z0-9_]*`).
+fn is_plain_extension_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn find_catalog_extension<'a>(
+    catalog: &'a [CatalogExtension],
+    name: &str,
+) -> Option<&'a CatalogExtension> {
+    catalog.iter().find(|ext| {
+        ext.name.eq_ignore_ascii_case(name)
+            || ext.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+    })
+}
+
+fn read_extension_catalog(
+    conn: &Connection,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Vec<CatalogExtension>, PreviewRefusal> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT extension_name, \
+                    installed, \
+                    coalesce(install_mode, ''), \
+                    coalesce(installed_from, ''), \
+                    coalesce(install_path, ''), \
+                    array_to_string(coalesce(aliases, []::VARCHAR[]), ',') \
+             FROM system.main.duckdb_extensions()",
+        )
+        .map_err(refused)?;
+    let rows = stmt
+        .query_map([], |r| {
+            let name: String = r.get(0)?;
+            let installed: bool = r.get(1)?;
+            let install_mode: String = r.get(2)?;
+            let installed_from: String = r.get(3)?;
+            let install_path_raw: String = r.get(4)?;
+            let aliases_raw: String = r.get(5)?;
+            let aliases = aliases_raw
+                .split(',')
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .map(str::to_string)
+                .collect();
+            let install_path = if install_path_raw.trim().is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(install_path_raw))
+            };
+            Ok(CatalogExtension {
+                name,
+                aliases,
+                installed,
+                install_mode,
+                installed_from,
+                install_path,
+            })
+        })
+        .map_err(refused)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(refused)?;
+    Ok(rows)
+}
+
+fn read_extension_repositories(
+    conn: &Connection,
+    watch_refusal: &dyn Fn() -> Option<PreviewRefusal>,
+) -> Result<Vec<CatalogRepository>, PreviewRefusal> {
+    let query = || -> Result<Vec<CatalogRepository>, duckdb::Error> {
+        let mut stmt = conn.prepare(
+            "SELECT repository_name, \
+                    coalesce(prefix, ''), \
+                    array_to_string(coalesce(key_fingerprints, []::VARCHAR[]), ',') \
+             FROM system.main.duckdb_extension_repositories()",
+        )?;
+        stmt.query_map([], |r| {
+            let name: String = r.get(0)?;
+            let prefix: String = r.get(1)?;
+            let keys_raw: String = r.get(2)?;
+            let key_fingerprints = keys_raw
+                .split(',')
+                .map(str::trim)
+                .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("null"))
+                .map(str::to_string)
+                .collect();
+            Ok(CatalogRepository {
+                name,
+                prefix,
+                key_fingerprints,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()
+    };
+    match query() {
+        Ok(repos) => Ok(repos),
+        Err(_) => {
+            if let Some(why) = watch_refusal() {
+                return Err(why);
+            }
+            // A corrupt or unreadable repository JSON file fails closed as an
+            // empty repository list so `query_farm` reports ExtensionsMissing
+            // rather than trusting unverified repository metadata.
+            Ok(Vec::new())
+        }
+    }
+}
+
+fn expand_home_dir(dir: &str, home: Option<&str>) -> PathBuf {
+    if let Some(home) = home {
+        if dir == "~" {
+            return PathBuf::from(home);
+        }
+        if let Some(rest) = dir.strip_prefix("~/").or_else(|| dir.strip_prefix("~\\")) {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(dir)
+}
+
+fn read_repo_search_paths(
+    conn: &Connection,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Option<RepoSearchPaths>, PreviewRefusal> {
+    let version: String = conn
+        .query_row("SELECT version()", [], |r| r.get(0))
+        .map_err(refused)?;
+    let platform: String = conn
+        .query_row("SELECT platform FROM pragma_platform()", [], |r| r.get(0))
+        .map_err(refused)?;
+    let mut ext_dirs: Vec<String> = Vec::new();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT unnest(current_setting('extension_directories')::VARCHAR[])")
+    {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for dir in rows.flatten() {
+                if !dir.trim().is_empty() {
+                    ext_dirs.push(dir);
+                }
+            }
+        }
+    }
+    let ext_dir_legacy: Option<String> = conn
+        .query_row(
+            "SELECT coalesce(current_setting('extension_directory'), '')",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let home_dir: Option<String> = conn
+        .query_row(
+            "SELECT coalesce(current_setting('home_directory'), '')",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let env_home = std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+    let home = home_dir.as_deref().or(env_home.as_deref());
+    let roots: Vec<PathBuf> = if !ext_dirs.is_empty() {
+        ext_dirs
+            .iter()
+            .map(|dir| expand_home_dir(dir, home))
+            .collect()
+    } else if let Some(dir) = ext_dir_legacy {
+        vec![expand_home_dir(&dir, home)]
+    } else if let Some(home) = home {
+        vec![PathBuf::from(home).join(".duckdb").join("extensions")]
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(RepoSearchPaths {
+        version,
+        platform,
+        roots,
+    }))
+}
+
+fn query_farm_repo_valid(repos: &[CatalogRepository], vetted: &VettedPolicy) -> bool {
+    if vetted.query_farm_prefix.is_empty() {
+        return false;
+    }
+    let expected_keys: BTreeSet<String> = vetted
+        .query_farm_key_fingerprints
+        .iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+    if expected_keys.is_empty() {
+        return false;
+    }
+    repos.iter().any(|repo| {
+        if !repo.name.eq_ignore_ascii_case("query_farm") || repo.prefix != vetted.query_farm_prefix
+        {
+            return false;
+        }
+        let actual_keys: BTreeSet<String> = repo
+            .key_fingerprints
+            .iter()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+        actual_keys == expected_keys
+    })
+}
+
+fn repo_extension_path(paths: &RepoSearchPaths, repo_alias: &str, name: &str) -> Option<PathBuf> {
+    let file_name = format!("{name}.duckdb_extension");
+    paths
+        .roots
+        .iter()
+        .map(|root| {
+            root.join(&paths.version)
+                .join(&paths.platform)
+                .join("repositories")
+                .join(repo_alias)
+                .join(&file_name)
+        })
+        .find(|candidate| candidate.is_file())
+}
+
+fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn verify_extension_pin(name: &str, path: &Path, expected_pin: &str) -> Result<(), PreviewRefusal> {
+    let actual = hash_file_sha256(path).map_err(|e| {
+        PreviewRefusal::ExtensionRefused(format!(
+            "DuckDB extension {name}: could not read installed file {} to verify its pin: {e}",
+            path.display()
+        ))
+    })?;
+    if !actual.eq_ignore_ascii_case(expected_pin) {
+        return Err(PreviewRefusal::ExtensionRefused(format!(
+            "DuckDB extension {name}: pinned {expected_pin}, and the installed file {} hashes to \
+             {actual}; run `arc upgrade {name}` to install and pin the current build",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn classify_extension_name(
+    raw_name: &str,
+    vetted: &VettedPolicy,
+    catalog: &[CatalogExtension],
+) -> Result<(String, ClassifiedSource), PreviewRefusal> {
+    let lower = raw_name.to_ascii_lowercase();
+    if !is_plain_extension_name(&lower) {
+        return Err(PreviewRefusal::ExtensionRefused(format!(
+            "DuckDB extension '{raw_name}' is not a plain extension name and is not on the vetted list."
+        )));
+    }
+    let source = if let Some((_, src)) = vetted
+        .entries
+        .iter()
+        .find(|(entry_name, _)| entry_name.eq_ignore_ascii_case(&lower))
+    {
+        match src {
+            VettedSource::Community => ClassifiedSource::Community,
+            VettedSource::QueryFarm => ClassifiedSource::QueryFarm,
+        }
+    } else if STATIC_CORE_EXTENSIONS.contains(&lower.as_str())
+        || find_catalog_extension(catalog, &lower).is_some_and(|ext| {
+            ext.install_mode.eq_ignore_ascii_case("STATICALLY_LINKED")
+                || !ext.installed
+                || ext.installed_from.eq_ignore_ascii_case("core")
+        })
+    {
+        ClassifiedSource::Core
+    } else {
+        return Err(PreviewRefusal::ExtensionRefused(format!(
+            "DuckDB extension '{raw_name}' is not a DuckDB core extension and is not on the vetted list."
+        )));
+    };
+    Ok((lower, source))
+}
+
+/// Classify, verify, and load every extension requested in `extensions` on
+/// `conn` before any data file is read and before configuration is locked.
+fn load_preview_extensions(
+    conn: &Connection,
+    extensions: PreviewExtensions<'_>,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+    watch_refusal: impl Fn() -> Option<PreviewRefusal>,
+) -> Result<LoadedPreviewExtensions, PreviewRefusal> {
+    if extensions.mode == Extensions::BuiltIn {
+        conn.execute_batch(
+            "SET autoinstall_known_extensions = false; SET autoload_known_extensions = false;",
+        )
+        .map_err(refused)?;
+        if extensions.requests.is_empty() {
+            return Ok(LoadedPreviewExtensions::default());
+        }
+        let mut to_load: Vec<String> = Vec::with_capacity(extensions.requests.len());
+        for req in extensions.requests {
+            let lower = req.name.to_ascii_lowercase();
+            if !is_plain_extension_name(&lower) || !crate::extensions::is_built_in(&lower) {
+                return Err(PreviewRefusal::ExtensionRefused(format!(
+                    "This edition can't load the DuckDB extension {}: it runs only the DuckDB \
+                     extensions built into it.",
+                    req.name
+                )));
+            }
+            if !to_load.contains(&lower) {
+                to_load.push(lower);
+            }
+        }
+        let mut loaded = BTreeSet::new();
+        for name in to_load {
+            conn.execute_batch(&format!("LOAD {name};"))
+                .map_err(refused)?;
+            loaded.insert(name);
+        }
+        return Ok(LoadedPreviewExtensions {
+            all: loaded,
+            query_farm: BTreeSet::new(),
+        });
+    }
+
+    if extensions.requests.is_empty() {
+        return Ok(LoadedPreviewExtensions::default());
+    }
+
+    conn.execute_batch("SET autoinstall_known_extensions = false;")
+        .map_err(refused)?;
+
+    let catalog = read_extension_catalog(conn, refused)?;
+
+    // Phase 1: Classify every requested extension before checking readiness or loading.
+    let mut classified: Vec<(String, ClassifiedSource, Option<&str>)> =
+        Vec::with_capacity(extensions.requests.len());
+    for req in extensions.requests {
+        let (lower, source) = classify_extension_name(&req.name, extensions.vetted, &catalog)?;
+        classified.push((lower, source, req.pin_sha256.as_deref()));
+    }
+
+    let needs_query_farm = classified.iter().any(|(name, source, _)| {
+        *source == ClassifiedSource::QueryFarm
+            && !find_catalog_extension(&catalog, name)
+                .is_some_and(|ext| ext.install_mode.eq_ignore_ascii_case("STATICALLY_LINKED"))
+    });
+    let (qf_valid, repo_paths) = if needs_query_farm {
+        let repos = read_extension_repositories(conn, &watch_refusal)?;
+        let valid = query_farm_repo_valid(&repos, extensions.vetted);
+        let paths = read_repo_search_paths(conn, refused)?;
+        (valid, paths)
+    } else {
+        (false, None)
+    };
+
+    // Phase 2: Check local readiness and SHA-256 pins without hitting the network.
+    let mut missing: Vec<String> = Vec::new();
+    let mut ready_to_load: Vec<(String, ClassifiedSource, bool)> = Vec::new();
+    for (name, source, pin) in classified {
+        let cat = find_catalog_extension(&catalog, &name);
+        let is_static =
+            cat.is_some_and(|ext| ext.install_mode.eq_ignore_ascii_case("STATICALLY_LINKED"));
+        if is_static {
+            if !ready_to_load.iter().any(|(n, _, _)| n == &name) {
+                ready_to_load.push((name, source, true));
+            }
+            continue;
+        }
+        let local_path: Option<PathBuf> = match source {
+            ClassifiedSource::Core => cat
+                .filter(|ext| ext.installed && ext.installed_from.eq_ignore_ascii_case("core"))
+                .and_then(|ext| match &ext.install_path {
+                    Some(p) if p.is_file() => Some(p.clone()),
+                    None => Some(PathBuf::new()),
+                    Some(_) => None,
+                }),
+            ClassifiedSource::Community => cat
+                .filter(|ext| ext.installed && ext.installed_from.eq_ignore_ascii_case("community"))
+                .and_then(|ext| ext.install_path.as_ref().filter(|p| p.is_file()).cloned()),
+            ClassifiedSource::QueryFarm => {
+                if qf_valid {
+                    repo_paths
+                        .as_ref()
+                        .and_then(|paths| repo_extension_path(paths, "query_farm", &name))
+                } else {
+                    None
+                }
+            }
+        };
+        let Some(path) = local_path else {
+            if !missing.contains(&name) {
+                missing.push(name);
+            }
+            continue;
+        };
+        if let Some(expected_pin) = pin {
+            if !path.as_os_str().is_empty() {
+                verify_extension_pin(&name, &path, expected_pin)?;
+            }
+        }
+        if !ready_to_load.iter().any(|(n, _, _)| n == &name) {
+            ready_to_load.push((name, source, false));
+        }
+    }
+
+    if !missing.is_empty() {
+        return Err(PreviewRefusal::ExtensionsMissing(missing));
+    }
+
+    // Phase 3: Load every verified extension before file reads and lock.
+    let mut loaded = LoadedPreviewExtensions::default();
+    for (name, source, is_static) in ready_to_load {
+        if source == ClassifiedSource::QueryFarm && !is_static {
+            conn.execute_batch(&format!("LOAD {name} FROM query_farm;"))
+                .map_err(refused)?;
+            loaded.query_farm.insert(name.clone());
+        } else {
+            conn.execute_batch(&format!("LOAD {name};"))
+                .map_err(refused)?;
+        }
+        loaded.all.insert(name);
+    }
+    Ok(loaded)
 }
 
 /// Makes the step `name` as a table: `op` over `previous`, the table made just
@@ -712,6 +1385,7 @@ fn make_step(
     previous: &str,
     name: &str,
     op: &PreviewOp,
+    loaded_query_farm: &BTreeSet<String>,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<(), PreviewRefusal> {
     let create = match op {
@@ -740,9 +1414,13 @@ fn make_step(
             format!("CREATE TABLE {} AS\n{sql}", quote(name))
         }
         // arc's model names the table it makes and the tables it reads.
-        PreviewOp::Model(model) => model.clone(),
+        PreviewOp::Model(model) => {
+            crate::extensions::strip_preloaded_query_farm_from(model, loaded_query_farm)
+                .into_owned()
+        }
         PreviewOp::Ddl { model, inspect, .. } => {
-            conn.execute_batch(model).map_err(refused)?;
+            let sql = crate::extensions::strip_preloaded_query_farm_from(model, loaded_query_farm);
+            conn.execute_batch(&sql).map_err(refused)?;
             if let Some(target) = inspect {
                 made_its_table(conn, target).map_err(|e| match e {
                     Some(e) => refused(e),
@@ -753,7 +1431,8 @@ fn make_step(
         }
         PreviewOp::ReadFile { .. }
         | PreviewOp::ReadDelimited { .. }
-        | PreviewOp::ListFiles { .. } => return Ok(()),
+        | PreviewOp::ListFiles { .. }
+        | PreviewOp::ReadColumnar { .. } => return Ok(()),
         PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
     };
     conn.execute_batch(&create).map_err(refused)?;
@@ -817,6 +1496,12 @@ pub struct WarmPreview {
     /// asked for, the newest last. A table none of them asked for is
     /// dropped.
     asked: std::collections::VecDeque<Vec<String>>,
+    /// The DuckDB extensions verified and loaded before this connection was
+    /// locked (lowercased).
+    loaded_extensions: BTreeSet<String>,
+    /// Subset of `loaded_extensions` loaded from `query_farm` (lowercased), so
+    /// post-lock draft SQL can strip `FROM query_farm` on those statements.
+    loaded_query_farm: BTreeSet<String>,
 }
 
 /// How many of the last chain reads are looked at for the tables they asked
@@ -893,6 +1578,7 @@ impl WarmPreview {
             upstream,
             file_limit,
             &PreviewStop::default(),
+            PreviewExtensions::none(),
         )
     }
 
@@ -900,12 +1586,15 @@ impl WarmPreview {
     /// [`PreviewRefusal::Superseded`]: a draft dropped while its table is
     /// still loading lets go of the load
     /// (`an_open_that_is_stopped_ends_as_superseded` in
-    /// `tests/warm_preview.rs`).
+    /// `tests/warm_preview.rs`). Any extensions named in `extensions` are
+    /// verified and loaded before files are read and before configuration is
+    /// locked.
     ///
     /// # Errors
     ///
-    /// As [`WarmPreview::open`], and [`PreviewRefusal::Superseded`] for an open
-    /// stopped through `stop`.
+    /// As [`WarmPreview::open`], [`PreviewRefusal::Superseded`] for an open
+    /// stopped through `stop`, [`PreviewRefusal::ExtensionsMissing`], and
+    /// [`PreviewRefusal::ExtensionRefused`].
     pub fn open_stoppable(
         data: &Path,
         reader: FileReader,
@@ -913,6 +1602,7 @@ impl WarmPreview {
         upstream: &[(String, PreviewOp)],
         file_limit: u64,
         stop: &PreviewStop,
+        extensions: PreviewExtensions<'_>,
     ) -> Result<Self, PreviewRefusal> {
         if stop.is_stopped() {
             return Err(PreviewRefusal::Superseded);
@@ -922,18 +1612,25 @@ impl WarmPreview {
         let mut previous = root_table.to_owned();
         let mut made: std::collections::BTreeSet<String> =
             std::iter::once(root_table.to_lowercase()).collect();
-        {
+        let loaded = {
             let watch = Watchdog::start(&conn, PREVIEW_DEADLINE, stop.clone());
             let refused = |e: duckdb::Error| {
                 watch
                     .refusal(PREVIEW_DEADLINE)
                     .unwrap_or_else(|| refusal(&e.to_string(), bytes))
             };
-            load_and_shut(
-                &conn, data, reader, root_table, upstream, file_limit, &refused,
-            )?;
+            let input = ChainInput {
+                data,
+                reader,
+                root_table,
+                steps: upstream,
+                file_limit_bytes: file_limit,
+                extensions,
+            };
+            let loaded =
+                load_and_shut(&conn, &input, &refused, || watch.refusal(PREVIEW_DEADLINE))?;
             for (name, op) in upstream {
-                make_step(&conn, &previous, name, op, &refused)?;
+                make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
                 match op {
                     PreviewOp::Ddl {
                         inspect: Some(target),
@@ -952,7 +1649,8 @@ impl WarmPreview {
             if let Some(why) = watch.refusal(PREVIEW_DEADLINE) {
                 return Err(why);
             }
-        }
+            loaded
+        };
         if upstream
             .iter()
             .any(|(_, op)| matches!(op, PreviewOp::Ddl { .. }))
@@ -971,6 +1669,25 @@ impl WarmPreview {
             top,
             extras: Vec::new(),
             asked: std::collections::VecDeque::new(),
+            loaded_extensions: loaded.all,
+            loaded_query_farm: loaded.query_farm,
+        })
+    }
+
+    /// The DuckDB extensions verified and loaded before this warm connection
+    /// was locked, in lowercase canonical order.
+    #[must_use]
+    pub fn loaded_extensions(&self) -> &BTreeSet<String> {
+        &self.loaded_extensions
+    }
+
+    /// Whether every extension in `required` was already loaded on this warm
+    /// connection before it was locked (compared ASCII case-insensitively).
+    #[must_use]
+    pub fn has_extensions(&self, required: &[PreviewExtensionRequest]) -> bool {
+        required.iter().all(|req| {
+            self.loaded_extensions
+                .contains(&req.name.to_ascii_lowercase())
         })
     }
 
@@ -1115,7 +1832,14 @@ impl WarmPreview {
             });
             if !made {
                 self.drop_extra(name, refused)?;
-                make_step(&self.conn, &previous, name, op, refused)?;
+                make_step(
+                    &self.conn,
+                    &previous,
+                    name,
+                    op,
+                    &self.loaded_query_farm,
+                    refused,
+                )?;
                 self.extras.push(Extra {
                     name: name.clone(),
                     op: op.clone(),
@@ -1194,6 +1918,7 @@ impl WarmPreview {
             PreviewOp::ReadFile { .. }
                 | PreviewOp::ReadDelimited { .. }
                 | PreviewOp::ListFiles { .. }
+                | PreviewOp::ReadColumnar { .. }
         ) {
             return Err(PreviewRefusal::Engine(
                 "a file is read when the preview opens, and not after".to_owned(),
@@ -1279,7 +2004,14 @@ impl WarmPreview {
         self.drafted = Some(name.to_owned());
         drop_relation(&self.conn, name, refused)?;
         let previous = on.unwrap_or(&self.root_table).to_owned();
-        make_step(&self.conn, &previous, name, op, refused)?;
+        make_step(
+            &self.conn,
+            &previous,
+            name,
+            op,
+            &self.loaded_query_farm,
+            refused,
+        )?;
 
         warm_page_of(&self.conn, name, on, limit, refused)
     }
@@ -1331,7 +2063,11 @@ impl WarmPreview {
                 self.conn
                     .execute_batch("BEGIN TRANSACTION;")
                     .map_err(&refused)?;
-                self.conn.execute_batch(model).map_err(&refused)?;
+                let sql = crate::extensions::strip_preloaded_query_farm_from(
+                    model,
+                    &self.loaded_query_farm,
+                );
+                self.conn.execute_batch(&sql).map_err(&refused)?;
                 match inspect {
                     Some(target) => {
                         made_its_table(&self.conn, target).map_err(|e| match e {
@@ -1355,6 +2091,569 @@ impl WarmPreview {
         }
         Ok(out)
     }
+
+    /// Sample bounded per-column uniqueness and pairwise distinct-value overlap
+    /// between `req.left_table` and `req.right_table` on this warm connection.
+    ///
+    /// Both tables must already exist on the connection; when either is absent
+    /// this returns [`PreviewRefusal::Engine`] so callers can distinguish
+    /// unavailable sampling from measured zero overlap. All scans and distinct
+    /// samples are bounded and deterministic so default join-key ranking never
+    /// stalls on wide or large tables.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PreviewRefusal::Superseded`] when `stop` fires,
+    /// [`PreviewRefusal::Engine`] when either table is missing from the warm
+    /// connection, or [`PreviewRefusal::TookTooLong`] if the initial schema or
+    /// uniqueness scan exceeds the 5-second sampling deadline (if the deadline
+    /// fires during the pair loop, the highest-priority pairs already measured
+    /// are returned).
+    pub fn sample_join_candidates(
+        &self,
+        req: &JoinSampleRequest<'_>,
+        stop: &PreviewStop,
+    ) -> Result<JoinSampleStats, PreviewRefusal> {
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
+        if !self.has_table(req.left_table) || !self.has_table(req.right_table) {
+            return Err(PreviewRefusal::Engine(
+                "join candidate tables are not both loaded on the warm preview connection"
+                    .to_owned(),
+            ));
+        }
+        let bytes = self.bytes;
+        let (out, stopped) = {
+            let watch = Watchdog::start(&self.conn, JOIN_SAMPLE_DEADLINE, stop.clone());
+            let refused = |e: duckdb::Error| {
+                watch
+                    .refusal(JOIN_SAMPLE_DEADLINE)
+                    .unwrap_or_else(|| refusal(&e.to_string(), bytes))
+            };
+            let out = sample_join_candidates_watched(&self.conn, req, stop, &watch, &refused);
+            (out, stop.is_stopped())
+        };
+        if stopped {
+            return Err(PreviewRefusal::Superseded);
+        }
+        out
+    }
+
+    /// Compute a live [`crate::join_profile::JoinProfile`] over two tables
+    /// already present on this warm preview connection without mutating any
+    /// table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PreviewRefusal::Superseded`] when `stop` fires,
+    /// [`PreviewRefusal::TookTooLong`] if the query exceeds [`PREVIEW_DEADLINE`],
+    /// or [`PreviewRefusal::Engine`] when a table is missing or DuckDB refuses
+    /// the query.
+    pub fn compute_join_profile(
+        &self,
+        req: &crate::join_profile::JoinProfileRequest,
+        stop: &PreviewStop,
+    ) -> Result<crate::join_profile::JoinProfile, PreviewRefusal> {
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
+        let has_rel = |name: &str| {
+            self.has_table(name)
+                || self
+                    .extras
+                    .iter()
+                    .any(|e| e.name.eq_ignore_ascii_case(name))
+                || self
+                    .drafted
+                    .as_deref()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(name))
+        };
+        if !has_rel(&req.left_table) || !has_rel(&req.right_table) {
+            return Err(PreviewRefusal::Engine(
+                "join profile tables are not both loaded on the warm preview connection".to_owned(),
+            ));
+        }
+        let bytes = self.bytes;
+        let deadline = PREVIEW_DEADLINE;
+        let (out, fired, stopped) = {
+            let watch = Watchdog::start(&self.conn, deadline, stop.clone());
+            let out = crate::join_profile::compute_join_profile_on_conn(
+                &self.conn,
+                req,
+                crate::join_profile::ProfileScope::DraftPreview,
+            )
+            .map_err(|msg| {
+                watch
+                    .refusal(deadline)
+                    .unwrap_or_else(|| refusal(&msg, bytes))
+            });
+            (out, watch.refusal(deadline), stop.is_stopped())
+        };
+        if stopped {
+            return Err(PreviewRefusal::Superseded);
+        }
+        if let Some(why) = fired {
+            return Err(why);
+        }
+        out
+    }
+
+    /// Describe the output `(column_name, duckdb_type)` pairs of `sql` against
+    /// this warm preview connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns DuckDB's error string if `sql` cannot be described.
+    pub fn describe_sql_columns(&self, sql: &str) -> Result<Vec<(String, String)>, String> {
+        crate::join_profile::describe_query_columns(&self.conn, sql)
+    }
+}
+
+/// Open `db_path` read-only and sample bounded per-column uniqueness and
+/// pairwise distinct-value overlap for default join-key ranking.
+///
+/// # Errors
+///
+/// Returns a descriptive error string when DuckDB cannot open `db_path`
+/// read-only or when candidate sampling fails.
+pub fn sample_join_candidates_in_db(
+    db_path: &Path,
+    req: &JoinSampleRequest<'_>,
+) -> Result<JoinSampleStats, String> {
+    let config = duckdb::Config::default()
+        .access_mode(duckdb::AccessMode::ReadOnly)
+        .map_err(|e| e.to_string())?;
+    let conn = Connection::open_with_flags(db_path, config).map_err(|e| e.to_string())?;
+    let stop = PreviewStop::default();
+    let watch = Watchdog::start(&conn, JOIN_SAMPLE_DEADLINE, stop.clone());
+    let refused = |e: duckdb::Error| {
+        watch
+            .refusal(JOIN_SAMPLE_DEADLINE)
+            .unwrap_or_else(|| refusal(&e.to_string(), 0))
+    };
+    sample_join_candidates_watched(&conn, req, &stop, &watch, &refused)
+        .map_err(|err| err.to_string())
+}
+
+/// Wall-clock budget for default join-key candidate sampling on a warm preview
+/// connection.
+const JOIN_SAMPLE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Maximum rows scanned per table when estimating column uniqueness and
+/// distinct-value overlap for default join-key selection.
+const JOIN_SAMPLE_ROW_LIMIT: u64 = 50_000;
+
+/// Maximum distinct non-null values sampled per column when probing overlap.
+const JOIN_SAMPLE_DISTINCT_LIMIT: u64 = 500;
+
+/// Maximum eligible columns inspected per table so very wide tables stay fast.
+const MAX_JOIN_SAMPLE_COLUMNS: usize = 48;
+
+/// Maximum compatible column pairs probed for distinct-value overlap.
+const MAX_JOIN_OVERLAP_PAIRS: usize = 96;
+
+/// Coarse DuckDB storage family for deciding whether two columns can be
+/// compared directly in a default equality join key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinStorageFamily {
+    /// Character / string / enum storage (`VARCHAR`, `TEXT`, `ENUM`, etc.).
+    Text,
+    /// Signed or unsigned integer storage (`TINYINT`..`UHUGEINT`).
+    Integer,
+    /// Floating-point or fixed-point numeric storage (`FLOAT`, `DOUBLE`, `DECIMAL`).
+    Numeric,
+    /// Calendar date (`DATE`).
+    Date,
+    /// Timestamp without time zone (`TIMESTAMP`, `TIMESTAMP_S/MS/NS`).
+    Timestamp,
+    /// Timestamp with time zone (`TIMESTAMPTZ`).
+    TimestampTz,
+    /// Wall-clock time without time zone (`TIME`).
+    Time,
+    /// Wall-clock time with time zone (`TIMETZ`).
+    TimeTz,
+    /// Universally unique identifier (`UUID`).
+    Uuid,
+    /// Types unsuitable for default equality joins (`BOOLEAN`, `BLOB`, nested types, etc.).
+    Unsupported,
+}
+
+impl JoinStorageFamily {
+    /// Classify a DuckDB type name (as reported by `DESCRIBE`) into its join
+    /// compatibility family.
+    #[must_use]
+    pub fn from_duckdb_type(ty: &str) -> Self {
+        let upper = ty.trim().to_ascii_uppercase();
+        if upper.is_empty()
+            || upper.ends_with("[]")
+            || upper.starts_with("STRUCT")
+            || upper.starts_with("LIST")
+            || upper.starts_with("MAP")
+            || upper.starts_with("ARRAY")
+            || upper.starts_with("UNION")
+        {
+            return Self::Unsupported;
+        }
+        let base = upper.split('(').next().unwrap_or(&upper).trim();
+        match base {
+            "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR" | "NVARCHAR" | "ENUM" => Self::Text,
+            "TINYINT" | "SMALLINT" | "INTEGER" | "INT" | "INT1" | "INT2" | "INT4" | "INT8"
+            | "BIGINT" | "HUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UINT" | "UBIGINT"
+            | "UHUGEINT" | "SIGNED" | "SHORT" | "LONG" | "INT128" | "UINT128" => Self::Integer,
+            "FLOAT" | "FLOAT4" | "REAL" | "DOUBLE" | "FLOAT8" | "DECIMAL" | "NUMERIC" | "DEC" => {
+                Self::Numeric
+            }
+            "DATE" => Self::Date,
+            "TIMESTAMPTZ" | "TIMESTAMP WITH TIME ZONE" => Self::TimestampTz,
+            "TIMESTAMP"
+            | "TIMESTAMP_S"
+            | "TIMESTAMP_MS"
+            | "TIMESTAMP_NS"
+            | "DATETIME"
+            | "TIMESTAMP WITHOUT TIME ZONE" => Self::Timestamp,
+            "TIMETZ" | "TIME WITH TIME ZONE" => Self::TimeTz,
+            "TIME" | "TIME WITHOUT TIME ZONE" => Self::Time,
+            "UUID" => Self::Uuid,
+            _ if base.starts_with("ENUM") => Self::Text,
+            _ => Self::Unsupported,
+        }
+    }
+
+    /// Whether two storage families can be compared directly in a default
+    /// equality join without unsafe implicit casts.
+    #[must_use]
+    pub const fn compatible_with(self, other: Self) -> bool {
+        if matches!(self, Self::Unsupported) || matches!(other, Self::Unsupported) {
+            return false;
+        }
+        matches!(
+            (self, other),
+            (Self::Text, Self::Text)
+                | (Self::Uuid, Self::Uuid)
+                | (Self::Integer, Self::Integer)
+                | (Self::Numeric, Self::Numeric)
+                | (Self::Date, Self::Date)
+                | (Self::Timestamp, Self::Timestamp)
+                | (Self::TimestampTz, Self::TimestampTz)
+                | (Self::Time, Self::Time)
+                | (Self::TimeTz, Self::TimeTz)
+        )
+    }
+}
+
+/// Bounded per-column summary sampled from one table on a warm preview connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinColumnStats {
+    /// Column name as DuckDB reports it.
+    pub name: String,
+    /// DuckDB storage type name.
+    pub storage_type: String,
+    /// Coarse storage family used for join-key compatibility.
+    pub family: JoinStorageFamily,
+    /// Count of non-null rows in the bounded sample.
+    pub non_null_rows: u64,
+    /// Count of distinct non-null values in the bounded sample.
+    pub distinct_count: u64,
+}
+
+/// Sampled distinct-value overlap measured for one compatible column pair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinPairOverlap {
+    /// Column name on the left table.
+    pub left_column: String,
+    /// Column name on the right table.
+    pub right_column: String,
+    /// Distinct non-null values sampled from the left column (up to the sample cap).
+    pub left_sampled: u64,
+    /// How many of `left_sampled` appear in the right column's bounded scan.
+    pub left_in_right: u64,
+    /// Distinct non-null values sampled from the right column (up to the sample cap).
+    pub right_sampled: u64,
+    /// How many of `right_sampled` appear in the left column's bounded scan.
+    pub right_in_left: u64,
+}
+
+/// Per-column stats and pairwise sampled distinct-value overlaps between two tables.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JoinSampleStats {
+    /// Eligible non-empty columns of the left table.
+    pub left_columns: Vec<JoinColumnStats>,
+    /// Eligible non-empty columns of the right table.
+    pub right_columns: Vec<JoinColumnStats>,
+    /// Sampled distinct-value overlaps for probed compatible pairs.
+    pub pairs: Vec<JoinPairOverlap>,
+}
+
+/// Inputs to [`WarmPreview::sample_join_candidates`].
+#[derive(Clone, Debug, Default)]
+pub struct JoinSampleRequest<'a> {
+    /// Name of the left table (the table in front).
+    pub left_table: &'a str,
+    /// Name of the right table (the table being joined).
+    pub right_table: &'a str,
+    /// Visible columns on the left table, in table order.
+    pub left_columns: &'a [String],
+    /// Visible columns on the right table, in table order.
+    pub right_columns: &'a [String],
+    /// Left columns to prioritise if the table exceeds the column scan cap.
+    pub left_priority: &'a [String],
+    /// Right columns to prioritise if the table exceeds the column scan cap.
+    pub right_priority: &'a [String],
+    /// Column pairs `(left, right)` sharing a specific semantic type, prioritised
+    /// when capping pairwise probes on very wide tables.
+    pub semantic_pairs: &'a [(String, String)],
+    /// Cursor column on the left table, if any.
+    pub cursor_column: Option<&'a str>,
+}
+
+fn describe_join_columns(
+    conn: &Connection,
+    table: &str,
+    visible: &[String],
+    priority: &[String],
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Vec<(String, String, JoinStorageFamily)>, PreviewRefusal> {
+    let sql = format!("DESCRIBE SELECT * FROM {}", quote(table));
+    let mut stmt = conn.prepare(&sql).map_err(refused)?;
+    let mut rows = stmt.query([]).map_err(refused)?;
+    let mut described: Vec<(String, String, JoinStorageFamily)> = Vec::new();
+    while let Some(row) = rows.next().map_err(refused)? {
+        let name: String = row.get(0).map_err(refused)?;
+        let ty: String = row.get(1).map_err(refused)?;
+        let family = JoinStorageFamily::from_duckdb_type(&ty);
+        if family == JoinStorageFamily::Unsupported {
+            continue;
+        }
+        if !visible.is_empty() && !visible.iter().any(|v| v.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        described.push((name, ty, family));
+    }
+    if described.len() > MAX_JOIN_SAMPLE_COLUMNS {
+        let is_priority = |name: &str| priority.iter().any(|p| p.eq_ignore_ascii_case(name));
+        let mut prioritized = Vec::with_capacity(MAX_JOIN_SAMPLE_COLUMNS);
+        for item in &described {
+            if is_priority(&item.0) && prioritized.len() < MAX_JOIN_SAMPLE_COLUMNS {
+                prioritized.push(item.clone());
+            }
+        }
+        for item in described {
+            if prioritized.len() >= MAX_JOIN_SAMPLE_COLUMNS {
+                break;
+            }
+            if !prioritized
+                .iter()
+                .any(|p| p.0.eq_ignore_ascii_case(&item.0))
+            {
+                prioritized.push(item);
+            }
+        }
+        return Ok(prioritized);
+    }
+    Ok(described)
+}
+
+fn sample_table_uniqueness(
+    conn: &Connection,
+    table: &str,
+    columns: &[(String, String, JoinStorageFamily)],
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Vec<JoinColumnStats>, PreviewRefusal> {
+    if columns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let inner_cols: Vec<String> = columns.iter().map(|(name, _, _)| quote(name)).collect();
+    let agg_cols: Vec<String> = columns
+        .iter()
+        .map(|(name, _, family)| {
+            let q = quote(name);
+            if *family == JoinStorageFamily::Text {
+                let trimmed = format!("NULLIF(trim(CAST({q} AS VARCHAR)), '')");
+                format!("count({trimmed}), count(DISTINCT {trimmed})")
+            } else {
+                format!("count({q}), count(DISTINCT {q})")
+            }
+        })
+        .collect();
+    let sql = format!(
+        "SELECT {} FROM (SELECT {} FROM {} LIMIT {JOIN_SAMPLE_ROW_LIMIT}) AS __bf_u",
+        agg_cols.join(", "),
+        inner_cols.join(", "),
+        quote(table),
+    );
+    let mut stmt = conn.prepare(&sql).map_err(refused)?;
+    let mut rows = stmt.query([]).map_err(refused)?;
+    let Some(row) = rows.next().map_err(refused)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(columns.len());
+    for (idx, (name, storage_type, family)) in columns.iter().enumerate() {
+        let non_null: i64 = row.get(idx * 2).map_err(refused)?;
+        let distinct: i64 = row.get(idx * 2 + 1).map_err(refused)?;
+        let non_null_rows = u64::try_from(non_null).unwrap_or(0);
+        let distinct_count = u64::try_from(distinct).unwrap_or(0);
+        if non_null_rows == 0 || distinct_count == 0 {
+            continue;
+        }
+        out.push(JoinColumnStats {
+            name: name.clone(),
+            storage_type: storage_type.clone(),
+            family: *family,
+            non_null_rows,
+            distinct_count,
+        });
+    }
+    Ok(out)
+}
+
+fn sample_join_candidates_watched(
+    conn: &Connection,
+    req: &JoinSampleRequest<'_>,
+    stop: &PreviewStop,
+    watch: &Watchdog,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<JoinSampleStats, PreviewRefusal> {
+    let left_described = describe_join_columns(
+        conn,
+        req.left_table,
+        req.left_columns,
+        req.left_priority,
+        refused,
+    )?;
+    if let Some(why) = watch.refusal(JOIN_SAMPLE_DEADLINE) {
+        return Err(why);
+    }
+    let right_described = describe_join_columns(
+        conn,
+        req.right_table,
+        req.right_columns,
+        req.right_priority,
+        refused,
+    )?;
+    if let Some(why) = watch.refusal(JOIN_SAMPLE_DEADLINE) {
+        return Err(why);
+    }
+    let left_columns = sample_table_uniqueness(conn, req.left_table, &left_described, refused)?;
+    if let Some(why) = watch.refusal(JOIN_SAMPLE_DEADLINE) {
+        return Err(why);
+    }
+    let right_columns = sample_table_uniqueness(conn, req.right_table, &right_described, refused)?;
+    if let Some(why) = watch.refusal(JOIN_SAMPLE_DEADLINE) {
+        return Err(why);
+    }
+
+    let mut candidate_pairs: Vec<(u8, usize, usize)> = Vec::new();
+    for (li, left) in left_columns.iter().enumerate() {
+        let left_u = (left.distinct_count as f64 / left.non_null_rows as f64).min(1.0);
+        for (ri, right) in right_columns.iter().enumerate() {
+            if !left.family.compatible_with(right.family) {
+                continue;
+            }
+            let right_u = (right.distinct_count as f64 / right.non_null_rows as f64).min(1.0);
+            let is_semantic = req.semantic_pairs.iter().any(|(l, r)| {
+                l.eq_ignore_ascii_case(&left.name) && r.eq_ignore_ascii_case(&right.name)
+            });
+            let same_name = left.name.eq_ignore_ascii_case(&right.name);
+            let on_cursor = req
+                .cursor_column
+                .is_some_and(|c| c.eq_ignore_ascii_case(&left.name));
+            let priority = if is_semantic {
+                0
+            } else if same_name {
+                1
+            } else if on_cursor && right_u >= 0.95 {
+                2
+            } else if left_u.max(right_u) >= 0.95 {
+                3
+            } else {
+                4
+            };
+            candidate_pairs.push((priority, li, ri));
+        }
+    }
+    candidate_pairs.sort_unstable();
+    candidate_pairs.truncate(MAX_JOIN_OVERLAP_PAIRS);
+
+    let left_q = quote(req.left_table);
+    let right_q = quote(req.right_table);
+    let mut pairs = Vec::with_capacity(candidate_pairs.len());
+    for (_, li, ri) in candidate_pairs {
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
+        if watch.refusal(JOIN_SAMPLE_DEADLINE).is_some() {
+            // Preserve the highest-priority pairs already measured if the
+            // sampling deadline expires partway through a wide table.
+            break;
+        }
+        let left = &left_columns[li];
+        let right = &right_columns[ri];
+        let l_col = quote(&left.name);
+        let r_col = quote(&right.name);
+        let cast_text = left.family == JoinStorageFamily::Text;
+        let (l_expr, l_filter) = if cast_text {
+            let expr = format!("CAST({l_col} AS VARCHAR)");
+            let filter = format!("{l_col} IS NOT NULL AND length(trim({expr})) > 0");
+            (expr, filter)
+        } else {
+            (l_col.clone(), format!("{l_col} IS NOT NULL"))
+        };
+        let (r_expr, r_filter) = if cast_text {
+            let expr = format!("CAST({r_col} AS VARCHAR)");
+            let filter = format!("{r_col} IS NOT NULL AND length(trim({expr})) > 0");
+            (expr, filter)
+        } else {
+            (r_col.clone(), format!("{r_col} IS NOT NULL"))
+        };
+        let sql = format!(
+            "WITH \
+             __l_all AS (SELECT DISTINCT {l_expr} AS v FROM (SELECT {l_col} FROM {left_q} LIMIT {JOIN_SAMPLE_ROW_LIMIT}) WHERE {l_filter}), \
+             __l AS (SELECT v FROM __l_all ORDER BY hash(v), v LIMIT {JOIN_SAMPLE_DISTINCT_LIMIT}), \
+             __r_all AS (SELECT DISTINCT {r_expr} AS v FROM (SELECT {r_col} FROM {right_q} LIMIT {JOIN_SAMPLE_ROW_LIMIT}) WHERE {r_filter}), \
+             __r AS (SELECT v FROM __r_all ORDER BY hash(v), v LIMIT {JOIN_SAMPLE_DISTINCT_LIMIT}) \
+             SELECT \
+               (SELECT count(*) FROM __l), \
+               (SELECT count(*) FROM __l WHERE v IN (SELECT v FROM __r_all)), \
+               (SELECT count(*) FROM __r), \
+               (SELECT count(*) FROM __r WHERE v IN (SELECT v FROM __l_all))"
+        );
+        let row = conn.query_row(&sql, [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        });
+        match row {
+            Ok((ls, lir, rs, ril)) => {
+                pairs.push(JoinPairOverlap {
+                    left_column: left.name.clone(),
+                    right_column: right.name.clone(),
+                    left_sampled: u64::try_from(ls).unwrap_or(0),
+                    left_in_right: u64::try_from(lir).unwrap_or(0),
+                    right_sampled: u64::try_from(rs).unwrap_or(0),
+                    right_in_left: u64::try_from(ril).unwrap_or(0),
+                });
+            }
+            Err(_) => {
+                if stop.is_stopped() {
+                    return Err(PreviewRefusal::Superseded);
+                }
+                if watch.refusal(JOIN_SAMPLE_DEADLINE).is_some() {
+                    break;
+                }
+                // Skip an individual pair that DuckDB cannot compare directly
+                // while keeping all remaining candidate pairs.
+            }
+        }
+    }
+    Ok(JoinSampleStats {
+        left_columns,
+        right_columns,
+        pairs,
+    })
 }
 
 /// Parameters for [`preview_ddl_stoppable`].
@@ -1375,11 +2674,13 @@ pub struct DdlPreview<'a> {
     pub limit: u64,
     /// Resource and cancellation bounds.
     pub bounds: PreviewBounds<'a>,
+    /// Extensions to verify and load before locking the preview connection.
+    pub extensions: PreviewExtensions<'a>,
 }
 
-/// Run a local acquisition draft (`read-delimited` or `list-files`) on a
-/// bounded in-memory DuckDB connection and return its preview page, row count,
-/// and per-column missing counts.
+/// Run a local acquisition draft (`read-delimited`, `list-files`, or
+/// `read-columnar`) on a bounded in-memory DuckDB connection and return its
+/// preview page, row count, and per-column missing counts.
 ///
 /// # Errors
 ///
@@ -1389,17 +2690,19 @@ pub fn preview_local_model_stoppable(
     op: &PreviewOp,
     limit: u64,
     bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
 ) -> Result<WarmPage, PreviewRefusal> {
     if bounds.stop.is_stopped() {
         return Err(PreviewRefusal::Superseded);
     }
     let bytes = match op {
         PreviewOp::ReadDelimited { path, .. } => size_within(path, bounds.file_limit_bytes)?,
-        PreviewOp::ListFiles { .. } => 0,
+        PreviewOp::ListFiles { .. } | PreviewOp::ReadColumnar { .. } => 0,
         PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
         _ => {
             return Err(PreviewRefusal::Engine(
-                "local model preview expects read-delimited or list-files".to_owned(),
+                "local model preview expects read-delimited, list-files, or read-columnar"
+                    .to_owned(),
             ))
         }
     };
@@ -1414,14 +2717,30 @@ pub fn preview_local_model_stoppable(
         "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B';"
     ))
     .map_err(&refused)?;
+    let loaded = load_preview_extensions(&conn, extensions, &refused, || {
+        watch.refusal(bounds.deadline)
+    })?;
     match op {
         PreviewOp::ReadDelimited { path, model } => {
-            let validated =
-                validate_local_file_model(&conn, name, model, &["read_csv", "read_text"], path)?;
+            let validated = validate_local_file_model(
+                &conn,
+                name,
+                model,
+                &["read_csv", "read_text"],
+                path,
+                &BTreeSet::new(),
+            )?;
             conn.execute_batch(&validated.sql).map_err(&refused)?;
         }
         PreviewOp::ListFiles { path, model } => {
-            let validated = validate_local_file_model(&conn, name, model, &["read_blob"], path)?;
+            let validated = validate_local_file_model(
+                &conn,
+                name,
+                model,
+                &["read_blob"],
+                path,
+                &BTreeSet::new(),
+            )?;
             if validated.selects_content {
                 check_list_files_size(
                     &conn,
@@ -1432,10 +2751,27 @@ pub fn preview_local_model_stoppable(
             }
             conn.execute_batch(&validated.sql).map_err(&refused)?;
         }
+        PreviewOp::ReadColumnar { path, model } => {
+            let validated = validate_local_file_model(
+                &conn,
+                name,
+                model,
+                READ_COLUMNAR_FUNCS,
+                path,
+                &loaded.all,
+            )?;
+            check_columnar_path_size(
+                &conn,
+                path,
+                &validated.reader_arg,
+                bounds.file_limit_bytes,
+                &refused,
+            )?;
+            conn.execute_batch(&validated.sql).map_err(&refused)?;
+        }
         _ => unreachable!(),
     }
-    conn.execute_batch("SET enable_external_access = false; SET lock_configuration = true;")
-        .map_err(&refused)?;
+    lock_preview_connection(&conn, &refused)?;
     made_its_table(&conn, name).map_err(|e| match e {
         Some(e) => refused(e),
         None => PreviewRefusal::Engine(no_table_of_its_name(name)),
@@ -1459,6 +2795,7 @@ pub fn preview_standalone_model_stoppable(
     op: &PreviewOp,
     limit: u64,
     bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
 ) -> Result<Option<WarmPage>, PreviewRefusal> {
     if bounds.stop.is_stopped() {
         return Err(PreviewRefusal::Superseded);
@@ -1471,13 +2808,17 @@ pub fn preview_standalone_model_stoppable(
             .unwrap_or_else(|| refusal(&e.to_string(), 0))
     };
     conn.execute_batch(&format!(
-        "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B'; \
-         SET enable_external_access = false; SET lock_configuration = true;"
+        "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B';"
     ))
     .map_err(&refused)?;
+    let loaded = load_preview_extensions(&conn, extensions, &refused, || {
+        watch.refusal(bounds.deadline)
+    })?;
+    lock_preview_connection(&conn, &refused)?;
     let page = match op {
         PreviewOp::Model(model) => {
-            conn.execute_batch(model).map_err(&refused)?;
+            let sql = crate::extensions::strip_preloaded_query_farm_from(model, &loaded.query_farm);
+            conn.execute_batch(&sql).map_err(&refused)?;
             made_its_table(&conn, name).map_err(|e| match e {
                 Some(e) => refused(e),
                 None => PreviewRefusal::Engine(no_table_of_its_name(name)),
@@ -1485,7 +2826,8 @@ pub fn preview_standalone_model_stoppable(
             Some(warm_page_of(&conn, name, None, limit, &refused)?)
         }
         PreviewOp::Ddl { model, inspect, .. } => {
-            conn.execute_batch(model).map_err(&refused)?;
+            let sql = crate::extensions::strip_preloaded_query_farm_from(model, &loaded.query_farm);
+            conn.execute_batch(&sql).map_err(&refused)?;
             match inspect.as_deref() {
                 Some(target) => {
                     made_its_table(&conn, target).map_err(|e| match e {
@@ -1532,10 +2874,14 @@ pub fn preview_ddl_stoppable(params: DdlPreview<'_>) -> Result<Option<WarmPage>,
     let mut chain = params.upstream.to_vec();
     chain.push((params.name.to_owned(), params.op.clone()));
     with_chain(
-        params.data,
-        params.reader,
-        params.root_table,
-        &chain,
+        ChainInput {
+            data: params.data,
+            reader: params.reader,
+            root_table: params.root_table,
+            steps: &chain,
+            file_limit_bytes: params.bounds.file_limit_bytes,
+            extensions: params.extensions,
+        },
         params.bounds,
         |conn, _last, refused, _| match inspect.as_deref() {
             Some(target) => warm_page_of(conn, target, None, params.limit, refused).map(Some),
@@ -1647,9 +2993,38 @@ fn check_list_files_size(
     Ok(())
 }
 
-/// Verify that a pre-shut local acquisition model (`read-delimited` or
-/// `list-files`) is strictly `CREATE OR REPLACE TABLE "<name>" AS` followed by
-/// one read-only `SELECT` whose sole external table function is in
+/// Check that a local `read-columnar` target (single file or glob) fits within
+/// `file_limit_bytes` before executing the reader query.
+fn check_columnar_path_size(
+    conn: &Connection,
+    path: &Path,
+    reader_arg: &str,
+    file_limit_bytes: u64,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<u64, PreviewRefusal> {
+    if reader_arg.contains(['*', '?', '[']) {
+        check_list_files_size(conn, reader_arg, file_limit_bytes, refused)?;
+        return Ok(0);
+    }
+    let meta = std::fs::metadata(path)
+        .map_err(|e| PreviewRefusal::Engine(format!("{}: {e}", path.display())))?;
+    if meta.is_dir() {
+        return Err(PreviewRefusal::Engine(format!(
+            "{}: read-columnar preview expects a local file or glob, not a directory; Run reads it.",
+            path.display()
+        )));
+    }
+    let bytes = meta.len();
+    if bytes > file_limit_bytes {
+        return Err(PreviewRefusal::TooLarge { bytes });
+    }
+    Ok(bytes)
+}
+
+/// Verify that a pre-shut local acquisition model (`read-delimited`,
+/// `list-files`, or `read-columnar`) opens with optional verified pre-loaded
+/// `LOAD <ext>;` lines followed strictly by `CREATE OR REPLACE TABLE "<name>" AS`
+/// and one read-only `SELECT` whose sole external table function is in
 /// `allowed_funcs` and passes the checked string literal `expected_path`, with
 /// no other base table, side-effect statement, bare carriage return, or
 /// unexpected external-access function call
@@ -1661,6 +3036,7 @@ fn validate_local_file_model(
     model: &str,
     allowed_funcs: &[&str],
     expected_path: &Path,
+    preloaded_extensions: &BTreeSet<String>,
 ) -> Result<ValidatedLocalModel, PreviewRefusal> {
     let normalised = model.replace("\r\n", "\n");
     if normalised.contains('\r') {
@@ -1671,7 +3047,9 @@ fn validate_local_file_model(
     let mut lines = normalised.lines().peekable();
     while lines.peek().is_some_and(|l| {
         let t = l.trim();
-        t.is_empty() || t.starts_with("--")
+        t.is_empty()
+            || t.starts_with("--")
+            || crate::extensions::is_single_preloaded_load_line(t, preloaded_extensions)
     }) {
         lines.next();
     }
@@ -1877,6 +3255,8 @@ fn inspect_local_ast(
                                 | "parquet_scan"
                                 | "csv_scan"
                                 | "sqlite_scan"
+                                | "delta_scan"
+                                | "iceberg_scan"
                                 | "duckdb_secrets"
                                 | "query"
                                 | "query_table"
@@ -2225,6 +3605,253 @@ mod tests {
         assert_eq!(qty, None);
         assert_eq!(action, "replace");
         assert_eq!(qty_type, "BIGINT");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classifier_refuses_locally_installed_unvetted_community_and_unknown_extensions() {
+        let vetted = VettedPolicy {
+            entries: vec![
+                ("webbed".to_string(), VettedSource::Community),
+                ("textplot".to_string(), VettedSource::QueryFarm),
+            ],
+            ..VettedPolicy::default()
+        };
+        let catalog = vec![
+            CatalogExtension {
+                name: "fts".to_string(),
+                aliases: vec![],
+                installed: false,
+                install_mode: "NOT_INSTALLED".to_string(),
+                installed_from: String::new(),
+                install_path: None,
+            },
+            CatalogExtension {
+                name: "sqlite_scanner".to_string(),
+                aliases: vec!["sqlite".to_string()],
+                installed: true,
+                install_mode: "REPOSITORY".to_string(),
+                installed_from: "core".to_string(),
+                install_path: Some(PathBuf::from("/tmp/sqlite_scanner.duckdb_extension")),
+            },
+            CatalogExtension {
+                name: "anofox_forecast".to_string(),
+                aliases: vec![],
+                installed: true,
+                install_mode: "REPOSITORY".to_string(),
+                installed_from: "community".to_string(),
+                install_path: Some(PathBuf::from("/tmp/anofox_forecast.duckdb_extension")),
+            },
+            CatalogExtension {
+                name: "rogue_local".to_string(),
+                aliases: vec![],
+                installed: true,
+                install_mode: "UNKNOWN".to_string(),
+                installed_from: String::new(),
+                install_path: Some(PathBuf::from("/tmp/rogue_local.duckdb_extension")),
+            },
+        ];
+
+        assert_eq!(
+            classify_extension_name("fts", &vetted, &catalog),
+            Ok(("fts".to_string(), ClassifiedSource::Core))
+        );
+        assert_eq!(
+            classify_extension_name("sqlite", &vetted, &catalog),
+            Ok(("sqlite".to_string(), ClassifiedSource::Core))
+        );
+        assert_eq!(
+            classify_extension_name("webbed", &vetted, &catalog),
+            Ok(("webbed".to_string(), ClassifiedSource::Community))
+        );
+        assert_eq!(
+            classify_extension_name("textplot", &vetted, &catalog),
+            Ok(("textplot".to_string(), ClassifiedSource::QueryFarm))
+        );
+        assert!(matches!(
+            classify_extension_name("anofox_forecast", &vetted, &catalog),
+            Err(PreviewRefusal::ExtensionRefused(_))
+        ));
+        assert!(matches!(
+            classify_extension_name("rogue_local", &vetted, &catalog),
+            Err(PreviewRefusal::ExtensionRefused(_))
+        ));
+    }
+
+    #[test]
+    fn sample_join_candidates_measures_uniqueness_and_overlap_while_skipping_booleans() {
+        let dir = std::env::temp_dir().join(format!("bf-join-sample-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cities = dir.join("cities.csv");
+        let countries = dir.join("countries.csv");
+        std::fs::write(
+            &cities,
+            "name,country,is_capital,population\n\
+             Sydney,Australia,false,5312000\n\
+             Melbourne,Australia,false,5078000\n\
+             Tokyo,Japan,true,13960000\n\
+             Singapore,Singapore,true,5686000\n\
+             Paris,France,true,2161000\n",
+        )
+        .expect("write cities");
+        std::fs::write(
+            &countries,
+            "name,iso2,is_active,code\n\
+             Australia,AU,true,36\n\
+             Japan,JP,true,392\n\
+             Singapore,SG,true,702\n\
+             France,FR,true,250\n\
+             Brazil,BR,false,76\n",
+        )
+        .expect("write countries");
+
+        let warm = WarmPreview::open(
+            &cities,
+            FileReader::Csv,
+            "cities",
+            &[(
+                "countries".to_string(),
+                PreviewOp::ReadFile {
+                    path: countries,
+                    reader: FileReader::Csv,
+                },
+            )],
+            PREVIEW_FILE_LIMIT_BYTES,
+        )
+        .expect("warm preview opens");
+
+        let stats = warm
+            .sample_join_candidates(
+                &JoinSampleRequest {
+                    left_table: "cities",
+                    right_table: "countries",
+                    left_columns: &[
+                        "name".into(),
+                        "country".into(),
+                        "is_capital".into(),
+                        "population".into(),
+                    ],
+                    right_columns: &[
+                        "name".into(),
+                        "iso2".into(),
+                        "is_active".into(),
+                        "code".into(),
+                    ],
+                    ..JoinSampleRequest::default()
+                },
+                &PreviewStop::default(),
+            )
+            .expect("join candidate sampling succeeds");
+
+        // Booleans are excluded from candidate columns.
+        assert!(!stats.left_columns.iter().any(|c| c.name == "is_capital"));
+        assert!(!stats.right_columns.iter().any(|c| c.name == "is_active"));
+
+        let country_name = stats
+            .pairs
+            .iter()
+            .find(|p| p.left_column == "country" && p.right_column == "name")
+            .expect("country -> name pair sampled");
+        assert_eq!(country_name.left_sampled, 4);
+        assert_eq!(country_name.left_in_right, 4);
+        assert_eq!(country_name.right_sampled, 5);
+        assert_eq!(country_name.right_in_left, 4);
+
+        let name_trap = stats
+            .pairs
+            .iter()
+            .find(|p| p.left_column == "name" && p.right_column == "name")
+            .expect("name -> name pair sampled");
+        assert_eq!(name_trap.left_sampled, 5);
+        assert_eq!(name_trap.left_in_right, 1);
+
+        let countries_name = stats
+            .right_columns
+            .iter()
+            .find(|c| c.name == "name")
+            .expect("countries.name stats");
+        assert_eq!(countries_name.non_null_rows, 5);
+        assert_eq!(countries_name.distinct_count, 5);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sample_join_candidates_hash_sampling_distinguishes_sequential_ids_above_sample_cap() {
+        use std::fmt::Write as _;
+        let dir = std::env::temp_dir().join(format!("bf-join-sample-seq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let orders = dir.join("orders.csv");
+        let customers = dir.join("customers.csv");
+
+        let mut orders_csv = String::from("id,customer_id,amount\n");
+        for id in 1..=2_000 {
+            let customer_id = ((id - 1) % 500) + 1;
+            let _ = writeln!(orders_csv, "{id},{customer_id},{}", id * 10);
+        }
+        std::fs::write(&orders, orders_csv).expect("write orders");
+
+        let mut customers_csv = String::from("id,tier\n");
+        for id in 1..=500 {
+            let _ = writeln!(customers_csv, "{id},tier_{}", id % 4);
+        }
+        std::fs::write(&customers, customers_csv).expect("write customers");
+
+        let warm = WarmPreview::open(
+            &orders,
+            FileReader::Csv,
+            "orders",
+            &[(
+                "customers".to_string(),
+                PreviewOp::ReadFile {
+                    path: customers,
+                    reader: FileReader::Csv,
+                },
+            )],
+            PREVIEW_FILE_LIMIT_BYTES,
+        )
+        .expect("warm preview opens");
+
+        let stats = warm
+            .sample_join_candidates(
+                &JoinSampleRequest {
+                    left_table: "orders",
+                    right_table: "customers",
+                    left_columns: &["id".into(), "customer_id".into(), "amount".into()],
+                    right_columns: &["id".into(), "tier".into()],
+                    ..JoinSampleRequest::default()
+                },
+                &PreviewStop::default(),
+            )
+            .expect("join candidate sampling succeeds");
+
+        let fk_pair = stats
+            .pairs
+            .iter()
+            .find(|p| p.left_column == "customer_id" && p.right_column == "id")
+            .expect("customer_id -> id sampled");
+        assert_eq!(fk_pair.left_sampled, 500);
+        assert_eq!(fk_pair.left_in_right, 500);
+        assert_eq!(fk_pair.right_sampled, 500);
+        assert_eq!(fk_pair.right_in_left, 500);
+
+        let id_pair = stats
+            .pairs
+            .iter()
+            .find(|p| p.left_column == "id" && p.right_column == "id")
+            .expect("id -> id sampled");
+        assert_eq!(id_pair.left_sampled, 500);
+        // Hash-ordered sampling spreads across 1..2000 (~25% in 1..500), never
+        // degenerating to the 500 smallest IDs (which would look like 500/500).
+        assert!(
+            id_pair.left_in_right < 250,
+            "expected spread-out hash sample of orders.id to have partial overlap with customers.id, got {}/{}",
+            id_pair.left_in_right,
+            id_pair.left_sampled
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

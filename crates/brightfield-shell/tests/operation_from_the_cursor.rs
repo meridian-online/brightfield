@@ -636,13 +636,14 @@ fn order_from_the_cursor_end_to_end() {
         .iter()
         .find(|p| p.key == "order_by")
         .expect("arc's sort-rows takes `order_by`");
-    let drawn = win.until_rail_draws(&order_by.description);
+    let order_by_prose = brightfield_shell::operation_panel::plain_prose(&order_by.description);
+    let drawn = win.until_rail_draws(&order_by_prose);
     for expected in [
         "Sort rows",
         ROOT,
         "median_income",
         "order_by",
-        order_by.description.as_str(),
+        order_by_prose.as_str(),
     ] {
         assert!(
             has(&drawn, expected),

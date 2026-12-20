@@ -1,0 +1,91 @@
+# Compiled-in 5-tile synthetic dashboard for `brightfield-bench --suite dashboards`.
+#
+# Five distinct mark kinds (`rectY`, `barX`, `hexbin`, `densityX`, `barY`) linked
+# through a single crossfilter selection (`$sel`). Every tile aggregates in
+# DuckDB so the scene stays bounded at both 100,000 and 1,000,000 rows while
+# exercising multi-tile open, crossfilter propagation, tile focus/return, and
+# shelf/axis edits over one deterministic Parquet table.
+#
+# `__DATA_PARQUET__` is substituted by the harness with the absolute path of
+# the generated dataset before loading.
+meta:
+  title: Synthetic five-tile linked dashboard
+params:
+  sel: { select: crossfilter }
+data:
+  t:
+    file: __DATA_PARQUET__
+vconcat:
+  - hconcat:
+      - plot:
+          - mark: rectY
+            data: { from: t }
+            x: { bin: value_a }
+            y: { count: }
+            fill: "#b7b3ae"
+          - mark: rectY
+            data: { from: t, filterBy: $sel }
+            x: { bin: value_a }
+            y: { count: }
+          - select: intervalX
+            as: $sel
+        title: Distribution of value_a
+        xDomain: Fixed
+        xLabel: value_a
+        yLabel: rows
+        width: 440
+        height: 240
+      - plot:
+          - mark: barX
+            data: { from: t }
+            x: { count: }
+            y: category
+            fill: "#b7b3ae"
+          - mark: barX
+            data: { from: t, filterBy: $sel }
+            x: { count: }
+            y: category
+          - select: toggleY
+            as: $sel
+        title: Rows by category
+        xLabel: rows
+        yLabel: category
+        width: 340
+        height: 240
+        marginLeft: 70
+      - plot:
+          - mark: hexbin
+            data: { from: t, filterBy: $sel }
+            x: value_a
+            y: value_b
+            fill: { count: }
+            binWidth: 16
+          - select: intervalXY
+            as: $sel
+        title: Density of value_a vs value_b
+        xDomain: Fixed
+        yDomain: Fixed
+        xLabel: value_a
+        yLabel: value_b
+        width: 440
+        height: 240
+  - hconcat:
+      - plot:
+          - mark: densityX
+            data: { from: t, filterBy: $sel }
+            x: value_b
+        title: Density of value_b
+        xLabel: value_b
+        yLabel: density
+        width: 610
+        height: 220
+      - plot:
+          - mark: barY
+            data: { from: t, filterBy: $sel }
+            x: value_c
+            y: { count: }
+        title: Rows across value_c steps
+        xLabel: value_c
+        yLabel: rows
+        width: 610
+        height: 220

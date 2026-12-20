@@ -13,6 +13,7 @@ use crate::support::operations;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use brightfield_engine::join_profile::JoinKind;
 use brightfield_shell::data_file;
 use brightfield_shell::operation::{self, StepRequest};
 use brightfield_shell::operation_ui::join_tables::{CONDITION_FIELD, PREFIX_FIELD};
@@ -99,12 +100,42 @@ fn join_with_key(win: &mut OpWindow, column: &str) {
     take(win, "by_age");
 }
 
-/// Replace the text of the form's field `id` with `text`.
+/// Reveal the workbench's Advanced SQL condition input if it is not yet shown.
+fn ensure_advanced_sql_open(win: &mut OpWindow) {
+    if win
+        .ctx
+        .read_response(egui::Id::new(CONDITION_FIELD))
+        .is_none()
+    {
+        win.click_text("Advanced SQL");
+        win.settle();
+    }
+}
+
+/// Click the Join Profile workbench's Venn selector for `kind`.
+fn click_join_kind(win: &mut OpWindow, kind: JoinKind) {
+    let rect = win
+        .app
+        .join_workbench_drawn()
+        .expect("Join Profile workbench drew")
+        .venn_kinds
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("workbench drew no Venn button for {kind:?}"));
+    win.click(rect.center());
+    win.settle_reads();
+}
+
+/// Replace the text of the workbench's field `id` with `text`.
 fn retype(win: &mut OpWindow, id: &str, text: &str) {
+    if id == CONDITION_FIELD {
+        ensure_advanced_sql_open(win);
+    }
     let rect = win
         .ctx
         .read_response(egui::Id::new(id))
-        .unwrap_or_else(|| panic!("the form drew no field {id}"))
+        .unwrap_or_else(|| panic!("the workbench drew no field {id}"))
         .rect;
     win.click(rect.center());
     win.key_with(egui::Key::A, egui::Modifiers::COMMAND);
@@ -122,20 +153,23 @@ fn join_tables_starts_from_a_cell_with_the_shared_column_as_its_key() {
     assert_eq!(draft.reads, [("other".to_string(), "by_age".to_string())]);
     assert_eq!(draft.value("using"), Some("house_age"));
     assert_eq!(draft.value("condition"), None);
-    // The form is in the Operation section, and reads the join as SQL with
-    // the column it adds.
-    assert!(win.texts.iter().any(|t| t == "JOIN"), "{:?}", win.texts);
+    // The top-docked Join Profile workbench hosts join setup (leaving the
+    // narrow right rail on Columns instead of opening Section::Operation).
+    let wb = win
+        .app
+        .join_workbench_drawn()
+        .expect("Join Profile workbench drew");
+    let title = wb.title.as_deref().unwrap_or("");
     assert!(
-        win.texts
-            .iter()
-            .any(|t| t == "left join by_age using (house_age)"),
-        "{:?}",
-        win.texts
+        title.contains("house_age"),
+        "expected workbench title to name house_age, got {title:?}"
     );
     assert!(
-        win.texts.iter().any(|t| t == "Adds 1 column"),
-        "{:?}",
-        win.texts
+        !win.app
+            .inspector_sections()
+            .iter()
+            .any(|(s, _)| *s == brightfield_shell::inspector::Section::Operation),
+        "join-tables must not open the narrow right-rail Operation section"
     );
 }
 
@@ -178,8 +212,7 @@ fn join_tables_previews_arcs_model_as_it_is_edited() {
     );
 
     // Inner keeps the rows that match: every row, since each age is counted.
-    win.click_text("inner");
-    win.settle_reads();
+    click_join_kind(&mut win, JoinKind::Inner);
     assert_eq!(win.making().unwrap().value("kind"), Some("inner"));
     assert!(win.editor_text().contains("INNER JOIN"));
 }
@@ -236,17 +269,14 @@ fn a_kept_join_is_corrected_in_its_form_and_read_as_it_was_made() {
         Some(format!("{ROOT}_joined_by_age"))
     );
     win.settle_reads();
+    let wb = win
+        .app
+        .join_workbench_drawn()
+        .expect("Join Profile workbench drew when correcting kept join");
+    let title = wb.title.as_deref().unwrap_or("");
     assert!(
-        win.texts
-            .iter()
-            .any(|t| t == "left join by_age using (house_age)"),
-        "{:?}",
-        win.texts
-    );
-    assert!(
-        !win.texts.iter().any(|t| t.starts_with("Adds ")),
-        "{:?}",
-        win.texts
+        title.contains("house_age"),
+        "expected workbench title to name house_age, got {title:?}"
     );
 }
 
@@ -321,22 +351,470 @@ fn join_tables_says_the_refusal_and_keeps_nothing() {
     join_with_key(&mut win, "house_age");
     let before = win.snapshot();
 
-    // A cross join is on no key, and the key is kept.
-    win.click_text("cross");
-    win.settle_reads();
+    // An invalid SQL condition is refused and keeps nothing.
+    retype(&mut win, CONDITION_FIELD, "no_such_col = by_age.house_age");
     let draft = win.making().expect("still being made");
-    assert_eq!(draft.value("kind"), Some("cross"));
-    assert_eq!(draft.value("using"), Some("house_age"));
-    let said = win.said().unwrap_or_default();
-    assert!(
-        said.contains(
-            "exactly one of `using` or `condition` is required for every kind but `cross`"
-        ),
-        "{said}"
+    assert_eq!(
+        draft.value("condition"),
+        Some("no_such_col = by_age.house_age")
     );
+    let said = win.said().unwrap_or_default();
+    assert!(!said.is_empty(), "expected refusal message on status band");
     assert!(win.grid_faded());
     win.key(egui::Key::Enter);
     assert!(win.kept().is_empty());
     assert!(win.making().is_some());
     assert_eq!(win.snapshot(), before);
+}
+
+/// Prepare a two-CSV Protocol with `primary_file` as the root table, a
+/// `read-file` step named `secondary_name` reading `secondary_file`, and an
+/// optional `model.ossie.yaml` carrying semantic types (and zero relationships).
+fn window_with_second_csv(
+    primary_file: &str,
+    primary_csv: &str,
+    secondary_name: &str,
+    secondary_file: &str,
+    secondary_csv: &str,
+    model_yaml: Option<&str>,
+) -> OpWindow {
+    OpWindow::on_inline_csv_prepared(primary_file, primary_csv, |dir| {
+        let opened = data_file::open(&dir.join(primary_file).to_string_lossy())
+            .expect("the primary CSV opens");
+        opened.protocol.save_to(dir).expect("the Protocol saves");
+        std::fs::write(dir.join(secondary_file), secondary_csv).expect("the secondary CSV writes");
+        if let Some(yaml) = model_yaml {
+            std::fs::write(dir.join("model.ossie.yaml"), yaml).expect("model.ossie.yaml writes");
+        }
+        let request = StepRequest {
+            long_name: "read-file".to_string(),
+            on: None,
+            reads: Vec::new(),
+            args: vec![("path".to_string(), format!("./{secondary_file}"))],
+        };
+        operation::record_step(&runner(), dir, secondary_name, &request)
+            .unwrap_or_else(|e| panic!("arc records {secondary_name}: {e}"));
+    })
+}
+
+/// Dataset descriptor for [`unlinked_model_yaml`].
+struct ModelDatasetSpec<'a> {
+    name: &'a str,
+    source: &'a str,
+    primary_key: &'a [&'a str],
+    fields: &'a [(&'a str, Option<&'a str>)],
+}
+
+/// Build an Ossie model YAML with zero relationships and per-field FineType
+/// metadata so tests exercise semantic-type agreement in `join-tables`.
+fn unlinked_model_yaml(datasets: &[ModelDatasetSpec<'_>]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("version: 0.2.0.dev0\nname: geo\ndatasets:\n");
+    for ds in datasets {
+        let _ = writeln!(out, "- name: {}", ds.name);
+        let _ = writeln!(out, "  source: {}", ds.source);
+        if !ds.primary_key.is_empty() {
+            out.push_str("  primary_key:\n");
+            for col in ds.primary_key {
+                let _ = writeln!(out, "  - {col}");
+            }
+        }
+        out.push_str("  fields:\n");
+        for (col, finetype) in ds.fields {
+            let _ = writeln!(out, "  - name: {col}");
+            let _ = writeln!(out, "    expression:\n      sql: {col}");
+            out.push_str("    custom_extensions:\n    - vendor_name: MERIDIAN\n");
+            match finetype {
+                Some(label) => {
+                    let _ = writeln!(
+                        out,
+                        "      data: '{{\"finetype\":\"{label}\",\"decided_by\":\"dovetail\"}}'"
+                    );
+                }
+                None => {
+                    out.push_str("      data: '{\"decided_by\":\"dovetail\"}'\n");
+                }
+            }
+        }
+        let _ = writeln!(
+            out,
+            "  custom_extensions:\n  - vendor_name: MERIDIAN\n    data: \
+             '{{\"role\":\"unclear\",\"role_evidence\":[],\"excluded\":false,\
+             \"decided_by\":\"dovetail\",\"source_file\":\"{}\",\"rows\":10}}'",
+            ds.source
+        );
+    }
+    out.push_str("relationships: []\n");
+    out
+}
+
+#[test]
+fn join_tables_picks_country_key_by_semantic_type_and_overlap_over_same_name_trap() {
+    let cities_csv = concat!(
+        "name,country,population\n",
+        "Sydney,Australia,5312000\n",
+        "Melbourne,Australia,5078000\n",
+        "Tokyo,Japan,13960000\n",
+        "Osaka,Japan,2752000\n",
+        "Singapore,Singapore,5686000\n",
+        "London,United Kingdom,8982000\n",
+        "Paris,France,2161000\n",
+        "Berlin,Germany,3645000\n",
+        "Rome,Italy,2873000\n",
+        "Madrid,Spain,3223000\n",
+        "Toronto,Canada,2794000\n",
+        "Ottawa,Canada,1017000\n",
+    );
+    let countries_csv = concat!(
+        "name,iso2,region\n",
+        "Australia,AU,Oceania\n",
+        "Japan,JP,Asia\n",
+        "Singapore,SG,Asia\n",
+        "United Kingdom,GB,Europe\n",
+        "France,FR,Europe\n",
+        "Germany,DE,Europe\n",
+        "Italy,IT,Europe\n",
+        "Spain,ES,Europe\n",
+        "Canada,CA,Americas\n",
+        "Brazil,BR,Americas\n",
+    );
+    let model = unlinked_model_yaml(&[
+        ModelDatasetSpec {
+            name: "world_cities",
+            source: "world_cities.csv",
+            primary_key: &[],
+            fields: &[
+                ("name", Some("geography.location.city")),
+                ("country", Some("geography.location.country")),
+                ("population", None),
+            ],
+        },
+        ModelDatasetSpec {
+            name: "countries",
+            source: "countries.csv",
+            primary_key: &["name"],
+            fields: &[
+                ("name", Some("geography.location.country")),
+                ("iso2", Some("geography.location.country_code")),
+                ("region", Some("geography.location.region")),
+            ],
+        },
+    ]);
+    let mut win = window_with_second_csv(
+        "world_cities.csv",
+        cities_csv,
+        "countries",
+        "countries.csv",
+        countries_csv,
+        Some(&model),
+    );
+    // Start with the cursor on the trap column `name`.
+    win.cursor_on("name");
+    until_picking(&mut win, |win| win.press("&"));
+    take(&mut win, "countries");
+
+    let draft = win.making().expect("the join is being made");
+    assert_eq!(
+        draft.value("using"),
+        None,
+        "must not blindly default to USING (name)"
+    );
+    assert_eq!(
+        draft.value("condition"),
+        Some("world_cities.country = countries.\"name\"")
+    );
+    assert!(
+        win.editor_text()
+            .contains("ON world_cities.country = countries.\"name\""),
+        "{}",
+        win.editor_text()
+    );
+    let columns = win.grid_columns();
+    assert!(
+        columns.contains(&"countries_region".to_string()),
+        "{columns:?}"
+    );
+
+    // Advanced SQL condition remains editable after the overlap-ranked pre-selection.
+    retype(
+        &mut win,
+        CONDITION_FIELD,
+        "world_cities.name = countries.name",
+    );
+    let draft = win.making().expect("still being made");
+    assert_eq!(
+        draft.value("condition"),
+        Some("world_cities.name = countries.name")
+    );
+
+    retype(
+        &mut win,
+        CONDITION_FIELD,
+        "world_cities.country = countries.name",
+    );
+    let draft = win.making().expect("still being made");
+    assert_eq!(draft.value("using"), Some(""));
+    assert_eq!(
+        draft.value("condition"),
+        Some("world_cities.country = countries.name")
+    );
+}
+
+#[test]
+fn join_tables_falls_back_without_selecting_near_zero_overlap_same_name_trap() {
+    let cities_csv = concat!(
+        "name,population\n",
+        "Sydney,5312000\n",
+        "Melbourne,5078000\n",
+        "Tokyo,13960000\n",
+        "Osaka,2752000\n",
+        "Singapore,5686000\n",
+        "London,8982000\n",
+        "Paris,2161000\n",
+        "Berlin,3645000\n",
+        "Rome,2873000\n",
+        "Madrid,3223000\n",
+    );
+    let countries_csv = concat!(
+        "name,iso2,region\n",
+        "Australia,AU,Oceania\n",
+        "Japan,JP,Asia\n",
+        "Singapore,SG,Asia\n",
+        "United Kingdom,GB,Europe\n",
+        "France,FR,Europe\n",
+        "Germany,DE,Europe\n",
+        "Italy,IT,Europe\n",
+        "Spain,ES,Europe\n",
+        "Canada,CA,Americas\n",
+        "Brazil,BR,Americas\n",
+    );
+    let model = unlinked_model_yaml(&[
+        ModelDatasetSpec {
+            name: "cities",
+            source: "cities.csv",
+            primary_key: &[],
+            fields: &[
+                ("name", Some("geography.location.city")),
+                ("population", None),
+            ],
+        },
+        ModelDatasetSpec {
+            name: "countries",
+            source: "countries.csv",
+            primary_key: &["name"],
+            fields: &[
+                ("name", Some("geography.location.country")),
+                ("iso2", Some("geography.location.country_code")),
+                ("region", Some("geography.location.region")),
+            ],
+        },
+    ]);
+    let mut win = window_with_second_csv(
+        "cities.csv",
+        cities_csv,
+        "countries",
+        "countries.csv",
+        countries_csv,
+        Some(&model),
+    );
+    win.cursor_on("name");
+    until_picking(&mut win, |win| win.press("&"));
+    let under = win
+        .app
+        .spine_pick()
+        .and_then(|pick| pick.under_cursor())
+        .map(|c| c.table.clone());
+    assert_eq!(under.as_deref(), Some("countries"));
+    win.key(egui::Key::Enter);
+    assert!(win.making().is_some(), "{:?}", win.said());
+    win.settle_reads();
+    win.settle();
+
+    // No candidate has meaningful overlap: neither `using` nor `condition` is pre-filled.
+    let draft = win.making().expect("the join form stays open");
+    assert_eq!(draft.value("using"), None);
+    assert_eq!(draft.value("condition"), None);
+
+    // The analyst can still type a manual condition and preview it immediately.
+    retype(&mut win, CONDITION_FIELD, "cities.name = countries.name");
+    win.wait_for_preview();
+    assert!(
+        win.editor_text()
+            .contains("ON cities.name = countries.name"),
+        "{}",
+        win.editor_text()
+    );
+}
+
+#[test]
+fn join_tables_prefers_unique_parent_key_over_many_to_many_same_name_column() {
+    let cities_csv = concat!(
+        "name,country,region\n",
+        "Sydney,Australia,Oceania\n",
+        "Melbourne,Australia,Oceania\n",
+        "Auckland,New Zealand,Oceania\n",
+        "Tokyo,Japan,Asia\n",
+        "Osaka,Japan,Asia\n",
+        "Seoul,South Korea,Asia\n",
+        "London,United Kingdom,Europe\n",
+        "Paris,France,Europe\n",
+        "Berlin,Germany,Europe\n",
+        "Rome,Italy,Europe\n",
+        "Madrid,Spain,Europe\n",
+    );
+    let countries_csv = concat!(
+        "name,region\n",
+        "Australia,Oceania\n",
+        "New Zealand,Oceania\n",
+        "Japan,Asia\n",
+        "South Korea,Asia\n",
+        "United Kingdom,Europe\n",
+        "France,Europe\n",
+        "Germany,Europe\n",
+        "Italy,Europe\n",
+        "Spain,Europe\n",
+    );
+    let mut win = window_with_second_csv(
+        "cities.csv",
+        cities_csv,
+        "countries",
+        "countries.csv",
+        countries_csv,
+        None,
+    );
+    // Start with cursor on the M:N shared column `region`.
+    win.cursor_on("region");
+    until_picking(&mut win, |win| win.press("&"));
+    take(&mut win, "countries");
+
+    let draft = win.making().expect("the join is being made");
+    assert_eq!(draft.value("using"), None);
+    assert_eq!(
+        draft.value("condition"),
+        Some("cities.country = countries.\"name\"")
+    );
+}
+
+#[test]
+fn join_tables_semantic_type_breaks_tie_between_equally_overlapping_unique_keys() {
+    let left_csv = concat!(
+        "code_a,code_b,amount\n",
+        "AU,AU,10\n",
+        "NZ,NZ,20\n",
+        "JP,JP,30\n",
+        "GB,GB,40\n",
+        "FR,FR,50\n",
+    );
+    let right_csv = concat!(
+        "alpha,beta,label\n",
+        "AU,AU,Australia\n",
+        "NZ,NZ,New Zealand\n",
+        "JP,JP,Japan\n",
+        "GB,GB,United Kingdom\n",
+        "FR,FR,France\n",
+    );
+    let model = unlinked_model_yaml(&[
+        ModelDatasetSpec {
+            name: "left_tbl",
+            source: "left_tbl.csv",
+            primary_key: &[],
+            fields: &[
+                ("code_a", None),
+                ("code_b", Some("geography.location.country_code")),
+                ("amount", None),
+            ],
+        },
+        ModelDatasetSpec {
+            name: "right_tbl",
+            source: "right_tbl.csv",
+            primary_key: &[],
+            fields: &[
+                ("alpha", None),
+                ("beta", Some("geography.location.country_code")),
+                ("label", None),
+            ],
+        },
+    ]);
+    let mut win = window_with_second_csv(
+        "left_tbl.csv",
+        left_csv,
+        "right_tbl",
+        "right_tbl.csv",
+        right_csv,
+        Some(&model),
+    );
+    win.cursor_on("code_a");
+    until_picking(&mut win, |win| win.press("&"));
+    take(&mut win, "right_tbl");
+
+    let draft = win.making().expect("the join is being made");
+    assert_eq!(draft.value("using"), None);
+    assert_eq!(
+        draft.value("condition"),
+        Some("left_tbl.code_b = right_tbl.beta")
+    );
+}
+
+#[test]
+fn join_tables_prefers_foreign_key_over_large_sequential_id_overlap() {
+    use std::fmt::Write as _;
+    let mut orders_csv = String::from("id,customer_id,amount\n");
+    for id in 1..=2_000 {
+        let customer_id = ((id - 1) % 500) + 1;
+        let _ = writeln!(orders_csv, "{id},{customer_id},{}", id * 10);
+    }
+    let mut customers_csv = String::from("id,tier\n");
+    for id in 1..=500 {
+        let _ = writeln!(customers_csv, "{id},tier_{}", id % 4);
+    }
+    let mut win = window_with_second_csv(
+        "orders.csv",
+        &orders_csv,
+        "customers",
+        "customers.csv",
+        &customers_csv,
+        None,
+    );
+    // Start with cursor on `id` to ensure same-name sequential IDs do not win.
+    win.cursor_on("id");
+    until_picking(&mut win, |win| win.press("&"));
+    take(&mut win, "customers");
+
+    let draft = win.making().expect("the join is being made");
+    assert_eq!(
+        draft.value("using"),
+        None,
+        "must not pick USING (id) when orders.id spans 1..2000 and customers.id spans 1..500"
+    );
+    assert_eq!(
+        draft.value("condition"),
+        Some("orders.customer_id = customers.id")
+    );
+}
+
+#[test]
+fn join_tables_keep_during_sampling_does_not_stall_proposal() {
+    let mut win = window();
+    win.cursor_on("house_age");
+    until_picking(&mut win, |win| win.press("&"));
+    win.key(egui::Key::Enter);
+    assert!(win.making().is_some(), "{:?}", win.said());
+
+    // Pressing Enter while the async key proposal is arriving polls `DraftReads`
+    // inside `keep_making`; the proposal must still be applied and previewed
+    // rather than stalling with `pending_join_key_proposal` stuck true.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while win.making().is_some_and(|d| d.value("using").is_none()) {
+        assert!(Instant::now() < deadline, "join proposal stalled");
+        win.key(egui::Key::Enter);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    win.settle_reads();
+    if let Some(draft) = win.making() {
+        assert_eq!(draft.value("using"), Some("house_age"));
+        win.wait_for_preview();
+    } else {
+        // If `Enter` landed right after the preview answered, the step kept cleanly.
+        assert_eq!(win.kept().len(), 1);
+    }
 }

@@ -95,12 +95,11 @@ So a new baseline is for a surface or a look. Its test asserts the facts first a
 
 ### The audit
 
-In December 2026 each of the then 206 baselines was read against the test that draws it and given a verdict: keep, or replace with assertions. None was a duplicate of another. 187 were kept outright; of the 19 judged replaceable, the 12 whose facts could be asserted in full, in both themes, were replaced and their PNGs removed, each new assertion seen to fail with its fact broken, and 7 were kept for the reason the table gives. `protocol_steps_light` was since fixed to draw the Steps sheet and moved from `replace, kept` to `keep`, leaving 188 `keep`, 12 `replaced by assertions`, and 6 `replace, kept` rows in the table.
+In December 2026 each of the then 206 baselines was read against the test that draws it and given a verdict: keep, or replace with assertions. None was a duplicate of another. 187 were kept outright; of the 19 judged replaceable, the 12 whose facts could be asserted in full, in both themes, were replaced and their PNGs removed, each new assertion seen to fail with its fact broken, and 7 were kept for the reason the table gives. `protocol_steps_light` was since fixed to draw the Steps sheet and moved from `replace, kept` to `keep`, leaving 188 `keep`, 12 `replaced by assertions`, and 6 `replace, kept` rows in the table. Baselines of views the window no longer draws have since been removed with their tests.
 
 Things the audit saw and left alone:
 
 - Four dark legend baselines (`legend_heatmap_density_dark`, `legend_hexbin_count_dark`, `legend_short_chart_dark`, `legend_short_diverging_dark`) draw a light chart inside dark chrome: their tests compose the spec with no theme and pass the theme only to the capture.
-- `site_readings_dashboard_light` and `_dark` do not show the stacked column their doc comment says they pin; other tests hold the time axis.
 - Many baseline tests assert the picture alone, with their facts in a sibling test of the same file.
 
 | Baseline | Drawn by | Verdict | What the picture holds |
@@ -109,20 +108,22 @@ Things the audit saw and left alone:
 | `rows_past_four_ends_light` | `axis_vocabulary_rows_past.rs::the_count_at_each_of_the_four_ends_light_and_dark_baselines` | keep | One plot with a warning-ink triangle and count at each of the four axis ends, outside the data area. |
 | `close_question_dark` | `close_question_baseline.rs::the_close_question_dark_baseline` | keep | The same in dark. |
 | `close_question_light` | `close_question_baseline.rs::the_close_question_light_baseline` | keep | The close question's card over the dimmed window with the edited chart behind it: file, edit list, three answers with key chips. |
+| `column_explorer_categorical_dark` | `column_explorer_baseline.rs::a_categorical_card_dark_baseline` | keep | The same in dark. |
+| `column_explorer_categorical_light` | `column_explorer_baseline.rs::a_categorical_card_light_baseline` | keep | The right rail's Columns tab with `region`'s card open: the tinted header strip, ten value rows, each a proportional bar, count and share, then a hatched `Other (2 values)` row and a `NULL` row. |
+| `column_explorer_closed_dark` | `column_explorer_baseline.rs::the_closed_list_dark_baseline` | keep | The same in dark. |
+| `column_explorer_closed_light` | `column_explorer_baseline.rs::the_closed_list_light_baseline` | keep | The right rail's Columns tab over five columns with every row closed: tab strip, filter box, `Examples`, sort words, and each row's glyph, name, picture (the histograms in their family's stroke ink), summary and share. |
+| `column_explorer_numeric_dark` | `column_explorer_baseline.rs::a_numeric_card_dark_baseline` | keep | The same in dark. |
+| `column_explorer_numeric_light` | `column_explorer_baseline.rs::a_numeric_card_light_baseline` | keep | `reading`'s card open: the scale switch, step histogram with gridlines and a dashed zero line (the range spans zero), rug, quartile ladder and nine statistics. |
+| `column_explorer_temporal_dark` | `column_explorer_baseline.rs::a_temporal_card_dark_baseline` | keep | The same in dark. |
+| `column_explorer_temporal_light` | `column_explorer_baseline.rs::a_temporal_card_light_baseline` | keep | `day`'s card open: the date histogram, its span in words and seven quantiles. |
+| `column_explorer_words_dark` | `column_explorer_baseline.rs::a_card_in_words_dark_baseline` | keep | The same in dark. |
+| `column_explorer_words_light` | `column_explorer_baseline.rs::a_card_in_words_light_baseline` | keep | An all-null column's card: the header strip and `Every row is null` in place of a picture. |
 | `column_header_type_dark` | `column_header_type.rs::compact_band_dark_baseline` | keep | The same in dark, with the dark tints. |
 | `column_header_type_light` | `column_header_type.rs::compact_band_light_baseline` | keep | Two compact header cells: mail icon, name, `Email Address` title, validity bar and count on the type-tinted ground; and an unlabelled one with the text icon. |
-| `dashboard_column_list_dark` | `dashboard_baseline.rs::the_column_list_dashboard_dark_baseline` | keep | The list layout in dark. |
-| `dashboard_column_list_light` | `dashboard_baseline.rs::the_column_list_dashboard_light_baseline` | keep | Whole window at 1440x900 with the grid pane in list layout: nine 30-point lines with glyph, sparkline, valid share, median and range. |
 | `dashboard_dark` | `dashboard_baseline.rs::the_generated_dashboard_dark_baseline` | keep | The same Chart view in dark, the theme's ink over map, grid and chrome. |
 | `dashboard_light` | `dashboard_baseline.rs::the_generated_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`) on a data file: hero point map with region outlines beside the rows grid with its compact header band. |
-| `dashboard_side_list_dark` | `dashboard_baseline.rs::the_side_list_dashboard_dark_baseline` | keep | The wide rows pane with side list in dark. |
-| `dashboard_side_list_light` | `dashboard_baseline.rs::the_side_list_dashboard_light_baseline` | keep | Whole window at 2400x900: hero map, rows grid and the 340-point side list side by side. |
-| `dashboard_transposed_dark` | `dashboard_baseline.rs::the_transposed_dashboard_dark_baseline` | keep | The transposed layout in dark, reached through a second pane view. |
-| `dashboard_transposed_light` | `dashboard_baseline.rs::the_transposed_dashboard_light_baseline` | keep | Whole window at 1440x1344 with the grid in charts layout: nine rows each with a stats block, histogram, rug and box mark. |
 | `grid_view_dark` | `dashboard_baseline.rs::the_grid_view_dark_baseline` | keep | The same grid view in dark. |
 | `grid_view_light` | `dashboard_baseline.rs::the_grid_view_light_baseline` | keep | Whole window at 1440x900 with the grid as the canvas's only pane: compact header band beside the open right rail and List Protocol spine (expanded by the script before clicking the `grid` row). |
-| `site_readings_dashboard_dark` | `dashboard_baseline.rs::the_site_readings_dashboard_dark_baseline` | keep | The same window in dark. |
-| `site_readings_dashboard_light` | `dashboard_baseline.rs::the_site_readings_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`) on a four-column file with a date: three-dot hero map and a 12-row grid whose band has a date cell with clock glyph and date range. |
 | `data_grid_dark` | `data_grid.rs::data_grid_dark_snapshot` | keep | The same in dark. |
 | `data_grid_light` | `data_grid.rs::data_grid_light_snapshot` | keep | The grid pane's own golden: header, dense rows, zebra stripes, right-aligned numbers, footer. |
 | `door_tree_dark` | `door_tree.rs::door_tree_dark_surface` | keep | The same in dark. |
@@ -201,8 +202,6 @@ Things the audit saw and left alone:
 | `legend_hero_below_light` | `legend_below_baseline.rs::the_coloured_hero_with_its_legend_below_light_baseline` | keep | Whole window, the hero with the horizontal ramp, name and ends in a band under the plot and nothing at its right. |
 | `legend_ring_below_dark` | `legend_ring_baseline.rs::the_ring_below_dark_baseline` | keep | The same in dark. |
 | `legend_ring_below_light` | `legend_ring_baseline.rs::the_ring_below_light_baseline` | keep | Whole window with the shelf's colour list open and the focus ring round the horizontal legend under the plot. |
-| `legend_ring_right_columns_dark` | `legend_ring_baseline.rs::the_ring_at_the_right_on_columns_dark_baseline` | keep | The same in dark. |
-| `legend_ring_right_columns_light` | `legend_ring_baseline.rs::the_ring_at_the_right_on_columns_light_baseline` | keep | The same ring with the grid beside it drawn as column tiles (the charts layout). |
 | `legend_ring_right_rows_dark` | `legend_ring_baseline.rs::the_ring_at_the_right_on_rows_dark_baseline` | keep | The same in dark. |
 | `legend_ring_right_rows_light` | `legend_ring_baseline.rs::the_ring_at_the_right_on_rows_light_baseline` | keep | Ring round the legend at the hero's right, inside the hero's pane, with the grid beside it drawn as rows. |
 | `legend_short_chart_dark` | `legend_short_chart.rs::the_short_chart_legend_dark_baseline` | keep | Dark chrome round the same light-ground short chart (see Notes). |
@@ -305,10 +304,10 @@ Things the audit saw and left alone:
 | `typed_sql_palette_dark` | `typed_sql_baseline.rs::typed_sql_palette_dark_surface` | keep | The same in dark. |
 | `typed_sql_palette_light` | `typed_sql_baseline.rs::typed_sql_palette_light_surface` | keep | Whole window with the statement card open over the canvas with no scrim, and the grid previewing the statement's first page. |
 | `typed_sql_spine_dark` | `typed_sql_baseline.rs::typed_sql_spine_dark_surface` | keep | The same in dark. |
-| `typed_sql_spine_light` | `typed_sql_baseline.rs::typed_sql_spine_light_surface` | keep | Whole window after Cmd+Enter: the `sql` step with its not-recorded dot and the new table in the spine, its grid, and the inspector describing it. |
+| `typed_sql_spine_light` | `typed_sql_baseline.rs::typed_sql_spine_light_surface` | keep | Whole window after Cmd+Enter: the `sql` step with its not-recorded dot and the new table in the spine, its grid, and the Columns tab listing its two columns. |
 | `versions_panel_dark` | `versions_panel.rs::the_versions_panel_dark_baseline` | keep | The same in dark. |
 | `versions_panel_light` | `versions_panel.rs::the_versions_panel_light_baseline` | keep | The Versions panel at 236 high over four versions: caption line, four-column table, zebra rows, under the map. |
 | `versions_step_back_dark` | `versions_step_back.rs::the_versions_cursor_dark_baseline` | keep | The same in dark. |
 | `versions_step_back_light` | `versions_step_back.rs::the_versions_cursor_light_baseline` | keep | The panel with the cursor on the older version: row wash, the Step back control and Enter chip, the chart drawn as that version, the status line. |
 | `workflow_graph_dark` | `workflow_graph_baseline.rs::the_workflow_graph_dark_baseline` | keep | The graph in dark. |
-| `workflow_graph_light` | `workflow_graph_baseline.rs::the_workflow_graph_light_baseline` | keep | Whole window at 1440x900 with the asset graph on the canvas: file, table (with grid chip and not-run ring) and dashboard nodes, edges, filled graph chip, both rails collapsed. |
+| `workflow_graph_light` | `workflow_graph_baseline.rs::the_workflow_graph_light_baseline` | keep | Whole window at 1440x900 with the asset graph on the canvas: file, table (with grid chip and not-run ring) and dashboard nodes, edges, filled graph chip, the navigator open on the spine, the right rail open on its Inspector tab, and the console collapsed to its strip. |

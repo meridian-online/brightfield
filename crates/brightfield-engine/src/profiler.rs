@@ -10,7 +10,7 @@ use crate::profile::{
     self, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
     ScanTally, SourceProfile, TemporalDistribution, TopValue,
 };
-use crate::semantic::{SemanticType, TypeSource, ValueCheck};
+use crate::semantic::{SemanticType, TypeSource, TypingContext, ValueCheck};
 
 use super::{escape_ident, Session};
 
@@ -102,6 +102,14 @@ impl Session {
         (profiles, tally)
     }
 
+    /// Profile a single queryable `data:` source by name without scanning the
+    /// session's other sources. Read-only and non-`&mut`, as
+    /// [`Self::profile_sources`] is.
+    #[must_use]
+    pub fn profile_source(&self, name: &str) -> ProfileOutcome {
+        self.profile_one_source(name)
+    }
+
     /// DESCRIBE + one aggregate pass for a single queryable view. Any DuckDB
     /// error (e.g. a source whose backing file vanished) becomes a
     /// [`ProfileOutcome::Failed`] so one bad source never takes the sidebar
@@ -141,12 +149,16 @@ impl Session {
         extra: &[String],
     ) -> Result<(Vec<ColumnProfile>, Vec<Option<String>>), String> {
         let profiler = self.profiler();
-        let described: Vec<(String, String)> = profiler
-            .describe_columns(name)?
-            .into_iter()
+        let all_columns = profiler.describe_columns(name)?;
+        let has_user_rowid = all_columns
+            .iter()
+            .any(|(column, _)| column.eq_ignore_ascii_case("rowid"));
+        let described: Vec<(String, String)> = all_columns
+            .iter()
             .filter(|(column, _)| columns.contains(column))
+            .cloned()
             .collect();
-        match profiler.profile_described(name, &described, extra)? {
+        match profiler.profile_described(name, &described, &all_columns, extra, has_user_rowid)? {
             (ProfileOutcome::Profiled { columns, .. }, extras) => Ok((columns, extras)),
             (ProfileOutcome::Failed(reason), _) => Err(reason),
             (ProfileOutcome::Unsupported, _) => Err("the source cannot be profiled".to_string()),
@@ -617,10 +629,34 @@ impl<'a> Profiler<'a> {
             Ok(c) => c,
             Err(e) => return ProfileOutcome::Failed(e),
         };
-        match self.profile_described(name, &columns, &[]) {
+        let has_user_rowid = columns
+            .iter()
+            .any(|(column, _)| column.eq_ignore_ascii_case("rowid"));
+        match self.profile_described(name, &columns, &columns, &[], has_user_rowid) {
             Ok((outcome, _)) => outcome,
             Err(e) => ProfileOutcome::Failed(e),
         }
+    }
+
+    /// Split `items` into balanced chunks of at most `max_per_chunk` elements
+    /// so wide tables avoid a narrow trailing chunk (for example 65 columns
+    /// splits 33 + 32 rather than 64 + 1; covered by
+    /// `wide_view_and_narrow_subset_avoid_spurious_reservoir_fallback`).
+    fn balanced_chunks<T>(items: &[T], max_per_chunk: usize) -> Vec<&[T]> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let chunk_count = items.len().div_ceil(max_per_chunk);
+        let base = items.len() / chunk_count;
+        let remainder = items.len() % chunk_count;
+        let mut chunks = Vec::with_capacity(chunk_count);
+        let mut start = 0;
+        for idx in 0..chunk_count {
+            let len = base + usize::from(idx < remainder);
+            chunks.push(&items[start..start + len]);
+            start += len;
+        }
+        chunks
     }
 
     /// The aggregate pass over `columns` of `name` with `extra` riding it, then
@@ -630,23 +666,29 @@ impl<'a> Profiler<'a> {
         &self,
         name: &str,
         columns: &[(String, String)],
+        all_columns: &[(String, String)],
         extra: &[String],
+        has_user_rowid: bool,
     ) -> Result<(ProfileOutcome, Vec<Option<String>>), String> {
         // Bound per-statement column count so very wide tables avoid recursive
         // SQL parser/binder stack pressure in DuckDB while small tables still
         // execute as one aggregate pass and one follow-up pass.
         const PROFILE_CHUNK_COLUMNS: usize = 64;
         let (mut outcome, extras, aux) = if columns.len() <= PROFILE_CHUNK_COLUMNS {
-            let pass = self.aggregate_source(name, columns, extra)?;
+            let pass = self.aggregate_source(name, columns, all_columns, extra, has_user_rowid)?;
             (pass.outcome, pass.extras, pass.aux)
         } else {
             let mut combined = Vec::with_capacity(columns.len());
             let mut combined_aux = Vec::with_capacity(columns.len());
             let mut row_count = 0;
             let mut extras_out = Vec::new();
-            for (chunk_idx, chunk) in columns.chunks(PROFILE_CHUNK_COLUMNS).enumerate() {
+            for (chunk_idx, chunk) in Self::balanced_chunks(columns, PROFILE_CHUNK_COLUMNS)
+                .into_iter()
+                .enumerate()
+            {
                 let chunk_extra = if chunk_idx == 0 { extra } else { &[] };
-                let pass = self.aggregate_source(name, chunk, chunk_extra)?;
+                let pass =
+                    self.aggregate_source(name, chunk, all_columns, chunk_extra, has_user_rowid)?;
                 match pass.outcome {
                     ProfileOutcome::Profiled {
                         row_count: rc,
@@ -774,7 +816,9 @@ impl<'a> Profiler<'a> {
         &self,
         name: &str,
         columns: &[(String, String)],
+        all_columns: &[(String, String)],
         extra: &[String],
+        has_user_rowid: bool,
     ) -> Result<AggregatePass, String> {
         let mut selects: Vec<String> = vec!["CAST(count(*) AS BIGINT)".to_string()];
         // Per column: whether it contributed min/max cells, and what the type
@@ -851,8 +895,8 @@ impl<'a> Profiler<'a> {
                 selects.push(format!("CAST(approx_top_k(\"{q}\", 10) AS VARCHAR[])"));
             }
             topped.push(t);
-            // One value from the column, for the column list to show in place
-            // of its sparkline. `any_value` keeps the first non-null value the
+            // One value from the column, for the Columns tab to show in place
+            // of a row's picture. `any_value` keeps the first non-null value the
             // scan reaches, one value of state whatever the column holds. It
             // is asked of the types the bounds and the most frequent value
             // are, which are the ones whose text cast cannot fail: a BLOB
@@ -863,10 +907,9 @@ impl<'a> Profiler<'a> {
             }
             sampled.push(e);
             // The semantic pass rides HERE, in the aggregate that is already
-            // being issued, rather than in a second scan beside it: FineType's
-            // `finetype_profile` is a true DuckDB aggregate, so one extra term per
-            // column costs one extra accumulator on the same pass over the
-            // same rows.
+            // being issued, rather than in a second scan beside it: the type
+            // source's aggregate expression collects a deterministic sample or
+            // verdict on the same single pass over the rows.
             // A label already settled is not asked again, so no typing term
             // is issued for its column.
             let given = self
@@ -890,11 +933,78 @@ impl<'a> Profiler<'a> {
             });
         }
         selects.extend(extra.iter().map(|e| format!("CAST(({e}) AS VARCHAR)")));
-        let sql = format!(
-            "SELECT {} FROM \"{}\"",
-            selects.join(", "),
-            escape_ident(name)
-        );
+        let needs_sample_key = self.type_source.is_some_and(TypeSource::needs_sample_key)
+            && typed.iter().any(Result::is_ok);
+        let source_ident = escape_ident(name);
+        let (from_clause, row_position_keyed) = if needs_sample_key {
+            let chunk_hash_from = || {
+                // Full-table chunks of wide sources are balanced to 32..=64
+                // columns so each chunk hashes only its own columns and keeps
+                // Parquet column pruning intact. Narrow subset requests
+                // (`profile_columns_with` on fewer than 32 columns) pad with
+                // leading columns from `all_columns` up to 64 columns in
+                // DESCRIBE order so a single low-cardinality requested column
+                // does not collapse keys across distinct rows.
+                const HASH_COLUMN_CAP: usize = 64;
+                const NARROW_SUBSET_THRESHOLD: usize = HASH_COLUMN_CAP / 2;
+                let hash_cols: Vec<&str> = if columns.len() < NARROW_SUBSET_THRESHOLD
+                    && all_columns.len() > columns.len()
+                {
+                    let mut extra_budget = HASH_COLUMN_CAP.saturating_sub(columns.len());
+                    all_columns
+                        .iter()
+                        .filter_map(|(col, _)| {
+                            if columns.iter().any(|(c, _)| c == col) {
+                                Some(col.as_str())
+                            } else if extra_budget > 0 {
+                                extra_budget -= 1;
+                                Some(col.as_str())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    columns.iter().map(|(c, _)| c.as_str()).collect()
+                };
+                (
+                    format!(
+                        "(SELECT *, {} FROM \"{source_ident}\")",
+                        crate::semantic::sample_row_hash_key_sql(&hash_cols)
+                    ),
+                    false,
+                )
+            };
+            if !has_user_rowid {
+                if let Some(backing) = self.session.and_then(|s| s.plain_materialised_table(name)) {
+                    let backing_ident = escape_ident(&backing);
+                    (
+                        format!(
+                            "(SELECT *, {} FROM \"{backing_ident}\")",
+                            crate::semantic::sample_rowid_key_sql()
+                        ),
+                        true,
+                    )
+                } else if is_base_table(self.conn, name) {
+                    (
+                        format!(
+                            "(SELECT *, {} FROM \"{source_ident}\")",
+                            crate::semantic::sample_rowid_key_sql()
+                        ),
+                        true,
+                    )
+                } else {
+                    chunk_hash_from()
+                }
+            } else {
+                // A user column named `rowid` hides DuckDB's `rowid`
+                // pseudocolumn, so fall back to hashing this chunk's columns.
+                chunk_hash_from()
+            }
+        } else {
+            (format!("\"{source_ident}\""), false)
+        };
+        let sql = format!("SELECT {} FROM {from_clause}", selects.join(", "));
         let batches = self.query(&sql).map_err(|e| e.to_string())?;
         let batch = batches
             .into_iter()
@@ -1066,7 +1176,18 @@ impl<'a> Profiler<'a> {
                 (Ok(()), Some(src)) => {
                     let cell = batch.column(idx).clone();
                     idx += 1;
-                    src.read_and_check(self.conn, name, col, cell.as_ref(), 0)
+                    src.read_and_check_with_context(
+                        self.conn,
+                        name,
+                        col,
+                        ty,
+                        cell.as_ref(),
+                        0,
+                        TypingContext {
+                            row_position_keyed,
+                            distinct_estimate: distinct,
+                        },
+                    )
                 }
             };
             out.push(ColumnProfile {
@@ -1102,6 +1223,18 @@ impl<'a> Profiler<'a> {
             aux,
         })
     }
+}
+
+/// Whether `name` resolves unambiguously to a non-internal base table (which
+/// exposes DuckDB's built-in `rowid` column) rather than a view.
+fn is_base_table(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM duckdb_views() WHERE view_name = ? AND NOT internal) \
+         AND EXISTS (SELECT 1 FROM duckdb_tables() WHERE table_name = ? AND NOT internal)",
+        duckdb::params![name, name],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
 }
 
 /// Output of the Pass-2 aggregate scan over one chunk of columns.

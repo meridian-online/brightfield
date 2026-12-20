@@ -13,6 +13,18 @@ use crate::protocol_panels::{OpenProblem, ProtocolPanels};
 
 use super::{boot_tile_body, MeridianApp};
 
+/// Outcome of attempting to open a panel tile beside its grid.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelOpenOutcome {
+    /// The tile loaded live and replaced the canvas.
+    Opened,
+    /// Uncommitted edits could not be preserved in Versions, so the transition
+    /// stayed put.
+    RefusedUnsaved,
+    /// The requested tile did not exist or failed to load live.
+    Failed,
+}
+
 /// The Protocol in `dir` as its rails read it: its steps and the tables they
 /// make, read through arc ([`crate::protocol::load_protocol_through_arc`]),
 /// with its newest run record adopted so its steps read as run. When arc
@@ -75,21 +87,41 @@ impl MeridianApp {
         Some(said)
     }
 
-    /// Deselect an open panel tile when it has no unsaved edits; raises the
-    /// unsaved-edits banner and returns `false` otherwise.
+    /// Keep uncommitted edits in Versions history before a panel-tile
+    /// transition; refuses with a warning banner and returns `false` only if
+    /// Versions cannot record them.
+    fn keep_unsaved_for_panel_transition(&mut self, action: &str) -> bool {
+        let banner = NotificationId::new("panel-unsaved");
+        if self.has_evictable_chart_or_editor_work() {
+            if let Err(why) = self.keep_unsaved_chart_and_editor() {
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        "Could not keep unsaved edits in Versions",
+                    )
+                    .body(format!(
+                        "{why} Save with Cmd+S or Step back before {action}."
+                    )),
+                );
+                return false;
+            }
+            self.drop_editor_buffer();
+        }
+        self.notifications.dismiss(banner);
+        true
+    }
+
+    /// Deselect an open panel tile, keeping any uncommitted edits in Versions
+    /// history; raises a warning banner and returns `false` only if Versions
+    /// cannot record them.
     pub(super) fn deselect_panel_tile_cleanly(&mut self) -> bool {
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return true;
         }
-        let banner = NotificationId::new("panel-unsaved");
-        if self.charts.doc.has_unsaved_work() {
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "This panel has unsaved edits")
-                    .body("Save the panel, or undo its edits, before leaving the panel."),
-            );
+        if !self.keep_unsaved_for_panel_transition("leaving the panel") {
             return false;
         }
-        self.notifications.dismiss(banner);
         self.open_chart(Composed::empty());
         self.landing_reload = None;
         if let Some(tiles) = self.tiles.as_mut() {
@@ -99,16 +131,106 @@ impl MeridianApp {
         true
     }
 
-    /// **Esc goes back from a panel open from its tile, or a Report preview over
-    /// panel tiles, to every tile**, as the next rung of the Esc ladder: an
-    /// overlay, a field holding the keyboard, the shelf and a selection each
-    /// take the key first.
+    /// Deselect an open panel tile before entering a standalone table Grid,
+    /// remembering which tile was open so returning to panels restores it.
+    pub(super) fn prepare_leave_panel_for_grid(&mut self) -> bool {
+        let open_index = self.tiles.as_ref().and_then(PanelTiles::selected);
+        if !self.deselect_panel_tile_cleanly() {
+            return false;
+        }
+        if let Some(index) = open_index {
+            self.panel_before_grid = Some(index);
+        }
+        true
+    }
+
+    /// Return from a standalone table Grid or workflow Graph over a panel-tile
+    /// Protocol back to the panel that was open (or the All Panels gallery).
+    pub(super) fn return_to_panel_from_grid(&mut self, ctx: Option<&egui::Context>) -> bool {
+        if self.tiles.is_none() {
+            return false;
+        }
+        if matches!(self.canvas_holds, super::CanvasHolds::Chart)
+            && self
+                .tiles
+                .as_ref()
+                .is_some_and(|tiles| tiles.selected().is_some())
+        {
+            return true;
+        }
+        if self.protocol.doc.model.source().is_some() {
+            if !self.keep_unsaved_for_panel_transition("returning to the panel") {
+                return false;
+            }
+            self.run_table_copy = None;
+            self.moved = None;
+            self.table_sessions.drop_all();
+            self.refresh_agent_protocol();
+            self.open_chart(Composed::empty());
+            self.graph_reached_from = None;
+            self.canvas_holds = super::CanvasHolds::Chart;
+            if let Some(index) = self.panel_before_grid.take() {
+                if self.open_panel_with_grid(index) {
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                    return true;
+                }
+            }
+            self.documents_changed_within();
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+            return true;
+        }
+        // When no standalone table source is held (`source()` is `None`), a
+        // remembered panel opens directly so `open_panel_with_grid_outcome`
+        // validates the tile and preserves any unsaved work once before
+        // mutating `panel_before_grid` or `canvas_holds`. If the remembered
+        // tile can no longer open, clear `panel_before_grid` and fall back to
+        // the panel gallery; stay put only when Versions refuses.
+        if let Some(index) = self.panel_before_grid {
+            match self.open_panel_with_grid_outcome(index) {
+                PanelOpenOutcome::Opened => {
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                    return true;
+                }
+                PanelOpenOutcome::RefusedUnsaved => return false,
+                PanelOpenOutcome::Failed => {
+                    self.panel_before_grid = None;
+                }
+            }
+        }
+        self.notifications
+            .dismiss(NotificationId::new("panel-unsaved"));
+        self.graph_reached_from = None;
+        self.canvas_holds = super::CanvasHolds::Chart;
+        self.documents_changed_within();
+        if let Some(ctx) = ctx {
+            ctx.request_repaint();
+        }
+        true
+    }
+
+    /// **Esc goes back from a panel open from its tile, a Report preview, a
+    /// standalone table Grid, or an undrilled Graph over panel tiles**, as the
+    /// next rung of the Esc ladder: an overlay, a field holding the keyboard,
+    /// the shelf and a selection each take the key first.
     pub(super) fn tile_back_key(&mut self, ctx: &egui::Context) {
         let in_grid = self.model_behind_grid();
         let on_report_over_tiles =
             self.tiles.is_some() && matches!(self.canvas_holds, super::CanvasHolds::Report { .. });
+        let on_grid_over_tiles =
+            self.tiles.is_some() && matches!(self.canvas_holds, super::CanvasHolds::View { .. });
+        let on_graph_over_tiles = self.tiles.is_some()
+            && matches!(self.canvas_holds, super::CanvasHolds::Graph)
+            && !self.protocol.doc.model.is_drilled();
         let open = in_grid
             || on_report_over_tiles
+            || on_grid_over_tiles
+            || on_graph_over_tiles
             || self
                 .tiles
                 .as_ref()
@@ -123,6 +245,8 @@ impl MeridianApp {
             || ctx.egui_wants_keyboard_input()
             || self.shelf_holds_keys()
             || self.charts.doc.selection_active()
+            || self.charts.doc.making().is_some()
+            || self.charts.doc.foot_asking().is_some()
         {
             return;
         }
@@ -130,9 +254,16 @@ impl MeridianApp {
             if in_grid {
                 self.back_to_model();
             } else if on_report_over_tiles {
-                self.graph_reached_from = None;
-                self.canvas_holds = super::CanvasHolds::Chart;
-                self.report_view.reset(&self.report_worker);
+                if self.return_to_panel_from_grid(Some(ctx)) {
+                    self.report_view.reset(&self.report_worker);
+                }
+            } else if on_grid_over_tiles {
+                self.return_to_panel_from_grid(Some(ctx));
+            } else if on_graph_over_tiles {
+                self.canvas_holds = self
+                    .graph_reached_from
+                    .take()
+                    .unwrap_or(super::CanvasHolds::Chart);
             } else {
                 self.back_to_panel_tiles_with(Some(ctx));
             }
@@ -167,17 +298,17 @@ impl MeridianApp {
         self.tiles.as_ref().is_some_and(PanelTiles::reloading)
     }
 
-    /// **Open the tile at `index` as the chart document, beside its grid**:
+    /// **Open the tile at `index` full-width as the chart document**:
     /// its panel as a live dashboard over the snapshot the tiles were drawn
     /// from, so it answers a brush, a click and an axis edit as any chart
     /// does, and Save writes the panel's own file. A tile that holds problems
     /// has no chart to open.
     ///
-    /// The canvas draws it as the pane group a data file's dashboard gets: the
-    /// panel in the hero pane and the Data pane beside it. The grid lists the
-    /// rows of the panel's first mark, the first table the panel's marks read,
-    /// so a filter typed in the grid is checked against a table the charts
-    /// read and reaches them through the panel's crossfilter selections.
+    /// The canvas draws the panel full-width by default (`split_open = false`),
+    /// and Split (`⌘\`) toggles the live Data pane beside it. That grid lists
+    /// the rows of the panel's first mark, the first table the panel's marks
+    /// read, so a filter typed in the grid is checked against a table the
+    /// charts read and reaches them through the panel's crossfilter selections.
     ///
     /// Callable whether or not a tile is open, and after the tiles reload: it
     /// reads only the tiles the window holds now.
@@ -185,12 +316,16 @@ impl MeridianApp {
     /// Answers whether the tile opened. A panel that will not load live says
     /// why in a banner, and the tiles stay.
     pub fn open_panel_with_grid(&mut self, index: usize) -> bool {
+        self.open_panel_with_grid_outcome(index) == PanelOpenOutcome::Opened
+    }
+
+    fn open_panel_with_grid_outcome(&mut self, index: usize) -> PanelOpenOutcome {
         let opened = {
             let Some(panels) = self.tiles.as_ref().and_then(PanelTiles::panels) else {
-                return false;
+                return PanelOpenOutcome::Failed;
             };
             let Some(tile) = panels.tiles.get(index).filter(|t| t.outcome.is_ok()) else {
-                return false;
+                return PanelOpenOutcome::Failed;
             };
             let file = panels.dir.join(&tile.file);
             let file = std::path::absolute(&file).unwrap_or(file);
@@ -202,7 +337,19 @@ impl MeridianApp {
         let banner = NotificationId::new("open-panel");
         match opened {
             Ok((file, tables, live, composed)) => {
+                if !self.keep_unsaved_for_panel_transition("opening a panel") {
+                    return PanelOpenOutcome::RefusedUnsaved;
+                }
                 self.notifications.dismiss(banner);
+                if self.protocol.doc.model.source().is_some() {
+                    self.run_table_copy = None;
+                    self.moved = None;
+                    self.table_sessions.drop_all();
+                    self.refresh_agent_protocol();
+                }
+                self.panel_before_grid = None;
+                self.graph_reached_from = None;
+                self.canvas_holds = super::CanvasHolds::Chart;
                 self.open_chart(composed);
                 self.charts.doc.attach_live(live);
                 self.charts.doc.spec_path = Some(file);
@@ -219,23 +366,24 @@ impl MeridianApp {
                 // landing so returning to all panels does not re-open panel 0.
                 self.landing_reload = None;
                 self.documents_changed_within();
-                true
+                PanelOpenOutcome::Opened
             }
             Err(e) => {
                 eprintln!("could not open the panel: {e}");
                 self.notifications.raise(
-                    Notification::new(banner, Severity::Error, "Could not open this panel").body(e),
+                    Notification::new(banner, Severity::Error, "Could not open this panel")
+                        .body(crate::app::banner_error(&e)),
                 );
-                false
+                PanelOpenOutcome::Failed
             }
         }
     }
 
     /// **Go back from a tile open as the chart to every tile**, starting a
     /// background reload from the Protocol's newest run so a panel saved
-    /// meanwhile shows as saved without freezing the window. Held while the
-    /// open panel has edits no file holds, with a banner saying so: going back
-    /// would drop them unsaid.
+    /// meanwhile shows as saved without freezing the window. Uncommitted edits
+    /// on the open panel are preserved in Versions history; going back is
+    /// refused with a warning banner only if Versions cannot record them.
     pub fn back_to_panel_tiles(&mut self) -> bool {
         self.back_to_panel_tiles_with(None)
     }
@@ -244,15 +392,12 @@ impl MeridianApp {
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return false;
         }
-        let banner = NotificationId::new("panel-unsaved");
-        if self.charts.doc.has_unsaved_work() {
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "This panel has unsaved edits")
-                    .body("Save the panel, or undo its edits, before going back to every panel."),
-            );
+        if !self.keep_unsaved_for_panel_transition("going back to all panels") {
             return false;
         }
-        self.notifications.dismiss(banner);
+        self.panel_before_grid = None;
+        self.graph_reached_from = None;
+        self.canvas_holds = super::CanvasHolds::Chart;
         // The open panel's session reads the snapshot; it goes before the
         // snapshot is made again.
         self.open_chart(Composed::empty());
@@ -280,8 +425,7 @@ impl MeridianApp {
     /// the run is writing, and a lock it holds between two of the run's steps
     /// fails the next one. `poll_run` starts the reload when the run lands.
     pub(super) fn poll_panel_tiles(&mut self, ctx: &egui::Context) {
-        if self.run_in_progress() || matches!(self.canvas_holds, super::CanvasHolds::Report { .. })
-        {
+        if self.run_in_progress() || !matches!(self.canvas_holds, super::CanvasHolds::Chart) {
             return;
         }
         // While a tile is open nothing is checked, so nothing is scheduled.

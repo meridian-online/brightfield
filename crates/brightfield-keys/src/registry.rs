@@ -373,6 +373,10 @@ const NEEDS_PLACES: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::PlacesShown)),
 ];
 const NEEDS_MODEL_TABLE: &[Requirement] = &[Requirement::of(Need::Selected(Selected::ModelTable))];
+const NEEDS_MODEL_TWO_TABLES: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::Model)),
+    Requirement::of(Need::Condition(Condition::TwoModelTables)),
+];
 const NEEDS_MODEL_JOIN: &[Requirement] = &[Requirement::of(Need::Selected(Selected::ModelJoin))];
 // The node's activities. Grid and Chart look at a table or view; Relate is the
 // model's, and a model relates two sources or more. A node other than the held
@@ -397,8 +401,10 @@ const NEEDS_CHART_ACTIVITY: &[Requirement] = &[
         Need::Condition(Condition::RowsReachable),
         "Save the Protocol to chart this node.",
     ),
-    // The model and the panel tiles hold rows of their own, and show the one
-    // chart the window holds over them.
+    // The model holds rows of its own and shows the one chart held over them;
+    // panel tiles grey Chart on the gallery or an open panel, and return to
+    // the panel when the canvas holds a standalone Grid or a Graph with a
+    // table selected.
     Requirement::new(
         Need::Condition(Condition::ChartOpens),
         "Chart needs a table of the Protocol's own: the model and the panels open no other chart.",
@@ -427,6 +433,12 @@ const NEEDS_RENAME_CHART: &[Requirement] = &[Requirement::new(
     Need::Condition(Condition::ChartToRename),
     "Rename chart needs a new or saved chart on the canvas.",
 )];
+// A dashboard names a chart by its file in `charts/`, so only a saved chart
+// can be added to one: a draft has no name a dashboard could read yet.
+const NEEDS_ADD_TO_DASHBOARD: &[Requirement] = &[Requirement::new(
+    Need::Condition(Condition::ChartToPlace),
+    "Add to dashboard needs a saved chart on the canvas.",
+)];
 // Split pairs a chart with the rows it reads, so it waits while the canvas
 // holds nothing a second pane could show: the graph, the model, the panels, or
 // a table no chart reads.
@@ -451,6 +463,8 @@ const NEEDS_SAVE_ROWS_EXCEL: &[Requirement] = &[
 ];
 const NEEDS_EXPORT_REPORT_PDF: &[Requirement] =
     &[Requirement::of(Need::Condition(Condition::ReportToExport))];
+const NEEDS_STEP_BACK: &[Requirement] =
+    &[Requirement::of(Need::Condition(Condition::ExploratoryMove))];
 
 /// Build the v1 command registry: each verb, built or reserved, as data.
 ///
@@ -840,6 +854,21 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Manage downloaded assets: operator packs, cached datasets and runtime artefacts",
             scores: None,
         },
+        // Credentials: manage saved Keychain secrets and explicit per-Protocol bindings. Unbound;
+        // reached from the command palettes, Preferences and the app menu.
+        VerbEntry {
+            longname: "open-credentials",
+            label: "Credentials",
+            needs: &[],
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Manage saved secrets and per-Protocol credential bindings",
+            scores: None,
+        },
         // Quit, asking the close question first over a draft. Global, as Cmd+Q is in every Mac
         // app. On the Mac the app menu's Quit item takes the chord before the window does and
         // reaches the window's same handler; the binding is the route where no menu takes it.
@@ -1208,6 +1237,19 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Undo the last uncommitted edit (cannot cross a commit)",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 5, motor_note: "u = undo (vim); snapshot-stack pop, stops at a commit barrier; in the shelf u works from any state and cmd-z from the query, where a letter is typed" }),
         },
+        VerbEntry {
+            longname: "step-back",
+            label: "Step back",
+            needs: NEEDS_STEP_BACK,
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-alt-z")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Peel off the last uncommitted exploratory move without changing the saved Protocol",
+            scores: Some(Scores { frequency: 4, mnemonic: 5, convention: 4, motor_note: "cmd-alt-z = step back over uncommitted exploratory moves (filters, sorts, kept steps, chart tweaks) without stealing cmd-z from text fields or the shelf" }),
+        },
         // ---- protocol altitude: the asset-graph grammar. All the
         //      motion/fold/drill verbs are View-tier (never logged); the object
         //      verb that names an asset is Data-tier (logged by dotted address). ----
@@ -1377,11 +1419,12 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Organise the Protocol's joins: tick the ones to keep and untick the ones to drop",
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "o = organise; the grid's o sorts in its own context, so the Protocol's o never meets it" }),
         },
-        // ---- the Outline's column rows: put the column under the cursor on a
-        //      channel. `z` opens a chord beside `z a`, and the rows answer in the
-        //      Protocol context. Each acts on a column's row and does nothing on a
-        //      spine row; a column's row has nothing to fold, so `z a` is left
-        //      as it is. Data-tier: each sets a channel, as `set-channel` does. ----
+        // ---- put the selected column on a channel. `z` opens a chord beside
+        //      `z a`, answered in the Protocol context while the Outline holds
+        //      the keys. Each acts on the column selected in the Columns tab or
+        //      on the dashboard, and does nothing once a spine row is selected;
+        //      a column has nothing to fold, so `z a` is left as it is.
+        //      Data-tier: each sets a channel, as `set-channel` does. ----
         VerbEntry {
             longname: "put-column-on-x",
             label: "Put column on x",
@@ -1392,8 +1435,8 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::SpecEdit,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Put the Outline's column under the cursor on the x channel of the focused view's shelf",
-            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z x = column to x; the z chord sits beside z a, and the channel's own letter is the second key; acts on a column's row and does nothing on a spine row" }),
+            help: "Put the selected column on the x channel of the focused view's shelf",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z x = column to x; the z chord sits beside z a, and the channel's own letter is the second key; acts on the selected column and does nothing once a spine row is selected" }),
         },
         VerbEntry {
             longname: "put-column-on-y",
@@ -1405,8 +1448,8 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::SpecEdit,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Put the Outline's column under the cursor on the y channel of the focused view's shelf",
-            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z y = column to y; the z chord sits beside z a, and the channel's own letter is the second key; acts on a column's row and does nothing on a spine row" }),
+            help: "Put the selected column on the y channel of the focused view's shelf",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z y = column to y; the z chord sits beside z a, and the channel's own letter is the second key; acts on the selected column and does nothing once a spine row is selected" }),
         },
         VerbEntry {
             longname: "put-column-on-colour",
@@ -1418,8 +1461,8 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::SpecEdit,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Put the Outline's column under the cursor on the colour channel of the focused view's shelf",
-            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z c = column to colour; the z chord sits beside z a, and vim's zc, which closes a fold, has nothing to close on a column's row; u takes it back" }),
+            help: "Put the selected column on the colour channel of the focused view's shelf",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z c = column to colour; the z chord sits beside z a, and vim's zc, which closes a fold, has nothing to close on a column; u takes it back" }),
         },
         // ---- the shelf: a band of one cell per channel at the head of a chart's
         //      tile, and an open list of columns or settings under a cell. An open
@@ -2041,6 +2084,24 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Rename the chart on the canvas, and the dashboards that arrange it follow",
             scores: Some(Scores { frequency: 1, mnemonic: 2, convention: 3, motor_note: "shift-f2, beside f2's rename of the Protocol" }),
         },
+        // Add the saved chart on the canvas to a dashboard: one the window has
+        // open, another of the Protocol's, or a new one. It writes a chart or
+        // dashboard file and no step, so View, as rename-chart is. Global, as
+        // the chart's other window keys are; ⇧⌘D is a browser's add of the
+        // open tabs to its bookmarks, and ⌥⌘D the Mac's Dock.
+        VerbEntry {
+            longname: "add-chart-to-dashboard",
+            label: "Add to dashboard",
+            needs: NEEDS_ADD_TO_DASHBOARD,
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-shift-d")],
+            scope_applicability: vec![Dashboard, View],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Add the saved chart on the canvas to a dashboard, as a row at the foot of its page",
+            scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 2, motor_note: "cmd-shift-d, d for dashboard; cmd-alt-d is the Mac's Dock" }),
+        },
         VerbEntry {
             longname: "relate",
             label: "Relate",
@@ -2316,14 +2377,14 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "add-join",
             label: "Add join",
-            needs: NEEDS_MODEL_TABLE,
+            needs: NEEDS_MODEL_TWO_TABLES,
             tier: CommandTier::Data,
             binding_specs: vec![ws("shift-a")],
             scope_applicability: vec![Model],
             drives: D::SpecEdit,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Add a join from the selected table to another, choosing the columns on each side",
+            help: "Add a join between two tables in the model, choosing the columns on each side",
             scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 3, motor_note: "shift-a = add (vim A appends); bare a is the chart's add-mark; a drag from one card to another opens the same picker" }),
         },
         VerbEntry {
@@ -2591,6 +2652,7 @@ pub fn registry() -> Vec<VerbEntry> {
     // operation joins when the window can perform it
     // (`only_built_operations_join_the_registry`).
     verbs.extend(crate::operations::operation_verbs());
+    verbs.extend(crate::operations::operator_verbs());
     verbs
 }
 
@@ -2940,7 +3002,10 @@ mod tests {
         let got: Vec<&str> = registry()
             .iter()
             .map(|v| v.longname)
-            .filter(|name| !crate::operations::is_operation_verb(name))
+            .filter(|name| {
+                !crate::operations::is_operation_verb(name)
+                    && !crate::operations::is_operator_verb(name)
+            })
             .collect();
         let expected = [
             "dive-in",
@@ -2968,6 +3033,7 @@ mod tests {
             "new-protocol",
             "open-preferences",
             "open-downloaded-assets",
+            "open-credentials",
             "quit",
             "toggle-presentation",
             "save-spec",
@@ -2996,6 +3062,7 @@ mod tests {
             "set-channel",
             "remove-mark",
             "undo",
+            "step-back",
             "protocol-producer",
             "protocol-consumer",
             "protocol-sibling-next",
@@ -3054,6 +3121,7 @@ mod tests {
             "show-chart",
             "new-chart",
             "rename-chart",
+            "add-chart-to-dashboard",
             "relate",
             "quick-open",
             "toggle-inspector-rail",
@@ -3110,7 +3178,7 @@ mod tests {
             .map(|v| v.longname)
             .collect();
         // The Data-tier set is exactly the addressed spec-edit verbs plus undo,
-        // the Outline's put-a-column-on-a-channel verbs, the shelf's keep, the
+        // the put-a-column-on-a-channel verbs, the shelf's keep, the
         // Versions panel's step back and the spine's step removal, which Save
         // writes, the model pane's reshape verbs, which write the Ossie file,
         // and the sources browser's two adds, which write the source into the
@@ -3736,12 +3804,20 @@ mod tests {
                 v.label
             );
             // Sentence case: after the first word, a capital opens a name
-            // (Protocol, Brightfield, Ossie, Excel, CSV, PDF) and nothing else.
+            // (Protocol, Brightfield, Ossie, Excel, CSV, PDF, XML) and nothing else.
             for word in v.label.split(' ').skip(1) {
                 assert!(
                     !word.starts_with(char::is_uppercase)
-                        || ["Protocol", "Brightfield", "Ossie", "Excel", "CSV", "PDF"]
-                            .contains(&word),
+                        || [
+                            "Protocol",
+                            "Brightfield",
+                            "Ossie",
+                            "Excel",
+                            "CSV",
+                            "PDF",
+                            "XML"
+                        ]
+                        .contains(&word),
                     "{}'s label {:?} is in title case",
                     v.longname,
                     v.label

@@ -102,9 +102,9 @@ pub struct ColumnProfile {
     pub top_values: Vec<TopValue>,
     /// One value from the column, as text: the first non-null value the
     /// profile's scan reached (DuckDB's `any_value`), which on a table read in
-    /// one thread is the first row's. The column list shows it in place of a
-    /// sparkline to give the sense of the data a row gives. `None` for nested
-    /// and binary types, and for a column with no non-null row.
+    /// one thread is the first row's. The Columns tab's rows show it in place
+    /// of their picture to give the sense of the data a row gives. `None` for
+    /// nested and binary types, and for a column with no non-null row.
     pub example: Option<String>,
 }
 

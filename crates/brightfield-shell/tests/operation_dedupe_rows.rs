@@ -249,3 +249,34 @@ fn dedupe_rows_over_its_kept_step_corrects_it() {
     assert_eq!(making.corrects.as_deref(), Some(name.as_str()));
     assert_eq!(win.kept().len(), 1);
 }
+
+#[test]
+fn cmd_s_before_a_dedupes_read_saves_its_step_and_opens_no_form() {
+    let mut win = with_a_duplicate();
+    win.cursor_on("house_age");
+    for _ in 0..600 {
+        win.press("shift-u");
+        if win.app.making().is_some() || !win.kept().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    // Cmd+S in the next frame, with the dedupe's read out: the step is kept once
+    // read and saved with it, and no refinement form is left over the saved step.
+    win.run(vec![egui::Event::Key {
+        key: egui::Key::S,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    }]);
+    win.settle_reads();
+    win.settle();
+    assert!(win.app.making().is_none(), "{:?}", win.said());
+    let steps = win.manifest_steps();
+    assert!(
+        steps.iter().any(|s| s.ends_with("_deduped")),
+        "the dedupe is saved: {steps:?}"
+    );
+}
