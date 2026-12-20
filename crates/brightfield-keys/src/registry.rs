@@ -270,8 +270,10 @@ const NEEDS_HOME: &[Requirement] = &[Requirement::new(
     Need::Selected(Selected::Protocol),
     "You are on the front door already.",
 )];
-const NEEDS_UNSAVED_WORK: &[Requirement] =
-    &[Requirement::of(Need::Condition(Condition::UnsavedWork))];
+const NEEDS_UNSAVED_WORK: &[Requirement] = &[
+    Requirement::of(Need::Condition(Condition::UnsavedWork)),
+    Requirement::of(Need::Condition(Condition::Trusted)),
+];
 const NEEDS_PROTOCOL_TO_SAVE: &[Requirement] =
     &[Requirement::of(Need::Condition(Condition::ProtocolToSave))];
 const NEEDS_RUN: &[Requirement] = &[

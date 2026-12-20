@@ -368,6 +368,50 @@ fn cte_cursor_and_chips_preview_active_cte_and_restore_final_select() {
     );
     assert_eq!(win.app.step_pane_snapshot().preview_rows, 2);
 
+    // Move cursor into `filtered` body without clicking a chip and verify preview follows.
+    let filtered_body = cte_sql
+        .find("SELECT id, grp")
+        .expect("filtered body byte offset");
+    win.app
+        .set_step_cursor_byte(&win.ctx, "rollup", filtered_body);
+    let cursor_cte_ready = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        s.active_cte.as_deref() == Some("filtered")
+            && matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_columns.iter().any(|c| c == "id")
+    });
+    assert!(
+        cursor_cte_ready,
+        "cursor move did not preview filtered CTE: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    assert!(
+        win.app
+            .step_pane_snapshot()
+            .status_lead
+            .contains("filtered"),
+        "status lead must name the cursor-active CTE"
+    );
+
+    // Click `final SELECT` chip and verify final output returns.
+    let final_chip = win
+        .app
+        .step_pane_snapshot()
+        .final_chip
+        .expect("final SELECT chip drawn");
+    win.click(final_chip.center());
+    let final_ready = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        s.active_cte.is_none()
+            && matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_columns.iter().any(|c| c == "n")
+    });
+    assert!(
+        final_ready,
+        "did not restore final SELECT: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
     // Click `filtered` chip and verify active CTE preview and status lead.
     let filtered_chip = win
         .app
@@ -397,7 +441,7 @@ fn cte_cursor_and_chips_preview_active_cte_and_restore_final_select() {
         "status lead must name the active CTE"
     );
 
-    // Click `final SELECT` chip and verify final output returns.
+    // Click `final SELECT` chip again and verify final output returns.
     let final_chip = win
         .app
         .step_pane_snapshot()
@@ -457,6 +501,7 @@ fn cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict() 
         "measures/avg.sql",
         "SELECT avg(price) AS avg_price FROM prices;\n",
     );
+    run_arc_now(&dir);
 
     let mut win = TestWin::new();
     win.open_trusted(&dir);
@@ -469,6 +514,35 @@ fn cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict() 
     win.app.set_step_sql_text(&win.ctx, "chk_positive", new_chk);
     win.click_step_row("meas_avg");
     win.app.set_step_sql_text(&win.ctx, "meas_avg", new_meas);
+    win.settle();
+
+    // Spine marks dirty step rows as unsaved and highlights the active row.
+    let meas_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "meas_avg")
+        .expect("meas_avg spine row");
+    assert!(
+        meas_row.on_canvas.is_some(),
+        "active step row must be marked on_canvas"
+    );
+    assert!(
+        meas_row.kind.contains("unsaved"),
+        "dirty step row must show unsaved mark, got {:?}",
+        meas_row.kind
+    );
+    let load_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "load")
+        .expect("load spine row");
+    assert!(
+        load_row.kind.contains("unsaved"),
+        "dirty non-active step row must show unsaved mark, got {:?}",
+        load_row.kind
+    );
 
     win.chord(egui::Modifiers::COMMAND, egui::Key::S);
     assert_eq!(
@@ -494,13 +568,30 @@ fn cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict() 
         "Inspector must never fall back to Nothing selected after Cmd+S"
     );
 
-    // External modification triggers two-writer conflict on first Cmd+S.
+    // Partial failure: `load` saves cleanly before `meas_avg` hits a conflict.
+    // `load` must still land on disk, clear dirty, and mark its edit overlay stale.
+    let partial_load =
+        "CREATE OR REPLACE TABLE prices AS SELECT price AS price FROM read_csv('./prices.csv');\n";
     let edited = "SELECT min(price) AS min_price FROM prices;\n";
-    win.app.set_step_sql_text(&win.ctx, "meas_avg", edited);
     let external = "SELECT count(*) AS n FROM prices;\n";
+    win.app.set_step_sql_text(&win.ctx, "load", partial_load);
+    win.app.set_step_sql_text(&win.ctx, "meas_avg", edited);
     write_file(&dir, "measures/avg.sql", external);
 
     win.chord(egui::Modifiers::COMMAND, egui::Key::S);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("models/load.sql")).unwrap(),
+        partial_load,
+        "already-saved step must remain written on partial failure"
+    );
+    assert!(
+        !win.app.step_sql_buffer("load").unwrap().dirty,
+        "already-saved step buffer must be clean after partial failure"
+    );
+    assert!(
+        win.app.protocol_model().step_stale_state("load").is_some(),
+        "EditOverlay must mark already-saved step stale even when a later step conflicted"
+    );
     assert_eq!(
         std::fs::read_to_string(dir.join("measures/avg.sql")).unwrap(),
         external,
@@ -509,6 +600,23 @@ fn cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict() 
     assert!(win.app.step_sql_buffer("meas_avg").unwrap().conflict_armed);
     assert!(win.app.step_pane_snapshot().conflict_notice.is_some());
 
+    // Editing after conflict disarms the overwrite guard.
+    let re_edited = "SELECT sum(price) AS total_price FROM prices;\n";
+    win.app.set_step_sql_text(&win.ctx, "meas_avg", re_edited);
+    assert!(
+        !win.app.step_sql_buffer("meas_avg").unwrap().conflict_armed,
+        "editing after conflict must clear conflict_armed"
+    );
+    assert!(win.app.step_pane_snapshot().conflict_notice.is_none());
+
+    // Re-arm conflict with first Cmd+S.
+    win.chord(egui::Modifiers::COMMAND, egui::Key::S);
+    assert!(win.app.step_sql_buffer("meas_avg").unwrap().conflict_armed);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("measures/avg.sql")).unwrap(),
+        external
+    );
+
     // Run aborts while conflict is armed.
     assert!(!win.app.run_protocol(&win.ctx));
 
@@ -516,7 +624,7 @@ fn cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict() 
     win.chord(egui::Modifiers::COMMAND, egui::Key::S);
     assert_eq!(
         std::fs::read_to_string(dir.join("measures/avg.sql")).unwrap(),
-        edited
+        re_edited
     );
     assert!(!win.app.step_sql_buffer("meas_avg").unwrap().conflict_armed);
 
@@ -597,10 +705,86 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
         win.app.protocol_model().pick(),
         Some(&Pick::Step("doubled".to_owned()))
     );
+    win.settle();
+    let doubled_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "doubled")
+        .expect("doubled spine row after run");
+    assert!(
+        doubled_row.on_canvas.is_some(),
+        "spine row for doubled must remain marked after run lands"
+    );
 
     // `own_files::run_preview` succeeds while StepPane preview is open and resets gate.
     assert!(own_files::run_preview(&dir, &runner()).is_ok());
     assert!(!ProtocolDbGate::for_db(&db_path).is_run_active());
+
+    // Add an unrun downstream step and trigger a concurrent node preview run
+    // while StepPane holds a warm preview connection.
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: run_handoff\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - items\n  \
+         - name: doubled\n    \
+           sql: models/doubled.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - items_doubled\n  \
+         - name: extra\n    \
+           sql: models/extra.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - items_extra\n",
+    );
+    write_file(
+        &dir,
+        "models/extra.sql",
+        "CREATE OR REPLACE TABLE items_extra AS SELECT id, val + 1 AS val_plus FROM items;\n",
+    );
+    win.open_trusted(&dir);
+    win.click_step_row("doubled");
+    let re_ready = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(
+        re_ready,
+        "StepPane preview did not reopen after manifest update"
+    );
+    let extra_asset = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "items_extra")
+        .cloned()
+        .expect("items_extra spine asset row");
+    win.click(extra_asset.rect.center());
+    let preview_done = win.wait_until(Duration::from_secs(20), |w| !w.app.node_preview_running());
+    assert!(preview_done, "concurrent node preview run did not finish");
+    assert!(!ProtocolDbGate::for_db(&db_path).is_run_active());
+    assert!(
+        !win.said().to_lowercase().contains("lock"),
+        "unexpected lock error during concurrent node preview run: {}",
+        win.said()
+    );
+    win.click_step_row("doubled");
+    let back_ready = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(
+        back_ready,
+        "StepPane did not recover after node preview run"
+    );
 
     // Holding `own_files::protocol_database_lock(dir)` causes StepPane needing a fresh
     // connection to report RunInProgress promptly without blocking on the lock.
@@ -625,7 +809,41 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
         );
     }
 
-    // Broken SQL aborts Run and focuses offending step.
+    // Swapping documents while a run is in flight releases the DB gate cleanly once done.
+    let swap_dir = scratch_root().join("work/run_swap_target");
+    let _ = std::fs::remove_dir_all(&swap_dir);
+    std::fs::create_dir_all(&swap_dir).expect("mkdir swap");
+    write_file(
+        &swap_dir,
+        "arcform.yaml",
+        "name: swap_target\n\
+         engine: duckdb\n\
+         db: other.duckdb\n\
+         steps:\n  \
+         - name: seed\n    \
+           sql: models/seed.sql\n    \
+           produces:\n      \
+           - t_other\n",
+    );
+    write_file(
+        &swap_dir,
+        "models/seed.sql",
+        "CREATE OR REPLACE TABLE t_other AS SELECT 1 AS k;\n",
+    );
+    win.app.set_step_sql_text(&win.ctx, "doubled", tripled);
+    assert!(win.app.run_protocol(&win.ctx));
+    win.open_trusted(&swap_dir);
+    let gate_released = win.wait_until(Duration::from_secs(20), |_| {
+        !ProtocolDbGate::for_db(&db_path).is_run_active()
+    });
+    assert!(
+        gate_released,
+        "DB gate must return to false after document swap during in-flight run"
+    );
+
+    // Return to `dir` and verify broken SQL aborts Run and focuses offending step.
+    win.open_trusted(&dir);
+    win.click_step_row("doubled");
     win.app
         .set_step_sql_text(&win.ctx, "doubled", "SELECT FROM WHERE ;");
     assert!(
@@ -735,6 +953,24 @@ fn cmd_w_keeps_dirty_sql_across_in_place_reload_and_document_swap_clears() {
         Some(dirty_a)
     );
 
+    // Clicking another table in the same Protocol preserves the dirty SQL buffer.
+    let t_a_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "t_a")
+        .cloned()
+        .expect("t_a asset row");
+    win.click(t_a_row.rect.center());
+    assert!(
+        win.app.has_dirty_step_sql(),
+        "dirty step SQL buffer must survive same-Protocol table navigation"
+    );
+    assert_eq!(
+        win.app.step_sql_buffer("load").map(|b| b.current.as_str()),
+        Some(dirty_a)
+    );
+
     // Re-click the step row and assert dirty SQL edit survived.
     win.click_step_row("load");
     assert_eq!(
@@ -742,7 +978,9 @@ fn cmd_w_keeps_dirty_sql_across_in_place_reload_and_document_swap_clears() {
         Some(dirty_a)
     );
 
-    // Home triggers Leaving guard when SQL buffer is dirty.
+    // Home triggers Leaving guard when SQL buffer is dirty, and CloseWithoutSaving
+    // writes nothing to chart Versions history.
+    let history_before = list_files_recursive(&scratch_root().join("history"));
     win.app
         .leave(&win.ctx, brightfield_shell::window::Leaving::Home);
     assert!(win.app.close_question().is_some());
@@ -752,6 +990,11 @@ fn cmd_w_keeps_dirty_sql_across_in_place_reload_and_document_swap_clears() {
     );
     win.settle();
     assert!(!win.app.has_dirty_step_sql());
+    let history_after = list_files_recursive(&scratch_root().join("history"));
+    assert_eq!(
+        history_after, history_before,
+        "CloseWithoutSaving must write nothing to chart Versions history"
+    );
 
     // Open Protocol A, dirty `load`, then swap to Protocol B (also with step `load`).
     win.open_trusted(&dir_a);
@@ -797,7 +1040,19 @@ fn untrusted_protocol_step_pane_is_read_only_with_no_preview_or_save() {
     assert!(snap.is_read_only);
     assert_eq!(snap.status, StepPreviewStatus::NeedsTrust);
     assert!(!win.app.step_pane_has_warm_preview());
-    assert!(win.has_drawn_containing("needs trusting") || win.has_drawn_containing("read-only"));
+    assert!(
+        win.has_drawn_containing("needs trusting"),
+        "expected 'needs trusting' notice in drawn frame"
+    );
+    assert!(
+        matches!(
+            win.app.availability_of("save-protocol"),
+            Some(brightfield_keys::Availability::Missing(ref msg))
+                if msg.to_lowercase().contains("trust")
+        ),
+        "SAVE_PROTOCOL must be disabled with trust message on untrusted Protocol, got {:?}",
+        win.app.availability_of("save-protocol")
+    );
 
     // Trusting keeps StepPane open with Pick::Step restored and turns writable + live preview on.
     assert!(win.app.trust_restricted(&win.ctx, TrustScope::Protocol));
@@ -814,6 +1069,16 @@ fn untrusted_protocol_step_pane_is_read_only_with_no_preview_or_save() {
         Some(&Pick::Step("load".to_owned()))
     );
     assert!(!win.app.step_pane_snapshot().is_read_only);
+    win.app.set_step_sql_text(
+        &win.ctx,
+        "load",
+        "CREATE OR REPLACE TABLE t AS SELECT 43 AS answer;\n",
+    );
+    assert_eq!(
+        win.app.availability_of("save-protocol"),
+        Some(brightfield_keys::Availability::Available),
+        "SAVE_PROTOCOL must become available after trusting and editing"
+    );
     let ready = win.wait_until(Duration::from_secs(10), |w| {
         matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
     });
@@ -827,7 +1092,7 @@ fn untrusted_protocol_step_pane_is_read_only_with_no_preview_or_save() {
 #[test]
 fn operator_step_renders_step_values_and_output_grid_and_check_zero_rows_passes() {
     let (_g, dir) = isolate("op_and_check_step");
-    write_file(&dir, "items.csv", "id,val\n1,10\n2,20\n");
+    write_file(&dir, "items.csv", "id,val,name\n1,10,alpha\n2,20,beta\n");
     write_file(
         &dir,
         "arcform.yaml",
@@ -839,11 +1104,18 @@ fn operator_step_renders_step_values_and_output_grid_and_check_zero_rows_passes(
            sql: models/load.sql\n    \
            produces:\n      \
            - items\n  \
-         - name: export_items\n    \
-           op: parquet_export@1\n    \
+         - name: convert_items\n    \
+           op: convert_charset@1\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - items_utf8\n    \
            with:\n      \
              input: items\n      \
-             dest: build/items.parquet\n  \
+             output: items_utf8\n      \
+             column: name\n      \
+             from: utf-8\n      \
+             to: utf-8\n  \
          - name: chk_ok\n    \
            check: checks/ok.sql\n    \
            risk: val must be non-negative\n    \
@@ -864,16 +1136,31 @@ fn operator_step_renders_step_values_and_output_grid_and_check_zero_rows_passes(
 
     let mut win = TestWin::new();
     win.open_trusted(&dir);
-    win.click_step_row("export_items");
+    win.click_step_row("convert_items");
     let snap = win.app.step_pane_snapshot();
     assert!(snap.is_op_step);
-    let _ = win.wait_until(Duration::from_secs(10), |w| {
-        w.app.step_values_view().is_some()
-            && !matches!(
-                w.app.step_values_view(),
-                Some(brightfield_shell::protocol::StepValuesView::Pending)
-            )
+    let values_ready = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(
+            w.app.step_values_view(),
+            Some(brightfield_shell::protocol::StepValuesView::Ready(_))
+        )
     });
+    assert!(
+        values_ready,
+        "op step_values did not become Ready: {:?}",
+        win.app.step_values_view()
+    );
+    let grid_ready = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_rows == 2
+            && s.preview_columns.iter().any(|c| c == "name")
+    });
+    assert!(
+        grid_ready,
+        "op output grid did not render 2 rows with name column: {:?}",
+        win.app.step_pane_snapshot()
+    );
 
     win.click_step_row("chk_ok");
     let ready = win.wait_until(Duration::from_secs(10), |w| {
@@ -937,5 +1224,140 @@ fn typed_step_opens_editable_in_step_pane_and_records_on_save() {
         manifest.contains("expensive"),
         "expected arc sql record to write expensive step into manifest:\n{manifest}"
     );
+    let sql_rel = step_sql_path_in_manifest(&manifest, "expensive")
+        .expect("sql path for recorded expensive step");
+    let written_sql = std::fs::read_to_string(dir.join(&sql_rel)).unwrap();
+    assert!(
+        written_sql.contains("price >= 30"),
+        "expected edited SQL in {sql_rel}, got:\n{written_sql}"
+    );
+    assert!(
+        !written_sql.contains("price >= 20"),
+        "stale unedited SQL must not remain in {sql_rel}:\n{written_sql}"
+    );
     assert!(!win.app.has_dirty_step_sql());
+}
+
+#[test]
+fn missing_upstream_fires_when_db_exists_without_table_and_when_db_deleted() {
+    let (_g, dir) = isolate("missing_upstream_db_states");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: missing_upstream_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - prices\n  \
+         - name: enrich\n    \
+           sql: models/enrich.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - enriched\n  \
+         - name: report\n    \
+           sql: models/report.sql\n    \
+           depends_on:\n      \
+           - enrich\n    \
+           produces:\n      \
+           - reported\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE prices AS SELECT 10 AS price;\n",
+    );
+    write_file(
+        &dir,
+        "models/enrich.sql",
+        "CREATE OR REPLACE TABLE enriched AS SELECT price * 2 AS doubled FROM prices;\n",
+    );
+    write_file(
+        &dir,
+        "models/report.sql",
+        "CREATE OR REPLACE TABLE reported AS SELECT doubled FROM enriched;\n",
+    );
+    // `local.duckdb` exists and holds `prices`, while `enrich` has never run.
+    let db_path = dir.join("local.duckdb");
+    seed_duckdb(&db_path, "CREATE TABLE prices AS SELECT 10 AS price;");
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("report");
+    let saw_missing = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(
+            w.app.step_pane_snapshot().status,
+            StepPreviewStatus::MissingUpstream(ref steps) if steps == &vec!["enrich".to_owned()]
+        )
+    });
+    assert!(
+        saw_missing,
+        "expected MissingUpstream([\"enrich\"]) when DB exists without upstream table, got {:?}",
+        win.app.step_pane_snapshot()
+    );
+    assert!(
+        win.has_drawn_containing("Run enrich first"),
+        "expected calm 'Run enrich first' notice"
+    );
+
+    // Deleting `local.duckdb` externally after an earlier ready preview still reports MissingUpstream.
+    win.click_step_row("enrich");
+    let enrich_ready = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(
+        enrich_ready,
+        "enrich did not preview Ready: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    std::fs::remove_file(&db_path).expect("delete local.duckdb");
+    win.app.step_pane_trigger_preview_now(&win.ctx, "enrich");
+    let saw_deleted_missing = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(
+            w.app.step_pane_snapshot().status,
+            StepPreviewStatus::MissingUpstream(ref steps) if steps == &vec!["load".to_owned()]
+        )
+    });
+    assert!(
+        saw_deleted_missing,
+        "expected MissingUpstream([\"load\"]) after external DB deletion, got {:?}",
+        win.app.step_pane_snapshot()
+    );
+}
+
+fn step_sql_path_in_manifest(manifest: &str, step_name: &str) -> Option<String> {
+    let mut in_step = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("- name:") {
+            in_step = rest.trim().trim_matches('"').trim_matches('\'') == step_name;
+            continue;
+        }
+        if in_step {
+            if let Some(rest) = trimmed.strip_prefix("sql:") {
+                return Some(rest.trim().trim_matches('"').trim_matches('\'').to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn list_files_recursive(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(list_files_recursive(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
 }

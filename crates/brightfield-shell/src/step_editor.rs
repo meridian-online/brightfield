@@ -46,6 +46,9 @@ pub struct StepEditorState {
     pub force_focus: bool,
     /// Byte span in the SQL text that an accepted completion replaces.
     pub active_prefix_span: Range<usize>,
+    /// Snapshot of the SQL text against which `active_prefix_span` and
+    /// `completions` were computed, preventing stale replacements.
+    pub popup_text: String,
     /// Drawn hit rects for visible completion rows (in popup display order).
     pub completion_item_rects: Vec<egui::Rect>,
     /// Last rendered popup bounding rect, used to dismiss on outside click.
@@ -313,15 +316,24 @@ fn accept_completion(
     text: &mut String,
     index: usize,
 ) -> Option<String> {
+    if !state.popup_text.is_empty() && state.popup_text != *text {
+        state.completion_open = false;
+        return None;
+    }
     let item = state.completions.get(index)?.clone();
-    let start = clamp_char_boundary(text, state.active_prefix_span.start);
-    let end = clamp_char_boundary(text, state.active_prefix_span.end);
-    let replace_range = if start <= end {
-        start..end
-    } else {
-        let cur = clamp_char_boundary(text, state.cursor_byte);
-        cur..cur
-    };
+    let cur = clamp_char_boundary(text, state.cursor_byte);
+    let raw_start = state.active_prefix_span.start;
+    let raw_end = state.active_prefix_span.end;
+    if raw_start > raw_end
+        || raw_end > text.len()
+        || !text.is_char_boundary(raw_start)
+        || !text.is_char_boundary(raw_end)
+        || raw_end != cur
+    {
+        state.completion_open = false;
+        return None;
+    }
+    let replace_range = raw_start..raw_end;
     let insert_end = replace_range.start + item.label.len();
     text.replace_range(replace_range, &item.label);
     state.cursor_byte = insert_end;
@@ -331,6 +343,7 @@ fn accept_completion(
     state.completion_selected = 0;
     state.completion_suppressed_cursor = None;
     state.last_text = text.clone();
+    state.popup_text.clear();
     Some(item.label)
 }
 
@@ -448,6 +461,22 @@ pub fn draw_step_sql_editor(
     let edit_id = editor_widget_id(input.id_salt);
     let prev_cursor_byte = state.cursor_byte;
 
+    // Detect pointer interaction inside the previous frame's popup rect before
+    // `TextEdit` runs so clicking a completion row neither jumps the caret nor
+    // dismisses the popup before release fires.
+    let pointer_in_popup = state.completion_open
+        && state.last_popup_rect.is_some_and(|popup| {
+            ui.input(|i| {
+                (i.pointer.primary_down()
+                    || i.pointer.button_pressed(egui::PointerButton::Primary)
+                    || i.pointer.button_released(egui::PointerButton::Primary))
+                    && i.pointer
+                        .interact_pos()
+                        .or_else(|| i.pointer.hover_pos())
+                        .is_some_and(|p| popup.contains(p))
+            })
+        });
+
     let scroll_out = egui::ScrollArea::both()
         .id_salt((input.id_salt, "scroll"))
         .auto_shrink([false, false])
@@ -533,6 +562,16 @@ pub fn draw_step_sql_editor(
                     te_state.store(ui.ctx(), edit_id);
                     state.cursor_char = target_char;
                     state.cursor_byte = char_to_byte(input.text, target_char);
+                } else if pointer_in_popup {
+                    // Keep the caret where completion started so a click on the
+                    // floating popup does not jump the caret underneath it.
+                    let mut te_state = output.state.clone();
+                    te_state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(
+                            egui::text::CCursor::new(state.cursor_char),
+                        )));
+                    te_state.store(ui.ctx(), edit_id);
                 } else if let Some(range) = output.cursor_range {
                     let c = range.primary.index.0;
                     state.cursor_char = c;
@@ -568,18 +607,24 @@ pub fn draw_step_sql_editor(
 
     // Refresh scoped SQL completions when available and editable.
     state.completion_item_rects.clear();
-    state.last_popup_rect = None;
+    let prev_popup_rect = state.last_popup_rect.take();
     if input.access == Access::Editable
         && input.completions_available
-        && outcome.focused
+        && (outcome.focused || pointer_in_popup)
         && outcome.completion_accepted.is_none()
     {
         if let (Some(analysis), Some(schema)) = (input.analysis, input.schema) {
+            let analysis_matches_cursor =
+                clamp_char_boundary(input.text, analysis.prefix_span.end) == state.cursor_byte;
             let auto = should_auto_open(input.text, state.cursor_byte, &analysis.prefix_span);
             let suppressed = state.completion_suppressed_cursor == Some(state.cursor_byte);
-            if manual_open || (auto && !suppressed && (outcome.changed || state.completion_open)) {
+            if analysis_matches_cursor
+                && (manual_open
+                    || (auto && !suppressed && (outcome.changed || state.completion_open)))
+            {
                 state.completions = completions_for_state(analysis, input.text, schema);
                 state.active_prefix_span = analysis.prefix_span.clone();
+                state.popup_text = input.text.clone();
                 state.last_prefix_len = analysis
                     .prefix_span
                     .end
@@ -592,21 +637,29 @@ pub fn draw_step_sql_editor(
                     let visible = state.completions.len().min(MAX_VISIBLE_COMPLETIONS);
                     state.completion_selected = state.completion_selected.min(visible - 1);
                 }
-            } else if !auto && !manual_open {
+            } else if (!analysis_matches_cursor || (!auto && !manual_open)) && !pointer_in_popup {
                 state.completion_open = false;
             }
+        } else if !pointer_in_popup {
+            state.completion_open = false;
         }
-    } else if !outcome.focused {
+    } else if !outcome.focused && !pointer_in_popup {
         state.completion_open = false;
     }
 
     if state.completion_open && !state.completions.is_empty() {
+        state.last_popup_rect = prev_popup_rect;
         if let Some(accepted) =
-            draw_completions_popup(ui, editor_rect, state, input.text, input.mode)
+            draw_completions_popup(ui, editor_rect, edit_id, state, input.text, input.mode)
         {
             outcome.changed = true;
             outcome.completion_accepted = Some(accepted);
             outcome.cursor_byte = state.cursor_byte;
+            outcome.focused = true;
+            state.force_focus = true;
+            ui.ctx().memory_mut(|m| m.request_focus(edit_id));
+        } else if pointer_in_popup {
+            ui.ctx().memory_mut(|m| m.request_focus(edit_id));
         }
     }
 
@@ -619,8 +672,9 @@ pub fn draw_step_sql_editor(
 /// creating a hand-rolled `egui::Area` or stealing keyboard focus from the
 /// editor `TextEdit`.
 fn draw_completions_popup(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     editor_rect: egui::Rect,
+    edit_id: egui::Id,
     state: &mut StepEditorState,
     text: &mut String,
     mode: Mode,
@@ -695,7 +749,12 @@ fn draw_completions_popup(
             egui::vec2(popup_rect.width() - pad * 2.0, row_h),
         );
         state.completion_item_rects.push(row_rect);
-        if pointer.is_some_and(|p| row_rect.contains(p)) {
+        let row_resp = ui.interact(
+            row_rect,
+            edit_id.with(("step-sql-cmp-row", idx)),
+            egui::Sense::CLICK,
+        );
+        if row_resp.hovered() || pointer.is_some_and(|p| row_rect.contains(p)) {
             state.completion_selected = idx;
         }
         if idx == state.completion_selected {
@@ -736,7 +795,7 @@ fn draw_completions_popup(
             ui_font.clone(),
             to_color32(sem.text.primary),
         );
-        if clicked_pos.is_some_and(|p| row_rect.contains(p)) {
+        if row_resp.clicked() || clicked_pos.is_some_and(|p| row_rect.contains(p)) {
             accepted_idx = Some(idx);
         }
     }
@@ -965,8 +1024,10 @@ mod tests {
             completions: completions_for_state(&analysis, &sql, &schema),
             cursor_byte: 8,
             cursor_char: 8,
+            pending_cursor_byte: Some(8),
             force_focus: true,
             active_prefix_span: analysis.prefix_span.clone(),
+            popup_text: sql.clone(),
             last_text: sql.clone(),
             ..Default::default()
         };
@@ -1027,6 +1088,11 @@ mod tests {
             );
         });
         assert_eq!(state.completion_selected, 1);
+        assert!(
+            state.completion_open,
+            "popup closed on ArrowDown: cursor_byte={} prefix_span={:?}",
+            state.cursor_byte, state.active_prefix_span,
+        );
         let picked = state.completions[1].label.clone();
         let raw_tab = egui::RawInput {
             screen_rect: Some(screen),
@@ -1059,7 +1125,16 @@ mod tests {
             );
             accepted = out.completion_accepted;
         });
-        assert_eq!(accepted.as_deref(), Some(picked.as_str()));
+        assert_eq!(
+            accepted.as_deref(),
+            Some(picked.as_str()),
+            "cursor_byte={} prefix_span={:?} open={} popup_text={:?} sql={:?}",
+            state.cursor_byte,
+            state.active_prefix_span,
+            state.completion_open,
+            state.popup_text,
+            sql,
+        );
         assert!(!state.completion_open);
         assert!(sql.contains(&picked));
     }
@@ -1132,5 +1207,197 @@ mod tests {
         });
         assert!(run_req, "Cmd+Enter must emit run_requested");
         assert!(!sql.contains('\n'), "Cmd+Enter must not insert a newline");
+    }
+
+    #[test]
+    fn stale_analysis_cannot_corrupt_text_on_completion_accept() {
+        let mut sql = "SELECT price + 1 FROM prices".to_owned();
+        let mut state = StepEditorState {
+            completion_open: true,
+            completion_selected: 0,
+            completions: vec![SqlCompletionItem {
+                label: "price".to_owned(),
+                kind: CompletionKind::Column,
+                detail: Some("BIGINT".to_owned()),
+            }],
+            cursor_byte: 8,
+            active_prefix_span: 7..8,
+            popup_text: "SELECT p FROM prices".to_owned(),
+            last_text: sql.clone(),
+            ..Default::default()
+        };
+        assert_eq!(accept_completion(&mut state, &mut sql, 0), None);
+        assert_eq!(sql, "SELECT price + 1 FROM prices");
+        assert!(!state.completion_open);
+
+        // Even with empty popup_text, mismatched prefix_span.end must refuse.
+        state.completion_open = true;
+        state.popup_text.clear();
+        state.cursor_byte = 12;
+        state.active_prefix_span = 7..8;
+        assert_eq!(accept_completion(&mut state, &mut sql, 0), None);
+        assert_eq!(sql, "SELECT price + 1 FROM prices");
+    }
+
+    #[test]
+    fn mouse_click_on_completion_row_accepts_and_keeps_focus() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+        let conn = Connection::open_in_memory().expect("duckdb");
+        let schema = test_schema();
+        let mut sql = "SELECT p FROM prices".to_owned();
+        let tokens = lex_sql(&sql);
+        let analysis = analyse_cursor(&conn, &sql, 8);
+        let mut state = StepEditorState {
+            completion_open: true,
+            completion_selected: 0,
+            completions: completions_for_state(&analysis, &sql, &schema),
+            cursor_byte: 8,
+            cursor_char: 8,
+            pending_cursor_byte: Some(8),
+            force_focus: true,
+            active_prefix_span: analysis.prefix_span.clone(),
+            popup_text: sql.clone(),
+            last_text: sql.clone(),
+            ..Default::default()
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+        // Frame 1 focuses editor and paints popup rows.
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                draw_step_sql_editor(
+                    ui,
+                    &mut state,
+                    StepEditorInput {
+                        id_salt: "click-cmp-test",
+                        text: &mut sql,
+                        access: Access::Editable,
+                        mode: Mode::Light,
+                        tokens: &tokens,
+                        active_select_span: None,
+                        active_expr_span: None,
+                        schema: Some(&schema),
+                        analysis: Some(&analysis),
+                        completions_available: true,
+                    },
+                );
+            },
+        );
+        assert!(state.completion_open);
+        assert!(state.completion_item_rects.len() >= 2);
+        let target = state.completion_item_rects[1].center();
+        let picked = state.completions[1].label.clone();
+
+        // Move, press, release on row 1.
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerMoved(target)],
+                ..Default::default()
+            },
+            |ui| {
+                draw_step_sql_editor(
+                    ui,
+                    &mut state,
+                    StepEditorInput {
+                        id_salt: "click-cmp-test",
+                        text: &mut sql,
+                        access: Access::Editable,
+                        mode: Mode::Light,
+                        tokens: &tokens,
+                        active_select_span: None,
+                        active_expr_span: None,
+                        schema: Some(&schema),
+                        analysis: Some(&analysis),
+                        completions_available: true,
+                    },
+                );
+            },
+        );
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                draw_step_sql_editor(
+                    ui,
+                    &mut state,
+                    StepEditorInput {
+                        id_salt: "click-cmp-test",
+                        text: &mut sql,
+                        access: Access::Editable,
+                        mode: Mode::Light,
+                        tokens: &tokens,
+                        active_select_span: None,
+                        active_expr_span: None,
+                        schema: Some(&schema),
+                        analysis: Some(&analysis),
+                        completions_available: true,
+                    },
+                );
+            },
+        );
+        assert!(
+            state.completion_open,
+            "popup must stay open across primary press before release"
+        );
+        let mut accepted = None;
+        let mut focused_after = false;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let out = draw_step_sql_editor(
+                    ui,
+                    &mut state,
+                    StepEditorInput {
+                        id_salt: "click-cmp-test",
+                        text: &mut sql,
+                        access: Access::Editable,
+                        mode: Mode::Light,
+                        tokens: &tokens,
+                        active_select_span: None,
+                        active_expr_span: None,
+                        schema: Some(&schema),
+                        analysis: Some(&analysis),
+                        completions_available: true,
+                    },
+                );
+                accepted = out.completion_accepted;
+                focused_after = out.focused;
+            },
+        );
+        assert_eq!(
+            accepted.as_deref(),
+            Some(picked.as_str()),
+            "cursor_byte={} prefix_span={:?} open={} popup_text={:?} sql={:?}",
+            state.cursor_byte,
+            state.active_prefix_span,
+            state.completion_open,
+            state.popup_text,
+            sql,
+        );
+        assert!(!state.completion_open);
+        assert!(focused_after, "editor must regain focus after clicking row");
+        assert!(sql.contains(&picked));
     }
 }

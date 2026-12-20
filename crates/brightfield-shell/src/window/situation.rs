@@ -184,6 +184,7 @@ impl MeridianApp {
                 Need::Condition(Condition::ProtocolSource),
                 Need::Condition(Condition::EditableProtocol),
                 Need::Condition(Condition::LoadedTable),
+                Need::Condition(Condition::UnsavedWork),
                 Need::Selected(Selected::GridCell),
                 Need::Selected(Selected::GridRows),
                 Need::Selected(Selected::GridColumn),

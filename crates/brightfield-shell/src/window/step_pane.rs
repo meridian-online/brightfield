@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use brightfield_engine::{
     analyse_cursor, lex_sql, CursorAnalysis, PreviewRefusal, PreviewStop, ProtocolDbGate,
-    ProtocolPreviewOpen, SqlToken, StepPreviewResult, WarmPreview, WarmSchema,
+    ProtocolPreviewOpen, StepPreviewResult, WarmPreview, WarmSchema,
 };
 use brightfield_protocol::graph::{AssetId, SeamKind, StepId};
 use brightfield_workbench::chrome;
@@ -194,8 +194,8 @@ struct WorkerRequest {
     cursor_byte: usize,
     db_path: Option<PathBuf>,
     protocol_dir: PathBuf,
-    required_tables: Vec<String>,
-    missing_upstream_steps: Vec<String>,
+    /// `(table_label, producer_step)` pairs required from the Protocol DB.
+    upstream_tables: Vec<(String, String)>,
     later_in_place_tables: BTreeSet<String>,
     granted_paths: Vec<PathBuf>,
     params: BTreeMap<String, String>,
@@ -216,7 +216,7 @@ struct WorkerReply {
     seq: u64,
     step: StepId,
     sql: String,
-    tokens: Vec<SqlToken>,
+    cursor_byte: usize,
     analysis: CursorAnalysis,
     schema: Option<WarmSchema>,
     outcome: WorkerOutcome,
@@ -415,7 +415,6 @@ fn handle_worker_request(
     last_schema: &mut Option<WarmSchema>,
     has_warm: &Arc<std::sync::atomic::AtomicBool>,
 ) -> WorkerReply {
-    let tokens = lex_sql(&req.sql);
     let analysis = match parse_conn {
         Some(conn) => analyse_cursor(conn, &req.sql, req.cursor_byte),
         None => {
@@ -423,7 +422,7 @@ fn handle_worker_request(
                 seq: req.seq,
                 step: req.step.clone(),
                 sql: req.sql.clone(),
-                tokens,
+                cursor_byte: req.cursor_byte,
                 analysis: empty_analysis(&req.sql),
                 schema: last_schema.clone(),
                 outcome: WorkerOutcome::Error("Could not initialise SQL parser".to_owned()),
@@ -436,42 +435,46 @@ fn handle_worker_request(
             seq: req.seq,
             step: req.step.clone(),
             sql: req.sql.clone(),
-            tokens,
+            cursor_byte: req.cursor_byte,
             analysis,
             schema: last_schema.clone(),
             outcome: WorkerOutcome::NeedsTrust,
         };
     }
 
-    if !req.missing_upstream_steps.is_empty() {
-        return WorkerReply {
-            seq: req.seq,
-            step: req.step.clone(),
-            sql: req.sql.clone(),
-            tokens,
-            analysis,
-            schema: last_schema.clone(),
-            outcome: WorkerOutcome::MissingUpstream(req.missing_upstream_steps.clone()),
-        };
-    }
-
+    let required_tables = unique_upstream_tables(&req.upstream_tables);
     let Some(db_path) = req.db_path.as_ref() else {
         return WorkerReply {
             seq: req.seq,
             step: req.step.clone(),
             sql: req.sql.clone(),
-            tokens,
+            cursor_byte: req.cursor_byte,
             analysis,
             schema: last_schema.clone(),
-            outcome: WorkerOutcome::MissingUpstream(req.required_tables.clone()),
+            outcome: WorkerOutcome::MissingUpstream(unique_upstream_producers(
+                &req.upstream_tables,
+            )),
         };
     };
+    if !required_tables.is_empty() && !db_path.exists() {
+        return WorkerReply {
+            seq: req.seq,
+            step: req.step.clone(),
+            sql: req.sql.clone(),
+            cursor_byte: req.cursor_byte,
+            analysis,
+            schema: last_schema.clone(),
+            outcome: WorkerOutcome::MissingUpstream(unique_upstream_producers(
+                &req.upstream_tables,
+            )),
+        };
+    }
 
     let local_sig = extract_local_file_signature(&req.sql);
     let desired_key = WarmConnectionKey {
         db_path: db_path.clone(),
         snapshot_revision: req.snapshot_revision,
-        required_tables: req.required_tables.clone(),
+        required_tables: required_tables.clone(),
         later_in_place_tables: req.later_in_place_tables.clone(),
         granted_paths: req.granted_paths.clone(),
         params: req.params.clone(),
@@ -498,6 +501,24 @@ fn handle_worker_request(
 
     let can_reuse = warm.is_some() && warm_key.as_ref() == Some(&desired_key) && warm_covers_reads;
 
+    if can_reuse {
+        if let Some(existing) = warm.as_ref() {
+            let missing =
+                missing_upstream_producers(&req.upstream_tables, existing.loaded_tables());
+            if !missing.is_empty() {
+                return WorkerReply {
+                    seq: req.seq,
+                    step: req.step.clone(),
+                    sql: req.sql.clone(),
+                    cursor_byte: req.cursor_byte,
+                    analysis,
+                    schema: last_schema.clone(),
+                    outcome: WorkerOutcome::MissingUpstream(missing),
+                };
+            }
+        }
+    }
+
     if !can_reuse {
         let db_gate = ProtocolDbGate::for_db(db_path);
         // Non-blocking lock discipline: never wait on `protocol_database_lock`
@@ -509,7 +530,7 @@ fn handle_worker_request(
                 seq: req.seq,
                 step: req.step.clone(),
                 sql: req.sql.clone(),
-                tokens,
+                cursor_byte: req.cursor_byte,
                 analysis,
                 schema: last_schema.clone(),
                 outcome: WorkerOutcome::RunInProgress,
@@ -520,14 +541,14 @@ fn handle_worker_request(
                 seq: req.seq,
                 step: req.step.clone(),
                 sql: req.sql.clone(),
-                tokens,
+                cursor_byte: req.cursor_byte,
                 analysis,
                 schema: last_schema.clone(),
                 outcome: WorkerOutcome::RunInProgress,
             };
         };
 
-        let mut needed: Vec<String> = req.required_tables.clone();
+        let mut needed: Vec<String> = required_tables.clone();
         for read in &analysis.query_read_tables {
             let lower = read.to_lowercase();
             if !cte_names.contains(&lower)
@@ -567,21 +588,17 @@ fn handle_worker_request(
 
         match open_res {
             Ok(opened) => {
-                let mut missing_tables = Vec::new();
-                for tbl in &req.required_tables {
-                    if !opened.loaded_tables().contains(&tbl.to_lowercase()) {
-                        missing_tables.push(tbl.clone());
-                    }
-                }
-                if !missing_tables.is_empty() && !req.missing_upstream_steps.is_empty() {
+                let missing =
+                    missing_upstream_producers(&req.upstream_tables, opened.loaded_tables());
+                if !missing.is_empty() {
                     return WorkerReply {
                         seq: req.seq,
                         step: req.step.clone(),
                         sql: req.sql.clone(),
-                        tokens,
+                        cursor_byte: req.cursor_byte,
                         analysis,
                         schema: last_schema.clone(),
-                        outcome: WorkerOutcome::MissingUpstream(req.missing_upstream_steps.clone()),
+                        outcome: WorkerOutcome::MissingUpstream(missing),
                     };
                 }
                 *last_schema = Some(opened.introspect_schema());
@@ -594,7 +611,7 @@ fn handle_worker_request(
                     seq: req.seq,
                     step: req.step.clone(),
                     sql: req.sql.clone(),
-                    tokens,
+                    cursor_byte: req.cursor_byte,
                     analysis,
                     schema: last_schema.clone(),
                     outcome: WorkerOutcome::RunInProgress,
@@ -605,7 +622,7 @@ fn handle_worker_request(
                     seq: req.seq,
                     step: req.step.clone(),
                     sql: req.sql.clone(),
-                    tokens,
+                    cursor_byte: req.cursor_byte,
                     analysis,
                     schema: last_schema.clone(),
                     outcome: WorkerOutcome::Superseded,
@@ -616,7 +633,7 @@ fn handle_worker_request(
                     seq: req.seq,
                     step: req.step.clone(),
                     sql: req.sql.clone(),
-                    tokens,
+                    cursor_byte: req.cursor_byte,
                     analysis,
                     schema: last_schema.clone(),
                     outcome: WorkerOutcome::InPlaceMutation(table),
@@ -627,7 +644,7 @@ fn handle_worker_request(
                     seq: req.seq,
                     step: req.step.clone(),
                     sql: req.sql.clone(),
-                    tokens,
+                    cursor_byte: req.cursor_byte,
                     analysis,
                     schema: last_schema.clone(),
                     outcome: WorkerOutcome::Error(preview_refusal_message(&err)),
@@ -641,7 +658,7 @@ fn handle_worker_request(
             seq: req.seq,
             step: req.step.clone(),
             sql: req.sql.clone(),
-            tokens,
+            cursor_byte: req.cursor_byte,
             analysis,
             schema: last_schema.clone(),
             outcome: WorkerOutcome::Error("Warm preview unavailable".to_owned()),
@@ -670,7 +687,7 @@ fn handle_worker_request(
         seq: req.seq,
         step: req.step.clone(),
         sql: req.sql.clone(),
-        tokens,
+        cursor_byte: req.cursor_byte,
         analysis,
         schema: last_schema.clone(),
         outcome,
@@ -718,18 +735,98 @@ fn preview_refusal_message(err: &PreviewRefusal) -> String {
     }
 }
 
+fn floor_char_boundary(s: &str, byte: usize) -> usize {
+    let mut idx = byte.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn unique_upstream_tables(pairs: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (tbl, _) in pairs {
+        if !out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(tbl))
+        {
+            out.push(tbl.clone());
+        }
+    }
+    out
+}
+
+fn unique_upstream_producers(pairs: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (_, producer) in pairs {
+        if !out.contains(producer) {
+            out.push(producer.clone());
+        }
+    }
+    out
+}
+
+fn missing_upstream_producers(
+    upstream_tables: &[(String, String)],
+    loaded_tables: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (tbl, producer) in upstream_tables {
+        if !loaded_tables.contains(&tbl.to_lowercase()) && !missing.contains(producer) {
+            missing.push(producer.clone());
+        }
+    }
+    missing
+}
+
+fn find_statement_cursor_for_output(sql: &str, target_label: &str) -> Option<usize> {
+    let needle = target_label.to_ascii_lowercase();
+    for range in brightfield_engine::split_statements(sql) {
+        let stmt = &sql[range.clone()];
+        let tokens = lex_sql(stmt);
+        for (i, tok) in tokens.iter().enumerate() {
+            let word = &stmt[tok.span.clone()];
+            if word.eq_ignore_ascii_case("table") || word.eq_ignore_ascii_case("view") {
+                if let Some(name_tok) = tokens.get(i + 1).filter(|t| {
+                    matches!(
+                        t.kind,
+                        brightfield_engine::SqlTokenKind::Identifier
+                            | brightfield_engine::SqlTokenKind::QuotedIdentifier
+                    )
+                }) {
+                    let raw = stmt[name_tok.span.clone()].trim_matches('"');
+                    if raw.to_ascii_lowercase() == needle {
+                        return Some(range.start + name_tok.span.start);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn extract_local_file_signature(sql: &str) -> String {
     let lower = sql.to_ascii_lowercase();
     let mut parts = Vec::new();
     for needle in ["read_csv", "read_parquet", "read_json_auto"] {
         let mut from = 0usize;
         while let Some(rel) = lower[from..].find(needle) {
-            let start = from + rel;
+            let start = floor_char_boundary(sql, from + rel);
+            let fallback = floor_char_boundary(sql, start.saturating_add(120));
             let end = lower[start..]
                 .find(')')
-                .map_or(lower.len().min(start + 120), |o| start + o + 1);
+                .map_or(fallback, |o| floor_char_boundary(sql, start + o + 1));
+            let end = end.max(start);
             parts.push(sql[start..end].to_owned());
-            from = end;
+            from = if end > start {
+                end
+            } else {
+                floor_char_boundary(sql, start.saturating_add(1).max(start))
+                    .max(start + sql[start..].chars().next().map_or(0, char::len_utf8))
+            };
+            if from >= lower.len() {
+                break;
+            }
         }
     }
     parts.join("|")
@@ -759,45 +856,50 @@ fn empty_analysis(sql: &str) -> CursorAnalysis {
 /// Quiet background worker running `arc sql recognise` for valid statements.
 #[derive(Default)]
 struct RecogniseWorker {
-    tx: Option<Sender<(String, crate::run::Runner)>>,
-    rx: Option<Receiver<(String, Option<String>)>>,
-    last_sent: Option<String>,
+    tx: Option<Sender<(StepId, String, crate::run::Runner)>>,
+    rx: Option<Receiver<(StepId, String, Option<String>)>>,
+    last_sent: Option<(StepId, String)>,
 }
 
 impl RecogniseWorker {
-    fn ask(&mut self, ctx: &egui::Context, runner: &crate::run::Runner, sql: &str) {
+    fn ask(&mut self, ctx: &egui::Context, runner: &crate::run::Runner, step: &str, sql: &str) {
         let trimmed = sql.trim();
-        if trimmed.is_empty() || self.last_sent.as_deref() == Some(trimmed) {
+        if trimmed.is_empty()
+            || self
+                .last_sent
+                .as_ref()
+                .is_some_and(|(s, prev)| s == step && prev == trimmed)
+        {
             return;
         }
         if self.tx.is_none() {
-            let (req_tx, req_rx) = mpsc::channel::<(String, crate::run::Runner)>();
-            let (res_tx, res_rx) = mpsc::channel::<(String, Option<String>)>();
+            let (req_tx, req_rx) = mpsc::channel::<(StepId, String, crate::run::Runner)>();
+            let (res_tx, res_rx) = mpsc::channel::<(StepId, String, Option<String>)>();
             let wake = ctx.clone();
             let _ = std::thread::Builder::new()
                 .name("step-sql-recognise".to_owned())
                 .spawn(move || {
-                    while let Ok((stmt, runner)) = req_rx.recv() {
+                    while let Ok((step_id, stmt, runner)) = req_rx.recv() {
                         let badge = match crate::operation::recognise(&runner, &stmt) {
                             Ok(crate::operation::Recognised::FilterRows { .. }) => {
                                 Some("Recognised: filter-rows".to_owned())
                             }
                             _ => None,
                         };
-                        let _ = res_tx.send((stmt, badge));
+                        let _ = res_tx.send((step_id, stmt, badge));
                         wake.request_repaint();
                     }
                 });
             self.tx = Some(req_tx);
             self.rx = Some(res_rx);
         }
-        self.last_sent = Some(trimmed.to_owned());
+        self.last_sent = Some((step.to_owned(), trimmed.to_owned()));
         if let Some(tx) = &self.tx {
-            let _ = tx.send((trimmed.to_owned(), runner.clone()));
+            let _ = tx.send((step.to_owned(), trimmed.to_owned(), runner.clone()));
         }
     }
 
-    fn poll(&mut self) -> Option<(String, Option<String>)> {
+    fn poll(&mut self) -> Option<(StepId, String, Option<String>)> {
         let rx = self.rx.as_ref()?;
         let mut latest = None;
         while let Ok(item) = rx.try_recv() {
@@ -818,8 +920,7 @@ pub(super) struct StepPaneState {
     pub(super) split_ratio: f32,
     pub(super) editor: BTreeMap<StepId, StepEditorState>,
     pub(super) pending_trust_restore: Option<(PathBuf, StepId)>,
-    pub(super) last_analysis: Option<(StepId, String, CursorAnalysis)>,
-    pub(super) last_tokens: Vec<SqlToken>,
+    pub(super) last_analysis: Option<(StepId, String, usize, CursorAnalysis)>,
     pub(super) last_schema: Option<WarmSchema>,
     last_valid: Option<LastValidPreview>,
     pub(super) status: StepPreviewStatus,
@@ -827,7 +928,8 @@ pub(super) struct StepPaneState {
     pub(super) error_line: Option<String>,
     pub(super) conflict_notice: Option<(StepId, String)>,
     pub(super) save_error: Option<(StepId, String)>,
-    pub(super) recognised_badge: Option<(String, String)>,
+    /// Scoped recognition badge: `(step_id, preview_sql_trimmed, label)`.
+    pub(super) recognised_badge: Option<(StepId, String, String)>,
     debounce: Option<PendingPreviewAsk>,
     worker: StepPreviewWorker,
     recognise_worker: RecogniseWorker,
@@ -848,7 +950,6 @@ impl Default for StepPaneState {
             editor: BTreeMap::new(),
             pending_trust_restore: None,
             last_analysis: None,
-            last_tokens: Vec::new(),
             last_schema: None,
             last_valid: None,
             status: StepPreviewStatus::Idle,
@@ -995,7 +1096,6 @@ impl MeridianApp {
         self.step_pane.buffers.clear();
         self.step_pane.editor.clear();
         self.step_pane.last_analysis = None;
-        self.step_pane.last_tokens.clear();
         self.step_pane.last_schema = None;
         self.step_pane.last_valid = None;
         self.step_pane.status = StepPreviewStatus::Idle;
@@ -1178,6 +1278,9 @@ impl MeridianApp {
         buf.conflict_armed = false;
         self.step_pane.conflict_notice.take_if(|(s, _)| s == step);
         self.step_pane.save_error.take_if(|(s, _)| s == step);
+        self.step_pane
+            .recognised_badge
+            .take_if(|(s, _, _)| s == step);
         let editor = self.step_pane.editor.entry(step.to_owned()).or_default();
         editor.last_text = sql.to_owned();
         self.schedule_preview_ask(ctx, step, EDIT_DEBOUNCE, None);
@@ -1220,8 +1323,8 @@ impl MeridianApp {
     /// Poll debounced preview asks, worker replies, and recognition replies at
     /// the head of `MeridianApp::draw`.
     pub(super) fn poll_step_preview(&mut self, ctx: &egui::Context) {
-        if let Some((stmt, badge)) = self.step_pane.recognise_worker.poll() {
-            self.step_pane.recognised_badge = badge.map(|b| (stmt, b));
+        if let Some((step_id, stmt, badge)) = self.step_pane.recognise_worker.poll() {
+            self.step_pane.recognised_badge = badge.map(|b| (step_id, stmt, b));
         }
 
         if let Some(ask) = self
@@ -1243,13 +1346,34 @@ impl MeridianApp {
             if reply.seq != latest_seq {
                 continue;
             }
-            self.step_pane.last_tokens = reply.tokens;
-            self.step_pane.last_analysis =
-                Some((reply.step.clone(), reply.sql.clone(), reply.analysis));
+            let target_table = reply.analysis.target_table.clone();
+            let preview_sql = reply.analysis.preview_sql.clone();
+            self.step_pane.last_analysis = Some((
+                reply.step.clone(),
+                reply.sql.clone(),
+                reply.cursor_byte,
+                reply.analysis,
+            ));
             if let Some(schema) = reply.schema {
                 self.step_pane.last_schema = Some(schema);
             }
             self.step_pane.status_step = Some(reply.step.clone());
+
+            // Auto-follow the cursor statement's output tab in multi-output steps.
+            if let Some(target) = target_table.as_deref() {
+                let outputs = self.protocol.doc.model.step_tabular_outputs(&reply.step);
+                if outputs.len() > 1 {
+                    if let Some(matched) = outputs.into_iter().find(|id| {
+                        self.protocol
+                            .doc
+                            .model
+                            .label_of(id)
+                            .is_some_and(|lbl| lbl.eq_ignore_ascii_case(target))
+                    }) {
+                        self.step_output_pick = Some((reply.step.clone(), matched));
+                    }
+                }
+            }
 
             match reply.outcome {
                 WorkerOutcome::Ready {
@@ -1273,16 +1397,9 @@ impl MeridianApp {
                     self.step_pane.status = StepPreviewStatus::Ready;
                     self.step_pane.error_line = None;
                     if let Some(runner) = self.runner.as_ref() {
-                        if let Some(preview_sql) = self
-                            .step_pane
-                            .last_analysis
-                            .as_ref()
-                            .map(|(_, _, a)| a.preview_sql.clone())
-                        {
-                            self.step_pane
-                                .recognise_worker
-                                .ask(ctx, runner, &preview_sql);
-                        }
+                        self.step_pane
+                            .recognise_worker
+                            .ask(ctx, runner, &reply.step, &preview_sql);
                     }
                 }
                 WorkerOutcome::Error(msg) => {
@@ -1351,38 +1468,25 @@ impl MeridianApp {
         let can_execute = self.restricted.is_none() && self.held_untrusted().is_none();
         let db_path = arc::spec::protocol_db_path(&dir).ok();
 
-        let (upstream, missing_steps) = if is_op {
-            let out_name = self
-                .step_active_output(step)
+        let upstream_tables = if is_op {
+            self.step_active_output(step)
                 .and_then(|id| self.protocol.doc.model.label_of(&id).map(str::to_owned))
                 .into_iter()
-                .collect::<Vec<_>>();
-            (out_name, Vec::new())
+                .map(|tbl| (tbl, step.to_owned()))
+                .collect::<Vec<_>>()
         } else {
-            let pairs = self.protocol.doc.model.step_upstream_tables(step);
-            let mut tables = Vec::new();
-            let mut missing = Vec::new();
-            for (tbl, producer) in pairs {
-                let exists_in_db = db_path.as_deref().is_some_and(|p| p.exists());
-                if !exists_in_db
-                    && !self.protocol.doc.model.step_ran(&producer)
-                    && !missing.contains(&producer)
-                {
-                    missing.push(producer);
-                }
-                if !tables.contains(&tbl) {
-                    tables.push(tbl);
-                }
-            }
-            (tables, missing)
+            self.protocol.doc.model.step_upstream_tables(step)
         };
 
+        let missing_up_front = (!upstream_tables.is_empty()
+            && db_path.as_deref().is_none_or(|p| !p.exists()))
+        .then(|| unique_upstream_producers(&upstream_tables));
         let later_in_place_tables = self.protocol.doc.model.step_later_in_place_tables(step);
         self.step_pane.status_step = Some(step.to_owned());
         if !can_execute {
             self.step_pane.status = StepPreviewStatus::NeedsTrust;
-        } else if !missing_steps.is_empty() {
-            self.step_pane.status = StepPreviewStatus::MissingUpstream(missing_steps.clone());
+        } else if let Some(missing) = missing_up_front {
+            self.step_pane.status = StepPreviewStatus::MissingUpstream(missing);
         } else {
             self.step_pane.status = StepPreviewStatus::Pending;
         }
@@ -1394,8 +1498,7 @@ impl MeridianApp {
             cursor_byte,
             db_path,
             protocol_dir: dir,
-            required_tables: upstream,
-            missing_upstream_steps: missing_steps,
+            upstream_tables,
             later_in_place_tables,
             granted_paths: crate::grants::store().folders(),
             params: BTreeMap::new(),
@@ -1442,6 +1545,7 @@ impl MeridianApp {
         };
 
         let mut saved_steps = Vec::new();
+        let mut failed_step: Option<(String, bool, String)> = None;
         for step in dirty_steps {
             let Some(buf) = self.step_pane.buffers.get(&step).cloned() else {
                 continue;
@@ -1450,19 +1554,19 @@ impl MeridianApp {
                 let abs_path = match verified_step_file_in_dir(&dir, &rel_path) {
                     Ok(p) => p,
                     Err(err) => {
-                        self.focus_step_with_save_error(ctx, &step, err);
-                        return false;
+                        failed_step = Some((step, false, err));
+                        break;
                     }
                 };
                 let disk = match std::fs::read_to_string(&abs_path) {
                     Ok(text) => text,
                     Err(e) => {
-                        self.focus_step_with_save_error(
-                            ctx,
-                            &step,
+                        failed_step = Some((
+                            step,
+                            false,
                             format!("Could not read {} before saving: {e}", rel_path.display()),
-                        );
-                        return false;
+                        ));
+                        break;
                     }
                 };
                 if disk != buf.saved && !buf.conflict_armed {
@@ -1473,19 +1577,8 @@ impl MeridianApp {
                     if let Some(live) = self.step_pane.buffers.get_mut(&step) {
                         live.conflict_armed = true;
                     }
-                    self.step_pane.conflict_notice = Some((step.clone(), msg.clone()));
-                    self.notifications.raise(
-                        Notification::new(
-                            NotificationId::new(STEP_SQL_BANNER),
-                            Severity::Warning,
-                            format!("{step} changed on disk"),
-                        )
-                        .body(msg),
-                    );
-                    self.canvas_holds = CanvasHolds::Step { step: step.clone() };
-                    self.protocol.doc.model.select_step(step);
-                    ctx.request_repaint();
-                    return false;
+                    failed_step = Some((step, true, msg));
+                    break;
                 }
                 match crate::operation::rewrite_sql(&runner, &dir, &step, &buf.current) {
                     Ok(_) => {
@@ -1504,8 +1597,8 @@ impl MeridianApp {
                         if let Some(live) = self.step_pane.buffers.get_mut(&step) {
                             live.conflict_armed = false;
                         }
-                        self.focus_step_with_save_error(ctx, &step, err);
-                        return false;
+                        failed_step = Some((step, false, err));
+                        break;
                     }
                 }
             } else {
@@ -1523,19 +1616,44 @@ impl MeridianApp {
                         saved_steps.push(step);
                     }
                     Err(err) => {
-                        self.focus_step_with_save_error(ctx, &step, err);
-                        return false;
+                        failed_step = Some((step, false, err));
+                        break;
                     }
                 }
             }
         }
 
+        // Always reload/invalidate steps that already landed on disk even when
+        // a later dirty buffer failed or armed a conflict.
         if !saved_steps.is_empty() {
-            self.notifications
-                .dismiss(NotificationId::new(STEP_SQL_BANNER));
             self.bump_step_values_revision();
             self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
             self.reload_manifest_after_step_sql_save(&saved_steps);
+        }
+
+        if let Some((step, is_conflict, msg)) = failed_step {
+            if is_conflict {
+                self.step_pane.conflict_notice = Some((step.clone(), msg.clone()));
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new(STEP_SQL_BANNER),
+                        Severity::Warning,
+                        format!("{step} changed on disk"),
+                    )
+                    .body(msg),
+                );
+                self.canvas_holds = CanvasHolds::Step { step: step.clone() };
+                self.protocol.doc.model.select_step(step);
+                ctx.request_repaint();
+            } else {
+                self.focus_step_with_save_error(ctx, &step, msg);
+            }
+            return false;
+        }
+
+        if !saved_steps.is_empty() {
+            self.notifications
+                .dismiss(NotificationId::new(STEP_SQL_BANNER));
             self.toasts.push(Toast::new(
                 Severity::Success,
                 if saved_steps.len() == 1 {
@@ -1661,6 +1779,9 @@ impl MeridianApp {
         );
         self.step_pane.conflict_notice.take_if(|(s, _)| s == step);
         self.step_pane.save_error.take_if(|(s, _)| s == step);
+        self.step_pane
+            .recognised_badge
+            .take_if(|(s, _, _)| s == step);
         let editor = self.step_pane.editor.entry(step.to_owned()).or_default();
         editor.last_text = disk;
         self.schedule_preview_ask(ctx, step, Duration::ZERO, None);
@@ -1688,12 +1809,13 @@ impl MeridianApp {
             .and_then(|s| self.protocol.doc.model.step_seam_kind(s));
         let is_op_step = matches!(seam_kind, Some(SeamKind::Op { .. }));
         let is_check_step = matches!(seam_kind, Some(SeamKind::Check { .. }));
+        let current_sql = buffer.as_ref().map(|b| b.current.as_str());
         let analysis = self
             .step_pane
             .last_analysis
             .as_ref()
-            .filter(|(s, _, _)| step.as_ref() == Some(s))
-            .map(|(_, _, a)| a);
+            .filter(|(s, sql, _, _)| step.as_ref() == Some(s) && current_sql == Some(sql.as_str()))
+            .map(|(_, _, _, a)| a);
         let active_cte = analysis.and_then(|a| a.active_cte.clone());
         let ctes = analysis
             .map(|a| a.ctes.iter().map(|c| c.name.clone()).collect())
@@ -1744,11 +1866,15 @@ impl MeridianApp {
             .as_ref()
             .filter(|(s, _)| step.as_ref() == Some(s))
             .map(|(_, m)| m.clone());
+        let current_preview_sql = analysis.map(|a| a.preview_sql.trim());
         let recognised_badge = self
             .step_pane
             .recognised_badge
             .as_ref()
-            .map(|(_, b)| b.clone());
+            .filter(|(s, stmt, _)| {
+                step.as_ref() == Some(s) && current_preview_sql == Some(stmt.as_str())
+            })
+            .map(|(_, _, b)| b.clone());
         let is_read_only = !self.step_sql_writable();
 
         StepPaneSnapshot {
@@ -1847,13 +1973,21 @@ impl MeridianApp {
                 Access::ReadOnly
             };
             let _ = self.ensure_step_buffer(step);
+            let current_sql = self
+                .step_pane
+                .buffers
+                .get(step)
+                .map(|b| b.current.clone())
+                .unwrap_or_default();
+            let current_cursor = self.step_pane.editor.get(step).map_or(0, |e| e.cursor_byte);
             let analysis = self
                 .step_pane
                 .last_analysis
                 .as_ref()
-                .filter(|(s, _, _)| s == step)
-                .map(|(_, _, a)| a.clone());
-            let tokens = self.step_pane.last_tokens.clone();
+                .filter(|(s, sql, _, _)| s == step && sql == &current_sql)
+                .filter(|(_, _, cur, _)| *cur == current_cursor)
+                .map(|(_, _, _, a)| a.clone());
+            let tokens = lex_sql(&current_sql);
             let schema = self.step_pane.last_schema.clone();
             let conflict_msg = self
                 .step_pane
@@ -1873,23 +2007,42 @@ impl MeridianApp {
                 .get(step)
                 .is_some_and(|b| b.path.is_some());
 
-            // Compact notice bar for two-writer conflict, save error, and Reload from disk.
-            if conflict_msg.is_some() || save_err.is_some() {
-                let notice = conflict_msg
-                    .as_deref()
-                    .or(save_err.as_deref())
-                    .unwrap_or("");
-                let tone_ink = if conflict_msg.is_some() {
-                    chrome::tone_colour(Tone::Warning, mode)
-                } else {
-                    chrome::tone_colour(Tone::Critical, mode)
-                };
-                top_ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(notice).font(ui_font()).color(tone_ink));
-                    if has_path && ui.button("Reload from disk").clicked() {
+            // Dedicated top bar above the SQL editor so "Reload from disk" and
+            // conflict/error notices never overlap editor line 1 or clip off-screen.
+            if has_path || conflict_msg.is_some() || save_err.is_some() {
+                let bar_h = control::binding(spacing::ROW_DENSE).row;
+                let avail = top_ui.available_rect_before_wrap();
+                let bar_rect =
+                    egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), bar_h));
+                let mut bar_ui = top_ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(bar_rect.shrink2(egui::vec2(spacing::SPACE_3, 0.0)))
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                bar_ui.shrink_clip_rect(bar_rect);
+                if has_path {
+                    let resp = bar_ui.button("Reload from disk");
+                    self.step_pane.drawn_reload_btn = Some(resp.rect);
+                    if resp.clicked() {
                         action.reload_step = Some(step.to_owned());
                     }
-                });
+                }
+                if let Some(notice) = conflict_msg.as_deref().or(save_err.as_deref()) {
+                    let tone_ink = if conflict_msg.is_some() {
+                        chrome::tone_colour(Tone::Warning, mode)
+                    } else {
+                        chrome::tone_colour(Tone::Critical, mode)
+                    };
+                    let remaining = bar_ui.available_rect_before_wrap();
+                    bar_ui.add_sized(
+                        egui::vec2(remaining.width().max(0.0), bar_h),
+                        egui::Label::new(
+                            egui::RichText::new(notice).font(ui_font()).color(tone_ink),
+                        )
+                        .truncate(),
+                    );
+                }
+                top_ui.advance_cursor_after_rect(bar_rect);
             }
 
             if let Some(buf) = self.step_pane.buffers.get_mut(step) {
@@ -1922,6 +2075,9 @@ impl MeridianApp {
                     buf.conflict_armed = false;
                     self.step_pane.conflict_notice.take_if(|(s, _)| s == step);
                     self.step_pane.save_error.take_if(|(s, _)| s == step);
+                    self.step_pane
+                        .recognised_badge
+                        .take_if(|(s, _, _)| s == step);
                     self.schedule_preview_ask(ui.ctx(), step, EDIT_DEBOUNCE, None);
                 } else if outcome.cursor_changed {
                     self.schedule_preview_ask(
@@ -1937,44 +2093,6 @@ impl MeridianApp {
                         .font(ui_font())
                         .color(to_color32(sem.text.muted)),
                 );
-            }
-            // Expose a subtle Reload from disk control if the backing file exists and wasn't shown above.
-            if has_path && conflict_msg.is_none() && save_err.is_none() {
-                let btn_w = 108.0;
-                let btn_h = control::HEIGHT_XS;
-                let btn_rect = egui::Rect::from_min_size(
-                    egui::pos2(
-                        top_rect.right() - btn_w - spacing::SPACE_3,
-                        top_rect.top() + spacing::SPACE_1,
-                    ),
-                    egui::vec2(btn_w, btn_h),
-                );
-                let resp = ui.interact(
-                    btn_rect,
-                    ui.id().with(("step-reload-disk", step)),
-                    egui::Sense::click(),
-                );
-                let painter = ui.painter();
-                painter.rect_filled(
-                    btn_rect,
-                    radius::CONTROL,
-                    to_color32(if resp.hovered() {
-                        sem.rows.hover_background
-                    } else {
-                        sem.surfaces.raised
-                    }),
-                );
-                painter.text(
-                    btn_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "Reload from disk",
-                    egui::FontId::proportional(typography::UI_SIZE - 1.0),
-                    to_color32(sem.text.secondary),
-                );
-                self.step_pane.drawn_reload_btn = Some(btn_rect);
-                if resp.clicked() {
-                    action.reload_step = Some(step.to_owned());
-                }
             }
         } else if is_op {
             egui::ScrollArea::vertical()
@@ -2100,7 +2218,25 @@ impl MeridianApp {
             let _ = self.reload_step_sql_from_disk(ui.ctx(), &target);
         }
         if let Some((s, out_id)) = action.select_output {
-            self.step_output_pick = Some((s, out_id));
+            let target_cursor = self
+                .protocol
+                .doc
+                .model
+                .label_of(&out_id)
+                .map(str::to_owned)
+                .and_then(|label| {
+                    self.step_pane
+                        .buffers
+                        .get(&s)
+                        .and_then(|b| find_statement_cursor_for_output(&b.current, &label))
+                });
+            self.step_output_pick = Some((s.clone(), out_id));
+            if let Some(byte) = target_cursor {
+                self.set_step_cursor_byte(ui.ctx(), &s, byte);
+            } else {
+                self.step_pane.last_valid.take_if(|v| v.step == s);
+                self.schedule_preview_ask(ui.ctx(), &s, Duration::ZERO, None);
+            }
         }
     }
 
@@ -2132,12 +2268,13 @@ impl MeridianApp {
         } else {
             StepPreviewStatus::Idle
         };
+        let current_sql = self.step_pane.buffers.get(step).map(|b| b.current.as_str());
         let analysis = self
             .step_pane
             .last_analysis
             .as_ref()
-            .filter(|(s, _, _)| s == step)
-            .map(|(_, _, a)| a.clone());
+            .filter(|(s, sql, _, _)| s == step && current_sql == Some(sql.as_str()))
+            .map(|(_, _, _, a)| a.clone());
         let active_cte = analysis.as_ref().and_then(|a| a.active_cte.clone());
         let total_rows = self
             .step_pane
@@ -2147,83 +2284,129 @@ impl MeridianApp {
             .map_or(0, |v| v.total_rows);
         let lead = status_lead_text(&status, active_cte.as_deref(), total_rows, is_check);
 
-        // Status strip with CTE chips, output tabs, and recognition badge.
+        // Status strip with bounded right-aligned recognition badge and clipped,
+        // horizontally scrollable left side so controls never collide on narrow viewports.
         ui.painter().rect_filled(
             strip_rect,
             radius::NONE,
             to_color32(sem.containers.status_bar_background),
         );
-        let mut strip_ui = ui.new_child(
+        let inner_strip = strip_rect.shrink2(egui::vec2(spacing::SPACE_3, 0.0));
+        let badge_text = {
+            let preview_sql = analysis.as_ref().map(|a| a.preview_sql.trim());
+            self.step_pane
+                .recognised_badge
+                .as_ref()
+                .filter(|(s, stmt, _)| s == step && preview_sql == Some(stmt.as_str()))
+                .map(|(_, _, b)| b.clone())
+        };
+        let mut left_max_x = inner_strip.right();
+        if let Some(badge) = badge_text.as_deref() {
+            let font = egui::FontId::proportional(typography::UI_SIZE - 1.0);
+            let max_badge_w = (inner_strip.width() * 0.4).max(0.0);
+            let badge_w = ui
+                .fonts_mut(|f| {
+                    f.layout_no_wrap(badge.to_owned(), font.clone(), to_color32(sem.text.muted))
+                        .size()
+                        .x
+                })
+                .min(max_badge_w);
+            let badge_rect = egui::Rect::from_min_max(
+                egui::pos2(
+                    (inner_strip.right() - badge_w).max(inner_strip.left()),
+                    inner_strip.top(),
+                ),
+                inner_strip.max,
+            );
+            let mut badge_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(badge_rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            badge_ui.shrink_clip_rect(badge_rect);
+            badge_ui.add(
+                egui::Label::new(
+                    egui::RichText::new(badge)
+                        .font(font)
+                        .color(to_color32(sem.text.muted)),
+                )
+                .truncate(),
+            );
+            left_max_x = (badge_rect.left() - spacing::SPACE_2).max(inner_strip.left());
+        }
+        let left_rect = egui::Rect::from_min_max(
+            inner_strip.min,
+            egui::pos2(left_max_x, inner_strip.bottom()),
+        );
+        let mut left_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(strip_rect.shrink2(egui::vec2(spacing::SPACE_3, 0.0)))
+                .max_rect(left_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        strip_ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
-        strip_ui.label(
-            egui::RichText::new(&lead)
-                .font(egui::FontId::proportional(typography::UI_SIZE - 1.0))
-                .color(to_color32(sem.text.secondary)),
-        );
+        left_ui.shrink_clip_rect(left_rect);
 
         let mut clicked_cte_byte: Option<usize> = None;
-        if let Some(a) = &analysis {
-            if !a.ctes.is_empty() {
-                for cte in &a.ctes {
-                    let selected = a.active_cte.as_deref() == Some(cte.name.as_str());
-                    let resp = strip_ui.selectable_label(selected, &cte.name);
-                    self.step_pane
-                        .drawn_cte_chips
-                        .push((cte.name.clone(), resp.rect));
-                    if resp.clicked() {
-                        clicked_cte_byte = Some(cte.body_span.start);
+        egui::ScrollArea::horizontal()
+            .id_salt(("step-strip-scroll", step))
+            .auto_shrink([false, false])
+            .show(&mut left_ui, |strip_ui| {
+                strip_ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
+                strip_ui.label(
+                    egui::RichText::new(&lead)
+                        .font(egui::FontId::proportional(typography::UI_SIZE - 1.0))
+                        .color(to_color32(sem.text.secondary)),
+                );
+
+                if let Some(a) = &analysis {
+                    if !a.ctes.is_empty() {
+                        for cte in &a.ctes {
+                            let selected = a.active_cte.as_deref() == Some(cte.name.as_str());
+                            let resp = strip_ui.selectable_label(selected, &cte.name);
+                            self.step_pane
+                                .drawn_cte_chips
+                                .push((cte.name.clone(), resp.rect));
+                            if resp.clicked() {
+                                clicked_cte_byte = Some(cte.body_span.start);
+                            }
+                        }
+                        let final_selected = a.active_cte.is_none();
+                        let resp = strip_ui.selectable_label(final_selected, "final SELECT");
+                        self.step_pane.drawn_final_chip = Some(resp.rect);
+                        if resp.clicked() {
+                            let end_byte = self
+                                .step_pane
+                                .buffers
+                                .get(step)
+                                .map_or(0, |b| b.current.len());
+                            clicked_cte_byte = Some(end_byte);
+                        }
                     }
                 }
-                let final_selected = a.active_cte.is_none();
-                let resp = strip_ui.selectable_label(final_selected, "final SELECT");
-                self.step_pane.drawn_final_chip = Some(resp.rect);
-                if resp.clicked() {
-                    let end_byte = self
-                        .step_pane
-                        .buffers
-                        .get(step)
-                        .map_or(0, |b| b.current.len());
-                    clicked_cte_byte = Some(end_byte);
+
+                // Compact multi-output tabs when a step writes more than one table.
+                let outputs = self.protocol.doc.model.step_tabular_outputs(step);
+                if outputs.len() > 1 {
+                    let active_out = self.step_active_output(step);
+                    for out_id in outputs {
+                        let label = self
+                            .protocol
+                            .doc
+                            .model
+                            .label_of(&out_id)
+                            .unwrap_or(out_id.as_str());
+                        let resp =
+                            strip_ui.selectable_label(active_out.as_ref() == Some(&out_id), label);
+                        self.step_pane
+                            .drawn_output_tabs
+                            .push((out_id.clone(), resp.rect));
+                        if resp.clicked() {
+                            action.select_output = Some((step.to_owned(), out_id));
+                        }
+                    }
                 }
-            }
-        }
+            });
         if let Some(byte) = clicked_cte_byte {
             self.set_step_cursor_byte(ui.ctx(), step, byte);
-        }
-
-        // Compact multi-output tabs when a step writes more than one table.
-        let outputs = self.protocol.doc.model.step_tabular_outputs(step);
-        if outputs.len() > 1 {
-            let active_out = self.step_active_output(step);
-            for out_id in outputs {
-                let label = self
-                    .protocol
-                    .doc
-                    .model
-                    .label_of(&out_id)
-                    .unwrap_or(out_id.as_str());
-                let resp = strip_ui.selectable_label(active_out.as_ref() == Some(&out_id), label);
-                self.step_pane
-                    .drawn_output_tabs
-                    .push((out_id.clone(), resp.rect));
-                if resp.clicked() {
-                    action.select_output = Some((step.to_owned(), out_id));
-                }
-            }
-        }
-
-        if let Some((_, badge)) = &self.step_pane.recognised_badge {
-            strip_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(badge)
-                        .font(egui::FontId::proportional(typography::UI_SIZE - 1.0))
-                        .color(to_color32(sem.text.muted)),
-                );
-            });
         }
 
         let mut content_ui = ui.new_child(
@@ -2411,5 +2594,46 @@ fn status_lead_text(
         StepPreviewStatus::InPlaceMutation(_) => "In-place mutation".to_owned(),
         StepPreviewStatus::NeedsTrust => "Needs trusting".to_owned(),
         StepPreviewStatus::Unreadable(_) => "Unreadable".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_local_file_signature_clamps_multibyte_utf8_boundary() {
+        // Place a 4-byte emoji right across byte offset start + 120 in an unclosed call.
+        let prefix = "SELECT * FROM read_csv('";
+        let pad = "a".repeat(120 - prefix.len() - 2);
+        let sql = format!("{prefix}{pad}\u{1f600}_unclosed");
+        let sig = extract_local_file_signature(&sql);
+        assert!(sig.starts_with("read_csv('"));
+        assert!(std::str::from_utf8(sig.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn missing_upstream_producers_reports_absent_tables_even_when_db_exists() {
+        let upstream = vec![
+            ("raw_a".to_owned(), "load_a".to_owned()),
+            ("raw_b".to_owned(), "load_b".to_owned()),
+            ("raw_b_extra".to_owned(), "load_b".to_owned()),
+        ];
+        let mut loaded = BTreeSet::new();
+        loaded.insert("raw_a".to_owned());
+        assert_eq!(
+            missing_upstream_producers(&upstream, &loaded),
+            vec!["load_b".to_owned()]
+        );
+    }
+
+    #[test]
+    fn find_statement_cursor_for_output_locates_matching_create_table() {
+        let sql = "CREATE OR REPLACE TABLE alpha AS SELECT 1 AS a;\n\
+                   CREATE OR REPLACE TABLE beta AS SELECT 2 AS b;";
+        let alpha_pos = find_statement_cursor_for_output(sql, "alpha").expect("alpha pos");
+        let beta_pos = find_statement_cursor_for_output(sql, "beta").expect("beta pos");
+        assert!(alpha_pos < beta_pos);
+        assert!(sql[beta_pos..].starts_with("beta"));
     }
 }
