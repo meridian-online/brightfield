@@ -1066,7 +1066,6 @@ impl MeridianApp {
                     });
                 self.protocol.doc.open(inputs);
                 self.restore_step_pick_after_open();
-                self.reconcile_canvas_holds();
                 self.refresh_clean_step_buffers();
                 if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
                     model.invalidate_spine();
