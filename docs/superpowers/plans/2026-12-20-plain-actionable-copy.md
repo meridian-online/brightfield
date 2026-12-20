@@ -358,7 +358,7 @@ cargo xtask ci --step comment-citations
 - Consumes: `docs/copy-standard.md`
 - Produces:
   - `pub(crate) fn window::run::summarise_run_failure(log: &str, run_log_key: Option<&str>) -> String`: the failed step's line when the log names one, then the line that says what went wrong, capped at 2 lines and ~240 chars so a long run log never covers the right rail. With `Some(key)` it appends `"\nOpen the Run log ({key}) for full details."`, where `key` is the `toggle-console` keystroke the window reads off the registry at boot (`window.rs`, near line 1093); `window/run.rs` passes it and `window/model_pane.rs` passes `None`.
-  - One rule picks the line that says what went wrong, for the banner and for every caller of `first_error_line` (`model_pane.rs:894`, `node_preview.rs:443`, `preview_run.rs:253`), so one failed run never quotes two different errors. Read the run logs arc writes (the fixtures the shell tests use) to choose between the first and the last line that mentions an error, apply the choice in `first_error_line` itself, and say the rule in its doc comment.
+  - One rule picks the line that says what went wrong, for the banner and for every caller of `first_error_line` (`model_pane.rs:894`, `node_preview.rs:443`, `preview_run.rs:253`), so one failed run never quotes two different errors. The rule must not pick a line where "error" appears only inside an identifier such as a step named `error_rates`: read the run logs arc writes (the fixtures the shell tests use) and choose, for example, the last matching line or a line that carries `Error:`. Apply the choice in `first_error_line` itself, say the rule in its doc comment, and keep the test's assertion fixed on the real error.
 
 - [ ] **Step 1: Write failing unit tests for `summarise_run_failure` (Review Focus 4)**
 
@@ -370,8 +370,8 @@ fn summarise_run_failure_quotes_the_shared_error_line_and_adds_the_run_log_hint_
     for i in 1..=35 {
         log.push_str(&format!("step load_{i}: ok\n"));
     }
-    // An earlier line that mentions an error, so the test pins the chosen rule (adapt the
-    // asserted line if the rule is first-match).
+    // An earlier line where "error" is only part of a step's name. The banner must never
+    // quote it: whatever the rule, it picks the line that says what went wrong.
     log.insert_str(0, "step error_rates: ok\n");
     log.push_str("step build_sales: failed\nError: Binder Error: column \"rev\" not found\n");
 
