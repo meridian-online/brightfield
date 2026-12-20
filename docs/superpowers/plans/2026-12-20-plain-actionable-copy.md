@@ -27,7 +27,7 @@
 - **Multi-plot chart naming precedence (Task 2):** A 3-plot dashboard mixing a `title:` plot, a `name:` plot, and an unnamed plot must label them `"Revenue"`, `"units"`, and `"Chart 3"` (never `"root/vconcat[2]"`), while a single unnamed plot resolves to `None` (`"This chart"`).
 - **Mixed advisory diagnostics and typed repeated-colours detection (Task 3):** A spec emitting both an unused setting and `ColoursRepeat` must raise a `"Notes about ..."` (or `"2 notes about ..."`) banner rather than `"2 settings ... were not used"`, and `LoadDiagnostics::colours_repeat()` must still return the repeated-colours sentence without relying on a brittle prose substring.
 - **Managed-edition covered-folder permissions vs unpermitted folder and stderr contract (Task 4):** An OS permission failure on an already-permitted folder must tell the explorer to check permissions without saying `"Allow access"`, while stderr still emits verbatim `"refused access: <path>"`.
-- **Long multi-line run-failure log with key error near the end in `window/run.rs` vs `window/model_pane.rs` (Task 6):** A 40-line failure log whose real error sits near the end must produce a concise ~2-line banner mentioning that error (not overflowing the window), appending `"Open the Run log ({key}) for full details."` in `window/run.rs`, with `{key}` the platform's `toggle-console` keystroke as the registry prints it (`⌘J` on macOS), and omitting any mention of the Run log in `window/model_pane.rs`.
+- **Long multi-line run-failure log with key error near the end in `window/run.rs` vs `window/model_pane.rs` (Task 6):** A 40-line failure log whose real error sits near the end, after an earlier line that merely contains the word error, must produce a concise ~2-line banner quoting the line the one shared rule picks (not overflowing the window), appending `"Open the Run log ({key}) for full details."` in `window/run.rs`, with `{key}` the platform's `toggle-console` keystroke as the registry prints it (`⌘J` on macOS), and omitting any mention of the Run log in `window/model_pane.rs`.
 - **Panel `NoteBand` overflow line and single-plot `ParseError::PlotFrame` (Tasks 2 and 5):** `NoteBand::of`'s overflow line always counts at least two hidden notes (`more = notes.len() - (max - 1)` with `notes.len() > max`), so it needs no singular form, only the reworded line `"…and {more} more notes about this chart: hover to read all"`; an unframed single-plot spec must format `ParseError::PlotFrame` with `"This chart"` instead of `"plot \`root\`"`.
 - **A plot's own unread key vs one set under `plotDefaults:` (Task 2):** on a single unnamed chart the chart label is absent, and `ParseWarning::UnreadAxisAttribute { plot: None }` already means the key was set under `plotDefaults:`. The two must stay different cases in the type and in the words.
 
@@ -357,27 +357,30 @@ cargo xtask ci --step comment-citations
 **Interfaces:**
 - Consumes: `docs/copy-standard.md`
 - Produces:
-  - `pub(crate) fn window::run::summarise_run_failure(log: &str, include_run_log_hint: bool) -> String`: builds on the existing `first_error_line` (same file), so the banner, the model pane's failure line (`model_pane.rs:894`), `node_preview.rs:443` and `preview_run.rs:253` all quote the same error for one failed run. It returns that line, preceded by the failed step's line when the log names one, capped at 2 lines and ~240 chars so a long run log never covers the right rail, and appends `"\nOpen the Run log ({key}) for full details."` ONLY when `include_run_log_hint` is `true`. `{key}` is the `toggle-console` keystroke the window already reads off the registry at boot (`window.rs`, near line 1093), so the hint is right on Linux and Windows too; the function takes that token as an argument (`summarise_run_failure(log, Some(key))` / `(log, None)` is an acceptable shape) rather than hard-coding `⌘J`. No call site of `first_error_line` changes.
+  - `pub(crate) fn window::run::summarise_run_failure(log: &str, run_log_key: Option<&str>) -> String`: the failed step's line when the log names one, then the line that says what went wrong, capped at 2 lines and ~240 chars so a long run log never covers the right rail. With `Some(key)` it appends `"\nOpen the Run log ({key}) for full details."`, where `key` is the `toggle-console` keystroke the window reads off the registry at boot (`window.rs`, near line 1093); `window/run.rs` passes it and `window/model_pane.rs` passes `None`.
+  - One rule picks the line that says what went wrong, for the banner and for every caller of `first_error_line` (`model_pane.rs:894`, `node_preview.rs:443`, `preview_run.rs:253`), so one failed run never quotes two different errors. Read the run logs arc writes (the fixtures the shell tests use) to choose between the first and the last line that mentions an error, apply the choice in `first_error_line` itself, and say the rule in its doc comment.
 
 - [ ] **Step 1: Write failing unit tests for `summarise_run_failure` (Review Focus 4)**
 
 In `crates/brightfield-shell/src/window/run.rs` unit tests, add:
 ```rust
 #[test]
-fn summarise_run_failure_prefers_tail_error_and_respects_run_log_hint_flag() {
+fn summarise_run_failure_quotes_the_shared_error_line_and_adds_the_run_log_hint_only_with_a_key() {
     let mut log = String::new();
     for i in 1..=35 {
         log.push_str(&format!("step load_{i}: ok\n"));
     }
+    // An earlier line that mentions an error, so the test pins the chosen rule (adapt the
+    // asserted line if the rule is first-match).
+    log.insert_str(0, "step error_rates: ok\n");
     log.push_str("step build_sales: failed\nError: Binder Error: column \"rev\" not found\n");
 
-    // Adapt the call to the hint argument's final shape (the keystroke token, not a bool).
-    let with_hint = summarise_run_failure(&log, true);
+    let with_hint = summarise_run_failure(&log, Some("⌘J"));
     assert!(with_hint.contains("column \"rev\" not found"));
-    assert!(with_hint.contains("Open the Run log (") && with_hint.contains(") for full details."));
+    assert!(with_hint.contains("Open the Run log (⌘J) for full details."));
     assert!(with_hint.lines().count() <= 3);
 
-    let without_hint = summarise_run_failure(&log, false);
+    let without_hint = summarise_run_failure(&log, None);
     assert!(without_hint.contains("column \"rev\" not found"));
     assert!(!without_hint.contains("Run log"));
     assert!(without_hint.lines().count() <= 2);
@@ -386,12 +389,12 @@ fn summarise_run_failure_prefers_tail_error_and_respects_run_log_hint_flag() {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo nextest run -p brightfield-shell --lib summarise_run_failure_prefers_tail_error_and_respects_run_log_hint_flag`
+Run: `cargo nextest run -p brightfield-shell --lib summarise_run_failure_quotes_the_shared_error_line_and_adds_the_run_log_hint_only_with_a_key`
 Expected: FAIL (`summarise_run_failure` not defined).
 
 - [ ] **Step 3: Implement `summarise_run_failure` and sweep operational banners**
 
-- Implement `summarise_run_failure` in `window/run.rs`, wiring `include_run_log_hint = true` in `window/run.rs:818,869` and `include_run_log_hint = false` in `window/model_pane.rs:908`.
+- Implement `summarise_run_failure` in `window/run.rs`, passing the `toggle-console` key in `window/run.rs:818,869` and `None` in `window/model_pane.rs:908`.
 - Apply Spec Section 6 across all listed `window/*.rs` files and `own_files.rs` / `run.rs` / `assets.rs`: replace `"runner"` leaks, `"Could not read arcform.yaml"`, `"The YAML editor's buffer"`, `"with something to see to"`, `"Only the file's load is shown"`, `"The rest of the drop was not added"`, `"This statement was not kept"`, and lowercase banner bodies. Leave already-clean banners (`closing.rs` wait/quit, `asset_gate.rs`, `apply.rs`) intact.
 
 - [ ] **Step 4: Update affected operational banner tests and run suites**
