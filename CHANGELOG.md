@@ -8,20 +8,46 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
-- A brush's bounds read in the digits one pixel tells apart, cut outward on a sweep so the clause still covers the ink, and to the nearest digit on a move so a moved brush keeps its width. A map brush names no latitude past ±90° or longitude outside -180° to 360°.
-- The status band shortens its widest left-end line with an ellipsis, so a brush's condition no longer runs into the row count.
-- While a chart's selection narrows the grid's rows, the grid's foot band offers `Clear selection` beside the count, so a brush can be cleared from the full-width grid.
+## [0.1.10] - 2026-12-20
+
+### Added
+
+- Mac App Store edition (`online.meridian.brightfield`) built for App Sandbox with folder grants (deferred until Save or New Protocol on first open), statically compiled DuckDB extensions (`excel`, `sqlite`, `httpfs`, `ducklake`, `spatial`, and `finetype`), and plain-text Brightfield Studio guidance when a Protocol uses a step outside what the Store edition can run.
+- Opt-in usage telemetry: off until you choose **Send usage** on the front door or in Preferences (`⌘,`), backed by a random per-install ID, a local transparency log, and managed-preference opt-out.
+- Stage ribbon (`Connect`, `Shape`, `Model`, `Publish`, and a contextual tab) that collapses to its tabs, shows keycap hints while holding `⌥`, and pairs with a bottom Console (`⌘J`) with live run logs and Problems, vertical open places above the spine, `⌘P` quick switcher, and an always-present status band.
+- The right rail has two tabs, `Columns (N)` and `Inspector`. Columns lists every column of the table in the grid: its type, a small picture of its values, a summary and the share of rows not valid, filtered by name or type, sorted by source order, name, valid share or distinct count, with one example value per column on `Examples`, and click-to-filter column cards (histogram, rug, quartile ladder and statistics for numbers, histogram and quantiles for dates, exact top-value counts for text, and off-thread `auto`/`linear`/`log`/`symlog` re-binning). Inspector describes the selected column (including format overrides), chart reads and parameters (leaving chart encodings on the chart shelf), step values, or table checks and measures.
+- Window operation forms across arc's catalogue (hide, rename, derive, derive-by-example, fill nulls, cast, filter, sort, limit, remove duplicates, summarise, join, append, reshape, correlate, SQL checks, acquire, JSON/NDJSON/columnar/XML sources, tokenise-text, and DDL), schema-driven operator forms with live validation, and in-place Edit step from the Step section or spine row menu.
+- Direct Model-view join creation with collapsible join quality profiles and inline key cleaning.
+- First-class chart nodes with a suggestion four-square on New chart, mark switching and multi-table mark layering on the shelf, adding saved charts to a dashboard, composition-time chart quality checks (zero-baseline and red-green palette), point maps over bundled country boundaries with named dense regions, interactive choropleths, and direct opening of authored `dashboards/` and `charts/` YAML files.
+- Bound Markdown reports with live Typst preview in the window, offline PDF export on the Publish tab, and packaging in shared Protocol archives.
+- Share menu beside Run to save a portable Protocol archive (carrying its last run's results and optional small sources) and export any table's rows as CSV or an Excel workbook (`.xlsx`).
+- Hand-written Protocols open through arc's reading with standard marks on steps outside the open standard, and once trusted can be run and extended from the window.
+- Downloaded asset packs manager with confirmation before large downloads, title-band progress and Cancel, and sandbox-safe storage inside the Store container.
+- macOS Keychain secret store with explicit Protocol bindings and stdin run injection.
+- Automatic macOS Dark Mode support and an Appearance setting in Preferences (`⌘,`).
+
+### Changed
+
 - On macOS the window's title bar gives way to Brightfield's own title band: the close, minimise and zoom buttons sit at its left, the band moves the window when dragged and zooms it on a double-click, and the open Protocol's Name and Location fields move up into it from the locator band.
 - The macOS download and Homebrew cask take their own bundle identifier, `online.meridian.brightfield.direct`, so Finder's Open With lists them apart from the Mac App Store edition, which keeps `online.meridian.brightfield`. After upgrading, macOS asks again for access to the folders Brightfield reads, and the default app for CSV, Parquet and DuckDB files is chosen again, from Preferences (`⌘,`). Recents, trusted Protocols and window layout are kept.
-- A data file's grid lives on the canvas beside its chart, shown and hidden by Split (⌘\). The ledger rail no longer has a Rows panel, and ⌘J, which moved the grid into it, is free.
-- A live standalone chart spec opened with no Protocol behind it (such as `examples/scatter.yaml`) stays one pane on open and toggles its live rows grid beside the chart on Split (⌘\), including from the command palette.
-- The right rail has two tabs, `Columns (N)` and `Inspector`. Columns lists every column of the table in the grid: its type, a small picture of its values, a summary and the share of rows not valid, filtered by name or type, sorted by source order, name, valid share or distinct count, and with one example value per column on `Examples`. A click on a row opens a card under it with a histogram, rug, quartile ladder and statistics for a number, a histogram and quantiles for a date, or the top values with exact counts for text, and selects the column. A numeric card draws on `auto`, `linear`, `log` or `symlog`, binning the column again in that scale off the window's thread, a model's table or join opened in the grid included. The rail opens on Columns over a grid and on Inspector over a chart, a dashboard or the graph, and an operation form borrows Inspector and gives the tab back.
-- The grid draws its rows alone. Its `rows · list · charts` and scale switches, the column list beside the rows on a wide pane, the column list and `x` and `colour` chips under the spine, and the inspector's Fields and Encoding sections are gone; their columns are in the Columns tab, and a chart's encoding is on the shelf. A saved layout that opened on the list or charts opens on rows.
-- A `where` over a model's table or join opened in the grid narrows the header band to the rows it keeps, as it does over any table, where it was left on whole-table figures before.
-- The dashboard generated behind an opened table composes its hero chart alone, since nothing draws its other tiles. A dashboard picked from New chart's suggestions draws its whole page, hero and tiles, as it does once saved and opened again.
-- Brushing a column from the column lists is not available for now: a column is brushed on a chart, and `Keep as filter` keeps that brush as the grid's `where`.
-- A brush commits what its ink covers, so a filter never takes rows the reader cannot see. A brush moved against a plot's edge and released narrows there, and a drag that leaves no width on a swept axis commits nothing, a sweep made wholly in a plot's margin and a level drag on a two-axis brush included.
-- A chart error's banner says the engine's first line, and how many more marks did not run, with the whole error in the log.
+- A data file's grid lives on the canvas beside its chart, shown and hidden by Split (`⌘\`). The ledger rail no longer has a Rows panel, and `⌘J` opens the console.
+- A live standalone chart spec opened with no Protocol behind it (such as `examples/scatter.yaml`) stays one pane on open and toggles its live rows grid beside the chart on Split (`⌘\`), including from the command palette.
+- The grid draws its rows alone: its `rows · list · charts` and scale switches, the column list beside the rows on a wide pane, the column list and `x` and `colour` chips under the spine, and the inspector's Fields and Encoding sections are replaced by the Columns tab and chart shelf. A saved layout that opened on list or charts opens on rows.
+- The dashboard generated behind an opened table composes its hero chart alone, while a dashboard picked from New chart's suggestions draws its whole page (hero and tiles).
+- Single-file opens default to a calm Grid, thin spine, and collapsed ribbon and console; the default-app prompt waits until after the first file open.
+- A brush's bounds read in the digits one pixel tells apart (cut outward on a sweep and rounded on a move, clamped to valid map latitudes and longitudes) and commit only what the ink covers; while a chart selection narrows the grid, the grid's foot band offers `Clear selection` beside the row count, and the status band shortens its widest left-end line with an ellipsis. Brushing a column from the column lists is not available for now (`Keep as filter` keeps a chart brush as the grid's `where`).
+- A chart error's banner says the engine's first line and how many more marks did not run, with the full error in the log.
+- Upgraded DuckDB to `2.0.1` and FineType to `v0.6.69`.
+- Opening saved Protocols, new data files, and grid scroll windows runs on background workers so the window stays responsive.
+- Command palette ranks operations by arc's matcher, matches other tools' vocabulary, and keeps per-command frecency between sessions.
+
+### Fixed
+
+- A `where` over a model's table or join opened in the grid narrows the header band to the rows it keeps, as it does over any table.
+- Dropping a file onto the Mac App Store window opens folder-grant and Protocols-folder pickers as sheets instead of aborting.
+- A Protocol with an unreadable step file opens over its last run's tables and names the refused file, and a Protocol whose source folder was deleted reports the missing file instead of prompting for a folder grant.
+- Intel macOS builds refuse to run under Rosetta on Apple Silicon and point to the Apple Silicon build.
+- macOS menu items no longer hijack open-place and window shortcuts, and opening a data file inside another Protocol's folder announces which Protocol opened.
 
 ## [0.1.9] - 2026-11-21
 

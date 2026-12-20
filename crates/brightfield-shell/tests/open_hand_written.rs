@@ -1798,10 +1798,7 @@ fn a_protocol_beyond_the_edition_does_not_ask_for_trust() {
     );
     match win.app.availability_of("filter-rows-at-cursor") {
         Some(brightfield_keys::Availability::Missing(why)) => {
-            assert!(
-                why.ends_with("needs the full edition of Brightfield."),
-                "{why}"
-            );
+            assert!(why.ends_with("needs Brightfield Studio."), "{why}");
             assert!(!why.contains("trust"), "{why}");
         }
         other => panic!("filter must be greyed: {other:?}"),

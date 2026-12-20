@@ -215,7 +215,7 @@ impl Need {
             Need::Selected(Selected::GridColumn) => {
                 "{command} needs a column: put the grid's cursor on one, or start from its header."
             }
-            Need::Grant(Grant::FullEdition) => "{command} needs the full edition of Brightfield.",
+            Need::Grant(Grant::FullEdition) => "{command} needs Brightfield Studio.",
             Need::Condition(Condition::SelectionHeld) => {
                 "{command} needs a selection on the chart."
             }
@@ -663,7 +663,7 @@ mod tests {
         let granted = needing(Need::Grant(Grant::FullEdition));
         assert_eq!(
             availability(&granted, &Situation::default()),
-            Availability::Missing("Map needs the full edition of Brightfield.".into())
+            Availability::Missing("Map needs Brightfield Studio.".into())
         );
         let full = Situation {
             grants: vec![Grant::FullEdition],
