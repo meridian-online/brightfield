@@ -17,6 +17,7 @@ pub mod preview;
 pub mod profile;
 pub mod semantic;
 pub mod sources;
+pub mod sql_ast;
 
 mod execute;
 mod load;
@@ -67,6 +68,11 @@ pub use profile::{
 };
 pub use rows::{CellLiteral, DistinctValues, RegionReader, RowsView, Unmatched, UNMATCHED_BLANK};
 pub use semantic::{SemanticType, TypeSource, ValueCheck};
+pub use sql_ast::{
+    analyse_cursor, complete_sql, complete_sql_for_cursor, complete_sql_in_context, lex_sql,
+    split_statements, CompletionKind, CompletionScope, CteSpan, CursorAnalysis, SqlCompletionItem,
+    SqlToken, SqlTokenKind,
+};
 pub use sql_gate::{
     condition_statement_count, order_statement_count, plain_select, read_only_statement,
     statement_reading, PlainSelect, StatementReading,
