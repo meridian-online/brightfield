@@ -1003,11 +1003,22 @@ fn draw_filter_bar(
             words.width(),
             paint(palette.secondary),
         );
+        let cut = galley.elided;
         painter.galley(
             egui::pos2(words.left(), words.center().y - galley.size().y / 2.0),
             galley,
             paint(palette.secondary),
         );
+        // Words cut short are whole on hover, as a row's name is.
+        let hit = words.intersect(ui.clip_rect());
+        if cut && hit.width() > 0.0 && hit.height() > 0.0 {
+            ui.interact(
+                hit,
+                egui::Id::new("column-explorer-filter-bar-said"),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(&said);
+        }
     }
     if bar_button(
         ui,
@@ -1611,6 +1622,84 @@ mod tests {
         assert!(drawn.rebins_wanted.is_empty(), "linear needs no re-binning");
     }
 
+    /// **A filtered column whose card is only words keeps a way to let its own
+    /// filter go**: the other conditions leave it no values to click off, so
+    /// the line under the words clears that column's filter alone.
+    #[test]
+    fn a_card_of_words_lets_its_columns_filter_go() {
+        let profiles = vec![
+            bare("gone", "VARCHAR", 0, 100, 0),
+            numeric("price", 1.0, 9.0),
+        ];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("gone".to_owned());
+        let plain = bench.settle(&cols, &mut state, Vec::new());
+        assert_eq!(card(&plain, "gone").filter_note, None);
+        let plain_height = card(&plain, "gone").rect.height();
+
+        bench
+            .filter
+            .borrow_mut()
+            .toggle_value("gone", Some("a".to_owned()));
+        let held = bench.settle(&cols, &mut state, Vec::new());
+        let noted = card(&held, "gone");
+        assert_eq!(
+            noted.filter_note.as_deref(),
+            Some(crate::explorer_filter::CLEAR_COLUMN_FILTER)
+        );
+        assert!(
+            noted.rect.height() > plain_height,
+            "the line has its own row"
+        );
+        let at = held
+            .controls
+            .iter()
+            .find(|control| control.name == "Stop filtering by gone")
+            .expect("the line is a control")
+            .rect
+            .center();
+        let clicked = bench.frame(&cols, &mut state, click(at));
+        assert_eq!(
+            clicked.action,
+            Some(ExplorerAction::ClearColumnFilter("gone".to_owned()))
+        );
+    }
+
+    /// **A held range the picture does not reach paints no brush**, and one
+    /// it does reach is painted inside the plot.
+    #[test]
+    fn a_range_outside_the_picture_paints_no_brush() {
+        let profiles = vec![numeric("price", 0.0, 1000.0)];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("price".to_owned());
+        state.scale.insert("price".to_owned(), GridScale::Linear);
+        let brush_of = |lo: f64, hi: f64, state: &mut ColumnExplorerState| {
+            bench.filter.borrow_mut().set_range(
+                "price",
+                crate::explorer_filter::numeric_range("price", lo, hi, false),
+            );
+            let drawn = bench.settle(&cols, state, Vec::new());
+            let CardParts::Numeric(n) = &card(&drawn, "price").parts else {
+                panic!("numeric");
+            };
+            (n.brush, n.histogram)
+        };
+        assert_eq!(brush_of(5000.0, 6000.0, &mut state).0, None);
+        assert_eq!(brush_of(-90.0, -10.0, &mut state).0, None);
+        let (inside, plot) = brush_of(250.0, 500.0, &mut state);
+        let inside = inside.expect("a brush");
+        assert!(inside.left() >= plot.left() && inside.right() <= plot.right());
+        assert!((inside.width() - plot.width() / 4.0).abs() < 1.5);
+        // A range that ends at the picture's right edge stays inside it.
+        let (edge, plot) = brush_of(1000.0, 2000.0, &mut state);
+        let edge = edge.expect("a brush at the edge");
+        assert!(edge.right() <= plot.right() + 0.01 && edge.width() >= 1.0);
+    }
+
     /// **A picture of one value offers no brush**: its plot names no control
     /// to drag across, where a picture with a range names one.
     #[test]
@@ -2062,14 +2151,24 @@ mod tests {
         for p in &profiles {
             state.open.insert(p.name.clone());
         }
+        // With several columns filtered the filter bar is drawn too, its
+        // words giving way to its two controls.
+        for column in ["country", "balance", "price"] {
+            bench
+                .filter
+                .borrow_mut()
+                .toggle_value(column, Some("a".to_owned()));
+        }
         let drawn = bench.settle(&cols, &mut state, Vec::new());
 
         let mut header: Vec<egui::Rect> = drawn.sort_words.iter().map(|(_, r)| *r).collect();
         header.extend(drawn.filter_rect);
         header.extend(drawn.examples_switch);
+        let bar = drawn.filter_bar.as_ref().expect("the filter bar");
+        header.extend([bar.keep, bar.clear]);
         assert_eq!(
             header.len(),
-            SORT_FIELDS.len() + 2,
+            SORT_FIELDS.len() + 4,
             "every header control drew"
         );
         for (i, a) in header.iter().enumerate() {

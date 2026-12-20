@@ -10,7 +10,9 @@ use meridian_design::colour::Rgba;
 use meridian_design::{control, spacing};
 
 use crate::column_header::{column_header_frame, thousands, GridDensity};
-use crate::explorer_filter::{numeric_range, temporal_range, RangeFilter, RUN_TO_BRUSH};
+use crate::explorer_filter::{
+    numeric_range, temporal_range, RangeFilter, CLEAR_COLUMN_FILTER, RUN_TO_BRUSH,
+};
 use crate::grid_scale::GridScale;
 use crate::receipt::{receipt_lines, share_text};
 use crate::text_ink;
@@ -376,10 +378,27 @@ fn category_rows(column: &ExplorerColumn<'_>, filter: &ExplorerFilter<'_>) -> Ve
     rows
 }
 
-/// Whether `column`'s card carries the line saying its step must run before
-/// its values take a click.
-fn has_filter_note(column: &ExplorerColumn<'_>, filter: &ExplorerFilter<'_>) -> bool {
-    filter.refusal == Some(RUN_TO_BRUSH) && !matches!(body_of(column), Body::Words(_))
+/// What a card's line under its body says of the filter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilterNote {
+    /// The step must run before the card's values take a click.
+    RunToBrush,
+    /// The column holds a filter its card has no value or histogram left to
+    /// let go of, the other conditions leaving it no rows or only nulls: the
+    /// line itself lets it go.
+    Clear,
+}
+
+/// The line under `column`'s card, when it carries one.
+fn filter_note(column: &ExplorerColumn<'_>, filter: &ExplorerFilter<'_>) -> Option<FilterNote> {
+    let words = matches!(body_of(column), Body::Words(_));
+    if filter.refusal == Some(RUN_TO_BRUSH) && !words {
+        Some(FilterNote::RunToBrush)
+    } else if words && filter.refusal.is_none() && filter.filters(column.name()) {
+        Some(FilterNote::Clear)
+    } else {
+        None
+    }
 }
 
 /// How tall `column`'s card is at `width`, from arithmetic alone.
@@ -411,7 +430,7 @@ pub(super) fn height(column: &ExplorerColumn<'_>, width: f32, filter: &ExplorerF
         Body::Categorical => category_rows(column, filter).len() as f32 * VALUE_HEIGHT,
         Body::Words(_) => LINE,
     };
-    let note = if has_filter_note(column, filter) {
+    let note = if filter_note(column, filter).is_some() {
         NOTE_HEIGHT
     } else {
         0.0
@@ -437,8 +456,8 @@ pub(super) fn draw_card(
         [rect.left_bottom(), rect.right_bottom()],
         egui::Stroke::new(control::HAIRLINE, paint(palette.hairline)),
     );
-    let noted = has_filter_note(column, &input.filter);
-    let note_h = if noted { NOTE_HEIGHT } else { 0.0 };
+    let noted = filter_note(column, &input.filter);
+    let note_h = if noted.is_some() { NOTE_HEIGHT } else { 0.0 };
     let body = egui::Rect::from_min_max(
         egui::pos2(rect.left() + INSET_X, header_rect.bottom() + BODY_GAP),
         egui::pos2(rect.right() - INSET_X, rect.bottom() - BOTTOM - note_h),
@@ -486,24 +505,49 @@ pub(super) fn draw_card(
             CardParts::Words(words)
         }
     };
-    let filter_note = noted.then(|| {
+    let filter_note = noted.map(|note| {
         let row = egui::Rect::from_min_size(
             egui::pos2(body.left(), body.bottom()),
             egui::vec2(body.width(), NOTE_HEIGHT),
         );
-        let galley = text_ink::fit(
-            &painter,
-            RUN_TO_BRUSH,
-            figure_font(),
-            row.width(),
-            paint(palette.secondary),
-        );
+        let (said, ink) = match note {
+            FilterNote::RunToBrush => (RUN_TO_BRUSH, palette.secondary),
+            FilterNote::Clear => (CLEAR_COLUMN_FILTER, palette.primary),
+        };
+        let hit = row.intersect(clip);
+        if note == FilterNote::Clear && hit.width() > 0.0 && hit.height() > 0.0 {
+            let name = format!("Stop filtering by {}", column.name());
+            let response = ui
+                .interact(
+                    hit,
+                    egui::Id::new(("column-explorer-clear-column", column.name())),
+                    egui::Sense::click(),
+                )
+                .on_hover_text(name.clone());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.clone())
+            });
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if response.hovered() || response.has_focus() {
+                painter.rect_filled(row, 0.0, paint(palette.hover));
+            }
+            meridian_egui::widgets::focus_ring_for(ui, &response);
+            if response.clicked() {
+                drawn.action = Some(ExplorerAction::ClearColumnFilter(column.name().to_owned()));
+            }
+            drawn
+                .controls
+                .push(chrome::NamedControl::labelled(hit, name));
+        }
+        let galley = text_ink::fit(&painter, said, figure_font(), row.width(), paint(ink));
         painter.galley(
             egui::pos2(row.left(), row.center().y - galley.size().y / 2.0),
             galley,
-            paint(palette.secondary),
+            paint(ink),
         );
-        RUN_TO_BRUSH.to_owned()
+        said.to_owned()
     });
     CardDrawn {
         column: column.name().to_owned(),
@@ -768,12 +812,20 @@ fn paint_brush(
     from: f64,
     to: f64,
     palette: &Palette,
-) -> egui::Rect {
+) -> Option<egui::Rect> {
+    // A range that lies wholly to one side of the picture covers none of
+    // its bins, so nothing is painted for it.
+    let (lo, hi) = (from.min(to), from.max(to));
+    if hi < 0.0 || lo > 1.0 || lo.is_nan() || hi.is_nan() {
+        return None;
+    }
     #[allow(clippy::cast_possible_truncation)]
     let x = |t: f64| plot.left() + plot.width() * t.clamp(0.0, 1.0) as f32;
+    // At least a point wide, and inside the plot at its right edge.
+    let left = x(lo).min(plot.right() - 1.0).max(plot.left());
     let band = egui::Rect::from_min_max(
-        egui::pos2(x(from.min(to)), plot.top()),
-        egui::pos2(x(from.max(to)).max(x(from.min(to)) + 1.0), plot.bottom()),
+        egui::pos2(left, plot.top()),
+        egui::pos2(x(hi).max(left + 1.0), plot.bottom()),
     );
     painter.rect_filled(band, 0.0, paint(palette.filter_wash));
     for edge in [band.left(), band.right()] {
@@ -785,7 +837,7 @@ fn paint_brush(
             egui::Stroke::new(1.0, paint(palette.filter_bar)),
         );
     }
-    band
+    Some(band)
 }
 
 /// How far under a `log` picture's first edge a range starts, as a share of
@@ -983,16 +1035,28 @@ fn draw_numeric(
     // zero on a `log` picture, covers none of the bins drawn: no brush is
     // painted. One that only starts below the scale is painted from its
     // left edge.
-    let brush = held.as_ref().and_then(|range| {
-        let hi = mapper.t(range.hi)?;
-        Some(paint_brush(
-            &painter,
-            plot,
-            mapper.t(range.lo).unwrap_or(0.0),
-            hi,
-            &palette,
-        ))
+    // The values the picture spans; a range wholly to one side of them
+    // covers none of its bins.
+    let (shown_lo, shown_hi) = rebin.map_or((moments.min, moments.max), |r| {
+        (
+            r.edges[0].min(moments.min),
+            r.edges[DISPLAY_BINS].max(moments.max),
+        )
     });
+    let reaches = |range: &RangeFilter| range.hi >= shown_lo && range.lo <= shown_hi;
+    let brush = held
+        .as_ref()
+        .filter(|range| ranged && reaches(range))
+        .and_then(|range| {
+            let hi = mapper.t(range.hi)?;
+            paint_brush(
+                &painter,
+                plot,
+                mapper.t(range.lo).unwrap_or(0.0),
+                hi,
+                &palette,
+            )
+        });
     let bars = step_histogram(
         &painter,
         plot,
@@ -1450,7 +1514,7 @@ fn draw_temporal(
         let t = |us: f64| (us - d.min_us as f64) / span as f64;
         brush = held
             .as_ref()
-            .map(|range| paint_brush(painter, plot, t(range.lo), t(range.hi), palette));
+            .and_then(|range| paint_brush(painter, plot, t(range.lo), t(range.hi), palette));
     } else if held.is_some() {
         // A picture with no span has nothing to drag across, but a range it
         // still holds from before takes the click that lets it go.

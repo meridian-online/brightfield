@@ -33,6 +33,10 @@ pub const STATEMENT_NOT_FILTERED: &str = "Close the statement to filter by a col
 /// selection can narrow.
 pub const ROWS_NOT_FILTERED: &str = "These rows cannot be filtered from here";
 
+/// What a card of words says under them while its column still holds a
+/// filter: a click on it lets the column's filter go.
+pub const CLEAR_COLUMN_FILTER: &str = "Clear this column's filter";
+
 /// What `Keep as filter` says on hover while the grid's `where` is a recorded
 /// step and so takes no more.
 pub const WHERE_ALREADY_RECORDED: &str = "The grid's where is already recorded as a step";
