@@ -995,7 +995,7 @@ impl ProtocolModel {
             .is_some_and(|list| list.open_on_row(row))
     }
 
-    /// Close the shelf cell's list of columns under the spine.
+    /// Close the shelf cell's list of columns.
     pub fn close_column_list(&mut self) {
         self.column_list = None;
         self.list_reports.clear();

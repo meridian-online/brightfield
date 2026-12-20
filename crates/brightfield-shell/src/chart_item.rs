@@ -622,7 +622,7 @@ impl ChartItem {
         self.was_down = down;
         // **The click on an axis part is the release**, as a button's is, and
         // it is asked of the window then rather than on the press: the list it
-        // opens is drawn, with the navigator rail shut, as a card that backs out
+        // opens is drawn as a card that backs out
         // of any click it sees land off it, and a list opened on the press frame
         // would see this very click's release. The pointer must still be on the
         // part the press began on.
@@ -810,10 +810,7 @@ impl ChartItem {
         // nobody asked, over ink that is about to become a selection.
         let gesturing =
             down || secondary_down || self.drag.is_some() || self.pan.is_some() || scrolled;
-        let occluded = at.is_some_and(|p| {
-            ctx.layer_id_at(p)
-                .is_some_and(|layer| layer.order > ui_layer.order)
-        });
+        let occluded = covered;
         let axis_candidate = if doc.axis_targets_live && !gesturing && !on_chrome && !occluded {
             pointer.and_then(|p| doc.composed.plots.get(HERO_PLOT)?.axis_part_at(p))
         } else {
@@ -823,13 +820,15 @@ impl ChartItem {
 
         let moved = at != self.hover_at;
         self.hover_at = at;
-        if moved || gesturing || on_outer_axis {
+        if moved || gesturing || on_outer_axis || occluded {
             // What is on screen names a pixel the pointer has left (or an outer
             // axis part, where the axis tooltip owns the pointer instead of a
-            // nearest-mark readout).
+            // nearest-mark readout), or the pointer rests on a layer drawn
+            // over the chart, such as the shelf's card, and a readout there
+            // would name a mark the reader cannot see.
             doc.hover_readout = None;
             self.hover_read_at = None;
-            if at.is_some() && !gesturing && !on_outer_axis {
+            if at.is_some() && !gesturing && !on_outer_axis && !occluded {
                 repaint = true;
             }
         } else if at.is_some() && at != self.hover_read_at {
@@ -865,7 +864,9 @@ impl ChartItem {
         (
             repaint,
             GestureFrame {
-                hovered,
+                // A pointer on a layer over the chart is not over the chart,
+                // so no crosshair is drawn under that layer.
+                hovered: hovered && !occluded,
                 pointer,
                 page,
                 axis_hover,

@@ -1113,6 +1113,71 @@ fn the_card_draws_over_the_hover_readout() {
     });
 }
 
+/// Every mark of the sample, where the hero's plot draws it in the window.
+fn marks_on_screen(win: &Window) -> Vec<egui::Pos2> {
+    let plot = win.hero_plot();
+    let scales = &win.app.chart_doc().composed.plots[0].scales;
+    let x = scales.get(Channel::X).expect("an x scale");
+    let y = scales.get(Channel::Y).expect("a y scale");
+    #[allow(clippy::cast_possible_truncation)]
+    sample_marks()
+        .into_iter()
+        .map(|(lon, lat)| {
+            egui::pos2(
+                plot.min.x + x.map_f64(lon) as f32,
+                plot.min.y + y.map_f64(lat) as f32,
+            )
+        })
+        .collect()
+}
+
+/// **A pointer at rest on the card reads no mark under it.** The pointer rests
+/// on a mark and the hero's readout is up; `e x` then hangs the card over that
+/// mark, and the readout comes down, since it would name a point the card
+/// hides beside the rows the analyst is choosing from.
+#[test]
+fn a_pointer_resting_on_the_card_raises_no_readout_of_the_mark_under_it() {
+    let covered = {
+        let mut win = Window::rail_shut(Mode::Light);
+        win.open_cell(egui::Key::X, "x");
+        win.card().rect.shrink(12.0)
+    };
+    let mut win = Window::rail_shut(Mode::Light);
+    let mark = marks_on_screen(&win)
+        .into_iter()
+        .find(|at| covered.contains(*at))
+        .expect("a mark of the sample lies where the x cell's card hangs");
+    win.point(mark);
+    assert!(
+        win.app.chart_doc().hover_readout.is_some(),
+        "the pointer at rest on the mark at {mark:?} raised no readout, so its absence under the \
+         card would say nothing"
+    );
+
+    win.open_cell(egui::Key::X, "x");
+    win.settle();
+    assert!(
+        win.card().rect.contains(mark),
+        "the card {:?} does not cover the pointer at {mark:?}",
+        win.card().rect
+    );
+    assert!(
+        win.app.chart_doc().hover_readout.is_none(),
+        "the chart read the mark under the card while the pointer rested on the card"
+    );
+
+    // Off the card again, the chart answers the pointer as before.
+    win.press(egui::Key::Escape);
+    win.settle();
+    assert!(win.app.shelf_card_drawn().is_none(), "Esc left the card");
+    win.point(mark + egui::vec2(1.0, 0.0));
+    win.point(mark);
+    assert!(
+        win.app.chart_doc().hover_readout.is_some(),
+        "with the card gone the mark at {mark:?} raises no readout"
+    );
+}
+
 /// The files that asked for a repaint in the pass before the last: egui
 /// records each request with the file it was made from.
 fn repaint_files(win: &Window) -> Vec<&'static str> {

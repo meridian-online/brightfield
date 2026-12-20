@@ -99,7 +99,7 @@ pub(super) struct ShelfHold {
     /// had no list open: cleared with the frame's other records and written by
     /// [`MeridianApp::shelf_card`].
     card: Option<CardDrawn>,
-    /// The channel, tab and typing state of the Outline's open list as the
+    /// The channel, tab and typing state of the open cell's list as the
     /// frame's canvas begins: [`carve_shelf_band`] reads it, since the list is
     /// the model's and the carving is not handed the model.
     pub(super) list_state: Option<crate::app::ShelfListState>,

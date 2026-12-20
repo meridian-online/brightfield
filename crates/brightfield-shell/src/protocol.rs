@@ -70,7 +70,6 @@ use brightfield_workbench::{Icon, ItemId, ItemRegistry, ItemSpec, PaneKey, Verb}
 use meridian_design::{semantic, spacing};
 
 use crate::canvas::{CanvasSlot, EguiCanvasHost};
-use crate::column_header::RugDrawn;
 use crate::design::Mode;
 use crate::one_step::{ColumnFacts, OneStepProtocol};
 use crate::shelf::{ColumnList, ListReport};
@@ -1044,8 +1043,7 @@ pub struct SpineRowDrawn {
     pub label: String,
     /// What it said at its trailing end — on a spine row, what it produced
     /// (its [`SpineRow::output`]), and empty where it drew no output; empty on
-    /// a caption row, which is one string across the row, and on a column row of the open list that
-    /// drew a rug there in its place ([`Self::rug`]).
+    /// a caption row, which is one string across the row.
     pub kind: String,
     /// How far it was indented.
     pub depth: u8,
@@ -1080,11 +1078,6 @@ pub struct SpineRowDrawn {
     /// cell's list, its type. `None` on a row with no trailing text, and on a spine row,
     /// whose output the step row places and does not report.
     pub kind_rect: Option<egui::Rect>,
-    /// The rug the row drew at its trailing end in place of its type — a
-    /// numeric column's row while the Outline lists a channel's columns. `None`
-    /// on a column row that kept its type and on the rows that list no column,
-    /// which state no spread.
-    pub rug: Option<RugDrawn>,
     /// Where the row was marked as the one whose content the canvas holds: on
     /// a spine row, the whole row, which the step row draws focused, in its
     /// selection wash; on the head row, the bar at its leading edge in the

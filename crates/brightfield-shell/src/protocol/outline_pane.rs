@@ -1,5 +1,5 @@
-//! The navigator rail's Protocol spine, outline, places strip, thin spine,
-//! the shelf's column picker under the spine, and join curves.
+//! The navigator rail's Protocol spine, outline, places strip, thin spine
+//! and join curves.
 
 use brightfield_keys::BindingContext;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind};
@@ -793,7 +793,6 @@ fn caption_row(ui: &mut egui::Ui, text: &str, mode: Mode) -> SpineRowDrawn {
         rect,
         name_rect,
         kind_rect: None,
-        rug: None,
         on_canvas: None,
         washed: false,
         chip: None,
@@ -912,7 +911,6 @@ fn spine_head_row(
             rect,
             name_rect,
             kind_rect: None,
-            rug: None,
             on_canvas,
             washed: false,
             chip: Some(GraphChipDrawn {
@@ -1183,7 +1181,6 @@ fn spine_row(
             rect,
             name_rect,
             kind_rect: None,
-            rug: None,
             on_canvas: on_canvas.then_some(rect),
             washed: row.selected,
             chip: None,
@@ -1663,7 +1660,6 @@ fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, gutter: f32, mode: Mode)
         rect,
         name_rect: ends.leading,
         kind_rect: Some(ends.trailing),
-        rug: None,
         on_canvas: None,
         washed: false,
         chip: None,
