@@ -13,16 +13,15 @@
 //! not a field a key wrote.
 
 use crate::support::harness::{button, housing, key_down};
-use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::{PaneViews, CHART};
-use brightfield_shell::capture::capture_png;
+use brightfield_shell::app::CHART;
+use brightfield_shell::capture::{capture_png_prepared, WindowCapture};
 use brightfield_shell::data_grid::DATA;
 use brightfield_shell::design::Mode;
 use brightfield_shell::navigation::AxisLock;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, CanvasPane, MeridianApp};
 use brightfield_workbench::channel::{ShelfChannel, BAND_HEIGHT};
-use brightfield_workbench::{PaneKey, RunState};
+use brightfield_workbench::PaneKey;
 
 /// A letter as a keyboard brings it: the key press, then the text it makes.
 fn letter(key: egui::Key, text: &str) -> Vec<egui::Event> {
@@ -49,26 +48,6 @@ impl Window {
         Self::settled_in(boot, default_layout(), band, height)
     }
 
-    /// A window opened the way a relaunch opens over a document last left with
-    /// its grid transposed, `height` points high.
-    fn open_columns(band: bool, height: f32) -> Self {
-        let path = housing();
-        let chosen = path.to_str().expect("utf-8 path");
-        let mut layout = default_layout();
-        layout.remember(brightfield_workbench::Recent {
-            id: chosen.to_string(),
-            name: "Housing".to_string(),
-            run: RunState::NeverRun,
-            grid_layout: brightfield_workbench::GridLayout::Charts,
-            grid_sort: Default::default(),
-            grid_scale: Default::default(),
-            opened_at: 1_000,
-        });
-        let boot =
-            Boot::open_sampled(chosen, Flow::Vertical, None, None).expect("the sample opens");
-        Self::settled_in(boot, layout, band, height)
-    }
-
     fn settled_in(
         boot: Boot,
         layout: brightfield_workbench::SavedLayout,
@@ -84,6 +63,10 @@ impl Window {
             win.app.set_shelf_band_drawn(false);
         }
         win.settle();
+        if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            win.app.open_queue().ask_verb("show-chart");
+            win.settle();
+        }
         assert!(
             win.app.focus_pane(PaneKey::new(CHART)),
             "the dashboard's pane takes focus"
@@ -120,31 +103,6 @@ impl Window {
     fn press(&mut self, key: egui::Key) {
         self.run(vec![key_down(key)]);
         self.run(Vec::new());
-    }
-
-    /// Throw the grid pane's layout switch to its columns state, by a click.
-    fn transpose(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == brightfield_workbench::GridLayout::Charts)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.run(vec![egui::Event::PointerMoved(at)]);
-        self.run(vec![button(at, true)]);
-        self.run(vec![button(at, false)]);
-        self.settle();
-        assert_eq!(
-            self.app.grid_layout(),
-            brightfield_workbench::GridLayout::Charts,
-            "the click did not throw the switch"
-        );
     }
 
     fn active(&self) -> Option<ShelfChannel> {
@@ -394,14 +352,15 @@ fn the_band_is_44_high_under_the_heros_header_and_the_hero_gives_up_that_height(
         "the plot gives up 44"
     );
 
-    let views = with.app.chart_doc().pane_views.as_ref().expect("views");
-    assert_eq!(views.first, a.body, "the page is composed in what is left");
+    let hero = with.app.chart_doc().hero_pane.expect("the hero pane's box");
+    assert_eq!(hero, a.body, "the page is composed in what is left");
 
     let (ga, gb) = (
         with.app.canvas_panes().pane("grid").expect("grid pane"),
         without.app.canvas_panes().pane("grid").expect("grid pane"),
     );
     assert_eq!(ga, gb, "the grid pane is laid out as before");
+    assert_the_hero_gives_up_the_band_once("900", &with, &without);
 }
 
 /// Every filled rect a frame painted, flattened in paint order, with its fill.
@@ -439,6 +398,7 @@ fn cell_grounds() -> Vec<[u8; 3]> {
     let path = housing();
     let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
     let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    app.open_queue().ask_verb("show-chart");
     let ctx = egui::Context::default();
     let raw = |events| egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -491,9 +451,24 @@ fn a_headless_capture_of_the_dashboard_draws_no_band() {
     let grounds = cell_grounds();
     let path = housing();
     let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
+    let size = boot.window_size();
     let out =
         std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shelf_band_window.capture.png");
-    capture_png(boot, Mode::Light, 1.0, &out, Vec::new()).expect("the capture ran");
+    capture_png_prepared(
+        WindowCapture {
+            boot,
+            layout: default_layout(),
+            mode: Mode::Light,
+            scale: 1.0,
+            size,
+            out: &out,
+            script: Vec::new(),
+        },
+        |app| {
+            app.open_queue().ask_verb("show-chart");
+        },
+    )
+    .expect("the capture ran");
     let image = image::open(&out)
         .expect("the capture reads back")
         .to_rgba8();
@@ -540,121 +515,6 @@ fn assert_the_hero_gives_up_the_band_once(label: &str, with: &Window, without: &
         a.height(),
         b.height(),
         b.height() - a.height()
-    );
-}
-
-/// **AC3, with the grid transposed.** The rows pane is laid out as before, the
-/// rows' floor is the same with the band as without, and the page is the
-/// taller of that floor and the hero's room, in a window too short for the
-/// rows, one whose hero room straddles the floor and one taller than them. The
-/// hero's own room is the one that gives up the band's 44, and it gives it up
-/// once.
-///
-/// The floor is the rows' stack, which the band takes nothing from: a floor
-/// that counted the band as added room would compose the page 44 taller in the
-/// short window. Above the floor the page is the hero's room, so there it is
-/// the band's 44 shorter with the band, and in the straddling window it stops
-/// at the floor. Each window is checked to stand where it is meant to against
-/// the floor, so a change to the rows' height that moves the floor says so here
-/// rather than leaving a case untested. The hero's plot is read off the
-/// composed rects, because the view the pane hands the document stays whole
-/// when the room is taken from it twice.
-#[test]
-fn with_the_grid_transposed_the_rows_pane_and_the_page_are_as_before() {
-    // Where each window's hero room stands against the rows' floor: under it
-    // both with and without the band, either side of it, and over it both ways.
-    for (height, place) in [(900.0, "under"), (1150.0, "across"), (2200.0, "over")] {
-        let mut with = Window::open_at(true, height);
-        let mut without = Window::open_at(false, height);
-        with.transpose();
-        without.transpose();
-
-        let (a, b) = (
-            with.app.chart_doc().pane_views.as_ref().expect("views"),
-            without.app.chart_doc().pane_views.as_ref().expect("views"),
-        );
-        assert_eq!(
-            a.second, b.second,
-            "{height}: the rows pane is where it was"
-        );
-        assert_eq!(
-            a.first.height(),
-            b.first.height() - BAND_HEIGHT,
-            "{height}: the hero's room gives up the band's height"
-        );
-        assert_eq!(
-            with.app.canvas_panes().pane("grid"),
-            without.app.canvas_panes().pane("grid"),
-            "{height}: the grid pane is laid out as before"
-        );
-        let floor = with.app.chart_doc().min_page_height();
-        assert_eq!(
-            floor,
-            without.app.chart_doc().min_page_height(),
-            "{height}: the band adds nothing to the rows' floor"
-        );
-        let (page_with, page_without) = (
-            f64::from(with.app.chart_doc().composed.height),
-            f64::from(without.app.chart_doc().composed.height),
-        );
-        let floor_f = f64::from(floor);
-        let placed = match place {
-            "under" => page_without <= floor_f,
-            "across" => floor_f < page_without && page_without - f64::from(BAND_HEIGHT) < floor_f,
-            _ => page_without - f64::from(BAND_HEIGHT) > floor_f,
-        };
-        assert!(
-            placed,
-            "{height}: the hero's room is no longer {place} the rows' floor of {floor} (the page \
-             is {page_without} without the band), so pick a window that is"
-        );
-        assert_eq!(
-            page_with,
-            (page_without - f64::from(BAND_HEIGHT)).max(f64::from(floor)),
-            "{height}: the page is the taller of the rows' floor and the hero's room"
-        );
-        assert_the_hero_gives_up_the_band_once(&format!("{height}, transposed"), &with, &without);
-    }
-}
-
-/// **The class, at the seam**: the hero is composed at the room it is offered
-/// whatever height the second view stands at. A sibling pane taller than the
-/// hero's, as the transposed layout's rows are beside a hero with a band above
-/// it, does not shorten the hero.
-///
-/// The same room is offered twice, once with the second view the first's own
-/// height and once with it 300 taller; the hero's composed plot is the same
-/// height both times. Driven here on `reflow_to` itself because a frame
-/// rewrites the views before it reads them, so no frame can hold the second
-/// view at a height the layout would not give it.
-#[test]
-fn a_second_view_taller_than_the_first_does_not_shorten_the_hero() {
-    let mut win = Window::open_columns(true, 900.0);
-    let views = win
-        .app
-        .chart_doc()
-        .pane_views
-        .expect("the dashboard drew its views");
-    let offered = egui::vec2(views.first.width(), views.first.height() - 28.0);
-
-    let doc = win.app.chart_doc_mut();
-    doc.pane_views = Some(PaneViews {
-        second: views.first,
-        ..views
-    });
-    doc.reflow_to(offered);
-    let level = doc.composed.plots[0].rect.height;
-
-    doc.pane_views = Some(PaneViews {
-        second: views.first.expand2(egui::vec2(0.0, 150.0)),
-        ..views
-    });
-    doc.reflow_to(offered);
-    assert_eq!(
-        doc.composed.plots[0].rect.height, level,
-        "the hero's plot is {} high with a second view 300 taller and {level} with one level \
-         with it: the sibling's height took room off the hero",
-        doc.composed.plots[0].rect.height
     );
 }
 

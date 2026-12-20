@@ -22,7 +22,7 @@
 use std::path::PathBuf;
 
 use crate::support::harness::capture_path as scratch;
-use brightfield_shell::app::{GridLayout, CHART};
+use brightfield_shell::app::CHART;
 use brightfield_shell::capture::{capture_png_staged, WindowCapture};
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::RING_GAP;
@@ -41,8 +41,8 @@ fn fixture() -> PathBuf {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Placement {
     /// The legend at the plot's right, colour's list open on its settings, with
-    /// the grid drawn in this layout.
-    Right(GridLayout),
+    /// the grid drawn beside the hero.
+    Right,
     /// The legend under the plot, colour's list open on its settings.
     Below,
     /// The legend under the plot, colour's list opened and then closed again.
@@ -107,7 +107,31 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
     // Enter keeps it on colour and closes the list. The legend row is the third of
     // colour's settings, at the right until it is set, and `l` steps it from right
     // to below, and again to none.
-    let mut script = vec![Vec::new(), Vec::new()];
+    let mut cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let mut cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    if cfg!(target_os = "macos") {
+        cmd_alt |= egui::Modifiers::MAC_CMD;
+        cmd_shift |= egui::Modifiers::MAC_CMD;
+    }
+    let chord = |key, modifiers| {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]
+    };
+    let mut script = vec![
+        Vec::new(),
+        chord(egui::Key::C, cmd_alt),
+        Vec::new(),
+        chord(egui::Key::B, cmd_alt),
+        Vec::new(),
+        chord(egui::Key::B, cmd_shift),
+        Vec::new(),
+        Vec::new(),
+    ];
     script.extend([
         key(egui::Key::E, "e"),
         Vec::new(),
@@ -126,7 +150,7 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
     // Frames for the chart to be drawn again over the colour it was given.
     script.extend((0..6).map(|_| Vec::new()));
     let steps = match placement {
-        Placement::Right(_) => 0,
+        Placement::Right => 0,
         Placement::Below | Placement::BelowClosed => 1,
         Placement::None => 2,
     };
@@ -140,6 +164,9 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
         for _ in 0..steps {
             script.push(key(egui::Key::L, "l"));
             script.push(Vec::new());
+        }
+        if steps > 0 {
+            script.extend((0..6).map(|_| Vec::new()));
         }
     }
     if placement == Placement::BelowClosed {
@@ -168,9 +195,6 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
         },
         |app| {
             app.set_shelf_band_drawn(true);
-            if let Placement::Right(layout) = placement {
-                app.set_grid_layout(layout);
-            }
             assert!(app.focus_pane(PaneKey::new(CHART)));
         },
         |app| {
@@ -200,7 +224,7 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
                         });
             }
             seen.right = doc.legend_rect;
-            seen.hero_pane = doc.pane_views.map(|views| views.first);
+            seen.hero_pane = doc.hero_pane;
             seen.open = doc.colour_list_open;
         },
     )
@@ -302,8 +326,8 @@ fn the_ring_below_dark_baseline() {
 /// The right-hand baseline: the band beside the hero, inside the hero's pane,
 /// and the ring round the legend in it, clear of the data area and of the pane
 /// beside it.
-fn right_baseline(name: &str, mode: Mode, layout: GridLayout) {
-    let (image, seen) = capture(name, mode, Placement::Right(layout));
+fn right_baseline(name: &str, mode: Mode) {
+    let (image, seen) = capture(name, mode, Placement::Right);
     assert!(seen.open, "{name}: colour's list is not open");
     let data = seen.data.expect("the hero has a data area");
     let band = seen.right.expect("a band at the hero's right");
@@ -344,38 +368,13 @@ fn right_baseline(name: &str, mode: Mode, layout: GridLayout) {
 /// light.**
 #[test]
 fn the_ring_at_the_right_on_rows_light_baseline() {
-    right_baseline(
-        "legend_ring_right_rows_light",
-        Mode::Light,
-        GridLayout::Rows,
-    );
+    right_baseline("legend_ring_right_rows_light", Mode::Light);
 }
 
 /// **The same in dark.**
 #[test]
 fn the_ring_at_the_right_on_rows_dark_baseline() {
-    right_baseline("legend_ring_right_rows_dark", Mode::Dark, GridLayout::Rows);
-}
-
-/// **The ring round the legend at the hero's right, the grid drawn as columns of
-/// tiles — light.** The layout the legend used to be drawn over a tile in.
-#[test]
-fn the_ring_at_the_right_on_columns_light_baseline() {
-    right_baseline(
-        "legend_ring_right_columns_light",
-        Mode::Light,
-        GridLayout::Charts,
-    );
-}
-
-/// **The same in dark.**
-#[test]
-fn the_ring_at_the_right_on_columns_dark_baseline() {
-    right_baseline(
-        "legend_ring_right_columns_dark",
-        Mode::Dark,
-        GridLayout::Charts,
-    );
+    right_baseline("legend_ring_right_rows_dark", Mode::Dark);
 }
 
 /// **With no legend there is nothing to ring**, though colour's list is open:

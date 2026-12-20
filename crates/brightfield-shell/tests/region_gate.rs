@@ -369,6 +369,8 @@ fn a_protocol_and_a_chart() -> Boot {
         composed: compose_spec(DASHBOARD).expect("compose the dashboard"),
         live: None,
         spec_path: Some(DASHBOARD.into()),
+        drawn_over: None,
+        run_table_copy: None,
         authored: None,
         stacked_tiles: None,
         fetched: None,
@@ -380,6 +382,7 @@ fn a_protocol_and_a_chart() -> Boot {
         panels_problem: None,
         open_panel: None,
         open_later: None,
+        opening: brightfield_shell::window::OpeningSurface::Default,
     }
 }
 
@@ -465,10 +468,13 @@ impl Composition {
     }
 }
 
-/// A settled window over `boot`, and the screen it was laid out in.
-fn settled(boot: Boot) -> (MeridianApp, egui::Rect) {
+/// A settled window over `boot` with `layout`, and the screen it was laid out in.
+fn settled_with_layout(
+    boot: Boot,
+    layout: brightfield_workbench::SavedLayout,
+) -> (MeridianApp, egui::Rect) {
     let (w, h) = boot.window_size();
-    let mut app = MeridianApp::headless(boot, Mode::Light);
+    let mut app = MeridianApp::headless_with_layout(boot, layout, Mode::Light);
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
     let raw = egui::RawInput {
@@ -481,6 +487,25 @@ fn settled(boot: Boot) -> (MeridianApp, egui::Rect) {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
     (app, screen)
+}
+
+/// Every window in [`every_window_this_build_can_open`] at the default layout,
+/// plus an open-ribbon window so `RIBBON_BAND` (which now opens collapsed by
+/// default) is still covered for exact cover, non-overlap, and declared extent.
+fn every_window_and_layout() -> Vec<(String, Boot, brightfield_workbench::SavedLayout)> {
+    let default = brightfield_shell::startup::default_layout();
+    let mut open_ribbon = default.clone();
+    open_ribbon.ribbon_collapsed = false;
+    let mut windows: Vec<_> = every_window_this_build_can_open()
+        .into_iter()
+        .map(|(name, boot)| (name, boot, default.clone()))
+        .collect();
+    windows.push((
+        "a protocol and a chart with the ribbon open".to_owned(),
+        a_protocol_and_a_chart(),
+        open_ribbon,
+    ));
+    windows
 }
 
 /// The area two rects share, which is zero for rects that merely touch along
@@ -510,8 +535,8 @@ fn the_declared_regions_account_for_the_whole_window() {
     let mut drawn_somewhere: Vec<RegionId> = Vec::new();
     let mut compositions: Vec<Composition> = Vec::new();
 
-    for (name, boot) in every_window_this_build_can_open() {
-        let (app, screen) = settled(boot);
+    for (name, boot, layout) in every_window_and_layout() {
+        let (app, screen) = settled_with_layout(boot, layout);
         compositions.push(Composition::of(&app));
         let mut covering: Vec<(RegionId, egui::Rect)> = Vec::new();
 
@@ -657,8 +682,8 @@ fn every_regions_drawn_extent_is_the_one_it_declares() {
     let mut canvases = 0_usize;
     let mut overlays = 0_usize;
 
-    for (name, boot) in every_window_this_build_can_open() {
-        let (app, screen) = settled(boot);
+    for (name, boot, layout) in every_window_and_layout() {
+        let (app, screen) = settled_with_layout(boot, layout);
 
         // What the declarations predict is left for the canvas, accumulated
         // off the same numbers the per-region assertions below compare

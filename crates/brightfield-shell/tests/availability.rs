@@ -54,7 +54,15 @@ fn the_front_door_holds_no_protocol() {
 
 #[test]
 fn a_data_file_protocol_holds_a_chart_its_rows_and_its_source() {
-    let win = scenes::data_file();
+    let mut win = scenes::data_file();
+    let opening = win.app.situation();
+    holds(&opening, &[Selected::Protocol, Selected::Rows], &[]);
+    assert!(!opening.selected.contains(&Selected::Chart));
+    assert!(!opening.selected.contains(&Selected::Graph));
+    assert!(!opening.selected.contains(&Selected::Model));
+    assert_eq!(opening.sources, 1);
+
+    win.press("cmd-alt-c");
     let situation = win.app.situation();
     holds(
         &situation,

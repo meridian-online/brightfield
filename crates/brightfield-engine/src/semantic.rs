@@ -52,7 +52,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use duckdb::arrow::array::{Array, Float64Array, StringArray, StructArray};
+use duckdb::arrow::array::{
+    Array, Float64Array, Int64Array, LargeListArray, LargeStringArray, ListArray, StringArray,
+    StructArray,
+};
 use duckdb::Connection;
 
 use crate::extensions::Extensions;
@@ -193,6 +196,18 @@ impl ValueCheck {
 // THE SEAM
 // ═══════════════════════════════════════════════════════════════════════════
 
+/// Context from Pass 2 passed to [`TypeSource::read_and_check_with_context`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TypingContext {
+    /// `true` when Pass 2 derived [`SAMPLE_KEY_COLUMN`] from a unique per-row
+    /// position (`rowid`), and `false` when it fell back to a chunk-column
+    /// hash where rows matching on the chunk's hashed columns share a key.
+    pub row_position_keyed: bool,
+    /// Pass 2's distinct-count estimate for this column (`count(DISTINCT)` for
+    /// numeric columns, `approx_count_distinct` otherwise).
+    pub distinct_estimate: u64,
+}
+
 /// Something that can say what a column means.
 ///
 /// Two calls per column, in this order, because they cannot be one: the
@@ -200,6 +215,17 @@ impl ValueCheck {
 pub trait TypeSource: Send + Sync {
     /// A short name for whatever is behind the seam, for diagnostics.
     fn name(&self) -> &str;
+
+    /// Whether [`TypeSource::typing_expr`] references [`SAMPLE_KEY_COLUMN`],
+    /// asking the profiling pass to project a deterministic per-row `UBIGINT`
+    /// sample key onto its `FROM` subquery without introducing a window
+    /// operator.
+    ///
+    /// Defaults to `false`, so type sources that do not sample rows pay no
+    /// row-hashing overhead.
+    fn needs_sample_key(&self) -> bool {
+        false
+    }
 
     /// A SQL aggregate expression typing `column`, to be folded into the
     /// caller's own single aggregate pass over the view.
@@ -211,12 +237,14 @@ pub trait TypeSource: Send + Sync {
     /// out of its SELECT.
     fn typing_expr(&self, column: &str, duckdb_type: &str) -> Result<String, String>;
 
-    /// Read back one cell produced by [`TypeSource::typing_expr`] and check
-    /// the values behind the label it carries.
+    /// Read back one cell produced by [`TypeSource::typing_expr`], classify it
+    /// if the cell carried a sample, and check the values behind the resulting
+    /// label.
     ///
-    /// `conn` and `view` are for that check, which is a second, much smaller
-    /// query — bounded by row count and issued only for a column that got a
-    /// label with something to check.
+    /// `conn` and `view` let an implementation run follow-up SQL: classifying
+    /// a collected sample (at most [`SAMPLE_ROWS`] values over an inline
+    /// `VALUES` relation, reading no table) and running the bounded value
+    /// check against `view` for labels whose schema constrains something.
     fn read_and_check(
         &self,
         conn: &Connection,
@@ -225,6 +253,23 @@ pub trait TypeSource: Send + Sync {
         cell: &dyn Array,
         row: usize,
     ) -> SemanticType;
+
+    /// [`TypeSource::read_and_check`], with Pass-2 context (`duckdb_type` and
+    /// [`TypingContext`]) so a sample-keyed source can detect duplicate-row
+    /// sample collapse on views without `rowid`.
+    #[allow(clippy::too_many_arguments)]
+    fn read_and_check_with_context(
+        &self,
+        conn: &Connection,
+        view: &str,
+        column: &str,
+        _duckdb_type: &str,
+        cell: &dyn Array,
+        row: usize,
+        _ctx: TypingContext,
+    ) -> SemanticType {
+        self.read_and_check(conn, view, column, cell, row)
+    }
 }
 
 /// How a session acquires its [`TypeSource`].
@@ -546,6 +591,62 @@ pub const SCHEMA_CATALOGUE: &str = "taxonomy-schemas.json";
 /// The environment variable the FineType extension reads to find its model.
 /// Unset, the extension downloads one into the Hugging Face cache.
 pub const MODEL_DIR_ENV: &str = "FINETYPE_MODEL_DIR";
+
+/// Internal column name projected onto the profiling subquery when a
+/// [`TypeSource`] requests deterministic per-row sample keys.
+pub const SAMPLE_KEY_COLUMN: &str = "__bf_sample_key";
+
+/// Fixed 64-bit seed (golden-ratio mixing constant) used to derive a
+/// deterministic per-row sample key.
+pub const SAMPLE_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// Maximum number of non-empty values sampled per column for semantic
+/// classification, matching FineType's 100-value column classifier cap.
+pub const SAMPLE_ROWS: usize = 100;
+
+/// Maximum non-empty rows scanned by the duplicate-row view fallback before
+/// drawing a repeatable reservoir sample, bounding read cost on huge views.
+pub const RESERVOIR_FALLBACK_LIMIT: u64 = 100_000;
+
+/// SQL expression projecting [`SAMPLE_KEY_COLUMN`] from a base or materialised
+/// table's built-in `rowid`.
+///
+/// Bitwise XOR with [`SAMPLE_SEED`] followed by DuckDB's single-argument
+/// `hash(UBIGINT)` keeps the scan parallel with no window operator, distinguishes
+/// duplicate rows by position, and produces identical samples across thread
+/// counts (`deterministic_sample_is_independent_of_thread_count`).
+#[must_use]
+pub fn sample_rowid_key_sql() -> String {
+    format!(
+        "hash(xor(CAST(rowid AS UBIGINT), {SAMPLE_SEED}::UBIGINT)) \
+         AS \"{SAMPLE_KEY_COLUMN}\""
+    )
+}
+
+/// SQL expression projecting [`SAMPLE_KEY_COLUMN`] from a chunk's own column
+/// values on views (and tables carrying a user `rowid` column) that do not
+/// expose DuckDB's `rowid` pseudocolumn.
+///
+/// Hashing only the columns in the current profiling chunk
+/// (`hash("c1", "c2", ...)`) preserves DuckDB's column-pruning pushdown on wide
+/// Parquet views, keeps the scan parallel with no window operator, and is
+/// repeatable across thread counts
+/// (`deterministic_sample_is_independent_of_thread_count`). Identical projections
+/// share a key under this fallback; when a sample collapses on a duplicate-heavy
+/// view, [`FinetypeBundle`] falls back to a bounded repeatable seeded reservoir
+/// sample for that column.
+#[must_use]
+pub fn sample_row_hash_key_sql(columns: &[&str]) -> String {
+    if columns.is_empty() {
+        return format!("CAST({SAMPLE_SEED} AS UBIGINT) AS \"{SAMPLE_KEY_COLUMN}\"");
+    }
+    let args = columns
+        .iter()
+        .map(|col| format!("\"{}\"", crate::escape_ident(col)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("hash(xor(hash({args}), {SAMPLE_SEED}::UBIGINT)) AS \"{SAMPLE_KEY_COLUMN}\"")
+}
 
 /// A FineType extension + model + schema catalogue, loaded into one DuckDB
 /// connection and proved to work before it is handed out.
@@ -1308,9 +1409,241 @@ fn is_nested_type(duckdb_type: &str) -> bool {
         || base.starts_with("LIST")
 }
 
+/// Whether `duckdb_type` is a plain text storage type whose blank values
+/// should be filtered out before sampling.
+fn is_string_type(duckdb_type: &str) -> bool {
+    let upper = duckdb_type.trim().to_ascii_uppercase();
+    let base = upper.split('(').next().unwrap_or(&upper).trim();
+    matches!(base, "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR")
+}
+
+/// Filter predicate keeping only non-empty values of `column` for semantic
+/// sampling.
+fn sample_value_filter(column: &str, duckdb_type: &str) -> String {
+    let c = crate::escape_ident(column);
+    if is_string_type(duckdb_type) {
+        // Skip empty or ASCII-whitespace-only strings so blanks do not
+        // crowd out real values in the fixed-size sample.
+        format!(
+            "\"{c}\" IS NOT NULL AND trim(\"{c}\", concat(' ', chr(9), chr(10), chr(13))) <> ''"
+        )
+    } else {
+        format!("\"{c}\" IS NOT NULL")
+    }
+}
+
+impl FinetypeBundle {
+    /// Deterministic bottom-K sample aggregate for one scalar column, riding
+    /// the profiling pass's single table scan.
+    ///
+    /// Returns `STRUCT(v VARCHAR[], k BIGINT)`: `v` holds up to [`SAMPLE_ROWS`]
+    /// non-empty values ordered by [`SAMPLE_KEY_COLUMN`], and `k` is the count
+    /// of distinct sample keys among those sampled rows so view-level duplicate
+    /// collapse can be distinguished from skewed values on distinct rows
+    /// (`skewed_distinct_row_view_triggers_no_reservoir_fallback`).
+    ///
+    /// Running `finetype_profile` directly as an unordered parallel DuckDB
+    /// aggregate lets worker-thread partitioning and combine order change
+    /// which 100-value reservoir reaches the classifier across identical cold
+    /// opens. Collecting the `SAMPLE_ROWS` rows with the smallest seeded
+    /// `UBIGINT` sample key via `arg_min` is associative, commutative,
+    /// parallel (no window operator), and repeatable across DuckDB thread
+    /// counts (`deterministic_sample_is_independent_of_thread_count`).
+    #[must_use]
+    pub fn sample_sql(column: &str, duckdb_type: &str) -> String {
+        let c = crate::escape_ident(column);
+        let filter = sample_value_filter(column, duckdb_type);
+        format!(
+            "{{'v': CAST(arg_min(\"{c}\", \"{SAMPLE_KEY_COLUMN}\", {SAMPLE_ROWS}) \
+             FILTER (WHERE {filter}) AS VARCHAR[]), \
+             'k': CAST(coalesce(len(list_distinct(min(\"{SAMPLE_KEY_COLUMN}\", {SAMPLE_ROWS}) \
+             FILTER (WHERE {filter}))), 0) AS BIGINT)}}"
+        )
+    }
+
+    /// Whether a view-level chunk-column hash sample collapsed on rows sharing
+    /// the same hashed column values and should be replaced with a bounded
+    /// repeatable reservoir sample.
+    ///
+    /// Decisions look at `distinct_keys` (distinct row keys among the sampled
+    /// rows) rather than distinct column values, so a skewed column on a
+    /// distinct-row view (where `distinct_keys == sample_len`) does not
+    /// trigger an extra read
+    /// (`skewed_distinct_row_view_triggers_no_reservoir_fallback`).
+    fn should_fallback_to_reservoir(
+        sample_len: usize,
+        distinct_keys: usize,
+        ctx: TypingContext,
+    ) -> bool {
+        !ctx.row_position_keyed
+            && sample_len == SAMPLE_ROWS
+            && ctx.distinct_estimate >= 2
+            && distinct_keys < sample_len / 2
+    }
+
+    /// Bounded repeatable seeded reservoir sample for a single column, used
+    /// when a chunk-column hash sample on a view without `rowid` collapsed
+    /// because rows matching on the chunk's hashed columns repeated heavily.
+    ///
+    /// Samples from the first [`RESERVOIR_FALLBACK_LIMIT`] qualifying rows in
+    /// scan order so view fallback latency stays bounded.
+    fn repeatable_reservoir_sample(
+        conn: &Connection,
+        view: &str,
+        column: &str,
+        duckdb_type: &str,
+    ) -> Result<Vec<String>, String> {
+        let v = crate::escape_ident(view);
+        let c = crate::escape_ident(column);
+        let filter = sample_value_filter(column, duckdb_type);
+        let seed = SAMPLE_SEED & (i64::MAX as u64);
+        let sql = format!(
+            "SELECT CAST(\"{c}\" AS VARCHAR) \
+             FROM (SELECT \"{c}\" FROM \"{v}\" WHERE {filter} LIMIT {RESERVOIR_FALLBACK_LIMIT}) \
+             USING SAMPLE reservoir({SAMPLE_ROWS} ROWS) REPEATABLE ({seed})"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let batches: Vec<_> = stmt.query_arrow([]).map_err(|e| e.to_string())?.collect();
+        let mut out = Vec::with_capacity(SAMPLE_ROWS);
+        for batch in &batches {
+            let col = batch.column(0);
+            if let Some(strings) = col.as_any().downcast_ref::<StringArray>() {
+                for i in 0..strings.len() {
+                    if !strings.is_null(i) {
+                        out.push(strings.value(i).to_string());
+                    }
+                }
+            } else if let Some(strings) = col.as_any().downcast_ref::<LargeStringArray>() {
+                for i in 0..strings.len() {
+                    if !strings.is_null(i) {
+                        out.push(strings.value(i).to_string());
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Classify a deterministic sample (at most [`SAMPLE_ROWS`] strings, in
+    /// key order) through `finetype_profile` without scanning the source table.
+    fn classify_sample(
+        conn: &Connection,
+        column: &str,
+        samples: &[String],
+    ) -> Result<Option<(String, f64)>, String> {
+        let placeholders = (0..samples.len())
+            .map(|i| format!("({i}, ?::VARCHAR)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT finetype_profile(v, ?::VARCHAR ORDER BY ord) \
+             FROM (VALUES {placeholders}) t(ord, v)"
+        );
+        let mut params: Vec<&dyn duckdb::ToSql> = Vec::with_capacity(samples.len() + 1);
+        params.push(&column);
+        for value in samples {
+            params.push(value);
+        }
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let batches: Vec<_> = stmt
+            .query_arrow(params.as_slice())
+            .map_err(|e| e.to_string())?
+            .collect();
+        let batch = batches
+            .into_iter()
+            .find(|b| b.num_rows() > 0)
+            .ok_or_else(|| "finetype_profile returned no rows".to_string())?;
+        let cell = batch.column(0);
+        let Some(st) = cell.as_any().downcast_ref::<StructArray>() else {
+            return Err(format!(
+                "finetype_profile returned {:?}, not the STRUCT it documents",
+                cell.data_type()
+            ));
+        };
+        let label = st
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .filter(|a| !a.is_null(0))
+            .map(|a| a.value(0).to_string());
+        let confidence = st
+            .column(1)
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .filter(|a| !a.is_null(0))
+            .map_or(0.0, |a| a.value(0));
+        let Some(label) = label else {
+            return Err("finetype_profile returned no type for this column".to_string());
+        };
+        if label == "unknown" {
+            return Ok(None);
+        }
+        Ok(Some((label, confidence)))
+    }
+}
+
+/// Read the `(samples, distinct_keys)` struct produced by
+/// [`FinetypeBundle::sample_sql`], preserving duplicates and element order.
+fn read_sample_cell(cell: &dyn Array, row: usize) -> Result<(Vec<String>, usize), String> {
+    let Some(st) = cell.as_any().downcast_ref::<StructArray>() else {
+        return Err(format!(
+            "deterministic sample returned {:?}, not the STRUCT(v VARCHAR[], k BIGINT) it documents",
+            cell.data_type()
+        ));
+    };
+    let list_col = st.column(0);
+    let values = if let Some(list) = list_col.as_any().downcast_ref::<ListArray>() {
+        if list.is_null(row) {
+            return Ok((Vec::new(), 0));
+        }
+        list.value(row)
+    } else if let Some(list) = list_col.as_any().downcast_ref::<LargeListArray>() {
+        if list.is_null(row) {
+            return Ok((Vec::new(), 0));
+        }
+        list.value(row)
+    } else {
+        return Err(format!(
+            "deterministic sample v field returned {:?}, not VARCHAR[]",
+            list_col.data_type()
+        ));
+    };
+    let mut out = Vec::with_capacity(values.len());
+    if let Some(strings) = values.as_any().downcast_ref::<StringArray>() {
+        for i in 0..strings.len() {
+            if !strings.is_null(i) {
+                out.push(strings.value(i).to_string());
+            }
+        }
+    } else if let Some(strings) = values.as_any().downcast_ref::<LargeStringArray>() {
+        for i in 0..strings.len() {
+            if !strings.is_null(i) {
+                out.push(strings.value(i).to_string());
+            }
+        }
+    } else {
+        return Err(format!(
+            "deterministic sample list elements are {:?}, not VARCHAR",
+            values.data_type()
+        ));
+    }
+    let distinct_keys = st
+        .column(1)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .filter(|a| !a.is_null(row))
+        .and_then(|a| usize::try_from(a.value(row)).ok())
+        .unwrap_or(0);
+    Ok((out, distinct_keys))
+}
+
 impl TypeSource for FinetypeBundle {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn needs_sample_key(&self) -> bool {
+        true
     }
 
     fn typing_expr(&self, column: &str, duckdb_type: &str) -> Result<String, String> {
@@ -1320,14 +1653,7 @@ impl TypeSource for FinetypeBundle {
                  what it means"
             ));
         }
-        let c = crate::escape_ident(column);
-        // The header hint feeds the model's header branch: profiling a column
-        // called `email` is a different question from profiling the same
-        // values anonymously.
-        let header = column.replace('\'', "''");
-        Ok(format!(
-            "finetype_profile(CAST(\"{c}\" AS VARCHAR), '{header}')"
-        ))
+        Ok(Self::sample_sql(column, duckdb_type))
     }
 
     fn read_and_check(
@@ -1338,34 +1664,52 @@ impl TypeSource for FinetypeBundle {
         cell: &dyn Array,
         row: usize,
     ) -> SemanticType {
-        let Some(st) = cell.as_any().downcast_ref::<StructArray>() else {
-            return SemanticType::Unanswered {
-                reason: format!(
-                    "finetype_profile returned {:?}, not the STRUCT it documents",
-                    cell.data_type()
-                ),
-            };
+        self.read_and_check_with_context(
+            conn,
+            view,
+            column,
+            "VARCHAR",
+            cell,
+            row,
+            TypingContext::default(),
+        )
+    }
+
+    fn read_and_check_with_context(
+        &self,
+        conn: &Connection,
+        view: &str,
+        column: &str,
+        duckdb_type: &str,
+        cell: &dyn Array,
+        row: usize,
+        ctx: TypingContext,
+    ) -> SemanticType {
+        let (mut samples, distinct_keys) = match read_sample_cell(cell, row) {
+            Ok(pair) => pair,
+            Err(reason) => return SemanticType::Unanswered { reason },
         };
-        let label = st
-            .column(0)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .filter(|a| !a.is_null(row))
-            .map(|a| a.value(row).to_string());
-        let confidence = st
-            .column(1)
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .filter(|a| !a.is_null(row))
-            .map_or(0.0, |a| a.value(row));
-        let Some(label) = label else {
-            return SemanticType::Unanswered {
-                reason: "finetype_profile returned no type for this column".to_string(),
-            };
-        };
-        if label == "unknown" {
+        if samples.is_empty() {
             return SemanticType::Unlabelled;
         }
+        // On views without `rowid`, chunk-column hashing gives rows matching
+        // on the chunk's hashed columns the same key. When the sample's own
+        // distinct row-key count shows duplicate-key collapse (not merely
+        // skewed values on distinct rows), fall back to a bounded seeded
+        // repeatable reservoir over the first RESERVOIR_FALLBACK_LIMIT
+        // qualifying rows for this column.
+        if Self::should_fallback_to_reservoir(samples.len(), distinct_keys, ctx) {
+            match Self::repeatable_reservoir_sample(conn, view, column, duckdb_type) {
+                Ok(reservoir) if !reservoir.is_empty() => samples = reservoir,
+                Ok(_) => return SemanticType::Unlabelled,
+                Err(reason) => return SemanticType::Unanswered { reason },
+            }
+        }
+        let (label, confidence) = match Self::classify_sample(conn, column, &samples) {
+            Ok(Some(res)) => res,
+            Ok(None) => return SemanticType::Unlabelled,
+            Err(reason) => return SemanticType::Unanswered { reason },
+        };
         // Two ways to arrive at a label nothing tested, and they are different
         // facts about the bundle: no entry at all is the model naming a type
         // this catalogue does not describe; an entry that constrains nothing is
@@ -1815,6 +2159,296 @@ mod tests {
         for t in ["VARCHAR", "BIGINT", "DECIMAL(18,3)", "TIMESTAMP", "BLOB"] {
             assert!(!is_nested_type(t), "{t} should be typeable");
         }
+    }
+
+    #[test]
+    fn sample_sql_escapes_identifiers_and_skips_blanks_on_strings_only() {
+        let conn = Connection::open_in_memory().expect("in-memory duckdb");
+        conn.execute_batch(
+            "CREATE TABLE quoted_cols (\"col\"\"name\" VARCHAR, amount DOUBLE); \
+             INSERT INTO quoted_cols VALUES \
+                 ('alpha', 1.5), \
+                 ('   ', NULL), \
+                 (concat(chr(9), chr(10)), 2.5), \
+                 (NULL, 3.5), \
+                 ('beta', 0.0);",
+        )
+        .expect("seed quoted_cols");
+
+        let sql = format!(
+            "SELECT {}, {} FROM (SELECT *, {} FROM quoted_cols)",
+            FinetypeBundle::sample_sql("col\"name", "VARCHAR"),
+            FinetypeBundle::sample_sql("amount", "DOUBLE"),
+            sample_rowid_key_sql()
+        );
+        let mut stmt = conn.prepare(&sql).expect("prepare");
+        let batches: Vec<_> = stmt.query_arrow([]).expect("query").collect();
+        let (mut text_vals, text_keys) =
+            read_sample_cell(batches[0].column(0).as_ref(), 0).expect("read text sample");
+        text_vals.sort();
+        assert_eq!(text_vals, vec!["alpha", "beta"]);
+        assert_eq!(text_keys, 2);
+
+        let (mut num_vals, num_keys) =
+            read_sample_cell(batches[0].column(1).as_ref(), 0).expect("read numeric sample");
+        num_vals.sort();
+        assert_eq!(num_vals, vec!["0.0", "1.5", "2.5", "3.5"]);
+        assert_eq!(num_keys, 4);
+    }
+
+    #[test]
+    fn deterministic_sample_is_independent_of_thread_count() {
+        let conn = Connection::open_in_memory().expect("in-memory duckdb");
+        conn.execute_batch(
+            "CREATE TABLE facilities AS \
+             SELECT i AS id, \
+                    CASE \
+                        WHEN i % 100 = 0 THEN NULL \
+                        WHEN i % 100 = 1 THEN '   ' \
+                        WHEN i % 100 = 2 THEN concat(chr(9), chr(10)) \
+                        ELSE 'Station ' || (i % 700) || ' O''Hare' \
+                    END AS name, \
+                    CASE WHEN i % 270 = 0 THEN 'rare_' || i ELSE NULL END AS sparse, \
+                    NULL::VARCHAR AS all_null, \
+                    '   '::VARCHAR AS all_blank \
+             FROM range(10000) t(i); \
+             CREATE TABLE dup_status AS \
+             SELECT CASE i % 3 \
+                        WHEN 0 THEN 'active' \
+                        WHEN 1 THEN 'inactive' \
+                        ELSE 'pending' \
+                    END AS status \
+             FROM range(10000) t(i);",
+        )
+        .expect("seed tables");
+
+        let rowid_query = |table: &str, col: &str, ty: &str| {
+            format!(
+                "SELECT {} FROM (SELECT *, {} FROM {table})",
+                FinetypeBundle::sample_sql(col, ty),
+                sample_rowid_key_sql()
+            )
+        };
+        let row_hash_query = |view: &str, chunk_cols: &[&str], col: &str, ty: &str| {
+            format!(
+                "SELECT {} FROM (SELECT *, {} FROM {view})",
+                FinetypeBundle::sample_sql(col, ty),
+                sample_row_hash_key_sql(chunk_cols)
+            )
+        };
+        let run = |sql: &str| -> Vec<String> {
+            let mut stmt = conn.prepare(sql).expect("prepare");
+            let batches: Vec<_> = stmt.query_arrow([]).expect("query").collect();
+            read_sample_cell(batches[0].column(0).as_ref(), 0)
+                .expect("read sample cell")
+                .0
+        };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let csv_path = tmp.path().join("facilities.csv");
+        let pq_path = tmp.path().join("facilities.parquet");
+        let dup_csv_path = tmp.path().join("dup_status.csv");
+        conn.execute_batch(&format!(
+            "COPY facilities TO '{}' (HEADER); \
+             CREATE VIEW facilities_csv AS SELECT * FROM read_csv_auto('{}'); \
+             COPY facilities TO '{}' (FORMAT PARQUET); \
+             CREATE VIEW facilities_pq AS SELECT * FROM read_parquet('{}'); \
+             COPY dup_status TO '{}' (HEADER); \
+             CREATE VIEW dup_status_csv AS SELECT * FROM read_csv_auto('{}');",
+            csv_path.to_string_lossy().replace('\'', "''"),
+            csv_path.to_string_lossy().replace('\'', "''"),
+            pq_path.to_string_lossy().replace('\'', "''"),
+            pq_path.to_string_lossy().replace('\'', "''"),
+            dup_csv_path.to_string_lossy().replace('\'', "''"),
+            dup_csv_path.to_string_lossy().replace('\'', "''"),
+        ))
+        .expect("export csv and parquet views");
+
+        let name_rowid_sql = rowid_query("facilities", "name", "VARCHAR");
+        let id_rowid_sql = rowid_query("facilities", "id", "BIGINT");
+        let sparse_rowid_sql = rowid_query("facilities", "sparse", "VARCHAR");
+        let all_null_sql = rowid_query("facilities", "all_null", "VARCHAR");
+        let all_blank_sql = rowid_query("facilities", "all_blank", "VARCHAR");
+        let dup_rowid_sql = rowid_query("dup_status", "status", "VARCHAR");
+        let name_view_sql = row_hash_query("facilities_csv", &["id", "name"], "name", "VARCHAR");
+        let pq_pruned_sql = row_hash_query("facilities_pq", &["id", "name"], "name", "VARCHAR");
+
+        // Confirm neither the rowid plan (base/materialised tables) nor the
+        // chunk-column hash plan (CSV/Parquet views) introduces a
+        // WINDOW/STREAMING_WINDOW operator, and that Parquet column pruning
+        // omits columns outside the chunk (`sparse`, `all_null`, `all_blank`).
+        for (label, sql) in [
+            ("rowid", &name_rowid_sql),
+            ("row_hash_csv", &name_view_sql),
+            ("row_hash_parquet", &pq_pruned_sql),
+        ] {
+            let explain_json: String = conn
+                .query_row(&format!("EXPLAIN (FORMAT JSON) {sql}"), [], |r| r.get(1))
+                .expect("explain sample query");
+            assert!(
+                !explain_json.contains("WINDOW"),
+                "{label} sampling plan must not introduce a WINDOW/STREAMING_WINDOW operator: {explain_json}"
+            );
+            if label == "row_hash_parquet" {
+                assert!(
+                    explain_json.contains("\"id\"") && explain_json.contains("\"name\""),
+                    "Parquet EXPLAIN JSON must list projected chunk columns so pruning check is non-vacuous: {explain_json}"
+                );
+                assert!(
+                    !explain_json.contains("sparse") && !explain_json.contains("all_blank"),
+                    "chunk-scoped hash on a Parquet view must preserve column pruning: {explain_json}"
+                );
+            }
+        }
+
+        conn.execute_batch("SET threads = 1;").expect("threads=1");
+        let ref_name = run(&name_rowid_sql);
+        let ref_id = run(&id_rowid_sql);
+        let ref_sparse = run(&sparse_rowid_sql);
+        let ref_dup = run(&dup_rowid_sql);
+        let ref_view_name = run(&name_view_sql);
+        let ref_dup_reservoir = FinetypeBundle::repeatable_reservoir_sample(
+            &conn,
+            "dup_status_csv",
+            "status",
+            "VARCHAR",
+        )
+        .expect("repeatable reservoir");
+
+        assert_eq!(ref_name.len(), SAMPLE_ROWS);
+        assert_eq!(ref_id.len(), SAMPLE_ROWS);
+        assert_eq!(
+            ref_sparse.len(),
+            38,
+            "sparse column with 38 non-null rows across 10k keeps all 38"
+        );
+        assert!(
+            ref_name.iter().all(|v| !v.trim().is_empty()),
+            "blank strings must be filtered out of the sample"
+        );
+        assert!(
+            ref_id.iter().any(|v| v.parse::<u64>().unwrap() >= 5000),
+            "hash-keyed sampling must span the table rather than taking only the head"
+        );
+        assert!(run(&all_null_sql).is_empty());
+        assert!(run(&all_blank_sql).is_empty());
+
+        // Heavily duplicated single-column table: both rowid sampling and the
+        // view-level repeatable reservoir fallback must retain all 3 distinct
+        // values rather than collapsing onto one repeated value.
+        let dup_distinct: std::collections::HashSet<&str> =
+            ref_dup.iter().map(String::as_str).collect();
+        assert_eq!(
+            dup_distinct.len(),
+            3,
+            "rowid sampling over a 3-value duplicate column must keep all 3 values: {dup_distinct:?}"
+        );
+        let res_distinct: std::collections::HashSet<&str> =
+            ref_dup_reservoir.iter().map(String::as_str).collect();
+        assert_eq!(
+            res_distinct.len(),
+            3,
+            "repeatable reservoir over a 3-value duplicate CSV view must keep all 3 values: {res_distinct:?}"
+        );
+
+        conn.execute_batch("SET threads = 16; PRAGMA verify_parallelism;")
+            .expect("threads=16 + verify_parallelism");
+        for attempt in 0..10 {
+            assert_eq!(
+                run(&name_rowid_sql),
+                ref_name,
+                "VARCHAR rowid sample diverged on multi-threaded attempt {attempt}"
+            );
+            assert_eq!(
+                run(&id_rowid_sql),
+                ref_id,
+                "BIGINT rowid sample diverged on multi-threaded attempt {attempt}"
+            );
+            assert_eq!(
+                run(&sparse_rowid_sql),
+                ref_sparse,
+                "sparse rowid sample diverged on multi-threaded attempt {attempt}"
+            );
+            assert_eq!(
+                run(&dup_rowid_sql),
+                ref_dup,
+                "duplicate-row rowid sample diverged on multi-threaded attempt {attempt}"
+            );
+            assert_eq!(
+                run(&name_view_sql),
+                ref_view_name,
+                "CSV view row-hash sample diverged on multi-threaded attempt {attempt}"
+            );
+            let got_res = FinetypeBundle::repeatable_reservoir_sample(
+                &conn,
+                "dup_status_csv",
+                "status",
+                "VARCHAR",
+            )
+            .expect("repeatable reservoir at threads=16");
+            assert_eq!(
+                got_res, ref_dup_reservoir,
+                "repeatable reservoir fallback diverged on multi-threaded attempt {attempt}"
+            );
+        }
+    }
+
+    #[test]
+    fn skewed_distinct_row_view_triggers_no_reservoir_fallback() {
+        let conn = Connection::open_in_memory().expect("in-memory duckdb");
+        conn.execute_batch(
+            "CREATE TABLE skewed AS \
+             SELECT i AS id, \
+                    CASE \
+                        WHEN i % 100 < 98 THEN 'a' \
+                        WHEN i % 100 = 98 THEN 'b' \
+                        ELSE 'c' \
+                    END AS flag \
+             FROM range(10000) t(i); \
+             CREATE VIEW skewed_view AS SELECT * FROM skewed; \
+             CREATE TABLE dup_only AS \
+             SELECT CASE i % 3 WHEN 0 THEN 'active' WHEN 1 THEN 'inactive' ELSE 'pending' END AS status \
+             FROM range(10000) t(i); \
+             CREATE VIEW dup_view AS SELECT * FROM dup_only;",
+        )
+        .expect("seed skewed and duplicate views");
+
+        let sample = |view: &str, chunk_cols: &[&str], col: &str| {
+            let sql = format!(
+                "SELECT {} FROM (SELECT *, {} FROM {view})",
+                FinetypeBundle::sample_sql(col, "VARCHAR"),
+                sample_row_hash_key_sql(chunk_cols)
+            );
+            let mut stmt = conn.prepare(&sql).expect("prepare");
+            let batches: Vec<_> = stmt.query_arrow([]).expect("query").collect();
+            read_sample_cell(batches[0].column(0).as_ref(), 0).expect("read sample cell")
+        };
+
+        let (skew_vals, skew_keys) = sample("skewed_view", &["id", "flag"], "flag");
+        assert_eq!(skew_vals.len(), SAMPLE_ROWS);
+        assert_eq!(
+            skew_keys, SAMPLE_ROWS,
+            "distinct-row skewed view must report {SAMPLE_ROWS} distinct sample keys"
+        );
+        let view_ctx = TypingContext {
+            row_position_keyed: false,
+            distinct_estimate: 3,
+        };
+        assert!(
+            !FinetypeBundle::should_fallback_to_reservoir(skew_vals.len(), skew_keys, view_ctx),
+            "skewed column on a distinct-row view must not trigger a reservoir fallback scan"
+        );
+
+        let (dup_vals, dup_keys) = sample("dup_view", &["status"], "status");
+        assert_eq!(dup_vals.len(), SAMPLE_ROWS);
+        assert_eq!(
+            dup_keys, 1,
+            "single-column duplicate-row view must report 1 distinct sample key"
+        );
+        assert!(
+            FinetypeBundle::should_fallback_to_reservoir(dup_vals.len(), dup_keys, view_ctx),
+            "collapsed duplicate-row view must trigger the reservoir fallback"
+        );
     }
 
     #[test]

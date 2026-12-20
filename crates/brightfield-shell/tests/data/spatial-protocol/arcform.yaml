@@ -8,3 +8,8 @@ steps:
   - name: hub_summary
     sql: models/hub_summary.sql
     description: Summarise region counts and areas by whether they intersect the central hub buffer
+  - name: declared_summary
+    sql: models/declared_summary.sql
+    extensions:
+      - spatial
+    description: Summarise total region area using step.extensions and LOAD spatial without inline INSTALL

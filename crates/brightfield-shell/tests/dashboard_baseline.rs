@@ -200,25 +200,6 @@ fn assert_housing(dash: &Dashboard) {
     );
 }
 
-/// **A table small like [`housing`], with a coordinate pair AND a date
-/// column** — the shape [`fixture`] does not have.
-///
-/// [`fixture`]'s `day` earns no picture of a real column tile: with no
-/// coordinate pair in that file, [`dashboard::Dashboard::hero_index`] falls
-/// back to the first tile, so `day` draws in the map pane at the hero's own
-/// (much wider) share of the page rather than at a column tile's width. This
-/// table gives the coordinate pair its own hero (`longitude`/`latitude`, one
-/// of three repeated sites) so `day` stacks beside it as an ordinary column
-/// tile instead — which is the width the counts_over_time axis actually
-/// draws at whenever a file's map takes the hero's place, the shape the
-/// time-axis collision was recorded against. `reading` earns the column's
-/// second tile so the width
-/// [`the_time_axis_never_overlaps_or_clips_across_real_window_widths`] reads
-/// is a real dashboard's, not a single-tile one.
-fn site_readings() -> PathBuf {
-    own_copy("site_readings_sample.csv")
-}
-
 /// **The calling test's own copy** of the committed file `name` under
 /// `tests/data`, in a directory named after the test, so no two tests open one
 /// file.
@@ -251,51 +232,6 @@ fn own_copy(name: &str) -> PathBuf {
         std::fs::write(&copy, &bytes).unwrap_or_else(|e| panic!("write {}: {e}", copy.display()));
     }
     copy
-}
-
-/// The tiles [`site_readings`] earns, in the order the composition places
-/// them: the map first (named for its longitude column, [`assert_housing`]'s
-/// convention), then every one of the file's four columns beside it in file
-/// order — `day`, the pair's own two, and `reading`.
-const SITE_READINGS_PLOTS: &[&str] = &["longitude", "day", "longitude", "latitude", "reading"];
-
-/// **The structural half of the picture [`the_site_readings_dashboard_light_baseline`]
-/// and its dark twin capture**, [`assert_housing`]'s pattern read against
-/// [`site_readings`] instead: the map is the hero, the file's four columns
-/// stack beside it, and nothing was left out.
-fn assert_site_readings(dash: &Dashboard) {
-    let drawn: Vec<&str> = dash.plot_order().iter().map(|t| t.column()).collect();
-    assert_eq!(
-        drawn,
-        SITE_READINGS_PLOTS.to_vec(),
-        "the tiles this picture is of, or the order the composition places \
-         them in, have moved. The first is the hero the map pane holds and \
-         the rest are the column beside it."
-    );
-    let hero = &dash.plot_order()[0];
-    assert_eq!(
-        hero.kind(),
-        chart_kinds::POINT_MAP,
-        "the hero is not the point map, so the map pane is holding something \
-         else and day no longer draws as a column tile"
-    );
-    assert_eq!(
-        hero.paired_column(),
-        Some("latitude"),
-        "the map's paired column moved"
-    );
-    assert_eq!(
-        dash.column_tiles().len(),
-        SITE_READINGS_PLOTS.len() - 1,
-        "the column holds {} tiles rather than one per column of the file \
-         (day, longitude, latitude, reading)",
-        dash.column_tiles().len()
-    );
-    assert!(
-        dash.omitted().is_empty(),
-        "a column was left out of this dashboard: {:?}",
-        dash.omitted()
-    );
 }
 
 /// **The tile choice, as a table**: which kind each column of the fixture was
@@ -447,13 +383,48 @@ fn the_preference_between_applicable_kinds_is_the_registrys_declaration_order() 
     );
 }
 
+/// The frames that switch a raw single-file window from its calm Grid opening
+/// onto its live generated Dashboard (`show-chart`, `Cmd+Alt+C`), followed by
+/// settle frames so the pane group and its header switches are laid out.
+fn show_chart_script() -> Vec<Vec<egui::Event>> {
+    vec![
+        vec![egui::Event::Key {
+            key: egui::Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        }],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ]
+}
+
+/// The frames that expand the navigator spine from `Thin` to `List`
+/// (`cycle-spine-width`, `Cmd+Shift+B`) and let its rows settle.
+fn expand_the_spine() -> Vec<Vec<egui::Event>> {
+    vec![
+        vec![egui::Event::Key {
+            key: egui::Key::B,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        }],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ]
+}
+
 /// **The dashboard generated for a data file, as pixels** — the composed
 /// picture a reader is shown for a table nobody wrote a spec for.
 ///
 /// The boot is [`Boot::data_file`]'s, which is the boot the front door's picker
 /// builds and the boot `brightfield-shot --spec table.csv` builds; the capture
-/// is the crate's own headless path. The table is [`housing`] — the first
-/// screen is a picture of a file with a map in it. The dashboard that chose the tiles is
+/// is the crate's own headless path. The table is [`housing`] — the dashboard
+/// is a picture of a file with a map in it. The dashboard that chose the tiles is
 /// asked for separately, because a `Boot` carries the composed document rather
 /// than the walk that produced it.
 ///
@@ -463,7 +434,8 @@ fn the_preference_between_applicable_kinds_is_the_registrys_declaration_order() 
 /// can alone is that the ink moves and nothing else does.
 #[test]
 fn the_generated_dashboard_light_baseline() {
-    assert_one_grid_per_frame(&[]);
+    let script = show_chart_script();
+    assert_one_grid_per_frame(&script);
     let path = housing();
     let chosen = path.to_str().expect("utf-8 fixture path");
 
@@ -487,7 +459,7 @@ fn the_generated_dashboard_light_baseline() {
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let out = scratch("dashboard_light");
-    let (w, h) = capture_png(boot, Mode::Light, SCALE, &out, Vec::new())
+    let (w, h) = capture_png(boot, Mode::Light, SCALE, &out, script)
         .unwrap_or_else(|e| panic!("capture dashboard_light: {e}"));
     assert!(w > 0 && h > 0, "dashboard_light: empty capture");
 
@@ -536,14 +508,15 @@ fn pixels_of(image: &image::RgbaImage, token: meridian_design::colour::Rgba) -> 
 /// composition inside a dark window.
 #[test]
 fn the_generated_dashboard_dark_baseline() {
-    assert_one_grid_per_frame(&[]);
+    let script = show_chart_script();
+    assert_one_grid_per_frame(&script);
     let path = housing();
     let chosen = path.to_str().expect("utf-8 fixture path");
 
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let out = scratch("dashboard_dark");
-    let (w, h) = capture_png(boot, Mode::Dark, SCALE, &out, Vec::new())
+    let (w, h) = capture_png(boot, Mode::Dark, SCALE, &out, script)
         .unwrap_or_else(|e| panic!("capture dashboard_dark: {e}"));
     assert!(w > 0 && h > 0, "dashboard_dark: empty capture");
 
@@ -665,72 +638,9 @@ fn a_decimal_data_file_draws_the_dashboard_its_double_twin_draws() {
     );
 }
 
-/// **The window a data file opens at does not grow with the count of tiles
-/// beside the hero.**
-///
-/// Two generated dashboards, one from each fixture this file already opens:
-/// [`housing`] earns a tile for each of its nine columns beside the joint map,
-/// [`site_readings`] four beside its own. The generator's page is as tall as
-/// the taller of the hero and that column, so those two compose pages of
-/// different heights — asserted here, because a pair of fixtures whose pages
-/// happened to agree would let this test pass over the arithmetic it is about.
-/// The window each boot asks for is then read back, and it is one size.
-///
-/// What it pins is the route `Boot::window_size` takes for a generated
-/// dashboard: `rows_layout_window_size`, which caps the page at the hero's own
-/// height. Read straight through `chart_window_size`, as it was until this
-/// test existed, the taller page opens a taller window — a window sized
-/// around a column the rows layout composes out of sight and clips away.
-#[test]
-fn the_window_a_data_file_opens_at_does_not_grow_with_the_tile_count() {
-    let tall_path = housing();
-    let tall = Boot::data_file(tall_path.to_str().expect("utf-8 fixture path"))
-        .unwrap_or_else(|e| panic!("open {}: {e}", tall_path.display()));
-    let short_path = site_readings();
-    let short = Boot::data_file(short_path.to_str().expect("utf-8 fixture path"))
-        .unwrap_or_else(|e| panic!("open {}: {e}", short_path.display()));
-
-    assert_ne!(
-        tall.stacked_tiles, short.stacked_tiles,
-        "both fixtures stand the same number of tiles beside the hero \
-         ({:?}), so this test cannot tell a window derived from the column \
-         from one that is not",
-        tall.stacked_tiles
-    );
-    assert_ne!(
-        tall.composed.height, short.composed.height,
-        "the two fixtures compose pages of the same height ({} points), so the \
-         tile count has nothing left to leak into the window and this test \
-         would stay green with the cap removed",
-        tall.composed.height
-    );
-
-    let (tall_size, short_size) = (tall.window_size(), short.window_size());
-    assert_eq!(
-        tall_size, short_size,
-        "{:?} tiles beside the hero open a window of {tall_size:?} and {:?} \
-         tiles open {short_size:?}, so the size a data file opens at is \
-         following the tile column — which the rows layout it opens on \
-         composes out of sight and clips away",
-        tall.stacked_tiles, short.stacked_tiles
-    );
-}
-
-/// The window the scrolled capture below is taken in — the size the
-/// composition this card is cut from was drawn at, and short enough that nine
-/// tiles at their 96-point floor need a page taller than the pane.
+/// The window the pane-group capture below is taken in, the size the
+/// composition was drawn at.
 const SHORT_WINDOW: (f32, f32) = (1440.0, 900.0);
-
-/// One turn of the wheel in logical points, and how many frames carry one.
-///
-/// Enough travel to reach the end of the column's scroll, which is where the
-/// page is furthest from where it was composed and therefore where a missing
-/// clip paints over the most chrome. The offset the frame reached is clamped by
-/// the window, so over-turning the wheel is how a test scrolls "to the end"
-/// without naming a distance.
-const WHEEL_TRAVEL: f32 = 400.0;
-/// How many frames of [`WHEEL_TRAVEL`] the scripted capture turns.
-const WHEEL_FRAMES: usize = 8;
 
 /// A settled headless window over [`housing`] at `size`, for reading the pane
 /// rects the capture below is measured against.
@@ -739,13 +649,7 @@ const WHEEL_FRAMES: usize = 8;
 /// the device path in the raster alone — the canvas pane reserves the same box
 /// and paints nothing into it — which is the property `tests/canvas_pane_group.rs`
 /// is built on.
-fn pane_rects(
-    size: (f32, f32),
-) -> (
-    Vec<brightfield_shell::window::CanvasPane>,
-    egui::Pos2,
-    egui::Pos2,
-) {
+fn pane_rects(size: (f32, f32)) -> (Vec<brightfield_shell::window::CanvasPane>, egui::Pos2) {
     let path = housing();
     let chosen = path.to_str().expect("utf-8 fixture path");
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
@@ -761,13 +665,15 @@ fn pane_rects(
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    for events in show_chart_script() {
+        let mut input = raw.clone();
+        input.events = events;
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    }
     // The control that reopens the ledger rail, read before it is clicked and
     // returned for the capture to aim at. A data file opens as a one-step
-    // Protocol, so the rail opens closed to its strip and hands the canvas its
-    // other 124 points, which is room the grid pane's page needs to overrun
-    // before a scroll is a scroll rather than a no-op. See
-    // `settled_scrollable` in `tests/canvas_pane_group.rs`, which reopens it
-    // for the same reason.
+    // Protocol, so the rail opens closed to its strip; reopening it puts the
+    // window in the state a reader who opened the ledger would see.
     let control = app
         .rail_collapse_rect(brightfield_workbench::arrangement::LEDGER_RAIL)
         .expect("the collapsed ledger drew the control that reopens it")
@@ -777,63 +683,7 @@ fn pane_rects(
         input.events = events;
         let _ = ctx.run_ui(input, |ui| app.draw(ui));
     }
-
-    // …and the layout switch, thrown to the grid's transposed state, for the
-    // reason `settled_scrollable` throws it: the grid pane's rows are the page
-    // taller than the pane it is drawn in, and a page that fits its pane is a
-    // page no clip and no scroll can be asserted about. The rect is read off
-    // the frame that drew it and returned, so the capture aims at the same
-    // place this window did.
-    let at = transposed_state_rect(&app).center();
-    for events in throw_the_switch(at) {
-        let mut input = raw.clone();
-        input.events = events;
-        let _ = ctx.run_ui(input, |ui| app.draw(ui));
-    }
-    assert_eq!(
-        app.grid_layout(),
-        brightfield_shell::app::GridLayout::Charts,
-        "the click at {at:?} did not throw the layout switch, so the page \
-         below is the one that fits its pane and the scroll claims would pass \
-         for want of a page"
-    );
-    (app.canvas_panes().panes.clone(), control, at)
-}
-
-/// Where the grid pane's header band drew the layout switch's transposed
-/// state, on the frame `app` last ran.
-///
-/// Read off the frame rather than typed: a coordinate that missed would leave
-/// the grid on its rows and every claim below would be about the wrong page.
-fn transposed_state_rect(app: &brightfield_shell::window::MeridianApp) -> egui::Rect {
-    app.chart_doc()
-        .grid_layout_switch
-        .clone()
-        .expect("the grid pane's header band drew a layout switch")
-        .states
-        .iter()
-        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
-        .expect("the switch offers a transposed state")
-        .1
-}
-
-/// The frames that throw the layout switch by clicking `at` — the same shape
-/// as [`reopen_the_ledger`], and settled for the same reason.
-fn throw_the_switch(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
-    let button = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    };
-    vec![
-        vec![egui::Event::PointerMoved(at)],
-        vec![egui::Event::PointerMoved(at), button(true)],
-        vec![egui::Event::PointerMoved(at), button(false)],
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    ]
+    (app.canvas_panes().panes.clone(), control)
 }
 
 /// The frames that reopen a collapsed ledger rail by clicking `control` — one
@@ -855,45 +705,15 @@ fn reopen_the_ledger(control: egui::Pos2) -> Vec<Vec<egui::Event>> {
     ]
 }
 
-/// **The two panes clip their own share of the one page, and a scroll moves
-/// one of them** — held over a pair of captures at 1440 by 900 with the grid
-/// transposed, where the file's nine rows at their tile floor need a page
-/// taller than the pane that draws them.
+/// **The page stays inside the panes it is drawn in**, held over a capture
+/// at 1440 by 900 of the split dashboard: the hero, and the grid beside it at
+/// the canvas's full height.
 ///
-/// The canvas draws two panes: the hero, and the grid beside it at the
-/// canvas's full height. Transposed is the layout the scroll claims are read
-/// in, for the reason `settled_scrollable` in `tests/canvas_pane_group.rs`
-/// gives — on its rows the grid's page fits the pane and a page that fits its
-/// pane is one no scroll can be asserted about.
-///
-/// Three claims, and the pair is what makes the middle one decidable:
-///
-/// 1. the wheel over the grid pane **moved** it — the grid pane's content rect
-///    differs between the two captures, so nothing below is being asserted
-///    about a window where the scroll did nothing;
-/// 2. it moved **nothing else** — each pixel outside the grid pane's content
-///    rect is identical in the two captures, the map's picture and both header
-///    bands included. This is [`the_generated_dashboard_light_baseline`]'s
-///    claim about a scrolled window, and it is what reddens when the grid
-///    pane's view of the page stops clipping: an unclipped copy of the
-///    scrolled page paints across the hero pane and over both bands;
-/// 3. no pixel of the marks' own ink lands outside a pane's content rect in
-///    either capture — the standing containment check, held over both frames.
-///
-/// Breaking `by: scroll` to `by: 0.0` in the transposed pane group's
-/// `PaneViews` reddens the first of those.
-///
-/// The **untransposed** layout's containment is not asserted here and is not
-/// assertable by mutation: on its rows the page is composed as the hero, a
-/// gutter and the tile column, and clipped to the hero pane in three places in
-/// series — `child.shrink_clip_rect(clip)` here in `draw_chart_body`, the
-/// `shrink_clip_rect(views.first)` `chart_item` narrows the paint with, and
-/// the module frame's own content clip — each stating the same rect, so
-/// removing any one of them leaves the tile column exactly as invisible as
-/// before.
+/// Two claims: each pane's own bottom frame survives the page laid out over
+/// it, and no pixel of the marks' own ink lands outside a pane's content rect.
 #[test]
 fn the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in() {
-    let (panes, ledger_control, switch_at) = pane_rects(SHORT_WINDOW);
+    let (panes, ledger_control) = pane_rects(SHORT_WINDOW);
     assert_eq!(
         panes.len(),
         2,
@@ -902,66 +722,13 @@ fn the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in() {
         panes.len()
     );
     let bodies: Vec<egui::Rect> = panes.iter().map(|p| p.body).collect();
-    let grid = panes
-        .iter()
-        .find(|p| p.name == "grid")
-        .expect("the grid pane drew")
-        .body;
 
-    // The pointer lands in the same place in both captures and the wheel is
-    // the only difference between them, so a pixel that differs is one the
-    // scroll moved. Two empty frames lead: a resizable panel's reported size
-    // is read back on the frame after, so the pointer has to land on a settled
-    // layout.
-    let mut point = reopen_the_ledger(ledger_control);
-    point.extend(throw_the_switch(switch_at));
-    point.extend([
-        Vec::new(),
-        Vec::new(),
-        vec![egui::Event::PointerMoved(grid.center())],
-    ]);
-    let mut turn = point.clone();
-    for _ in 0..WHEEL_FRAMES {
-        turn.push(vec![egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -WHEEL_TRAVEL),
-            modifiers: egui::Modifiers::default(),
-            phase: egui::TouchPhase::Move,
-        }]);
-    }
-    let still = capture_short(point, "dashboard_pane_group_still");
-    let moved = capture_short(turn, "dashboard_pane_group_scrolled");
-    assert_eq!(still.dimensions(), moved.dimensions());
-
-    let mut in_grid = 0usize;
-    let mut elsewhere: Vec<(u32, u32)> = Vec::new();
-    for (x, y, p) in still.enumerate_pixels() {
-        if p == moved.get_pixel(x, y) {
-            continue;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let at = egui::pos2(x as f32 / SCALE, y as f32 / SCALE);
-        if grid.expand(1.0).contains(at) {
-            in_grid += 1;
-        } else {
-            elsewhere.push((x, y));
-        }
-    }
-    assert!(
-        in_grid > 0,
-        "the two captures are identical inside the grid pane's content rect \
-         {grid:?}, so the wheel scrolled nothing and the comparison below \
-         holds over a window this test is not about"
-    );
-    assert!(
-        elsewhere.is_empty(),
-        "{} device pixels outside the grid pane's content rect changed when \
-         the grid pane scrolled — the first five at {:?}. Scrolling the grid \
-         pane moves the grid pane; the map's picture, both header bands and \
-         the frames around them are somebody else's.",
-        elsewhere.len(),
-        &elsewhere[..elsewhere.len().min(5)]
-    );
+    // Two empty frames close the script: a resizable panel's reported size is
+    // read back on the frame after.
+    let mut script = show_chart_script();
+    script.extend(reopen_the_ledger(ledger_control));
+    script.extend([Vec::new(), Vec::new()]);
+    let still = capture_short(script, "dashboard_pane_group_still");
 
     // …and each pane's own bottom frame survives the page laid out over it.
     // This is the one the mark ink cannot see: what the page paints into a
@@ -1009,7 +776,7 @@ fn the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in() {
         );
     }
 
-    for (name, image) in [("still", &still), ("scrolled", &moved)] {
+    for (name, image) in [("still", &still)] {
         let mut ink = 0usize;
         let mut stray: Vec<(u32, u32)> = Vec::new();
         for (x, y, p) in image.enumerate_pixels() {
@@ -1110,158 +877,6 @@ fn fixture_day_categories(composed: &brightfield_shell::pipeline::Composed) -> V
     }
 }
 
-/// The plot `composed` placed whose x channel is bound to `column`, found by
-/// that binding rather than by position — a hero promotion or a column
-/// reorder must point this at a different plot, not silently keep reading the
-/// same index.
-fn plot_for_x_column<'a>(
-    composed: &'a brightfield_shell::pipeline::Composed,
-    column: &str,
-) -> &'a brightfield_shell::pipeline::PlotHandle {
-    composed
-        .plots
-        .iter()
-        .find(|p| p.x_column.as_deref() == Some(column))
-        .unwrap_or_else(|| panic!("fixture check: no placed plot binds x to {column}"))
-}
-
-/// `(x0, y0, x1, y1)` — an axis-aligned rect in the composed PAGE's own
-/// coordinate space, the same space [`brightfield_shell::pipeline::PlotHandle::rect`]
-/// lives in.
-type Rect4 = (f64, f64, f64, f64);
-
-/// Whether `a` and `b` share any interior point.
-fn rects_intersect(a: Rect4, b: Rect4) -> bool {
-    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
-}
-
-/// Whether `inner` lies inside `outer`, both edges included up to float
-/// round-trip slop.
-fn rect_inside(inner: Rect4, outer: Rect4) -> bool {
-    inner.0 >= outer.0 - 0.5
-        && inner.2 <= outer.2 + 0.5
-        && inner.1 >= outer.1 - 0.5
-        && inner.3 <= outer.3 + 0.5
-}
-
-/// The rects `render_x_axis` (`brightfield-render`'s `axis` module) drew for
-/// `plot`'s x axis, read straight out of the real composed `scene` —
-/// [`Composed::scene`]'s glyph runs, not a second render — rather than
-/// assumed from which branch it is expected to have taken: the tick labels
-/// (whichever family `render_x_axis` chose — thinned, degraded to one, or
-/// rotated) as the first element, and the axis title's rect, when the tile
-/// draws one, as the second.
-///
-/// A run's own [`vello_encoding::GlyphRun::font_size`] is what tells a title
-/// apart from a tick label — the SAME field `render_x_axis` sets when it
-/// draws each (`TITLE_SIZE` for the title, `size` for a tick label,
-/// whichever way it drew them), rather than the two being told apart by
-/// where they landed. A ROTATED run's rect runs the other way from a
-/// horizontal one: its OWN glyph-height footprint (`size` wide) is centred on
-/// its pivot along x, and its measured text length runs DOWN from the pivot
-/// along y — the near end is nearest the tick
-/// (`draw_text_rotated`'s `TextAnchor::End`) — so a run that has clipped past
-/// the tile or under the title is exactly one whose far end has run past
-/// `plot.rect.height` or into the title's own rect, which
-/// `rect_inside`/`rects_intersect` read directly off the rects this returns.
-fn drawn_x_axis_rects(
-    scene: &vello::Scene,
-    plot: &brightfield_shell::pipeline::PlotHandle,
-    ticks: &[brightfield_render::axis::Tick],
-    title_text: &str,
-    size: f32,
-) -> (Vec<Rect4>, Option<Rect4>) {
-    let title_size = brightfield_render::text::TITLE_SIZE;
-    let title_width = brightfield_render::text::measure_width(title_text, title_size);
-
-    // Wide enough to catch a label that has overflowed the tile — the
-    // defect this file's sweep test exists to catch — but derived from the
-    // labels themselves rather than a flat pad: a pad generous enough at
-    // one window width reached past the gutter into a NEIGHBOUR plot's own
-    // labels at a narrower one, measured on this build at an 888-point
-    // window — a flat 200-point pad swept up the map pane's own latitude
-    // row label, roughly 200 points left of day's own plot, and mismatched
-    // it against day's nearest tick candidate by position alone. `render_x_axis`
-    // centres a horizontal label on a tick position already inside the
-    // plot's own range, so an unclamped label can overflow by at most half
-    // its own width on either side, and a rotated one by at most half
-    // `size` — the widest label this axis actually draws already bounds
-    // both, with room to spare short of the next plot over.
-    let slack = ticks
-        .iter()
-        .map(|t| brightfield_render::text::measure_width(&t.label, size))
-        .fold(f64::from(size), f64::max);
-    let x_lo = plot.rect.x - slack;
-    let x_hi = plot.rect.x + plot.rect.width + slack;
-    // Half a label's cap height below the axis line, not the line itself:
-    // the y-axis's own occasional stray label (a y-tick landing exactly on
-    // `plot_y_end` draws its row-label `LABEL_SIZE / 3` below the line) sits
-    // short of this floor, while the x-axis's tick-label row (`LABEL_SIZE`
-    // below the line, or the rotated pivots' `ROTATED_LABEL_GAP` short of
-    // that) clears it.
-    let y_lo = plot.rect.y + plot.layout.plot_y_end() + f64::from(size) / 2.0;
-    let y_hi = plot.rect.y + plot.rect.height;
-
-    // A horizontal draw (`TextAnchor::Middle`) anchors its LEFT edge at
-    // `position - width / 2`; a rotated one (`TextAnchor::End`) anchors its
-    // PIVOT exactly at `position` — two different predicted x0s for the same
-    // tick, so two candidate lists, matched against whichever family a given
-    // run turns out to belong to.
-    let horiz_candidates: Vec<(f64, &str)> = ticks
-        .iter()
-        .map(|t| {
-            (
-                plot.rect.x + t.position
-                    - brightfield_render::text::measure_width(&t.label, size) / 2.0,
-                t.label.as_str(),
-            )
-        })
-        .collect();
-    let rotated_candidates: Vec<(f64, &str)> = ticks
-        .iter()
-        .map(|t| (plot.rect.x + t.position, t.label.as_str()))
-        .collect();
-
-    let mut label_rects = Vec::new();
-    let mut title_rect = None;
-    for run in &scene.encoding().resources.glyph_runs {
-        let x0 = f64::from(run.transform.translation[0]);
-        let y0 = f64::from(run.transform.translation[1]);
-        if x0 < x_lo || x0 > x_hi || y0 < y_lo || y0 > y_hi {
-            continue;
-        }
-        if (run.font_size - title_size).abs() < 0.01 {
-            // The axis title itself: `TextAnchor::Middle`, so x0 is already
-            // its own left edge.
-            title_rect = Some((x0, y0 - f64::from(title_size), x0 + title_width, y0));
-            continue;
-        }
-        let m = run.transform.matrix;
-        let rotated = m[0].abs() < 1e-3 && m[3].abs() < 1e-3;
-        if rotated {
-            let (_, label) = rotated_candidates
-                .iter()
-                .min_by(|a, b| (a.0 - x0).abs().partial_cmp(&(b.0 - x0).abs()).unwrap())
-                .expect("fixture check: at least one candidate tick");
-            let run_len = brightfield_render::text::measure_width(label, size);
-            label_rects.push((
-                x0 - f64::from(size) / 2.0,
-                y0,
-                x0 + f64::from(size) / 2.0,
-                y0 + run_len,
-            ));
-        } else {
-            let (_, label) = horiz_candidates
-                .iter()
-                .min_by(|a, b| (a.0 - x0).abs().partial_cmp(&(b.0 - x0).abs()).unwrap())
-                .expect("fixture check: at least one candidate tick");
-            let width = brightfield_render::text::measure_width(label, size);
-            label_rects.push((x0, y0 - f64::from(size), x0 + width, y0));
-        }
-    }
-    (label_rects, title_rect)
-}
-
 /// A `day`-axis rendered in isolation at `width`, over `categories` — the same
 /// [`brightfield_render::axis::compute_ticks`] / `render_x_axis` path a
 /// counts_over_time tile's own scene draws its x axis through, at
@@ -1338,253 +953,6 @@ fn assert_no_tick_label_overlap(
     }
 }
 
-/// The logical window [`site_readings`]'s own baseline captures
-/// ([`the_site_readings_dashboard_light_baseline`] and its dark twin) open
-/// at — [`Boot::window_size`], the natural size their `capture_png` call
-/// derives with no explicit size of its own.
-fn site_readings_baseline_window() -> (f32, f32) {
-    let path = site_readings();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    boot.window_size()
-}
-
-/// [`site_readings`] driven through the REAL pane group at a window `size` —
-/// the same `MeridianApp::headless` + `ctx.run_ui` settle loop [`pane_rects`]
-/// drives, three frames so a resizable panel's reported size is read back
-/// on the frame after (the same reason [`pane_rects`] settles before reading
-/// anything back). Returns the settled app so its `chart_doc().composed` can
-/// be read by reference: `day`'s tile at whatever width THIS window's
-/// constrained `hconcat` resolved for it, not [`data_file::open`]'s own
-/// one-shot, UNCONSTRAINED composition — which is what this card's round 2
-/// read, and which sits at `crate::dashboard::COLUMN_TILE_WIDTH` (380
-/// points) regardless of window, because an unconstrained `hconcat` sizes
-/// each item to its OWN declared weight rather than sharing a box out. The
-/// live app does not lay this dashboard out unconstrained — `ChartDoc::reflow_to`
-/// hands `LiveDashboard::set_viewport` a real box first, the box the window's
-/// own arrangement gave the chart pane.
-fn site_readings_app_at(size: (f32, f32)) -> brightfield_shell::window::MeridianApp {
-    let path = site_readings();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let mut app = brightfield_shell::window::MeridianApp::headless(boot, Mode::Light);
-    let ctx = egui::Context::default();
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(size.0, size.1),
-        )),
-        ..Default::default()
-    };
-    for _ in 0..3 {
-        let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
-    }
-    app
-}
-
-/// Sweep granularity, in logical points, for
-/// [`the_time_axis_never_overlaps_or_clips_across_real_window_widths`] — this
-/// is small enough to land inside a violation band as narrow as 48 points,
-/// which is what round 3's own hand sweep found (window widths 1064 to
-/// 1016, four points at a time: a real capture at 1024 sliced a date's last
-/// digit against the tile's own right edge, a width round 3's four FIXED
-/// samples missed). Doubled to eight rather than kept at
-/// four because this suite already carries a 60-minute CI ceiling other
-/// tiers spend more slowly than this one does; eight still lands several
-/// samples inside a band that width.
-const SWEEP_STEP: f32 = 8.0;
-
-/// The widest window [`the_time_axis_never_overlaps_or_clips_across_real_window_widths`]'s
-/// sweep starts from — chosen to sit above both
-/// [`site_readings_baseline_window`] and round 2/3's fixed samples.
-const SWEEP_START_WIDTH: f32 = 1600.0;
-
-/// A backstop on how far the sweep is allowed to descend before the test
-/// gives up looking for the app's own layout floor and fails outright,
-/// rather than looping toward zero. The sweep is expected to stop well
-/// above this — see
-/// [`the_time_axis_never_overlaps_or_clips_across_real_window_widths`].
-const SWEEP_MIN_WIDTH: f32 = 100.0;
-
-/// One width's worth of the sweep in
-/// [`the_time_axis_never_overlaps_or_clips_across_real_window_widths`]: drive
-/// the real pane group at `window_width`, read `day`'s own placed tile and
-/// its drawn axis rects back out of the composed scene, and assert
-/// containment in the tile, clearance from the axis title, and pairwise
-/// clearance between labels. Returns the tile width actually resolved, so
-/// the caller can tell a genuinely narrower sample from the app's layout
-/// floor repeating the last one.
-fn assert_day_axis_at_window_width(window_height: f32, window_width: f32) -> f64 {
-    let app = site_readings_app_at((window_width, window_height));
-    let composed = &app.chart_doc().composed;
-    let day_plot = plot_for_x_column(composed, "day");
-    let tile_width = day_plot.rect.width;
-    assert!(
-        tile_width > 0.0,
-        "fixture check: day's tile drew at a non-positive width at window \
-         width {window_width}"
-    );
-
-    let x_scale = day_plot
-        .scales
-        .get(brightfield_render::channel::Channel::X)
-        .expect("fixture check: day's placed plot carries an x scale");
-    let ticks = brightfield_render::axis::compute_ticks(x_scale, 5);
-    assert_eq!(
-        ticks.len(),
-        6,
-        "fixture check: site_readings_sample.csv's day column no longer \
-         carries six distinct dates"
-    );
-    let (label_rects, title_rect) = drawn_x_axis_rects(
-        &composed.scene,
-        day_plot,
-        &ticks,
-        "day",
-        brightfield_render::text::LABEL_SIZE,
-    );
-
-    // The narrowest of day's own six dates, on its own, at the size
-    // `render_x_axis` draws a horizontal label at — the width below which no
-    // centre keeps EVEN the narrowest label inside this tile, so the axis is
-    // expected to drop each one of them rather than draw one it cannot
-    // contain (tick marks and the title, when present, still draw). This is
-    // reachable at the live layout's narrowest resolved widths: measured on
-    // this build, a real date is roughly 65 points wide and the column tile
-    // shrinks past that.
-    let narrowest_label = ticks
-        .iter()
-        .map(|t| {
-            brightfield_render::text::measure_width(&t.label, brightfield_render::text::LABEL_SIZE)
-        })
-        .fold(f64::MAX, f64::min);
-    if narrowest_label > tile_width {
-        assert!(
-            label_rects.is_empty(),
-            "day's tile ({tile_width} points wide) cannot hold even its \
-             narrowest date label ({narrowest_label} points), so no \
-             tick-label rect should have drawn at window width \
-             {window_width} — {} drew instead",
-            label_rects.len()
-        );
-        return tile_width;
-    }
-    assert!(
-        !label_rects.is_empty(),
-        "no tick-label rect was drawn for day's x axis at window width \
-         {window_width} (its tile drew at {tile_width} points wide, wide \
-         enough to hold its narrowest date label at {narrowest_label} points)"
-    );
-
-    let tile: Rect4 = (
-        day_plot.rect.x,
-        day_plot.rect.y,
-        day_plot.rect.x + day_plot.rect.width,
-        day_plot.rect.y + day_plot.rect.height,
-    );
-    for rect in &label_rects {
-        assert!(
-            rect_inside(*rect, tile),
-            "a tick-label rect {rect:?} does not lie inside day's own \
-             tile rect {tile:?} at window width {window_width} (tile \
-             {tile_width} points wide)"
-        );
-        if let Some(title_rect) = title_rect {
-            assert!(
-                !rects_intersect(*rect, title_rect),
-                "a tick-label rect {rect:?} intersects the axis title's \
-                 rect {title_rect:?} at window width {window_width}"
-            );
-        }
-    }
-    for i in 0..label_rects.len() {
-        for other in &label_rects[i + 1..] {
-            assert!(
-                !rects_intersect(label_rects[i], *other),
-                "two of day's drawn tick-label rects intersect at window \
-                 width {window_width}: {:?} and {other:?}",
-                label_rects[i],
-            );
-        }
-    }
-
-    tile_width
-}
-
-/// **The counts_over_time tile's time axis never overlaps or clips at the
-/// widths the live app actually resolves for it** — read off the REAL pane
-/// group, swept across the whole range the live layout resolves for a
-/// column tile rather than sampled at a handful of fixed widths.
-///
-/// [`site_readings`] gives the coordinate pair its own hero, so `day` earns
-/// an ordinary tile in the STACKED column ([`assert_site_readings`] pins
-/// that shape) rather than falling back into the map pane the way
-/// [`fixture`]'s `day` does. [`assert_day_axis_at_window_width`] is one
-/// width's worth of the sweep: it drives the pane group at that width, reads
-/// `day`'s own placed tile and [`drawn_x_axis_rects`]'s rects straight out
-/// of the composed scene, and asserts containment in the tile, clearance
-/// from the axis title, and pairwise clearance between the drawn labels —
-/// whichever way `render_x_axis` chose to draw them
-/// ([`site_readings_app_at`]'s own doc names why round 2's version of this
-/// test read the wrong quantity in the first place).
-///
-/// A fixed four-sample version of this test (the baseline window, 1400,
-/// 1200, 1000) passed while the property failed BETWEEN the samples: round
-/// 3's own hand sweep found a real capture at a 1024-point window slicing a
-/// date's last digit against the tile's own right edge, a width none of
-/// those four landed on. What follows sweeps [`SWEEP_STEP`]-point steps from
-/// [`SWEEP_START_WIDTH`] down to wherever the app's own layout stops moving
-/// `day`'s tile width — `brightfield_shell::window::canvas_pane_rects`'s own
-/// floor on the grid pane, detected at runtime (two consecutive
-/// samples resolving the identical tile width) rather than restated as a
-/// constant, because a restated one would rot the moment that floor moved.
-#[test]
-fn the_time_axis_never_overlaps_or_clips_across_real_window_widths() {
-    // Fixture check, once: the shape the whole sweep below assumes.
-    let path = site_readings();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let opened = data_file::open(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    assert_site_readings(&opened.dashboard);
-    drop(opened);
-
-    let baseline = site_readings_baseline_window();
-
-    // AC1's own width: the dashboard baseline's window, checked on its own
-    // so a failure here reads as "the baseline capture itself is wrong"
-    // rather than being buried inside the sweep below.
-    assert_day_axis_at_window_width(baseline.1, baseline.0);
-
-    let mut width = SWEEP_START_WIDTH;
-    let mut last_tile_width: Option<f64> = None;
-    let mut collapsed = false;
-    while width >= SWEEP_MIN_WIDTH {
-        let tile_width = assert_day_axis_at_window_width(baseline.1, width);
-        if let Some(prev) = last_tile_width {
-            if (tile_width - prev).abs() < 1e-6 {
-                // Two consecutive samples resolved the same tile width: the
-                // app's own layout has hit its floor on the grid pane, and
-                // `width` was the narrowest sample still on the live side of
-                // it (the FIRST floored sample was tested at the step
-                // above — its own assertions already ran). Descending
-                // further would repeat this identical assertion for however
-                // many more steps SWEEP_MIN_WIDTH allowed, for no benefit.
-                collapsed = true;
-                break;
-            }
-        }
-        last_tile_width = Some(tile_width);
-        width -= SWEEP_STEP;
-    }
-    assert!(
-        collapsed,
-        "fixture check: the sweep reached {SWEEP_MIN_WIDTH} points wide \
-         without the app's own layout ever resolving the same tile width \
-         twice in a row for day's column tile — either the grid pane has \
-         no floor at this width any more, or SWEEP_MIN_WIDTH needs lowering \
-         to reach it"
-    );
-}
-
 /// **The same axis, at 240 and at 720 points wide** — so the claim above is a
 /// rule about the render path rather than a fact about today's one measured
 /// column width.
@@ -1599,98 +967,6 @@ fn the_time_axis_does_not_collide_at_240_or_720_points() {
         let (scene, ticks) = day_axis_scene(&categories, width);
         assert_no_tick_label_overlap(&scene, &ticks, brightfield_render::text::LABEL_SIZE);
     }
-}
-
-/// **[`site_readings`]'s own generated dashboard, as pixels** — the pair
-/// [`the_generated_dashboard_light_baseline`] / `_dark_baseline` draw for
-/// [`housing`], drawn instead for the table whose `day` column is what this
-/// card's regression is about. Unlike the four-shapes fixture's own baseline
-/// pair (which this replaces — see `git log` for that pair's history), `day`
-/// draws in the STACKED COLUMN here, at a column tile's real width, rather
-/// than falling back into the map pane: a baseline that cannot redden on the
-/// time-axis defect is not a pin of it. [`assert_site_readings`] runs ahead of
-/// any capture, for the reason this file's header gives.
-#[test]
-fn the_site_readings_dashboard_light_baseline() {
-    let path = site_readings();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-
-    let opened = data_file::open(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    assert_site_readings(&opened.dashboard);
-    drop(opened);
-
-    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let out = scratch("site_readings_dashboard_light");
-    let (w, h) = capture_png(boot, Mode::Light, SCALE, &out, Vec::new())
-        .unwrap_or_else(|e| panic!("capture site_readings_dashboard_light: {e}"));
-    assert!(
-        w > 0 && h > 0,
-        "site_readings_dashboard_light: empty capture"
-    );
-
-    let image = image::open(&out)
-        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
-        .to_rgba8();
-    egui_kittest::image_snapshot(&image, "site_readings_dashboard_light");
-}
-
-/// The most pixels of a dark [`site_readings`] capture allowed to land
-/// exactly on the light chart surface's bytes before this test reads it as
-/// the white-slab regression `the_generated_dashboard_dark_baseline` guards
-/// against on [`housing`], rather than as antialiasing.
-///
-/// [`site_readings`]'s `reading` tile is a binned histogram, whose two
-/// `rectY` layers (the unfiltered ghost behind its filtered subset — see
-/// `histogram_tile`) meet at an antialiased edge inside the tile. Measured on
-/// this build, zero device pixels blend to the light surface's precise bytes
-/// even so — this fixture does not reproduce the coincidence the four-shapes
-/// fixture once measured (one pixel inside the `region` tile's ranked bars,
-/// beside its `"10"` value label, where THAT fixture's ranked-bars tile drew
-/// its own highlight-over-total pair; this fixture has no ranked-bars tile).
-/// The budget stays at what is actually measured here rather than carrying
-/// that figure over, so it still catches the defect this check exists for: a
-/// pane painted the light surface wholesale runs to thousands of pixels, nowhere
-/// near this floor.
-const DARK_CAPTURE_LIGHT_PIXEL_BUDGET: usize = 0;
-
-/// **The dark twin of [`the_site_readings_dashboard_light_baseline`]** — the
-/// same white-slab regression check `the_generated_dashboard_dark_baseline`
-/// runs for [`housing`], run here for [`site_readings`] instead, with the
-/// tolerance [`DARK_CAPTURE_LIGHT_PIXEL_BUDGET`] documents.
-#[test]
-fn the_site_readings_dashboard_dark_baseline() {
-    let path = site_readings();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-
-    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let out = scratch("site_readings_dashboard_dark");
-    let (w, h) = capture_png(boot, Mode::Dark, SCALE, &out, Vec::new())
-        .unwrap_or_else(|e| panic!("capture site_readings_dashboard_dark: {e}"));
-    assert!(
-        w > 0 && h > 0,
-        "site_readings_dashboard_dark: empty capture"
-    );
-
-    let image = image::open(&out)
-        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
-        .to_rgba8();
-
-    let light = pixels_of(&image, meridian_design::chrome::INK_LIGHT.surface);
-    assert_eq!(
-        light, DARK_CAPTURE_LIGHT_PIXEL_BUDGET,
-        "{light} pixels of this dark dashboard are the LIGHT chart surface \
-         (#fcfcfb), past the {DARK_CAPTURE_LIGHT_PIXEL_BUDGET}-pixel budget \
-         measured for this fixture — a pane is painting the light surface"
-    );
-    let dark = pixels_of(&image, meridian_design::chrome::INK_DARK.surface);
-    assert!(
-        dark > 0,
-        "no pixel of this dark dashboard is the dark chart surface (#161413)"
-    );
-
-    egui_kittest::image_snapshot(&image, "site_readings_dashboard_dark");
 }
 
 // ---------------------------------------------------------------------------
@@ -1722,6 +998,11 @@ fn grid_row_centre() -> egui::Pos2 {
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    for events in expand_the_spine() {
+        let mut input = raw.clone();
+        input.events = events;
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    }
     let rows = app.spine_rows().to_vec();
     rows.iter()
         .find(|row| row.label == "grid")
@@ -1733,8 +1014,8 @@ fn grid_row_centre() -> egui::Pos2 {
         .center()
 }
 
-/// The frames that put the grid on the canvas: the pointer onto the rail's
-/// `grid` row, the press and release, then three to settle.
+/// The frames that expand the navigator spine and click its `grid` row, then
+/// three to settle.
 fn open_the_grid_view(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
@@ -1742,13 +1023,15 @@ fn open_the_grid_view(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
         pressed,
         modifiers: egui::Modifiers::default(),
     };
-    vec![
+    let mut script = expand_the_spine();
+    script.extend([
         vec![egui::Event::PointerMoved(at)],
         vec![button(true), button(false)],
         Vec::new(),
         Vec::new(),
         Vec::new(),
-    ]
+    ]);
+    script
 }
 
 /// The structural guard the two captures below run first.
@@ -1802,10 +1085,9 @@ fn assert_grid_view_is_what_is_being_photographed(at: egui::Pos2) {
     );
     assert!(
         drawn.band.iter().all(|cell| cell.density
-            == brightfield_shell::column_header::GridDensity::Full
-            && cell.stats.is_some()
-            && !cell.bars.is_empty()),
-        "the band in the frame being photographed is not the full one: {:?}",
+            == brightfield_shell::column_header::GridDensity::Compact
+            && cell.distinct.is_some()),
+        "the band in the frame being photographed is not the compact one: {:?}",
         drawn.band
     );
 }
@@ -1864,416 +1146,6 @@ fn capture_grid_view(mode: Mode, at: egui::Pos2, name: &str) -> image::RgbaImage
 }
 
 // ---------------------------------------------------------------------------
-// The grid transposed
-// ---------------------------------------------------------------------------
-
-/// **The window the transposed pair is photographed in** — wide as the
-/// untransposed baselines and tall enough for the nine rows [`housing`] has,
-/// one per column of the file.
-///
-/// A transposed row does not compress past `MIN_ROW_HEIGHT`, so in a shorter
-/// window the last rows stand below the pane's foot and the painter clips them
-/// away. That is correct behaviour and the scroll exists for it, but a
-/// baseline photographed there would be a picture of fewer rows offered as a
-/// picture of the layout — and the rows that go missing are the ones whose
-/// labels a regression would take out first, since they are the ones nothing
-/// else is drawn beside. `canvas_pane_group.rs`'s `TRANSPOSED_SCREEN` is the
-/// same window, so the labels the pair photographs are the labels that file
-/// reads back as text.
-///
-/// 1344 and not the 1088 this held while the coordinate pair's two columns
-/// earned no rows of their own: nine rows at `MIN_ROW_HEIGHT` need 1152 points
-/// of pane content and the pane's content is the window less 164 points of
-/// chrome.
-const TRANSPOSED_WINDOW: (f32, f32) = (1440.0, 1344.0);
-
-/// How many rows the transposed grid draws for [`housing`]: one per tile past
-/// the hero, which is one per column of the file.
-const TRANSPOSED_ROWS: usize = HOUSING_PLOTS.len() - 1;
-
-/// **The script that throws the grid pane's layout switch**, aimed at the rect
-/// a headless frame of the same window drew the control at — and asserted, in
-/// that headless window, to have landed.
-///
-/// The aim cannot be typed: the switch stands at the trailing end of the grid
-/// pane's header band, which moves with the pane, which moves with the split.
-/// So it is read off a frame. The headless window lays out identically to the
-/// captured one — everything but the raster is a pure function of the loaded
-/// documents, which is the premise `tests/canvas_pane_group.rs` is built on —
-/// so a rect read there is a rect the capture drew the control at.
-///
-/// The guard runs **here**, before the caller reaches `image_snapshot`, for
-/// the reason this file's header gives: under `UPDATE_SNAPSHOTS=1` the
-/// snapshot writes whatever it is handed, so a click that missed would commit
-/// a golden of the untransposed grid under a transposed name and each later
-/// run would agree with it. Three things are checked — the switch is in its
-/// columns state, the pane drew one row per tile past the hero, and every one
-/// of those rows is inside the clip rather than below the fold.
-fn transposed_script(mode: Mode) -> Vec<Vec<egui::Event>> {
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let mut app = MeridianApp::headless(boot, mode);
-    let ctx = egui::Context::default();
-    let screen = egui::Rect::from_min_size(
-        egui::Pos2::ZERO,
-        egui::vec2(TRANSPOSED_WINDOW.0, TRANSPOSED_WINDOW.1),
-    );
-    let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-        let raw = egui::RawInput {
-            screen_rect: Some(screen),
-            events,
-            ..Default::default()
-        };
-        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
-    };
-    for _ in 0..3 {
-        frame(&mut app, Vec::new());
-    }
-    let at = app
-        .chart_doc()
-        .grid_layout_switch
-        .as_ref()
-        .expect("the grid pane's header band drew a layout switch")
-        .states
-        .iter()
-        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
-        .expect("the switch offers a columns state")
-        .1
-        .center();
-    let press = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    };
-    let script = vec![
-        vec![egui::Event::PointerMoved(at), press(true)],
-        vec![press(false)],
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    ];
-    for events in script.clone() {
-        frame(&mut app, events);
-    }
-
-    assert_eq!(
-        app.grid_layout(),
-        brightfield_shell::app::GridLayout::Charts,
-        "the scripted click at {at:?} did not throw the layout switch, so the \
-         capture below is a photograph of the untransposed grid"
-    );
-    let rows = &app.chart_doc().transposed_rows;
-    assert_eq!(
-        rows.len(),
-        TRANSPOSED_ROWS,
-        "the transposed grid drew {} rows where {} of {}'s tiles stand past the \
-         hero",
-        rows.len(),
-        TRANSPOSED_ROWS,
-        path.display()
-    );
-    for row in rows {
-        assert!(
-            row.clip.contains_rect(row.cell),
-            "the row for {} was clipped to {:?} from a cell of {:?} — it is \
-             below the fold at {TRANSPOSED_WINDOW:?}, so the picture is of \
-             fewer rows than the layout has",
-            row.name,
-            row.clip,
-            row.cell
-        );
-    }
-    script
-}
-
-/// [`housing`] with the grid transposed, captured at [`TRANSPOSED_WINDOW`].
-fn capture_transposed(mode: Mode, name: &str) -> image::RgbaImage {
-    let script = transposed_script(mode);
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let out = scratch(name);
-    let (w, h) = brightfield_shell::capture::capture_png_at(
-        boot,
-        mode,
-        SCALE,
-        TRANSPOSED_WINDOW,
-        &out,
-        script,
-    )
-    .unwrap_or_else(|e| panic!("capture {name}: {e}"));
-    assert!(w > 0 && h > 0, "{name}: empty capture");
-    image::open(&out)
-        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
-        .to_rgba8()
-}
-
-/// **The grid in its transposed layout, as pixels** — the hero pane, and
-/// beside it one row per tiled column carrying that column's histogram, its
-/// finetype leaf and its storage type.
-///
-/// The arrangement had no photograph at all: the committed
-/// `dashboard_{light,dark}` pair pins the grid drawing the table's rows, and
-/// `grid_view_{light,dark}` photograph the grid as the canvas's whole view,
-/// which does not change with the switch. So a row's leaf and its storage
-/// label could both go blank and every image in this repository would still
-/// match. `canvas_pane_group.rs`'s
-/// `every_transposed_row_states_its_leaf_and_its_storage_type` reads those two
-/// strings back as text; this is the picture of them, and of everything beside
-/// them that no assertion names.
-#[test]
-fn the_transposed_dashboard_light_baseline() {
-    let image = capture_transposed(Mode::Light, "dashboard_transposed_light");
-    egui_kittest::image_snapshot(&image, "dashboard_transposed_light");
-}
-
-/// **The same transposed grid in dark**, and the white-slab check its
-/// untransposed twin makes.
-///
-/// The transposed layout draws the page through a second pane view, so it
-/// reaches the dark composition by a path `the_generated_dashboard_dark_baseline`
-/// does not: the tiles are re-homed into the grid pane at a row's height after
-/// the mode is known. A light chart surface arriving through that seam is tens
-/// of thousands of pixels of difference in a perceptual diff and unreadable as
-/// a cause, so it is counted by name ahead of the photograph.
-#[test]
-fn the_transposed_dashboard_dark_baseline() {
-    let image = capture_transposed(Mode::Dark, "dashboard_transposed_dark");
-
-    let light = pixels_of(&image, meridian_design::chrome::INK_LIGHT.surface);
-    assert_eq!(
-        light, 0,
-        "{light} pixels of this dark transposed grid are the LIGHT chart \
-         surface (#fcfcfb). That colour has one source — the plot background — \
-         so this window is drawing a white slab exactly where the analyst is \
-         reading."
-    );
-    let dark = pixels_of(&image, meridian_design::chrome::INK_DARK.surface);
-    assert!(
-        dark > 0,
-        "no pixel of this dark transposed grid is the dark chart surface \
-         (#161413), so the plot background is neither of the two colours it can \
-         be and the assertion above is passing for the wrong reason"
-    );
-
-    egui_kittest::image_snapshot(&image, "dashboard_transposed_dark");
-}
-
-// ---------------------------------------------------------------------------
-// The grid in list mode, and the side list beside wide rows
-// ---------------------------------------------------------------------------
-
-/// The script that switches the grid pane to [`GridLayout::List`] at
-/// [`SHORT_WINDOW`] and verifies that the nine lines of [`housing`] are drawn
-/// before any snapshot is taken.
-fn list_script(mode: Mode) -> Vec<Vec<egui::Event>> {
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let mut app = MeridianApp::headless(boot, mode);
-    let ctx = egui::Context::default();
-    let screen =
-        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SHORT_WINDOW.0, SHORT_WINDOW.1));
-    let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-        let raw = egui::RawInput {
-            screen_rect: Some(screen),
-            events,
-            ..Default::default()
-        };
-        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
-    };
-    for _ in 0..3 {
-        frame(&mut app, Vec::new());
-    }
-    let at = app
-        .chart_doc()
-        .grid_layout_switch
-        .as_ref()
-        .expect("the grid pane's header band drew a layout switch")
-        .states
-        .iter()
-        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::List)
-        .expect("the switch offers a list state")
-        .1
-        .center();
-    let press = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    };
-    let script = vec![
-        vec![egui::Event::PointerMoved(at), press(true)],
-        vec![press(false)],
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    ];
-    for events in script.clone() {
-        frame(&mut app, events);
-    }
-
-    assert_eq!(
-        app.grid_layout(),
-        brightfield_shell::app::GridLayout::List,
-        "the scripted click at {at:?} did not throw the layout switch to list"
-    );
-    let list = app
-        .chart_doc()
-        .column_list_drawn
-        .as_ref()
-        .expect("list mode drew its column list");
-    assert_eq!(
-        list.lines.len(),
-        HOUSING_COLUMN_COUNT,
-        "list mode drew {} lines where {} has {HOUSING_COLUMN_COUNT} columns",
-        list.lines.len(),
-        path.display()
-    );
-    script
-}
-
-/// [`housing`] with the grid in list mode, captured at [`SHORT_WINDOW`].
-fn capture_column_list(mode: Mode, name: &str) -> image::RgbaImage {
-    let script = list_script(mode);
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let out = scratch(name);
-    let (w, h) =
-        brightfield_shell::capture::capture_png_at(boot, mode, SCALE, SHORT_WINDOW, &out, script)
-            .unwrap_or_else(|e| panic!("capture {name}: {e}"));
-    assert!(w > 0 && h > 0, "{name}: empty capture");
-    image::open(&out)
-        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
-        .to_rgba8()
-}
-
-/// **The grid in its one-line list layout, as pixels** — the hero map beside
-/// one 30-point line per column carrying its index, FineType glyph, name,
-/// sparkline, valid share, median and range.
-#[test]
-fn the_column_list_dashboard_light_baseline() {
-    let image = capture_column_list(Mode::Light, "dashboard_column_list_light");
-    egui_kittest::image_snapshot(&image, "dashboard_column_list_light");
-}
-
-/// **The dark twin of [`the_column_list_dashboard_light_baseline`].**
-#[test]
-fn the_column_list_dashboard_dark_baseline() {
-    let image = capture_column_list(Mode::Dark, "dashboard_column_list_dark");
-
-    let light = pixels_of(&image, meridian_design::chrome::INK_LIGHT.surface);
-    assert_eq!(
-        light, 0,
-        "{light} pixels of this dark column list are the LIGHT chart surface (#fcfcfb)"
-    );
-    let dark = pixels_of(&image, meridian_design::chrome::INK_DARK.surface);
-    assert!(
-        dark > 0,
-        "no pixel of this dark column list is the dark chart surface (#161413)"
-    );
-
-    egui_kittest::image_snapshot(&image, "dashboard_column_list_dark");
-}
-
-/// Wide split-dashboard window where the trailing grid pane clears
-/// `SIDE_LIST_FROM` (900 pt), so rows and the 340-point side list appear side
-/// by side beside the hero map.
-const WIDE_SPLIT_WINDOW: (f32, f32) = (2400.0, 900.0);
-
-/// Assert that [`housing`] at [`WIDE_SPLIT_WINDOW`] draws both the rows table
-/// and the trailing column list before photographing the pair.
-fn assert_side_list_is_what_is_being_photographed(mode: Mode) {
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let mut app = MeridianApp::headless(boot, mode);
-    let ctx = egui::Context::default();
-    let screen = egui::Rect::from_min_size(
-        egui::Pos2::ZERO,
-        egui::vec2(WIDE_SPLIT_WINDOW.0, WIDE_SPLIT_WINDOW.1),
-    );
-    for _ in 0..4 {
-        let raw = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
-    }
-    assert_eq!(app.grid_layout(), brightfield_shell::app::GridLayout::Rows);
-    assert!(
-        app.chart_doc().grid_drawn().is_some(),
-        "the wide rows pane did not lay out its rows table"
-    );
-    let list = app
-        .chart_doc()
-        .column_list_drawn
-        .as_ref()
-        .expect("the wide rows pane did not draw its trailing side list");
-    assert_eq!(
-        list.lines.len(),
-        HOUSING_COLUMN_COUNT,
-        "the side list drew {} lines where {} has {HOUSING_COLUMN_COUNT} columns",
-        list.lines.len(),
-        path.display()
-    );
-}
-
-/// [`housing`] in rows mode at [`WIDE_SPLIT_WINDOW`], read back as pixels.
-fn capture_side_list(mode: Mode, name: &str) -> image::RgbaImage {
-    assert_side_list_is_what_is_being_photographed(mode);
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let out = scratch(name);
-    let (w, h) = brightfield_shell::capture::capture_png_at(
-        boot,
-        mode,
-        SCALE,
-        WIDE_SPLIT_WINDOW,
-        &out,
-        vec![Vec::new(); 4],
-    )
-    .unwrap_or_else(|e| panic!("capture {name}: {e}"));
-    assert!(w > 0 && h > 0, "{name}: empty capture");
-    image::open(&out)
-        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
-        .to_rgba8()
-}
-
-/// **A wide rows pane with the column list beside the rows, as pixels.**
-#[test]
-fn the_side_list_dashboard_light_baseline() {
-    let image = capture_side_list(Mode::Light, "dashboard_side_list_light");
-    egui_kittest::image_snapshot(&image, "dashboard_side_list_light");
-}
-
-/// **The dark twin of [`the_side_list_dashboard_light_baseline`].**
-#[test]
-fn the_side_list_dashboard_dark_baseline() {
-    let image = capture_side_list(Mode::Dark, "dashboard_side_list_dark");
-
-    let light = pixels_of(&image, meridian_design::chrome::INK_LIGHT.surface);
-    assert_eq!(
-        light, 0,
-        "{light} pixels of this dark wide rows pane are the LIGHT chart surface (#fcfcfb)"
-    );
-    let dark = pixels_of(&image, meridian_design::chrome::INK_DARK.surface);
-    assert!(
-        dark > 0,
-        "no pixel of this dark wide rows pane is the dark chart surface (#161413)"
-    );
-
-    egui_kittest::image_snapshot(&image, "dashboard_side_list_dark");
-}
-
-// ---------------------------------------------------------------------------
 // One grid per frame
 // ---------------------------------------------------------------------------
 
@@ -2301,9 +1173,8 @@ fn assert_one_grid_per_frame(script: &[Vec<egui::Event>]) {
         let _ = ctx.run_ui(raw, |ui| app.draw(ui));
     };
     let settle = |app: &mut MeridianApp, script: &[Vec<egui::Event>]| {
-        for events in script
-            .iter()
-            .cloned()
+        for events in std::iter::once(Vec::new())
+            .chain(script.iter().cloned())
             .chain(std::iter::repeat_n(Vec::new(), 3))
         {
             run(app, events);

@@ -1,34 +1,29 @@
 //! **A committed brush rectangle can be dragged to a new place.** A press
 //! inside it moves it with the pointer and commits the moved interval on
-//! release; a press outside it draws a new one, exactly as before this card.
+//! release; a press outside it draws a new one, as a press there always has.
 //!
 //! Every gesture below is a real pointer sweep through the whole window —
 //! press, move, release — the standing the sibling gesture tiers already
-//! give: `tests/committed_selection_ink.rs`'s module doc, and
-//! `tests/canvas_pane_group.rs`'s `a_brush_across_the_pane_boundary_commits_what_it_swept`
-//! for the two-origin canvas this card's hero/tile split shares.
+//! give: `tests/committed_selection_ink.rs`'s module doc.
 //!
 //! # What "equal to a fresh draw" means in floating point
 //!
-//! AC1 asks that the moved interval equal the interval a fresh draw of the
+//! The moved interval is held to equal the interval a fresh draw of the
 //! moved rectangle commits. The two are not produced by the same arithmetic:
 //! a moved rectangle's pixel corners are the *committed* selection's data-space
 //! bounds mapped forward through the plot's displayed scale
 //! (`Scale::map_f64`) and then, on release, inverted back
 //! (`Scale::inverse_f64`) — a round trip that is exact algebraically but not
 //! bit-exact in IEEE floating point, while a fresh sweep inverts its raw
-//! pixels once. The two committed values therefore agree to double precision
-//! rather than to the bit, so the comparisons below hold to `1e-6` — the same
-//! tolerance `tests/equal_aspect_resize.rs` uses for a domain comparison with
-//! the identical shape of concern, and many orders tighter than a pixel.
+//! pixels once. Both are then cut to the digits a pixel tells apart, a fresh
+//! sweep outward (low down, high up) and a move to the nearest digit, so a
+//! moved brush keeps its width. The two committed values therefore agree to
+//! one place of those digits, which is under a pixel, rather than to the bit.
 
 use brightfield_engine::SqlPredicate;
-use brightfield_shell::app::GridLayout;
-use brightfield_shell::dashboard::MIN_ROW_HEIGHT;
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_sql::ir::ScalarValue;
-use brightfield_workbench::arrangement;
 
 use crate::support::harness::button;
 use std::path::PathBuf;
@@ -39,9 +34,8 @@ use std::path::PathBuf;
 
 /// California Housing, sampled — the same fixture
 /// `tests/canvas_pane_group.rs` and `tests/equal_aspect_resize.rs` open: nine
-/// numeric columns, a longitude/latitude pair the generator draws as the
-/// point-map hero (`intervalXY`), and a column tile (`intervalX`) for every
-/// one of the nine, the pair's two included.
+/// numeric columns and a longitude/latitude pair the generator draws as the
+/// point-map hero (`intervalXY`).
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
 }
@@ -50,7 +44,15 @@ fn fixture() -> PathBuf {
 /// the settle count `tests/canvas_pane_group.rs` and `tests/region_gate.rs`
 /// both use for a resizable panel's reported size to be read back.
 fn window(screen: egui::Rect) -> (MeridianApp, egui::Context, egui::RawInput) {
-    let path = fixture();
+    window_over(&fixture(), screen)
+}
+
+/// [`window`] over the data file at `path`.
+fn window_over(
+    path: &std::path::Path,
+    screen: egui::Rect,
+) -> (MeridianApp, egui::Context, egui::RawInput) {
+    let path = path.to_path_buf();
     let chosen = path.to_str().expect("utf-8 fixture path");
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let mut app = MeridianApp::headless(boot, Mode::Light);
@@ -61,6 +63,12 @@ fn window(screen: egui::Rect) -> (MeridianApp, egui::Context, egui::RawInput) {
     };
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
+    }
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+        for _ in 0..3 {
+            let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
+        }
     }
     (app, ctx, raw)
 }
@@ -87,9 +95,9 @@ fn frame(
     let _ = ctx.run_ui(input, |ui| app.draw(ui));
 }
 
-/// A plain sweep: press at `from`, move to `to`, release — the draw path as
-/// it stood before this card, used both to seed a committed rectangle and to
-/// draw the independent "fresh" comparison rectangle.
+/// A plain sweep: press at `from`, move to `to`, release: the draw path a
+/// press outside a committed rectangle takes, used both to seed a committed
+/// rectangle and to draw the independent "fresh" comparison rectangle.
 fn sweep(
     app: &mut MeridianApp,
     ctx: &egui::Context,
@@ -153,14 +161,10 @@ fn click_at(app: &mut MeridianApp, ctx: &egui::Context, raw: &egui::RawInput, at
 // Reading the committed rectangle and the predicate it means
 // ---------------------------------------------------------------------------
 
-/// `plot`'s own committed selection, in WINDOW space — the pixel box
-/// `PlotHandle::committed_rect` carries, **raster-local**: the same frame
-/// `plot.rect` is in, which is not the frame `composed_plot_rects` answers in
-/// once a plot is drawn in the canvas's *second* view (a scrolled column
-/// tile) — that accessor's own doc names the reason there are two rules for
-/// placing a point on it. `committed_rect` is translated by the same offset
-/// `composed_plot_rects` already resolved for `plot.rect`, so it inherits
-/// the second view's shift instead of re-deriving it.
+/// `plot`'s own committed selection, in WINDOW space: the pixel box
+/// `PlotHandle::committed_rect` carries is raster-local, the frame `plot.rect`
+/// is in, so it is translated by the offset `composed_plot_rects` resolved
+/// for `plot.rect`.
 fn committed_window_rect(app: &MeridianApp, plot: usize) -> egui::Rect {
     let drawn = app.composed_plot_rects()[plot];
     let handle = &app.chart_doc().composed.plots[plot];
@@ -212,8 +216,9 @@ fn intervals(p: &SqlPredicate) -> Vec<(String, f64, f64)> {
     }
 }
 
-/// Two predicates hold the same clauses to `1e-6` — see the module doc for
-/// why a tolerance and not `assert_eq!`.
+/// Two predicates hold the same clauses to one place of the digits their
+/// bounds are cut to, which is under a pixel — see the module doc for why a
+/// tolerance and not `assert_eq!`.
 fn assert_same_interval(a: &SqlPredicate, b: &SqlPredicate, where_: &str) {
     let mut xa = intervals(a);
     let mut xb = intervals(b);
@@ -224,26 +229,34 @@ fn assert_same_interval(a: &SqlPredicate, b: &SqlPredicate, where_: &str) {
         xb.len(),
         "{where_}: different clause shape: {xa:?} vs {xb:?}"
     );
+    // One place of the finer of the two bounds' printed digits.
+    let place = |a: f64, b: f64| {
+        let decimals = |v: f64| {
+            v.to_string()
+                .split_once('.')
+                .map_or(0, |(_, d)| d.len() as i32)
+        };
+        10f64.powi(-decimals(a).max(decimals(b))) + 1e-9
+    };
     for ((ca, lo_a, hi_a), (cb, lo_b, hi_b)) in xa.iter().zip(xb.iter()) {
         assert_eq!(ca, cb, "{where_}: different column ({xa:?} vs {xb:?})");
         assert!(
-            (lo_a - lo_b).abs() < 1e-6,
+            (lo_a - lo_b).abs() <= place(*lo_a, *lo_b),
             "{where_}: {ca}'s low bound is {lo_a} vs {lo_b}"
         );
         assert!(
-            (hi_a - hi_b).abs() < 1e-6,
+            (hi_a - hi_b).abs() <= place(*hi_a, *hi_b),
             "{where_}: {ca}'s high bound is {hi_a} vs {hi_b}"
         );
     }
 }
 
 // ---------------------------------------------------------------------------
-// AC1 + AC2 — the hero map, at the dashboard baseline's window
+// The hero map, at the dashboard baseline's window
 // ---------------------------------------------------------------------------
 
-/// A point of the hero's own data area, at `fx`/`fy` of its width/height —
-/// resolved against the frame, like `tests/canvas_pane_group.rs`'s
-/// `hero_data_point`.
+/// A point of the hero's own data area, at `fx`/`fy` of its width/height,
+/// resolved against the frame the hero was drawn in.
 fn hero_point(app: &MeridianApp, fx: f64, fy: f64) -> egui::Pos2 {
     let drawn = app.composed_plot_rects()[0];
     let l = &app.chart_doc().composed.plots[0].layout;
@@ -255,8 +268,8 @@ fn hero_point(app: &MeridianApp, fx: f64, fy: f64) -> egui::Pos2 {
 
 /// **The whole hero-map claim in one pass**: a press inside the committed
 /// rectangle moves it and commits the shifted interval equal to a fresh draw
-/// of the moved rectangle (AC1); a press inside with no movement leaves the
-/// selection as it was, and a press outside draws a new one (AC2).
+/// of the moved rectangle; a press inside with no movement leaves the
+/// selection as it was, and a press outside draws a new one.
 #[test]
 fn a_press_inside_the_heros_committed_rectangle_moves_it_and_outside_it_draws_a_new_one() {
     let screen = baseline_screen();
@@ -268,7 +281,7 @@ fn a_press_inside_the_heros_committed_rectangle_moves_it_and_outside_it_draws_a_
     sweep(&mut app, &ctx, &raw, a, b);
     held(&app).expect("fixture check: the sweep committed a selection");
 
-    // AC1 — press inside, drag, release.
+    // A move: press inside, drag, release.
     let rect = committed_window_rect(&app, 0);
     assert!(
         rect.width() > 8.0 && rect.height() > 8.0,
@@ -286,20 +299,20 @@ fn a_press_inside_the_heros_committed_rectangle_moves_it_and_outside_it_draws_a_
     assert_same_interval(
         &moved,
         &fresh_predicate,
-        "AC1: the moved rectangle's predicate vs a fresh draw of it",
+        "the moved rectangle's predicate vs a fresh draw of it",
     );
 
-    // AC2a — a press inside with no movement leaves the selection as it was.
+    // A press inside with no movement leaves the selection as it was.
     let rect_now = committed_window_rect(&app, 0);
     click_at(&mut app, &ctx, &raw, rect_now.center());
     let unmoved = held(&app).expect("fixture check: a click inside left a selection standing");
     assert_same_interval(
         &unmoved,
         &moved,
-        "AC2: a press inside with no movement changed the selection",
+        "a press inside with no movement changed the selection",
     );
 
-    // AC2b — a press outside draws a new brush, as today.
+    // A press outside draws a new brush.
     let outside_a = hero_point(&app, 0.05, 0.92);
     let outside_b = hero_point(&app, 0.16, 0.99);
     assert!(
@@ -315,225 +328,233 @@ fn a_press_inside_the_heros_committed_rectangle_moves_it_and_outside_it_draws_a_
     assert_same_interval(
         &redrawn,
         &fresh_outside,
-        "AC2: a press outside the rectangle did not draw a plain new brush there",
+        "a press outside the rectangle did not draw a plain new brush there",
     );
 }
 
-// ---------------------------------------------------------------------------
-// AC3 — a column tile, at scroll 0 and with the column scrolled
-// ---------------------------------------------------------------------------
-
-/// The window the scroll-reach gesture tests need — `GESTURE_SCREEN` from
-/// `tests/canvas_pane_group.rs`, for the reason recorded there: enough
-/// window height taken away that the column outgrows its pane once the
-/// ledger rail is reopened.
-const GESTURE_SCREEN: egui::Rect = egui::Rect {
-    min: egui::Pos2::ZERO,
-    max: egui::pos2(1440.0, 780.0),
-};
-
-/// One turn of the wheel, in logical points — `tests/canvas_pane_group.rs`'s
-/// `WHEEL_NOTCH`.
-const WHEEL_NOTCH: f32 = 56.0;
-
-/// Click the collapsed ledger rail's control and settle — the reach the
-/// column needs to have anything to scroll, `tests/canvas_pane_group.rs`'s
-/// `reopen_the_ledger` unchanged in shape.
-fn reopen_the_ledger(app: &mut MeridianApp, ctx: &egui::Context, raw: &egui::RawInput) {
-    let at = app
-        .rail_collapse_rect(arrangement::LEDGER_RAIL)
-        .expect("the collapsed ledger drew the control that reopens it")
-        .center();
-    frame(app, ctx, raw, vec![egui::Event::PointerMoved(at)]);
-    frame(app, ctx, raw, vec![button(at, true), button(at, false)]);
-    for _ in 0..3 {
-        frame(app, ctx, raw, Vec::new());
-    }
-}
-
-/// Turn the wheel over the grid pane until the scroll stops moving, then
-/// settle — `tests/canvas_pane_group.rs`'s `scroll_the_column` unchanged in
-/// shape.
-fn scroll_the_column(
-    app: &mut MeridianApp,
-    ctx: &egui::Context,
-    raw: &egui::RawInput,
-    over: egui::Pos2,
-    notches: usize,
-) {
-    frame(app, ctx, raw, vec![egui::Event::PointerMoved(over)]);
-    for _ in 0..notches {
-        frame(
-            app,
-            ctx,
-            raw,
-            vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -WHEEL_NOTCH),
-                modifiers: egui::Modifiers::default(),
-                phase: egui::TouchPhase::Move,
-            }],
-        );
-    }
-    for _ in 0..6 {
-        frame(app, ctx, raw, Vec::new());
-    }
-}
-
-/// **Throw the layout switch to its columns state** and settle —
-/// `tests/canvas_pane_group.rs`'s `transpose_the_grid` unchanged in shape.
-///
-/// The tiles are only on screen with the grid transposed: untransposed each
-/// column's distribution is the header band's rug and the page's tile column
-/// is composed outside the hero pane's clip. So the gesture this file is about
-/// has no target until the switch is thrown.
-fn transpose_the_grid(app: &mut MeridianApp, ctx: &egui::Context, raw: &egui::RawInput) {
-    let switch = app
-        .chart_doc()
-        .grid_layout_switch
-        .clone()
-        .expect("the grid pane's header band drew a layout switch");
-    let at = switch
-        .states
-        .iter()
-        .find(|(state, _)| *state == GridLayout::Charts)
-        .expect("the switch offers a columns state")
-        .1
-        .center();
-    frame(app, ctx, raw, vec![egui::Event::PointerMoved(at)]);
-    frame(
-        app,
-        ctx,
-        raw,
-        vec![egui::Event::PointerMoved(at), button(at, true)],
-    );
-    frame(
-        app,
-        ctx,
-        raw,
-        vec![egui::Event::PointerMoved(at), button(at, false)],
-    );
-    for _ in 0..3 {
-        frame(app, ctx, raw, Vec::new());
-    }
-    assert_eq!(
-        app.grid_layout(),
-        GridLayout::Charts,
-        "the click at {at:?} did not throw the switch — the tile this gesture \
-         is aimed at is not on screen untransposed"
-    );
-}
-
-/// A point across the middle of a stacked tile's data area, at `fx` of its
-/// width — `tests/canvas_pane_group.rs`'s `tile_data_point`.
-fn tile_point(app: &MeridianApp, tile: usize, fx: f64) -> egui::Pos2 {
-    let drawn = app.composed_plot_rects()[tile];
-    let l = &app.chart_doc().composed.plots[tile].layout;
-    egui::pos2(
-        drawn.left() + (l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * fx) as f32,
-        drawn.top() + ((l.plot_y_start() + l.plot_y_end()) / 2.0) as f32,
-    )
-}
-
-/// A settled, scrollable window with a tile brushed, moved and re-checked —
-/// one run of the whole tile claim, called once unscrolled and once with the
-/// column scrolled past a tile's height, so AC3 is the same assertions at
-/// both states rather than two different ones.
-fn tile_move_case(scrolled: bool) {
-    let (mut app, ctx, raw) = window(GESTURE_SCREEN);
-    reopen_the_ledger(&mut app, &ctx, &raw);
-    transpose_the_grid(&mut app, &ctx, &raw);
-    let columns = app
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-
-    let tile = if scrolled {
-        scroll_the_column(&mut app, &ctx, &raw, columns.center(), 12);
-        let scroll = app.canvas_scroll();
-        assert!(
-            scroll > MIN_ROW_HEIGHT,
-            "fixture check: the column scrolled {scroll} points, less than one tile — the \
-             scrolled and unscrolled runs would land on the same tile either way"
-        );
-        app.composed_plot_rects().len() - 1
-    } else {
-        assert_eq!(
-            app.canvas_scroll(),
-            0.0,
-            "fixture check: this run is meant to be unscrolled"
-        );
-        1
+/// [`fixture`] without its coordinate pair, so the generator draws no map and
+/// the hero is a histogram, brushed along `x` alone (`intervalX`).
+fn no_coordinates() -> PathBuf {
+    let raw = std::fs::read_to_string(fixture()).expect("the fixture reads");
+    let mut lines = raw.lines();
+    let header: Vec<&str> = lines.next().expect("a header").split(',').collect();
+    let keep: Vec<usize> = (0..header.len())
+        .filter(|&i| !matches!(header[i].trim(), "longitude" | "latitude"))
+        .collect();
+    let pick = |cells: Vec<&str>| {
+        keep.iter()
+            .map(|&i| cells[i].trim())
+            .collect::<Vec<_>>()
+            .join(",")
     };
+    let mut text = pick(header.clone());
+    text.push('\n');
+    for line in lines {
+        text.push_str(&pick(line.split(',').collect()));
+        text.push('\n');
+    }
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "committed-brush-move-{}",
+        std::thread::current()
+            .name()
+            .unwrap_or("main")
+            .replace("::", "-")
+    ));
+    std::fs::create_dir_all(&dir).expect("the folder makes");
+    let path = dir.join("housing_without_coordinates.csv");
+    std::fs::write(&path, text).expect("the file writes");
+    path
+}
 
-    // Draw the rectangle to be moved.
-    let a = tile_point(&app, tile, 0.20);
-    let b = tile_point(&app, tile, 0.55);
+/// **A committed one-axis brush on a histogram hero moves**: a press inside
+/// it slides it along `x` and commits the interval a fresh sweep of the
+/// moved rectangle commits, and a press inside with no movement leaves it.
+#[test]
+fn a_committed_one_axis_brush_on_a_histogram_hero_moves() {
+    let path = no_coordinates();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let (mut app, ctx, raw) = window_over(&path, screen);
+    let hero = &app.chart_doc().composed.plots[0];
     assert!(
-        columns.contains(a) && columns.contains(b),
-        "fixture check: tile {tile}'s sweep {a:?}..{b:?} is outside the grid pane \
-         {columns:?} (scrolled={scrolled})"
+        hero.marks
+            .contains(&brightfield_spec::vocab::MarkKind::RectY),
+        "fixture check: the hero is not a histogram: {:?}",
+        hero.marks
     );
-    sweep(&mut app, &ctx, &raw, a, b);
-    held(&app).expect("fixture check: the sweep committed a selection");
 
-    // AC1's equality, on this tile.
-    let rect = committed_window_rect(&app, tile);
+    let a = hero_point(&app, 0.20, 0.5);
+    let b = hero_point(&app, 0.55, 0.5);
+    sweep(&mut app, &ctx, &raw, a, b);
+    let first = held(&app).expect("fixture check: the sweep committed a selection");
+    assert_eq!(
+        intervals(&first).len(),
+        1,
+        "the histogram's brush is one axis: {first:?}"
+    );
+
+    let rect = committed_window_rect(&app, 0);
     assert!(
         rect.width() > 8.0,
-        "fixture check: the committed rectangle {rect:?} has room to press inside of \
-         (scrolled={scrolled})"
+        "fixture check: the committed rectangle {rect:?} has room to press inside of"
     );
     let delta = egui::vec2(30.0, 0.0);
-    let press = rect.center();
-    let to = press + delta;
-    assert!(
-        columns.contains(press) && columns.contains(to),
-        "fixture check: the move {press:?} -> {to:?} must stay inside the grid pane \
-         {columns:?} (scrolled={scrolled})"
-    );
     drag_move(&mut app, &ctx, &raw, rect, delta);
     let moved = held(&app).expect("the move committed a shifted selection");
+    let shifted = intervals(&moved)[0].1 - intervals(&first)[0].1;
+    assert!(
+        shifted.abs() > 1e-9,
+        "the move left the interval where it was"
+    );
 
-    let (mut fresh, fctx, fraw) = window(GESTURE_SCREEN);
-    reopen_the_ledger(&mut fresh, &fctx, &fraw);
-    transpose_the_grid(&mut fresh, &fctx, &fraw);
-    if scrolled {
-        let fcolumns = fresh
-            .canvas_panes()
-            .pane("grid")
-            .expect("the grid pane drew")
-            .body;
-        scroll_the_column(&mut fresh, &fctx, &fraw, fcolumns.center(), 12);
-    }
+    let (mut fresh, fctx, fraw) = window_over(&path, screen);
     sweep(&mut fresh, &fctx, &fraw, rect.min + delta, rect.max + delta);
     let fresh_predicate = held(&fresh).expect("the fresh sweep committed a selection");
     assert_same_interval(
         &moved,
         &fresh_predicate,
-        &format!("AC3 (scrolled={scrolled}): the moved tile rectangle vs a fresh draw of it"),
+        "the moved one-axis rectangle vs a fresh draw of it",
     );
 
-    // AC2a, on this tile: no movement leaves it as it was.
-    let rect_now = committed_window_rect(&app, tile);
+    let rect_now = committed_window_rect(&app, 0);
     click_at(&mut app, &ctx, &raw, rect_now.center());
-    let unmoved = held(&app).expect("fixture check: a click inside left a selection standing");
+    let unmoved = held(&app).expect("a click inside left no selection standing");
     assert_same_interval(
         &unmoved,
         &moved,
-        &format!("AC3 (scrolled={scrolled}): a press with no movement changed the selection"),
+        "a press inside with no movement changed the selection",
     );
 }
 
-/// **AC3 — the move works on a column tile, at scroll 0 and with the column
-/// scrolled**, through the latched origin the map-pane rounds pinned. The
-/// press-edge hit test reads the same page-local point `plot_at` already
-/// uses to find the tile under the pointer, so it inherits that latch rather
-/// than adding a second one — this is what proves it still holds once the
-/// column has scrolled the tile away from where it started.
+/// A point in the hero's left margin, between its allocation's edge and its
+/// data area's, at `fy` of the data area's height.
+fn left_margin_point(app: &MeridianApp, fy: f64) -> egui::Pos2 {
+    let drawn = app.composed_plot_rects()[0];
+    let l = &app.chart_doc().composed.plots[0].layout;
+    assert!(
+        l.plot_x_start() > 8.0,
+        "fixture check: the hero has no left margin to sweep in: {}",
+        l.plot_x_start()
+    );
+    egui::pos2(
+        drawn.left() + (l.plot_x_start() * 0.5) as f32,
+        drawn.top() + (l.plot_y_start() + (l.plot_y_end() - l.plot_y_start()) * fy) as f32,
+    )
+}
+
+/// The window over `path`, its hero holding a brush swept from `a` to `b`
+/// (fractions of its data area), and that brush's clause.
+fn brushed(
+    path: &std::path::Path,
+    screen: egui::Rect,
+    a: (f64, f64),
+    b: (f64, f64),
+) -> (MeridianApp, egui::Context, egui::RawInput, SqlPredicate) {
+    let (mut app, ctx, raw) = window_over(path, screen);
+    let (from, to) = (hero_point(&app, a.0, a.1), hero_point(&app, b.0, b.1));
+    sweep(&mut app, &ctx, &raw, from, to);
+    let standing = held(&app).expect("fixture check: the sweep committed a selection");
+    (app, ctx, raw, standing)
+}
+
+/// **A sweep made wholly in the hero's margin, and a committed brush moved
+/// wholly past its data edge, leave the brush as it stood**, on a one-axis
+/// histogram hero and a two-axis map hero alike. Either gesture's ink is
+/// clamped to the data edge and has no width there, so it covers no row; a
+/// commit of `[edge, edge]` would keep almost none and leave a rectangle one
+/// pixel wide that cannot be grabbed.
 #[test]
-fn the_move_gesture_works_on_a_column_tile_at_scroll_zero_and_with_the_column_scrolled() {
-    tile_move_case(false);
-    tile_move_case(true);
+fn a_gesture_wholly_past_the_heros_data_edge_leaves_the_brush_as_it_stood() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let histogram = no_coordinates();
+    for (name, path, a, b) in [
+        ("histogram", histogram.as_path(), (0.30, 0.5), (0.50, 0.5)),
+        ("map", fixture().as_path(), (0.30, 0.30), (0.50, 0.50)),
+    ] {
+        // A sweep in the left margin, from top to bottom of the data area.
+        // The control first: the same press carried into the data commits a
+        // new brush, so a press there starts the canvas's brush rather than
+        // landing on an axis part that would leave any brush alone.
+        let (mut control, cctx, craw, standing) = brushed(path, screen, a, b);
+        let top = left_margin_point(&control, 0.2);
+        let into = hero_point(&control, 0.8, 0.8);
+        sweep(&mut control, &cctx, &craw, top, into);
+        let swept = held(&control).unwrap_or_else(|| {
+            panic!("{name}: control: the sweep from the margin committed nothing")
+        });
+        let moved_bound = intervals(&swept)
+            .iter()
+            .zip(intervals(&standing).iter())
+            .any(|(s, t)| (s.1 - t.1).abs() > 1e-6 || (s.2 - t.2).abs() > 1e-6);
+        assert!(
+            moved_bound,
+            "{name}: control: the sweep from the margin into the data left the brush as it stood, \
+             so the press did not start the canvas's brush"
+        );
+
+        let (mut app, ctx, raw, standing) = brushed(path, screen, a, b);
+        let (top, foot) = (left_margin_point(&app, 0.2), left_margin_point(&app, 0.8));
+        sweep(&mut app, &ctx, &raw, top, foot);
+        let after = held(&app).unwrap_or_else(|| {
+            panic!("{name}: the sweep in the margin cleared the standing brush")
+        });
+        assert_same_interval(
+            &after,
+            &standing,
+            &format!("{name}: a sweep wholly in the margin"),
+        );
+
+        // The committed brush moved by more than the data area's width.
+        let (mut app, ctx, raw, standing) = brushed(path, screen, a, b);
+        let rect = committed_window_rect(&app, 0);
+        let width = app.composed_plot_rects()[0].width();
+        drag_move(&mut app, &ctx, &raw, rect, egui::vec2(width, 0.0));
+        let after = held(&app)
+            .unwrap_or_else(|| panic!("{name}: the move past the edge cleared the brush"));
+        assert_same_interval(
+            &after,
+            &standing,
+            &format!("{name}: a move wholly past the data edge"),
+        );
+        let rect_after = committed_window_rect(&app, 0);
+        assert!(
+            (rect_after.width() - rect.width()).abs() < 1.0,
+            "{name}: the brush is {} wide after the move, {} before",
+            rect_after.width(),
+            rect.width()
+        );
+    }
+}
+
+/// **A one-axis sweep past the hero's data edge commits what its ink
+/// covers**: released well past the edge it commits the interval a sweep
+/// released at the edge commits, so no row past the edge is taken.
+#[test]
+fn a_one_axis_sweep_past_the_heros_edge_commits_what_its_ink_covers() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let path = no_coordinates();
+
+    let (mut at_edge, ctx, raw) = window_over(&path, screen);
+    let from = hero_point(&at_edge, 0.4, 0.5);
+    let edge = hero_point(&at_edge, 1.0, 0.5);
+    sweep(&mut at_edge, &ctx, &raw, from, edge);
+    let at_edge_held = held(&at_edge).expect("the sweep to the edge committed");
+
+    let (mut past, pctx, praw) = window_over(&path, screen);
+    let far = edge + egui::vec2(80.0, 0.0);
+    assert!(
+        !past.composed_plot_rects()[0].contains(far),
+        "fixture check: the sweep's far end {far:?} is still on the hero"
+    );
+    sweep(&mut past, &pctx, &praw, from, far);
+    let past_held = held(&past).expect("the sweep past the edge committed nothing");
+    assert_eq!(
+        intervals(&past_held).len(),
+        1,
+        "the histogram's brush is one axis: {past_held:?}"
+    );
+    assert_same_interval(
+        &past_held,
+        &at_edge_held,
+        "a one-axis sweep past the edge against one released at it",
+    );
 }

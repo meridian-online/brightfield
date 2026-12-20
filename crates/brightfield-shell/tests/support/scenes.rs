@@ -150,6 +150,8 @@ pub struct Window {
     pub table: Option<String>,
     /// Every text the last frame drew, with the rect it landed in.
     pub drawn: Vec<(egui::Rect, String)>,
+    /// Whether the last frame asked for the next to be drawn at once.
+    pub repaint_asked: bool,
     /// The frame clock, at sixty frames a second, so a toast a test reads does
     /// not age out within it.
     time: f64,
@@ -194,6 +196,7 @@ impl Window {
             applied: Vec::new(),
             table: None,
             drawn: Vec::new(),
+            repaint_asked: false,
             time: 0.0,
         }
     }
@@ -230,6 +233,10 @@ impl Window {
             collect_placed_text(&clipped.shape, &mut self.drawn);
         }
         self.commands.extend(out.platform_output.commands);
+        self.repaint_asked = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|root| root.repaint_delay.is_zero());
         if let Some(root) = out.viewport_output.get(&egui::ViewportId::ROOT) {
             self.viewport_commands.extend(root.commands.iter().cloned());
         }
@@ -321,12 +328,21 @@ impl Window {
         self.settle();
     }
 
+    /// Expand the navigator spine from Thin to List so its full rows and graph
+    /// chip are drawn.
+    pub fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.press("cmd-shift-b");
+        }
+    }
+
     /// Put the graph on the canvas by the chip in the spine's head, if it is
     /// not there. Answers whether the graph holds the canvas.
     pub fn graph_to_canvas(&mut self) -> bool {
         if self.app.graph_on_canvas() {
             return true;
         }
+        self.expand_spine();
         let Some(chip) = self.app.spine_rows().iter().find_map(|r| r.chip) else {
             return false;
         };
@@ -483,9 +499,9 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             Selected::GridCell | Selected::GridColumn => click_a_grid_cell(win),
             Selected::Asset => select_an_asset(win),
             Selected::Step => select_a_removable_step(win),
+            Selected::Chart => show_chart(win),
             Selected::Protocol
             | Selected::Graph
-            | Selected::Chart
             | Selected::Rows
             | Selected::NodeRows
             | Selected::Model
@@ -493,17 +509,20 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
         },
         Need::Condition(condition) => match condition {
             Condition::SelectionHeld => hold_a_selection(win),
-            Condition::EditToTakeBack | Condition::UnsavedWork => keep_a_column(win),
+            Condition::EditToTakeBack | Condition::UnsavedWork | Condition::ExploratoryMove => {
+                keep_a_column(win)
+            }
+            Condition::ShelfDrawn => show_chart(win),
             Condition::ProtocolToRun
             | Condition::ProtocolToSave
             | Condition::ProtocolFolder
             | Condition::Trusted
             | Condition::TakesSources
             | Condition::FileToReload
-            | Condition::ShelfDrawn
             | Condition::NotRunning
             | Condition::RowsReachable
             | Condition::ProtocolSource
+            | Condition::EditableProtocol
             | Condition::ViewRecorded
             | Condition::LoadedTable
             | Condition::PlacesShown
@@ -512,8 +531,11 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::NodeRun
             | Condition::CanvasSplits
             | Condition::RowsFitASheet
-            | Condition::ReportToExport => true,
+            | Condition::ReportToExport
+            | Condition::WhereEditable
+            | Condition::TwoModelTables => true,
             Condition::ChartToRename => open_a_draft(win),
+            Condition::ChartToPlace => save_a_chart(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {
                 keep_a_second_table(win)
@@ -533,22 +555,70 @@ fn open_a_draft(win: &mut Window) -> bool {
     win.app.draft().is_some()
 }
 
-/// Click the first column row the Outline drew under a table, which puts the
-/// Outline's cursor on it and gives the Outline the keys.
+/// Save a new chart over the table or view in focus, picked from the
+/// suggestion four-square, so a saved chart of the Protocol's `charts/` folder
+/// holds the canvas.
+fn save_a_chart(win: &mut Window) -> bool {
+    if !open_a_draft(win) {
+        return false;
+    }
+    let ctx = win.ctx.clone();
+    if !win.app.pick_suggestion(&ctx, 0) {
+        return false;
+    }
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+    matches!(
+        win.app.availability_of("add-chart-to-dashboard"),
+        Some(brightfield_keys::Availability::Available)
+    )
+}
+
+/// Switch from the calm Grid opening to the table's generated Chart when a
+/// live chart is available behind it.
+fn show_chart(win: &mut Window) -> bool {
+    if win.app.front_door_is_live() || !win.app.chart_doc().is_live() {
+        return false;
+    }
+    if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.press("cmd-alt-c");
+    }
+    win.app.shelf_band().is_some()
+        || !matches!(
+            win.app.canvas_holds().view(),
+            Some(brightfield_shell::protocol::NodeView::Grid)
+        )
+}
+
+/// Select a column as a person does, which puts the Outline's cursor on it: a
+/// click on the first row of the Columns tab when the grid holds the canvas
+/// and the tab is drawn, or the first tile's column chosen on the dashboard,
+/// as a press on its plot chooses it, when the dashboard does.
 fn select_a_column(win: &mut Window) -> bool {
     if win.app.protocol_model().outline_column().is_some() {
         return true;
     }
     let row = win
         .app
-        .spine_rows()
-        .iter()
-        .find(|r| r.role == SpineRole::Column && r.depth == 1)
-        .cloned();
-    let Some(row) = row else {
-        return false;
-    };
-    win.click(row.name_rect.center());
+        .column_explorer_drawn()
+        .and_then(|drawn| drawn.rows.first())
+        .map(|row| row.rect);
+    if let Some(row) = row {
+        win.click(row.center());
+    } else {
+        let Some(column) = win
+            .app
+            .chart_doc()
+            .tile_columns()
+            .first()
+            .map(|c| c.column.clone())
+        else {
+            return false;
+        };
+        win.app.chart_doc_mut().select_column(&column);
+        win.settle();
+    }
     win.app.protocol_model().outline_column().is_some()
 }
 
@@ -636,6 +706,7 @@ fn keep_a_second_table(win: &mut Window) -> bool {
     // The kept step's grid is in front; the loaded table's grid goes back in
     // front of it, its rows held, with the step as the second table.
     win.settle();
+    win.expand_spine();
     let rows = win.app.spine_rows().to_vec();
     let Some(at) = rows
         .iter()
@@ -656,6 +727,7 @@ fn keep_a_second_table(win: &mut Window) -> bool {
 
 /// Select an asset on the spine by a click on its row.
 fn select_an_asset(win: &mut Window) -> bool {
+    win.expand_spine();
     let row = win
         .app
         .spine_rows()
@@ -744,10 +816,13 @@ pub fn keep_a_column(win: &mut Window) -> bool {
     if win.app.chart_doc().last_shelf_edit().is_some() {
         return true;
     }
-    if win.app.front_door_is_live()
-        || win.app.shelf_band().is_none()
-        || !win.app.focus_pane(PaneKey::new(CHART))
-    {
+    if win.app.front_door_is_live() {
+        return false;
+    }
+    if win.app.shelf_band().is_none() && win.app.chart_doc().is_live() {
+        win.press("cmd-alt-c");
+    }
+    if win.app.shelf_band().is_none() || !win.app.focus_pane(PaneKey::new(CHART)) {
         return false;
     }
     win.settle();
@@ -823,6 +898,7 @@ fn preferred_scene_for_verb(
         .iter()
         .find_map(|r| match r.need {
             Need::Selected(Selected::Model | Selected::ModelTable | Selected::ModelJoin)
+            | Need::Condition(Condition::TwoModelTables)
             | Need::Sources(2..) => Some(SceneKind::OwnFiles),
             Need::Selected(Selected::Graph) => Some(SceneKind::Crosswalk),
             Need::Condition(Condition::SelectionHeld) => Some(SceneKind::LiveChart),
@@ -943,7 +1019,10 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
         // from the Outline, over a chart.
         BindingContext::Protocol => {
             let from_outline = longname.starts_with("put-column-on-");
-            if !from_outline {
+            if from_outline {
+                win.expand_spine();
+                show_chart(win);
+            } else {
                 win.graph_to_canvas();
             }
             if !win.app.graph_on_canvas() {
@@ -955,6 +1034,7 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
         // x's columns, and the list turned to its settings for the verb that
         // acts on a settings row.
         BindingContext::Shelf => {
+            show_chart(win);
             win.app.focus_pane(PaneKey::new(CHART));
             win.settle();
             win.press("e");
@@ -982,6 +1062,7 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
         }
         // The Browser's: the sources browser open, from the Outline's `A`.
         BindingContext::Browser => {
+            win.expand_spine();
             win.app.focus_pane(PaneKey::new(OUTLINE));
             win.settle();
             win.press("shift-a");
@@ -1301,6 +1382,7 @@ fn two_tables_in(stem: &str, files: &[(&str, &str)], saved: bool) -> Window {
 
 /// Click the `grid` row under the spine's asset row labelled `node`.
 pub fn click_grid_under(win: &mut Window, node: &str) {
+    win.expand_spine();
     let rows = win.app.spine_rows().to_vec();
     let at = rows
         .iter()

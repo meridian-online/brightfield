@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use meridian_egui::{Notification, NotificationId, Severity};
 
 use super::{
-    display_name, request_paths, AfterOpen, MeridianApp, Move, Overlay, ProtocolOpenTelemetry,
-    PREFERENCES_BANNER,
+    display_name, request_paths, AfterOpen, Leaving, MeridianApp, Move, Overlay,
+    ProtocolOpenTelemetry, PREFERENCES_BANNER,
 };
 
 /// The banner saying an open waits on a folder the analyst has not granted.
@@ -27,10 +27,14 @@ pub const PROTOCOLS_FOLDER_OUT_OF_REACH_BANNER: &str = "protocols-folder-out-of-
 /// What waits on the panel that asks where the Protocols folder is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ProtocolsFolderThen {
-    /// The first launch's ask, from the door: nothing waits on it.
-    Door,
     /// New Protocol, whose sheet lists the Protocols folder: it opens once the folder is granted.
     NewProtocol,
+    /// Saving a container-staged Protocol: once the folder is granted, edits are written and the
+    /// staged Protocol moves into the Protocols folder.
+    Save,
+    /// Saving a container-staged Protocol from the close question before carrying out the way out
+    /// it was asked for.
+    SaveAndLeave(Leaving),
     /// An open of data that makes a Protocol of it in the Protocols folder, opened again once the
     /// folder is granted ([`MeridianApp::open_paths_knowing`]).
     Paths(Vec<PathBuf>, crate::telemetry::events::OpenHow),
@@ -55,12 +59,18 @@ impl ProtocolsFolderThen {
     /// open waits.
     fn opening(&self) -> Option<String> {
         match self {
-            Self::Door | Self::NewProtocol => None,
+            Self::NewProtocol | Self::Save | Self::SaveAndLeave(_) => None,
             Self::Paths(paths, _) => paths.first().map(|p| display_name(p)),
             Self::Open(request, _) => request_paths(request).first().map(|p| display_name(p)),
             Self::Archive(archive, _) => Some(display_name(archive)),
             Self::Link(_) => Some("The link".to_string()),
         }
+    }
+
+    /// Whether this ask was triggered by saving a staged Protocol rather than opening or New
+    /// Protocol.
+    fn is_save(&self) -> bool {
+        matches!(self, Self::Save | Self::SaveAndLeave(_))
     }
 }
 
@@ -143,6 +153,55 @@ impl MeridianApp {
         self
     }
 
+    /// **Raise the first launch's Protocols-folder panel with `raise` in place of the Mac's
+    /// panel**: a test's stand-in, told the folder the panel would open on and the name it would
+    /// propose, which returns where the panel's answer will land. The window reads that answer on
+    /// a later frame, keeping the initial folder-grant sheet active across frames just as macOS
+    /// does.
+    #[must_use]
+    pub fn asking_protocols_folder_by_panel_with(
+        mut self,
+        raise: Box<crate::ask_grant::ProtocolsPanelAsker>,
+    ) -> Self {
+        self.protocols_panel_asker = Some(raise);
+        self
+    }
+
+    /// Whether a Protocols-folder sheet is currently queued or open.
+    #[must_use]
+    pub fn protocols_folder_panel_active(&self) -> bool {
+        self.protocols_folder_ask.is_some() || self.protocols_panel.is_some()
+    }
+
+    /// Whether any native folder-grant or Protocols-folder panel is queued or active.
+    pub(super) fn folder_panel_active(&self) -> bool {
+        self.protocols_folder_panel_active() || self.grant_ask.is_some()
+    }
+
+    /// Register a full-viewport modal layer at `Order::Foreground` while a native folder-grant or
+    /// Protocols-folder sheet is active so egui hit-testing treats every underlying control as
+    /// strictly blocked without dismissing the sheet on outside clicks.
+    pub(super) fn draw_native_panel_modal_blocker(&self, ctx: &egui::Context) {
+        if !self.folder_panel_active() {
+            return;
+        }
+        let area = egui::Area::new(egui::Id::new("bf-native-folder-sheet-modal"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::Pos2::ZERO)
+            .interactable(true);
+        ctx.memory_mut(|mem| mem.set_modal_layer(area.layer()));
+        area.show(ctx, |ui| {
+            let rect = ui.ctx().content_rect();
+            let mut blocker = ui.new_child(
+                egui::UiBuilder::new()
+                    .sense(egui::Sense::CLICK | egui::Sense::DRAG)
+                    .max_rect(rect),
+            );
+            blocker.set_min_size(rect.size());
+            let _ = blocker.response();
+        });
+    }
+
     /// Whether this window has someone to answer the panel the Protocols folder would be asked
     /// for with: a person, where dialogs are allowed, or a test's stand-in for that panel. A
     /// folder chosen before but out of reach is asked for with the grant panel, and a first
@@ -151,7 +210,7 @@ impl MeridianApp {
         let stand_in = if crate::protocols_dir::out_of_reach().is_some() {
             self.grant_asker.is_some() || self.grant_panel.is_some()
         } else {
-            self.protocols_asker.is_some()
+            self.protocols_asker.is_some() || self.protocols_panel_asker.is_some()
         };
         stand_in || self.dialogs_allowed
     }
@@ -168,6 +227,7 @@ impl MeridianApp {
         let Some(then) = self.protocols_folder_ask.take() else {
             return;
         };
+        self.yield_default_app_for_folder_panel();
         match self.protocols_panel.take() {
             Some(ProtocolsPanel::Again(dir, panel)) => {
                 self.ask_protocols_folder_again(ctx, &dir, then, Some(panel));
@@ -182,6 +242,7 @@ impl MeridianApp {
                     // The folder may have come within reach since the ask was queued, a drive
                     // plugged back in.
                     self.go_ahead_with_protocols_folder(ctx, then);
+                    ctx.request_repaint();
                 } else {
                     self.first_protocols_folder(ctx, then, None);
                 }
@@ -209,13 +270,16 @@ impl MeridianApp {
             Some(panel) => Asked::Later(panel),
             None => match self.protocols_asker.as_mut() {
                 Some(asker) => Asked::Now(asker(&on, proposed)),
-                None if self.dialogs_allowed => {
-                    let wake = ctx.clone();
-                    crate::ask_grant::begin_ask_for_protocols_folder(&on, proposed, move || {
-                        wake.request_repaint();
-                    })
-                }
-                None => Asked::Now(None),
+                None => match self.protocols_panel_asker.as_mut() {
+                    Some(raise) => Asked::Later(raise(&on, proposed)),
+                    None if self.dialogs_allowed => {
+                        let wake = ctx.clone();
+                        crate::ask_grant::begin_ask_for_protocols_folder(&on, proposed, move || {
+                            wake.request_repaint();
+                        })
+                    }
+                    None => Asked::Now(None),
+                },
             },
         };
         let named = match asked {
@@ -240,10 +304,16 @@ impl MeridianApp {
                     "{what} was not opened: Brightfield needs a folder to keep the Protocol it \
                      makes in. Opening it again asks for the folder, and Preferences can choose it."
                 ),
+                None if then.is_save() => "Brightfield needs a folder to save this Protocol in. \
+                         Save asks for it again, and Preferences can choose it."
+                    .to_string(),
                 None => "Brightfield needs a folder to keep new Protocols in. New Protocol asks \
                          for it again, and Preferences can choose it."
                     .to_string(),
             };
+            if let ProtocolsFolderThen::SaveAndLeave(to) = then {
+                self.forget_rest_not_opened_for(&to);
+            }
             self.notifications.raise(
                 Notification::new(
                     NotificationId::new(NO_PROTOCOLS_FOLDER_BANNER),
@@ -309,6 +379,9 @@ impl MeridianApp {
         };
         let Some(granted) = granted else {
             self.raise_protocols_out_of_reach(dir, then.opening().as_deref());
+            if let ProtocolsFolderThen::SaveAndLeave(to) = then {
+                self.forget_rest_not_opened_for(&to);
+            }
             ctx.request_repaint();
             return;
         };
@@ -336,8 +409,9 @@ impl MeridianApp {
     /// **Carry out what waited on the Protocols-folder ask**, now that the folder is granted.
     fn go_ahead_with_protocols_folder(&mut self, ctx: &egui::Context, then: ProtocolsFolderThen) {
         match then {
-            ProtocolsFolderThen::Door => {}
             ProtocolsFolderThen::NewProtocol => self.ask_new_protocol(),
+            ProtocolsFolderThen::Save => self.save_everything_after_making(ctx),
+            ProtocolsFolderThen::SaveAndLeave(to) => self.finish_save_and_leave(ctx, to),
             ProtocolsFolderThen::Paths(paths, how) => {
                 let installed = self
                     .installed_extensions
@@ -353,11 +427,10 @@ impl MeridianApp {
         }
     }
 
-    /// **Whether `then`, which makes a Protocol in the Protocols folder, waits on the ask for
-    /// that folder**: in the managed edition before one is granted, when this window can ask, the
-    /// ask is queued for after the frame and `then` is carried out once the folder is granted.
-    /// Without it the Protocol would be made in the default folder, which under App Sandbox is
-    /// inside the app's container, where the analyst cannot see it.
+    /// **Whether `then`, which writes a persistent Protocol in the Protocols folder, waits on the
+    /// ask for that folder**: in the managed edition before one is granted, when this window can
+    /// ask, the ask is queued for after the frame and `then` is carried out once the folder is
+    /// granted.
     pub(super) fn hold_for_protocols_folder(
         &mut self,
         ctx: &egui::Context,
@@ -379,8 +452,12 @@ impl MeridianApp {
                     crate::open_queue::OpenRequest::Link(link),
                     Some(crate::telemetry::events::OpenHow::Finder),
                 )),
-                ProtocolsFolderThen::Door
-                | ProtocolsFolderThen::NewProtocol
+                ProtocolsFolderThen::SaveAndLeave(to) => {
+                    self.forget_rest_not_opened_for(&to);
+                    None
+                }
+                ProtocolsFolderThen::NewProtocol
+                | ProtocolsFolderThen::Save
                 | ProtocolsFolderThen::Archive(..) => None,
             };
             match request {
@@ -389,6 +466,7 @@ impl MeridianApp {
             }
             return true;
         }
+        self.yield_default_app_for_folder_panel();
         self.protocols_folder_ask = Some(then);
         ctx.request_repaint();
         true
@@ -596,6 +674,7 @@ impl MeridianApp {
         let Some(mut ask) = self.grant_ask.take() else {
             return;
         };
+        self.yield_default_app_for_folder_panel();
         while ask.granted.len() < ask.folders.len() {
             let folder = ask.folders[ask.granted.len()].clone();
             let why = (ask.why)(&folder);

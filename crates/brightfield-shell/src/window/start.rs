@@ -129,9 +129,16 @@ impl MeridianApp {
     /// `going_home_from_a_protocol_leaves_no_protocol_control_behind`.
     pub(super) fn open_home(&mut self, ctx: &egui::Context) {
         if self.front_door_is_live() {
+            // Even if `PromoteReopen::None` just emptied the window before going Home, leaving
+            // for the door still clears launch-restore so the next launch starts on the door.
+            self.layout.live_mut().reopen_nothing();
             return;
         }
+        let staged = self.staged_protocol_dir();
         self.empty_documents();
+        if let Some(dir) = staged {
+            self.discard_staged_dir(&dir);
+        }
         // On the door, the next launch starts on the door too.
         self.layout.live_mut().reopen_nothing();
         self.retitle(ctx);
@@ -144,6 +151,9 @@ impl MeridianApp {
     pub(super) fn empty_documents(&mut self) {
         self.restricted = None;
         self.tiles = None;
+        self.panel_before_grid = None;
+        self.opening_surface = super::OpeningSurface::Default;
+        self.casual_file_drop = false;
         self.landing_reload = None;
         self.model = None;
         self.empty_protocol = None;
@@ -388,6 +398,7 @@ impl MeridianApp {
         // outgoing one's, as is any start still waiting on its run, and the
         // model pane.
         self.tiles = None;
+        self.panel_before_grid = None;
         self.model = None;
         self.landing = None;
         self.landing_reload = None;
@@ -398,6 +409,8 @@ impl MeridianApp {
             // document; this one's goes on straight after, as the file-open
             // path does at [`MeridianApp::open_data_file`].
             crate::starts::Opened::Charts(chart) => {
+                self.opening_surface = super::OpeningSurface::Default;
+                self.casual_file_drop = false;
                 self.open_chart(chart.composed);
                 self.charts.doc.attach_live(chart.live);
                 // After the swap, not before: `open_chart` drops the outgoing
@@ -410,6 +423,8 @@ impl MeridianApp {
                 self.documents_changed();
             }
             crate::starts::Opened::Protocol(inputs) => {
+                self.opening_surface = super::OpeningSurface::Default;
+                self.casual_file_drop = false;
                 self.protocol.doc.open(*inputs);
                 self.remote_files = None;
                 self.documents_changed();
@@ -517,7 +532,11 @@ impl MeridianApp {
             // Landed only when the panel opened: a panel that cannot draw
             // leaves the tiles saying why, and a start recorded as opened
             // would be restored on a panel that never opened.
-            return self.open_panel_with_grid(0);
+            if self.open_panel_with_grid(0) {
+                self.apply_rail_defaults();
+                return true;
+            }
+            return false;
         }
         let not_run = matches!(
             tiles.problem(),
@@ -550,6 +569,7 @@ impl MeridianApp {
     /// shipped Protocol start that could not run leaves the window.
     pub(super) fn back_to_the_door(&mut self) {
         self.tiles = None;
+        self.panel_before_grid = None;
         self.model = None;
         self.landing = None;
         self.landing_reload = None;
@@ -591,9 +611,7 @@ impl MeridianApp {
                 id: id.to_string(),
                 name,
                 run,
-                grid_layout: self.grid_layout,
                 grid_sort: self.grid_sort,
-                grid_scale: self.grid_scale,
                 opened_at: now_secs(),
             });
         self.toasts.push(Toast::new(

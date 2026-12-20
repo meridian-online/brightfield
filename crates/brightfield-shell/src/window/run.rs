@@ -11,8 +11,8 @@ use crate::panel_tiles::PanelTiles;
 
 use super::model_pane::ModelDoc;
 use super::{
-    asset_gate, display_name, preview_run, Ask, MeridianApp, PendingLanding, RESTRICTED_BANNER,
-    RUN_IN_FULL_REFUSED,
+    asset_gate, display_name, preview_run, secret_gate, Ask, MeridianApp, PendingLanding,
+    RESTRICTED_BANNER, RUN_IN_FULL_REFUSED,
 };
 
 /// A run of a Protocol, started from this window and not yet finished.
@@ -178,6 +178,11 @@ pub(super) fn classify_protocol_run_outcome(
     )
 }
 
+/// What the status band says when Run is pressed with a step's edit open
+/// while a run of the Protocol is under way: the edit stays open and unsaved.
+pub const EDIT_WAITS_FOR_RUN: &str = "A run is under way with this step as it was saved. Save the \
+     edit (\u{2318}S) or press Run again once it finishes.";
+
 impl MeridianApp {
     /// The run state **this window** was last seen in — what a Protocols row
     /// draws beside the name.
@@ -217,9 +222,9 @@ impl MeridianApp {
     }
 
     /// [`Self::run_protocol`] over a trusted Protocol opened through arc's
-    /// reading with no table held: `arc run` on its folder as written, since
-    /// Brightfield has no data-file source or pending steps to write first.
-    /// The landed run reloads the Protocol through arc's reading.
+    /// reading with no table held: records any pending unsaved steps first (as
+    /// Save does), then runs `arc run` on its folder. The landed run reloads
+    /// the Protocol through arc's reading.
     fn run_reading_protocol(&mut self, ctx: &egui::Context, dir: PathBuf, name: String) -> bool {
         if self.run_in_progress() || self.runs_folder(&dir) {
             return true;
@@ -237,6 +242,21 @@ impl MeridianApp {
             self.notifications.raise(
                 Notification::new(banner, Severity::Error, "Could not run this Protocol")
                     .body(body),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        let recorded = self.record_pending();
+        self.refusal_title = None;
+        if self.charts.doc.take_pending_settled() {
+            self.casual_file_drop = false;
+            self.adopt_saved_protocol();
+        }
+        if let Err(e) = recorded {
+            eprintln!("could not run the Protocol: {e}");
+            self.note_run_not_started();
+            self.notifications.raise(
+                Notification::new(banner, Severity::Error, "Could not run this Protocol").body(e),
             );
             ctx.request_repaint();
             return false;
@@ -290,10 +310,56 @@ impl MeridianApp {
         dir: PathBuf,
         protocol: String,
         kind: asset_gate::RunKind,
+        once: secret_gate::OnceSecrets,
     ) {
+        if self.runner.is_none() {
+            return;
+        }
+        // Ensure no background JoinProfileWorker query holds a read-only lock
+        // on this Protocol's DuckDB file before `arc run` opens it for writing.
+        self.join_workbench.worker.drain_dir(&dir);
         let Some(runner) = self.runner.as_ref() else {
             return;
         };
+        // Resolve any explicit Keychain bindings recorded for this Protocol before touching run
+        // log or tile reload state, skipping Keychain when no bindings exist. Fail closed if
+        // resolving bound secrets errors so the previous log survives, `last_run` reports a
+        // failed attempt, and the run does not start without bound credentials.
+        let mut bound_secrets = if self.credentials_load_error.is_none()
+            && self.credentials_vault.bindings_for_protocol(&dir).is_some()
+        {
+            match arc::spec::Manifest::load(&dir).map_err(|e| e.to_string()) {
+                Ok(manifest) => match self
+                    .credentials_vault
+                    .resolve_bound_secrets_for_run(&dir, &manifest)
+                {
+                    Ok(secrets) => secrets,
+                    Err(err) => {
+                        self.unrecorded_failures
+                            .insert(dir.clone(), chrono::Local::now());
+                        self.notifications.raise(
+                            Notification::new(
+                                NotificationId::new("run-protocol"),
+                                Severity::Error,
+                                "Could not read bound credentials for this run",
+                            )
+                            .body(err.to_string()),
+                        );
+                        ctx.request_repaint();
+                        return;
+                    }
+                },
+                Err(_) => std::collections::BTreeMap::new(),
+            }
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        // Values the Secrets for this run sheet was given for this run only fill what no binding
+        // does; the run's stdin carries them and `Run::begin_with_secrets` wipes them once written.
+        for (env_var, value) in &once {
+            bound_secrets.insert(env_var.clone(), value.as_str().to_string());
+        }
+        drop(once);
         // A run held for its packs may start after the window moved to another document, whose
         // log and reload it leaves alone
         // (`a_held_run_that_starts_after_another_protocol_opens_leaves_that_protocol_alone`);
@@ -312,8 +378,15 @@ impl MeridianApp {
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
         let earlier = crate::run::streams_in(&dir);
+        let run = if bound_secrets.is_empty() {
+            crate::run::Run::begin(runner, &dir, move || wake.request_repaint())
+        } else {
+            crate::run::Run::begin_with_secrets(runner, &dir, bound_secrets, move || {
+                wake.request_repaint();
+            })
+        };
         self.running.push(PendingRun {
-            run: crate::run::Run::begin(runner, &dir, move || wake.request_repaint()),
+            run,
             protocol,
             fetching,
             shipped: false,
@@ -323,6 +396,14 @@ impl MeridianApp {
             step_lines: Vec::new(),
         });
         ctx.request_repaint();
+    }
+
+    /// Whether Run in this window routes through [`crate::model_pane::ModelPane::run_whole`]
+    /// rather than [`Self::gate_run`]: the model pane is on the canvas and no table's Protocol
+    /// source is held in the grid.
+    pub(super) fn runs_through_model_pane(&self) -> bool {
+        self.protocol.doc.model.source().is_none()
+            && self.model.as_ref().is_some_and(ModelDoc::shown)
     }
 
     /// **Run the Protocol this window holds** — the `run-protocol` verb, and
@@ -353,10 +434,23 @@ impl MeridianApp {
         if self.run_is_refused(ctx) {
             return false;
         }
+        if let Some(answer) = self.save_edit_before_run(ctx) {
+            return answer;
+        }
+        self.run_protocol_as_it_is(ctx)
+    }
+
+    /// [`Self::run_protocol`] past its refusals and the save of an open step
+    /// edit: what a run deferred behind a preview starts once the preview
+    /// lands, so an edit the reader opened after pressing Run is left open.
+    pub(super) fn run_protocol_as_it_is(&mut self, ctx: &egui::Context) -> bool {
+        if self.run_is_refused(ctx) {
+            return false;
+        }
+        if self.runs_through_model_pane() {
+            return self.run_model_protocol(ctx);
+        }
         let Some(source) = self.protocol.doc.model.source().cloned() else {
-            if self.model.as_ref().is_some_and(ModelDoc::shown) {
-                return self.run_model_protocol(ctx);
-            }
             if let Some((dir, name)) = self.reading_protocol() {
                 return self.run_reading_protocol(ctx, dir, name);
             }
@@ -391,12 +485,70 @@ impl MeridianApp {
         self.refusal_title = None;
         // A part recorded before a refusal is in the folder all the same.
         if self.charts.doc.take_pending_settled() {
+            self.casual_file_drop = false;
             self.adopt_saved_protocol();
         }
         if let Err(e) = recorded {
             return refused(self, e);
         }
         self.start_run(ctx, source)
+    }
+
+    /// **Run in full**, as the reader asked for it over a sampled node: an
+    /// open edit of a saved operator step is saved first, as Run saves it, so
+    /// the folder [`Self::run_as_it_stands`] runs holds what the form shows;
+    /// one that cannot be saved holds the run, its first fault on the status
+    /// band. A run the window starts for its own reasons, such as a preview's
+    /// filter box over an unrun step, calls `run_as_it_stands` and leaves an
+    /// open edit unsaved. Answers whether a run is under way.
+    pub fn run_in_full(&mut self, ctx: &egui::Context) -> bool {
+        if self.run_is_refused(ctx) {
+            return false;
+        }
+        // Work no file holds yet refuses Run in full; the edit is left open
+        // rather than written by a press that then runs nothing.
+        if self.protocol.doc.model.source().is_some()
+            && !self.charts.doc.pending_in_order().is_empty()
+        {
+            return self.run_as_it_stands(ctx);
+        }
+        if let Some(answer) = self.save_edit_before_run(ctx) {
+            return answer;
+        }
+        self.run_as_it_stands(ctx)
+    }
+
+    /// Before a run the reader asked for, with an edit of a saved operator
+    /// step open: save it, so the run runs what the form shows. `None` lets
+    /// the run go on (saved, or no edit open). `Some(false)` holds it, the
+    /// edit's first fault or arc's refusal on the status band and the form
+    /// open. `Some(true)` is a press while a run of this Protocol is under
+    /// way, which is the same press: the edit stays open and unsaved rather
+    /// than rewriting the manifest under that run, and the status band says so
+    /// (`run_saves_a_valid_edit_first_and_refuses_an_invalid_one`).
+    fn save_edit_before_run(&mut self, ctx: &egui::Context) -> Option<bool> {
+        if self
+            .charts
+            .doc
+            .making_operator()
+            .is_none_or(|m| m.mode != crate::operator_form::OperatorFormMode::Edit)
+        {
+            return None;
+        }
+        let busy = self.run_in_progress()
+            || self
+                .editable_protocol_dir()
+                .is_some_and(|dir| self.runs_folder(&dir));
+        if busy {
+            self.say_operation(ctx, EDIT_WAITS_FOR_RUN.to_string());
+            return Some(true);
+        }
+        if self.save_operator_edit(ctx) {
+            None
+        } else {
+            self.note_run_not_started();
+            Some(false)
+        }
     }
 
     /// **Run the Protocol as its folder holds it**: what *Run in full* takes
@@ -536,11 +688,12 @@ impl MeridianApp {
     ///
     /// `false` while a run of some other Protocol is outstanding: that run is
     /// not this document's, and the control over this document can be taken.
-    /// A run held while its downloaded packs are checked or downloaded is under
-    /// way; one waiting on the Download confirmation sheet's answer is not.
+    /// A run held while its downloaded packs are checked or downloaded, or while
+    /// its secrets are checked, is under way; one waiting on the Download
+    /// confirmation sheet's or Secrets for this run's answer is not.
     #[must_use]
     pub fn run_in_progress(&self) -> bool {
-        self.running_here().is_some() || self.asset_run_here()
+        self.running_here().is_some() || self.asset_run_here() || self.secret_run_here()
     }
 
     /// The run under way for the document this window holds now, if one is.
@@ -555,7 +708,9 @@ impl MeridianApp {
     /// would write the database the first is writing. A run held while its
     /// packs are checked or downloaded counts, so a preview waits for it too.
     pub(super) fn runs_folder(&self, dir: &std::path::Path) -> bool {
-        self.running.iter().any(|pending| pending.run.dir() == dir) || self.asset_runs_folder(dir)
+        self.running.iter().any(|pending| pending.run.dir() == dir)
+            || self.asset_runs_folder(dir)
+            || self.secret_runs_folder(dir)
     }
 
     /// Whether any run this window started has yet to land, whichever
@@ -563,10 +718,10 @@ impl MeridianApp {
     /// document open now; this one stays `true` after the reader opens
     /// something else, until the private `poll_run` has taken the runs that
     /// finished (`coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run`).
-    /// A run held while its packs are checked or downloaded counts.
+    /// A run held while its packs are checked or downloaded, or its secrets checked, counts.
     #[must_use]
     pub fn run_outstanding(&self) -> bool {
-        !self.running.is_empty() || self.asset_run_outstanding()
+        !self.running.is_empty() || self.asset_run_outstanding() || self.secret_work_pending()
     }
 
     /// Whether a close waits: a run this window started has yet to land, or a held run's check
@@ -742,6 +897,7 @@ impl MeridianApp {
                 None => at += 1,
             }
         }
+        self.cleanup_abandoned_staged_dirs();
         if !self.running.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -762,7 +918,10 @@ impl MeridianApp {
         self.bump_step_values_revision();
         // A run may have updated tables, checks, measures, or run outcome backing a bound report.
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
+        // A step's SQL file is read again for the Editor after a run.
+        self.step_sql_read = None;
         let dir = pending.run.dir().to_path_buf();
+        self.join_workbench.invalidate_dir(&dir);
         self.record_telemetry_protocol_run(&dir, &finished);
         let protocol = pending.protocol;
         let shipped = pending.shipped;
@@ -792,43 +951,56 @@ impl MeridianApp {
             return;
         }
         let mode = self.mode;
-        if let Some(tiles) = self.tiles.as_mut() {
-            // A Protocol drawn as panel tiles: the run's tables are what they
-            // draw, so they reload on a worker from it. The rails are refreshed
-            // and the run log settled right below, so the worker landing does
-            // not overwrite them.
-            if tiles.selected().is_none() {
-                let wake = ctx.clone();
-                tiles.begin_reload_for(mode, false, move || wake.request_repaint());
+        let on_panel_chart = matches!(self.canvas_holds, super::CanvasHolds::Chart);
+        let holding_run_table = self
+            .protocol
+            .doc
+            .model
+            .source()
+            .is_some_and(|source| source.through_arc);
+        if !holding_run_table {
+            if let Some(tiles) = self.tiles.as_mut() {
+                // A Protocol drawn as panel tiles: the run's tables are what they
+                // draw, so they reload on a worker from it. The rails are refreshed
+                // and the run log settled right below, so the worker landing does
+                // not overwrite them.
+                if on_panel_chart && tiles.selected().is_none() {
+                    let wake = ctx.clone();
+                    tiles.begin_reload_for(mode, false, move || wake.request_repaint());
+                }
+                // A run landed, so the run records the rails read have moved.
+                self.refresh_agent_protocol();
+                self.settle_console_log(pending.step_lines, &finished);
+                // The refresh read the models again, so their refusals are read again too.
+                self.say_refused(Ask::Now);
+                self.note_run_refusal(&finished);
+                let banner = NotificationId::new("run-protocol");
+                if finished.succeeded && finished.record.is_some() {
+                    self.notifications.dismiss(banner);
+                    self.toasts
+                        .push(Toast::new(Severity::Success, format!("Ran {protocol}")));
+                } else {
+                    eprintln!("the run of {protocol} did not finish:\n{}", finished.log);
+                    self.notifications.raise(
+                        Notification::new(banner, Severity::Error, "The run did not finish")
+                            .body(finished.log.trim().to_string()),
+                    );
+                }
+                self.refresh_share_dialog(&dir);
+                ctx.request_repaint();
+                return;
             }
-            // A run landed, so the run records the rails read have moved.
-            self.refresh_agent_protocol();
-            self.settle_console_log(pending.step_lines, &finished);
-            // The refresh read the models again, so their refusals are read again too.
-            self.say_refused(Ask::Now);
-            self.note_run_refusal(&finished);
-            let banner = NotificationId::new("run-protocol");
-            if finished.succeeded && finished.record.is_some() {
-                self.notifications.dismiss(banner);
-                self.toasts
-                    .push(Toast::new(Severity::Success, format!("Ran {protocol}")));
-            } else {
-                eprintln!("the run of {protocol} did not finish:\n{}", finished.log);
-                self.notifications.raise(
-                    Notification::new(banner, Severity::Error, "The run did not finish")
-                        .body(finished.log.trim().to_string()),
-                );
-            }
-            self.refresh_share_dialog(&dir);
-            ctx.request_repaint();
-            return;
         }
         let reloaded = if let Some(source) = self.protocol.doc.model.source().cloned() {
             // The statements kept and not yet saved stay laid out after the run.
             source.inputs_with_typed(self.charts.doc.typed_steps())
         } else if self.reading_protocol().is_some() {
             let duckdb = crate::run::reading_duckdb();
-            crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())
+            crate::protocol::load_protocol_through_arc_with_typed(
+                &dir,
+                duckdb.as_deref(),
+                self.charts.doc.typed_steps(),
+            )
         } else {
             return;
         };
@@ -836,13 +1008,42 @@ impl MeridianApp {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
                 // What the folder holds has changed, so a node whose preview
-                // failed or made no rows is asked for again.
+                // failed or made no rows is asked for again, any stale model
+                // grid copy can refresh immediately, and the model spine
+                // rebuilds with the new run record.
                 self.node_preview.run_landed();
+                self.clear_model_copy_cooldown();
+                if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
+                    model.invalidate_spine();
+                }
                 let keep = self.moved_rows().map(|(path, _)| path.to_path_buf());
                 self.table_sessions.drop_except(keep.as_deref());
                 self.sync_table_sessions_type_source();
                 self.rows_unread = None;
+                // If `Cmd+S` parked the canvas on a newly saved unrun step and
+                // the user has since made new unsaved edits while the run was
+                // in flight, hold off so the landing run does not spontaneously
+                // jump away and evict those edits. Explicit user clicks on an
+                // unrun node are not stored in `save_parked_node`, so they
+                // proceed and preserve edits in Versions via
+                // `follow_the_canvas`.
+                let parked = self.save_parked_node.take();
+                let hold_for_unsaved = self
+                    .charts
+                    .doc
+                    .has_unsaved_work()
+                    .then(|| {
+                        let wanted = self.unreached.clone().or_else(|| {
+                            self.node_the_canvas_wants()
+                                .map(|target| target.table().clone())
+                        })?;
+                        (parked.as_ref() == Some(&wanted)).then_some(wanted)
+                    })
+                    .flatten();
                 self.hold_moved_node(true);
+                if let Some(node) = hold_for_unsaved {
+                    self.put_the_canvas_back(&node);
+                }
                 self.read_run_table_again();
                 self.say_folder_refused();
                 self.say_reading_refused();
@@ -877,9 +1078,14 @@ impl MeridianApp {
             } else {
                 Severity::Error
             };
+            let toast_name = if self.protocol.doc.model.protocol.is_empty() {
+                protocol.as_str()
+            } else {
+                self.protocol.doc.model.protocol.as_str()
+            };
             self.toasts.push(Toast::new(
                 severity,
-                format!("Ran {protocol} \u{b7} {word}"),
+                format!("Ran {toast_name} \u{b7} {word}"),
             ));
         }
         // The Protocol was laid out again above, which read its refused models afresh, so the
@@ -972,6 +1178,7 @@ impl MeridianApp {
         if self.tiles.as_ref().and_then(PanelTiles::panels).is_some()
             && self.open_panel_with_grid(0)
         {
+            self.apply_rail_defaults();
             self.record_landed(ctx, landing.id);
         }
     }

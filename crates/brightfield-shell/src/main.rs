@@ -41,9 +41,9 @@
 //! version and commit, and `--help` prints usage; both answer on stdout and
 //! exit 0 *before* any window, layout read or file boot happens.
 //!
-//! Usage: `brightfield-shell [FILE] [--theme light|dark] [--shot-out PATH]
-//!         [--shot-after N] [--force-sample N] [--flow vertical|horizontal]
-//!         [--help] [--version]`
+//! Usage: `brightfield-shell [FILE] [--theme system|light|dark] [--shot-out PATH]
+//!         [--shot-after N] [--exit-after-first-frame] [--force-sample N]
+//!         [--flow vertical|horizontal] [--help] [--version]`
 //!
 //! Exports, with no window: `brightfield-shell export-pdf <PROTOCOL> [--out PATH] [--allow-failed-guards]`,
 //! `brightfield-shell export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]` and
@@ -56,8 +56,8 @@ use std::time::Duration;
 
 use brightfield_protocol::layout::Flow;
 use brightfield_render::vello_renderer::VelloRenderer;
+use brightfield_shell::appearance::Appearance;
 use brightfield_shell::canvas::EguiCanvasHost;
-use brightfield_shell::design::Mode;
 use brightfield_shell::startup;
 use brightfield_shell::window::{fit_window_to_display, DisplayFit, MeridianApp};
 use brightfield_workbench::persist::SAVE_DEBOUNCE_MS;
@@ -71,12 +71,18 @@ struct Args {
     /// the loader that owns it, and the picker's route would then be reaching
     /// through a different door from the command line's.
     spec: Option<String>,
-    mode: Mode,
+    /// Optional `--theme` override for this launch; `None` reads the persisted
+    /// Appearance preference (which defaults to [`Appearance::System`]).
+    appearance: Option<Appearance>,
     shot_out: PathBuf,
     flow: Flow,
     /// `Some(n)`: capture the window automatically after `n` frames, write it
     /// to `shot_out`, and close. The scriptable form of F12.
     shot_after: Option<u32>,
+    /// `--exit-after-first-frame`: exit cleanly once target launch content has
+    /// painted (or after the startup trace safety timeout). Used with
+    /// `BRIGHTFIELD_STARTUP_TRACE` for automated cold-launch timing loops.
+    exit_after_first_frame: bool,
     /// `--force-sample N`: open the document drawing one row in N through the
     /// pushed-down sampling clause, with the notice in the plot's own ink.
     /// The window's half of the flag `brightfield-shot` carries, so the live
@@ -141,7 +147,8 @@ Arguments:
                                   on the bundled gallery.
 
 Options:
-  --theme <light|dark>            Colour mode (default: light).
+  --theme <system|light|dark>     Appearance override for this launch
+                                  (default: saved preference, or system).
   --flow <vertical|horizontal>    Pane flow for the opening view
                                   (default: vertical).
   --shot-out <PATH>               Where F12 and --shot-after write the PNG
@@ -155,6 +162,9 @@ Options:
   --shot-after <N>                Render N frames, capture the window to
                                   --shot-out, then exit. Exit 0 means the PNG
                                   landed; for unattended smoke tests.
+  --exit-after-first-frame        Exit cleanly once initial launch content has
+                                  painted (or after the 30 s safety timeout);
+                                  paired with BRIGHTFIELD_STARTUP_TRACE.
   --check-type-source             Bring up the bundled semantic type source,
                                   type one column with it, and exit. Opens no
                                   window. Exit 0 typed a column, 1 a bundle is
@@ -219,10 +229,11 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
         );
     }
     let mut spec: Option<String> = None;
-    let mut mode = Mode::Light;
+    let mut appearance: Option<Appearance> = None;
     let mut shot_out = PathBuf::from("render-proof/live-screenshot.png");
     let mut flow = Flow::Vertical;
     let mut shot_after: Option<u32> = None;
+    let mut exit_after_first_frame = false;
     let mut force_sample: Option<brightfield_sql::ir::SampleRate> = None;
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -232,7 +243,7 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
             "--check-engine" => return Ok(Invocation::CheckEngine),
             "--theme" => {
                 if let Some(v) = it.next() {
-                    mode = if v == "dark" { Mode::Dark } else { Mode::Light };
+                    appearance = Appearance::parse(&v).or(Some(Appearance::Light));
                 }
             }
             "--shot-out" => {
@@ -246,6 +257,9 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
                     v.parse()
                         .map_err(|_| format!("--shot-after needs a frame count, not {v}"))?,
                 );
+            }
+            "--exit-after-first-frame" => {
+                exit_after_first_frame = true;
             }
             "--force-sample" => {
                 let v = it.next().ok_or("--force-sample needs a power of two")?;
@@ -277,10 +291,11 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
     }
     Ok(Invocation::Run(Args {
         spec,
-        mode,
+        appearance,
         shot_out,
         flow,
         shot_after,
+        exit_after_first_frame,
         force_sample,
     }))
 }
@@ -416,6 +431,16 @@ struct BrightfieldApp {
     /// one, so a menu that arrives late is routed and the banner taken down. `None` once routed,
     /// and on a host with no menu to route.
     menu_quit: Option<(brightfield_shell::open_queue::OpenQueue, u32)>,
+    /// Opt-in startup timing recorder (`BRIGHTFIELD_STARTUP_TRACE`), `None` when disabled.
+    startup_trace: Option<brightfield_shell::startup_trace::StartupTrace>,
+    /// Whether `--exit-after-first-frame` was passed on the command line.
+    exit_after_first_frame: bool,
+    /// Fallback deadline when `--exit-after-first-frame` runs without `BRIGHTFIELD_STARTUP_TRACE`.
+    startup_exit_deadline: Option<std::time::Instant>,
+    /// Captures a trace-write error so `main` returns non-zero instead of succeeding silently.
+    startup_exit_error: Arc<std::sync::Mutex<Option<String>>>,
+    /// Raised once `--exit-after-first-frame` requests window close so close guards let it pass.
+    startup_closing: bool,
 }
 
 /// How many frames try to route the app menu's Quit, each asking for the next, before a banner
@@ -458,6 +483,9 @@ impl BrightfieldApp {
     /// operating-system window and this host does not read it.
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if let Some(trace) = self.startup_trace.as_mut() {
+            trace.mark_first_frame_begin();
+        }
 
         // Cmd+Q and the app menu's Quit, onto the window's queue, so a quit asks the close
         // question over a draft rather than ending the process unasked.
@@ -522,11 +550,52 @@ impl BrightfieldApp {
         }
 
         self.app.draw(ui);
+        if let Some(trace) = self.startup_trace.as_mut() {
+            if !trace.is_finished() {
+                trace.mark_first_frame_end();
+                let content_ready = if trace.launch_mode() == "welcome" {
+                    true
+                } else {
+                    !self.app.has_pending_startup_open()
+                };
+                if content_ready && trace.launch_mode() != "welcome" && !trace.has_engine_ready() {
+                    trace.mark_engine_ready();
+                }
+                match trace.poll_frame_exit(content_ready) {
+                    brightfield_shell::startup_trace::StartupExitDecision::Continue => {
+                        ctx.request_repaint_after(Duration::from_millis(10));
+                    }
+                    brightfield_shell::startup_trace::StartupExitDecision::Exit(result) => {
+                        if let Err(err) = result {
+                            eprintln!("startup trace write failed: {err}");
+                            if let Ok(mut slot) = self.startup_exit_error.lock() {
+                                *slot = Some(err);
+                            }
+                        }
+                        if self.exit_after_first_frame {
+                            self.startup_closing = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    brightfield_shell::startup_trace::StartupExitDecision::AlreadyFinished => {}
+                }
+            }
+        } else if self.exit_after_first_frame && !self.startup_closing {
+            let timed_out = self
+                .startup_exit_deadline
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline);
+            if !self.app.has_pending_startup_open() || timed_out {
+                self.startup_closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(10));
+            }
+        }
         self.shot.tick(&ctx);
         // The countdown's close is the host's own and asks nothing: the frame
         // after this one reads it as a close request, and the window has to
         // know by then. See `ShotLatch::closing`.
-        if self.shot.closing {
+        if self.shot.closing || self.startup_closing {
             self.app.allow_close();
         }
 
@@ -555,6 +624,10 @@ impl eframe::App for BrightfieldApp {
         self.frame(ui);
     }
 
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     /// Write the layout on the way out, debounce or not.
     ///
     /// `on_exit` and not `App::save`: eframe's `persistence` feature is off in
@@ -564,6 +637,17 @@ impl eframe::App for BrightfieldApp {
     /// would grow a `gl` parameter and break this loudly, which is the right
     /// direction for it to break in.
     fn on_exit(&mut self) {
+        if let Some(trace) = self.startup_trace.as_mut() {
+            if !trace.is_finished() {
+                let timed_out = trace.has_timed_out();
+                if let Err(err) = trace.finish_and_write(timed_out) {
+                    eprintln!("startup trace write failed: {err}");
+                    if let Ok(mut slot) = self.startup_exit_error.lock() {
+                        *slot = Some(err);
+                    }
+                }
+            }
+        }
         self.app.shutdown_telemetry();
         if let Some(path) = &self.layout_path {
             if let Some(Err(e)) = self.app.flush_layout(path) {
@@ -637,21 +721,27 @@ const SEALED_MARKER: &str = "BRIGHTFIELD_TYPE_SOURCE_SEALED";
 /// - `LC_ALL`, `LANG` — pinned to `C` so a locale cannot move a comparison.
 const SEALED_ENV: &[&str] = &["PATH", "HOME", "TMPDIR", "LC_ALL", "LANG", SEALED_MARKER];
 
-/// Variables the child writes into ITSELF after `execve`, which the clear
-/// cannot remove and the outer phase does not set.
+/// Variables the platform or child writes into the process after `execve`,
+/// which the clear cannot remove and the outer phase does not set.
 ///
-/// One entry, and it is here on a measurement rather than a hunch.
 /// `__CF_USER_TEXT_ENCODING` appears in this binary's sealed child because it
 /// links CoreFoundation, which records the account's text encoding in its own
 /// environment at initialisation. A bare Rust binary spawning a child with
 /// `env_clear` shows an environment of exactly what it set — including when the
 /// grandparent exported `__CF_USER_TEXT_ENCODING=HOSTILE`, which does not
-/// survive the clear. So on a child this binary re-exec'd, the clear removed
-/// whatever the caller exported and this value arrived afterwards — which is
-/// why the allowlist has to name it rather than exclude it.
+/// survive the clear. In the macOS managed edition running inside App Sandbox,
+/// the system also populates `APP_SANDBOX_CONTAINER_ID` and
+/// `CFFIXED_USER_HOME` after `execve`.
 ///
 /// Anything ELSE a future dependency injects will fail this check loudly rather
 /// than pass quietly, which is the direction to fail in.
+#[cfg(all(target_os = "macos", feature = "managed-edition"))]
+const SEALED_ENV_SELF_SET: &[&str] = &[
+    "__CF_USER_TEXT_ENCODING",
+    "APP_SANDBOX_CONTAINER_ID",
+    "CFFIXED_USER_HOME",
+];
+#[cfg(not(all(target_os = "macos", feature = "managed-edition")))]
 const SEALED_ENV_SELF_SET: &[&str] = &["__CF_USER_TEXT_ENCODING"];
 
 /// `--check-engine`: report whether the DuckDB CLI the Run control would hand
@@ -840,7 +930,15 @@ fn reexec_sealed() -> i32 {
         return 1;
     }
 
-    let status = std::process::Command::new(&exe)
+    // In a Mac App Store bundle, a sandboxed app cannot re-exec its own main
+    // executable (`Contents/MacOS/brightfield`) because only helpers carry
+    // `com.apple.security.inherit`; `Runner::for_executable` resolves
+    // `Contents/Helpers/brightfield-helper` when present (at the same bundle
+    // depth as `Contents/MacOS/`) and falls back to `exe` otherwise.
+    let runner = brightfield_shell::run::Runner::for_executable(exe);
+    let child_exe = runner.program();
+
+    let status = std::process::Command::new(child_exe)
         .arg("--check-type-source")
         // The child inherits the caller's working directory unless told
         // otherwise, and a relative path is an input like any other: FineType's
@@ -861,11 +959,20 @@ fn reexec_sealed() -> i32 {
     std::fs::remove_dir_all(&sealed_root).ok();
 
     match status {
-        Ok(s) => s.code().unwrap_or(1),
+        Ok(s) => match s.code() {
+            Some(code) => code,
+            None => {
+                eprintln!(
+                    "check-type-source: sealed child {} terminated without an exit code ({s})",
+                    child_exe.display()
+                );
+                1
+            }
+        },
         Err(e) => {
             eprintln!(
                 "check-type-source: cannot re-run {} sealed: {e}",
-                exe.display()
+                child_exe.display()
             );
             1
         }
@@ -1100,7 +1207,205 @@ fn opened_files_name_what_their_column_means() -> i32 {
     if code != 0 {
         return code;
     }
+    #[cfg(feature = "managed-edition")]
+    {
+        let code = opened_own_csv_names_types_and_surfaces_failed_casts();
+        if code != 0 {
+            return code;
+        }
+    }
     nothing_was_acquired_into_the_cold_home()
+}
+
+/// The third leg (managed Mac App Store edition): opening a multi-column CSV
+/// through `data_file::open_any` (the own-files Protocol path that the window
+/// uses), asserting that semantic column types populate in `ColumnFacts` and
+/// that failed-cast sentinel rows surface in `airports__failed`.
+///
+/// Gated to `managed-edition` because the full edition's `scripts/verify-airgapped.sh`
+/// runs `--check-type-source` under `scripts/airgap-jail.sh`, whose read-jail
+/// allowlist omits `/dev/null` needed by `Stdio::null()` when spawning `arc`.
+#[cfg(feature = "managed-edition")]
+fn opened_own_csv_names_types_and_surfaces_failed_casts() -> i32 {
+    use brightfield_shell::data_file::{self, Opened};
+    use brightfield_shell::run::{staged_engine_beside, Runner};
+
+    // 22 rows with coordinates, country names, city/IATA codes, and two `\N`
+    // sentinels in `utc_offset` (2/22 = 9.1%, within FineType's 10% usability
+    // floor so `utc_offset` is typed and cast, sending both sentinels to
+    // `airports__failed`).
+    const AIRPORTS_CSV: &str = "\
+id,name,city,country,iata,latitude,longitude,utc_offset,opened_date\n\
+1,Sydney Kingsford Smith,Sydney,Australia,SYD,-33.9461,151.1772,10,1920-01-09\n\
+2,London Heathrow,London,United Kingdom,LHR,51.4700,-0.4543,0,1946-05-31\n\
+3,John F Kennedy Intl,New York,United States,JFK,40.6413,-73.7781,-5,1948-07-01\n\
+4,Tokyo Haneda,Tokyo,Japan,HND,35.5494,139.7798,9,1931-08-25\n\
+5,Paris Charles de Gaulle,Paris,France,CDG,49.0097,2.5479,1,1974-03-08\n\
+6,Frankfurt Airport,Frankfurt,Germany,FRA,50.0379,8.5622,1,1936-07-08\n\
+7,Toronto Pearson,Toronto,Canada,YYZ,43.6777,-79.6248,-5,1939-08-29\n\
+8,Sao Paulo Guarulhos,Sao Paulo,Brazil,GRU,-23.4356,-46.4731,-3,1985-01-20\n\
+9,Singapore Changi,Singapore,Singapore,SIN,1.3644,103.9915,8,1981-07-01\n\
+10,Auckland Airport,Auckland,New Zealand,AKL,-37.0082,174.7850,12,1966-01-29\n\
+11,Amsterdam Schiphol,Amsterdam,Netherlands,AMS,52.3105,4.7683,1,1916-09-16\n\
+12,Madrid Barajas,Madrid,Spain,MAD,40.4719,-3.5626,1,1931-04-22\n\
+13,Rome Fiumicino,Rome,Italy,FCO,41.8003,12.2389,1,1961-01-15\n\
+14,Seoul Incheon,Seoul,South Korea,ICN,37.4602,126.4407,9,2001-03-29\n\
+15,Dubai Intl,Dubai,United Arab Emirates,DXB,25.2532,55.3657,4,1960-09-30\n\
+16,Zurich Airport,Zurich,Switzerland,ZRH,47.4647,8.5492,1,1948-06-14\n\
+17,Dublin Airport,Dublin,Ireland,DUB,53.4213,-6.2701,0,1940-01-19\n\
+18,Vienna Intl,Vienna,Austria,VIE,48.1103,16.5697,1,1954-01-01\n\
+19,Stockholm Arlanda,Stockholm,Sweden,ARN,59.6519,17.9186,1,1962-04-01\n\
+20,Helsinki Vantaa,Helsinki,Finland,HEL,60.3172,24.9633,2,1952-07-10\n\
+21,Remote Outpost,Ushuaia,Argentina,USH,-54.8433,-68.2958,\\N,1995-11-27\n\
+22,Polar Strip,Longyearbyen,Norway,LYR,78.2461,15.4656,\\N,1975-09-02\n";
+
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("check-type-source: cannot locate executable for own-files CSV check");
+        return 1;
+    };
+    if staged_engine_beside(&exe).is_none() {
+        eprintln!(
+            "check-type-source: no DuckDB helper staged beside {} in managed build",
+            exe.display()
+        );
+        return 1;
+    }
+    let Some(runner) = Runner::this_binary() else {
+        eprintln!("check-type-source: cannot locate runner for own-files CSV check");
+        return 1;
+    };
+
+    let work = std::env::temp_dir().join("check-type-source-own");
+    for sub in ["config", "protocols", "history", "db"] {
+        if let Err(e) = std::fs::create_dir_all(work.join(sub)) {
+            eprintln!("check-type-source: cannot make {sub} dir: {e}");
+            return 1;
+        }
+    }
+    std::env::set_var(
+        brightfield_shell::startup::CONFIG_DIR_VAR,
+        work.join("config"),
+    );
+    std::env::set_var(
+        brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+        work.join("protocols"),
+    );
+    std::env::set_var("ARCFORM_HISTORY_DIR", work.join("history"));
+    std::env::set_var("ARCFORM_DB_DIR", work.join("db"));
+
+    let csv = work.join("airports.csv");
+    if let Err(e) = std::fs::write(&csv, AIRPORTS_CSV) {
+        eprintln!("check-type-source: cannot write airports.csv: {e}");
+        return 1;
+    }
+
+    let (opened, protocol) = match data_file::open_any(&csv, &runner) {
+        Ok(Opened::OneTable(opened, protocol)) => (opened, protocol),
+        Ok(Opened::Model(_)) => {
+            eprintln!("check-type-source: opening airports.csv produced a multi-table Model");
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("check-type-source: opening airports.csv via open_any failed: {e}");
+            return 1;
+        }
+    };
+
+    let required = [
+        "city",
+        "country",
+        "iata",
+        "latitude",
+        "longitude",
+        "utc_offset",
+    ];
+    let mut labelled = 0usize;
+    for name in required {
+        let Some(facts) = opened.protocol.columns.iter().find(|c| c.column == name) else {
+            eprintln!("check-type-source: opened airports.csv has no {name} column");
+            return 1;
+        };
+        let Some(label) = facts.label.as_deref() else {
+            eprintln!(
+                "check-type-source: opening airports.csv left {name} at raw storage type {} with no semantic label",
+                facts.storage
+            );
+            return 1;
+        };
+        if facts.leaf == facts.storage {
+            eprintln!(
+                "check-type-source: airports.csv column {name} ({label}) still displays raw storage type {}",
+                facts.storage
+            );
+            return 1;
+        }
+        labelled += 1;
+    }
+
+    let db = match arc::spec::protocol_db_path(&protocol.dir) {
+        Ok(db) => db,
+        Err(e) => {
+            eprintln!("check-type-source: cannot locate Protocol database: {e}");
+            return 1;
+        }
+    };
+    let conn = match duckdb::Connection::open_with_flags(
+        &db,
+        match duckdb::Config::default().access_mode(duckdb::AccessMode::ReadOnly) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                eprintln!("check-type-source: read-only DuckDB config failed: {e}");
+                return 1;
+            }
+        },
+    ) {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!(
+                "check-type-source: cannot open Protocol database {}: {e}",
+                db.display()
+            );
+            return 1;
+        }
+    };
+    let mut stmt = match conn.prepare(
+        "SELECT __source_row, \"column\", \"value\" FROM airports__failed ORDER BY __source_row",
+    ) {
+        Ok(stmt) => stmt,
+        Err(e) => {
+            eprintln!("check-type-source: airports__failed query failed: {e}");
+            return 1;
+        }
+    };
+    let failed: Vec<(i64, String, String)> =
+        match stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))) {
+            Ok(rows) => match rows.collect::<Result<Vec<_>, _>>() {
+                Ok(rows) => rows,
+                Err(e) => {
+                    eprintln!("check-type-source: reading airports__failed failed: {e}");
+                    return 1;
+                }
+            },
+            Err(e) => {
+                eprintln!("check-type-source: executing airports__failed query failed: {e}");
+                return 1;
+            }
+        };
+    let expected = vec![
+        (21_i64, "utc_offset".to_string(), "\\N".to_string()),
+        (22_i64, "utc_offset".to_string(), "\\N".to_string()),
+    ];
+    if failed != expected {
+        eprintln!("check-type-source: airports__failed held {failed:?}, expected {expected:?}");
+        return 1;
+    }
+
+    println!(
+        "check-type-source: opening airports.csv via open_any semantically typed {labelled}/{} columns and surfaced {} failed-cast rows in airports__failed",
+        required.len(),
+        failed.len()
+    );
+    0
 }
 
 /// One open through `data_file::open`, refused unless the file's identifying
@@ -1223,6 +1528,49 @@ fn version_output() -> String {
     out
 }
 
+/// Classify the startup trace's `launch_mode` from the CLI positional argument and resolved boot.
+fn classify_launch_mode(
+    spec: Option<&str>,
+    boot_is_empty: bool,
+    boot_open_later: bool,
+) -> &'static str {
+    let Some(raw) = spec else {
+        return if boot_is_empty && !boot_open_later {
+            "welcome"
+        } else {
+            "start"
+        };
+    };
+    let path = std::path::Path::new(raw);
+    let is_manifest = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == arc::spec::MANIFEST_FILENAME);
+    if path.is_dir() || is_manifest {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        let is_shipped_start = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|id| brightfield_shell::starts::find(id).is_some());
+        if is_shipped_start {
+            return "start";
+        }
+        return "protocol";
+    }
+    "file"
+}
+
+/// The stable application name passed to `eframe::run_native` (which sets `viewport.app_id` and
+/// the macOS top-left application menu title via eframe's `AppTitleIconSetter`). The OS window's
+/// own title is set per frame via `ViewportCommand::Title` from `MeridianApp::retitle_if_changed`,
+/// so opening or restoring a Protocol updates the window title without mutating the macOS
+/// application menu title.
+const APP_NAME: &str = "Brightfield";
+
 fn main() -> Result<(), String> {
     // Before anything reads the arguments: a child started by the ledger
     // strip's Run control is `arc`, not a window, and `run` is its argument
@@ -1231,11 +1579,14 @@ fn main() -> Result<(), String> {
     // Likewise for dovetail, the own-files discoverer, under its own variable.
     if std::env::var_os(brightfield_shell::discovery::DOVETAIL_ENV).is_some()
         || std::env::var_os(brightfield_shell::run::RUNNER_ENV).is_some()
+        || std::env::var_os(brightfield_shell::secrets_probe::PROBE_ENV).is_some()
     {
         brightfield_shell::rosetta::refuse_if_translated(false);
     }
     brightfield_shell::discovery::serve_as_dovetail_if_asked();
     brightfield_shell::run::serve_as_runner_if_asked();
+    brightfield_shell::secrets_probe::serve_if_asked();
+    let mut startup_trace = brightfield_shell::startup_trace::StartupTrace::from_env();
     // Answered before any window work: print to stdout, exit 0, open nothing.
     // Nothing below this match — the layout read, the spec boot, the viewport,
     // `run_native` — is reached for a `--version` or `--help` invocation.
@@ -1266,7 +1617,9 @@ fn main() -> Result<(), String> {
         }
         Invocation::Run(args) => args,
     };
-    brightfield_shell::rosetta::refuse_if_translated(args.shot_after.is_none());
+    brightfield_shell::rosetta::refuse_if_translated(
+        args.shot_after.is_none() && !args.exit_after_first_frame,
+    );
 
     // The layout is read *before* anything else, because two things downstream
     // depend on it: the window's size, which has to be settled before the
@@ -1275,6 +1628,9 @@ fn main() -> Result<(), String> {
     // see its docs for why the read is invalid without that.
     let path = startup::layout_path();
     let (mut layout, outcome) = startup::boot_layout(path.as_deref());
+    if let Some(trace) = startup_trace.as_mut() {
+        trace.mark_layout_loaded();
+    }
     eprintln!("layout: {}", outcome.reason());
 
     let boot = startup::opening_boot(
@@ -1283,17 +1639,25 @@ fn main() -> Result<(), String> {
         args.flow,
         args.force_sample,
     )?;
+    if let Some(trace) = startup_trace.as_mut() {
+        trace.mark_boot_resolved();
+        let mode = classify_launch_mode(
+            args.spec.as_deref(),
+            boot.is_empty(),
+            boot.open_later.is_some(),
+        );
+        trace.set_launch_mode(mode);
+        if !boot.is_empty() {
+            trace.mark_engine_ready();
+        }
+    }
 
-    // The size, the title and the summary line are each answered for whatever
-    // the canvas will hold, which the boot derives from the documents it
-    // loaded rather than from a recorded choice — see
-    // `window::graph_takes_the_canvas`. It used to be resolved here against
-    // the saved layout's active view, with a default in the resolution, and
-    // the default titled a restored crosswalk "Brightfield" and logged
-    // "composed 0x0 dashboard" over a 34-node graph. Since `run_native` takes
-    // the title once, and the runtime `ViewportCommand::Title`s (opening a
-    // start, going home) are not reached by a restore, that name stayed wrong
-    // for the session.
+    // The size and summary line are answered for whatever the canvas will hold,
+    // which the boot derives from the documents it loaded rather than from a
+    // recorded choice — see `window::graph_takes_the_canvas`. It used to be
+    // resolved here against the saved layout's active view, with a default in
+    // the resolution, and the default titled a restored crosswalk "Brightfield"
+    // and logged "composed 0x0 dashboard" over a 34-node graph.
     eprintln!("{}", boot.describe());
 
     // A window size the user chose is authoritative. Otherwise the boot's own
@@ -1323,15 +1687,17 @@ fn main() -> Result<(), String> {
     }
     // On macOS the window draws under a hidden title bar, and the title band takes its place:
     // the close, minimise and zoom buttons float over the band's left corner, which the band
-    // leaves clear, and the band moves and zooms the window as the title bar did. The title is
-    // still set, below, because the Window menu and Mission Control read it.
+    // leaves clear, and the band moves and zooms the window as the title bar did. The OS window's
+    // own title is pushed on frame 1 (and on document changes) by
+    // `MeridianApp::retitle_if_changed`, because the Window menu and Mission Control read it,
+    // while `eframe::run_native` keeps `APP_NAME` ("Brightfield") so eframe's macOS app-menu title
+    // setter does not overwrite the bold application menu with a Protocol name.
     if cfg!(target_os = "macos") {
         viewport = viewport
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
             .with_title_shown(false);
     }
-    let title = boot.title();
 
     // The live window rides eframe's wgpu device — the Vello canvases are built
     // with `VelloRenderer::from_shared` on it — so the ceiling this window draws
@@ -1380,10 +1746,20 @@ fn main() -> Result<(), String> {
         },
         ..Default::default()
     };
-    let mode = args.mode;
+    let appearance = args
+        .appearance
+        .unwrap_or_else(brightfield_shell::appearance::load);
+    let initial_system_mode = brightfield_shell::appearance::system_mode();
+    let initial_mode = appearance.resolve(initial_system_mode);
     let spec = args.spec.clone();
     let shot_out = args.shot_out.clone();
     let shot_after = args.shot_after;
+    let exit_after_first_frame = args.exit_after_first_frame;
+    let startup_exit_error: Arc<std::sync::Mutex<Option<String>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let startup_exit_error_for_app = startup_exit_error.clone();
+    let startup_exit_deadline = exit_after_first_frame
+        .then(|| std::time::Instant::now() + brightfield_shell::startup_trace::DEFAULT_TIMEOUT);
     let shot_saved = Arc::new(AtomicBool::new(false));
     let saved = shot_saved.clone();
     // The Mac's open events go onto the window's queue, listened for before the event loop starts
@@ -1413,50 +1789,92 @@ fn main() -> Result<(), String> {
     // whether usage telemetry is enabled.
     brightfield_shell::user_agent::install_for_engine();
     eframe::run_native(
-        &title,
+        APP_NAME,
         options,
         Box::new(move |cc| {
+            if let Some(trace) = startup_trace.as_mut() {
+                trace.mark_window_created();
+            }
             let chart_host = host_from_frame(cc)?;
             let protocol_host = host_from_frame(cc)?;
+            if let Some(trace) = startup_trace.as_mut() {
+                trace.mark_wgpu_ready();
+            }
             // What an archive's unpack left half-written when the app last quit under it, before
             // this launch starts one.
             brightfield_shell::protocol_archive::sweep_staging(
                 &brightfield_shell::protocols_dir::root(),
             );
+            brightfield_shell::apply_mode_without_unaligned_marker(&cc.egui_ctx, initial_mode);
+            let (credentials_vault, credentials_load_error) = if shot_after.is_none() {
+                brightfield_shell::window::load_production_credentials_vault()
+            } else {
+                (
+                    brightfield_shell::secrets::CredentialsVault::in_memory(std::sync::Arc::new(
+                        brightfield_shell::secrets::MemorySecretStore::new(),
+                    )),
+                    None,
+                )
+            };
             Ok(Box::new(BrightfieldApp {
                 // `allowing_dialogs` here and nowhere else: this is the one
                 // construction with an operating-system window behind it and a
                 // person in front of it, so it is the one that may raise a file
                 // dialog. The capture tiers build the same app without it.
-                app: MeridianApp::with_layout(boot, layout, chart_host, protocol_host, mode)
-                    .on_menu_host(brightfield_shell::menu_bar::MenuHost::of_this_build())
-                    .allowing_dialogs()
-                    // A saved Protocol's open reads its data and runs its chart's marks, which
-                    // the window does not wait for: it draws while a worker does both.
-                    .opening_protocols_on_a_worker()
-                    // A column changed on the shelf loads its page off the window's thread too.
-                    .loading_shelf_pages_on_a_worker()
-                    .opening_from(open_queue)
-                    .recording_older_protocols_once()
-                    // Asked once, and only where macOS can be asked: a build run from the repo
-                    // leaves the question for the app's first launch.
-                    .offering_default_app(brightfield_shell::default_app::available().is_ok())
-                    .with_telemetry(if shot_after.is_none() {
-                        brightfield_shell::telemetry::Telemetry::for_app_launch()
-                    } else {
-                        brightfield_shell::telemetry::Telemetry::inactive()
-                    })
-                    .restoring_at_launch(spec.as_deref())
-                    .running_with(brightfield_shell::run::Runner::this_binary())
-                    .keeping_history(Some(brightfield_protocol::HistoryStore::Arcform)),
+                app: MeridianApp::with_layout(
+                    boot,
+                    layout,
+                    chart_host,
+                    protocol_host,
+                    initial_mode,
+                )
+                .with_credentials_vault(credentials_vault)
+                .with_credentials_load_error(credentials_load_error)
+                .with_appearance(appearance)
+                .with_initial_system_mode(initial_system_mode)
+                .with_system_mode_reader(brightfield_shell::appearance::system_mode)
+                .persisting_appearance()
+                .on_menu_host(brightfield_shell::menu_bar::MenuHost::of_this_build())
+                .allowing_dialogs()
+                // A saved Protocol's open reads its data and runs its chart's marks, which
+                // the window does not wait for: it draws while a worker does both.
+                .opening_protocols_on_a_worker()
+                // A column changed on the shelf loads its page off the window's thread too.
+                .loading_shelf_pages_on_a_worker()
+                .opening_from(open_queue)
+                .recording_older_protocols_once()
+                // Asked once, and only where macOS can be asked: a build run from the repo
+                // leaves the question for the app's first launch.
+                .offering_default_app(brightfield_shell::default_app::available().is_ok())
+                .with_telemetry(if shot_after.is_none() {
+                    brightfield_shell::telemetry::Telemetry::for_app_launch()
+                } else {
+                    brightfield_shell::telemetry::Telemetry::inactive()
+                })
+                .restoring_at_launch(spec.as_deref())
+                .running_with(brightfield_shell::run::Runner::this_binary())
+                .keeping_history(Some(brightfield_protocol::HistoryStore::Arcform)),
                 shot: ShotLatch::new(shot_out, shot_after, saved),
                 layout_path: path,
                 fit,
                 menu_quit,
+                startup_trace,
+                exit_after_first_frame,
+                startup_exit_deadline,
+                startup_exit_error: startup_exit_error_for_app,
+                startup_closing: false,
             }) as Box<dyn eframe::App>)
         }),
     )
     .map_err(|e| format!("eframe run failed: {e}"))?;
+
+    if let Some(err) = startup_exit_error
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+    {
+        return Err(err);
+    }
 
     // The countdown run's contract: exit 0 *means* the PNG landed. The window
     // closing is not that — a failed save also closes (see `ShotLatch`), and
@@ -1617,7 +2035,24 @@ mod tests {
     #[test]
     fn unknown_flags_are_still_ignored() {
         let a = run_args(&["--wobble", "--theme", "dark"]);
-        assert!(matches!(a.mode, Mode::Dark));
+        assert_eq!(a.appearance, Some(Appearance::Dark));
+    }
+
+    #[test]
+    fn theme_flag_defaults_to_none_and_accepts_system_light_dark() {
+        assert_eq!(run_args(&[]).appearance, None);
+        assert_eq!(
+            run_args(&["--theme", "system"]).appearance,
+            Some(Appearance::System)
+        );
+        assert_eq!(
+            run_args(&["--theme", "light"]).appearance,
+            Some(Appearance::Light)
+        );
+        assert_eq!(
+            run_args(&["--theme", "dark"]).appearance,
+            Some(Appearance::Dark)
+        );
     }
 
     #[test]
@@ -1761,7 +2196,7 @@ mod tests {
         let boot = brightfield_shell::window::Boot::data_file(data.to_str().expect("utf-8"))
             .expect("the housing file opens");
         let mut app = BrightfieldApp {
-            app: MeridianApp::headless(boot, Mode::Light),
+            app: MeridianApp::headless(boot, brightfield_shell::design::Mode::Light),
             shot: ShotLatch::new(
                 dir.join("shot.png"),
                 Some(0),
@@ -1770,6 +2205,11 @@ mod tests {
             layout_path: None,
             fit: None,
             menu_quit: None,
+            startup_trace: None,
+            exit_after_first_frame: false,
+            startup_exit_deadline: None,
+            startup_exit_error: Arc::new(std::sync::Mutex::new(None)),
+            startup_closing: false,
         };
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
@@ -1842,5 +2282,45 @@ mod tests {
         }
         assert!(!latch.pending);
         assert!(latch.countdown.is_none());
+    }
+
+    #[test]
+    fn exit_after_first_frame_flag_parses_and_defaults_false() {
+        assert!(!run_args(&[]).exit_after_first_frame);
+        let a = run_args(&["--exit-after-first-frame"]);
+        assert!(a.exit_after_first_frame);
+        assert!(a.spec.is_none());
+        let with_file = run_args(&["sample.csv", "--exit-after-first-frame"]);
+        assert!(with_file.exit_after_first_frame);
+        assert_eq!(with_file.spec.as_deref(), Some("sample.csv"));
+    }
+
+    #[test]
+    fn launch_mode_classifies_welcome_file_start_and_protocol() {
+        assert_eq!(classify_launch_mode(None, true, false), "welcome");
+        assert_eq!(classify_launch_mode(None, false, false), "start");
+        assert_eq!(
+            classify_launch_mode(Some("sample.csv"), false, false),
+            "file"
+        );
+        assert_eq!(
+            classify_launch_mode(
+                Some("/tmp/usgs-earthquakes-2025/arcform.yaml"),
+                false,
+                false
+            ),
+            "start"
+        );
+        assert_eq!(
+            classify_launch_mode(Some("/tmp/custom-protocol/arcform.yaml"), false, false),
+            "protocol"
+        );
+    }
+
+    #[test]
+    fn eframe_app_name_is_brightfield_not_document_title() {
+        assert_eq!(APP_NAME, "Brightfield");
+        #[cfg(target_os = "macos")]
+        assert_eq!(APP_NAME, brightfield_shell::mac_open::APP_MENU_TITLE);
     }
 }

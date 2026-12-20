@@ -19,10 +19,9 @@
 //! `california_housing_sample.csv`, a real secondary-button drag for each
 //! pan (the shape `tests/navigation_extent.rs`'s
 //! `a_secondary_button_drag_pans_and_queries_on_release` already drives), and
-//! a real primary-button click for the tile-select assertion.
+//! a real primary-button click for the column-select assertion.
 
 use brightfield_engine::ProfileOutcome;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::data_file;
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{blocks, LegendSpec};
@@ -62,6 +61,12 @@ fn settle(boot: Boot) -> (MeridianApp, egui::Context) {
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+        for _ in 0..3 {
+            let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
+        }
+    }
     (app, ctx)
 }
 
@@ -83,55 +88,10 @@ fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::
     }
 }
 
-/// **Throw the layout switch on the grid pane's header band to its columns
-/// state**, and settle.
-///
-/// A tiled column's own picture is on screen only with the grid transposed:
-/// untransposed the grid pane draws a table and each column's distribution is
-/// a rug in its header band, so a press aimed at a tile has no tile to land
-/// on. `tests/navigator_spine.rs` and `tests/hover_readout.rs` carry the same
-/// helper, each in the shape its own file uses.
-///
-/// Aimed at the rect the frame recorded for the control, and the state is read
-/// back: a miss would leave the press below landing on the table instead.
-fn transpose_the_grid(app: &mut MeridianApp, ctx: &egui::Context) {
-    let at = app
-        .chart_doc()
-        .grid_layout_switch
-        .as_ref()
-        .expect("the grid pane's header band drew a layout switch")
-        .states
-        .iter()
-        .find(|(state, _)| *state == GridLayout::Charts)
-        .expect("the switch offers a columns state")
-        .1
-        .center();
-    frame(app, ctx, vec![egui::Event::PointerMoved(at)]);
-    frame(
-        app,
-        ctx,
-        vec![button(at, egui::PointerButton::Primary, true)],
-    );
-    frame(
-        app,
-        ctx,
-        vec![button(at, egui::PointerButton::Primary, false)],
-    );
-    for _ in 0..3 {
-        frame(app, ctx, Vec::new());
-    }
-    assert_eq!(
-        app.grid_layout(),
-        GridLayout::Charts,
-        "the click at {at:?} did not throw the switch, so the tile the press \
-         below aims at is not on screen"
-    );
-}
-
 /// A point inside plot `index`'s own DATA area, at `fx` and `fy` of its
 /// width and height — the frame the axes bound, not the plot's outer rect, so
 /// a click or a drag origin lands inside the picture rather than on a margin.
-/// [`tests/canvas_pane_group.rs::hero_data_point`] is this at `index = 0`.
+/// Only the hero, plot 0, is composed, so `index` is 0 in every call here.
 fn plot_data_point(app: &MeridianApp, index: usize, fx: f64, fy: f64) -> egui::Pos2 {
     let drawn = app.composed_plot_rects()[index];
     let doc = app.chart_doc();
@@ -174,10 +134,10 @@ fn pan_the_map(app: &mut MeridianApp, ctx: &egui::Context) {
     frame(app, ctx, Vec::new());
 }
 
-/// **AC1, AC2, AC3** — two pans past the data keep the hero placed with its
-/// axes drawn and read as empty, the column's top tile still selects its
-/// own column, and a pan back over the data restores the points with no
-/// reset.
+/// Two pans past the data keep the hero placed with its axes drawn and read
+/// as empty, `composed.plots` keeps one index per tile, a click on the
+/// emptied hero still selects its column, and a pan back over the data
+/// restores the points with no reset.
 #[test]
 fn a_navigated_map_with_no_data_beneath_it_stays_placed() {
     let (mut app, ctx) = settled();
@@ -188,7 +148,6 @@ fn a_navigated_map_with_no_data_beneath_it_stays_placed() {
         before_plots, before_tiles,
         "the fixture's own plots and tile columns start at one index apiece"
     );
-    let top_tile_column = app.chart_doc().tile_columns()[1].column.clone();
 
     // Two settled pans, each carrying the map further off the data — the
     // reproduction this card's evidence names.
@@ -232,32 +191,31 @@ fn a_navigated_map_with_no_data_beneath_it_stays_placed() {
          X nor a continuous Y to draw ticks from"
     );
 
-    // AC2 — the column's top tile still selects its own column.
-    //
-    // Thrown here rather than at the open, so the pans above happen in the
-    // layout the hero is read in and only the press below needs the tile.
-    transpose_the_grid(&mut app, &ctx);
-    let top_tile = plot_data_point(&app, 1, 0.5, 0.5);
+    // A click on the emptied hero still selects the column it draws: the
+    // plot under the press is found by its placed rect, which the empty
+    // hero keeps, and its index is still the column's in `tile_columns()`.
+    app.chart_doc_mut().select_column("");
+    assert_eq!(app.chart_doc().selected_column(), None);
+    let hero_column = app.chart_doc().tile_columns()[0].column.clone();
+    let on_hero = plot_data_point(&app, 0, 0.5, 0.5);
     frame(
         &mut app,
         &ctx,
         vec![
-            egui::Event::PointerMoved(top_tile),
-            button(top_tile, egui::PointerButton::Primary, true),
+            egui::Event::PointerMoved(on_hero),
+            button(on_hero, egui::PointerButton::Primary, true),
         ],
     );
     frame(
         &mut app,
         &ctx,
-        vec![button(top_tile, egui::PointerButton::Primary, false)],
+        vec![button(on_hero, egui::PointerButton::Primary, false)],
     );
     let selected = app.chart_doc().selected_column().map(|f| f.column.clone());
     assert_eq!(
         selected.as_deref(),
-        Some(top_tile_column.as_str()),
-        "a press on the column's own top tile selected {selected:?} instead \
-         of its own column {top_tile_column:?} — `composed.plots` and \
-         `tile_columns()` have shifted apart by an index"
+        Some(hero_column.as_str()),
+        "a click on the emptied hero selected {selected:?}, not its column"
     );
 
     // AC3 — a pan back over the data restores the points, with no reset.

@@ -94,6 +94,13 @@ pub(super) fn kept_words(step: &crate::typed_sql::TypedStep) -> String {
     if step.check.is_some() {
         return format!("check \u{b7} {}", step.name);
     }
+    if let Some(op) = &step.operator {
+        let bare = op
+            .op_ref
+            .split_once('@')
+            .map_or(op.op_ref.as_str(), |(name, _)| name);
+        return format!("{bare} \u{b7} {}", step.name);
+    }
     match &step.operation {
         Some(request) => format!("{} \u{b7} {}", request.long_name, step.name),
         None => format!("SQL step \u{b7} {}", step.name),
@@ -183,6 +190,27 @@ impl ChartDoc {
     /// Close the open derive-by-example form and return it.
     pub(crate) fn take_making_by_example(&mut self) -> Option<crate::by_example::MakingByExample> {
         self.making_by_example.take()
+    }
+
+    /// The `op:` operator step form currently open, if any.
+    #[must_use]
+    pub const fn making_operator(&self) -> Option<&crate::operator_form::MakingOperator> {
+        self.making_operator.as_ref()
+    }
+
+    /// Mutable access to the open `op:` operator step form.
+    pub fn making_operator_mut(&mut self) -> Option<&mut crate::operator_form::MakingOperator> {
+        self.making_operator.as_mut()
+    }
+
+    /// Open an `op:` operator step form on the document.
+    pub(crate) fn set_making_operator(&mut self, making: crate::operator_form::MakingOperator) {
+        self.making_operator = Some(making);
+    }
+
+    /// Close the open `op:` operator step form and return it.
+    pub(crate) fn take_making_operator(&mut self) -> Option<crate::operator_form::MakingOperator> {
+        self.making_operator.take()
     }
 
     /// Normalise Arrow's `Utf8` rendering of `TIMESTAMP` / `TIMESTAMPTZ` values
@@ -417,6 +445,9 @@ impl ChartDoc {
         };
         self.typed.remove(at);
         self.typed_stamps.remove(at);
+        self.exploratory_moves.retain(
+            |m| !matches!(m, super::ExploratoryMove::KeptStep { name: n, .. } if n == name),
+        );
         self.pending_settled = true;
     }
 
@@ -472,8 +503,12 @@ impl ChartDoc {
     /// Keep `step` after the statements already kept.
     pub(crate) fn keep_typed(&mut self, step: crate::typed_sql::TypedStep) {
         let stamp = self.take_stamp();
+        let name = step.name.clone();
+        let summary = kept_words(&step);
         self.typed.push(step);
         self.typed_stamps.push(stamp);
+        self.exploratory_moves
+            .push(super::ExploratoryMove::KeptStep { name, summary });
     }
 
     /// Correct the kept statement `name`: it keeps its name and its place,
@@ -490,9 +525,35 @@ impl ChartDoc {
         // A statement typed over it is a statement, whatever made the step.
         step.operation = None;
         step.patch = None;
+        step.operator = None;
         for step in &mut self.typed[at..] {
             step.rows = None;
         }
+    }
+
+    /// Correct the kept operator step `name` in place. Returns `true` when the
+    /// kept step was found and replaced.
+    pub(crate) fn replace_operator(
+        &mut self,
+        name: &str,
+        operator: crate::typed_sql::OperatorStep,
+    ) -> bool {
+        let Some(at) = self.typed.iter().position(|s| s.name == name) else {
+            return false;
+        };
+        let reads = operator.reads.iter().map(|a| a.name.clone()).collect();
+        let step = &mut self.typed[at];
+        step.statement.clear();
+        step.reads = reads;
+        step.operation = None;
+        step.check = None;
+        step.patch = None;
+        step.operator = Some(operator);
+        step.extensions.clear();
+        for step in &mut self.typed[at..] {
+            step.rows = None;
+        }
+        true
     }
 
     /// Correct the kept step `name` to the operation `request`, whose model
@@ -504,7 +565,9 @@ impl ChartDoc {
         name: &str,
         request: crate::operation::StepRequest,
         model: String,
+        extensions: Vec<String>,
         patch: Option<crate::typed_sql::PatchStep>,
+        join_config: Option<crate::typed_sql::KeptJoinStep>,
     ) {
         let Some(at) = self.typed.iter().position(|s| s.name == name) else {
             return;
@@ -513,7 +576,10 @@ impl ChartDoc {
         step.statement = model;
         step.reads = crate::typed_sql::tables_read(&request);
         step.operation = Some(request);
+        step.operator = None;
+        step.extensions = extensions;
         step.patch = patch;
+        step.join_config = join_config;
         for step in &mut self.typed[at..] {
             step.rows = None;
         }
@@ -533,9 +599,23 @@ impl ChartDoc {
         let Some(at) = self.typed.iter().position(|s| s.name == name) else {
             return Ok(());
         };
+        let produced: Vec<String> = if let Some(op) = &self.typed[at].operator {
+            op.produces.iter().map(|a| a.name.clone()).collect()
+        } else if self.typed[at].check.is_some() {
+            Vec::new()
+        } else {
+            vec![name.to_string()]
+        };
         let readers: Vec<String> = self.typed[at + 1..]
             .iter()
-            .filter(|later| later.reads.iter().any(|t| t.eq_ignore_ascii_case(name)))
+            .filter(|later| {
+                produced.iter().any(|out| {
+                    later.reads.iter().any(|t| t.eq_ignore_ascii_case(out))
+                        || later.operator.as_ref().is_some_and(|op| {
+                            op.reads.iter().any(|a| a.name.eq_ignore_ascii_case(out))
+                        })
+                })
+            })
             .map(|later| later.name.clone())
             .collect();
         if !readers.is_empty() {
@@ -543,6 +623,9 @@ impl ChartDoc {
         }
         self.typed.remove(at);
         self.typed_stamps.remove(at);
+        self.exploratory_moves.retain(
+            |m| !matches!(m, super::ExploratoryMove::KeptStep { name: n, .. } if n == name),
+        );
         Ok(())
     }
 
@@ -587,6 +670,18 @@ impl ChartDoc {
     /// the held condition kept. An empty order then leaves nothing unrecorded,
     /// so the view leaves the row and the window takes on the Protocol.
     pub fn apply_grid_view(&mut self, mut view: brightfield_engine::RowsView) {
+        let old_cond = self
+            .grid_condition_unrecorded()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let old_ord = self
+            .views_are_steps
+            .then_some(self.grid_view.order.as_deref())
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         if self.grid_condition_held.is_some() {
             if view.order.is_none() {
                 self.settle_grid_view();
@@ -595,6 +690,78 @@ impl ChartDoc {
             view.condition.clone_from(&self.grid_view.condition);
         }
         self.grid_view = view;
+        self.grid_view_stamp = self.take_stamp();
+        if self.views_are_steps {
+            if self.grid_condition_held.is_none() {
+                let new_cond = self
+                    .grid_view
+                    .condition
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if new_cond != old_cond {
+                    match new_cond {
+                        Some(cond) => {
+                            self.exploratory_moves
+                                .push(super::ExploratoryMove::GridFilter {
+                                    previous: old_cond,
+                                    summary: format!("filter {cond}"),
+                                });
+                        }
+                        None => {
+                            self.exploratory_moves.retain(|m| {
+                                !matches!(m, super::ExploratoryMove::GridFilter { .. })
+                            });
+                        }
+                    }
+                }
+            }
+            let new_ord = self
+                .grid_view
+                .order
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if new_ord != old_ord {
+                match new_ord {
+                    Some(ord) => {
+                        self.exploratory_moves
+                            .push(super::ExploratoryMove::GridSort {
+                                previous: old_ord,
+                                summary: format!("sort {ord}"),
+                            });
+                    }
+                    None => {
+                        self.exploratory_moves
+                            .retain(|m| !matches!(m, super::ExploratoryMove::GridSort { .. }));
+                    }
+                }
+            }
+        }
+        self.publish_grid_condition();
+    }
+
+    /// Restore the unrecorded grid-footer `where` filter to `previous` without
+    /// pushing a new exploratory move (used by `Step back`).
+    pub(crate) fn restore_grid_filter(&mut self, previous: Option<String>) {
+        if self.grid_condition_held.is_some() {
+            return;
+        }
+        self.grid_view.condition = previous;
+        self.grid_view_stamp = self.take_stamp();
+        self.publish_grid_condition();
+    }
+
+    /// Restore the unrecorded grid-footer `order by` sort to `previous` without
+    /// pushing a new exploratory move (used by `Step back`).
+    pub(crate) fn restore_grid_order(&mut self, previous: Option<String>) {
+        if self.grid_condition_held.is_some() && previous.is_none() {
+            self.settle_grid_view();
+            return;
+        }
+        self.grid_view.order = previous;
         self.grid_view_stamp = self.take_stamp();
         self.publish_grid_condition();
     }
@@ -713,6 +880,8 @@ impl ChartDoc {
     /// the grid goes on showing both: the condition reads as recorded and is
     /// held, and the order is recorded on `step`'s table next.
     pub fn mark_grid_condition_recorded(&mut self, step: String) {
+        self.exploratory_moves
+            .retain(|m| !matches!(m, super::ExploratoryMove::GridFilter { .. }));
         if self.grid_view.order.is_none() {
             self.settle_grid_view();
         } else {
@@ -729,6 +898,12 @@ impl ChartDoc {
     fn settle_grid_view(&mut self) {
         self.grid_view = brightfield_engine::RowsView::default();
         self.grid_condition_held = None;
+        self.exploratory_moves.retain(|m| {
+            !matches!(
+                m,
+                super::ExploratoryMove::GridFilter { .. } | super::ExploratoryMove::GridSort { .. }
+            )
+        });
         self.pending_settled = true;
         // The charts follow what the grid's where field shows, which is
         // nothing now.
@@ -766,9 +941,6 @@ impl ChartDoc {
     pub fn begin_grid_frame(&mut self) {
         self.table_drawn = None;
         self.tables_filed = 0;
-        self.column_rows_drawn.clear();
-        self.column_list_drawn = None;
-        self.rehomed_plots.clear();
     }
 
     /// Where the inspector's Column section drew the selected column's
@@ -778,24 +950,18 @@ impl ChartDoc {
         self.column_bar
     }
 
-    /// Forget the controls the last frame drew on this document — the chart
-    /// pane's list and the grid pane's two switches — before this frame draws
-    /// any.
+    /// Forget the controls the last frame drew on this document before this
+    /// frame draws any.
     ///
     /// Called by the window at the top of each frame, the front door's
-    /// included, because the door and a canvas holding the graph draw neither
-    /// pane, and a record left standing would name a control that is not on
-    /// the screen: without it
-    /// `with_the_graph_on_the_canvas_every_control_still_carries_a_name`
-    /// finds a stale layout-switch state. These three records are read into
+    /// included, because the door and a canvas holding the graph draw no
+    /// chart pane, and a record left standing would name a control that is
+    /// not on the screen. These records are read into
     /// [`MeridianApp::named_controls`](crate::window::MeridianApp::named_controls),
     /// so what they hold is this frame's.
     pub fn begin_controls_frame(&mut self) {
         self.controls.clear();
         self.column_bar = None;
-        self.grid_layout_switch = None;
-        self.grid_scale_switch = None;
-        self.column_heading_strip = None;
         // A band the last frame did not draw holds no keys this frame, however
         // it held them when it was last drawn.
         if self.grid_foot.drawn.take().is_none() {

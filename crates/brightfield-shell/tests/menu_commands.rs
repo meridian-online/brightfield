@@ -158,6 +158,7 @@ fn a_sheet_stops_each_menu_command_but_quit_and_save() {
 #[test]
 fn a_command_chosen_under_a_picker_closes_the_picker_first() {
     let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
     win.press("space");
     assert_eq!(win.app.open_overlay(), Some("palette"));
     assert!(
@@ -204,6 +205,17 @@ fn save_acts_under_a_sheet_and_stands_down_under_the_close_question() {
         scenes::arrange(&mut win, Need::Condition(Condition::UnsavedWork)),
         "the scene holds unsaved work"
     );
+    // Save once so the Protocol is no longer a casual unsaved file drop, then
+    // add another unsaved edit so Quit raises the close question.
+    win.choose("save-protocol");
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("house_age > 20".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert!(win.app.has_unsaved_work(), "the scene holds unsaved work");
     win.choose("quit");
     assert_eq!(win.app.open_overlay(), Some("close-question"));
     assert_eq!(

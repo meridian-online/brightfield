@@ -40,6 +40,9 @@ serde = { workspace = true }
 serde_yaml = { workspace = true }
 # The emitted Protocol+Run JSON contract + live `.jsonl` stream (the default input).
 serde_json = { workspace = true }
+# Mirrors arcform's `LocalHistory::key_for` path hash so renaming a chart moves
+# its local snapshot directory to the new path's key.
+sha2 = { workspace = true }
 # The workspace sqlparser version (brightfield-sql's) — the tokenizer drives
 # the statement splitter; the visitor feature drives per-statement asset
 # extraction.

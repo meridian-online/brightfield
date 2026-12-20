@@ -10,7 +10,6 @@
 
 use crate::support::harness::button;
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::startup::{default_layout, opening_boot};
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -316,9 +315,7 @@ fn a_layout_that_kept_the_grid_in_the_ledger_opens_with_it_on_the_canvas() {
         id: spelled.clone(),
         name: "Housing".to_string(),
         run: RunState::NeverRun,
-        grid_layout: GridLayout::Rows,
         grid_sort: Default::default(),
-        grid_scale: Default::default(),
         opened_at: 1_000,
     });
     let mut value: serde_json::Value =
@@ -340,6 +337,15 @@ fn a_layout_that_kept_the_grid_in_the_ledger_opens_with_it_on_the_canvas() {
         opening_boot(Some(&spelled), None, Flow::Vertical, None).expect("the named file opens");
     let mut win = Window::over(boot, restored);
     win.run(Vec::new());
+    // A raw data file now opens on its Grid canvas (not in the ledger);
+    // switching to its dashboard puts the grid beside the hero.
+    assert_eq!(
+        win.pane_names(),
+        vec!["grid"],
+        "a layout that kept the grid in the ledger did not open with it on the canvas"
+    );
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
     assert_eq!(
         win.pane_names(),
         vec!["map", "grid"],
@@ -412,6 +418,8 @@ fn no_chrome_ink_is_drawn_inside_the_heros_data_area() {
             Boot::data_file(path.to_str().expect("utf-8")).expect("the file opens"),
             default_layout(),
         );
+        win.app.open_queue().ask_verb("show-chart");
+        win.settle();
         {
             assert_eq!(
                 win.pane_names(),
@@ -496,6 +504,35 @@ fn a_live_standalone_chart_opens_as_one_pane_and_splits_on_demand() {
     assert!(
         win.app.chart_doc().grid_drawn().is_none(),
         "the grid stops drawing once the split closes"
+    );
+}
+
+#[test]
+fn a_standalone_split_leaves_the_right_rail_on_inspector_and_columns_says_why_it_is_empty() {
+    use brightfield_shell::window::{RightRailTab, NOT_PROFILED_TITLE};
+
+    let mut win = Window::live_chart("scatter.yaml");
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+    win.press_split();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+    assert_eq!(
+        win.app.right_rail_tab(),
+        RightRailTab::Inspector,
+        "a chart file's rows have no profiles for the Columns tab to list"
+    );
+
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    win.settle();
+    assert_eq!(
+        win.app.column_explorer_said(),
+        Some(NOT_PROFILED_TITLE),
+        "the grid is on the canvas, so the tab may not say no table is"
+    );
+    win.press_split();
+    assert_eq!(
+        win.app.right_rail_tab(),
+        RightRailTab::Columns,
+        "closing the split leaves the tab the reader picked"
     );
 }
 
@@ -587,9 +624,12 @@ fn document_transitions_keep_protocol_split_open_and_standalone_unsplit() {
     let csv = housing();
     let csv_str = csv.to_str().expect("utf-8 csv path").to_string();
 
-    // Starting from a split data-file Protocol, opening a standalone chart
-    // lands unsplit.
+    // Starting from a data-file Protocol switched to its split dashboard,
+    // opening a standalone chart lands unsplit.
     let mut win = Window::housing();
+    assert_eq!(win.pane_names(), vec!["grid"]);
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
     assert_eq!(win.pane_names(), vec!["map", "grid"]);
 
     win.app.open_protocol_path(&win.ctx, &scatter_str);
@@ -601,8 +641,11 @@ fn document_transitions_keep_protocol_split_open_and_standalone_unsplit() {
     );
 
     // Starting from an unsplit standalone chart, opening a data-file Protocol
-    // lands split as before.
+    // resets the split latch so its dashboard lands split as before.
     win.app.open_protocol_path(&win.ctx, &csv_str);
+    win.settle();
+    assert_eq!(win.pane_names(), vec!["grid"]);
+    win.app.open_queue().ask_verb("show-chart");
     win.settle();
     assert_eq!(
         win.pane_names(),

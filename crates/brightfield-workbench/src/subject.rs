@@ -50,6 +50,16 @@ fn longnames() -> &'static BTreeSet<&'static str> {
     })
 }
 
+fn is_known_longname(longname: &str) -> bool {
+    if longnames().contains(longname) {
+        return true;
+    }
+    brightfield_keys::operations::has_test_operator_verbs()
+        && brightfield_keys::registry()
+            .iter()
+            .any(|v| v.longname == longname)
+}
+
 impl Verb {
     /// A verb by its registry longname.
     ///
@@ -59,7 +69,7 @@ impl Verb {
     #[must_use]
     pub fn new(longname: &'static str) -> Self {
         debug_assert!(
-            longnames().contains(longname),
+            is_known_longname(longname),
             "verb {longname:?} is not in the keyboard registry — the shell may not invent verbs"
         );
         Self(longname)
@@ -75,7 +85,7 @@ impl Verb {
     /// of the check [`Verb::new`] makes in debug.
     #[must_use]
     pub fn is_registered(self) -> bool {
-        longnames().contains(self.0)
+        is_known_longname(self.0)
     }
 
     /// The rendered primary keystroke, for an affordance line or a tooltip.

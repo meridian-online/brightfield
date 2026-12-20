@@ -109,6 +109,10 @@ impl Session {
             root,
         };
         session.settle();
+        if session.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            session.app.open_queue().ask_verb("show-chart");
+            session.settle();
+        }
         session
     }
 
@@ -186,14 +190,7 @@ impl Session {
 
     /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let plot = self
-            .app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .plot;
+        let plot = crate::support::harness::tile_plot(self.app.chart_doc(), column);
         assert!(self.app.chart_doc_mut().set_plot_scale(
             plot,
             brightfield_spec::layout::PlotAxis::X,

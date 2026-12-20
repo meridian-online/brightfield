@@ -394,6 +394,7 @@ fn a_selected_row_keeps_its_wash_and_the_ring_is_drawn_over_it() {
                     header: HeaderStyle::Plain,
                     set: &SetWidths::new(),
                     cursor: Some(cursor),
+                    column_roles: None,
                 },
             ));
         });
@@ -571,6 +572,10 @@ const FRAME_KEYS: [egui::Key; 8] = [
 #[test]
 fn with_the_grid_focused_the_frame_keys_leave_the_chart_alone() {
     let mut win = Window::housing();
+    if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.app.open_queue().ask_verb("show-chart");
+        win.settle();
+    }
     win.press_cell(2, 1);
     assert_eq!(win.app.focused_pane(), Some(grid_key()));
 

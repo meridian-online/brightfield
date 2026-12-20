@@ -339,6 +339,12 @@ fn default_relationship_meta() -> RelationshipMeta {
         verified: Verified::Unmeasured,
         decided_by: DecidedBy::Analyst,
         warning: None,
+        materialised_step: None,
+        join_kind: None,
+        prefix: None,
+        left_clean_step: None,
+        right_clean_step: None,
+        key_cleaning: None,
         other: serde_json::Map::new(),
     }
 }

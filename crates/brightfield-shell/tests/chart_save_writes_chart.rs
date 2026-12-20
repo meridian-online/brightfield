@@ -19,10 +19,9 @@
 //! A scale switch a generated dashboard draws sits on its tile's binned
 //! axis, which for the housing file is x, so the gesture writes `xScale`. A
 //! `yScale` is written through `ChartDoc::set_plot_scale`, the entry point
-//! `tests/chart_save_unsaved_mark.rs` drives for the same reason. No generated
-//! tile carries a colour group, so the normalise control is not drawn in a
-//! data-file window, and `stackOffset` is written through
-//! `ChartDoc::set_plot_stack_offset` in the same way.
+//! `tests/chart_save_unsaved_mark.rs` drives for the same reason. The
+//! `count · share` normalise control (`ChartDoc::set_plot_stack_offset`) is a
+//! view-only toggle and leaves the saved file unchanged.
 //!
 //! # What is covered and what is not
 //!
@@ -114,6 +113,10 @@ impl Session {
             _root: root,
         };
         session.settle();
+        if session.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            session.app.open_queue().ask_verb("show-chart");
+            session.settle();
+        }
         let spec = session
             .app
             .chart_doc()
@@ -227,13 +230,7 @@ impl Session {
 
     /// The plot the tile for `column` draws on.
     fn plot_of(&self, column: &str) -> usize {
-        self.app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .plot
+        crate::support::harness::tile_plot(self.app.chart_doc(), column)
     }
 
     /// Write `yScale: log` onto `column`'s tile through the document's entry
@@ -499,16 +496,30 @@ fn a_note_typed_into_the_chart_file_survives_the_next_save() {
     );
 }
 
-/// **AC3.** The same two steps with the normalise switch change the one line
-/// that carries `stackOffset`.
+/// **AC3.** The same two steps with `yScale` change the one line that carries
+/// `yScale`, while throwing the view-only normalise toggle leaves the saved
+/// chart file byte-identical and unmarked.
 #[test]
-fn the_normalise_switch_changes_the_one_stack_offset_line_on_each_save() {
+fn a_y_scale_edit_changes_one_line_and_normalise_toggle_leaves_file_unchanged() {
     let mut session = Session::open("ac3");
     two_saves_with_a_note_between(
         &mut session,
-        |s| s.normalise("median_income"),
-        |s| s.normalise("house_age"),
-        "stackOffset: normalize",
+        |s| s.y_log("median_income"),
+        |s| s.y_log("house_age"),
+        "yScale: log",
+    );
+
+    let saved = session.chart_text();
+    session.normalise("house_age");
+    assert!(
+        !session.marked(),
+        "throwing the view-only normalise toggle must not mark the window unsaved"
+    );
+    session.save();
+    assert_eq!(
+        session.chart_text(),
+        saved,
+        "saving after a view-only normalise toggle must leave the chart file byte-identical"
     );
 }
 

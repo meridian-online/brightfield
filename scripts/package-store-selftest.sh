@@ -15,12 +15,18 @@
 #     team identifiers when a provisioning profile is embedded;
 #   - each helper's carries exactly app-sandbox and inherit;
 #   - Contents/Helpers/duckdb is the pinned DuckDB build: its --version prints
-#     what DuckDB v2.0.1's release prints, which arc checks;
+#     what DuckDB v2.0.1's release prints, which arc checks, and its built-in
+#     FineType answers finetype_version() matching packaging/finetype-pin.env;
 #   - no .duckdb_extension file is anywhere in the bundle;
 #   - Brightfield and its helper copy link Meridian's DuckDB by @rpath and find
 #     it in Contents/Frameworks;
 #   - FineType's manifest names files, none of them an extension file, and
 #     they hash as recorded;
+#   - running the bundle under macOS App Sandbox with --check-type-source brings
+#     up the built-in FineType extension, semantically types a multi-column CSV
+#     (coordinates, country names, mixed numeric/sentinel values) through the
+#     own-files Protocol path, and surfaces the failed-cast rows in
+#     airports__failed;
 #   - Resources/licenses carries the third-party notices: GEOS's LGPL-2.1
 #     text, and a SOURCE.txt that names each GEOS library in Frameworks and
 #     the commit its source is at; the C libraries' licences; and the Rust
@@ -45,6 +51,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 EXPECTED_VERSION="v2.0.1 (Cyanoptera) 8d78114e90"
+FINETYPE_TAG="$("$ROOT/scripts/finetype-pin.sh" --tag)"
+EXPECTED_FINETYPE="finetype ${FINETYPE_TAG#v}"
 APP_KEYS="com.apple.security.app-sandbox com.apple.security.files.bookmarks.app-scope com.apple.security.files.downloads.read-write com.apple.security.files.user-selected.read-write com.apple.security.network.client"
 PROFILE_KEYS="com.apple.application-identifier com.apple.developer.team-identifier"
 HELPER_KEYS="com.apple.security.app-sandbox com.apple.security.inherit"
@@ -116,6 +124,10 @@ check() {
   got="$(DUCKDB_AGENT_MODE=0 "$probe/Helpers/duckdb" --version 2>&1)"
   if [ "$got" = "$EXPECTED_VERSION" ]; then ok "Contents/Helpers/duckdb --version prints $got"
   else bad "Contents/Helpers/duckdb --version prints '$got', not '$EXPECTED_VERSION'"; fi
+  mkdir -p "$SCRATCH/version-home"
+  got="$(HOME="$SCRATCH/version-home" DUCKDB_AGENT_MODE=0 "$probe/Helpers/duckdb" -no-init -batch -noheader -list -c "SELECT finetype_version();" 2>&1 || true)"
+  if [ "$got" = "$EXPECTED_FINETYPE" ]; then ok "Contents/Helpers/duckdb finetype_version() prints $got"
+  else bad "Contents/Helpers/duckdb finetype_version() prints '$got', not '$EXPECTED_FINETYPE'"; fi
   # dyld prints the library's resolved path, with no `..` and through /private.
   local frameworks loaded
   frameworks="$(cd "$probe/Frameworks" && pwd -P)"
@@ -208,9 +220,58 @@ check() {
   return "$failed"
 }
 
+# check_sandboxed_typing APP: run --check-type-source on an ad-hoc sandboxed
+# copy of APP (stripping any distribution provisioning profile so the copy can
+# launch on any Mac under the exact App Sandbox entitlements) and verify that
+# built-in FineType opens, classifies the multi-column CSV semantically, and
+# surfaces failed-cast sentinel rows.
+check_sandboxed_typing() {
+  local app="$1" runtime="$SCRATCH/runtime.app" out rc=0 lib helper
+  rm -rf "$runtime"
+  cp -R "$app" "$runtime"
+  rm -f "$runtime/Contents/embedded.provisionprofile"
+  for lib in "$runtime"/Contents/Frameworks/*.dylib; do
+    codesign --force --sign - "$lib" 2>/dev/null
+  done
+  for helper in $HELPERS; do
+    codesign --force --sign - --identifier "online.meridian.brightfield.${helper}" \
+      --entitlements "$ROOT/packaging/store/Helper.entitlements" \
+      "$runtime/Contents/Helpers/${helper}" 2>/dev/null
+  done
+  codesign --force --sign - --entitlements "$ROOT/packaging/store/Brightfield.entitlements" \
+    "$runtime" 2>/dev/null
+
+  out="$("$runtime/Contents/MacOS/brightfield" --check-type-source 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL sandboxed --check-type-source exited $rc: $(printf '%s' "$out" | tr '\n' ' ')"
+    return 1
+  fi
+  if ! grep -qF "check-type-source: ${EXPECTED_FINETYPE} at " <<<"$out"; then
+    echo "FAIL sandboxed --check-type-source did not report '${EXPECTED_FINETYPE}': $(printf '%s' "$out" | tr '\n' ' ')"
+    return 1
+  fi
+  if ! grep -qF "opening airports.csv via open_any semantically typed 6/6 columns and surfaced 2 failed-cast rows in airports__failed" <<<"$out"; then
+    echo "FAIL sandboxed --check-type-source did not verify CSV semantic typing and failed-cast rows: $(printf '%s' "$out" | tr '\n' ' ')"
+    return 1
+  fi
+  echo "ok   sandboxed --check-type-source verified ${EXPECTED_FINETYPE}, multi-column CSV semantic typing, and airports__failed rows"
+  return 0
+}
+
 echo "== the package: ${APP}"
 check "$APP"
 status=$?
+
+echo "== sandboxed semantic typing and failed-cast surfacing"
+check_sandboxed_typing "$APP" || status=1
+
+echo "== the checks refuse a bundle whose FineType catalogue is tampered"
+cp -R "$APP" "$SCRATCH/bad-finetype.app"
+printf '[]\n' > "$SCRATCH/bad-finetype.app/Contents/Resources/finetype/taxonomy-schemas.json"
+refused="$(check_sandboxed_typing "$SCRATCH/bad-finetype.app")"
+if grep -q "^FAIL sandboxed --check-type-source" <<<"$refused"; then
+  echo "ok   refused"
+else echo "FAIL a bundle with a tampered FineType catalogue passed"; status=1; fi
 
 echo "== the checks refuse a helper signed with the app's entitlements"
 cp -R "$APP" "$SCRATCH/wrong-helper.app"

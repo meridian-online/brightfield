@@ -63,6 +63,19 @@ impl Live {
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SCREEN.0, SCREEN.1)),
         };
         live.settle();
+        if live.app.canvas_holds().view() == Some(NodeView::Grid) {
+            live.app.open_queue().ask_verb("show-chart");
+            if !live
+                .app
+                .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+            {
+                live.app.open_queue().ask_verb("toggle-inspector-rail");
+            }
+            if live.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+                live.app.open_queue().ask_verb("cycle-spine-width");
+            }
+            live.settle();
+        }
         live
     }
 
@@ -691,16 +704,18 @@ fn the_compact_bands_distinct_row_draws_below_the_range_and_never_over_the_rug()
 
 /// **The grid as the canvas's view carries the `N of M columns` readout too.**
 ///
-/// It did not, and the reason its doc gave was that a grid with the whole
-/// canvas usually fits the table. The full density's floor moves that premise:
-/// nine columns at 128 points is 1152 before the scrollbar, and at 1440 by 900
-/// the pane's content rect is not that wide once the rails and the pane inset
-/// are taken out. This measures the pane rather than restating a number, and
-/// then reads the note off the frame.
+/// The full density's 128-point floor puts nine columns at 1,152 points before
+/// the scrollbar, so at a narrower window where columns genuinely fall off the
+/// trailing edge the lone grid pane draws its `"N of M columns"` readout inside
+/// its own header band.
 #[test]
 fn the_grid_view_says_how_many_of_the_tables_columns_are_across() {
     let mut win = Live::open();
     win.click_row("grid");
+    // Narrow the window so trailing columns fall off screen rather than
+    // sitting 94% visible at 1440x900 with the right rail shut.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, SCREEN.1));
+    win.settle();
     let panes = win.app.canvas_panes().clone();
     let grid = panes
         .panes
@@ -710,14 +725,15 @@ fn the_grid_view_says_how_many_of_the_tables_columns_are_across() {
     let drawn = win.drawn();
     assert!(
         drawn.on_screen() < drawn.columns,
-        "all {} columns fit the grid pane's {} points at {SCREEN:?}, so there \
+        "all {} columns fit the grid pane's {} points at {:?}, so there \
          is no readout due and this test would hold with it deleted",
         drawn.columns,
-        grid.body.width()
+        grid.body.width(),
+        win.screen.size()
     );
     assert!(
         drawn.on_screen() > 0,
-        "no column drew whole, so the record the readout is built from says \
+        "no column drew visibly, so the record the readout is built from says \
          the grid put nothing on screen"
     );
     let (rect, note) = panes

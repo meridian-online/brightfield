@@ -65,14 +65,18 @@ pub fn trim_number(s: &str) -> String {
 }
 
 /// The per-column stat line the panel renders under the column name:
-/// `"<distinct> distinct · <nulls> nulls"`, with `" · <min> – <max>"` appended
+/// `"<distinct> distinct · <nulls> nulls"` (prefixed with `~` when
+/// [`ColumnProfile::distinct_approximate`] is set and clamped to
+/// [`ColumnProfile::non_null`]), with `" · <min> – <max>"` appended
 /// for numeric/temporal columns that carry bounds. Counts are
 /// thousands-separated; numeric bounds are trimmed.
 #[must_use]
 pub fn stat_line(col: &ColumnProfile) -> String {
+    let distinct = col.distinct.min(col.non_null);
+    let prefix = if col.distinct_approximate { "~" } else { "" };
     let mut line = format!(
-        "{} distinct · {} nulls",
-        thousands(col.distinct),
+        "{prefix}{} distinct · {} nulls",
+        thousands(distinct),
         thousands(col.nulls)
     );
     if let (Some(min), Some(max)) = (&col.min, &col.max) {
@@ -131,12 +135,14 @@ mod tests {
             non_null,
             nulls,
             distinct,
+            distinct_approximate: false,
             min: min.map(str::to_string),
             max: max.map(str::to_string),
             semantic: SemanticType::NotAsked,
             moments: None,
             temporal: None,
             top: None,
+            top_values: Vec::new(),
             example: None,
         }
     }
@@ -217,6 +223,16 @@ mod tests {
         // All-null gated column: bounds are None → no range shown.
         let allnull = col("maybe", "DOUBLE", 0, 500, 0, None, None);
         assert_eq!(stat_line(&allnull), "0 distinct · 500 nulls");
+    }
+
+    #[test]
+    fn stat_line_clamps_and_qualifies_approximate_distinct_counts() {
+        let mut approx = col("name", "VARCHAR", 7_698, 0, 7_871, None, None);
+        approx.distinct_approximate = true;
+        assert_eq!(stat_line(&approx), "~7,698 distinct · 0 nulls");
+
+        let exact = col("region", "VARCHAR", 5_000, 12, 5, None, None);
+        assert_eq!(stat_line(&exact), "5 distinct · 12 nulls");
     }
 
     /// Cap boundary: at or under the cap shows everything with no

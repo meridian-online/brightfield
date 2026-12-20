@@ -189,14 +189,14 @@ fn the_front_door_draws_no_protocols_place() {
 
 #[test]
 fn the_pane_header_keeps_the_crumbs_below_the_place() {
-    let win = scenes::data_file();
-    // A Protocol made from a data file opens on its dashboard, which its pane
-    // header names after the table it reads.
+    let mut win = scenes::data_file();
+    // A Protocol made from a data file opens on its table's grid, which its
+    // pane header names after the table it reads.
     let crumbs = win.app.header_crumbs();
     assert!(crumbs.len() > 1, "the pane header kept a trail: {crumbs:?}");
     assert_eq!(
         crumbs.last().map(String::as_str),
-        Some("dashboard"),
+        win.table.as_deref(),
         "{crumbs:?}"
     );
     let header = win
@@ -217,6 +217,14 @@ fn the_pane_header_keeps_the_crumbs_below_the_place() {
             .flatten()
             .all(|rect| title.contains_rect(rect)),
         "the place fields left the title band"
+    );
+    // Switching to its dashboard updates the trail to end on "dashboard".
+    win.press("cmd-alt-c");
+    let dashboard_crumbs = win.app.header_crumbs();
+    assert_eq!(
+        dashboard_crumbs.last().map(String::as_str),
+        Some("dashboard"),
+        "{dashboard_crumbs:?}"
     );
 }
 

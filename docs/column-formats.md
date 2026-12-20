@@ -9,6 +9,7 @@ The principle behind it: make the most of the frameworks Brightfield has chosen,
 ## What it does
 
 - A file opens with its numbers and dates formatted from each column's type, on tile axes, in the grid, and in the hover tooltip of dot charts and histograms. On a generated tile the axis and the grid come from one decision per column and agree, and the tooltip follows the format the axis actually drew, so it never contradicts the axis beside it.
+- A numeric column's range in a closed row of the right rail's Columns tab is printed through the same rule's compact format where the column has a representation, so a money column keeps its symbol there, and compactly (`-1.3k..14k`) otherwise.
 - The formats are written into the chart file as `xTickFormat` / `yTickFormat`, axis titles, domains and grid settings, so another Mosaic tool draws a generated chart the way Brightfield does.
 - A lone CSV, TSV or Parquet file is cast on open, as a workbook sheet already was, so a currency or percentage column written as text becomes a number with a number axis.
 - A column's type is remembered. Its label is kept in the source's `datapackage.json` and read back, so a cast column keeps the label that says what it was.

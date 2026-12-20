@@ -157,6 +157,7 @@ fn the_saved_chart_is_a_spine_row_and_holds_the_canvas() {
         "{}",
         win.said()
     );
+    win.expand_spine();
     assert!(
         win.app
             .spine_rows()
@@ -191,6 +192,39 @@ fn cmd_s_on_a_draft_dashboard_writes_dashboards() {
     let model = win.app.protocol_model();
     let node = brightfield_protocol::chart_file::saved_dashboard_id(&model.protocol, &name);
     assert_eq!(model.held_chart(), Some(&node), "{}", win.said());
+}
+
+/// **A saved dashboard draft is read back as the page it drew**: the draft
+/// composes every plot, and the file its Save wrote, read back and held,
+/// composes the same plots, every one.
+#[test]
+fn a_saved_dashboard_draft_reads_back_as_the_whole_page_it_drew() {
+    let mut win = scenes::data_file();
+    pick(&mut win, 3);
+    let paths = |win: &scenes::Window| -> Vec<String> {
+        win.app
+            .chart_doc()
+            .composed
+            .plots
+            .iter()
+            .map(|p| p.path.clone())
+            .collect()
+    };
+    let drawn = paths(&win);
+    assert!(drawn.len() > 1, "fixture check: the dashboard has tiles");
+    assert_eq!(win.app.chart_doc().composed_plots(), drawn.len());
+    save(&mut win);
+    assert!(
+        win.app.draft().is_none(),
+        "the Save kept the draft: {}",
+        win.said()
+    );
+    assert_eq!(paths(&win), drawn, "the saved file drew another page");
+    assert_eq!(
+        win.app.chart_doc().composed_plots(),
+        drawn.len(),
+        "the saved file composed a part of its page"
+    );
 }
 
 #[test]

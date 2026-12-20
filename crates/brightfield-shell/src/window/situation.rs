@@ -5,12 +5,11 @@
 
 use std::path::PathBuf;
 
-use brightfield_workbench::arrangement;
 use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
 use crate::inspector::RetypeHandle;
 
-use super::{hero_shelf_channels, CanvasHolds, MeridianApp, OneSourceOpenKind};
+use super::{hero_shelf_channels, CanvasHolds, MeridianApp};
 
 /// What retype says when it is chosen over rows the model pane opened with no
 /// column selected.
@@ -36,6 +35,29 @@ pub const RETYPE_NEEDS_A_TABLE: &str =
 const NEEDS_NEWER_BRIGHTFIELD: &str =
     "{command} needs a newer Brightfield, one that knows every operator this Protocol uses.";
 
+/// Whether `dir` is an existing writable Protocol folder on disk: verifies
+/// `dir` is a directory whose permissions are not read-only (since arc writes
+/// `arcform.yaml` via an atomic temporary file and rename inside `dir`) and,
+/// when `arcform.yaml` exists, verifies OS write access by opening it with
+/// `.write(true)` without creating or truncating (leaving bytes and `mtime`
+/// untouched and avoiding directory-`mtime` churn from probe files).
+fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
+    if dir.as_os_str().is_empty() || !dir.is_dir() {
+        return false;
+    }
+    if std::fs::metadata(dir).is_ok_and(|m| m.permissions().readonly()) {
+        return false;
+    }
+    let manifest = dir.join("arcform.yaml");
+    if manifest.is_file() {
+        return std::fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest)
+            .is_ok();
+    }
+    true
+}
+
 impl MeridianApp {
     /// **Whether this window has a Protocol for Save to write** — one of the
     /// facts [`Self::situation`] reads what Save and Run can act on from, and
@@ -45,13 +67,48 @@ impl MeridianApp {
     /// Save entry, which is a different write under the same verb name, so it
     /// offers neither — see [`crate::inspector::dispatchable`].
     ///
-    /// True for a window a data file opened, false for one over a chart spec,
-    /// a shipped start or the front door. Asked of the live document rather
-    /// than cached, so going Home greys the palette's row with the document
-    /// gone.
+    /// True for a data-file / folder Protocol, a container-staged Protocol
+    /// awaiting its first Save into the Protocols folder, or a trusted writable
+    /// manifest-opened Protocol folder; false for a chart spec, a shipped start,
+    /// an untrusted or read-only manifest-opened Protocol, or the front door.
+    /// Asked of the live document rather than cached, so going Home greys the
+    /// palette's row with the document gone.
     #[must_use]
     pub fn has_protocol_to_save(&self) -> bool {
         self.protocol.doc.model.source().is_some()
+            || self.staged_protocol_dir().is_some()
+            || self.editable_protocol_dir().is_some()
+    }
+
+    /// The writable directory of the trusted Protocol this window holds, when
+    /// Brightfield may record steps into it: either the data-file / folder
+    /// Protocol's `source().dir`, or a trusted writable manifest-opened
+    /// Protocol folder (`model.manifest_dir()` opened through arc's reading).
+    /// Returns `None` on the front door, on a restricted or untrusted
+    /// Protocol, on an offline fixture, or on a read-only folder.
+    #[must_use]
+    pub fn editable_protocol_dir(&self) -> Option<PathBuf> {
+        if self.front_door_is_live() || self.restricted.is_some() || self.held_untrusted().is_some()
+        {
+            return None;
+        }
+        let model = &self.protocol.doc.model;
+        if let Some(source) = model.source() {
+            return (!source.dir.as_os_str().is_empty()).then(|| source.dir.clone());
+        }
+        model.reading()?;
+        model
+            .manifest_dir()
+            .filter(|dir| is_writable_protocol_dir(dir))
+            .map(PathBuf::from)
+    }
+
+    /// Whether the window holds a trusted, writable Protocol (either a
+    /// data-file / folder Protocol Brightfield made, or a trusted
+    /// manifest-opened Protocol folder).
+    #[must_use]
+    pub fn has_editable_protocol(&self) -> bool {
+        self.editable_protocol_dir().is_some()
     }
 
     /// The folder and manifest name of a trusted Protocol opened through arc's
@@ -125,6 +182,7 @@ impl MeridianApp {
             };
             for need in [
                 Need::Condition(Condition::ProtocolSource),
+                Need::Condition(Condition::EditableProtocol),
                 Need::Condition(Condition::LoadedTable),
                 Need::Selected(Selected::GridCell),
                 Need::Selected(Selected::GridRows),
@@ -171,16 +229,16 @@ impl MeridianApp {
             protocol.table().is_some() || (!door && self.charts.doc.is_live()),
             Selected::Rows,
         );
-        hold(
-            self.drawn_grid_layout() == crate::app::GridLayout::Rows
-                && self.charts.doc.grid_cursor_on_cell(),
-            Selected::GridCell,
-        );
+        hold(self.charts.doc.grid_cursor_on_cell(), Selected::GridCell);
         hold(
             protocol.selected().is_some() || self.canvas_holds.node().is_some(),
             Selected::Asset,
         );
-        hold(protocol.removable_step().is_some(), Selected::Step);
+        hold(
+            (self.protocol.doc.model.source().is_some() || self.editable_protocol_dir().is_some())
+                && protocol.removable_step().is_some(),
+            Selected::Step,
+        );
         let focus = self.node_in_focus();
         hold(
             focus.as_ref().and_then(|f| f.table()).is_some(),
@@ -207,6 +265,17 @@ impl MeridianApp {
             self.charts.doc.last_shelf_edit().is_some(),
             Condition::EditToTakeBack,
         );
+        when(self.can_step_back(), Condition::ExploratoryMove);
+        let two_model_tables = model_pane.is_some_and(|pane| {
+            pane.doc
+                .model
+                .datasets
+                .iter()
+                .filter(|d| crate::model_inspector::materialised(&pane.doc.model, &d.name))
+                .count()
+                >= 2
+        });
+        when(two_model_tables, Condition::TwoModelTables);
         when(self.anything_to_save(), Condition::UnsavedWork);
         // What Run acts on: a Protocol a data file or a folder made, one whose
         // panels the window holds as tiles, the model pane's, or a trusted one
@@ -232,12 +301,13 @@ impl MeridianApp {
             !door && self.restricted.is_none() && self.held_untrusted().is_none(),
             Condition::Trusted,
         );
+        when(self.has_editable_protocol(), Condition::EditableProtocol);
         when(
             self.protocol_taking_sources().is_some(),
             Condition::TakesSources,
         );
         when(
-            self.fetching.is_none() && self.data_file_to_reload().is_some(),
+            self.fetching.is_none() && self.has_data_to_reload(),
             Condition::FileToReload,
         );
         // The band is drawn where `carve_shelf_band` draws it: in the hero's
@@ -265,12 +335,19 @@ impl MeridianApp {
         when(own_table, Condition::DraftOpens);
         when(
             own_table
+                || (!matches!(self.canvas_holds, CanvasHolds::Chart)
+                    && self
+                        .tiles
+                        .as_ref()
+                        .and_then(crate::panel_tiles::PanelTiles::panels)
+                        .is_some())
                 || focus
                     .as_ref()
                     .is_some_and(|f| self.chart_held_over(f).is_some()),
             Condition::ChartOpens,
         );
         when(self.has_chart_to_rename(), Condition::ChartToRename);
+        when(self.has_chart_to_place(), Condition::ChartToPlace);
         when(self.canvas_splits(), Condition::CanvasSplits);
         let focused_table = focus.as_ref().and_then(|f| f.table());
         let node_run = focused_table
@@ -330,7 +407,7 @@ impl MeridianApp {
         // Counted from the model the window holds, on the canvas or waiting
         // behind a table's grid, as `open_organise_joins` reads it.
         let sources = self.model.as_ref().map_or_else(
-            || usize::from(self.has_protocol_to_save()),
+            || usize::from(self.protocol.doc.model.source().is_some()),
             |pane| pane.doc.model.datasets.len(),
         );
         brightfield_keys::Situation {
@@ -386,6 +463,10 @@ impl MeridianApp {
             .to_string();
         let unavailable = match &model.grid_table {
             None => Some(RETYPE_NEEDS_A_TABLE.to_string()),
+            Some(_) if self.holds_a_moved_node() => Some(RETYPE_NEEDS_A_TABLE.to_string()),
+            Some(dataset) if !model.doc.model.datasets.iter().any(|d| d.name == *dataset) => {
+                Some(RETYPE_NEEDS_A_TABLE.to_string())
+            }
             Some(dataset)
                 if !crate::model_inspector::is_field(&model.doc.model, dataset, &column) =>
             {
@@ -429,12 +510,11 @@ impl MeridianApp {
             Ok(picker) => {
                 let column = column.column.clone();
                 self.charts.inspector_retype.open(picker, &column);
-                // Chosen from the menu or the palette with the rail shut, or
-                // its Column section closed, the picker would open where
-                // nothing draws it.
-                self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
-                self.inspector_open
-                    .insert(crate::inspector::Section::Column, true);
+                // Chosen from the menu or the palette with the rail shut, on
+                // its Columns tab, or with its Column section closed, the
+                // picker would open where nothing draws it.
+                // Closing it, with or without a choice, puts the rail back.
+                self.open_rail_for_ask(crate::inspector::Section::Column);
                 true
             }
             Err(why) => {
@@ -599,7 +679,7 @@ impl MeridianApp {
     }
 
     /// Open `file`, the file the dashboard reads, again after its record changed, as little as
-    /// that needs, keeping the grid's layout, sort and scale: an own-files Protocol's grid copy is
+    /// that needs, keeping the grid's sort: an own-files Protocol's grid copy is
     /// opened as it is, with no run of the Protocol (its steps, packages and copy are not what
     /// changed); any other file is opened as Reload opens it.
     fn open_for_format(&mut self, ctx: &egui::Context, file: &std::path::Path) {
@@ -610,7 +690,7 @@ impl MeridianApp {
             None => self.open_keeping_grid(ctx, file),
             Some(protocol) => match crate::data_file::open_grid_copy(file, &protocol) {
                 Ok(opened) => self.keeping_grid(|app| {
-                    app.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload);
+                    app.adopt_one_source_reloading(ctx, opened, protocol);
                 }),
                 Err(e) => {
                     self.say_protocol_open_failed(ctx, &file.to_string_lossy(), e);
@@ -704,5 +784,57 @@ impl MeridianApp {
             .iter()
             .find(|v| v.longname == longname)
             .map(|verb| crate::operation_ui::verb_availability(verb, &situation))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_writable_protocol_dir;
+
+    #[test]
+    fn writable_protocol_dir_checks_real_manifest_write_access_without_touching_mtime() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("bf-writable-dir-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let manifest = dir.join("arcform.yaml");
+        std::fs::write(&manifest, "name: probe\nsteps: []\n").expect("manifest");
+        let before_mtime = std::fs::metadata(&manifest)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+
+        assert!(is_writable_protocol_dir(&dir));
+        let after_mtime = std::fs::metadata(&manifest)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+        assert_eq!(before_mtime, after_mtime);
+
+        let mut perms = std::fs::metadata(&manifest).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&manifest, perms).expect("set readonly");
+        assert!(!is_writable_protocol_dir(&dir));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o644))
+                .expect("restore manifest perms");
+            // Read-only folder (0555) with writable manifest (0644): arc's
+            // atomic rename cannot create a temp file in `dir`, so it must be
+            // treated as non-writable.
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+                .expect("set dir readonly");
+            assert!(!is_writable_protocol_dir(&dir));
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+                .expect("restore dir perms");
+            assert!(is_writable_protocol_dir(&dir));
+        }
+        assert!(!is_writable_protocol_dir(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

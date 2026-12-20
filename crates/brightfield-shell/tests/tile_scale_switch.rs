@@ -1,4 +1,4 @@
-//! **Each histogram tile on the generated dashboard carries its own scale
+//! **A histogram hero on the generated dashboard carries its own scale
 //! switch**, and throwing it re-bins that tile's column in the new space.
 //!
 //! Every assertion here reads a **laid-out frame**. The control's geometry
@@ -12,15 +12,14 @@
 //!
 //! Covered: which tiles offer a switch and which do not, where the control
 //! sits, what it says, what a click writes into the canonical spec, what that
-//! does to the tile's bins and ticks, what it leaves alone on the other tiles,
-//! and that a brush swept afterwards narrows a log tile without moving its
-//! scale. Not covered here: the pixels. `tests/dashboard_baseline.rs` is that
-//! half — `dashboard_dark` and `dashboard_light` open on the untransposed
-//! grid pane, so neither baseline carries a scale switch.
+//! does to the tile's bins and ticks, and where a brush swept on a log tile
+//! lands. Not covered here: the pixels. `tests/dashboard_baseline.rs` is that
+//! half, and its housing hero is a point map, so neither baseline carries a
+//! scale switch.
 
 use crate::support::harness::housing;
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::{ChartDoc, GridLayout, GridScale};
+use brightfield_shell::app::ChartDoc;
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::layout::{PlotAxis, ScaleType};
@@ -130,11 +129,17 @@ impl Live {
     fn open_in(boot: Boot, mode: Mode) -> Self {
         let size = boot.window_size();
         let ctx = egui::Context::default();
-        Self {
+        let mut live = Self {
             app: MeridianApp::headless(boot, mode),
             ctx,
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1)),
+        };
+        live.settle();
+        if live.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            live.app.open_queue().ask_verb("show-chart");
+            live.settle();
         }
+        live
     }
 
     fn run(&mut self, frames: Vec<Vec<egui::Event>>) {
@@ -152,64 +157,6 @@ impl Live {
     /// reason `tests/arrangement.rs` runs three.
     fn settle(&mut self) {
         self.run(vec![Vec::new(), Vec::new(), Vec::new()]);
-    }
-
-    /// **Throw the layout switch on the grid pane's header band to its
-    /// columns state**, and settle.
-    ///
-    /// Every claim in this file is about a *tile* — its scale switch, its
-    /// bins, the key a click writes — and a tile is on screen only with the
-    /// grid transposed. Untransposed the grid pane draws the table and each
-    /// column's distribution is a rug in its header band, so the page's tile
-    /// column is composed outside the hero pane's clip and there is nothing
-    /// for a click to land on. Asserted rather than assumed: a miss would
-    /// leave every switch assertion below reading a control nobody drew.
-    fn transpose(&mut self) {
-        self.throw_layout(GridLayout::Charts);
-    }
-
-    fn throw_layout(&mut self, target: GridLayout) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == target)
-            .unwrap_or_else(|| panic!("the switch offers {target:?}"))
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(
-            self.app.grid_layout(),
-            target,
-            "the click at {at:?} did not throw the switch to {target:?}"
-        );
-    }
-
-    fn throw_grid_scale(&mut self, target: GridScale) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_scale_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a scale switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == target)
-            .unwrap_or_else(|| panic!("the grid scale switch offers {target:?}"))
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(
-            self.app.grid_scale(),
-            target,
-            "the click at {at:?} did not throw the grid scale switch to {target:?}"
-        );
     }
 
     /// One more frame with no events, handing back every shape it painted.
@@ -384,90 +331,20 @@ fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect, egui
     out
 }
 
-/// The columns the generator gives a histogram tile on this fixture, in the
-/// order the composition places their plots — every column of the file, the
-/// coordinate pair's own two among them. The hero point map is not among them:
-/// it is the joint tile the pair earns **besides** those two.
-const HISTOGRAM_COLUMNS: [&str; 9] = [
-    "median_income",
-    "house_age",
-    "avg_rooms",
-    "avg_bedrooms",
-    "population",
-    "avg_occupancy",
-    "latitude",
-    "longitude",
-    "median_house_value",
-];
-
 // ---------------------------------------------------------------------------
 // AC3 — the control is on every histogram tile, in its own box, and says so.
 // ---------------------------------------------------------------------------
 
-/// A switch per histogram tile, each **inside the box its own tile
-/// occupies**.
+/// **A switch only on a histogram that is drawn**, inside the box it occupies.
 ///
-/// The containment is the assertion: the control's rect comes off the chart
-/// pane's own record and the tile's off [`MeridianApp::composed_plot_rects`],
-/// which resolves a plot's two possible origins independently. A control
-/// placed from the wrong origin — the map pane's, on a tile the grid pane
-/// scrolled — lands outside and fails here.
+/// The generated dashboard composes its hero alone, so the hero is the one
+/// tile a switch can stand on. Over the housing file the hero is the
+/// coordinate pair's point map, which takes no switch; with the pair removed
+/// the hero is `population`'s histogram, which takes one, inside its own box.
 #[test]
-fn every_histogram_tile_carries_a_scale_switch_inside_its_own_box() {
+fn only_a_histogram_hero_carries_a_scale_switch_inside_its_own_box() {
     let mut live = Live::open(housing_boot());
     live.settle();
-
-    let drawn: Vec<String> = live
-        .doc()
-        .scale_switches
-        .iter()
-        .map(|s| s.column.clone())
-        .collect();
-    assert_eq!(
-        drawn, HISTOGRAM_COLUMNS,
-        "one switch per histogram tile in plot order"
-    );
-
-    let tiles = live.app.composed_plot_rects();
-    for switch in &live.doc().scale_switches {
-        let tile = tiles[switch.plot];
-        assert!(
-            tile.contains_rect(switch.rect),
-            "{}'s switch at {:?} is not inside its tile at {tile:?}",
-            switch.column,
-            switch.rect
-        );
-        for (state, seg) in &switch.states {
-            assert!(
-                switch.rect.contains_rect(*seg),
-                "{}'s {state:?} segment escapes the control's own box",
-                switch.column
-            );
-        }
-    }
-
-    // And a histogram promoted to the hero keeps its per-tile switch inside its
-    // own box both in rows and when the grid beside it switches to charts.
-    let (_hold, boot) = no_coord_housing_boot("every-tile-hero");
-    let mut hero = Live::open(boot);
-    hero.settle();
-    hero.transpose();
-    assert_eq!(hero.doc().scale_switches.len(), 1);
-    let sw = &hero.doc().scale_switches[0];
-    assert_eq!(sw.column, "population");
-    assert!(hero.app.composed_plot_rects()[0].contains_rect(sw.rect));
-}
-
-/// The hero draws none, and neither does anything outside the tiles.
-///
-/// Held as a rect test rather than as a count so it reddens on a control
-/// drawn over the hero from a *different* code path as loudly as on the
-/// histogram rule growing one more entry.
-#[test]
-fn the_hero_point_map_draws_no_scale_switch() {
-    let mut live = Live::open(housing_boot());
-    live.settle();
-
     let hero = live
         .doc()
         .tile_columns()
@@ -479,20 +356,27 @@ fn the_hero_point_map_draws_no_scale_switch() {
         Some("point-map"),
         "the hero on this fixture is the coordinate pair's point map"
     );
-    let tiles = live.app.composed_plot_rects();
-    let hero_rect = tiles[0];
-    for switch in &live.doc().scale_switches {
-        assert_ne!(switch.plot, 0, "the hero plot drew a switch");
+    assert!(
+        live.doc().scale_switches.is_empty(),
+        "a tile no surface draws carried a switch: {:?}",
+        live.doc().scale_switches
+    );
+
+    let (_hold, boot) = no_coord_housing_boot("every-tile-hero");
+    let mut hero = Live::open(boot);
+    hero.settle();
+    assert_eq!(hero.doc().scale_switches.len(), 1);
+    let sw = &hero.doc().scale_switches[0];
+    assert_eq!(sw.column, "population");
+    assert_eq!(sw.plot, 0);
+    assert!(hero.app.composed_plot_rects()[0].contains_rect(sw.rect));
+    for (state, seg) in &sw.states {
         assert!(
-            !hero_rect.intersects(switch.rect),
-            "{}'s switch at {:?} reaches into the hero's box at {hero_rect:?}",
-            switch.column,
-            switch.rect
+            sw.rect.contains_rect(*seg),
+            "{}'s {state:?} segment escapes the control's own box",
+            sw.column
         );
     }
-
-    live.transpose();
-    assert!(live.doc().scale_switches.is_empty());
 }
 
 /// Three states, named as the spec names them, drawn in the chart-label face
@@ -533,30 +417,14 @@ fn the_switch_offers_linear_log_and_symlog_in_the_small_face() {
     }
 }
 
-/// The control names the tile it acts on, in its hover text — nine controls,
-/// nine different strings, which is what makes the readback able to tell a
-/// control aimed at the wrong plot from one aimed at the right one.
+/// The control names the tile it acts on, in its hover text, and resting the
+/// pointer on it paints that text.
 #[test]
-fn each_switch_names_its_own_column_in_its_hover_text() {
-    let mut live = Live::open(housing_boot());
-    live.settle();
-
-    let said: Vec<String> = live
-        .doc()
-        .scale_switches
-        .iter()
-        .map(|s| s.hover.clone())
-        .collect();
-    let want: Vec<String> = HISTOGRAM_COLUMNS
-        .iter()
-        .map(|c| format!("scale: {c}"))
-        .collect();
-    assert_eq!(said, want);
-
-    // Resting the pointer on a visible hero switch paints its hover text.
+fn the_switch_names_its_own_column_in_its_hover_text() {
     let (_hold, boot) = no_coord_housing_boot("hover-text");
     let mut hero = Live::open(boot);
     hero.settle();
+    assert_eq!(hero.switch("population").hover, "scale: population");
     let at = hero.switch("population").rect.center();
     let shapes = hero.hover_shapes(at);
     let painted: Vec<String> = texts(&shapes).into_iter().map(|(t, _, _)| t).collect();
@@ -702,23 +570,6 @@ fn x_tick_labels(doc: &ChartDoc, plot: usize) -> Vec<String> {
         .collect()
 }
 
-/// What a plot draws against, as one comparable value: the scale on each
-/// positional axis and the box it was placed in.
-fn plot_frame(doc: &ChartDoc, plot: usize) -> String {
-    use brightfield_render::channel::Channel;
-    let handle = &doc.composed.plots[plot];
-    // Rendered rather than compared field by field: `Scale` carries a domain,
-    // a pixel range and — on a band — its categories, and the debug form
-    // holds each of the three, so a domain that widened by a pixel shows up
-    // here. `Scale` derives no `PartialEq` to compare instead.
-    format!(
-        "x={:?} y={:?} at={:?}",
-        handle.scales.get(Channel::X),
-        handle.scales.get(Channel::Y),
-        handle.rect
-    )
-}
-
 // ---------------------------------------------------------------------------
 // AC4 — a click rewrites one key, and the page re-queries around it.
 // ---------------------------------------------------------------------------
@@ -802,58 +653,21 @@ fn a_click_writes_one_key_into_the_canonical_spec() {
 }
 
 /// The tile re-queries: its bins are cut in log space, more of them are
-/// occupied than the linear cut left, its x axis is ticked in decades — and
-/// the other tiles' frames and rows are where they were.
+/// occupied than the linear cut left, its x axis is ticked in decades, and
+/// the page keeps its size.
 ///
 /// The bin count is read off the **session**, one row per occupied bin, so it
 /// is the number of bars the tile has to draw rather than a number the
-/// composer wrote down. The others are read as their scales, their placed
-/// boxes and their own rows: an edit that re-cut the whole page would move at
-/// least one of the three.
+/// composer wrote down.
 #[test]
-fn the_log_tile_re_bins_and_the_others_stand_still() {
+fn the_log_tile_re_bins_and_the_page_stands_still() {
     let (_hold, boot) = no_coord_housing_boot("re-bins");
     let mut live = Live::open(boot);
     live.settle();
 
     let switch = live.switch("population");
-    let other_columns: Vec<String> = live
-        .doc()
-        .tile_columns()
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != switch.plot)
-        .map(|(_, c)| c.column.clone())
-        .collect();
-    let others: Vec<usize> = live
-        .doc()
-        .scale_switches
-        .iter()
-        .map(|s| s.plot)
-        .filter(|p| *p != switch.plot)
-        .collect();
-    assert_eq!(
-        others.len(),
-        other_columns.len(),
-        "one switchable tile per column besides population"
-    );
-
     let marks = marks_binning(live.app.chart_doc_mut(), "population");
     let linear_bins = mark_bins(live.app.chart_doc_mut(), marks[0], "population");
-    let frames_before: Vec<_> = others.iter().map(|p| plot_frame(live.doc(), *p)).collect();
-    let rows_before: Vec<Vec<(f64, f64)>> = live
-        .doc()
-        .scale_switches
-        .iter()
-        .filter(|s| s.plot != switch.plot)
-        .map(|s| (s.plot, s.column.clone()))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .map(|(_, column)| {
-            let mark = marks_binning(live.app.chart_doc_mut(), &column)[0];
-            mark_bins(live.app.chart_doc_mut(), mark, &column)
-        })
-        .collect();
     let page_before = (live.doc().composed.width, live.doc().composed.height);
     assert!(
         matches!(
@@ -925,75 +739,44 @@ fn the_log_tile_re_bins_and_the_others_stand_still() {
         total(&linear_bins)
     );
 
-    // And nothing else on the page moved.
+    // And the page was not re-laid out.
     assert_eq!(
         (live.doc().composed.width, live.doc().composed.height),
         page_before,
         "the page was re-laid out"
     );
-    for (i, plot) in others.iter().enumerate() {
-        assert_eq!(
-            plot_frame(live.doc(), *plot),
-            frames_before[i],
-            "plot {plot}'s scales or box moved"
-        );
-    }
-    let columns: Vec<String> = live
-        .doc()
-        .scale_switches
-        .iter()
-        .filter(|s| s.plot != switch.plot)
-        .map(|s| s.column.clone())
-        .collect();
-    for (i, column) in columns.iter().enumerate() {
-        let mark = marks_binning(live.app.chart_doc_mut(), column)[0];
-        assert_eq!(
-            mark_bins(live.app.chart_doc_mut(), mark, column),
-            rows_before[i],
-            "{column}'s rows moved"
-        );
-    }
 }
 
 /// **A press that lands on the control is not a press on the canvas.**
 ///
 /// The canvas selects a tile on its press edge, and it reads the pointer out
-/// of the context rather than through an `egui::Response` — so egui's own
+/// of the context rather than through an `egui::Response`, so egui's own
 /// paint-order precedence, which does suppress the widget under a widget,
 /// does not reach it. Without the gate in `drive_gestures` a click on `log`
-/// also moved the window's selected tile to the tile under the control, so
-/// throwing one tile's switch renamed what the inspector was describing.
+/// also selected the tile under the control, so throwing the switch changed
+/// what the inspector was describing.
 ///
-/// The selection is set on another tile first, because a gate that were
-/// missing would be invisible against no selection at all — which is the
-/// state the page opens in.
+/// Nothing is selected first, and the tile under the control is the one a
+/// press on the canvas there would select, so a missing gate shows as a
+/// selected column.
 #[test]
 fn a_press_on_the_switch_is_not_a_press_on_the_canvas() {
     let (_hold, boot) = no_coord_housing_boot("not-canvas");
     let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
-
-    let income = live
-        .doc()
-        .tile_columns()
-        .iter()
-        .position(|c| c.column == "median_income")
-        .expect("median_income tile");
-    let at = live.at(income, 0.5);
-    live.click(at);
-    assert_eq!(
-        live.doc().selected_column().map(|c| c.column.clone()),
-        Some("median_income".to_string()),
-        "the press on the tile body did not select it, so the gate below is being measured against nothing"
-    );
+    assert_eq!(live.doc().selected_column().map(|c| c.column.clone()), None);
 
     let switch = live.switch("population");
     live.click(switch.states[1].1.center());
     assert_eq!(
+        live.switch("population").active,
+        ScaleType::Log,
+        "the press did not reach the switch, so the gate below is measured against nothing"
+    );
+    assert_eq!(
         live.doc().selected_column().map(|c| c.column.clone()),
-        Some("median_income".to_string()),
-        "the press on population's switch moved the window's selected tile"
+        None,
+        "the press on population's switch selected the tile under it"
     );
     assert!(
         live.doc().selection_sql().is_none(),
@@ -1051,104 +834,6 @@ fn a_click_to_symlog_reads_symlog_on_the_switchs_own_record() {
 // ---------------------------------------------------------------------------
 // AC5 — a brush elsewhere narrows the log tile without moving its scale.
 // ---------------------------------------------------------------------------
-
-/// With `population` on log, a brush swept on `median_income` narrows
-/// population's **filtered layer on the log bins** and leaves the tile's
-/// scale, its bins and its ticks exactly where they were.
-///
-/// The two layers are the assertion. A histogram tile emits the unfiltered
-/// ghost and the layer the selection narrows over one column; after the sweep
-/// the ghost's rows are byte-equal to what they were and the filtered layer's
-/// total has dropped, with every bin it still holds standing on an edge the
-/// ghost also holds. A build that re-cut the tile on the *filtered* rows would
-/// pass a test that only counted, and fails the edge check here.
-#[test]
-fn a_brush_on_another_tile_narrows_the_log_tile_on_its_own_bins() {
-    let (_hold, boot) = no_coord_housing_boot("brush-other");
-    let mut live = Live::open(boot);
-    live.settle();
-    live.transpose();
-    live.switch_to("population", ScaleType::Log);
-    assert_eq!(live.switch("population").active, ScaleType::Log);
-
-    let population = live.switch("population").plot;
-    let marks = marks_binning(live.app.chart_doc_mut(), "population");
-    assert_eq!(
-        marks.len(),
-        2,
-        "a histogram tile draws a ghost and a filtered layer; it drew {marks:?}"
-    );
-    let (ghost, filtered) = (marks[0], marks[1]);
-    let ghost_before = mark_bins(live.app.chart_doc_mut(), ghost, "population");
-    let filtered_before = mark_bins(live.app.chart_doc_mut(), filtered, "population");
-    let frame_before = plot_frame(live.doc(), population);
-    let ticks_before = x_tick_labels(live.doc(), population);
-    let total = |bins: &[(f64, f64)]| bins.iter().map(|(_, c)| *c).sum::<f64>();
-    assert!(
-        (total(&ghost_before) - total(&filtered_before)).abs() < f64::EPSILON,
-        "nothing is selected yet, so the two layers hold the same rows"
-    );
-
-    // The sweep lands on a grid column tile in the transposed view —
-    // `median_income` — and not on population's hero tile.
-    let income = live
-        .doc()
-        .tile_columns()
-        .iter()
-        .position(|c| c.column == "median_income")
-        .expect("median_income tile");
-    assert_ne!(income, population);
-    live.brush(income, 0.15, 0.45);
-    assert!(
-        live.doc().selection_sql().is_some(),
-        "the sweep committed no selection"
-    );
-
-    let ghost_after = mark_bins(live.app.chart_doc_mut(), ghost, "population");
-    let filtered_after = mark_bins(live.app.chart_doc_mut(), filtered, "population");
-    assert_eq!(
-        ghost_after, ghost_before,
-        "the unfiltered layer is what the tile keeps behind the selection"
-    );
-    assert!(
-        total(&filtered_after) < total(&filtered_before),
-        "the filtered layer holds {} rows and held {}",
-        total(&filtered_after),
-        total(&filtered_before)
-    );
-    assert!(
-        total(&filtered_after) > 0.0,
-        "the sweep left the tile empty, which measures nothing about its bins"
-    );
-
-    // On the SAME bins: every edge the narrowed layer still stands on is an
-    // edge the log cut produced, not a fresh cut over the filtered rows.
-    let edges: Vec<f64> = ghost_before.iter().map(|(bin, _)| *bin).collect();
-    for (bin, _) in &filtered_after {
-        assert!(
-            edges.iter().any(|e| (e - bin).abs() < f64::EPSILON),
-            "the narrowed layer stands on {bin}, which is not one of the log \
-             edges {edges:?}"
-        );
-    }
-
-    // And the tile's own frame is untouched: same scale, same box, same ticks.
-    assert_eq!(
-        plot_frame(live.doc(), population),
-        frame_before,
-        "the brush moved population's scale or its box"
-    );
-    assert_eq!(
-        x_tick_labels(live.doc(), population),
-        ticks_before,
-        "the brush moved population's ticks"
-    );
-    assert_eq!(
-        live.switch("population").active,
-        ScaleType::Log,
-        "the switch stopped saying log"
-    );
-}
 
 /// **A brush swept across the log tile selects the rows under the pointer**:
 /// the two ends the session records are the log inverse of the two pointer
@@ -1244,9 +929,13 @@ fn a_brush_on_the_log_tile_records_the_log_inverse_of_the_pointer() {
     let (ln_min, ln_max) = (domain_min.ln(), domain_max.ln());
     let pixel_of =
         |v: f64| range_start + (v.ln() - ln_min) / (ln_max - ln_min) * (range_end - range_start);
-    for (end, value, pointer) in [("lo", lo, pressed), ("hi", hi, released)] {
+    // Each bound is cut outward to the digits a pixel tells apart, so `lo` may
+    // sit up to a pixel below the pointer and `hi` up to a pixel above it, and
+    // neither inside it.
+    for (end, value, pointer, outward) in [("lo", lo, pressed, -1.0), ("hi", hi, released, 1.0)] {
+        let out = (pixel_of(value) - pointer) * outward;
         assert!(
-            (pixel_of(value) - pointer).abs() < 0.05,
+            (-0.05..1.0).contains(&out),
             "the brush's {end} end records population {value}, which the log \
              scale over [{domain_min}, {domain_max}] places at pixel {}; the \
              pointer was at pixel {pointer}",
@@ -1264,7 +953,7 @@ fn a_brush_on_the_log_tile_records_the_log_inverse_of_the_pointer() {
 /// thrown**, because the rebuild resolves its `file:` source against the base
 /// the first load used and not against the generated spec's scratch directory.
 ///
-/// The same read as `the_log_tile_re_bins_and_the_others_stand_still`, over
+/// The same read as `the_log_tile_re_bins_and_the_page_stands_still`, over
 /// a window opened the other way. Absolutely spelled, the two are the same
 /// document; relatively spelled, the rebuild used to ask DuckDB for the
 /// relative path underneath `$TMPDIR/brightfield-generated-<pid>/<hash>/`,
@@ -1289,15 +978,6 @@ fn a_file_opened_by_a_relative_path_keeps_its_picture_through_a_switch() {
     live.settle();
 
     let switch = live.switch("population");
-    let others: Vec<usize> = live
-        .doc()
-        .scale_switches
-        .iter()
-        .map(|s| s.plot)
-        .filter(|p| *p != switch.plot)
-        .collect();
-    assert!(!others.is_empty());
-    let frames_before: Vec<_> = others.iter().map(|p| plot_frame(live.doc(), *p)).collect();
     let marks = marks_binning(live.app.chart_doc_mut(), "population");
     let linear_bins = mark_bins(live.app.chart_doc_mut(), marks[0], "population");
 
@@ -1355,15 +1035,6 @@ fn a_file_opened_by_a_relative_path_keeps_its_picture_through_a_switch() {
         assert!(
             (ratio - 10.0).abs() < 0.01,
             "the ticks step by {ratio} and not by a decade: {labels:?}"
-        );
-    }
-
-    // And the other tiles are where they were.
-    for (i, plot) in others.iter().enumerate() {
-        assert_eq!(
-            plot_frame(live.doc(), *plot),
-            frames_before[i],
-            "plot {plot}'s scales or box moved"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -1607,292 +1278,123 @@ fn an_authored_spec_keeps_its_source_through_a_second_switch() {
 // One scale switch on the pane header in columns view, replacing per-tile switches
 // ---------------------------------------------------------------------------
 
+/// **A log histogram narrowed from another plot keeps its own bins.** An
+/// authored page of two plots: `population` binned on a log axis, drawn as
+/// the unfiltered layer behind the layer `$sel` narrows, beside a
+/// `median_income` histogram whose `intervalX` brush publishes `$sel`.
+///
+/// After a brush on `median_income`, the unfiltered layer's bins are what
+/// they were, the filtered layer holds fewer rows, and the bins it still
+/// holds stand on edges of the log cut
+/// (`a_brush_on_another_plot_narrows_a_log_histogram_on_its_own_bins`). A build that re-cut the log plot
+/// on the filtered rows would pass a test that only counted, and fails the
+/// edge check. The axis's ticks stay where they were too.
 #[test]
-fn the_pane_header_carries_one_scale_switch_in_charts() {
-    use brightfield_shell::node_activity::NodeActivity;
-    use brightfield_shell::text_ink;
+fn a_brush_on_another_plot_narrows_a_log_histogram_on_its_own_bins() {
+    use brightfield_engine::coordinator::Interaction;
+    use brightfield_engine::SqlPredicate;
+    use brightfield_spec::analysis::ComponentPath;
+    use brightfield_sql::ir::ScalarValue;
 
-    let mut live = Live::open(housing_boot());
+    let dir = scratch_dir("log-ghost");
+    let spec = dir.join("log_ghost.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            "params:\n  sel: {{ select: crossfilter }}\n\
+             data:\n  housing:\n    file: \"{data}\"\n\
+             hconcat:\n\
+             \x20 - plot:\n\
+             \x20     - mark: rectY\n\
+             \x20       data: {{ from: housing }}\n\
+             \x20       x: {{ bin: population }}\n\
+             \x20       y: {{ count: }}\n\
+             \x20       fill: \"#c4bcb0\"\n\
+             \x20     - mark: rectY\n\
+             \x20       data: {{ from: housing, filterBy: $sel }}\n\
+             \x20       x: {{ bin: population }}\n\
+             \x20       y: {{ count: }}\n\
+             \x20   xScale: log\n\
+             \x20   width: 420\n\
+             \x20   height: 320\n\
+             \x20 - plot:\n\
+             \x20     - mark: rectY\n\
+             \x20       data: {{ from: housing }}\n\
+             \x20       x: {{ bin: median_income }}\n\
+             \x20       y: {{ count: }}\n\
+             \x20     - select: intervalX\n\
+             \x20       as: $sel\n\
+             \x20   width: 420\n\
+             \x20   height: 320\n",
+            data = housing().display()
+        ),
+    )
+    .expect("the spec writes");
+    let boot = Boot::open(spec.to_str().expect("utf-8 path"), Flow::Vertical, None)
+        .expect("the authored spec opens");
+    let mut live = Live::open(boot);
     live.settle();
-
-    let grid_header_in = |app: &MeridianApp| {
-        app.canvas_panes()
-            .pane_showing(NodeActivity::Grid)
-            .expect("grid pane is visible")
-            .header
-    };
-
-    let rows_texts: Vec<String> = texts(&live.shapes())
-        .into_iter()
-        .filter(|(_, r, _)| grid_header_in(&live.app).expand(1.0).contains_rect(*r))
-        .map(|(t, _, _)| t)
-        .collect();
-    for word in ["auto", "linear", "log", "symlog"] {
-        assert_eq!(
-            rows_texts.iter().filter(|t| t.as_str() == word).count(),
-            0,
-            "rows layout drew scale switch word {word:?} in grid header: {rows_texts:?}"
-        );
-    }
-    assert!(live.doc().grid_scale_switch.is_none());
-
-    for layout in [GridLayout::List, GridLayout::Charts] {
-        live.throw_layout(layout);
-        let switch = live
-            .doc()
-            .grid_scale_switch
-            .clone()
-            .expect("columns layout drew the header scale switch");
-        let layout_rect = live
-            .doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("columns layout drew the layout switch")
-            .rect;
-        let header = grid_header_in(&live.app);
-        assert!(header.contains_rect(switch.rect));
-        assert!(switch.rect.right() < layout_rect.left());
-        assert_eq!(
-            switch.states.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
-            vec![
-                GridScale::Auto,
-                GridScale::Linear,
-                GridScale::Log,
-                GridScale::Symlog
-            ]
-        );
-
-        let painted: Vec<(String, egui::Rect)> = texts(&live.shapes())
-            .into_iter()
-            .filter(|(_, r, _)| header.expand(1.0).contains_rect(*r))
-            .map(|(t, r, _)| (t, r))
-            .collect();
-        for word in ["auto", "linear", "log", "symlog"] {
-            let count = painted.iter().filter(|(t, _)| t == word).count();
-            assert_eq!(
-                count, 1,
-                "expected {word:?} once in grid header in {layout:?}; got {painted:?}"
-            );
-        }
-    }
-
-    // Verify no text overlaps inside the header at 1440x900 as well.
-    live.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
-    live.settle();
-    let raw = egui::RawInput {
-        screen_rect: Some(live.screen),
-        ..Default::default()
-    };
-    let ctx = live.ctx.clone();
-    let mut collision = None;
-    let _ = ctx.run_ui(raw, |ui| {
-        live.app.draw(ui);
-        collision = text_ink::collision_report(&ctx, "charts header");
-    });
-    assert_eq!(collision, None, "header texts collided in charts layout");
     assert!(
-        live.doc().grid_scale_switch.is_some(),
-        "1440x900 charts header dropped the grid scale switch"
+        matches!(
+            live.doc().composed.plots[0]
+                .scales
+                .get(brightfield_render::channel::Channel::X),
+            Some(brightfield_render::scale::Scale::Log { .. })
+        ),
+        "population's axis is not log, so this measures nothing about log bins"
     );
-}
 
-#[test]
-fn no_transposed_tile_draws_its_own_scale_switch() {
-    let mut live = Live::open(housing_boot());
+    let marks = marks_binning(live.app.chart_doc_mut(), "population");
+    assert_eq!(marks.len(), 2, "the log plot draws two layers: {marks:?}");
+    let (ghost, filtered) = (marks[0], marks[1]);
+    let ghost_before = mark_bins(live.app.chart_doc_mut(), ghost, "population");
+    let filtered_before = mark_bins(live.app.chart_doc_mut(), filtered, "population");
+    let ticks_before = x_tick_labels(live.doc(), 0);
+    let total = |bins: &[(f64, f64)]| bins.iter().map(|(_, c)| *c).sum::<f64>();
+    assert!(
+        (total(&ghost_before) - total(&filtered_before)).abs() < f64::EPSILON,
+        "nothing is selected yet, so the two layers hold the same rows"
+    );
+
+    let income = ComponentPath(live.doc().composed.plots[1].path.clone());
+    assert!(live
+        .app
+        .chart_doc_mut()
+        .apply_interaction(Interaction::Select {
+            name: "sel".to_string(),
+            contributor: income,
+            predicate: SqlPredicate::Interval {
+                column: "median_income".to_string(),
+                lo: ScalarValue::Float(2.0),
+                hi: ScalarValue::Float(4.0),
+                meta: None,
+            },
+        }));
     live.settle();
-    for layout in [GridLayout::List, GridLayout::Charts] {
-        live.throw_layout(layout);
+
+    let ghost_after = mark_bins(live.app.chart_doc_mut(), ghost, "population");
+    let filtered_after = mark_bins(live.app.chart_doc_mut(), filtered, "population");
+    assert_eq!(
+        ghost_after, ghost_before,
+        "the unfiltered layer is what the plot keeps behind the selection"
+    );
+    assert!(
+        total(&filtered_after) < total(&filtered_before) && total(&filtered_after) > 0.0,
+        "the filtered layer holds {} rows and held {}",
+        total(&filtered_after),
+        total(&filtered_before)
+    );
+    let edges: Vec<f64> = ghost_before.iter().map(|(bin, _)| *bin).collect();
+    for (bin, _) in &filtered_after {
         assert!(
-            live.doc().scale_switches.is_empty(),
-            "{layout:?} grid tiles drew per-tile scale switches: {:?}",
-            live.doc().scale_switches
+            edges.iter().any(|e| (e - bin).abs() < f64::EPSILON),
+            "the narrowed layer stands on {bin}, which is not one of the log edges {edges:?}"
         );
-
-        let tiles = live.app.composed_plot_rects();
-        let painted = texts(&live.shapes());
-        for (i, rect) in tiles.iter().enumerate().skip(1) {
-            let inside: Vec<String> = painted
-                .iter()
-                .filter(|(_, r, _)| rect.contains_rect(*r))
-                .map(|(t, _, _)| t.clone())
-                .collect();
-            for word in ["linear", "log", "symlog"] {
-                assert!(
-                    !inside.iter().any(|t| t == word),
-                    "{layout:?} transposed plot {i} painted per-tile switch word {word:?}: {inside:?}"
-                );
-            }
-        }
     }
-}
-
-#[test]
-fn auto_puts_a_skewed_positive_column_on_a_log_axis_and_keeps_others_linear() {
-    use brightfield_render::channel::Channel;
-    use brightfield_render::scale::Scale;
-
-    let dir = scratch_dir("auto-skew");
-    let csv = dir.join("skewed.csv");
-    let mut text = String::from("hero_col,skewed_pos,skewed_zero,symmetric_pos\n");
-    let skewed = [
-        1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 5.0, 10.0, 50.0,
-        200.0, 1000.0, 10000.0,
-    ];
-    for (i, val) in skewed.iter().enumerate() {
-        let zero_val = if i == 0 { 0.0 } else { *val };
-        let sym_val = (i + 1) * 10;
-        text.push_str(&format!("{sym_val},{val},{zero_val},{sym_val}\n"));
-    }
-    std::fs::write(&csv, text).expect("write skewed csv");
-
-    let boot = Boot::data_file(csv.to_str().expect("utf-8 path")).expect("open skewed csv");
-    let mut live = Live::open(boot);
-    live.settle();
-
-    let plot_of = |doc: &ChartDoc, col: &str| {
-        doc.tile_columns()
-            .iter()
-            .position(|c| c.column == col)
-            .unwrap_or_else(|| panic!("missing tile column {col:?}"))
-    };
-    let x_scale = |live: &Live, col: &str| {
-        let idx = plot_of(live.doc(), col);
-        live.doc().composed.plots[idx]
-            .scales
-            .get(Channel::X)
-            .expect("x scale")
-            .clone()
-    };
-    let folder_files = |dir: &std::path::Path| -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir)
-            .expect("dir")
-            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
-            .collect();
-        names.sort();
-        names
-    };
-
-    assert_eq!(folder_files(&dir), vec!["skewed.csv"]);
-    assert!(!live.app.carries_unsaved_mark());
-
-    // Enter Charts (default grid_scale == Auto): skewed_pos -> Log; zero/symmetric -> Linear.
-    live.transpose();
-    assert_eq!(live.app.grid_scale(), GridScale::Auto);
-    assert!(matches!(x_scale(&live, "hero_col"), Scale::Linear { .. }));
-    assert!(
-        matches!(x_scale(&live, "skewed_pos"), Scale::Log { .. }),
-        "auto did not put skewed positive column on log: {:?}",
-        x_scale(&live, "skewed_pos")
+    assert_eq!(
+        x_tick_labels(live.doc(), 0),
+        ticks_before,
+        "the brush moved the log plot's ticks"
     );
-    assert!(
-        matches!(x_scale(&live, "skewed_zero"), Scale::Linear { .. }),
-        "auto did not keep skewed column with zero linear: {:?}",
-        x_scale(&live, "skewed_zero")
-    );
-    assert!(
-        matches!(x_scale(&live, "symmetric_pos"), Scale::Linear { .. }),
-        "auto did not keep symmetric column linear: {:?}",
-        x_scale(&live, "symmetric_pos")
-    );
-    assert!(!live.app.carries_unsaved_mark());
-    assert_eq!(folder_files(&dir), vec!["skewed.csv"]);
-
-    // Clicking Log turns every positive tile to Log while keeping skewed_zero on Linear.
-    live.throw_grid_scale(GridScale::Log);
-    assert!(matches!(x_scale(&live, "skewed_pos"), Scale::Log { .. }));
-    assert!(matches!(x_scale(&live, "symmetric_pos"), Scale::Log { .. }));
-    assert!(matches!(
-        x_scale(&live, "skewed_zero"),
-        Scale::Linear { .. }
-    ));
-    assert!(matches!(x_scale(&live, "hero_col"), Scale::Linear { .. }));
-    assert!(!live.app.carries_unsaved_mark());
-
-    // Clicking Symlog applies Symlog to every grid tile.
-    live.throw_grid_scale(GridScale::Symlog);
-    assert!(matches!(x_scale(&live, "skewed_pos"), Scale::Symlog { .. }));
-    assert!(matches!(
-        x_scale(&live, "skewed_zero"),
-        Scale::Symlog { .. }
-    ));
-    assert!(matches!(
-        x_scale(&live, "symmetric_pos"),
-        Scale::Symlog { .. }
-    ));
-    assert!(matches!(x_scale(&live, "hero_col"), Scale::Linear { .. }));
-    assert!(!live.app.carries_unsaved_mark());
-
-    // Clicking Linear restores Linear on every grid tile.
-    live.throw_grid_scale(GridScale::Linear);
-    assert!(matches!(x_scale(&live, "skewed_pos"), Scale::Linear { .. }));
-    assert!(matches!(
-        x_scale(&live, "skewed_zero"),
-        Scale::Linear { .. }
-    ));
-    assert!(matches!(
-        x_scale(&live, "symmetric_pos"),
-        Scale::Linear { .. }
-    ));
-    assert!(!live.app.carries_unsaved_mark());
-
-    // Returning to Rows from Auto restores un-overridden Linear scales cleanly.
-    live.throw_grid_scale(GridScale::Auto);
-    assert!(matches!(x_scale(&live, "skewed_pos"), Scale::Log { .. }));
-    live.throw_layout(GridLayout::Rows);
-    assert!(matches!(x_scale(&live, "skewed_pos"), Scale::Linear { .. }));
-    assert!(!live.app.carries_unsaved_mark());
-    assert_eq!(folder_files(&dir), vec!["skewed.csv"]);
-
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn hero_scale_edit_keeps_its_scale_and_never_leaks_grid_overrides() {
-    use brightfield_render::channel::Channel;
-    use brightfield_render::scale::Scale;
-
-    let (_hold, boot) = no_coord_housing_boot("hero-vs-grid");
-    let mut live = Live::open(boot);
-    live.settle();
-    live.transpose();
-    live.throw_grid_scale(GridScale::Symlog);
-
-    let income_plot = live
-        .doc()
-        .tile_columns()
-        .iter()
-        .position(|c| c.column == "median_income")
-        .expect("median_income");
-    assert!(matches!(
-        live.doc().composed.plots[income_plot]
-            .scales
-            .get(Channel::X),
-        Some(Scale::Symlog { .. })
-    ));
-
-    // Edit hero plot (`population`) to Log via its per-tile switch while grid is on Symlog.
-    live.switch_to("population", ScaleType::Log);
-    assert!(matches!(
-        live.doc().composed.plots[0].scales.get(Channel::X),
-        Some(Scale::Log { .. })
-    ));
-    assert!(matches!(
-        live.doc().composed.plots[income_plot]
-            .scales
-            .get(Channel::X),
-        Some(Scale::Symlog { .. })
-    ));
-
-    // Switching back to Rows clears the transient Symlog grid override while keeping hero Log.
-    live.throw_layout(GridLayout::Rows);
-    assert!(matches!(
-        live.doc().composed.plots[0].scales.get(Channel::X),
-        Some(Scale::Log { .. })
-    ));
-    assert!(matches!(
-        live.doc().composed.plots[income_plot]
-            .scales
-            .get(Channel::X),
-        Some(Scale::Linear { .. })
-    ));
 }

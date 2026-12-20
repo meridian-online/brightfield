@@ -7,9 +7,10 @@ use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
 use crate::profile::{
-    self, ColumnMoments, ColumnProfile, Distribution, ProfileOutcome, ScanTally, SourceProfile,
+    self, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
+    ScanTally, SourceProfile, TemporalDistribution, TopValue,
 };
-use crate::semantic::{SemanticType, TypeSource, ValueCheck};
+use crate::semantic::{SemanticType, TypeSource, TypingContext, ValueCheck};
 
 use super::{escape_ident, Session};
 
@@ -22,13 +23,16 @@ impl Session {
     /// For each queryable view: the columns from DESCRIBE with DuckDB type
     /// names (internal `__bf_*` columns filtered), plus per-column stats from
     /// ONE aggregate pass over the view - non-null count, null count,
-    /// distinct count (exact `count(DISTINCT)` for numeric columns;
-    /// `approx_count_distinct` for non-numeric columns, re-checked exactly in the
-    /// follow-up pass at or below [`profile::EXACT_DISTINCT_CEILING`]), and
-    /// min/max for numeric and temporal types - plus the source row count once. Attached-database sources
-    /// (`.duckdb`/`.db` ATTACH, and `ducklake:` catalog attaches) return
-    /// [`ProfileOutcome::Unsupported`] without
-    /// querying; a source whose DESCRIBE or aggregate fails returns
+    /// distinct count (exact `count(DISTINCT)` for numeric columns; clamped
+    /// `approx_count_distinct` for non-numeric columns, re-checked exactly in
+    /// the follow-up pass at or below [`profile::EXACT_DISTINCT_CEILING`]),
+    /// min/max for numeric and temporal types, plus the source row count once -
+    /// followed by one streaming follow-up pass per 64-column chunk for numeric
+    /// distributions, 24-bin temporal histograms, exact Pass-3 counts of Pass-2
+    /// top-10 categorical candidates, and exact low-cardinality distinct
+    /// counts. Attached-database sources (`.duckdb`/`.db` ATTACH, and
+    /// `ducklake:` catalog attaches) return [`ProfileOutcome::Unsupported`]
+    /// without querying; a source whose DESCRIBE or aggregate fails returns
     /// [`ProfileOutcome::Failed`] carrying the reason, isolated from its
     /// siblings (the sidebar never blanks).
     ///
@@ -98,6 +102,14 @@ impl Session {
         (profiles, tally)
     }
 
+    /// Profile a single queryable `data:` source by name without scanning the
+    /// session's other sources. Read-only and non-`&mut`, as
+    /// [`Self::profile_sources`] is.
+    #[must_use]
+    pub fn profile_source(&self, name: &str) -> ProfileOutcome {
+        self.profile_one_source(name)
+    }
+
     /// DESCRIBE + one aggregate pass for a single queryable view. Any DuckDB
     /// error (e.g. a source whose backing file vanished) becomes a
     /// [`ProfileOutcome::Failed`] so one bad source never takes the sidebar
@@ -137,16 +149,42 @@ impl Session {
         extra: &[String],
     ) -> Result<(Vec<ColumnProfile>, Vec<Option<String>>), String> {
         let profiler = self.profiler();
-        let described: Vec<(String, String)> = profiler
-            .describe_columns(name)?
-            .into_iter()
+        let all_columns = profiler.describe_columns(name)?;
+        let has_user_rowid = all_columns
+            .iter()
+            .any(|(column, _)| column.eq_ignore_ascii_case("rowid"));
+        let described: Vec<(String, String)> = all_columns
+            .iter()
             .filter(|(column, _)| columns.contains(column))
+            .cloned()
             .collect();
-        match profiler.profile_described(name, &described, extra)? {
+        match profiler.profile_described(name, &described, &all_columns, extra, has_user_rowid)? {
             (ProfileOutcome::Profiled { columns, .. }, extras) => Ok((columns, extras)),
             (ProfileOutcome::Failed(reason), _) => Err(reason),
             (ProfileOutcome::Unsupported, _) => Err("the source cannot be profiled".to_string()),
         }
+    }
+
+    /// Re-bin one numeric column of `table` into [`profile::DISPLAY_BINS`]
+    /// equal-width buckets in transformed (`log` or `symlog`) space, optionally
+    /// restricted by a read-only SQL `WHERE` condition.
+    ///
+    /// Invoked on demand when an explorer switches an expanded numeric card to
+    /// `log` or `symlog` scale rather than during the initial profile pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `where_sql` fails statement gating or if DuckDB
+    /// cannot bind or execute the re-bin query against `table` and `column`.
+    pub fn rebin_numeric_column(
+        &self,
+        table: &str,
+        column: &str,
+        where_sql: Option<&str>,
+        scale: RebinScale,
+    ) -> Result<NumericRebin, String> {
+        self.profiler()
+            .rebin_numeric_column(table, column, where_sql, scale)
     }
 
     /// A column's `min` and `max`, spelled for the bucket expression so the
@@ -244,14 +282,14 @@ impl Session {
     /// numeric column carrying a NULL row beside a numeric column that does
     /// not, both counted by the one statement, with each column's exact
     /// distribution asserted.
-    fn distribution_key(ask: &DistributionAsk) -> String {
-        let q = escape_ident(&ask.column);
-        if ask.distinct <= profile::VALUE_BAR_LIMIT {
+    fn distribution_key(column: &str, min: f64, max: f64, distinct: u64) -> String {
+        let q = escape_ident(column);
+        if distinct <= profile::VALUE_BAR_LIMIT {
             format!("CAST(\"{q}\" AS DOUBLE)")
         } else {
             let bins = profile::BIN_RESOLUTION;
             let last = bins - 1;
-            let (lo, hi) = Self::extent_literals(ask.min, ask.max);
+            let (lo, hi) = Self::extent_literals(min, max);
             format!(
                 "coalesce(least(floor((CAST(\"{q}\" AS DOUBLE) - {lo}) \
                  / nullif({hi} - {lo}, 0) * {bins}), {last}), 0)"
@@ -259,78 +297,160 @@ impl Session {
         }
     }
 
-    fn distributions_sql(source: &str, asks: &[DistributionAsk]) -> Option<String> {
+    /// The one streaming follow-up pass over `source` for a chunk of at most 64
+    /// columns, packing numeric distributions, 24-bin temporal histograms,
+    /// Pass-3 exact counts for top-10 categorical candidates, and exact
+    /// distinct re-checks into one `unnest([...]) ... GROUP BY` with at most
+    /// one entry per column and no CTE materialisation.
+    ///
+    /// Returns `(sql, has_distinct)` where `has_distinct` is `true` when the
+    /// query emits `(c, k, n, d)` with a two-level streaming `GROUP BY` to
+    /// count distinct string keys, and `false` when it emits `(c, k, n)` in a
+    /// single `GROUP BY`.
+    fn follow_up_sql(source: &str, asks: &[FollowUpAsk]) -> Option<(String, bool)> {
         if asks.is_empty() {
             return None;
         }
         let src = escape_ident(source);
-        let entries: Vec<String> = asks
-            .iter()
-            .enumerate()
-            .map(|(slot, ask)| {
-                let q = escape_ident(&ask.column);
-                let key = Self::distribution_key(ask);
-                format!("CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}, 'k': {key}}} END")
-            })
-            .collect();
-        Some(format!(
-            "SELECT CAST(u.c AS BIGINT) AS c, CAST(u.k AS DOUBLE) AS k, \
-             CAST(count(*) AS BIGINT) AS n \
-             FROM (SELECT unnest([{}]) AS u FROM \"{src}\") \
-             WHERE u IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2",
-            entries.join(", ")
-        ))
-    }
+        let has_distinct = asks.iter().any(FollowUpAsk::needs_exact_distinct);
+        let mut entries: Vec<String> = Vec::with_capacity(asks.len());
 
-    /// Streaming follow-up pass when exact distinct re-checks are needed,
-    /// either alone or alongside numeric distributions.
-    ///
-    /// Folds both numeric distribution buckets (`c >= 0`, `s = NULL`) and
-    /// low-cardinality non-numeric keys (`c < 0`, `k = 0.0`, `s = key text`)
-    /// into one streaming `unnest([...]) ... GROUP BY 1, 2, 3` over the source
-    /// with no CTE materialisation: grouped state stays bounded by
-    /// `BIN_RESOLUTION` per numeric column and about `EXACT_DISTINCT_CEILING`
-    /// per re-checked column. The outer `GROUP BY 1, 2` counts distinct groups
-    /// for negative slots and sums bucket counts for non-negative slots.
-    fn distributions_and_distinct_sql(
-        source: &str,
-        asks: &[DistributionAsk],
-        rechecks: &[ExactDistinctAsk],
-    ) -> Option<String> {
-        if rechecks.is_empty() {
-            return None;
-        }
-        let src = escape_ident(source);
-        let mut entries: Vec<String> = Vec::with_capacity(asks.len() + rechecks.len());
         for (slot, ask) in asks.iter().enumerate() {
             let q = escape_ident(&ask.column);
-            let key = Self::distribution_key(ask);
-            entries.push(format!(
-                "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}, 's': NULL::VARCHAR}} END"
-            ));
-        }
-        for (idx, ask) in rechecks.iter().enumerate() {
-            let q = escape_ident(&ask.column);
-            let slot = -(idx as i64) - 1;
-            let text = if ask.is_blob {
-                format!("hex(\"{q}\")")
-            } else {
-                format!("CAST(\"{q}\" AS VARCHAR)")
+            let entry = match (&ask.kind, has_distinct) {
+                (FollowUpKind::NumericDistribution { min, max, distinct }, false) => {
+                    let key = Self::distribution_key(&ask.column, *min, *max, *distinct);
+                    format!(
+                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}}} END"
+                    )
+                }
+                (FollowUpKind::NumericDistribution { min, max, distinct }, true) => {
+                    let key = Self::distribution_key(&ask.column, *min, *max, *distinct);
+                    format!(
+                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}, 's': NULL::VARCHAR}} END"
+                    )
+                }
+                (
+                    FollowUpKind::TemporalBins {
+                        min_us,
+                        max_us,
+                        exact_distinct: false,
+                    },
+                    false,
+                ) => {
+                    let us = temporal_us_expr(&ask.column, &ask.type_name);
+                    let key = temporal_bin_key(&ask.column, &ask.type_name, *min_us, *max_us);
+                    format!(
+                        "CASE WHEN {us} IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}}} END"
+                    )
+                }
+                (
+                    FollowUpKind::TemporalBins {
+                        min_us,
+                        max_us,
+                        exact_distinct: false,
+                    },
+                    true,
+                ) => {
+                    let us = temporal_us_expr(&ask.column, &ask.type_name);
+                    let key = temporal_bin_key(&ask.column, &ask.type_name, *min_us, *max_us);
+                    format!(
+                        "CASE WHEN {us} IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}, 's': NULL::VARCHAR}} END"
+                    )
+                }
+                (
+                    FollowUpKind::TemporalBins {
+                        min_us,
+                        max_us,
+                        exact_distinct: true,
+                    },
+                    _,
+                ) => {
+                    let key = temporal_bin_key(&ask.column, &ask.type_name, *min_us, *max_us);
+                    format!(
+                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE \
+                         {{'c': {slot}::BIGINT, 'k': coalesce({key}, -1.0::DOUBLE), 's': CAST(\"{q}\" AS VARCHAR)}} END"
+                    )
+                }
+                (
+                    FollowUpKind::TopValues {
+                        candidates,
+                        exact_distinct: false,
+                    },
+                    false,
+                ) => {
+                    let whens = candidate_when_clauses(candidates, |idx| {
+                        format!("{{'c': {slot}::BIGINT, 'k': {idx}.0::DOUBLE}}")
+                    });
+                    format!(
+                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE CASE CAST(\"{q}\" AS VARCHAR) {whens} ELSE NULL END END"
+                    )
+                }
+                (
+                    FollowUpKind::TopValues {
+                        candidates,
+                        exact_distinct: false,
+                    },
+                    true,
+                ) => {
+                    let whens = candidate_when_clauses(candidates, |idx| {
+                        format!("{{'c': {slot}::BIGINT, 'k': {idx}.0::DOUBLE, 's': NULL::VARCHAR}}")
+                    });
+                    format!(
+                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE CASE CAST(\"{q}\" AS VARCHAR) {whens} ELSE NULL END END"
+                    )
+                }
+                (
+                    FollowUpKind::TopValues {
+                        candidates,
+                        exact_distinct: true,
+                    },
+                    _,
+                ) => {
+                    let whens =
+                        candidate_when_clauses(candidates, |idx| format!("{idx}.0::DOUBLE"));
+                    format!(
+                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE \
+                         {{'c': {slot}::BIGINT, 'k': CASE CAST(\"{q}\" AS VARCHAR) {whens} ELSE -1.0::DOUBLE END, \
+                         's': CAST(\"{q}\" AS VARCHAR)}} END"
+                    )
+                }
+                (FollowUpKind::ExactDistinctOnly { is_blob }, _) => {
+                    let text = if *is_blob {
+                        format!("hex(\"{q}\")")
+                    } else {
+                        format!("CAST(\"{q}\" AS VARCHAR)")
+                    };
+                    format!(
+                        "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE \
+                         {{'c': {slot}::BIGINT, 'k': -1.0::DOUBLE, 's': {text}}} END"
+                    )
+                }
             };
-            entries.push(format!(
-                "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': 0.0::DOUBLE, 's': {text}}} END"
-            ));
+            entries.push(entry);
         }
-        Some(format!(
-            "SELECT c, k, CAST(CASE WHEN c < 0 THEN count(*) ELSE sum(n) END AS BIGINT) AS n \
-             FROM (\
-                 SELECT CAST(u.c AS BIGINT) AS c, CAST(u.k AS DOUBLE) AS k, u.s AS s, count(*) AS n \
+
+        let sql = if has_distinct {
+            format!(
+                "SELECT c, k, CAST(sum(n) AS BIGINT) AS n, CAST(count(*) AS BIGINT) AS d \
+                 FROM (\
+                     SELECT CAST(u.c AS BIGINT) AS c, CAST(u.k AS DOUBLE) AS k, u.s AS s, count(*) AS n \
+                     FROM (SELECT unnest([{}]) AS u FROM \"{src}\") \
+                     WHERE u IS NOT NULL GROUP BY 1, 2, 3\
+                 ) \
+                 GROUP BY 1, 2 ORDER BY 1, 2",
+                entries.join(", ")
+            )
+        } else {
+            format!(
+                "SELECT CAST(u.c AS BIGINT) AS c, CAST(u.k AS DOUBLE) AS k, \
+                 CAST(count(*) AS BIGINT) AS n \
                  FROM (SELECT unnest([{}]) AS u FROM \"{src}\") \
-                 WHERE u IS NOT NULL GROUP BY 1, 2, 3\
-             ) \
-             GROUP BY 1, 2 ORDER BY 1, 2",
-            entries.join(", "),
-        ))
+                 WHERE u IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2",
+                entries.join(", ")
+            )
+        };
+        Some((sql, has_distinct))
     }
 }
 
@@ -375,6 +495,133 @@ impl<'a> Profiler<'a> {
         Ok(arrow.collect())
     }
 
+    /// Re-bin one numeric column of `table` into [`profile::DISPLAY_BINS`]
+    /// equal-width transformed-space buckets (`Log` or `Symlog`), optionally
+    /// filtered by a read-only `where_sql` condition.
+    pub(crate) fn rebin_numeric_column(
+        &self,
+        table: &str,
+        column: &str,
+        where_sql: Option<&str>,
+        scale: RebinScale,
+    ) -> Result<NumericRebin, String> {
+        let where_clause = match where_sql.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(cond) => {
+                crate::gate_condition(cond).map_err(|e| e.to_string())?;
+                format!(" WHERE ({cond}\n)")
+            }
+            None => String::new(),
+        };
+        let src = escape_ident(table);
+        let q = escape_ident(column);
+        let bins_count = profile::DISPLAY_BINS;
+        let last = bins_count - 1;
+        let (transform_expr, positive_guard, excluded_sql) = match scale {
+            RebinScale::Log => (
+                "ln(v)",
+                " AND v > 0",
+                "SELECT CAST(count(*) FILTER (WHERE v IS NOT NULL AND isfinite(v) AND v <= 0) AS BIGINT) AS excluded FROM base",
+            ),
+            RebinScale::Symlog => (
+                "CASE WHEN v = 0 THEN 0.0 ELSE sign(v) * ln(1.0 + abs(v)) END",
+                "",
+                "SELECT CAST(0 AS BIGINT) AS excluded",
+            ),
+        };
+        let sql = format!(
+            "WITH base AS (\
+                 SELECT CAST(\"{q}\" AS DOUBLE) AS v FROM \"{src}\"{where_clause}\
+             ), valid AS (\
+                 SELECT CAST({transform_expr} AS DOUBLE) AS t FROM base \
+                 WHERE v IS NOT NULL AND isfinite(v){positive_guard}\
+             ), bounds AS (\
+                 SELECT CAST(min(t) AS DOUBLE) AS t_min, \
+                        CAST(max(t) AS DOUBLE) AS t_max, \
+                        CAST(count(*) AS BIGINT) AS included \
+                 FROM valid\
+             ), excluded AS ({excluded_sql}), binned AS (\
+                 SELECT CAST(coalesce(least(greatest(\
+                     floor((valid.t - bounds.t_min) / nullif(bounds.t_max - bounds.t_min, 0.0) * {bins_count}), \
+                     0), {last}), 0) AS BIGINT) AS b, \
+                 CAST(count(*) AS BIGINT) AS n \
+                 FROM valid, bounds GROUP BY 1\
+             ) \
+             SELECT bounds.t_min, bounds.t_max, bounds.included, excluded.excluded, binned.b, binned.n \
+             FROM bounds CROSS JOIN excluded LEFT JOIN binned ON true ORDER BY binned.b"
+        );
+        let batches = self.query(&sql).map_err(|e| e.to_string())?;
+
+        use duckdb::arrow::array::{Array, Float64Array, Int64Array};
+        let mut t_min: Option<f64> = None;
+        let mut t_max: Option<f64> = None;
+        let mut included: u64 = 0;
+        let mut excluded_non_positive: u64 = 0;
+        let mut bins = [0u64; profile::DISPLAY_BINS];
+
+        for batch in &batches {
+            if batch.num_rows() == 0 {
+                continue;
+            }
+            let min_col = batch.column(0).as_any().downcast_ref::<Float64Array>();
+            let max_col = batch.column(1).as_any().downcast_ref::<Float64Array>();
+            let inc_col = batch.column(2).as_any().downcast_ref::<Int64Array>();
+            let exc_col = batch.column(3).as_any().downcast_ref::<Int64Array>();
+            let bin_col = batch.column(4).as_any().downcast_ref::<Int64Array>();
+            let cnt_col = batch.column(5).as_any().downcast_ref::<Int64Array>();
+            if t_min.is_none() {
+                if let Some(a) = min_col.filter(|a| !a.is_null(0)) {
+                    t_min = Some(a.value(0));
+                }
+                if let Some(a) = max_col.filter(|a| !a.is_null(0)) {
+                    t_max = Some(a.value(0));
+                }
+                if let Some(a) = inc_col.filter(|a| !a.is_null(0)) {
+                    included = a.value(0).max(0) as u64;
+                }
+                if let Some(a) = exc_col.filter(|a| !a.is_null(0)) {
+                    excluded_non_positive = a.value(0).max(0) as u64;
+                }
+            }
+            if let (Some(bin_col), Some(cnt_col)) = (bin_col, cnt_col) {
+                for row in 0..batch.num_rows() {
+                    if bin_col.is_null(row) || cnt_col.is_null(row) {
+                        continue;
+                    }
+                    let Ok(at) = usize::try_from(bin_col.value(row)) else {
+                        continue;
+                    };
+                    if let Some(slot) = bins.get_mut(at) {
+                        *slot = slot.saturating_add(cnt_col.value(row).max(0) as u64);
+                    }
+                }
+            }
+        }
+
+        let (t_min, t_max, edges) = match (included > 0, t_min, t_max) {
+            (true, Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() => {
+                let mut edges = [0.0f64; profile::DISPLAY_BINS + 1];
+                let span = hi - lo;
+                for (i, edge) in edges.iter_mut().enumerate() {
+                    #[allow(clippy::cast_precision_loss)]
+                    let frac = i as f64 / profile::DISPLAY_BINS as f64;
+                    *edge = scale.inverse(lo + span * frac);
+                }
+                (lo, hi, edges)
+            }
+            _ => (0.0, 0.0, [0.0f64; profile::DISPLAY_BINS + 1]),
+        };
+
+        Ok(NumericRebin {
+            scale,
+            edges,
+            bins,
+            included,
+            excluded_non_positive,
+            t_min,
+            t_max,
+        })
+    }
+
     /// The profiles of the columns of `name`, in DESCRIBE order: the pass
     /// [`Session::profile_sources`] runs for one source.
     pub(crate) fn profile_table(&self, name: &str) -> ProfileOutcome {
@@ -382,46 +629,79 @@ impl<'a> Profiler<'a> {
             Ok(c) => c,
             Err(e) => return ProfileOutcome::Failed(e),
         };
-        match self.profile_described(name, &columns, &[]) {
+        let has_user_rowid = columns
+            .iter()
+            .any(|(column, _)| column.eq_ignore_ascii_case("rowid"));
+        match self.profile_described(name, &columns, &columns, &[], has_user_rowid) {
             Ok((outcome, _)) => outcome,
             Err(e) => ProfileOutcome::Failed(e),
         }
     }
 
-    /// The aggregate pass over `columns` of `name` with `extra` riding it, then the
-    /// distributions.
+    /// Split `items` into balanced chunks of at most `max_per_chunk` elements
+    /// so wide tables avoid a narrow trailing chunk (for example 65 columns
+    /// splits 33 + 32 rather than 64 + 1; covered by
+    /// `wide_view_and_narrow_subset_avoid_spurious_reservoir_fallback`).
+    fn balanced_chunks<T>(items: &[T], max_per_chunk: usize) -> Vec<&[T]> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let chunk_count = items.len().div_ceil(max_per_chunk);
+        let base = items.len() / chunk_count;
+        let remainder = items.len() % chunk_count;
+        let mut chunks = Vec::with_capacity(chunk_count);
+        let mut start = 0;
+        for idx in 0..chunk_count {
+            let len = base + usize::from(idx < remainder);
+            chunks.push(&items[start..start + len]);
+            start += len;
+        }
+        chunks
+    }
+
+    /// The aggregate pass over `columns` of `name` with `extra` riding it, then
+    /// the unified follow-up pass for numeric distributions, temporal 24-bin
+    /// histograms, exact top-10 categorical counts, and exact distinct re-checks.
     fn profile_described(
         &self,
         name: &str,
         columns: &[(String, String)],
+        all_columns: &[(String, String)],
         extra: &[String],
+        has_user_rowid: bool,
     ) -> Result<(ProfileOutcome, Vec<Option<String>>), String> {
         // Bound per-statement column count so very wide tables avoid recursive
         // SQL parser/binder stack pressure in DuckDB while small tables still
-        // execute as one aggregate pass and one distribution pass.
+        // execute as one aggregate pass and one follow-up pass.
         const PROFILE_CHUNK_COLUMNS: usize = 64;
-        let (mut outcome, extras) = if columns.len() <= PROFILE_CHUNK_COLUMNS {
-            self.aggregate_source(name, columns, extra)?
+        let (mut outcome, extras, aux) = if columns.len() <= PROFILE_CHUNK_COLUMNS {
+            let pass = self.aggregate_source(name, columns, all_columns, extra, has_user_rowid)?;
+            (pass.outcome, pass.extras, pass.aux)
         } else {
             let mut combined = Vec::with_capacity(columns.len());
+            let mut combined_aux = Vec::with_capacity(columns.len());
             let mut row_count = 0;
             let mut extras_out = Vec::new();
-            for (chunk_idx, chunk) in columns.chunks(PROFILE_CHUNK_COLUMNS).enumerate() {
+            for (chunk_idx, chunk) in Self::balanced_chunks(columns, PROFILE_CHUNK_COLUMNS)
+                .into_iter()
+                .enumerate()
+            {
                 let chunk_extra = if chunk_idx == 0 { extra } else { &[] };
-                let (chunk_outcome, chunk_extras) =
-                    self.aggregate_source(name, chunk, chunk_extra)?;
-                match chunk_outcome {
+                let pass =
+                    self.aggregate_source(name, chunk, all_columns, chunk_extra, has_user_rowid)?;
+                match pass.outcome {
                     ProfileOutcome::Profiled {
                         row_count: rc,
                         columns: cols,
                     } => {
                         if chunk_idx == 0 {
                             row_count = rc;
-                            extras_out = chunk_extras;
+                            extras_out = pass.extras;
                         }
                         combined.extend(cols);
+                        combined_aux.extend(pass.aux);
                     }
-                    other => return Ok((other, chunk_extras)),
+                    other => return Ok((other, pass.extras)),
                 }
             }
             (
@@ -430,54 +710,64 @@ impl<'a> Profiler<'a> {
                     columns: combined,
                 },
                 extras_out,
+                combined_aux,
             )
         };
-        // The follow-up pass: numeric distributions (whose shape depends on
-        // the exact distinct count from the aggregate above) and exact
-        // `count(DISTINCT)` re-checks for low-cardinality non-numeric columns
-        // whose estimate sits at or below `EXACT_DISTINCT_CEILING`. Packed
-        // together into one statement per chunk so a table of <= 64 columns
-        // still reads the source once in this pass.
-        if let ProfileOutcome::Profiled { columns, .. } = &mut outcome {
-            let asks = distribution_asks(columns);
-            let rechecks = exact_distinct_asks(columns);
-            let mut ask_pos = 0usize;
-            let mut recheck_pos = 0usize;
-            while ask_pos < asks.len() || recheck_pos < rechecks.len() {
-                let ask_end = (ask_pos + PROFILE_CHUNK_COLUMNS).min(asks.len());
-                let ask_chunk = &asks[ask_pos..ask_end];
-                let room = PROFILE_CHUNK_COLUMNS - ask_chunk.len();
-                let recheck_end = (recheck_pos + room).min(rechecks.len());
-                let recheck_chunk = &rechecks[recheck_pos..recheck_end];
-                ask_pos = ask_end;
-                recheck_pos = recheck_end;
-
-                if recheck_chunk.is_empty() {
-                    if let Some(sql) = Session::distributions_sql(name, ask_chunk) {
-                        let batches = self.query(&sql).map_err(|e| e.to_string())?;
-                        for (ask, counted) in ask_chunk
-                            .iter()
-                            .zip(read_distributions(&batches, ask_chunk))
-                        {
-                            if let Some(moments) = columns[ask.at].moments.as_mut() {
-                                moments.distribution = counted;
+        // The follow-up pass: at most one entry per column covering numeric
+        // distributions, temporal 24-bin histograms, Pass-3 exact counts for
+        // Pass-2 top-10 categorical candidates, and exact distinct re-checks
+        // for low-cardinality non-numeric columns. Packed into one streaming
+        // statement per 64-column chunk so any <= 64-column table stays within
+        // `SCANS_PER_SOURCE = 3`.
+        if let ProfileOutcome::Profiled { row_count, columns } = &mut outcome {
+            let follow_ups = follow_up_asks(columns, &aux);
+            for chunk in follow_ups.chunks(PROFILE_CHUNK_COLUMNS) {
+                let Some((sql, has_distinct)) = Session::follow_up_sql(name, chunk) else {
+                    continue;
+                };
+                let batches = self.query(&sql).map_err(|e| e.to_string())?;
+                let results = read_follow_up(&batches, chunk, has_distinct);
+                for (ask, result) in chunk.iter().zip(results) {
+                    let col = &mut columns[ask.at];
+                    match result {
+                        FollowUpResult::Numeric(dist) => {
+                            if let Some(moments) = col.moments.as_mut() {
+                                moments.distribution = dist;
                             }
                         }
-                    }
-                } else if let Some(sql) =
-                    Session::distributions_and_distinct_sql(name, ask_chunk, recheck_chunk)
-                {
-                    let batches = self.query(&sql).map_err(|e| e.to_string())?;
-                    let (distributions, exact_counts) =
-                        read_distributions_and_distinct(&batches, ask_chunk, recheck_chunk);
-                    for (ask, counted) in ask_chunk.iter().zip(distributions) {
-                        if let Some(moments) = columns[ask.at].moments.as_mut() {
-                            moments.distribution = counted;
+                        FollowUpResult::Temporal {
+                            distribution,
+                            exact_distinct,
+                        } => {
+                            if let Some(temporal) = col.temporal.as_mut() {
+                                temporal.distribution = Some(distribution);
+                            }
+                            if let Some(exact) = exact_distinct {
+                                col.distinct = exact.min(col.non_null).min(*row_count);
+                                col.distinct_approximate = false;
+                            }
                         }
-                    }
-                    for (ask, exact) in recheck_chunk.iter().zip(exact_counts) {
-                        if let Some(count) = exact {
-                            columns[ask.at].distinct = count;
+                        FollowUpResult::TopValues {
+                            mut top_values,
+                            exact_distinct,
+                        } => {
+                            top_values.retain(|tv| tv.count > 0);
+                            top_values.sort_by(|a, b| {
+                                b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value))
+                            });
+                            top_values.truncate(10);
+                            col.top = top_values.first().map(|tv| tv.value.clone());
+                            col.top_values = top_values;
+                            if let Some(exact) = exact_distinct {
+                                col.distinct = exact.min(col.non_null).min(*row_count);
+                                col.distinct_approximate = false;
+                            }
+                        }
+                        FollowUpResult::ExactDistinct(exact_distinct) => {
+                            if let Some(exact) = exact_distinct {
+                                col.distinct = exact.min(col.non_null).min(*row_count);
+                                col.distinct_approximate = false;
+                            }
                         }
                     }
                 }
@@ -526,8 +816,10 @@ impl<'a> Profiler<'a> {
         &self,
         name: &str,
         columns: &[(String, String)],
+        all_columns: &[(String, String)],
         extra: &[String],
-    ) -> Result<(ProfileOutcome, Vec<Option<String>>), String> {
+        has_user_rowid: bool,
+    ) -> Result<AggregatePass, String> {
         let mut selects: Vec<String> = vec!["CAST(count(*) AS BIGINT)".to_string()];
         // Per column: whether it contributed min/max cells, and what the type
         // source asked for. Both drive the read back below, which walks the
@@ -581,27 +873,30 @@ impl<'a> Profiler<'a> {
             }
             momented.push(m);
             // A date has bounds but no mean, so its receipt is the values the
-            // quantiles land on, one VARCHAR cell holding all five, joined by `|`.
+            // quantiles land on, one VARCHAR cell holding all five, joined by
+            // `|`, plus finite epoch-microsecond min/max for Pass-3 bucketing.
             let d = g && !m;
             if d {
                 selects.push(format!(
                     "array_to_string(CAST(quantile_disc(\"{q}\", [0.05, 0.25, 0.5, 0.75, 0.95]) AS VARCHAR[]), '|')"
                 ));
+                let us = temporal_us_expr(col, ty);
+                selects.push(format!("CAST(min({us}) AS BIGINT)"));
+                selects.push(format!("CAST(max({us}) AS BIGINT)"));
             }
             dated.push(d);
-            // The most frequent value, by `approx_top_k` rather than `mode` or a
-            // count per value: both of those hold the column's distinct values
-            // in memory, and this holds a bounded few. Asking for ten and
-            // keeping the first makes DuckDB track thirty candidates, so a
-            // value over about a thirtieth of the rows is kept; asking for one
-            // tracks three, which only holds a value over a third of them.
+            // Candidate top-10 frequent values, by `approx_top_k` rather than
+            // `mode` or a full per-value count: bounded memory however many
+            // distinct values the column has. Returning the full `VARCHAR[]`
+            // list (read directly as an Arrow `ListArray`) preserves special
+            // characters losslessly; Pass 3 counts each candidate exactly.
             let t = profile::is_top_type(ty);
             if t {
-                selects.push(format!("CAST(approx_top_k(\"{q}\", 10)[1] AS VARCHAR)"));
+                selects.push(format!("CAST(approx_top_k(\"{q}\", 10) AS VARCHAR[])"));
             }
             topped.push(t);
-            // One value from the column, for the column list to show in place
-            // of its sparkline. `any_value` keeps the first non-null value the
+            // One value from the column, for the Columns tab to show in place
+            // of a row's picture. `any_value` keeps the first non-null value the
             // scan reaches, one value of state whatever the column holds. It
             // is asked of the types the bounds and the most frequent value
             // are, which are the ones whose text cast cannot fail: a BLOB
@@ -612,10 +907,9 @@ impl<'a> Profiler<'a> {
             }
             sampled.push(e);
             // The semantic pass rides HERE, in the aggregate that is already
-            // being issued, rather than in a second scan beside it: FineType's
-            // `finetype_profile` is a true DuckDB aggregate, so one extra term per
-            // column costs one extra accumulator on the same pass over the
-            // same rows.
+            // being issued, rather than in a second scan beside it: the type
+            // source's aggregate expression collects a deterministic sample or
+            // verdict on the same single pass over the rows.
             // A label already settled is not asked again, so no typing term
             // is issued for its column.
             let given = self
@@ -639,11 +933,78 @@ impl<'a> Profiler<'a> {
             });
         }
         selects.extend(extra.iter().map(|e| format!("CAST(({e}) AS VARCHAR)")));
-        let sql = format!(
-            "SELECT {} FROM \"{}\"",
-            selects.join(", "),
-            escape_ident(name)
-        );
+        let needs_sample_key = self.type_source.is_some_and(TypeSource::needs_sample_key)
+            && typed.iter().any(Result::is_ok);
+        let source_ident = escape_ident(name);
+        let (from_clause, row_position_keyed) = if needs_sample_key {
+            let chunk_hash_from = || {
+                // Full-table chunks of wide sources are balanced to 32..=64
+                // columns so each chunk hashes only its own columns and keeps
+                // Parquet column pruning intact. Narrow subset requests
+                // (`profile_columns_with` on fewer than 32 columns) pad with
+                // leading columns from `all_columns` up to 64 columns in
+                // DESCRIBE order so a single low-cardinality requested column
+                // does not collapse keys across distinct rows.
+                const HASH_COLUMN_CAP: usize = 64;
+                const NARROW_SUBSET_THRESHOLD: usize = HASH_COLUMN_CAP / 2;
+                let hash_cols: Vec<&str> = if columns.len() < NARROW_SUBSET_THRESHOLD
+                    && all_columns.len() > columns.len()
+                {
+                    let mut extra_budget = HASH_COLUMN_CAP.saturating_sub(columns.len());
+                    all_columns
+                        .iter()
+                        .filter_map(|(col, _)| {
+                            if columns.iter().any(|(c, _)| c == col) {
+                                Some(col.as_str())
+                            } else if extra_budget > 0 {
+                                extra_budget -= 1;
+                                Some(col.as_str())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    columns.iter().map(|(c, _)| c.as_str()).collect()
+                };
+                (
+                    format!(
+                        "(SELECT *, {} FROM \"{source_ident}\")",
+                        crate::semantic::sample_row_hash_key_sql(&hash_cols)
+                    ),
+                    false,
+                )
+            };
+            if !has_user_rowid {
+                if let Some(backing) = self.session.and_then(|s| s.plain_materialised_table(name)) {
+                    let backing_ident = escape_ident(&backing);
+                    (
+                        format!(
+                            "(SELECT *, {} FROM \"{backing_ident}\")",
+                            crate::semantic::sample_rowid_key_sql()
+                        ),
+                        true,
+                    )
+                } else if is_base_table(self.conn, name) {
+                    (
+                        format!(
+                            "(SELECT *, {} FROM \"{source_ident}\")",
+                            crate::semantic::sample_rowid_key_sql()
+                        ),
+                        true,
+                    )
+                } else {
+                    chunk_hash_from()
+                }
+            } else {
+                // A user column named `rowid` hides DuckDB's `rowid`
+                // pseudocolumn, so fall back to hashing this chunk's columns.
+                chunk_hash_from()
+            }
+        } else {
+            (format!("\"{source_ident}\""), false)
+        };
+        let sql = format!("SELECT {} FROM {from_clause}", selects.join(", "));
         let batches = self.query(&sql).map_err(|e| e.to_string())?;
         let batch = batches
             .into_iter()
@@ -652,6 +1013,7 @@ impl<'a> Profiler<'a> {
 
         let row_count = profile::read_count(&batch, 0);
         let mut out = Vec::with_capacity(columns.len());
+        let mut aux = Vec::with_capacity(columns.len());
         let mut idx = 1usize;
         for (((((((col, ty), &g), &m), &d), &t), &e), asked) in columns
             .iter()
@@ -664,15 +1026,18 @@ impl<'a> Profiler<'a> {
         {
             let non_null = profile::read_count(&batch, idx);
             idx += 1;
+            let distinct_cap = non_null.min(row_count);
+            let mut distinct_approximate = false;
             let mut distinct = if m {
                 0
             } else {
                 let est = profile::read_count(&batch, idx);
                 idx += 1;
                 if non_null <= 1 {
-                    non_null
+                    distinct_cap
                 } else {
-                    est
+                    distinct_approximate = true;
+                    est.min(distinct_cap)
                 }
             };
             let (min, max) = if g {
@@ -693,8 +1058,9 @@ impl<'a> Profiler<'a> {
                 let (p5, lower_quartile, median, upper_quartile, p95) =
                     (at(0), at(1), at(2), at(3), at(4));
                 let sd = profile::read_double(&batch, idx + 2);
-                let exact_distinct = profile::read_count(&batch, idx + 3);
+                let exact_distinct = profile::read_count(&batch, idx + 3).min(distinct_cap);
                 distinct = exact_distinct;
+                distinct_approximate = false;
                 let lo = profile::read_double(&batch, idx + 4);
                 let hi = profile::read_double(&batch, idx + 5);
                 // Skewness over only the finite values, and never a
@@ -727,29 +1093,75 @@ impl<'a> Profiler<'a> {
             } else {
                 None
             };
+            let mut temporal_us_bounds: Option<(i64, i64)> = None;
             let temporal = if d {
                 let cell = profile::read_text(&batch, idx);
-                idx += 1;
+                let min_us = profile::read_i64(&batch, idx + 1);
+                let max_us = profile::read_i64(&batch, idx + 2);
+                idx += 3;
+                let us_bounds = match (min_us, max_us) {
+                    (Some(lo), Some(hi)) => Some((lo, hi)),
+                    _ => None,
+                };
                 let parts: Vec<&str> = cell.as_deref().unwrap_or("").split('|').collect();
                 match parts[..] {
-                    [p5, p25, median, p75, p95] => Some(profile::TemporalQuantiles {
-                        p5: p5.to_string(),
-                        p25: p25.to_string(),
-                        median: median.to_string(),
-                        p75: p75.to_string(),
-                        p95: p95.to_string(),
-                    }),
+                    [p5, p25, median, p75, p95] => {
+                        // A constant finite temporal column (min_us == max_us and
+                        // identical rendered min/max) already has its exact
+                        // 24-bin distribution and exact distinct count of 1.
+                        let constant_dist = match us_bounds {
+                            Some((lo, hi))
+                                if lo == hi && non_null > 0 && min.is_some() && min == max =>
+                            {
+                                distinct = 1;
+                                distinct_approximate = false;
+                                let mut bins = [0u64; profile::DISPLAY_BINS];
+                                bins[0] = non_null;
+                                Some(TemporalDistribution {
+                                    min_us: lo,
+                                    max_us: hi,
+                                    bins,
+                                })
+                            }
+                            other => {
+                                temporal_us_bounds = other;
+                                None
+                            }
+                        };
+                        Some(profile::TemporalQuantiles {
+                            p5: p5.to_string(),
+                            p25: p25.to_string(),
+                            median: median.to_string(),
+                            p75: p75.to_string(),
+                            p95: p95.to_string(),
+                            distribution: constant_dist,
+                        })
+                    }
                     _ => None,
                 }
             } else {
                 None
             };
-            let top = if t {
-                let cell = profile::read_text(&batch, idx);
+            let (top, top_values, top_candidates) = if t {
+                let candidates = profile::read_text_list(&batch, idx);
                 idx += 1;
-                cell
+                if non_null == 0 {
+                    (None, Vec::new(), Vec::new())
+                } else if non_null == 1 {
+                    match candidates.into_iter().next() {
+                        Some(value) => (
+                            Some(value.clone()),
+                            vec![TopValue { value, count: 1 }],
+                            Vec::new(),
+                        ),
+                        None => (None, Vec::new(), Vec::new()),
+                    }
+                } else {
+                    let top = candidates.first().cloned();
+                    (top, Vec::new(), candidates)
+                }
             } else {
-                None
+                (None, Vec::new(), Vec::new())
             };
             let example = if e {
                 let cell = profile::read_text(&batch, idx);
@@ -764,7 +1176,18 @@ impl<'a> Profiler<'a> {
                 (Ok(()), Some(src)) => {
                     let cell = batch.column(idx).clone();
                     idx += 1;
-                    src.read_and_check(self.conn, name, col, cell.as_ref(), 0)
+                    src.read_and_check_with_context(
+                        self.conn,
+                        name,
+                        col,
+                        ty,
+                        cell.as_ref(),
+                        0,
+                        TypingContext {
+                            row_position_keyed,
+                            distinct_estimate: distinct,
+                        },
+                    )
                 }
             };
             out.push(ColumnProfile {
@@ -773,204 +1196,371 @@ impl<'a> Profiler<'a> {
                 non_null,
                 nulls: row_count.saturating_sub(non_null),
                 distinct,
+                distinct_approximate,
                 min,
                 max,
                 semantic,
                 moments,
                 temporal,
                 top,
+                top_values,
                 example,
+            });
+            aux.push(PassTwoAux {
+                top_candidates,
+                temporal_us_bounds,
             });
         }
         let extras = (idx..idx + extra.len())
             .map(|at| profile::read_text(&batch, at))
             .collect();
-        Ok((
-            ProfileOutcome::Profiled {
+        Ok(AggregatePass {
+            outcome: ProfileOutcome::Profiled {
                 row_count,
                 columns: out,
             },
             extras,
-        ))
+            aux,
+        })
     }
 }
 
-/// One numeric column the distribution pass counts, and everything the
-/// aggregate pass already learned that deciding its shape needs.
+/// Whether `name` resolves unambiguously to a non-internal base table (which
+/// exposes DuckDB's built-in `rowid` column) rather than a view.
+fn is_base_table(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM duckdb_views() WHERE view_name = ? AND NOT internal) \
+         AND EXISTS (SELECT 1 FROM duckdb_tables() WHERE table_name = ? AND NOT internal)",
+        duckdb::params![name, name],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
+}
+
+/// Output of the Pass-2 aggregate scan over one chunk of columns.
+struct AggregatePass {
+    outcome: ProfileOutcome,
+    extras: Vec<Option<String>>,
+    aux: Vec<PassTwoAux>,
+}
+
+/// Per-column Pass-2 metadata consumed by Pass 3 and discarded once profiling
+/// finishes.
+struct PassTwoAux {
+    /// Deduplicated Pass-2 `approx_top_k("col", 10)` candidates awaiting exact
+    /// Pass-3 counts.
+    top_candidates: Vec<String>,
+    /// Finite epoch-microsecond `(min_us, max_us)` bounds for a temporal column
+    /// needing Pass-3 24-bin bucketing.
+    temporal_us_bounds: Option<(i64, i64)>,
+}
+
+/// Encode `s` as a DuckDB SQL string expression matching `s` byte-for-byte.
 ///
-/// Gathered before the statement is written because the statement covers every
-/// counted column at once: the pass has to know which columns it is asking
-/// about, and in what order, before it can read the one answer back apart.
-struct DistributionAsk {
+/// DuckDB uses standard conforming strings (backslashes stay literal inside
+/// `'...'`), so doubling `'` handles every character except interior NUL
+/// bytes, which are reconstructed with `chr(0)` so SQL preparation succeeds.
+fn sql_string_literal(s: &str) -> String {
+    if !s.contains('\0') {
+        return format!("'{}'", s.replace('\'', "''"));
+    }
+    let parts: Vec<String> = s
+        .split('\0')
+        .map(|part| format!("'{}'", part.replace('\'', "''")))
+        .collect();
+    format!("concat({})", parts.join(", chr(0), "))
+}
+
+/// Build `WHEN <literal> THEN <then_expr(idx)>` clauses for a list of
+/// deduplicated Pass-2 candidate strings.
+fn candidate_when_clauses(candidates: &[String], then_expr: impl Fn(usize) -> String) -> String {
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(idx, cand)| format!("WHEN {} THEN {}", sql_string_literal(cand), then_expr(idx)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// DuckDB SQL expression yielding signed BIGINT microseconds for a temporal
+/// column, returning `NULL` for SQL `NULL`, infinite dates/timestamps, or
+/// extreme dates outside `i64` microsecond range.
+fn temporal_us_expr(col: &str, duckdb_type: &str) -> String {
+    let q = escape_ident(col);
+    let upper = duckdb_type.trim().to_ascii_uppercase();
+    let base = upper.split('(').next().unwrap_or(&upper).trim();
+    if base.starts_with("TIME") && !base.starts_with("TIMESTAMP") {
+        format!("date_diff('microsecond', TIME '00:00:00', CAST(\"{q}\" AS TIME))")
+    } else {
+        format!("CASE WHEN isfinite(\"{q}\") THEN try(epoch_us(\"{q}\")) END")
+    }
+}
+
+/// DuckDB SQL expression mapping a temporal column's finite microsecond value
+/// into `0.0..=23.0` (`DISPLAY_BINS` equal-width buckets) using exact 128-bit
+/// `HUGEINT` integer division (`//`) so large epoch timestamps lose no
+/// precision.
+fn temporal_bin_key(col: &str, duckdb_type: &str, min_us: i64, max_us: i64) -> String {
+    let us = temporal_us_expr(col, duckdb_type);
+    let span = i128::from(max_us) - i128::from(min_us);
+    if span <= 0 {
+        format!("CASE WHEN {us} IS NULL THEN NULL ELSE 0.0::DOUBLE END")
+    } else {
+        let bins = profile::DISPLAY_BINS;
+        let last = bins - 1;
+        format!(
+            "CASE WHEN {us} IS NULL THEN NULL ELSE CAST(least(greatest(\
+             ((CAST({us} AS HUGEINT) - CAST({min_us} AS HUGEINT)) * {bins}) // CAST({span} AS HUGEINT), \
+             0), {last}) AS DOUBLE) END"
+        )
+    }
+}
+
+/// One column's unified Pass-3 work item. Each profiled column emits at most
+/// one `FollowUpAsk`, keeping Pass 3 within one statement per 64-column chunk
+/// (`wide_empty_and_all_null_tables_profile_cleanly`).
+struct FollowUpAsk {
     /// Where the column sits in [`ProfileOutcome::Profiled`]'s `columns`.
     at: usize,
     /// The column's name, unquoted.
     column: String,
-    /// [`ColumnMoments::min`], the bottom of the range buckets span.
-    min: f64,
-    /// [`ColumnMoments::max`], the top of it.
-    max: f64,
-    /// [`ColumnMoments::distinct`] — the EXACT count, which is what chooses
-    /// between one bar per value and [`profile::BIN_RESOLUTION`] buckets.
-    distinct: u64,
+    /// The column's DuckDB type name.
+    type_name: String,
+    /// What Pass 3 computes for this column.
+    kind: FollowUpKind,
 }
 
-/// The numeric columns of a profiled source that have a distribution to count,
-/// in profile order.
-///
-/// A column with no moments has no distribution defined over it. A column
-/// whose bounds are not finite has no range to lay buckets across, and keeps
-/// the empty distribution the aggregate pass gave it — the same two exclusions
-/// the per-column statement made, in one place instead of at the call site.
-fn distribution_asks(columns: &[ColumnProfile]) -> Vec<DistributionAsk> {
+impl FollowUpAsk {
+    fn needs_exact_distinct(&self) -> bool {
+        matches!(
+            self.kind,
+            FollowUpKind::TemporalBins {
+                exact_distinct: true,
+                ..
+            } | FollowUpKind::TopValues {
+                exact_distinct: true,
+                ..
+            } | FollowUpKind::ExactDistinctOnly { .. }
+        )
+    }
+}
+
+/// What Pass 3 computes for a single column inside the unified `unnest` scan.
+enum FollowUpKind {
+    /// Numeric distribution (per-value counts up to `VALUE_BAR_LIMIT`, else
+    /// `BIN_RESOLUTION` equal-width buckets).
+    NumericDistribution { min: f64, max: f64, distinct: u64 },
+    /// Temporal 24-bin histogram across `[min_us, max_us]`, optionally paired
+    /// with an exact distinct re-check on the same entry.
+    TemporalBins {
+        min_us: i64,
+        max_us: i64,
+        exact_distinct: bool,
+    },
+    /// Exact counts for up to 10 Pass-2 candidate strings, optionally paired
+    /// with an exact distinct re-check on the same entry.
+    TopValues {
+        candidates: Vec<String>,
+        exact_distinct: bool,
+    },
+    /// Exact distinct re-check alone (such as BLOB/nested types or an
+    /// all-infinite temporal column at or below `EXACT_DISTINCT_CEILING`).
+    ExactDistinctOnly { is_blob: bool },
+}
+
+/// Decoded Pass-3 result corresponding positionally to one [`FollowUpAsk`].
+enum FollowUpResult {
+    Numeric(Distribution),
+    Temporal {
+        distribution: TemporalDistribution,
+        exact_distinct: Option<u64>,
+    },
+    TopValues {
+        top_values: Vec<TopValue>,
+        exact_distinct: Option<u64>,
+    },
+    ExactDistinct(Option<u64>),
+}
+
+/// Gather at most one [`FollowUpAsk`] per column in profile order.
+fn follow_up_asks(columns: &[ColumnProfile], aux: &[PassTwoAux]) -> Vec<FollowUpAsk> {
     columns
         .iter()
+        .zip(aux.iter())
         .enumerate()
-        .filter_map(|(at, column)| {
-            let moments = column.moments.as_ref()?;
-            (moments.min.is_finite() && moments.max.is_finite()).then(|| DistributionAsk {
+        .filter_map(|(at, (column, extra))| {
+            let kind = if let Some(moments) = column.moments.as_ref() {
+                (moments.min.is_finite() && moments.max.is_finite()).then_some(
+                    FollowUpKind::NumericDistribution {
+                        min: moments.min,
+                        max: moments.max,
+                        distinct: moments.distinct,
+                    },
+                )?
+            } else {
+                let exact_distinct = column.distinct_approximate
+                    && column.non_null > 1
+                    && column.distinct <= profile::EXACT_DISTINCT_CEILING;
+                if let Some((min_us, max_us)) = extra.temporal_us_bounds {
+                    FollowUpKind::TemporalBins {
+                        min_us,
+                        max_us,
+                        exact_distinct,
+                    }
+                } else if !extra.top_candidates.is_empty() {
+                    FollowUpKind::TopValues {
+                        candidates: extra.top_candidates.clone(),
+                        exact_distinct,
+                    }
+                } else if exact_distinct {
+                    let upper = column.type_name.trim().to_ascii_uppercase();
+                    let base = upper.split('(').next().unwrap_or(&upper).trim();
+                    FollowUpKind::ExactDistinctOnly {
+                        is_blob: matches!(base, "BLOB" | "BYTEA"),
+                    }
+                } else {
+                    return None;
+                }
+            };
+            Some(FollowUpAsk {
                 at,
                 column: column.name.clone(),
-                min: moments.min,
-                max: moments.max,
-                distinct: moments.distinct,
+                type_name: column.type_name.clone(),
+                kind,
             })
         })
         .collect()
 }
 
-/// One non-numeric column whose approximate distinct count fell at or below
-/// [`profile::EXACT_DISTINCT_CEILING`] and is re-checked with an exact distinct
-/// count in the follow-up pass.
-struct ExactDistinctAsk {
-    /// Where the column sits in [`ProfileOutcome::Profiled`]'s `columns`.
-    at: usize,
-    /// The column's name, unquoted.
-    column: String,
-    /// Binary columns encode via `hex(...)` so non-UTF-8 bytes stay lossless.
-    is_blob: bool,
-}
-
-/// Non-numeric columns with more than one non-null row whose initial
-/// `approx_count_distinct` estimate is at or below
-/// [`profile::EXACT_DISTINCT_CEILING`], in profile order.
-fn exact_distinct_asks(columns: &[ColumnProfile]) -> Vec<ExactDistinctAsk> {
-    columns
-        .iter()
-        .enumerate()
-        .filter(|(_, column)| {
-            !profile::is_moment_type(&column.type_name)
-                && column.non_null > 1
-                && column.distinct <= profile::EXACT_DISTINCT_CEILING
-        })
-        .map(|(at, column)| {
-            let upper = column.type_name.trim().to_ascii_uppercase();
-            let base = upper.split('(').next().unwrap_or(&upper).trim();
-            ExactDistinctAsk {
-                at,
-                column: column.name.clone(),
-                is_blob: matches!(base, "BLOB" | "BYTEA"),
-            }
-        })
-        .collect()
-}
-
-/// Read the one `GROUP BY` the distribution pass issued into one
-/// [`Distribution`] per ask, in the order of `asks`.
-///
-/// The statement emits `(column slot, key, count)`, where the slot is the
-/// ask's position in `asks` and the key is whichever of the two shapes that
-/// ask chose — so this reads back the same branch that wrote it, column by
-/// column.
-///
-/// A slot no ask claims is dropped rather than trusted: the statement is
-/// written from this same list, so an out-of-range slot means the statement
-/// and the read have come apart, and inventing a column for it would put
-/// counts on a band that never asked for them.
-fn read_distributions(batches: &[RecordBatch], asks: &[DistributionAsk]) -> Vec<Distribution> {
-    read_distributions_and_distinct(batches, asks, &[]).0
-}
-
-/// Read a combined follow-up pass: non-negative `c` slots feed `asks` and
-/// negative `c` slots (`-1`, `-2`, ...) feed `rechecks`.
-fn read_distributions_and_distinct(
+/// Read the unified Pass-3 result batches back into one [`FollowUpResult`] per
+/// [`FollowUpAsk`], in the order of `asks`.
+fn read_follow_up(
     batches: &[RecordBatch],
-    asks: &[DistributionAsk],
-    rechecks: &[ExactDistinctAsk],
-) -> (Vec<Distribution>, Vec<Option<u64>>) {
-    use duckdb::arrow::array::Array;
+    asks: &[FollowUpAsk],
+    has_distinct: bool,
+) -> Vec<FollowUpResult> {
+    use duckdb::arrow::array::{Array, Float64Array, Int64Array};
 
-    let mut out: Vec<Distribution> = asks
+    let mut out: Vec<FollowUpResult> = asks
         .iter()
-        .map(|ask| {
-            if ask.distinct <= profile::VALUE_BAR_LIMIT {
-                Distribution::Values(Vec::new())
-            } else {
-                Distribution::Bins(vec![0u64; profile::BIN_RESOLUTION])
+        .map(|ask| match &ask.kind {
+            FollowUpKind::NumericDistribution { distinct, .. } => {
+                if *distinct <= profile::VALUE_BAR_LIMIT {
+                    FollowUpResult::Numeric(Distribution::Values(Vec::new()))
+                } else {
+                    FollowUpResult::Numeric(Distribution::Bins(vec![0u64; profile::BIN_RESOLUTION]))
+                }
             }
+            FollowUpKind::TemporalBins { min_us, max_us, .. } => FollowUpResult::Temporal {
+                distribution: TemporalDistribution {
+                    min_us: *min_us,
+                    max_us: *max_us,
+                    bins: [0u64; profile::DISPLAY_BINS],
+                },
+                exact_distinct: None,
+            },
+            FollowUpKind::TopValues { candidates, .. } => FollowUpResult::TopValues {
+                top_values: candidates
+                    .iter()
+                    .map(|value| TopValue {
+                        value: value.clone(),
+                        count: 0,
+                    })
+                    .collect(),
+                exact_distinct: None,
+            },
+            FollowUpKind::ExactDistinctOnly { .. } => FollowUpResult::ExactDistinct(None),
         })
         .collect();
-    let mut exact_counts: Vec<Option<u64>> = vec![None; rechecks.len()];
 
     for batch in batches {
-        let Some(slots) = batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<duckdb::arrow::array::Int64Array>()
-        else {
+        let Some(slots) = batch.column(0).as_any().downcast_ref::<Int64Array>() else {
             continue;
         };
-        let Some(keys) = batch
-            .column(1)
-            .as_any()
-            .downcast_ref::<duckdb::arrow::array::Float64Array>()
-        else {
+        let Some(keys) = batch.column(1).as_any().downcast_ref::<Float64Array>() else {
             continue;
         };
-        let Some(counts) = batch
-            .column(2)
-            .as_any()
-            .downcast_ref::<duckdb::arrow::array::Int64Array>()
-        else {
+        let Some(counts) = batch.column(2).as_any().downcast_ref::<Int64Array>() else {
             continue;
+        };
+        let distincts = if has_distinct {
+            batch.column(3).as_any().downcast_ref::<Int64Array>()
+        } else {
+            None
         };
         for row in 0..batch.num_rows() {
             if slots.is_null(row) || keys.is_null(row) || counts.is_null(row) {
                 continue;
             }
-            let raw_slot = slots.value(row);
+            let Ok(slot) = usize::try_from(slots.value(row)) else {
+                continue;
+            };
+            let Some(ask) = asks.get(slot) else {
+                continue;
+            };
+            let Some(entry) = out.get_mut(slot) else {
+                continue;
+            };
+            let key = keys.value(row);
             let count = counts.value(row).max(0) as u64;
-            if raw_slot < 0 {
-                if let Some(idx) = raw_slot
-                    .checked_add(1)
-                    .and_then(i64::checked_neg)
-                    .and_then(|v| usize::try_from(v).ok())
-                {
-                    if let Some(entry) = exact_counts.get_mut(idx) {
-                        *entry = Some(count);
-                    }
+            let distinct_part = distincts
+                .filter(|d| !d.is_null(row))
+                .map(|d| d.value(row).max(0) as u64);
+
+            match entry {
+                FollowUpResult::Numeric(Distribution::Values(values)) => {
+                    values.push((key, count));
                 }
-                continue;
-            }
-            let Ok(slot) = usize::try_from(raw_slot) else {
-                continue;
-            };
-            let Some(distribution) = out.get_mut(slot) else {
-                continue;
-            };
-            match distribution {
-                Distribution::Values(values) => values.push((keys.value(row), count)),
-                Distribution::Bins(bins) => {
+                FollowUpResult::Numeric(Distribution::Bins(bins)) => {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let at = keys.value(row).max(0.0) as usize;
+                    let at = key.max(0.0) as usize;
                     if let Some(bin) = bins.get_mut(at) {
                         *bin = bin.saturating_add(count);
+                    }
+                }
+                FollowUpResult::Temporal {
+                    distribution,
+                    exact_distinct,
+                } => {
+                    if key >= 0.0 {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let at = key as usize;
+                        if let Some(bin) = distribution.bins.get_mut(at) {
+                            *bin = bin.saturating_add(count);
+                        }
+                    }
+                    if ask.needs_exact_distinct() {
+                        if let Some(d) = distinct_part {
+                            *exact_distinct = Some(exact_distinct.unwrap_or(0).saturating_add(d));
+                        }
+                    }
+                }
+                FollowUpResult::TopValues {
+                    top_values,
+                    exact_distinct,
+                } => {
+                    if key >= 0.0 {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let at = key as usize;
+                        if let Some(tv) = top_values.get_mut(at) {
+                            tv.count = tv.count.saturating_add(count);
+                        }
+                    }
+                    if ask.needs_exact_distinct() {
+                        if let Some(d) = distinct_part {
+                            *exact_distinct = Some(exact_distinct.unwrap_or(0).saturating_add(d));
+                        }
+                    }
+                }
+                FollowUpResult::ExactDistinct(exact_distinct) => {
+                    if let Some(d) = distinct_part {
+                        *exact_distinct = Some(exact_distinct.unwrap_or(0).saturating_add(d));
                     }
                 }
             }
         }
     }
-    (out, exact_counts)
+    out
 }
 
 #[cfg(test)]
@@ -1800,5 +2390,532 @@ plot:
             "the sibling profiles normally: {:?}",
             ok.outcome
         );
+    }
+
+    /// Categorical columns carry exact Pass-3 frequencies for their top-10
+    /// candidates (including SQL-special strings, ties, and constant columns)
+    /// while holding the physical leaf-scan count within
+    /// [`profile::SCANS_PER_SOURCE`].
+    #[test]
+    fn top_values_counts_exact_frequencies_and_preserves_scan_budget() {
+        let dir = std::env::temp_dir().join(format!("bf-top-values-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("cats.csv");
+        let mut csv = String::from("code,special,tied,constant,amount\n");
+        // 100 rows: 21 `\N`, 15 `US`, 10 `GB`, 54 unique codes (`C00`..`C53`).
+        for i in 0..100 {
+            let code = if i < 21 {
+                "\\N".to_string()
+            } else if i < 36 {
+                "US".to_string()
+            } else if i < 46 {
+                "GB".to_string()
+            } else {
+                format!("C{:02}", i - 46)
+            };
+            let special = match i % 5 {
+                0 => "O'Hare",
+                1 => "a|b",
+                2 => "NULL",
+                3 => "",
+                _ => "plain",
+            };
+            // `beta` and `alpha` tie at 50 each; deterministic tie-break orders
+            // `alpha` before `beta`.
+            let tied = if i % 2 == 0 { "beta" } else { "alpha" };
+            csv.push_str(&format!("{code},{special},{tied},only_val,{i}\n"));
+        }
+        std::fs::write(&path, csv).expect("write cats.csv");
+
+        let yaml = format!(
+            "data:\n  t:\n    file: '{}'\n",
+            path.to_string_lossy().replace('\'', "''")
+        );
+        let (spec, analysis) = parse_and_analyse(&yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let (profiles, tally) = session.profile_sources_counting_scans();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let cols = profiled_columns(&profiles[0].outcome);
+        let col = |name: &str| cols.iter().find(|c| c.name == name).expect(name);
+
+        let code = col("code");
+        assert_eq!(code.top.as_deref(), Some("\\N"));
+        assert_eq!(
+            code.top_values[0],
+            crate::profile::TopValue {
+                value: "\\N".to_string(),
+                count: 21,
+            }
+        );
+        assert_eq!(
+            code.top_values[1],
+            crate::profile::TopValue {
+                value: "US".to_string(),
+                count: 15,
+            }
+        );
+        assert_eq!(
+            code.top_values[2],
+            crate::profile::TopValue {
+                value: "GB".to_string(),
+                count: 10,
+            }
+        );
+        assert!(code.top_values.len() <= 10);
+
+        let special = col("special");
+        assert!(
+            special
+                .top_values
+                .iter()
+                .any(|tv| tv.value == "O'Hare" && tv.count == 20),
+            "apostrophe value counted accurately: {:?}",
+            special.top_values
+        );
+        assert!(
+            special
+                .top_values
+                .iter()
+                .any(|tv| tv.value == "a|b" && tv.count == 20),
+            "pipe value counted accurately: {:?}",
+            special.top_values
+        );
+
+        let tied = col("tied");
+        assert_eq!(
+            tied.top_values,
+            vec![
+                crate::profile::TopValue {
+                    value: "alpha".to_string(),
+                    count: 50,
+                },
+                crate::profile::TopValue {
+                    value: "beta".to_string(),
+                    count: 50,
+                },
+            ]
+        );
+        assert_eq!(tied.top.as_deref(), Some("alpha"));
+
+        let constant = col("constant");
+        assert_eq!(constant.top_values.len(), 1);
+        assert_eq!(
+            constant.top_values[0],
+            crate::profile::TopValue {
+                value: "only_val".to_string(),
+                count: 100,
+            }
+        );
+        assert_eq!(constant.top.as_deref(), Some("only_val"));
+
+        assert!(col("amount").top_values.is_empty());
+
+        assert!(
+            tally
+                .scans()
+                .is_some_and(|n| n <= crate::profile::SCANS_PER_SOURCE),
+            "scan count must stay within SCANS_PER_SOURCE: {:#?}",
+            tally.statements
+        );
+        assert!(
+            tally
+                .statements
+                .iter()
+                .all(|s| !s.sql.contains("MATERIALIZED")),
+            "Pass 3 must stream without CTE materialisation: {:#?}",
+            tally.statements
+        );
+
+        // Verify empty string `""` and literal `"NULL"` stay distinct from SQL NULL.
+        let sql_special_yaml = r#"
+data:
+  s: "SELECT * FROM (VALUES (''), (''), ('NULL'), ('NULL'), ('NULL'), (NULL::VARCHAR)) AS x(v)"
+plot:
+  - mark: dot
+    data: { from: s }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(sql_special_yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert_eq!(cols[0].nulls, 1);
+        assert_eq!(cols[0].non_null, 5);
+        assert_eq!(cols[0].distinct, 2);
+        assert_eq!(
+            cols[0].top_values,
+            vec![
+                crate::profile::TopValue {
+                    value: "NULL".to_string(),
+                    count: 3,
+                },
+                crate::profile::TopValue {
+                    value: String::new(),
+                    count: 2,
+                },
+            ]
+        );
+    }
+
+    /// High-cardinality string columns clamp `distinct` to `non_null.min(row_count)`
+    /// and mark `distinct_approximate = true`, while exact numeric and
+    /// low-cardinality columns mark `distinct_approximate = false`.
+    #[test]
+    fn distinct_count_is_clamped_to_non_null_rows() {
+        let yaml = r#"
+data:
+  t: "SELECT CAST(i AS BIGINT) AS num, \
+      'row_' || CAST(i AS VARCHAR) AS hi, \
+      'grp_' || CAST(i % 5 AS VARCHAR) AS lo \
+      FROM range(0, 5000) AS r(i)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: num
+    y: num
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        // Vacuity guard: confirm DuckDB's raw `approx_count_distinct` genuinely
+        // overshoots `non_null` (5000) on this column so clamping is exercised.
+        let raw_est: i64 = session
+            .conn
+            .query_row(
+                "SELECT CAST(approx_count_distinct(hi) AS BIGINT) FROM t",
+                [],
+                |r| r.get(0),
+            )
+            .expect("raw approx_count_distinct query");
+        assert!(
+            raw_est > 5000,
+            "vacuity guard: expected raw approx_count_distinct to overshoot 5000, got {raw_est}"
+        );
+
+        let profiles = session.profile_sources();
+        let ProfileOutcome::Profiled { row_count, columns } = &profiles[0].outcome else {
+            panic!("expected Profiled");
+        };
+        let col = |name: &str| columns.iter().find(|c| c.name == name).expect(name);
+
+        let hi = col("hi");
+        assert_eq!(hi.non_null, 5000);
+        assert_eq!(
+            hi.distinct, 5000,
+            "overshooting approx_count_distinct ({raw_est}) must clamp to non_null.min(row_count)"
+        );
+        assert!(hi.distinct <= hi.non_null.min(*row_count));
+        assert!(
+            hi.distinct_approximate,
+            "high-cardinality string is approximate"
+        );
+
+        let lo = col("lo");
+        assert_eq!(lo.distinct, 5);
+        assert!(!lo.distinct_approximate, "low-cardinality string is exact");
+
+        let num = col("num");
+        assert_eq!(num.distinct, 5000);
+        assert!(!num.distinct_approximate, "numeric column is exact");
+    }
+
+    /// Temporal columns (`DATE`, `TIMESTAMP`, `TIMESTAMPTZ`, `TIME`, constant
+    /// `DATE`, and dates containing `infinity`) produce 24-bin distributions in
+    /// Pass 3 summing to finite `non_null` rows while holding
+    /// [`profile::SCANS_PER_SOURCE`].
+    #[test]
+    fn temporal_column_produces_24_bins_in_pass_three() {
+        let yaml = r#"
+data:
+  t: "SELECT \
+      CASE WHEN i % 10 = 0 THEN NULL ELSE DATE '1965-01-01' + CAST(i AS INTEGER) END AS d, \
+      TIMESTAMP '2024-01-01 00:00:00' + to_hours(CAST(i AS BIGINT)) AS ts, \
+      TIMESTAMPTZ '2024-01-01 00:00:00+00' AS tstz_const, \
+      CAST(TIMESTAMP '2024-01-01 00:00:00' + to_hours(CAST(i AS BIGINT)) AS TIMESTAMPTZ) AS tstz, \
+      TIME '00:00:00' + to_minutes(CAST(i AS BIGINT)) AS tm, \
+      DATE '2024-06-15' AS flat_d, \
+      CASE WHEN i = 0 THEN DATE 'infinity' ELSE DATE '2024-01-01' + CAST(i AS INTEGER) END AS inf_d \
+      FROM range(0, 240) AS r(i)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: d
+    y: d
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let (profiles, tally) = session.profile_sources_counting_scans();
+        let cols = profiled_columns(&profiles[0].outcome);
+        let col = |name: &str| cols.iter().find(|c| c.name == name).expect(name);
+
+        let d = col("d");
+        let d_dist = d
+            .temporal
+            .as_ref()
+            .and_then(|t| t.distribution.as_ref())
+            .expect("DATE column has 24-bin temporal distribution");
+        assert!(
+            d_dist.min_us < 0,
+            "pre-1970 date preserves negative epoch_us"
+        );
+        assert!(d_dist.min_us < d_dist.max_us);
+        assert_eq!(d_dist.bins.len(), crate::profile::DISPLAY_BINS);
+        assert_eq!(d_dist.bins.iter().sum::<u64>(), d.non_null);
+
+        let ts = col("ts");
+        let ts_dist = ts
+            .temporal
+            .as_ref()
+            .and_then(|t| t.distribution.as_ref())
+            .expect("TIMESTAMP column has 24-bin temporal distribution");
+        assert!(ts_dist.min_us < ts_dist.max_us);
+        assert_eq!(ts_dist.bins.iter().sum::<u64>(), ts.non_null);
+        assert!(
+            ts_dist.bins.iter().all(|&n| n == 10),
+            "240 uniform hours -> 10 per bin: {:?}",
+            ts_dist.bins
+        );
+
+        let tstz = col("tstz");
+        let tstz_dist = tstz
+            .temporal
+            .as_ref()
+            .and_then(|t| t.distribution.as_ref())
+            .expect("TIMESTAMPTZ column has 24-bin temporal distribution");
+        assert!(tstz_dist.min_us < tstz_dist.max_us);
+        assert_eq!(tstz_dist.bins.iter().sum::<u64>(), tstz.non_null);
+
+        let tm = col("tm");
+        let tm_dist = tm
+            .temporal
+            .as_ref()
+            .and_then(|t| t.distribution.as_ref())
+            .expect("TIME column has 24-bin temporal distribution");
+        assert!(tm_dist.min_us < tm_dist.max_us);
+        assert_eq!(tm_dist.bins.iter().sum::<u64>(), tm.non_null);
+
+        let flat_d = col("flat_d");
+        let flat_dist = flat_d
+            .temporal
+            .as_ref()
+            .and_then(|t| t.distribution.as_ref())
+            .expect("constant DATE column has temporal distribution");
+        assert_eq!(flat_dist.min_us, flat_dist.max_us);
+        assert_eq!(flat_dist.bins[0], flat_d.non_null);
+        assert_eq!(flat_dist.bins.iter().sum::<u64>(), flat_d.non_null);
+
+        let inf_d = col("inf_d");
+        let inf_dist = inf_d
+            .temporal
+            .as_ref()
+            .and_then(|t| t.distribution.as_ref())
+            .expect("DATE column containing infinity still bins finite rows");
+        assert_eq!(inf_dist.bins.iter().sum::<u64>(), 239);
+
+        assert!(
+            tally
+                .scans()
+                .is_some_and(|n| n <= crate::profile::SCANS_PER_SOURCE),
+            "temporal table stays within SCANS_PER_SOURCE: {:#?}",
+            tally.statements
+        );
+    }
+
+    /// Wide (> 64 columns), 0-row, and all-null tables profile without errors,
+    /// respect the 64-column chunk scan budget, and produce empty top values
+    /// and `None` distributions on empty or all-null columns.
+    #[test]
+    fn wide_empty_and_all_null_tables_profile_cleanly() {
+        // 70 mixed columns: numeric, categorical, and temporal across two 64-col chunks.
+        let mut exprs = Vec::with_capacity(70);
+        for i in 0..70 {
+            match i % 3 {
+                0 => exprs.push(format!("CAST(r.i + {i} AS BIGINT) AS c{i}")),
+                1 => exprs.push(format!("'v_' || CAST((r.i + {i}) % 4 AS VARCHAR) AS c{i}")),
+                _ => exprs.push(format!(
+                    "DATE '2024-01-01' + CAST((r.i + {i}) % 30 AS INTEGER) AS c{i}"
+                )),
+            }
+        }
+        let wide_yaml = format!(
+            "data:\n  wide: \"SELECT {} FROM range(0, 50) AS r(i)\"\nplot:\n  - mark: dot\n    data: {{ from: wide }}\n    x: c0\n    y: c0\n",
+            exprs.join(", ")
+        );
+        let (spec, analysis) = parse_and_analyse(&wide_yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let (profiles, tally) = session.profile_sources_counting_scans();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert_eq!(cols.len(), 70);
+        // 70 columns = 2 chunks of <= 64: 1 DESCRIBE + 2 Pass-2 + 2 Pass-3 = 5 scans.
+        assert!(
+            tally.scans().is_some_and(|n| n <= 5),
+            "70-column table must use at most 5 scans across 2 chunks: {:#?}",
+            tally.statements
+        );
+        // Column 67 (in chunk 2, categorical) and 68 (in chunk 2, temporal) both populated.
+        assert!(
+            !cols[67].top_values.is_empty(),
+            "chunk-2 categorical has top_values"
+        );
+        assert!(
+            cols[68]
+                .temporal
+                .as_ref()
+                .and_then(|t| t.distribution.as_ref())
+                .is_some(),
+            "chunk-2 temporal has distribution"
+        );
+
+        // 0-row and all-null tables.
+        let edge_yaml = r#"
+data:
+  empty: "SELECT CAST(1 AS BIGINT) AS n, 'a'::VARCHAR AS s, DATE '2024-01-01' AS d WHERE false"
+  nulls: "SELECT NULL::BIGINT AS n, NULL::VARCHAR AS s, NULL::DATE AS d FROM range(0, 5)"
+plot:
+  - mark: dot
+    data: { from: empty }
+    x: n
+    y: n
+"#;
+        let (spec, analysis) = parse_and_analyse(edge_yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        for profile in &profiles {
+            let cols = profiled_columns(&profile.outcome);
+            assert_eq!(cols.len(), 3);
+            for c in cols {
+                assert_eq!(c.non_null, 0);
+                assert_eq!(c.distinct, 0);
+                assert!(!c.distinct_approximate);
+                assert!(c.top_values.is_empty());
+                assert!(c.top.is_none());
+                assert!(c.moments.is_none());
+                assert!(c.temporal.is_none());
+            }
+        }
+    }
+
+    /// On-demand numeric re-binning computes 24 transformed bins and 25 edges
+    /// for both `Log` (positive values, reporting non-positive exclusions) and
+    /// `Symlog` (negative-to-positive spans), honours `where_sql`, and rejects
+    /// multi-statement `where_sql`.
+    #[test]
+    fn rebin_numeric_column_handles_log_and_symlog() {
+        let yaml = r#"
+data:
+  t: "SELECT \
+      pow(10.0, CAST(i AS DOUBLE) / 20.0) AS skewed, \
+      CASE WHEN i = 0 THEN -1266.0 WHEN i = 99 THEN 14472.0 \
+           ELSE -1000.0 + CAST(i AS DOUBLE) * 150.0 END AS signed_val, \
+      CASE WHEN i < 5 THEN -1.0 * CAST(i AS DOUBLE) ELSE pow(2.0, CAST(i % 10 AS DOUBLE)) END AS mixed \
+      FROM range(0, 100) AS r(i)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: skewed
+    y: signed_val
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+
+        // Log on positive skewed data.
+        let log_rebin = session
+            .rebin_numeric_column("t", "skewed", None, crate::profile::RebinScale::Log)
+            .expect("log rebin succeeds");
+        assert_eq!(log_rebin.bins.len(), crate::profile::DISPLAY_BINS);
+        assert_eq!(log_rebin.edges.len(), crate::profile::DISPLAY_BINS + 1);
+        assert_eq!(log_rebin.included, 100);
+        assert_eq!(log_rebin.excluded_non_positive, 0);
+        assert_eq!(log_rebin.bins.iter().sum::<u64>(), 100);
+        assert!(
+            log_rebin.edges.windows(2).all(|w| w[0] < w[1]),
+            "log edges are strictly increasing"
+        );
+        // Log-uniform inputs spread evenly across all 24 log bins.
+        assert!(
+            log_rebin.bins.iter().all(|&n| (3..=5).contains(&n)),
+            "log-uniform data should spread across all 24 bins: {:?}",
+            log_rebin.bins
+        );
+
+        // Log on data containing zero and negatives excludes them and reports the count.
+        let mixed_log = session
+            .rebin_numeric_column("t", "mixed", None, crate::profile::RebinScale::Log)
+            .expect("mixed log rebin succeeds");
+        assert_eq!(mixed_log.excluded_non_positive, 5);
+        assert_eq!(mixed_log.included, 95);
+        assert_eq!(mixed_log.bins.iter().sum::<u64>(), 95);
+
+        // Symlog across negative-to-positive range (-1266 to 14472).
+        let symlog = session
+            .rebin_numeric_column("t", "signed_val", None, crate::profile::RebinScale::Symlog)
+            .expect("symlog rebin succeeds");
+        assert_eq!(symlog.included, 100);
+        assert_eq!(symlog.excluded_non_positive, 0);
+        assert_eq!(symlog.bins.iter().sum::<u64>(), 100);
+        assert!((symlog.edges[0] - (-1266.0)).abs() < 1e-6);
+        assert!((symlog.edges[crate::profile::DISPLAY_BINS] - 14472.0).abs() < 1e-6);
+        assert!(
+            symlog.edges.windows(2).all(|w| w[0] < w[1]),
+            "symlog edges are strictly increasing"
+        );
+
+        // Filtered re-binning honours where_sql and refuses multi-statement SQL.
+        let filtered = session
+            .rebin_numeric_column(
+                "t",
+                "signed_val",
+                Some("signed_val >= 0"),
+                crate::profile::RebinScale::Symlog,
+            )
+            .expect("filtered symlog succeeds");
+        assert!(filtered.included > 0 && filtered.included < 100);
+        assert!(filtered.edges[0] >= 0.0);
+        assert!(
+            session
+                .rebin_numeric_column(
+                    "t",
+                    "signed_val",
+                    Some("1 = 1; CREATE TABLE evil(x INT)"),
+                    crate::profile::RebinScale::Symlog,
+                )
+                .is_err(),
+            "multi-statement where_sql must be refused"
+        );
+
+        // Empty filter result returns zero included rows cleanly.
+        let empty_rebin = session
+            .rebin_numeric_column(
+                "t",
+                "skewed",
+                Some("false"),
+                crate::profile::RebinScale::Log,
+            )
+            .expect("empty filtered rebin succeeds");
+        assert!(empty_rebin.is_empty());
+        assert_eq!(empty_rebin.included, 0);
+        assert_eq!(empty_rebin.bins, [0u64; crate::profile::DISPLAY_BINS]);
     }
 }

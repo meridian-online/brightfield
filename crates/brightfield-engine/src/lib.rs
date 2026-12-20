@@ -11,6 +11,7 @@ pub mod coordinator;
 pub mod error;
 pub mod extensions;
 pub mod facts;
+pub mod join_profile;
 pub mod nearest;
 pub mod preagg;
 pub mod preview;
@@ -48,6 +49,14 @@ pub use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
 pub use extensions::Extensions;
+pub use join_profile::{
+    compute_join_profile_in_db, compute_join_profile_on_conn,
+    compute_join_profile_on_conn_stoppable, describe_query_columns, diagnostic_subgrid_query,
+    diagnostic_subgrid_query_for_tab, normalised_key_expr, rank_fuzzy_suggestions,
+    surviving_slice_predicate, tab_mode, DuplicateKeyEntry, JoinClause, JoinCleaningSpec,
+    JoinGridTab, JoinKeyMapping, JoinKind, JoinNormaliseFlags, JoinProfile, JoinProfileRequest,
+    KeySuggestion, MatchedKeyEntry, ObservedCardinality, ProfileScope, TabMode, UnmatchedKeyEntry,
+};
 pub use load::{Engine, LoadOptions, LoadResult, NetworkPolicy};
 pub use materialise::MATERIALISE_BUDGET_FLOOR_BYTES;
 pub use navigation::{AxisExtent, DeclinedMark, NavigationExtent};
@@ -55,12 +64,14 @@ pub use preview::{
     preview_ddl_stoppable, preview_first_page, preview_first_page_stoppable,
     preview_first_page_with_limit, preview_first_page_within, preview_local_model_stoppable,
     preview_profile_stoppable, preview_row_count_stoppable, preview_standalone_model_stoppable,
-    write_patch_parquet, DdlPreview, FileReader, PreviewBounds, PreviewOp, PreviewRefusal,
-    PreviewStop, WarmPage, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
+    sample_join_candidates_in_db, write_patch_parquet, DdlPreview, FileReader, JoinColumnStats,
+    JoinPairOverlap, JoinSampleRequest, JoinSampleStats, JoinStorageFamily, PreviewBounds,
+    PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
+    VettedPolicy, VettedSource, WarmPage, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 pub use profile::{
-    Bars, ColumnMoments, ColumnProfile, Distribution, ProfileOutcome, ScanTally, SourceProfile,
-    StatementScans,
+    Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
+    ScanTally, SourceProfile, StatementScans, TemporalDistribution, TemporalQuantiles, TopValue,
 };
 pub use rows::{CellLiteral, DistinctValues, RegionReader, RowsView, Unmatched, UNMATCHED_BLANK};
 pub use semantic::{SemanticType, TypeSource, ValueCheck};
@@ -339,8 +350,18 @@ pub struct Session {
     copy_budget_baseline: Option<(String, String)>,
     /// See [`Session::hidden_columns`].
     hidden_columns: BTreeSet<String>,
+    /// Sources currently backed directly by their unreshaped
+    /// `{name}__bf_materialised` base table (populated by
+    /// [`Session::materialise_source`] and cleared by
+    /// [`Session::reshape_copy`]), so profiling can read `rowid` directly.
+    materialised_plain: BTreeSet<String>,
     /// See [`Session::set_geometry_keys`].
     geometry_keys: indexmap::IndexMap<String, GeometryKey>,
+    /// Accumulated per-mark query durations (ms) recorded across chart mark
+    /// queries (`execute_mark` and reactive re-queries), excluding row-table
+    /// reads (`execute_step_rows`), since the last `clear_mark_query_timings` /
+    /// `take_mark_query_timings`.
+    last_mark_query_ms: Vec<f64>,
 }
 
 /// A cached SQL string with its binding metadata.
@@ -567,6 +588,28 @@ impl Session {
         self.sql_cache.invalidate();
         self.facts_cache.clear();
         self.preagg_retire_all();
+        self.last_mark_query_ms.clear();
+    }
+
+    /// Clear accumulated per-mark query durations before an interaction or
+    /// presentation cycle.
+    pub fn clear_mark_query_timings(&mut self) {
+        self.last_mark_query_ms.clear();
+    }
+
+    /// Drain and return accumulated per-mark query durations (ms) for
+    /// `0..mark_count`, resetting the internal accumulator for the next cycle.
+    pub fn take_mark_query_timings(&mut self, mark_count: usize) -> Vec<f64> {
+        let mut out = std::mem::take(&mut self.last_mark_query_ms);
+        out.resize(mark_count, 0.0);
+        out
+    }
+
+    pub(crate) fn record_mark_query_ms(&mut self, index: usize, elapsed_ms: f64) {
+        if self.last_mark_query_ms.len() <= index {
+            self.last_mark_query_ms.resize(index + 1, 0.0);
+        }
+        self.last_mark_query_ms[index] += elapsed_ms;
     }
 
     /// The content fingerprint this session last observed for its data, if

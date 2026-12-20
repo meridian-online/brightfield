@@ -23,6 +23,9 @@
 //! `benchmarks/specs/`, so the committed scenario and the executed scenario
 //! cannot drift apart.
 
+mod calm_screen1;
+mod cold_launch;
+mod dashboards;
 mod data;
 mod frame_ink;
 mod frames;
@@ -255,8 +258,40 @@ const QUICK_WARMUP_FRAMES: usize = 2;
 /// `--quick` timed frames.
 const QUICK_MEASURED_FRAMES: usize = 8;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suite {
+    Scale10m,
+    OpenAndProfile,
+    ColdLaunch,
+    Dashboards,
+    CalmScreen1,
+    All,
+}
+
+impl Suite {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "scale-10m" => Ok(Self::Scale10m),
+            "open-and-profile" => Ok(Self::OpenAndProfile),
+            "cold-launch" => Ok(Self::ColdLaunch),
+            "dashboards" => Ok(Self::Dashboards),
+            "calm-screen1" => Ok(Self::CalmScreen1),
+            "all" => Ok(Self::All),
+            other => Err(format!(
+                "unknown --suite value: {other} (expected cold-launch, open-and-profile, \
+                 dashboards, calm-screen1, scale-10m, or all)"
+            )),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Args {
+    suite: Option<Suite>,
+    app: Option<PathBuf>,
+    protocol_dirs: Vec<PathBuf>,
+    repeats: Option<usize>,
+    quick: bool,
     rows: Vec<u64>,
     iterations: usize,
     warmup_frames: usize,
@@ -281,11 +316,26 @@ struct Args {
     /// [`open_scan::measure`]'s `materialise` argument for why the harness can
     /// ask for it.
     open_scan_no_materialise: bool,
+    /// Opt-in real flat data files (`.csv`, `.tsv`, `.parquet`) to open and
+    /// profile in `--suite open-and-profile` (repeatable).
+    datasets: Vec<PathBuf>,
+    /// Run the deterministic 1 GiB CSV + matching Parquet read-in-place vs.
+    /// 512 MiB materialised-spill comparison inside `--suite open-and-profile`.
+    heavy_1gib: bool,
 }
 
 impl Args {
     fn parse(root: &Path) -> Result<Self, String> {
+        Self::parse_from(root, std::env::args().skip(1))
+    }
+
+    fn parse_from(root: &Path, it: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args = Self {
+            suite: None,
+            app: None,
+            protocol_dirs: Vec::new(),
+            repeats: None,
+            quick: false,
             rows: vec![10_000, 100_000, 1_000_000, 10_000_000],
             iterations: 20,
             warmup_frames: DEFAULT_WARMUP_FRAMES,
@@ -299,11 +349,30 @@ impl Args {
             crosswalk_parquet: None,
             open_scan: false,
             open_scan_no_materialise: false,
+            datasets: Vec::new(),
+            heavy_1gib: false,
         };
-        let mut it = std::env::args().skip(1);
+        let mut it = it.into_iter();
         while let Some(a) = it.next() {
             let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
             match a.as_str() {
+                "--suite" => {
+                    args.suite = Some(Suite::parse(&val("--suite")?)?);
+                }
+                "--app" => {
+                    args.app = Some(PathBuf::from(val("--app")?));
+                }
+                "--protocol-dir" => {
+                    args.protocol_dirs
+                        .push(PathBuf::from(val("--protocol-dir")?));
+                }
+                "--repeats" => {
+                    args.repeats = Some(
+                        val("--repeats")?
+                            .parse()
+                            .map_err(|e| format!("--repeats: {e}"))?,
+                    );
+                }
                 "--rows" => {
                     args.rows = val("--rows")?
                         .split(',')
@@ -336,9 +405,14 @@ impl Args {
                     args.open_scan = true;
                     args.open_scan_no_materialise = true;
                 }
+                "--dataset" => {
+                    args.datasets.push(PathBuf::from(val("--dataset")?));
+                }
+                "--heavy-1gib" => args.heavy_1gib = true,
                 "--skip-frames" => args.skip_frames = true,
                 "--skip-corpus" => args.skip_corpus = true,
                 "--quick" => {
+                    args.quick = true;
                     args.rows = vec![10_000, 100_000];
                     args.iterations = 5;
                     args.measured_frames = QUICK_MEASURED_FRAMES;
@@ -351,9 +425,49 @@ impl Args {
         if args.rows.is_empty() || args.iterations == 0 || args.measured_frames == 0 {
             return Err("rows, iterations and frames must be non-zero".into());
         }
+        if args.repeats == Some(0) {
+            return Err("--repeats must be non-zero".into());
+        }
+        if matches!(args.suite, Some(Suite::ColdLaunch)) && args.app.is_none() {
+            return Err("--suite cold-launch requires --app <path/to/Brightfield.app>".into());
+        }
+        let open_suite_active = matches!(args.suite, Some(Suite::OpenAndProfile | Suite::All))
+            || (args.suite.is_none() && args.open_scan);
+        if (!args.datasets.is_empty() || args.heavy_1gib) && !open_suite_active {
+            return Err(
+                "--dataset and --heavy-1gib require --suite open-and-profile (or --open-scan / --suite all)"
+                    .into(),
+            );
+        }
+        let dashboards_suite_active = matches!(args.suite, Some(Suite::Dashboards | Suite::All));
+        if !args.protocol_dirs.is_empty() && !dashboards_suite_active {
+            return Err("--protocol-dir requires --suite dashboards (or --suite all)".into());
+        }
+        if matches!(args.suite, Some(Suite::CalmScreen1)) && args.skip_frames {
+            return Err(
+                "--suite calm-screen1 measures UI frame timings and cannot be combined with --skip-frames"
+                    .into(),
+            );
+        }
         validate_iterations(args.iterations)?;
         validate_frame_steps(args.warmup_frames, args.measured_frames)?;
         Ok(args)
+    }
+
+    fn cold_launch_repeats(&self) -> usize {
+        self.repeats.unwrap_or(if self.quick {
+            cold_launch::QUICK_REPEATS
+        } else {
+            cold_launch::DEFAULT_REPEATS
+        })
+    }
+
+    fn open_scan_repeats(&self) -> usize {
+        self.repeats.unwrap_or(if self.quick {
+            open_scan::QUICK_REPEATS
+        } else {
+            OPEN_SCAN_REPEATS
+        })
     }
 }
 
@@ -445,6 +559,15 @@ struct ScalingResult {
     /// not fail the run.
     #[serde(skip_serializing_if = "Option::is_none")]
     frames_blank: Option<String>,
+    /// Nearest-point hover-read latency (`Session::nearest_row`) over distinct
+    /// uncached pointer positions on this scenario's row-level mark. `None`
+    /// when the scenario carries no row-level mark (such as `slider-drag`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nearest_point_ms: Option<Stats>,
+    /// Why `nearest_point_ms` is absent (for example, `"no row-level mark"` on
+    /// `slider-drag`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nearest_point_note: Option<String>,
 }
 
 /// One shipped example's steady-state frame time.
@@ -465,6 +588,12 @@ struct BaselineReport {
     machine: MachineProfile,
     config: RunConfig,
     methodology: Vec<String>,
+    /// Ten-million-row sampled raw-scatter (`crossfilter-dots`) brush and
+    /// settled-zoom ratios against `100_000` and `1_000_000` rows, split into
+    /// DuckDB query and scene compose medians. Omitted when `10_000_000` is
+    /// not run (such as `--quick`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sampled_brush_ratios: Option<scenario::SampledBrushRatios>,
     scaling: Vec<ScalingResult>,
     corpus: Vec<CorpusResult>,
 }
@@ -502,7 +631,15 @@ struct RunConfig {
 /// sampling policy drew, with the rows it drew and the rows it drew them from
 /// beside it. So a v4 gap and a v5 number at the same row count are not a
 /// regression fixed — they are two different pictures.
-const SCHEMA: &str = "brightfield-bench/v5";
+///
+/// v5 → v6 splits `LiveDashboard::apply` for both brush (`live_apply_split`)
+/// and settled navigation (`live_navigation_split`) into `duckdb_query_ms` and
+/// `compose_ms`, adds optional top-level `sampled_brush_ratios` comparing
+/// `crossfilter-dots` at 10⁷ rows against 10⁵ and 10⁶ rows beside the 10x
+/// bound (omitted when 10⁷ is not run, such as `--quick`), and adds per-row
+/// `nearest_point_ms` (or `nearest_point_note: "no row-level mark"` on
+/// `slider-drag`) measuring uncached `Session::nearest_row` hover reads.
+const SCHEMA: &str = "brightfield-bench/v6";
 
 /// Every statement a record carries about how it was measured.
 ///
@@ -555,11 +692,14 @@ fn methodology() -> Vec<String> {
         "The ink probe is a SEPARATE submission from the frames the suite times, on the same composed scene through the same renderer at the same device scale. The timed frames go through the shell's egui path, which does not read back, by design — a readback there would time a cost the live window does not pay. So the probe answers whether this cell's picture can be produced at all, immediately before the cell is timed; it does not answer whether one particular timed submission drew. A defect that made a picture appear and then vanish between the probe and the timing is outside what this evidence covers. So is a THINNED picture: the overflow this detects emits nothing at all, so the two verdicts are a picture and no picture. inked_fraction is a share of the whole target, and a composed dashboard paints its page tone across that target before a mark is drawn — a row that rendered therefore reports a high share, and the figure is not mark coverage.".to_string(),
         "A SUITE PAST THE CAP IS TIMED ON A SAMPLED SCENE, NOT SKIPPED. The pushed-down sampling policy ships in the render and shell crates and engages on its own; this harness neither chooses a rate nor triggers one, it reads back what the composition drew. A row whose picture was sampled records frame_sample — per plot, the rows that plot drew and the rows the same query answers with no rate on it, both COUNTED by queries rather than inferred from a modulus, because a hash sample is not a perfectly uniform partition and the multiplied figure would be a guess in a measured column. Its frame cells are marked `(sampled)` in the generated summary and are NOT full-scene measurements: a sampled frame time is the cost of drawing that thinned picture on the same layout at the same device scale, over a table of the stated size. The one shape still declined is a composition that came back COMPLETE past the cap, which would be the number the cap exists to keep out; that row records why and publishes no timing.".to_string(),
         "The frame suites and the live-apply engine suite both compose through the shipped pipeline, so BOTH inherit the automatic rate; the coordinator and navigation suites hold their own session and are unsampled at every magnitude. Where a row carries frame_sample, read its `Step -> scene` and compose_memory figures as the sampled composition's too — those windows wrap LiveDashboard::present, which is the call the policy acts on.".to_string(),
-        "Record schema v5. v2 carried `first_batch_rows` beside `materialised_rows` — the pre-assembly presentation that drew a mark's FIRST Arrow chunk only. That field is gone; `drawn_rows` names what the field now holds. A v2 record's row counts describe code that no longer ships and must not be quoted against a v3 one. v3 → v4 adds frame_ink and frames_blank: a v3 frame cell states a time and nothing about what was on screen while the clock ran, because the harness of that era decided a picture existed from a primitive count computed before rendering. v4 → v5 adds frame_sample and fills the holes v4 left: a v4 row past the cap was declined and carries no frame time, and the v5 row at that row count carries one measured on a sampled picture — two different pictures, not a regression repaired.".to_string(),
+        "live_apply_split and live_navigation_split separate each LiveDashboard::apply call (brush and settled pan/zoom on the shipped sampled pipeline) into duckdb_query_ms (mark queries, automatic sample estimation on zoom, unsampled facts, status row counts) and compose_ms (Arrow batch assembly, layout, scale/axis build, Vello scene encoding, overlays). When 100,000, 1,000,000, and 10,000,000 rows all run, top-level sampled_brush_ratios records crossfilter-dots' sampled brush and settled zoom medians alongside the 10^7/10^5 and 10^7/10^6 ratios and the 10x bound; partial runs such as --quick omit sampled_brush_ratios.".to_string(),
+        "nearest_point_ms measures uncached Session::nearest_row hover reads over distinct pointer positions on each row-level scenario's dot mark (12 px hover radius, each position read once and verified to match one row and increment DuckDB execute count). Scenarios with no row-level mark (slider-drag) omit nearest_point_ms and record nearest_point_note = \"no row-level mark\".".to_string(),
+        "Record schema v6. v2 carried `first_batch_rows` beside `materialised_rows` — the pre-assembly presentation that drew a mark's FIRST Arrow chunk only. That field is gone; `drawn_rows` names what the field now holds. A v2 record's row counts describe code that no longer ships and must not be quoted against a v3 one. v3 → v4 adds frame_ink and frames_blank: a v3 frame cell states a time and nothing about what was on screen while the clock ran, because the harness of that era decided a picture existed from a primitive count computed before rendering. v4 → v5 adds frame_sample and fills the holes v4 left: a v4 row past the cap was declined and carries no frame time, and the v5 row at that row count carries one measured on a sampled picture — two different pictures, not a regression repaired. v5 → v6 adds live_apply_split, live_navigation_split, optional sampled_brush_ratios, and per-row nearest_point_ms / nearest_point_note.".to_string(),
     ]
 }
 
 fn main() -> ExitCode {
+    brightfield_shell::run::serve_as_runner_if_asked();
     // The repo root: compiled in, so the harness runs correctly from any CWD.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -572,11 +712,11 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("error: {e}");
             eprintln!(
-                "usage: brightfield-bench [--rows N,N,..] [--iterations N] [--frames N] \
-                 [--warmup-frames N] [--skip-frames] [--skip-corpus] [--quick] \
-                 [--open-scan] \
-                 [--out-dir D] [--data-dir D] [--label NAME] \
-                 [--crosswalk-parquet FILE]"
+                "usage: brightfield-bench [--suite cold-launch|open-and-profile|dashboards|calm-screen1|scale-10m|all] \
+                 [--app Brightfield.app] [--protocol-dir DIR]... [--repeats N] [--rows N,N,..] \
+                 [--iterations N] [--frames N] [--warmup-frames N] [--skip-frames] [--skip-corpus] \
+                 [--quick] [--open-scan] [--dataset FILE]... [--heavy-1gib] [--out-dir D] \
+                 [--data-dir D] [--label NAME] [--crosswalk-parquet FILE]"
             );
             return ExitCode::from(2);
         }
@@ -663,13 +803,127 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
         machine.cpu, machine.os, machine.gpu_adapter
     );
 
-    if args.open_scan {
-        return run_open_scan(&gen_conn, machine, args);
-    }
+    let effective_suite = match args.suite {
+        Some(suite) => suite,
+        None if args.open_scan => Suite::OpenAndProfile,
+        None => Suite::Scale10m,
+    };
 
+    match effective_suite {
+        Suite::OpenAndProfile => run_open_scan(&gen_conn, machine, args),
+        Suite::ColdLaunch => {
+            let app_path = args
+                .app
+                .as_deref()
+                .ok_or("--suite cold-launch requires --app <path/to/Brightfield.app>")?;
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let temp_root = std::env::temp_dir();
+            let (_, paths) = cold_launch::run_with_options(cold_launch::ColdLaunchOptions {
+                app_path,
+                repeats: args.cold_launch_repeats(),
+                out_dir: &args.out_dir,
+                repo_root: root,
+                machine,
+                label: args.label.as_deref(),
+                home_dir: home.as_deref(),
+                temp_root: &temp_root,
+            })?;
+            Ok(paths)
+        }
+        Suite::Dashboards => {
+            let (_, paths) = dashboards::run(&dashboards::DashboardsOpts {
+                repo_root: root,
+                out_dir: &args.out_dir,
+                data_dir: &args.data_dir,
+                protocol_dirs: &args.protocol_dirs,
+                quick: args.quick,
+                skip_frames: args.skip_frames,
+                warmup_frames: args.warmup_frames,
+                measured_frames: args.measured_frames,
+                frame_scale: FRAME_SCALE,
+                machine,
+                label: args.label.as_deref(),
+            })?;
+            Ok(paths)
+        }
+        Suite::CalmScreen1 => {
+            let (_, paths) = calm_screen1::run(&calm_screen1::CalmScreen1Opts {
+                gen_conn: &gen_conn,
+                out_dir: &args.out_dir,
+                data_dir: &args.data_dir,
+                quick: args.quick,
+                warmup_frames: args.warmup_frames,
+                measured_frames: args.measured_frames,
+                frame_scale: FRAME_SCALE,
+                machine,
+                label: args.label.as_deref(),
+            })?;
+            Ok(paths)
+        }
+        Suite::All => {
+            let mut written = Vec::new();
+            if let Some(app_path) = args.app.as_deref() {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                let temp_root = std::env::temp_dir();
+                let (_, paths) = cold_launch::run_with_options(cold_launch::ColdLaunchOptions {
+                    app_path,
+                    repeats: args.cold_launch_repeats(),
+                    out_dir: &args.out_dir,
+                    repo_root: root,
+                    machine: machine.clone(),
+                    label: args.label.as_deref(),
+                    home_dir: home.as_deref(),
+                    temp_root: &temp_root,
+                })?;
+                written.extend(paths);
+            }
+            written.extend(run_open_scan(&gen_conn, machine.clone(), args)?);
+            let (_, dash_paths) = dashboards::run(&dashboards::DashboardsOpts {
+                repo_root: root,
+                out_dir: &args.out_dir,
+                data_dir: &args.data_dir,
+                protocol_dirs: &args.protocol_dirs,
+                quick: args.quick,
+                skip_frames: args.skip_frames,
+                warmup_frames: args.warmup_frames,
+                measured_frames: args.measured_frames,
+                frame_scale: FRAME_SCALE,
+                machine: machine.clone(),
+                label: args.label.as_deref(),
+            })?;
+            written.extend(dash_paths);
+            if args.skip_frames {
+                eprintln!("note: skipping calm-screen1 suite under --skip-frames");
+            } else {
+                let (_, calm_paths) = calm_screen1::run(&calm_screen1::CalmScreen1Opts {
+                    gen_conn: &gen_conn,
+                    out_dir: &args.out_dir,
+                    data_dir: &args.data_dir,
+                    quick: args.quick,
+                    warmup_frames: args.warmup_frames,
+                    measured_frames: args.measured_frames,
+                    frame_scale: FRAME_SCALE,
+                    machine: machine.clone(),
+                    label: args.label.as_deref(),
+                })?;
+                written.extend(calm_paths);
+            }
+            written.extend(run_scale_10m(root, &gen_conn, machine, args)?);
+            Ok(written)
+        }
+        Suite::Scale10m => run_scale_10m(root, &gen_conn, machine, args),
+    }
+}
+
+fn run_scale_10m(
+    root: &Path,
+    gen_conn: &duckdb::Connection,
+    machine: MachineProfile,
+    args: &Args,
+) -> Result<Vec<PathBuf>, String> {
     let mut scaling = Vec::new();
     for &rows in &args.rows {
-        let dataset = data::ensure_dataset(&gen_conn, &args.data_dir, rows)?;
+        let dataset = data::ensure_dataset(gen_conn, &args.data_dir, rows)?;
         for def in SCENARIOS {
             let drawn_primitives = def.row_level_marks * rows;
             // What a COMPLETE scene would carry. Above it the record has to
@@ -694,6 +948,19 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
             // configuration — identical code, the toggle is the only change.
             let engine_direct = scenario::run_engine_suites(&sc, None, args.iterations, false)?;
             let engine = scenario::run_engine_suites(&sc, None, args.iterations, true)?;
+            let (nearest_point_ms, nearest_point_note) =
+                match scenario::measure_nearest_point(&sc, None, args.iterations)? {
+                    Some(m) => {
+                        if m.matched_reads != args.iterations {
+                            return Err(format!(
+                                "{}: nearest-point matched {} of {} probes",
+                                def.name, m.matched_reads, args.iterations
+                            ));
+                        }
+                        (Some(m.stats), None)
+                    }
+                    None => (None, Some("no row-level mark".to_string())),
+                };
 
             // The readback stands between the decision to time this cell and
             // the timing itself: compose the picture, render it once, ask what
@@ -769,6 +1036,8 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
                 frame_ink: ink,
                 frame_sample,
                 frames_blank,
+                nearest_point_ms,
+                nearest_point_note,
             });
         }
     }
@@ -800,6 +1069,19 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
         };
         let engine_direct = scenario::run_engine_suites(&sc, None, args.iterations, false)?;
         let engine = scenario::run_engine_suites(&sc, None, args.iterations, true)?;
+        let (nearest_point_ms, nearest_point_note) =
+            match scenario::measure_nearest_point(&sc, None, args.iterations)? {
+                Some(m) => {
+                    if m.matched_reads != args.iterations {
+                        return Err(format!(
+                            "{}: nearest-point matched {} of {} probes",
+                            sc.name, m.matched_reads, args.iterations
+                        ));
+                    }
+                    (Some(m.stats), None)
+                }
+                None => (None, Some("no row-level mark".to_string())),
+            };
         scaling.push(ScalingResult {
             scenario: sc.name.clone(),
             drag: sc.drag,
@@ -819,6 +1101,8 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
             frame_ink: None,
             frame_sample: Vec::new(),
             frames_blank: None,
+            nearest_point_ms,
+            nearest_point_note,
         });
     }
 
@@ -854,6 +1138,12 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
         }
     }
 
+    let sampled_brush_ratios = scenario::compute_sampled_brush_ratios(
+        scaling
+            .iter()
+            .map(|s| (s.scenario.as_str(), s.rows, &s.engine)),
+    );
+
     let report = BaselineReport {
         schema: SCHEMA,
         machine,
@@ -866,6 +1156,7 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
             frame_scale: FRAME_SCALE,
         },
         methodology: methodology(),
+        sampled_brush_ratios,
         scaling,
         corpus,
     };
@@ -904,11 +1195,13 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
 /// off the plan rather than off the clock.
 const OPEN_SCAN_REPEATS: usize = 3;
 
-/// The file-open record: how many times opening a file reads it, and how long
-/// the wait is.
+/// The file-open record: how many times opening a file reads it, how long
+/// each phase takes against the bare DuckDB SQL floor, optional `--dataset`
+/// files, and optional 1 GiB CSV/Parquet spill comparisons.
 #[derive(Debug, Serialize)]
 struct OpenScanReport {
     schema: &'static str,
+    suite: &'static str,
     machine: MachineProfile,
     /// [`brightfield_engine::profile::SCANS_PER_SOURCE`] — the bound every
     /// row's scan count is held to, and the number
@@ -929,15 +1222,21 @@ struct OpenScanReport {
     /// this decides whether it is kept. Each shape's `materialise_bytes` is
     /// what it actually spent against this.
     materialise_budget_bytes: u64,
-    /// Timed samples per quantity per shape.
+    /// Timed samples per quantity per shape/dataset.
     repeats: usize,
     methodology: Vec<String>,
     shapes: Vec<open_scan::Measured>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    datasets: Vec<open_scan::DatasetMeasured>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    heavy_1gib: Vec<open_scan::HeavyComparison>,
 }
 
 /// The open-suite schema tag, separate from the interaction baseline's because
-/// the two records share no fields.
-const OPEN_SCAN_SCHEMA: &str = "brightfield-bench/open-scan/1";
+/// the two records share no fields. v2 adds bare DuckDB SQL floor, overhead
+/// ratio, phase timings, optional `--dataset` rows, and optional 1 GiB
+/// CSV/Parquet read-in-place vs. 512 MiB materialised-spill comparisons.
+const OPEN_SCAN_SCHEMA: &str = "brightfield-bench/open-scan/2";
 
 /// The directory under `--out-dir` this suite's records go in.
 ///
@@ -952,12 +1251,14 @@ const OPEN_SCAN_SCHEMA: &str = "brightfield-bench/open-scan/1";
 /// kind written to the top of `results/` reddens it.
 const OPEN_SCAN_SUBDIR: &str = "open-scan";
 
-/// Measure the shapes in [`open_scan::SHAPES`] and write the record.
+/// Measure the shapes in [`open_scan::SHAPES`], optional `--dataset` files,
+/// and optional `--heavy-1gib` spill comparisons, then write JSON and Markdown.
 fn run_open_scan(
     conn: &duckdb::Connection,
     machine: MachineProfile,
     args: &Args,
 ) -> Result<Vec<PathBuf>, String> {
+    let repeats = args.open_scan_repeats();
     let mut shapes = Vec::with_capacity(open_scan::SHAPES.len());
     for shape in open_scan::SHAPES {
         eprintln!(
@@ -971,22 +1272,50 @@ fn run_open_scan(
             conn,
             &args.data_dir,
             shape,
-            OPEN_SCAN_REPEATS,
+            repeats,
             !args.open_scan_no_materialise,
         )?);
     }
+
+    let mut datasets = Vec::with_capacity(args.datasets.len());
+    for dataset_path in &args.datasets {
+        let label = dataset_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "dataset".to_string());
+        eprintln!("opening dataset {label} ...");
+        datasets.push(open_scan::measure_dataset(
+            dataset_path,
+            repeats,
+            !args.open_scan_no_materialise,
+        )?);
+    }
+
+    let heavy_1gib = if args.heavy_1gib {
+        open_scan::run_heavy_1gib(conn, &args.data_dir)?
+    } else {
+        Vec::new()
+    };
+
     print!("{}", open_scan::report(&shapes));
+    let extras = open_scan::report_extras(&datasets, &heavy_1gib);
+    if !extras.is_empty() {
+        print!("{extras}");
+    }
 
     let report = OpenScanReport {
         schema: OPEN_SCAN_SCHEMA,
+        suite: "open-and-profile",
         machine,
         scan_bound: brightfield_engine::profile::SCANS_PER_SOURCE,
         composition_file_read_bound: brightfield_shell::pipeline::COMPOSITION_FILE_READS,
         materialise_under_bytes: brightfield_shell::data_file::MATERIALISE_UNDER_BYTES,
         materialise_budget_bytes: brightfield_shell::data_file::MATERIALISE_BUDGET_BYTES,
-        repeats: OPEN_SCAN_REPEATS,
+        repeats,
         methodology: open_scan_methodology(),
         shapes,
+        datasets,
+        heavy_1gib,
     };
 
     let dir = args.out_dir.join(OPEN_SCAN_SUBDIR);
@@ -1002,10 +1331,133 @@ fn run_open_scan(
         .label
         .clone()
         .unwrap_or_else(|| slugify(&report.machine.cpu));
-    let path = dir.join(format!("{date}-{slug}")).with_extension("json");
+    let base = dir.join(format!("{date}-{slug}"));
+    let json_path = base.with_extension("json");
     let json = serde_json::to_string_pretty(&report).map_err(|e| format!("serialise: {e}"))?;
-    std::fs::write(&path, json + "\n").map_err(|e| format!("write json: {e}"))?;
-    Ok(vec![path])
+    std::fs::write(&json_path, json + "\n").map_err(|e| format!("write json: {e}"))?;
+
+    let md_path = base.with_extension("md");
+    std::fs::write(&md_path, render_open_scan_markdown(&report))
+        .map_err(|e| format!("write markdown: {e}"))?;
+    Ok(vec![json_path, md_path])
+}
+
+fn render_open_scan_markdown(report: &OpenScanReport) -> String {
+    use std::fmt::Write as _;
+
+    let fmt_ms = |v: Option<f64>| v.map_or_else(|| "?".to_string(), |x| format!("{x:.1}"));
+    let fmt_ratio = |v: Option<f64>| v.map_or_else(|| "?".to_string(), |x| format!("{x:.2}x"));
+
+    let mut md = String::new();
+    let _ = writeln!(md, "# Brightfield Open-and-Profile Benchmark\n");
+    let _ = writeln!(md, "- **Schema:** `{}`", report.schema);
+    let _ = writeln!(md, "- **Captured:** {}", report.machine.captured_at);
+    let _ = writeln!(
+        md,
+        "- **Machine:** {} ({} logical CPUs, {} GiB RAM) - {}",
+        report.machine.cpu,
+        report.machine.logical_cpus,
+        report.machine.memory_gib,
+        report.machine.os
+    );
+    let _ = writeln!(
+        md,
+        "- **Build:** {} ({}, commit `{}`, DuckDB {}, load 1m `{}`)",
+        report.machine.build_profile,
+        report.machine.rustc,
+        report.machine.commit,
+        report.machine.duckdb,
+        report.machine.load_average
+    );
+    let _ = writeln!(md, "- **Repeats:** {}\n", report.repeats);
+
+    let _ = writeln!(md, "## Shapes\n");
+    let _ = writeln!(
+        md,
+        "| Shape | Rows | Cols | Scans | DuckDB floor (ms) | Total open (ms) | Ratio | Ingest/mat (ms) | FineType (ms) | Profile (ms) | Compose (ms) |"
+    );
+    let _ = writeln!(
+        md,
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    );
+    for m in &report.shapes {
+        let scans = m
+            .scans
+            .map_or_else(|| "?".to_string(), |s| format!("{s}/{}", m.scan_bound));
+        let _ = writeln!(
+            md,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            m.shape.name,
+            m.shape.rows,
+            m.columns,
+            scans,
+            fmt_ms(m.duckdb_floor_ms),
+            fmt_ms(m.total_open_ms),
+            fmt_ratio(m.overhead_ratio),
+            fmt_ms(m.ingest_or_materialise_ms),
+            fmt_ms(m.finetype_classify_ms),
+            fmt_ms(m.column_profile_ms),
+            fmt_ms(m.first_compose_ms)
+        );
+    }
+
+    if !report.datasets.is_empty() {
+        let _ = writeln!(md, "\n## Datasets\n");
+        let _ = writeln!(
+            md,
+            "| Dataset | Format | Rows | Cols | Scans | DuckDB floor (ms) | Total open (ms) | Ratio | Ingest/mat (ms) | FineType (ms) | Profile (ms) | Compose (ms) |"
+        );
+        let _ = writeln!(
+            md,
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        );
+        for d in &report.datasets {
+            let scans = d
+                .scans
+                .map_or_else(|| "?".to_string(), |s| format!("{s}/{}", d.scan_bound));
+            let _ = writeln!(
+                md,
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                d.name,
+                d.format,
+                d.rows,
+                d.columns,
+                scans,
+                fmt_ms(d.duckdb_floor_ms),
+                fmt_ms(d.total_open_ms),
+                fmt_ratio(d.overhead_ratio),
+                fmt_ms(d.ingest_or_materialise_ms),
+                fmt_ms(d.finetype_classify_ms),
+                fmt_ms(d.column_profile_ms),
+                fmt_ms(d.first_compose_ms)
+            );
+        }
+    }
+
+    if !report.heavy_1gib.is_empty() {
+        let _ = writeln!(md, "\n## Heavy 1 GiB Comparison (512 MiB Spill Limit)\n");
+        let _ = writeln!(
+            md,
+            "| Format | Bytes | Read-in-place open (ms) | Read-in-place first brush (ms) | Materialised open (ms) | Materialised first brush (ms) | Spill files written | Faster mode |"
+        );
+        let _ = writeln!(md, "| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |");
+        for h in &report.heavy_1gib {
+            let _ = writeln!(
+                md,
+                "| {} | {} | {:.1} | {:.1} | {:.1} | {:.1} | {} | {} |",
+                h.format,
+                h.bytes,
+                h.read_in_place.open_ms,
+                h.read_in_place.first_brush_ms,
+                h.materialised_spill.open_ms,
+                h.materialised_spill.first_brush_ms,
+                if h.spill_files_written { "yes" } else { "no" },
+                h.faster_mode
+            );
+        }
+    }
+
+    md
 }
 
 /// What the open suite measured and what it did not, carried in the record so
@@ -1055,10 +1507,35 @@ fn open_scan_methodology() -> Vec<String> {
         "The page cache is warm after the first sample and is not dropped between them, so \
          these are warm-cache figures."
             .to_string(),
+        "`duckdb_floor_ms` runs Brightfield's plain profile SQL directly on a raw \
+         `duckdb::Connection` over `read_csv`/`read_parquet` without FineType classification, \
+         view setup inside the clock, or dashboard composition. `overhead_ratio` is \
+         `total_open_ms / duckdb_floor_ms`."
+            .to_string(),
+        "Phase timings split open work into `ingest_or_materialise_ms` (copy duration when \
+         materialised, or view-DDL load otherwise), `finetype_classify_ms` (incremental delta \
+         when a FineType bundle is active, `0.0` otherwise), `column_profile_ms` (plain DuckDB \
+         profile pass), `first_compose_ms` (`LiveDashboard::present`), and `total_open_ms`."
+            .to_string(),
+        "`--dataset <path>` measures caller-supplied local CSV, TSV, or Parquet files through the \
+         same path while recording only the file basename (never an absolute host path)."
+            .to_string(),
+        "`--heavy-1gib` generates deterministic `benchmarks/.data/heavy-1gib.{csv,parquet}` \
+         (CSV >= 1 GiB, matching Parquet > 64 MiB) and compares `read_in_place` (`file:` view) \
+         against `materialised_spill` (`CREATE TABLE` bypassing `MATERIALISE_UNDER_BYTES` with \
+         `SET memory_limit = '512MiB'` matching `MATERIALISE_BUDGET_BYTES` and `SET \
+         temp_directory` pointed at `benchmarks/.data/spill`). Both arms run identical plain \
+         DuckDB profiling, dashboard composition, and first crossfilter brush; `materialised_spill` \
+         enforces `memory_limit = '512MiB'`, `threads = spill_threads`, and \
+         `preserve_insertion_order = false` across materialisation, dashboard composition, and \
+         first brush (lifting to baseline only around `profile_sources()` whose unspillable exact \
+         quantiles exceed 512 MiB on 8M rows, then immediately re-applying the spill cap before \
+         composition), without altering shipping thresholds."
+            .to_string(),
     ]
 }
 
-fn slugify(s: &str) -> String {
+pub(crate) fn slugify(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
         if c.is_ascii_alphanumeric() {
@@ -1119,6 +1596,14 @@ fn drag_label(d: Drag) -> &'static str {
         Drag::Brush => "brush",
         Drag::Slider => "slider",
     }
+}
+
+/// Format a non-negative 3-decimal-place millisecond or ratio value to one
+/// decimal place using half-up rounding, matching `scripts/check-measured-figures.py`.
+fn fmt_one_dp_half_up(v: f64) -> String {
+    let millis = (v.max(0.0) * 1000.0).round() as u64;
+    let tenths = (millis + 50) / 100;
+    format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 /// The human-readable face of the JSON record — same data, no extra claims.
@@ -1186,14 +1671,14 @@ fn render_markdown(r: &BaselineReport) -> String {
         "| Scenario | Drag | Rows | Cold open (load + first query, ms) | \
          Step → data, direct (ms) | Step → data, cubed (ms) | \
          Settled zoom → data, direct (ms) | Settled zoom → data, cubed (ms) | \
-         Step → scene, direct (ms) | Step → scene, cubed (ms) | Cube | \
+         Step → scene, direct (ms) | Step → scene, cubed (ms) | Nearest point (ms) | Cube | \
          Steady frame (ms) | Interaction frame (ms) | Frame drawn from | \
          Drawn/materialised rows | \
          Arrow held (MiB) | Compose peak RSS, direct / cubed (MiB) | Picture |"
     );
     let _ = writeln!(
         md,
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|"
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|"
     );
     for s in &r.scaling {
         let drawn = s
@@ -1233,9 +1718,13 @@ fn render_markdown(r: &BaselineReport) -> String {
             }
             .to_string()
         });
+        let nearest_cell = s.nearest_point_ms.as_ref().map_or_else(
+            || s.nearest_point_note.as_deref().unwrap_or("—").to_string(),
+            fmt_stats,
+        );
         let _ = writeln!(
             md,
-            "| {} | {} | {} | {:.1} + {:.1} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} | {} | {} | {:.1} | {} / {} | {} |",
+            "| {} | {} | {} | {:.1} + {:.1} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} | {} | {} | {:.1} | {} / {} | {} |",
             s.scenario,
             drag_label(s.drag),
             s.rows,
@@ -1247,6 +1736,7 @@ fn render_markdown(r: &BaselineReport) -> String {
             fmt_stats(&s.engine.navigation_apply),
             fmt_stats(&s.engine_direct.live_apply),
             fmt_stats(&s.engine.live_apply),
+            nearest_cell,
             s.engine.preagg.cubes_built,
             s.engine.preagg.cube_hits,
             frame_cell(s.frames.as_ref().map(|f| &f.steady), sampled),
@@ -1415,6 +1905,59 @@ fn render_markdown(r: &BaselineReport) -> String {
                 s.frames_skipped.as_deref().unwrap_or("")
             );
         }
+        let _ = writeln!(md);
+    }
+    if let Some(ratios) = &r.sampled_brush_ratios {
+        let _ = writeln!(
+            md,
+            "## Sampled brush and settled zoom scaling (10⁷ vs 10⁵ and 10⁶)"
+        );
+        let _ = writeln!(md);
+        let _ = writeln!(
+            md,
+            "On the sampled raw-scatter path (`{}`), a ten-million-row brush is {}x the \
+             100,000-row median and {}x the 1,000,000-row median (against the {:.0}x bound), \
+             split into {} ms DuckDB query and {} ms compose (settled zoom: {} ms DuckDB \
+             query and {} ms compose).",
+            ratios.scenario,
+            fmt_one_dp_half_up(ratios.ratio_10m_vs_100k),
+            fmt_one_dp_half_up(ratios.ratio_10m_vs_1m),
+            ratios.bound,
+            fmt_one_dp_half_up(ratios.brush_10m_query_ms),
+            fmt_one_dp_half_up(ratios.brush_10m_compose_ms),
+            fmt_one_dp_half_up(ratios.zoom_10m_query_ms),
+            fmt_one_dp_half_up(ratios.zoom_10m_compose_ms),
+        );
+        let _ = writeln!(md);
+        let _ = writeln!(
+            md,
+            "| Gesture | 10⁵ p50 (ms) | 10⁶ p50 (ms) | 10⁷ p50 (ms) | 10⁷ / 10⁵ | 10⁷ / 10⁶ | Bound | 10⁷ DuckDB query (ms) | 10⁷ compose (ms) |"
+        );
+        let _ = writeln!(md, "|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+        let _ = writeln!(
+            md,
+            "| Sampled brush | {:.1} | {:.1} | {:.1} | {:.2}x | {:.2}x | {:.0}x | {:.1} | {:.1} |",
+            ratios.brush_100k_p50_ms,
+            ratios.brush_1m_p50_ms,
+            ratios.brush_10m_p50_ms,
+            ratios.ratio_10m_vs_100k,
+            ratios.ratio_10m_vs_1m,
+            ratios.bound,
+            ratios.brush_10m_query_ms,
+            ratios.brush_10m_compose_ms,
+        );
+        let _ = writeln!(
+            md,
+            "| Sampled settled zoom | {:.1} | {:.1} | {:.1} | {:.2}x | {:.2}x | {:.0}x | {:.1} | {:.1} |",
+            ratios.zoom_100k_p50_ms,
+            ratios.zoom_1m_p50_ms,
+            ratios.zoom_10m_p50_ms,
+            ratios.zoom_ratio_10m_vs_100k,
+            ratios.zoom_ratio_10m_vs_1m,
+            ratios.bound,
+            ratios.zoom_10m_query_ms,
+            ratios.zoom_10m_compose_ms,
+        );
         let _ = writeln!(md);
     }
     if !r.corpus.is_empty() {
@@ -1885,7 +2428,7 @@ mod tests {
     /// failure this assertion exists to stop repeating.
     #[test]
     fn the_schema_id_is_past_the_first_batch_era() {
-        assert_eq!(SCHEMA, "brightfield-bench/v5");
+        assert_eq!(SCHEMA, "brightfield-bench/v6");
         assert!(
             methodology()
                 .iter()
@@ -1906,6 +2449,14 @@ mod tests {
                 .any(|m| m.contains("frame_sample") && m.contains("v4 → v5")),
             "the record must state what v5 added, so a v4 gap and a v5 number \
              at the same row count are not read as a regression repaired"
+        );
+        assert!(
+            methodology().iter().any(|m| {
+                m.contains("sampled_brush_ratios")
+                    && m.contains("nearest_point_ms")
+                    && m.contains("v5 → v6")
+            }),
+            "the record must state what v6 added"
         );
     }
 
@@ -2290,6 +2841,16 @@ mod tests {
             coordinator_apply: stats.clone(),
             navigation_apply: stats.clone(),
             live_apply: stats.clone(),
+            live_apply_split: scenario::QueryComposeSplit {
+                total_ms: stats.clone(),
+                duckdb_query_ms: stats.clone(),
+                compose_ms: stats.clone(),
+            },
+            live_navigation_split: scenario::QueryComposeSplit {
+                total_ms: stats.clone(),
+                duckdb_query_ms: stats.clone(),
+                compose_ms: stats.clone(),
+            },
             brushed_step_rows: 10,
             unfiltered_step_rows: 100,
             preagg: scenario::PreAggSummary {
@@ -2326,6 +2887,7 @@ mod tests {
                 frame_scale: FRAME_SCALE,
             },
             methodology: methodology(),
+            sampled_brush_ratios: None,
             scaling: vec![ScalingResult {
                 scenario: field("slider-drag"),
                 drag: Drag::Slider,
@@ -2338,6 +2900,8 @@ mod tests {
                 frame_ink: None,
                 frame_sample: Vec::new(),
                 frames_blank: None,
+                nearest_point_ms: None,
+                nearest_point_note: Some(field("no row-level mark")),
             }],
             corpus: vec![],
         }
@@ -2910,5 +3474,167 @@ mod tests {
             SPEC_DOTS.contains("assembles every"),
             "the dots spec must state the behaviour that ships"
         );
+    }
+
+    #[test]
+    fn suite_cli_routing_parses_cold_launch_and_preserves_legacy_flags() {
+        let root = repo_root();
+        let parse = |items: &[&str]| Args::parse_from(root, items.iter().map(|s| (*s).to_string()));
+
+        // `--suite cold-launch` requires `--app`.
+        assert!(parse(&["--suite", "cold-launch"]).is_err());
+
+        let cold = parse(&["--suite", "cold-launch", "--app", "Brightfield.app"])
+            .expect("cold-launch with --app");
+        assert_eq!(cold.suite, Some(Suite::ColdLaunch));
+        assert_eq!(cold.app, Some(PathBuf::from("Brightfield.app")));
+        assert_eq!(cold.cold_launch_repeats(), cold_launch::DEFAULT_REPEATS);
+
+        let cold_quick = parse(&[
+            "--suite",
+            "cold-launch",
+            "--app",
+            "Brightfield.app",
+            "--quick",
+        ])
+        .expect("cold-launch --quick");
+        assert_eq!(cold_quick.cold_launch_repeats(), cold_launch::QUICK_REPEATS);
+
+        let legacy_open = parse(&["--open-scan"]).expect("legacy --open-scan");
+        assert!(legacy_open.open_scan);
+        assert_eq!(legacy_open.suite, None);
+
+        let named_open = parse(&["--suite", "open-and-profile"]).expect("--suite open-and-profile");
+        assert_eq!(named_open.suite, Some(Suite::OpenAndProfile));
+        assert_eq!(named_open.open_scan_repeats(), OPEN_SCAN_REPEATS);
+
+        let open_with_extras = parse(&[
+            "--suite",
+            "open-and-profile",
+            "--quick",
+            "--heavy-1gib",
+            "--dataset",
+            "first.csv",
+            "--dataset",
+            "second.parquet",
+        ])
+        .expect("open-and-profile with --dataset and --heavy-1gib");
+        assert_eq!(open_with_extras.suite, Some(Suite::OpenAndProfile));
+        assert_eq!(
+            open_with_extras.open_scan_repeats(),
+            open_scan::QUICK_REPEATS
+        );
+        assert!(open_with_extras.heavy_1gib);
+        assert_eq!(
+            open_with_extras.datasets,
+            vec![PathBuf::from("first.csv"), PathBuf::from("second.parquet")]
+        );
+
+        // `--dataset` and `--heavy-1gib` fail loudly when routed to an unrelated suite.
+        assert!(parse(&["--suite", "scale-10m", "--heavy-1gib"]).is_err());
+        assert!(parse(&["--dataset", "orphan.csv"]).is_err());
+
+        let dash = parse(&[
+            "--suite",
+            "dashboards",
+            "--protocol-dir",
+            "starts/a",
+            "--protocol-dir",
+            "starts/b",
+        ])
+        .expect("--suite dashboards with repeatable --protocol-dir");
+        assert_eq!(dash.suite, Some(Suite::Dashboards));
+        assert_eq!(
+            dash.protocol_dirs,
+            vec![PathBuf::from("starts/a"), PathBuf::from("starts/b")]
+        );
+        // `--protocol-dir` fails loudly when routed to an unrelated suite.
+        assert!(parse(&["--suite", "scale-10m", "--protocol-dir", "starts/a"]).is_err());
+        assert!(parse(&["--protocol-dir", "starts/a"]).is_err());
+
+        let calm =
+            parse(&["--suite", "calm-screen1", "--quick"]).expect("--suite calm-screen1 --quick");
+        assert_eq!(calm.suite, Some(Suite::CalmScreen1));
+        assert!(calm.quick);
+        assert!(parse(&["--suite", "calm-screen1", "--skip-frames"]).is_err());
+
+        assert!(parse(&["--suite", "nonexistent"]).is_err());
+    }
+
+    #[test]
+    fn report_omits_sampled_brush_ratios_when_none_and_renders_nearest_point_note() {
+        let r = synthetic_report();
+        let json: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&r).expect("serialise"))
+                .expect("valid json");
+        assert!(
+            json.get("sampled_brush_ratios").is_none(),
+            "sampled_brush_ratios must be omitted from JSON when None"
+        );
+        assert_eq!(
+            json["scaling"][0]["nearest_point_note"].as_str(),
+            Some("no row-level mark")
+        );
+        assert!(json["scaling"][0].get("nearest_point_ms").is_none());
+
+        let md = render_markdown(&r);
+        assert!(
+            md.contains("| no row-level mark |"),
+            "slider-drag row must state it has no row-level mark: {md}"
+        );
+        assert!(
+            !md.contains("## Sampled brush and settled zoom scaling"),
+            "ratios section must not render when sampled_brush_ratios is None"
+        );
+    }
+
+    #[test]
+    fn report_renders_sampled_brush_ratios_and_nearest_point_stats_when_present() {
+        let mut r = synthetic_report();
+        r.scaling[0].nearest_point_ms = Some(Stats::from_ms(vec![4.2, 5.1, 6.3]).expect("stats"));
+        r.scaling[0].nearest_point_note = None;
+        r.sampled_brush_ratios = Some(scenario::SampledBrushRatios {
+            scenario: "crossfilter-dots".to_string(),
+            brush_100k_p50_ms: 12.0,
+            brush_1m_p50_ms: 20.0,
+            brush_10m_p50_ms: 36.0,
+            ratio_10m_vs_100k: 3.0,
+            ratio_10m_vs_1m: 1.8,
+            bound: 10.0,
+            within_bound: true,
+            brush_100k_query_ms: 10.0,
+            brush_100k_compose_ms: 2.0,
+            brush_1m_query_ms: 18.0,
+            brush_1m_compose_ms: 2.0,
+            brush_10m_query_ms: 32.0,
+            brush_10m_compose_ms: 4.0,
+            zoom_100k_p50_ms: 10.0,
+            zoom_1m_p50_ms: 16.0,
+            zoom_10m_p50_ms: 30.0,
+            zoom_ratio_10m_vs_100k: 3.0,
+            zoom_ratio_10m_vs_1m: 1.875,
+            zoom_100k_query_ms: 8.0,
+            zoom_100k_compose_ms: 2.0,
+            zoom_1m_query_ms: 14.0,
+            zoom_1m_compose_ms: 2.0,
+            zoom_10m_query_ms: 26.0,
+            zoom_10m_compose_ms: 4.0,
+        });
+
+        let json: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&r).expect("serialise"))
+                .expect("valid json");
+        assert_eq!(json["sampled_brush_ratios"]["ratio_10m_vs_100k"], 3.0);
+        assert_eq!(json["sampled_brush_ratios"]["brush_10m_query_ms"], 32.0);
+        assert_eq!(json["sampled_brush_ratios"]["zoom_10m_compose_ms"], 4.0);
+        assert_eq!(json["scaling"][0]["nearest_point_ms"]["p50_ms"], 5.1);
+
+        let md = render_markdown(&r);
+        assert!(md.contains("## Sampled brush and settled zoom scaling"));
+        assert!(md.contains("3.0x the 100,000-row median and 1.8x the 1,000,000-row median"));
+        assert!(md.contains("32.0 ms DuckDB query and 4.0 ms compose"));
+        assert!(md.contains("settled zoom: 26.0 ms DuckDB query and 4.0 ms compose"));
+        assert!(md.contains("| 5.1 / 6.3 / 6.3 |"));
+        assert_eq!(fmt_one_dp_half_up(2.65), "2.7");
     }
 }

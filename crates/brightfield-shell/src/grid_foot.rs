@@ -17,8 +17,9 @@
 //! goes back to the applied view and only Enter raises the unsaved mark.
 //!
 //! **The key is `w` for `where` and `o` for `order by`**
-//! ([`ChartDoc::ask_order_at_cursor`], which opens the field on the cursor's
-//! column with the caret after it). Both are provisional until the key
+//! ([`ChartDoc::ask_order_at_cursor`], which opens the field with the cursor's
+//! column pre-selected so typing a new clause replaces it immediately while a
+//! leading space such as ` desc` extends it). Both are provisional until the key
 //! registry's scores settle them. The literal a `where` is filled in with is
 //! read from the stored value and not from the text the cell shows: strings
 //! are quoted, dates and timestamps typed, a double holding a whole number
@@ -107,6 +108,15 @@ const WHERE_SHARE: f32 = 0.6;
 /// The least room a field keeps after its word, in points: a few characters of
 /// a condition, so a narrow band still shows that the field takes typing.
 const FIELD_FLOOR: f32 = 40.0;
+
+/// The least room the `order by` input claims after its word while actively
+/// being edited, so typing a clause in a narrow split-view grid does not
+/// collapse beside an empty `where` slot.
+const EDITING_ORDER_FLOOR: f32 = 160.0;
+
+/// The compact clickable room kept after an empty `where` word while `order by`
+/// is actively being edited.
+const COMPACT_WHERE_FLOOR: f32 = 16.0;
 
 /// One of the band's two fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,6 +255,18 @@ impl FromCell {
     }
 }
 
+/// Initial selection or caret placement applied when a foot field takes focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InitialSelection {
+    /// Leave the editor's cursor alone.
+    None,
+    /// Select only the value part of a `where` condition filled in from a cell.
+    Value,
+    /// Select the whole text (or place the caret at 0 when empty), replacing
+    /// any stale cursor remembered in egui state.
+    All,
+}
+
 /// The field being edited.
 #[derive(Clone, Debug)]
 struct Asking {
@@ -256,8 +278,8 @@ struct Asking {
     column: Option<String>,
     /// Whether the next draw gives the field the keyboard.
     focus: bool,
-    /// Whether the next draw selects the value.
-    select_value: bool,
+    /// Initial selection or caret placement to apply when the field focuses.
+    initial_selection: InitialSelection,
     /// Whether the field held the keyboard at the end of the last draw.
     had_focus: bool,
     /// The comparison key typed last, while no other key has been since: what
@@ -280,6 +302,20 @@ struct Asking {
 pub struct FootDrawn {
     /// The band, in window space.
     pub rect: egui::Rect,
+    /// The clickable slot for `where` (its word and input area), clipped to
+    /// `rect`, or [`egui::Rect::NOTHING`] if clipped away.
+    pub where_rect: egui::Rect,
+    /// The clickable slot for `order by` (its word and input area), clipped to
+    /// `rect`, or [`egui::Rect::NOTHING`] if clipped away.
+    pub order_rect: egui::Rect,
+    /// The `where` word rect, clipped to `rect`.
+    pub where_word_rect: egui::Rect,
+    /// The `order by` word rect, clipped to `rect`.
+    pub order_word_rect: egui::Rect,
+    /// Whether the `where` field is interactive on this band.
+    pub where_interactive: bool,
+    /// Whether the `order by` field is interactive on this band.
+    pub order_interactive: bool,
     /// The text the `where` field drew.
     pub where_text: String,
     /// The text the `order by` field drew.
@@ -290,6 +326,10 @@ pub struct FootDrawn {
     pub where_dot: bool,
     /// Whether the `order by` field drew its not-recorded dot.
     pub order_dot: bool,
+    /// Where the `Clear selection` control drew, beside the count while a
+    /// chart's selection narrows the grid's rows, or [`egui::Rect::NOTHING`]
+    /// when it did not draw.
+    pub clear_rect: egui::Rect,
 }
 
 /// **A typed filter the grid previews**: the view it would apply, and the
@@ -337,9 +377,14 @@ impl FootState {
     }
 
     fn begin(&mut self, field: FootField, text: String, from_cell: Option<FromCell>) {
-        let select_value = from_cell
+        let initial_selection = if from_cell
             .as_ref()
-            .is_some_and(|cell| cell.value_range(&text).is_some());
+            .is_some_and(|cell| cell.value_range(&text).is_some())
+        {
+            InitialSelection::Value
+        } else {
+            InitialSelection::All
+        };
         let column = from_cell.as_ref().map(|cell| cell.name.clone());
         // The field's own preview takes over from a typed filter's.
         self.typed = None;
@@ -349,7 +394,7 @@ impl FootState {
             from_cell,
             column,
             focus: true,
-            select_value,
+            initial_selection,
             had_focus: false,
             last_sign: None,
             enter: false,
@@ -545,8 +590,9 @@ impl ChartDoc {
 
     /// Whether the grid's cursor is on a cell: over a live table, a column the
     /// foot row knows; over a step's preview, a column of the preview's page.
-    /// It is what the filter and sort asks need before they open (or start a
-    /// run to load an unrun step's table).
+    /// Feeds [`brightfield_keys::Selected::GridCell`]; filter and sort now
+    /// require only the table's rows drawn and pre-fill from the cursor cell
+    /// when this predicate holds.
     #[must_use]
     pub fn grid_cursor_on_cell(&self) -> bool {
         let Some(at) = self.grid_cursor else {
@@ -574,6 +620,43 @@ impl ChartDoc {
             asking.column = Some(cell.name);
         }
         true
+    }
+
+    /// **Open `field` for editing**, pre-filling from the cursor's cell when
+    /// one is selected and readable, or opening the field with its currently
+    /// applied text (or `column` spelled as SQL for `order by`) when no cell
+    /// is selected or the table has no rows.
+    ///
+    /// Returns whether the field opened: false over a step's preview, or for
+    /// `where` while a recorded condition is held read-only.
+    pub fn ask_foot_field(&mut self, field: FootField, column: Option<&str>) -> bool {
+        if self.preview_refuses_ask() {
+            return false;
+        }
+        if field == FootField::Where && self.grid_condition_held().is_some() {
+            return false;
+        }
+        let from_cursor = match field {
+            FootField::Where => self.ask_where_at_cursor(),
+            FootField::OrderBy => self.ask_order_at_cursor(),
+        };
+        if from_cursor {
+            return true;
+        }
+        let initial = match (field, column) {
+            (FootField::OrderBy, Some(col_name)) => self.live_coordinator().map_or_else(
+                || col_name.to_owned(),
+                |c| column_sql(c.session(), col_name),
+            ),
+            _ => field.of(self.grid_view()).unwrap_or_default().to_owned(),
+        };
+        self.foot_offer(field, initial);
+        if let Some(col_name) = column {
+            if let Some(asking) = self.grid_foot.asking.as_mut() {
+                asking.column = Some(col_name.to_owned());
+            }
+        }
+        self.grid_foot.asking.is_some()
     }
 
     /// **Move the grid's cursor to the column `name`, in the row it is on**, so
@@ -677,6 +760,16 @@ impl ChartDoc {
         self.grid_foot.typed.as_ref().map(|typed| &typed.statistics)
     }
 
+    /// The condition of the typed filter the grid previews, while it previews
+    /// one: set with the profile of the rows it keeps, from the same answer.
+    #[must_use]
+    pub(crate) fn typed_where_condition(&self) -> Option<&str> {
+        self.grid_foot
+            .typed
+            .as_ref()
+            .and_then(|typed| typed.view.condition.as_deref())
+    }
+
     /// Stop previewing a typed filter; the grid reads the applied view again.
     pub(crate) fn clear_typed_where(&mut self) {
         self.grid_foot.typed = None;
@@ -773,8 +866,14 @@ impl ChartDoc {
 pub struct FootOutcome {
     /// The band changed what the grid reads, so the next frame should draw.
     pub repaint: bool,
+    /// A click on the band focused a field, so the grid pane should hold
+    /// workspace focus too.
+    pub take_focus: bool,
     /// The reader clicked a field on a read-only preview band.
     pub clicked_fixed: Option<FootField>,
+    /// The reader clicked `Clear selection`, so the window should retract the
+    /// chart selection narrowing the grid's rows.
+    pub clear_selection: bool,
 }
 
 /// Try the edited field's text against the step, once per text: one DuckDB
@@ -854,31 +953,87 @@ fn swap_signs(ui: &egui::Ui, asking: &mut Asking) -> bool {
         });
     });
     if swapped {
-        asking.select_value = true;
+        asking.initial_selection = InitialSelection::Value;
     }
     swapped
 }
 
-/// Select the value of a condition filled in from a cell, so the next key
-/// replaces it.
-fn select_value(ctx: &egui::Context, asking: &Asking) {
-    let Some((start, end)) = asking
-        .from_cell
-        .as_ref()
-        .and_then(|cell| cell.value_range(&asking.text))
-    else {
+/// While a pre-filled `order by` column is selected whole, a typed leading
+/// space (such as ` desc`) collapses the selection to the end so typing extends
+/// the column instead of replacing it with whitespace; any other text replaces
+/// the pre-filled column as normal.
+fn extend_order_on_space(ui: &egui::Ui, asking: &Asking) {
+    if asking.field != FootField::OrderBy || asking.column.is_none() || asking.text.is_empty() {
         return;
+    }
+    let len = asking.text.chars().count();
+    let id = asking.field.id();
+    let all_selected = egui::TextEdit::load_state(ui.ctx(), id)
+        .and_then(|s| s.cursor.char_range())
+        .is_some_and(|r| {
+            let (a, b) = (r.primary.index.0, r.secondary.index.0);
+            (a.min(b), a.max(b)) == (0, len)
+        });
+    if !all_selected {
+        return;
+    }
+    let starts_with_space = ui.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Text(typed) if !typed.is_empty() => Some(typed.starts_with(' ')),
+            egui::Event::Paste(_) => Some(false),
+            _ => None,
+        })
+    });
+    if starts_with_space == Some(true) {
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(len),
+            )));
+        egui::TextEdit::store_state(ui.ctx(), id, state);
+    }
+}
+
+/// Apply the requested initial selection or caret placement to the field's
+/// `TextEditState` before `TextEdit::show` handles input.
+fn apply_initial_selection(ctx: &egui::Context, asking: &Asking, selection: InitialSelection) {
+    let range = match selection {
+        InitialSelection::None => return,
+        InitialSelection::Value => {
+            let Some((start, end)) = asking
+                .from_cell
+                .as_ref()
+                .and_then(|cell| cell.value_range(&asking.text))
+            else {
+                return;
+            };
+            egui::text::CCursorRange::two(
+                egui::text::CCursor::new(start),
+                egui::text::CCursor::new(end),
+            )
+        }
+        InitialSelection::All => {
+            let end = asking.text.chars().count();
+            if end == 0 {
+                egui::text::CCursorRange::one(egui::text::CCursor::new(0))
+            } else {
+                egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(end),
+                )
+            }
+        }
     };
     let id = asking.field.id();
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-    state
-        .cursor
-        .set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(start),
-            egui::text::CCursor::new(end),
-        )));
+    state.cursor.set_char_range(Some(range));
     egui::TextEdit::store_state(ctx, id, state);
 }
+
+/// The words of the foot band's control that retracts the chart selection
+/// narrowing the grid's rows.
+pub const CLEAR_SELECTION_WORDS: &str = "Clear selection";
 
 /// The count at the band's trailing end: `240 rows · 9 columns`, or, while a
 /// chart's selection narrows the grid's own rows
@@ -938,48 +1093,106 @@ pub fn foot_band(
     // The count, at the trailing end.
     let (rows, columns) = counts;
     let uncounted = state.typed.as_ref().is_some_and(|t| t.rows.is_none());
+    let narrowed = doc
+        .live_dashboard()
+        .is_some_and(LiveDashboard::rows_narrowed);
     let count = if fixed.is_some() || uncounted {
         crate::data_grid::PREVIEW_COUNT.to_owned()
     } else {
         // A typed filter's count was read apart from the session, under no
         // selection.
-        count_text(
-            rows,
-            columns,
-            state.typed.is_none()
-                && doc
-                    .live_dashboard()
-                    .is_some_and(LiveDashboard::rows_narrowed),
-        )
+        count_text(rows, columns, state.typed.is_none() && narrowed)
     };
+    let applied = doc.grid_view().clone();
+    let editing_order = fixed.is_none()
+        && state
+            .asking
+            .as_ref()
+            .is_some_and(|a| a.field == FootField::OrderBy);
+    let where_empty = applied.condition.is_none() && state.typed.is_none();
+
     let pad = spacing::SPACE_2;
     let left = rect.left() + pad;
     // Each field's word and the least room after it. The count gives way to
     // them, cut short with an ellipsis, so in a narrow pane the two words are
-    // never drawn over the count or over each other.
+    // never drawn over the count or over each other. While `order by` is being
+    // edited it claims an editing floor and an empty `where` folds down to a
+    // compact clickable slot so typing a sort expression has real room.
     let word_width = |field: FootField| {
         painter
             .layout_no_wrap(field.word().to_owned(), font.clone(), muted)
             .size()
             .x
     };
-    let field_need = |field: FootField| word_width(field) + spacing::SPACE_2 + FIELD_FLOOR;
-    let where_need = field_need(FootField::Where);
-    let order_need = field_need(FootField::OrderBy);
+    let where_floor = if editing_order && where_empty {
+        COMPACT_WHERE_FLOOR
+    } else {
+        FIELD_FLOOR
+    };
+    let order_floor = if editing_order {
+        EDITING_ORDER_FLOOR
+    } else {
+        FIELD_FLOOR
+    };
+    let where_need = word_width(FootField::Where) + spacing::SPACE_2 + where_floor;
+    let order_need = word_width(FootField::OrderBy) + spacing::SPACE_2 + order_floor;
     let fields_need = where_need + spacing::SPACE_3 + order_need;
-    let count_room = rect.right() - pad - spacing::SPACE_3 - fields_need - left;
+    // `Clear selection`, while a chart's selection narrows the rows: the way
+    // out of a brush that is visible wherever the grid is, the full-width
+    // grid included, where the chart and its toolbar are not drawn. It keeps
+    // its whole word and the count gives way to it; in a band too narrow for
+    // it beside the fields, it is not drawn.
+    // Drawn exactly when the count says the selection narrows the rows: a
+    // typed `where`'s preview is read apart from the selection.
+    let clear = (fixed.is_none() && state.typed.is_none() && narrowed).then(|| {
+        let accent = chrome::tone_colour(brightfield_workbench::subject::Tone::Accent, mode);
+        painter.layout_no_wrap(CLEAR_SELECTION_WORDS.to_owned(), font.clone(), accent)
+    });
+    let clear_need = clear
+        .as_ref()
+        .map_or(0.0, |g| g.size().x + spacing::SPACE_3);
+    let clear_fits = rect.right() - pad - clear_need - spacing::SPACE_3 - fields_need - left >= 0.0;
+    let clear = clear.filter(|_| clear_fits);
+    let clear_need = if clear.is_some() { clear_need } else { 0.0 };
+    let count_room = rect.right() - pad - clear_need - spacing::SPACE_3 - fields_need - left;
     let count_galley = text_ink::fit(&painter, &count, font.clone(), count_room, muted);
     let count_at = egui::pos2(
         rect.right() - pad - count_galley.size().x,
         rect.center().y - count_galley.size().y / 2.0,
     );
     // With no room at all the count is left out, and the fields take its place.
-    let count_left = if count_room > 0.0 {
+    let mut count_left = if count_room > 0.0 {
         painter.galley(count_at, count_galley, muted);
         count_at.x
     } else {
         rect.right() - pad + spacing::SPACE_3
     };
+    let mut clear_rect = egui::Rect::NOTHING;
+    if let Some(galley) = clear {
+        let size = galley.size();
+        let at = egui::pos2(
+            count_left - spacing::SPACE_3 - size.x,
+            rect.center().y - size.y / 2.0,
+        );
+        let accent = chrome::tone_colour(brightfield_workbench::subject::Tone::Accent, mode);
+        painter.galley(at, galley, accent);
+        clear_rect = egui::Rect::from_min_size(at, size)
+            .expand2(egui::vec2(0.0, spacing::SPACE_1))
+            .intersect(rect);
+        let response = ui
+            .interact(
+                clear_rect,
+                egui::Id::new("grid-foot-clear-selection"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Retract the chart selection narrowing these rows");
+        if response.clicked() {
+            outcome.clear_selection = true;
+            outcome.repaint = true;
+        }
+        count_left = at.x;
+    }
 
     // The two fields share the room the count leaves, the order field keeping
     // its word and its floor however the share falls. In a band too narrow for
@@ -987,10 +1200,18 @@ pub fn foot_band(
     // all the same, and the band's edge cuts it, rather than drawing its word
     // over `where`.
     let room = (count_left - spacing::SPACE_3 - left).max(0.0);
-    let split = (left + room * WHERE_SHARE)
-        .min(left + room - order_need)
-        .max(left + where_need + spacing::SPACE_3);
-    let applied = doc.grid_view().clone();
+    let split = if editing_order && where_empty {
+        left + where_need + spacing::SPACE_3
+    } else {
+        let share = if editing_order {
+            1.0 - WHERE_SHARE
+        } else {
+            WHERE_SHARE
+        };
+        (left + room * share)
+            .min(left + room - order_need)
+            .max(left + where_need + spacing::SPACE_3)
+    };
     let unrecorded = [
         fixed.is_none() && doc.grid_condition_unrecorded().is_some(),
         fixed.is_none() && applied.order.is_some(),
@@ -998,6 +1219,9 @@ pub fn foot_band(
     let condition_held = doc.grid_condition_held().is_some();
     let mut texts = [String::new(), String::new()];
     let mut dots = [false, false];
+    let mut slot_rects = [egui::Rect::NOTHING; 2];
+    let mut word_rects = [egui::Rect::NOTHING; 2];
+    let mut interactives = [false; 2];
 
     for (slot, (field, from, to)) in [
         (FootField::Where, left, split - spacing::SPACE_3),
@@ -1006,13 +1230,23 @@ pub fn foot_band(
     .into_iter()
     .enumerate()
     {
+        let editing = fixed.is_none() && state.asking.as_ref().is_some_and(|a| a.field == field);
+        // A press opens either field, the one beside a field being edited
+        // included, which then goes back as Esc puts it. The condition field
+        // does not open while a recorded condition is held, and neither does
+        // while the band is read-only.
+        let interactive =
+            editing || (fixed.is_none() && !(field == FootField::Where && condition_held));
+        interactives[slot] = interactive;
+
         // The word.
-        let word = painter.layout_no_wrap(field.word().to_owned(), font.clone(), muted);
+        let word_ink = if editing { ink } else { muted };
+        let word = painter.layout_no_wrap(field.word().to_owned(), font.clone(), word_ink);
         let word_size = word.size();
         painter.galley(
             egui::pos2(from, rect.center().y - word_size.y / 2.0),
             word,
-            muted,
+            word_ink,
         );
         let mut x = from + word_size.x + spacing::SPACE_2;
         // The dot, while the field's applied text is in no file.
@@ -1022,17 +1256,43 @@ pub fn foot_band(
             x += 2.0 * UNRECORDED_DOT_RADIUS + spacing::SPACE_2;
             dots[slot] = true;
         }
+        let slot_rect = egui::Rect::from_min_max(
+            egui::pos2(from, rect.top() + 1.0),
+            egui::pos2(to.max(from), rect.bottom()),
+        )
+        .intersect(rect);
+        let word_rect = egui::Rect::from_min_max(
+            egui::pos2(from, rect.top() + 1.0),
+            egui::pos2((from + word_size.x).min(to.max(from)), rect.bottom()),
+        )
+        .intersect(rect);
         let field_rect = egui::Rect::from_min_max(
             egui::pos2(x.min(to), rect.top() + 1.0),
             egui::pos2(to, rect.bottom()),
-        );
-        let editing = fixed.is_none() && state.asking.as_ref().is_some_and(|a| a.field == field);
-        // A press opens either field, the one beside a field being edited
-        // included, which then goes back as Esc puts it. The condition field
-        // does not open while a recorded condition is held, and neither does
-        // while the band is read-only.
-        let interactive =
-            editing || (fixed.is_none() && !(field == FootField::Where && condition_held));
+        )
+        .intersect(rect);
+        if slot_rect.is_positive() {
+            slot_rects[slot] = slot_rect;
+        }
+        if word_rect.is_positive() {
+            word_rects[slot] = word_rect;
+        }
+
+        // Full-slot hit area behind the TextEdit so clicking the word itself,
+        // the gap or dot beside it, or the band margins above and below the
+        // input line all open or keep focus on this field. Clipped slots
+        // register no off-screen hit rect.
+        let slot_hit = if slot_rect.is_positive() && (interactive || fixed.is_some()) {
+            let hit = ui.interact(slot_rect, field.id().with("slot-hit"), egui::Sense::click());
+            let cursor = if interactive {
+                egui::CursorIcon::Text
+            } else {
+                egui::CursorIcon::PointingHand
+            };
+            Some(hit.on_hover_cursor(cursor))
+        } else {
+            None
+        };
 
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -1047,17 +1307,20 @@ pub fn foot_band(
                 .to_owned(),
         };
         let mut focus_requested = false;
-        let mut wants_select = false;
+        let mut wants_select = InitialSelection::None;
         if let Some(asking) = state.asking.as_mut().filter(|_| editing) {
-            wants_select = asking.select_value;
+            wants_select = asking.initial_selection;
             if asking.focus {
                 child.memory_mut(|m| m.request_focus(field.id()));
                 focus_requested = true;
             } else if child.memory(|m| m.has_focus(field.id())) && swap_signs(&child, asking) {
                 outcome.repaint = true;
             }
-            if std::mem::take(&mut asking.select_value) {
-                select_value(child.ctx(), asking);
+            let selection =
+                std::mem::replace(&mut asking.initial_selection, InitialSelection::None);
+            apply_initial_selection(child.ctx(), asking, selection);
+            if child.memory(|m| m.has_focus(field.id())) {
+                extend_order_on_space(&child, asking);
             }
         }
         let before_show = state
@@ -1074,22 +1337,19 @@ pub fn foot_band(
             .font(font.clone())
             .text_color(ink)
             .frame(egui::Frame::NONE)
-            .desired_width(field_rect.width())
+            .desired_width(field_rect.width().max(0.0))
             .interactive(interactive)
             .show(&mut child)
             .response
             .response;
         texts[slot].clone_from(text);
 
-        if fixed.is_some()
-            && ui
-                .interact(
-                    field_rect,
-                    field.id().with("fixed-click"),
-                    egui::Sense::click(),
-                )
-                .clicked()
-        {
+        let slot_clicked = slot_hit.as_ref().is_some_and(egui::Response::clicked);
+        let slot_pressed = slot_hit
+            .as_ref()
+            .is_some_and(egui::Response::is_pointer_button_down_on);
+
+        if fixed.is_some() && slot_clicked {
             outcome.clicked_fixed = Some(field);
             outcome.repaint = true;
         }
@@ -1099,25 +1359,37 @@ pub fn foot_band(
             let Some(asking) = state.asking.as_mut() else {
                 continue;
             };
-            if focused {
-                asking.focus = false;
-            } else if focus_requested {
-                // Closing a modal overlay such as the command palette leaves
-                // egui's previous modal layer active through the next frame's
-                // draw, so a focus request on that frame does not take. Keep
-                // asking for focus and its initial value selection until the
-                // field holds the keyboard.
-                asking.select_value |= wants_select;
+            if slot_clicked || slot_pressed {
+                // Re-clicking this field's label or padding keeps focus on the
+                // input rather than dismissing it as a click elsewhere.
+                child.memory_mut(|m| m.request_focus(field.id()));
+                asking.focus = true;
+                asking.had_focus = true;
+                outcome.take_focus = true;
                 outcome.repaint = true;
+            } else {
+                if focused {
+                    asking.focus = false;
+                } else if focus_requested {
+                    // Closing a modal overlay such as the command palette leaves
+                    // egui's previous modal layer active through the next frame's
+                    // draw, so a focus request on that frame does not take. Keep
+                    // asking for focus and its initial selection until the field
+                    // holds the keyboard.
+                    if asking.initial_selection == InitialSelection::None {
+                        asking.initial_selection = wants_select;
+                    }
+                    outcome.repaint = true;
+                }
+                if asking.had_focus && !focused && !focus_requested {
+                    // The keyboard went elsewhere: back to the applied text.
+                    state.asking = None;
+                    texts[slot] = field.of(&applied).unwrap_or_default().to_owned();
+                    outcome.repaint = true;
+                    continue;
+                }
+                asking.had_focus = focused;
             }
-            if asking.had_focus && !focused {
-                // The keyboard went elsewhere: back to the applied text.
-                state.asking = None;
-                texts[slot] = field.of(&applied).unwrap_or_default().to_owned();
-                outcome.repaint = true;
-                continue;
-            }
-            asking.had_focus = focused;
             if before_show.as_deref() != Some(asking.text.as_str()) {
                 // The field typed something itself: an `=` now extends nothing.
                 asking.last_sign = None;
@@ -1136,26 +1408,59 @@ pub fn foot_band(
                     outcome.repaint = true;
                 }
             }
-        } else if interactive && response.has_focus() {
+            if state.asking.as_ref().is_some_and(|a| a.field == field) && field_rect.is_positive() {
+                painter.hline(
+                    field_rect.x_range(),
+                    rect.bottom() - 1.0,
+                    egui::Stroke::new(1.5, chrome::colour(sem.borders.focus)),
+                );
+            }
+        } else if interactive && (response.has_focus() || slot_clicked) {
             state.ask(field, idle_text);
             if let Some(asking) = state.asking.as_mut() {
-                asking.focus = false;
+                if response.has_focus() {
+                    asking.focus = false;
+                    // Pointer click landed directly inside the TextEdit: keep
+                    // the caret where the reader clicked.
+                    asking.initial_selection = InitialSelection::None;
+                } else {
+                    child.memory_mut(|m| m.request_focus(field.id()));
+                    asking.focus = true;
+                }
                 asking.had_focus = true;
                 try_text(doc, asking);
             }
+            if field_rect.is_positive() {
+                painter.hline(
+                    field_rect.x_range(),
+                    rect.bottom() - 1.0,
+                    egui::Stroke::new(1.5, chrome::colour(sem.borders.focus)),
+                );
+            }
+            outcome.take_focus = true;
             outcome.repaint = true;
         }
     }
 
     let [where_text, order_text] = texts;
     let [where_dot, order_dot] = dots;
+    let [where_rect, order_rect] = slot_rects;
+    let [where_word_rect, order_word_rect] = word_rects;
+    let [where_interactive, order_interactive] = interactives;
     state.drawn = Some(FootDrawn {
         rect,
+        where_rect,
+        order_rect,
+        where_word_rect,
+        order_word_rect,
+        where_interactive,
+        order_interactive,
         where_text,
         order_text,
         count,
         where_dot,
         order_dot,
+        clear_rect,
     });
     outcome
 }

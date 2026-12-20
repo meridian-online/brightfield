@@ -43,6 +43,8 @@ fn both() -> Boot {
         composed: compose_spec(DASHBOARD).expect("compose the dashboard"),
         live: None,
         spec_path: Some(DASHBOARD.into()),
+        drawn_over: None,
+        run_table_copy: None,
         authored: None,
         stacked_tiles: None,
         fetched: None,
@@ -54,6 +56,7 @@ fn both() -> Boot {
         panels_problem: None,
         open_panel: None,
         open_later: None,
+        opening: brightfield_shell::window::OpeningSurface::Default,
     }
 }
 
@@ -305,7 +308,7 @@ fn each_rail_draws_at_its_declared_extent() {
     let app = settled();
     for (id, want) in [
         (arrangement::NAVIGATOR_RAIL, 248.0_f32),
-        (arrangement::INSPECTOR_RAIL, 280.0),
+        (arrangement::INSPECTOR_RAIL, 348.0),
         (arrangement::LEDGER_RAIL, 180.0),
     ] {
         let rect = app
@@ -329,9 +332,9 @@ fn each_rail_draws_at_its_declared_extent() {
 /// closure did not claim the space would come back at whatever its content
 /// happened to want.
 /// **What this reaches, measured.** A `Panel` is laid out at its default
-/// whatever room is left, so on this window the three rails draw at 248, 280
+/// whatever room is left, so on this window the three rails draw at 248, 348
 /// and 180 and the assertion below is those numbers being at or above 160,
-/// 200 and 120. It holds that a rail is not drawn *narrower* than its floor;
+/// 220 and 120. It holds that a rail is not drawn *narrower* than its floor;
 /// it does not read the floor, and it stays green when a rail is handed the
 /// wrong one. `a_rail_dragged_past_its_floor_stops_at_the_floor_it_declares`
 /// is where the floor is read, because a drag is what makes it bind.
@@ -340,8 +343,8 @@ fn each_rail_refuses_to_narrow_past_its_declared_floor() {
     let boot = both();
     let mut app = MeridianApp::headless(boot, Mode::Light);
     let ctx = egui::Context::default();
-    // Tight enough that the rails cannot all have their defaults: 248 + 280
-    // across is already 528 of these 620.
+    // Tight enough that the rails cannot all have their defaults: 248 + 348
+    // across is already 596 of these 620.
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -355,7 +358,7 @@ fn each_rail_refuses_to_narrow_past_its_declared_floor() {
 
     for (id, floor) in [
         (arrangement::NAVIGATOR_RAIL, 160.0_f32),
-        (arrangement::INSPECTOR_RAIL, 200.0),
+        (arrangement::INSPECTOR_RAIL, 220.0),
         (arrangement::LEDGER_RAIL, 120.0),
     ] {
         let rect = app

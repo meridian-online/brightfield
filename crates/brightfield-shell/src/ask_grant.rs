@@ -116,7 +116,9 @@ fn raised(message: &str, panel: crate::mac_open::Panel<'_>, wake: impl Fn() + 's
         wake();
     }) {
         Ok(()) => Asked::Later(answer),
-        Err(crate::mac_open::NotRaised::PanelUp) => Asked::Busy,
+        Err(crate::mac_open::NotRaised::PanelUp | crate::mac_open::NotRaised::NoWindow) => {
+            Asked::Busy
+        }
         // No panel can be raised here, which is a cancel.
         Err(crate::mac_open::NotRaised::OffMainThread) => Asked::Now(None),
     }
@@ -126,6 +128,11 @@ fn raised(message: &str, panel: crate::mac_open::Panel<'_>, wake: impl Fn() + 's
 /// it proposes, it answers the folder the analyst named, which may not exist yet, or `None` when
 /// they cancelled. A window is given one in a test.
 pub type ProtocolsAsker = dyn FnMut(&Path, &str) -> Option<PathBuf>;
+
+/// What stands in for the first launch's panel on macOS where its answer arrives on a later frame:
+/// called with the folder it opens on and the name it proposes, it returns where the answer will
+/// land. A window is given one in a test to keep the panel active across frames.
+pub type ProtocolsPanelAsker = dyn FnMut(&Path, &str) -> PanelAnswer;
 
 /// The sentence the first launch's panel shows.
 pub const WHY_PROTOCOLS: &str =

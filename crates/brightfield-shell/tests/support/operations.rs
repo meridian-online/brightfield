@@ -20,7 +20,7 @@ use brightfield_shell::run::Runner;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::typed_sql::TypedStep;
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_workbench::arrangement::LEDGER_RAIL;
+use brightfield_workbench::arrangement::{LEDGER_RAIL, NAVIGATOR_RAIL};
 use tempfile::TempDir;
 
 /// The suite's runner: the binary cargo built for it, which becomes arc.
@@ -100,6 +100,7 @@ pub struct OpWindow {
     fixture: String,
     time: f64,
     screen_height: f32,
+    screen_width: f32,
     tmp: std::rc::Rc<TempDir>,
 }
 
@@ -133,6 +134,19 @@ impl OpWindow {
         Self::open_in(std::rc::Rc::new(tmp), fixture)
     }
 
+    /// Write an inline CSV `fixture` into a temp folder, run `prepare` on the
+    /// folder (for example to write a sibling CSV, `model.ossie.yaml`, or
+    /// recorded steps), and open it in a headless window.
+    pub fn on_inline_csv_prepared(fixture: &str, csv: &str, prepare: impl FnOnce(&Path)) -> Self {
+        let tmp = tempfile::Builder::new()
+            .prefix("bf-operation-")
+            .tempdir()
+            .expect("a temp folder for the inline CSV");
+        std::fs::write(tmp.path().join(fixture), csv).expect("the inline CSV writes");
+        prepare(tmp.path());
+        Self::open_in(std::rc::Rc::new(tmp), fixture)
+    }
+
     /// A window over the chart spec `examples/<fixture>`, with a live session
     /// behind it and no Protocol of its own: its Save has no spec to write.
     pub fn on_live_chart(fixture: &str) -> Self {
@@ -160,6 +174,7 @@ impl OpWindow {
             fixture: fixture.to_string(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
@@ -204,6 +219,7 @@ impl OpWindow {
             fixture: fixture.to_string(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
@@ -248,6 +264,7 @@ impl OpWindow {
             fixture: "arcform.yaml".to_string(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
@@ -283,6 +300,7 @@ impl OpWindow {
             fixture: "arcform.yaml".to_string(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
@@ -318,6 +336,7 @@ impl OpWindow {
             fixture: self.fixture.clone(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp: self.tmp.clone(),
         };
         win.settle();
@@ -347,6 +366,7 @@ impl OpWindow {
             fixture: fixture.to_string(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp,
         };
         win.settle();
@@ -376,6 +396,13 @@ impl OpWindow {
         self
     }
 
+    /// Draw subsequent frames at a custom viewport width (default 1440 pt).
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.screen_width = width;
+        self.settle();
+        self
+    }
+
     pub fn run(&mut self, events: Vec<egui::Event>) {
         self.time += 1.0;
         let modifiers = events
@@ -388,7 +415,7 @@ impl OpWindow {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1440.0, self.screen_height),
+                egui::vec2(self.screen_width, self.screen_height),
             )),
             time: Some(self.time),
             modifiers,
@@ -548,9 +575,20 @@ impl OpWindow {
             .collect()
     }
 
+    /// Expand the navigator spine from Thin to List so asset and step rows are
+    /// drawn in full.
+    pub fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            if let Some(caret) = self.app.rail_collapse_rect(NAVIGATOR_RAIL) {
+                self.click(caret.center());
+            }
+        }
+    }
+
     /// Put the grid of the table the step `step` makes on the canvas, by a
     /// click on the `grid` row under its asset row, and wait for its preview.
     pub fn show_grid_of(&mut self, step: &str) {
+        self.expand_spine();
         let rows = self.rows();
         let at = rows
             .iter()
@@ -624,6 +662,7 @@ impl OpWindow {
         if self.app.graph_on_canvas() {
             return;
         }
+        self.expand_spine();
         let chip = self
             .app
             .spine_rows()
@@ -739,13 +778,20 @@ impl OpWindow {
     }
 
     /// Open `column`'s header menu and choose the row holding `words`.
+    ///
+    /// The menu lists every operation a column starts and scrolls past the
+    /// window's height, so it is opened in a window tall enough to show it
+    /// whole, and the window goes back to its height after the click.
     pub fn header_menu(&mut self, column: &str, words: &str) {
+        let height = self.screen_height;
+        self.screen_height = height.max(2400.0);
         self.header(
             column,
             brightfield_shell::operation_ui::HeaderPart::Menu,
             brightfield_shell::operation_ui::header::Gesture::Secondary,
         );
         self.click_text(words);
+        self.screen_height = height;
     }
 
     /// The text in the field an operation asks with in place.

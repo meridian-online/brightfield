@@ -394,6 +394,8 @@ fn typed_answer(
         shown: facts.shown().clone(),
         casts: opened.protocol.casts.clone(),
         file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: Default::default(),
     };
     let mut reads = TypedReads::new(source, TYPED_PAUSE, || {});
     reads.edit(&statement(&opened.protocol.name), Instant::now());

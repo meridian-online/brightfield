@@ -95,11 +95,14 @@ fn boot_over(dir: &Path) -> Boot {
 
 fn open(stem: &str, files: &[(&str, &str)]) -> scenes::Window {
     let dir = ran_folder(stem, files);
-    scenes::Window::open(boot_over(&dir))
+    let mut win = scenes::Window::open(boot_over(&dir));
+    win.expand_spine();
+    win
 }
 
 /// Click the `grid` row under the asset row labelled `node`.
 fn click_grid_under(win: &mut scenes::Window, node: &str) {
+    win.expand_spine();
     let rows = win.app.spine_rows().to_vec();
     let at = rows
         .iter()
@@ -358,8 +361,7 @@ fn the_places_and_the_split_survive_a_move() {
 }
 
 #[test]
-fn a_move_with_unsaved_work_asks_and_keep_editing_keeps_the_work() {
-    use brightfield_shell::overlays::{AskedBefore, CloseAnswer};
+fn a_move_with_unsaved_work_switches_without_blocking() {
     let mut win = open("unsaved", &[]);
     win.app
         .chart_doc_mut()
@@ -369,45 +371,16 @@ fn a_move_with_unsaved_work_asks_and_keep_editing_keeps_the_work() {
         });
     assert!(win.app.has_unsaved_work(), "the order is unsaved");
     win.settle();
-    let before = win.app.canvas_holds().clone();
 
     click_grid_under(&mut win, "price_bands");
-    assert_eq!(
-        win.app.open_overlay(),
-        Some("close-question"),
-        "{}",
-        win.said()
-    );
-    assert_eq!(
-        win.app.close_question().map(|q| q.before),
-        Some(AskedBefore::MovingNode)
-    );
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     assert_eq!(
         win.app.protocol_model().table().map(String::as_str),
-        Some(OPENED),
-        "the window moved before the question was answered"
+        Some(BANDS),
+        "internal navigation did not move directly to price_bands"
     );
-    let ctx = win.ctx.clone();
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
     win.settle();
-    assert!(
-        win.app.has_unsaved_work(),
-        "keeping editing dropped the work"
-    );
-    assert_eq!(
-        win.app.canvas_holds(),
-        &before,
-        "the canvas was not put back"
-    );
-    // Frames after it ask for the move no more.
-    win.settle();
-    win.settle();
-    assert_eq!(win.app.open_overlay(), None, "the question asks again");
-    assert_eq!(
-        win.app.protocol_model().table().map(String::as_str),
-        Some(OPENED)
-    );
+    assert_eq!(win.app.open_overlay(), None);
 }
 
 #[test]
@@ -486,12 +459,6 @@ fn rows_read_again_after_a_run_show_what_it_made() {
     );
 }
 
-/// Move the pointer to `at` and let the frames after it settle.
-fn point(win: &mut scenes::Window, at: egui::Pos2) {
-    win.run(vec![vec![egui::Event::PointerMoved(at)]]);
-    win.settle();
-}
-
 #[test]
 fn a_draft_over_a_moved_node_takes_the_nodes_own_columns() {
     use brightfield_workbench::channel::ShelfChannel;
@@ -509,24 +476,18 @@ fn a_draft_over_a_moved_node_takes_the_nodes_own_columns() {
         win.said()
     );
     win.settle();
-    // `total` is a column of the moved-to table that the opened one lacks.
+    // `total` is a column of the moved-to table that the opened one lacks:
+    // put on x through the band's list.
+    let cell = win.app.shelf_drawn().expect("the band drew").cells[ShelfChannel::X.index()];
+    win.click(cell.center());
     let row = win
         .app
         .spine_rows()
         .iter()
         .find(|r| r.role == SpineRole::Column && r.label == "total")
-        .unwrap_or_else(|| panic!("the Outline drew no row for total"))
-        .clone();
-    point(&mut win, row.name_rect.center());
-    let chip = win
-        .app
-        .outline_chips()
-        .iter()
-        .find(|c| c.column == "total" && c.channel == ShelfChannel::X)
-        .expect("total's row drew an x chip")
-        .clone();
-    win.click(chip.rect.center());
-    point(&mut win, egui::pos2(1.0, 1.0));
+        .unwrap_or_else(|| panic!("the list under the spine drew no row for total"))
+        .rect;
+    win.click(row.center());
     assert_eq!(
         win.app
             .shelf_band()

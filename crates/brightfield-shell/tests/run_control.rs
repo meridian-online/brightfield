@@ -225,6 +225,10 @@ impl Window {
 
     /// The state mark the spine's step row for [`STEP`] drew.
     fn step_row_mark(&mut self) -> Option<meridian_egui::StepMark> {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.settle();
+        }
         self.frame(Vec::new());
         self.app
             .spine_rows()

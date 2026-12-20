@@ -44,7 +44,6 @@ use crate::support::harness::housing;
 use brightfield_protocol::chart_history::LocalHistory;
 use brightfield_protocol::HistoryStore;
 use brightfield_shell::design::Mode;
-use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::text_ink;
 use brightfield_shell::versions::{Clock, Listing, ROW_HEIGHT};
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
@@ -184,6 +183,25 @@ impl Session {
         session
             .app
             .set_versions_env(Clock::System, Some(session.root.0.clone()));
+        let mut cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        let mut cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        if cfg!(target_os = "macos") {
+            cmd_alt |= egui::Modifiers::MAC_CMD;
+            cmd_shift |= egui::Modifiers::MAC_CMD;
+        }
+        let chord = |key, modifiers| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        session.run(Vec::new());
+        session.run(chord(egui::Key::C, cmd_alt));
+        session.run(chord(egui::Key::B, cmd_alt));
+        session.run(chord(egui::Key::B, cmd_shift));
         session.settle();
         session
     }
@@ -238,11 +256,6 @@ impl Session {
         self.run(Vec::new());
     }
 
-    fn point(&mut self, at: egui::Pos2) {
-        self.run(vec![egui::Event::PointerMoved(at)]);
-        self.settle();
-    }
-
     /// Press and release the primary button over `pos`, as five frames.
     fn click(&mut self, pos: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton {
@@ -264,14 +277,7 @@ impl Session {
 
     /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let plot = self
-            .app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .plot;
+        let plot = crate::support::harness::tile_plot(self.app.chart_doc(), column);
         assert!(self.app.chart_doc_mut().set_plot_scale(
             plot,
             brightfield_spec::layout::PlotAxis::X,
@@ -285,28 +291,21 @@ impl Session {
         );
     }
 
-    /// Put `column` on `channel`, by the chip on its row in the Outline.
+    /// Put `column` on `channel`: select it, which puts the Outline's cursor
+    /// on it, and choose the put verb for the channel, as the palette does.
     fn put(&mut self, column: &str, channel: ShelfChannel) {
-        let row = self
-            .app
-            .spine_rows()
+        self.app.chart_doc_mut().select_column(column);
+        self.settle();
+        let verb = brightfield_shell::protocol::PUT_COLUMN_VERBS
             .iter()
-            .find(|r| r.role == SpineRole::Column && r.depth == 1 && r.label == column)
-            .unwrap_or_else(|| panic!("the Outline drew no row for {column}"))
-            .clone();
-        self.point(row.name_rect.center());
-        let chip = self
-            .app
-            .outline_chips()
-            .iter()
-            .find(|c| c.column == column && c.channel == channel)
-            .unwrap_or_else(|| panic!("{column}'s row drew no {channel:?} chip"))
-            .clone();
-        self.click(chip.rect.center());
-        self.point(egui::pos2(1.0, 1.0));
+            .find(|(c, _)| *c == channel)
+            .map(|(_, v)| *v)
+            .expect("a put verb for the channel");
+        self.app.open_queue().ask_verb(verb);
+        self.settle();
         assert!(
             self.marked(),
-            "a click on {column}'s {channel:?} chip left the title unmarked"
+            "putting {column} on {channel:?} left the title unmarked"
         );
     }
 
@@ -821,7 +820,8 @@ fn a_version_edited_outside_reads_its_lines_and_line_endings_alone_read_none() {
 /// **AC4, both kinds.** A version carrying a named change and a change the
 /// chart does not name reads both, the second as a count of lines. The count is
 /// of the lines that differ, the lines of the named changes included: here the
-/// two `x` lines, the line that drops the projection type, and the title.
+/// two `x` lines, the five-line countries backdrop removed with the projection,
+/// the line that drops the projection type, and the title.
 #[test]
 fn a_version_carrying_a_named_change_and_one_elsewhere_reads_both() {
     let t = recorded_texts();
@@ -843,7 +843,7 @@ fn a_version_carrying_a_named_change_and_one_elsewhere_reads_both() {
         [
             "Map \u{b7} projection type: equirectangular removed \u{b7} \
              x axis: longitude \u{2192} median_income \u{b7} \
-             edited outside brightfield \u{b7} 4 lines",
+             edited outside brightfield \u{b7} 9 lines",
             "the first version kept",
         ],
         "a version carrying both kinds does not read both"

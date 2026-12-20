@@ -148,7 +148,9 @@ const _: () = assert!(PLOT_TITLE_BAND == HEADING_SIZE as f64 + 14.0);
 pub fn grow_margins_at(base: Margins, titles: &ResolvedTitles, width: f64) -> Margins {
     let mut grown = grow_margins(base, titles);
     if let Some(title) = titles.plot.as_deref() {
-        let lines = crate::axis::heading_lines(title, width).lines.len();
+        let lines = crate::axis::heading_lines(title, crate::axis::plot_title_width(width))
+            .lines
+            .len();
         grown.top += crate::axis::HEADING_LINE_HEIGHT * (lines.saturating_sub(1) as f64);
     }
     grown

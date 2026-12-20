@@ -312,7 +312,11 @@ impl MeridianApp {
                     self.protocol.doc.model.node_label(node).to_string(),
                     "Report",
                 )
-            } else if let Some(tiles) = &self.tiles {
+            } else if let Some(tiles) = self
+                .tiles
+                .as_ref()
+                .filter(|_| matches!(self.canvas_holds, CanvasHolds::Chart))
+            {
                 let open = tiles.panels().and_then(|panels| {
                     let tile = panels.tiles.get(tiles.selected()?)?;
                     Some(crate::panel_tiles::panel_name(&tile.file))

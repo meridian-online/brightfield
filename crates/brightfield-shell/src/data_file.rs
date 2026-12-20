@@ -599,6 +599,35 @@ pub fn open(chosen: &str) -> Result<OpenedFile, String> {
     open_traced(chosen, &OpenOptions::default()).map(|(opened, _)| opened)
 }
 
+/// Which countries backdrop a generated point map draws behind its points.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CountriesBackdrop {
+    /// Lazily resolve and draw the bundled offline countries backdrop
+    /// ([`crate::boundaries::bundled_backdrop_copy`]) whenever the generated
+    /// dashboard contains a point map.
+    #[default]
+    Bundled,
+    /// Draw the countries table from this specific Parquet file (such as a
+    /// Protocol's [`crate::boundaries::backdrop_copy`]).
+    File(PathBuf),
+    /// Draw no countries backdrop (for tests that specifically exercise a
+    /// backdrop-free map).
+    None,
+}
+
+impl CountriesBackdrop {
+    /// Resolve the countries Parquet file to attach to a generated dashboard
+    /// that contains a point map, or `None` when disabled or unavailable.
+    #[must_use]
+    pub(crate) fn resolve(&self) -> Option<PathBuf> {
+        match self {
+            Self::Bundled => crate::boundaries::bundled_backdrop_copy(),
+            Self::File(path) => Some(path.clone()),
+            Self::None => None,
+        }
+    }
+}
+
 /// What [`open_traced`] may do differently from [`open`].
 ///
 /// [`OpenOptions::default`] **is** what [`open`] does, so a caller that wants
@@ -704,10 +733,14 @@ pub struct OpenOptions {
     /// (see `docs/column-formats.md`); an already-cast file's casts nothing, so a
     /// rate is not divided by 100 twice.
     pub already_cast: bool,
-    /// A Parquet copy of the countries table of the Protocol the file belongs to, when that
-    /// Protocol holds one ([`crate::boundaries::backdrop_copy`]): the dashboard's point map draws
-    /// the countries in it behind its points. `None` draws the map without countries.
-    pub countries: Option<PathBuf>,
+    /// Which countries backdrop any generated point map draws behind its
+    /// points. Defaults to [`CountriesBackdrop::Bundled`], resolving the
+    /// bundled offline countries Parquet lazily only when the opened table
+    /// actually produces a point-map tile; callers over a Protocol may pass
+    /// [`CountriesBackdrop::File`] or fall back to [`CountriesBackdrop::Bundled`],
+    /// and tests may pass [`CountriesBackdrop::None`] to exercise a
+    /// backdrop-free map without touching disk.
+    pub countries: CountriesBackdrop,
 }
 
 impl Default for OpenOptions {
@@ -720,7 +753,7 @@ impl Default for OpenOptions {
             extension_directory: None,
             given_labels: BTreeMap::new(),
             already_cast: false,
-            countries: None,
+            countries: CountriesBackdrop::Bundled,
         }
     }
 }
@@ -896,12 +929,9 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
         (live, columns, dashboard, spec)
     };
 
-    if let Some(placements) = crate::pipeline::wide_hero_placements(
+    let _ = live.set_plot_placements(Some(crate::pipeline::opening_placements(
         dashboard.tiles().len(),
-        dashboard.hero_index().is_some(),
-    ) {
-        let _ = live.set_plot_placements(Some(placements));
-    }
+    )));
 
     let at = std::time::Instant::now();
     let (composed, composition) = if options.count_scans {
@@ -951,8 +981,11 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
 /// `dashboard` with the countries [`OpenOptions::countries`] names drawn behind its point map, or
 /// as it is without them.
 fn with_countries(dashboard: Dashboard, options: &OpenOptions) -> Dashboard {
-    match &options.countries {
-        Some(file) => dashboard.with_countries(file.clone()),
+    if !dashboard.has_point_map() {
+        return dashboard;
+    }
+    match options.countries.resolve() {
+        Some(file) => dashboard.with_countries(file),
         None => dashboard,
     }
 }
@@ -1362,11 +1395,41 @@ pub fn open_all(paths: &[PathBuf], runner: &crate::run::Runner) -> Result<Opened
     open_all_with(paths, runner, &crate::discovery::Dovetail::new(runner))
 }
 
+/// [`open_any`] with an explicit semantic type source, so a test can exercise semantic typing and
+/// failed-cast surfacing without a FineType bundle beside the test binary.
+///
+/// # Errors
+///
+/// As [`open_any`].
+pub fn open_any_with_type_source(
+    path: &Path,
+    runner: &crate::run::Runner,
+    type_source: Option<TypeSourceSpec>,
+) -> Result<Opened, String> {
+    open_all_with_type_source(
+        std::slice::from_ref(&path.to_path_buf()),
+        runner,
+        &crate::discovery::Dovetail::new(runner),
+        type_source,
+    )
+}
+
 /// [`open_all`] with the discoverer for several tables named.
 fn open_all_with(
     paths: &[PathBuf],
     runner: &crate::run::Runner,
     dovetail: &dyn crate::discovery::Discovery,
+) -> Result<Opened, String> {
+    open_all_with_type_source(paths, runner, dovetail, LoadOptions::packaged().type_source)
+}
+
+/// [`open_all_with`] with an explicit semantic type source handed to both the raw-table profile
+/// and the opened grid copy.
+fn open_all_with_type_source(
+    paths: &[PathBuf],
+    runner: &crate::run::Runner,
+    dovetail: &dyn crate::discovery::Discovery,
+    type_source: Option<TypeSourceSpec>,
 ) -> Result<Opened, String> {
     // A path refused among several is passed over with its reason, as a folder passes over a file
     // it cannot read, and the rest open; only a gesture none of whose paths is accepted fails.
@@ -1402,7 +1465,11 @@ fn open_all_with(
     // leave a Protocol half made (`a_failed_open_leaves_no_protocol_behind`).
     let made = (|| -> Result<Option<OpenedFile>, String> {
         own::run_loads(&protocol, runner)?;
-        own::profile(&mut protocol)?;
+        let profile_options = LoadOptions {
+            type_source: type_source.clone(),
+            ..LoadOptions::default()
+        };
+        own::profile_with(&mut protocol, &profile_options)?;
         own::write_packages(&protocol)?;
         // A single table has nothing to relate, so dovetail is not asked about it. When
         // dovetail's sample pass fails, the open still shows the tables, each unclear with no
@@ -1432,7 +1499,7 @@ fn open_all_with(
         own::run_loads(&protocol, runner)?;
         one_part
             .as_ref()
-            .map(|_| open_one_table(&protocol))
+            .map(|_| open_one_table_with(&protocol, type_source.clone()))
             .transpose()
     })();
     match made {
@@ -1467,6 +1534,7 @@ pub fn reload_one_table(
     let model = crate::discovery::sample_pass(&crate::discovery::StandIn, &protocol, None)?;
     own::write_silver(&protocol, &model)?;
     own::drop_unmade_silver(&protocol, &model)?;
+    own::add_countries_for_a_map(&protocol, runner);
     own::run_loads(&protocol, runner)?;
     open_one_table(&protocol).map(|opened| (opened, protocol))
 }
@@ -1484,6 +1552,14 @@ pub fn reload_one_table(
 ///
 /// The reason when `protocol` does not hold exactly one table, or the copy or the open fails.
 pub fn open_one_table(protocol: &crate::own_files::OwnProtocol) -> Result<OpenedFile, String> {
+    open_one_table_with(protocol, LoadOptions::packaged().type_source)
+}
+
+/// [`open_one_table`] with an explicit semantic type source for the opened grid copy.
+fn open_one_table_with(
+    protocol: &crate::own_files::OwnProtocol,
+    type_source: Option<TypeSourceSpec>,
+) -> Result<OpenedFile, String> {
     let [table] = protocol.sources.tables.as_slice() else {
         return Err(format!(
             "{}: holds {} tables, not one",
@@ -1492,7 +1568,7 @@ pub fn open_one_table(protocol: &crate::own_files::OwnProtocol) -> Result<Opened
         ));
     };
     let rows = crate::own_files::grid_copy(protocol, &table.name)?;
-    open_grid_copy(&rows, protocol)
+    open_grid_copy_with(&rows, protocol, type_source)
 }
 
 /// The grid and dashboard of `rows`, the grid copy of `protocol`'s one table already written,
@@ -1506,8 +1582,19 @@ pub fn open_grid_copy(
     rows: &Path,
     protocol: &crate::own_files::OwnProtocol,
 ) -> Result<OpenedFile, String> {
+    open_grid_copy_with(rows, protocol, LoadOptions::packaged().type_source)
+}
+
+/// [`open_grid_copy`] with an explicit semantic type source.
+fn open_grid_copy_with(
+    rows: &Path,
+    protocol: &crate::own_files::OwnProtocol,
+    type_source: Option<TypeSourceSpec>,
+) -> Result<OpenedFile, String> {
     let options = OpenOptions {
-        countries: crate::boundaries::backdrop_copy(&protocol.dir),
+        countries: crate::boundaries::backdrop_copy(&protocol.dir)
+            .map_or(CountriesBackdrop::Bundled, CountriesBackdrop::File),
+        type_source,
         ..OpenOptions::default()
     };
     let (mut opened, _) = open_traced(&rows.to_string_lossy(), &options)?;

@@ -977,6 +977,101 @@ fn a_trusted_hand_written_protocol_takes_a_new_step_through_arc() {
     );
 }
 
+/// **A click on a hand-written step's row in the spine opens its table's grid,
+/// and the Editor shows the file the step's `sql:` names.** Opened from its
+/// folder, run and trusted, the Protocol carries a generated record that lists
+/// only steps arc recorded from a grid, so the author's own step is read from
+/// its file.
+#[test]
+fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
+    let (_held, _root) = isolate("hand_written_step_row_sql");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    let row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "create_orders")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "no step row for create_orders: {:?}",
+                spine_step_names(&win)
+            )
+        });
+    assert!(row.control, "the step row does not answer a click");
+    // A step that makes no node of its own, as this upsert into the table the
+    // step before it created, has nothing for a click to select.
+    let upsert = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "upsert_orders")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "no step row for upsert_orders: {:?}",
+                spine_step_names(&win)
+            )
+        });
+    assert!(
+        !upsert.control,
+        "a step row with nothing to select is drawn as a control"
+    );
+    win.click(row.rect.center());
+    win.settle();
+    assert_eq!(
+        win.held_table().as_deref(),
+        Some("orders"),
+        "the click did not hold the table the step makes"
+    );
+    let want = std::fs::read_to_string(dir.path().join("models/create_orders.sql"))
+        .expect("the step's file reads");
+    assert_eq!(
+        win.app.chart_doc().step_sql(),
+        Some(&("create_orders".to_string(), want)),
+        "the Editor is not given the hand-written step's SQL"
+    );
+}
+
+/// **A click on a step's row does not select the next step's input.** In
+/// `two_creators`, the graph gives `load_orders` no node, since the later
+/// `replace_orders` is the table's creator, and the row under it is the file
+/// `replace_orders` reads. The step row is no control, and a click on it
+/// leaves the selection where it was rather than putting it on that file.
+#[test]
+fn a_step_rows_click_never_selects_the_next_steps_input() {
+    let (_held, _root) = isolate("step_row_next_input");
+    let dir = hand_written::fixture("two_creators");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    let rows = win.app.spine_rows().to_vec();
+    let row = rows
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "load_orders")
+        .cloned()
+        .unwrap_or_else(|| panic!("no step row for load_orders: {:?}", spine_step_names(&win)));
+    assert!(
+        !row.control,
+        "a step that makes nothing of its own is drawn as a control"
+    );
+    let before = win.app.protocol_model().selected().cloned();
+    win.click(row.rect.center());
+    win.settle();
+    let after = win.app.protocol_model().selected().cloned();
+    assert_eq!(
+        after, before,
+        "a click on load_orders moved the selection, to {after:?}"
+    );
+}
+
 #[test]
 fn an_untrusted_hand_written_protocol_records_nothing() {
     let (_held, _root) = isolate("an_untrusted_records_nothing");
@@ -1178,6 +1273,10 @@ fn a_held_table_offers_no_column_format() {
     win.show_grid_of("orders");
     assert_eq!(win.held_table().as_deref(), Some("orders"));
     win.app.chart_doc_mut().select_column("amount");
+    // The format drop-down is the Inspector tab's; a grid opens the rail on
+    // Columns, where no drop-down draws whatever the table.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         win.app
@@ -1185,6 +1284,14 @@ fn a_held_table_offers_no_column_format() {
             .selected_column()
             .is_some_and(|c| c.column == "amount"),
         "amount is selected"
+    );
+    assert!(
+        win.app
+            .inspector_sections()
+            .iter()
+            .any(|(section, _)| *section == brightfield_shell::inspector::Section::Column),
+        "the Inspector drew the column's section: {:?}",
+        win.app.inspector_sections()
     );
     assert_eq!(win.app.inspector_format().get(), None);
 }
@@ -1691,10 +1798,7 @@ fn a_protocol_beyond_the_edition_does_not_ask_for_trust() {
     );
     match win.app.availability_of("filter-rows-at-cursor") {
         Some(brightfield_keys::Availability::Missing(why)) => {
-            assert!(
-                why.ends_with("needs the full edition of Brightfield."),
-                "{why}"
-            );
+            assert!(why.ends_with("needs Brightfield Studio."), "{why}");
             assert!(!why.contains("trust"), "{why}");
         }
         other => panic!("filter must be greyed: {other:?}"),
@@ -1936,5 +2040,446 @@ fn a_runs_checks_and_measures_show_beside_the_table_they_check() {
             "+2 (+66.7%)".to_string()
         )),
         "the measure step's count, against the clean run: {measures:?}"
+    );
+}
+
+const CHART_ORDERS_BY_ID: &str = "\
+plot:
+  - mark: dot
+    data: { from: orders }
+    x: order_id
+    y: amount
+";
+
+const COMPOSED_ORDERS_DASHBOARD: &str = "\
+vconcat:
+  - chart: by_id
+  - plot:
+      - mark: barY
+        data: { from: orders }
+        x: customer
+        y: amount
+";
+
+const INLINE_TWO_PLOT_ORDERS_DASHBOARD: &str = "\
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: orders }
+        x: order_id
+        y: amount
+  - plot:
+      - mark: barY
+        data: { from: orders }
+        x: customer
+        y: amount
+";
+
+fn write_text(dir: &Path, rel: &str, text: &str) {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().expect("a parent folder")).expect("create folder");
+    std::fs::write(path, text).expect("write fixture file");
+}
+
+fn press_view_chart(win: &mut Window) {
+    let modifiers = egui::Modifiers {
+        command: true,
+        alt: true,
+        ..Default::default()
+    };
+    win.run_with(vec![egui::Event::Key {
+        key: egui::Key::C,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }]);
+    win.settle();
+}
+
+fn click_spine_asset(win: &mut Window, label: &str) {
+    let rows = win.app.spine_rows().to_vec();
+    let row = rows
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == label)
+        .unwrap_or_else(|| {
+            panic!(
+                "no spine asset row named '{label}': {:?}",
+                rows.iter()
+                    .map(|r| format!("{:?} {}", r.role, r.label))
+                    .collect::<Vec<_>>()
+            )
+        });
+    win.click(row.rect.center());
+}
+
+#[test]
+fn agent_protocol_with_composed_dashboard_auto_opens_on_dashboard_at_boot() {
+    use brightfield_shell::window::CanvasHolds;
+
+    let (_held, _root) = isolate("agent_protocol_auto_opens_dashboard");
+    let dir = ran_create_then_upsert();
+    write_text(dir.path(), "charts/by_id.yaml", CHART_ORDERS_BY_ID);
+    write_text(
+        dir.path(),
+        "dashboards/overview.yaml",
+        COMPOSED_ORDERS_DASHBOARD,
+    );
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust fixture");
+    let before = snapshot_folder(dir.path());
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    let expected_chart = "dashboard.create_then_upsert.overview".to_string();
+    let expected_table = "asset.create_then_upsert.orders".to_string();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: expected_chart.clone(),
+            table: expected_table,
+        },
+        "an agent-authored Protocol with dashboards/ must auto-open onto its composed dashboard"
+    );
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&expected_chart));
+    let spec = win
+        .app
+        .chart_doc()
+        .spec_path
+        .as_ref()
+        .expect("chart doc must name the opened dashboard file");
+    assert!(
+        spec.ends_with("dashboards/overview.yaml"),
+        "expected dashboards/overview.yaml, got {}",
+        spec.display()
+    );
+    assert_eq!(
+        win.app.chart_doc().composed.plots.len(),
+        2,
+        "composed dashboard YAML must render both of its plots rather than falling back to the auto-generated page"
+    );
+    assert!(
+        win.app.chart_doc().drawn_over.is_some(),
+        "auto-opened dashboard must carry DrawnOver bindings for watcher reloads and Save"
+    );
+    assert_eq!(
+        snapshot_folder(dir.path()),
+        before,
+        "opening an agent-authored Protocol must not write into its folder"
+    );
+}
+
+#[test]
+fn agent_protocol_with_charts_only_auto_opens_chart_at_boot() {
+    use brightfield_shell::window::CanvasHolds;
+
+    let (_held, _root) = isolate("agent_protocol_auto_opens_chart");
+    let dir = ran_create_then_upsert();
+    write_text(dir.path(), "charts/by_id.yaml", CHART_ORDERS_BY_ID);
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust fixture");
+    let before = snapshot_folder(dir.path());
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    let expected_chart = "chart.create_then_upsert.by_id".to_string();
+    let expected_table = "asset.create_then_upsert.orders".to_string();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: expected_chart.clone(),
+            table: expected_table.clone(),
+        }
+    );
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&expected_chart));
+    assert_eq!(
+        win.app.protocol_model().charts_reading(&expected_table),
+        vec![expected_chart]
+    );
+    let spec = win
+        .app
+        .chart_doc()
+        .spec_path
+        .as_ref()
+        .expect("chart doc must name the opened chart file");
+    assert!(
+        spec.ends_with("charts/by_id.yaml"),
+        "expected charts/by_id.yaml, got {}",
+        spec.display()
+    );
+    assert_eq!(win.app.chart_doc().composed.plots.len(), 1);
+    assert_eq!(snapshot_folder(dir.path()), before);
+}
+
+#[test]
+fn unrun_agent_protocol_with_dashboard_lands_on_graph_without_error() {
+    use brightfield_shell::window::CanvasHolds;
+
+    let (_held, _root) = isolate("unrun_agent_protocol_lands_on_graph");
+    let dir = hand_written::fixture("create_then_upsert");
+    write_text(
+        dir.path(),
+        "dashboards/overview.yaml",
+        INLINE_TWO_PLOT_ORDERS_DASHBOARD,
+    );
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust fixture");
+    let before = snapshot_folder(dir.path());
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+    assert_eq!(win.held_table(), None);
+    assert_eq!(snapshot_folder(dir.path()), before);
+}
+
+#[test]
+fn view_chart_and_spine_click_from_protocol_graph_open_dashboard_without_grid_first() {
+    use brightfield_protocol::layout::Flow;
+    use brightfield_shell::window::CanvasHolds;
+
+    let (_held, _root) = isolate("view_chart_from_graph_without_grid");
+    let dir = ran_create_then_upsert();
+    write_text(dir.path(), "charts/by_id.yaml", CHART_ORDERS_BY_ID);
+    write_text(
+        dir.path(),
+        "dashboards/overview.yaml",
+        COMPOSED_ORDERS_DASHBOARD,
+    );
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust fixture");
+    let expected_chart = "dashboard.create_then_upsert.overview".to_string();
+    let expected_table = "asset.create_then_upsert.orders".to_string();
+
+    // Case 1: View -> Chart (Option-Cmd-C) with `overview` selected on the Protocol Graph
+    // and no table held yet.
+    {
+        let duckdb = run::reading_duckdb();
+        let inputs =
+            brightfield_shell::protocol::load_protocol_through_arc(dir.path(), duckdb.as_deref())
+                .expect("protocol loads through arc");
+        let boot = Boot::protocol(inputs, Flow::Vertical, Some(expected_chart.clone()));
+        let mut win = Window {
+            app: MeridianApp::headless(boot, Mode::Light)
+                .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")))),
+            ctx: egui::Context::default(),
+            time: 0.0,
+        };
+        win.settle();
+        assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+        assert_eq!(win.held_table(), None);
+
+        press_view_chart(&mut win);
+
+        assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+        assert_eq!(
+            win.app.canvas_holds(),
+            &CanvasHolds::Dashboard {
+                node: expected_chart.clone(),
+                table: expected_table.clone(),
+            },
+            "View -> Chart from the Protocol Graph must open the dashboard without opening Grid first"
+        );
+        assert_eq!(win.held_table().as_deref(), Some("orders"));
+        assert_eq!(win.app.protocol_model().held_chart(), Some(&expected_chart));
+        let spec = win
+            .app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .expect("opened dashboard must set spec_path");
+        assert!(
+            spec.ends_with("dashboards/overview.yaml"),
+            "{}",
+            spec.display()
+        );
+        assert_eq!(win.app.chart_doc().composed.plots.len(), 2);
+    }
+
+    // Case 2: Clicking the `overview` row directly in the spine from the Protocol Graph
+    // with no table held yet.
+    {
+        let duckdb = run::reading_duckdb();
+        let inputs =
+            brightfield_shell::protocol::load_protocol_through_arc(dir.path(), duckdb.as_deref())
+                .expect("protocol loads through arc");
+        let boot = Boot::protocol(inputs, Flow::Vertical, None);
+        let mut win = Window {
+            app: MeridianApp::headless(boot, Mode::Light)
+                .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")))),
+            ctx: egui::Context::default(),
+            time: 0.0,
+        };
+        win.settle();
+        assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+        assert_eq!(win.held_table(), None);
+
+        click_spine_asset(&mut win, "overview");
+
+        assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+        assert_eq!(
+            win.app.canvas_holds(),
+            &CanvasHolds::Dashboard {
+                node: expected_chart.clone(),
+                table: expected_table,
+            },
+            "clicking a dashboard row in the spine from the Graph must open it directly"
+        );
+        assert_eq!(win.app.chart_doc().composed.plots.len(), 2);
+    }
+}
+
+#[test]
+fn grid_then_view_chart_opens_composed_dashboard_yaml_not_auto_generated_page() {
+    use brightfield_protocol::layout::Flow;
+    use brightfield_shell::window::CanvasHolds;
+
+    let (_held, _root) = isolate("grid_then_view_chart_opens_yaml");
+    for (name, rel_path) in [
+        ("overview", "dashboards/overview.yaml"),
+        ("orders", "dashboards/orders.yaml"),
+    ] {
+        let dir = ran_create_then_upsert();
+        write_text(dir.path(), rel_path, INLINE_TWO_PLOT_ORDERS_DASHBOARD);
+        trust::Store::current()
+            .trust(dir.path())
+            .expect("trust fixture");
+
+        let duckdb = run::reading_duckdb();
+        let inputs =
+            brightfield_shell::protocol::load_protocol_through_arc(dir.path(), duckdb.as_deref())
+                .expect("protocol loads through arc");
+        let boot = Boot::protocol(inputs, Flow::Vertical, None);
+        let mut win = Window {
+            app: MeridianApp::headless(boot, Mode::Light)
+                .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")))),
+            ctx: egui::Context::default(),
+            time: 0.0,
+        };
+        win.settle();
+
+        // First open the table in Grid (populating model.source() via take_run_table).
+        win.show_grid_of("orders");
+        assert_eq!(win.held_table().as_deref(), Some("orders"), "{name}");
+        assert_eq!(
+            win.app.protocol_model().held_chart(),
+            None,
+            "holding a table via Grid must not claim the unread authored dashboard {name} is held"
+        );
+        assert!(
+            win.error_banners().is_empty(),
+            "{name}: {:?}",
+            win.error_banners()
+        );
+
+        // Then trigger View -> Chart (Option-Cmd-C).
+        press_view_chart(&mut win);
+
+        let expected_chart = format!("dashboard.create_then_upsert.{name}");
+        let expected_table = "asset.create_then_upsert.orders".to_string();
+        assert!(
+            win.error_banners().is_empty(),
+            "{name}: {:?}",
+            win.error_banners()
+        );
+        assert_eq!(
+            win.app.canvas_holds(),
+            &CanvasHolds::Dashboard {
+                node: expected_chart.clone(),
+                table: expected_table,
+            },
+            "{name}: View -> Chart after Grid must open the authored dashboard"
+        );
+        assert_eq!(
+            win.app.protocol_model().held_chart(),
+            Some(&expected_chart),
+            "{name}"
+        );
+        let spec = win
+            .app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .expect("opened dashboard must point at its YAML file");
+        assert!(
+            spec.ends_with(rel_path),
+            "{name}: expected {rel_path}, got {}",
+            spec.display()
+        );
+        assert_eq!(
+            win.app.chart_doc().composed.plots.len(),
+            2,
+            "{name}: must draw the composed YAML file rather than the auto-generated page"
+        );
+    }
+}
+
+#[test]
+fn agent_protocol_multi_table_dashboard_auto_opens_without_writing_into_protocol_folder() {
+    use brightfield_shell::window::CanvasHolds;
+
+    let (_held, _root) = isolate("agent_protocol_multi_table_auto_open");
+    let dir = hand_written::fixture("several_statements");
+    let out = run_pinned_arc(dir.path(), &arc_db_dir(), &["run"]);
+    assert!(
+        out.status.success(),
+        "pinned arc run failed on several_statements:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    write_text(
+        dir.path(),
+        "dashboards/overview.yaml",
+        "\
+vconcat:
+  - plot:
+      - mark: barY
+        data: { from: order_summary }
+        x: region
+        y: amount
+  - plot:
+      - mark: dot
+        data: { from: orders }
+        x: order_id
+        y: amount
+",
+    );
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust fixture");
+    let before = snapshot_folder(dir.path());
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    let expected_chart = "dashboard.several_statements.overview".to_string();
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            CanvasHolds::Dashboard { node, .. } if node == &expected_chart
+        ),
+        "expected multi-table dashboard on canvas, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert_eq!(win.app.chart_doc().composed.plots.len(), 2);
+    assert_eq!(
+        snapshot_folder(dir.path()),
+        before,
+        "multi-table auto-open must copy other tables into the temp folder, never into dir/.grid/"
     );
 }

@@ -51,7 +51,7 @@ fn rail_rect_of(win: &OpWindow, text: &str) -> Option<egui::Rect> {
         .map(|(_, rect)| *rect)
 }
 
-/// **Scroll the column section's body until `label`'s row clears the Encoding
+/// **Scroll the column section's body until `label`'s row clears the Reads
 /// header**, as a reader would, and give the row's rect. The chart's sections
 /// sit below Column, so its body scrolls within the room they leave it, and a
 /// command's row may start out below what it shows.
@@ -63,7 +63,7 @@ fn scroll_rail_row_into_view(win: &mut OpWindow, label: &str) -> egui::Rect {
     win.run(vec![egui::Event::PointerMoved(over)]);
     for _ in 0..64 {
         let row = rail_rect_of(win, label).expect("the command's row is drawn");
-        let below = rail_rect_of(win, "ENCODING").expect("the Encoding section is headed");
+        let below = rail_rect_of(win, "READS").expect("the Reads section is headed");
         if row.max.y < below.min.y - 8.0 {
             break;
         }
@@ -77,11 +77,7 @@ fn scroll_rail_row_into_view(win: &mut OpWindow, label: &str) -> egui::Rect {
     }
     let row = rail_rect_of(win, label).expect("the command's row is drawn");
     assert!(
-        row.max.y
-            < rail_rect_of(win, "ENCODING")
-                .expect("Encoding is headed")
-                .min
-                .y,
+        row.max.y < rail_rect_of(win, "READS").expect("Reads is headed").min.y,
         "the Column section's body never scrolled {label}'s row into view"
     );
     row
@@ -173,10 +169,8 @@ fn press_cmd_alt_b(app: &mut MeridianApp, ctx: &egui::Context) {
 
 /// The sections a chart with nothing selected draws, each open but Step,
 /// which is folded while a section above it is open.
-const CHART_SECTIONS_OPEN: [(Section, bool); 5] = [
-    (Section::Encoding, true),
+const CHART_SECTIONS_OPEN: [(Section, bool); 3] = [
     (Section::Reads, true),
-    (Section::Fields, true),
     (Section::Parameters, true),
     (Section::Step, false),
 ];
@@ -194,11 +188,11 @@ fn settled_open() -> (MeridianApp, egui::Context) {
     (app, ctx)
 }
 
-/// **The right rail is one inspector**: the arrangement declares one pane
-/// there, so its strip names it and offers no choice between panes, and the
-/// rail draws its sections under that one name.
+/// **The right rail is one pane with two tabs**: the arrangement declares
+/// one pane there, and over a chart the rail opens on its Inspector tab and
+/// draws its sections under that name, with the Columns tab beside it.
 #[test]
-fn the_inspector_rail_draws_one_pane_and_no_tab_strip() {
+fn the_inspector_rail_draws_one_pane_on_its_inspector_tab() {
     let rail = arrangement::default_arrangement().expect_region(INSPECTOR_RAIL);
     let Occupant::Panes(panes) = rail.occupant else {
         panic!("the inspector rail holds panes");
@@ -209,6 +203,12 @@ fn the_inspector_rail_draws_one_pane_and_no_tab_strip() {
         app.rail_pane_title(INSPECTOR_RAIL).as_deref(),
         Some("Inspector")
     );
+    assert_eq!(
+        app.right_rail_tab(),
+        brightfield_shell::window::RightRailTab::Inspector
+    );
+    assert_eq!(app.right_rail_labels()[1], "Inspector");
+    assert!(app.right_rail_labels()[0].starts_with("Columns"));
     assert!(
         !app.inspector_sections().is_empty(),
         "the open rail drew no section"
@@ -216,8 +216,8 @@ fn the_inspector_rail_draws_one_pane_and_no_tab_strip() {
 }
 
 /// **Step is last, and folded while a section above it is open.** A chart
-/// with nothing selected is described by its Encoding, Reads, Fields and
-/// Parameters, which open over the Step section; opening Step folds them, and
+/// with nothing selected is described by its Reads and Parameters, which
+/// open over the Step section; opening Step folds them, and
 /// opening Parameters again folds Step.
 #[test]
 fn the_step_section_is_last_and_collapsed_while_another_is_open() {
@@ -228,9 +228,7 @@ fn the_step_section_is_last_and_collapsed_while_another_is_open() {
     assert_eq!(
         app.inspector_sections(),
         [
-            (Section::Encoding, false),
             (Section::Reads, false),
-            (Section::Fields, false),
             (Section::Parameters, false),
             (Section::Step, true)
         ]
@@ -240,9 +238,7 @@ fn the_step_section_is_last_and_collapsed_while_another_is_open() {
     assert_eq!(
         app.inspector_sections(),
         [
-            (Section::Encoding, false),
             (Section::Reads, false),
-            (Section::Fields, false),
             (Section::Parameters, true),
             (Section::Step, false)
         ]
@@ -731,6 +727,10 @@ fn the_inspector_names_the_step_that_made_the_column_and_its_state() {
     assert_ne!(root.step, "top", "the file's table is made by its load");
 
     win.show_grid_of("top");
+    // The grid puts the rail on its Columns tab; the step's details are on
+    // its Inspector tab.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     wait_to_draw(&mut win, "top · sql");
     assert!(
         win.texts.iter().any(|t| t == NOT_RUN),
@@ -832,6 +832,10 @@ fn with_column(column: &str) -> (OpWindow, brightfield_shell::one_step::ColumnFa
         );
     }
     win.app.chart_doc_mut().select_column(column);
+    // The Column section is on the rail's Inspector tab; over the grid the
+    // rail opens on its Columns tab.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         !win.app.rail_is_collapsed(INSPECTOR_RAIL),
@@ -1104,6 +1108,8 @@ fn filter_rows_chosen_from_the_column_section_asks_on_that_column() {
     win.show_grid_of(&root);
     win.app.chart_doc_mut().grid_cursor = Some(GridCursor { row: 0, col: 1 });
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
 
     let filter = win
@@ -1229,7 +1235,8 @@ fn live_open(fixture: &str) -> OpWindow {
     win
 }
 
-/// Open `win`'s inspector rail with ⌘⌥B, where it is shut.
+/// Open `win`'s inspector rail with ⌘⌥B, where it is shut, on its Inspector
+/// tab, which holds the sections these tests read.
 fn open_rail(win: &mut OpWindow) {
     if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
         let modifiers = egui::Modifiers {
@@ -1242,66 +1249,12 @@ fn open_rail(win: &mut OpWindow) {
         win.key_with(egui::Key::B, modifiers);
         win.settle();
     }
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    win.settle();
     assert!(
         !win.app.rail_is_collapsed(INSPECTOR_RAIL),
         "the rail did not open"
-    );
-}
-
-/// **The Encoding section lists each channel and what is on it**, each row
-/// carrying the key that goes to the shelf's cell, and a click on a row opens
-/// that cell: the band holds the keys with the cell open, as the key leaves it.
-/// The rows are read over the example dashboard, whose channels are known, and
-/// the click is made over a data file's chart, which draws the shelf.
-#[test]
-fn the_encoding_section_lists_each_channel_and_its_field() {
-    use brightfield_workbench::channel::ShelfChannel;
-    let win = live_open("dashboard.yaml");
-    let rows = win.app.inspector_encoding();
-    let drawn: Vec<(ShelfChannel, &str, &str)> = rows
-        .iter()
-        .map(|r| (r.channel, r.label.as_str(), r.keystroke))
-        .collect();
-    assert_eq!(
-        drawn,
-        [
-            (ShelfChannel::Mark, "mark \u{b7} dot", "m"),
-            (ShelfChannel::X, "x axis \u{b7} x", "x"),
-            (ShelfChannel::Y, "y axis \u{b7} y", "y"),
-            (ShelfChannel::Colour, "colour \u{b7} g", "c"),
-        ]
-    );
-    for row in &rows {
-        assert_eq!(
-            row.keystroke,
-            brightfield_shell::shelf::cell_key(row.channel),
-            "the {} row's key is not the shelf's",
-            row.label
-        );
-    }
-    // A chart spec with no Protocol behind it draws no shelf band, so the
-    // click is made where the band is drawn: over a data file's chart.
-    let mut win = OpWindow::on_copy_of(SAMPLE);
-    open_rail(&mut win);
-    assert!(
-        win.app.shelf_band().is_some_and(|b| b.active().is_none()),
-        "no shelf band was drawn, or a cell was open before the click"
-    );
-    let rows = win.app.inspector_encoding();
-    let y = rows
-        .iter()
-        .find(|r| r.channel == ShelfChannel::Y)
-        .expect("a y row");
-    win.click(y.rect.center());
-    win.settle();
-    assert_eq!(
-        win.app.shelf_band().and_then(|b| b.active()),
-        Some(ShelfChannel::Y),
-        "clicking the y row did not open the shelf's y cell"
-    );
-    assert!(
-        win.app.shelf_holds_keys(),
-        "the shelf did not take the keys"
     );
 }
 
@@ -1365,31 +1318,6 @@ height: 400
     assert_eq!(
         win.app.inspector_reads().as_deref(),
         Some("points \u{b7} 3 rows")
-    );
-}
-
-/// **The Fields section counts the fields the chart can use**: the table's
-/// columns, which the shelf's list offers, one per column of the file, listed
-/// in the file's order under a header that counts them.
-#[test]
-fn the_fields_section_counts_the_fields_available() {
-    let mut win = OpWindow::on_copy_of(SAMPLE);
-    open_rail(&mut win);
-    let csv = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/data")
-            .join(SAMPLE),
-    )
-    .expect("the sample reads");
-    let header: Vec<&str> = csv.lines().next().expect("a header").split(',').collect();
-    assert_eq!(
-        win.app.inspector_section_count(Section::Fields),
-        Some(header.len())
-    );
-    assert_eq!(
-        win.app.inspector_fields(),
-        header,
-        "the Fields section did not list the file's columns in its order"
     );
 }
 

@@ -8,7 +8,8 @@
 //! gesture on each part some operation starts from: a double-click on the
 //! name, a click on the type or on the missing count. A secondary click on a
 //! cell opens a menu of each operation that starts from a header, with its
-//! key, an unavailable one greyed with the sentence saying what it needs. A
+//! key, an unavailable one greyed with the sentence saying what it needs, under
+//! a pinned first row, [`COUNT_EACH_VALUE`], which begins a frequency table. A
 //! part no operation starts from is not sensed, so a gesture on a header that is sensed starts an operation or opens the menu (`a_part_no_operation_starts_from_senses_nothing` in `tests/operation_header.rs`).
 //!
 //! The operations that start from a header are the built ones
@@ -100,7 +101,18 @@ pub struct HeaderDrawn {
     pub field: Option<FieldDrawn>,
     /// The open menu's rows.
     pub menu: Vec<MenuRowDrawn>,
+    /// The row pinned over the open menu's list: a count of each of the
+    /// column's values ([`COUNT_EACH_VALUE`]), while Summarise rows starts
+    /// from a header's menu.
+    pub pinned: Option<MenuRowDrawn>,
 }
+
+/// The words of the row pinned at the head of a column's header menu, which
+/// begins Summarise rows as a count of each of the column's values.
+pub const COUNT_EACH_VALUE: &str = "Count each value";
+
+/// The verb of the operation [`COUNT_EACH_VALUE`] begins.
+const COUNT_VERB: &str = "summarise-rows";
 
 /// The header's state on the document.
 #[derive(Clone, Debug, Default)]
@@ -433,6 +445,11 @@ pub fn header_pass(
                     gesture,
                     verb: None,
                 });
+            } else if response.clicked() && !response.double_clicked() {
+                // A plain single click on a column header selects the column
+                // so the Inspector's Column section opens with its details.
+                doc.select_column(name);
+                ui.ctx().request_repaint();
             }
             if response.secondary_clicked() {
                 hit = Some(HeaderHit {
@@ -445,7 +462,55 @@ pub fn header_pass(
             response.context_menu(|ui| {
                 let rows = menu_rows(&ops, context.as_ref(), name);
                 out.menu = rows.iter().map(|(_, row)| row.clone()).collect();
-                let max_h = (ui.ctx().content_rect().height() - 24.0).max(240.0);
+                // A count of each value, the commonest first question of a column, is the
+                // menu's first row, above the list of every operation, so it is one click
+                // from the header however long that list is.
+                let pinned = rows
+                    .iter()
+                    .find(|(op, _)| op.verb == COUNT_VERB)
+                    .map(|(op, row)| {
+                        (
+                            op.verb,
+                            MenuRowDrawn {
+                                words: COUNT_EACH_VALUE.to_string(),
+                                key: row.key.clone(),
+                                sentence: row.sentence.clone(),
+                            },
+                        )
+                    });
+                if let Some((verb, row)) = &pinned {
+                    let text = match &row.key {
+                        Some(key) => format!("{}  {key}", row.words),
+                        None => row.words.clone(),
+                    };
+                    let enabled = row.sentence.is_none();
+                    if ui
+                        .add_enabled(enabled, egui::Button::new(text))
+                        .on_hover_text(
+                            "A frequency table: the rows grouped by this column, counted",
+                        )
+                        .clicked()
+                    {
+                        hit = Some(HeaderHit {
+                            column: Some(name.clone()),
+                            part: HeaderPart::Menu,
+                            gesture: Gesture::Click,
+                            verb: Some(verb),
+                        });
+                        ui.close();
+                    }
+                    // Greyed, it says why under itself, as the list's rows do.
+                    if let Some(sentence) = &row.sentence {
+                        ui.label(
+                            egui::RichText::new(sentence).color(chrome::colour(sem.text.muted)),
+                        );
+                    }
+                    ui.separator();
+                }
+                out.pinned = pinned.map(|(_, row)| row);
+                // The list scrolls in what the screen leaves under the pinned row.
+                let above = ui.min_rect().height();
+                let max_h = (ui.ctx().content_rect().height() - 24.0 - above).max(240.0);
                 egui::ScrollArea::vertical()
                     .id_salt(("header-menu", name.as_str()))
                     .min_scrolled_height(max_h)

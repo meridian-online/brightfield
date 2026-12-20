@@ -13,9 +13,8 @@ use std::time::{Duration, Instant};
 
 use crate::support::harness::{button, collect_text, runner};
 use brightfield_engine::semantic::{OpenTypeSource, TypeSource, TypeSourceSpec};
-use brightfield_engine::{RowsAudience, RowsView, SemanticType, ValueCheck};
+use brightfield_engine::{RowsView, SemanticType, ValueCheck};
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::column_header::GridDensity;
 use brightfield_shell::data_file::OpenOptions;
 use brightfield_shell::data_grid::{PREVIEW_COUNT, PREVIEW_LABEL, PREVIEW_ROWS};
@@ -34,9 +33,9 @@ const SORT_STEP: &str = "california_housing_sorted_by_median_income";
 const SORT_ORDER: &str = "median_income DESC";
 const PATIENCE: Duration = Duration::from_secs(180);
 
-/// Tall enough that all nine columns of the housing table fit above the fold
-/// when drawn in the columns layout, as in `grid_transposed_layout.rs`.
-const TRANSPOSED_SCREEN: egui::Rect = egui::Rect {
+/// A screen tall enough to hold the pane header and several rows of the grid
+/// under it.
+const TALL_SCREEN: egui::Rect = egui::Rect {
     min: egui::Pos2::ZERO,
     max: egui::pos2(1440.0, 1344.0),
 };
@@ -44,16 +43,6 @@ const TRANSPOSED_SCREEN: egui::Rect = egui::Rect {
 const DEFAULT_SCREEN: egui::Rect = egui::Rect {
     min: egui::Pos2::ZERO,
     max: egui::pos2(1440.0, 900.0),
-};
-
-const WIDE_SCREEN: egui::Rect = egui::Rect {
-    min: egui::Pos2::ZERO,
-    max: egui::pos2(1600.0, 1344.0),
-};
-
-const WIDE_ROWS_SCREEN: egui::Rect = egui::Rect {
-    min: egui::Pos2::ZERO,
-    max: egui::pos2(1600.0, 900.0),
 };
 
 fn hermetic_home() {
@@ -113,18 +102,6 @@ fn cold_cache() -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("an empty extension directory");
     dir
-}
-
-fn collect_filled_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
-    match shape {
-        egui::Shape::Rect(rect) if rect.fill.a() > 0 => out.push(rect.rect),
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_filled_rects(shape, out);
-            }
-        }
-        _ => {}
-    }
 }
 
 struct Window {
@@ -204,6 +181,17 @@ impl Window {
     }
 
     fn click_grid_under(&mut self, node: &str) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.settle();
+        }
+        if !self
+            .app
+            .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+        {
+            self.app.open_queue().ask_verb("toggle-inspector-rail");
+            self.settle();
+        }
         let rows = self.app.spine_rows().to_vec();
         let at = rows
             .iter()
@@ -240,21 +228,6 @@ impl Window {
         self.settle();
     }
 
-    fn brush_tile(&mut self, plot_rect: egui::Rect, from: f32, to: f32) {
-        let y = plot_rect.center().y;
-        let start = egui::pos2(egui::lerp(plot_rect.left()..=plot_rect.right(), from), y);
-        let end = egui::pos2(egui::lerp(plot_rect.left()..=plot_rect.right(), to), y);
-        self.run(vec![
-            vec![egui::Event::PointerMoved(start)],
-            vec![egui::Event::PointerMoved(start), button(start, true)],
-            vec![egui::Event::PointerMoved(end)],
-            vec![egui::Event::PointerMoved(end), button(end, false)],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        ]);
-    }
-
     fn press_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
         self.run(vec![
             vec![egui::Event::Key {
@@ -277,15 +250,6 @@ impl Window {
         self.settle();
     }
 
-    fn click_and_settle(&mut self, at: egui::Pos2) {
-        self.run(vec![
-            vec![egui::Event::PointerMoved(at)],
-            vec![egui::Event::PointerMoved(at), button(at, true)],
-            vec![egui::Event::PointerMoved(at), button(at, false)],
-        ]);
-        self.settle();
-    }
-
     fn wait_for_preview_profile(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(60);
         while self.app.column_profile_under_way() {
@@ -299,57 +263,57 @@ impl Window {
         self.settle();
     }
 
-    fn switch_grid_layout(&mut self, layout: GridLayout) {
-        let switch = self
+    /// From the node's grid to its chart: the generated hero beside the grid.
+    fn show_chart(&mut self) {
+        self.app.open_queue().ask_verb("show-chart");
+        self.settle();
+        self.wait_for_preview();
+    }
+
+    /// The one plot the generated dashboard composed: its hero.
+    fn hero_rect(&self) -> egui::Rect {
+        let drawn: Vec<egui::Rect> = self
             .app
-            .chart_doc()
-            .grid_layout_switch
-            .clone()
-            .expect("grid pane drew layout switch");
-        let words: Vec<&str> = switch.states.iter().map(|(s, _)| s.word()).collect();
-        assert_eq!(
-            words,
-            vec!["rows", "list", "charts"],
-            "expected rows · list · charts switch, got {words:?}"
-        );
-        let at = switch
-            .states
-            .iter()
-            .find(|(state, _)| *state == layout)
-            .unwrap_or_else(|| panic!("layout switch has no {layout:?}"))
-            .1
-            .center();
-        self.click_and_settle(at);
-        self.wait_for_preview_profile();
+            .composed_plot_rects()
+            .into_iter()
+            .filter(|rect| rect.width() > 1.0 && rect.height() > 1.0)
+            .collect();
+        assert_eq!(drawn.len(), 1, "expected the hero alone, got {drawn:?}");
+        drawn[0]
     }
 
-    fn filled_rects_inside(&self, bounds: egui::Rect) -> Vec<egui::Rect> {
-        let mut rects = Vec::new();
-        for clipped in &self.shapes {
-            let mut found = Vec::new();
-            collect_filled_rects(&clipped.shape, &mut found);
-            rects.extend(
-                found
-                    .into_iter()
-                    .filter(|r| bounds.intersects(*r) && r.width() > 0.0 && r.height() > 0.0),
-            );
-        }
-        rects
-    }
-
-    fn collision_report(&mut self, what: &str) -> Option<String> {
-        let raw = egui::RawInput {
-            screen_rect: Some(self.screen),
-            ..Default::default()
+    /// Drag across the hero from `from` to `to` of its width and height, so
+    /// the drag makes a brush whether the hero brushes one axis or two.
+    fn brush_hero(&mut self, rect: egui::Rect, from: f32, to: f32) {
+        let at = |t: f32| {
+            egui::pos2(
+                egui::lerp(rect.left()..=rect.right(), t),
+                egui::lerp(rect.top()..=rect.bottom(), t),
+            )
         };
-        let ctx = self.ctx.clone();
-        let mut report = None;
-        let _ = self.ctx.run_ui(raw, |ui| {
-            self.app.draw(ui);
-            report = brightfield_shell::text_ink::collision_report(&ctx, what);
-        });
-        report
+        let (start, end) = (at(from), at(to));
+        self.run(vec![
+            vec![egui::Event::PointerMoved(start)],
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+            vec![egui::Event::PointerMoved(end)],
+            vec![egui::Event::PointerMoved(end), button(end, false)],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ]);
     }
+}
+
+/// The columns the generated dashboard has a histogram or bar tile for, in
+/// order: a coordinate pair's map is left out.
+fn tile_names(win: &Window) -> Vec<String> {
+    win.app
+        .chart_doc()
+        .tile_columns()
+        .iter()
+        .filter(|facts| facts.paired.is_none())
+        .map(|facts| facts.column.clone())
+        .collect()
 }
 
 fn housing_path() -> PathBuf {
@@ -526,158 +490,6 @@ fn a_ran_steps_grid_scrolls_its_whole_table() {
 }
 
 #[test]
-fn a_ran_steps_table_has_a_tile_per_column() {
-    let root = TempDir::new("tiles-per-column");
-    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
-    win.run_to_completion();
-
-    win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Charts);
-    win.settle();
-
-    assert_eq!(
-        win.app.drawn_grid_layout(),
-        GridLayout::Charts,
-        "ran step's grid did not enter columns layout"
-    );
-
-    let expected_columns = housing_columns();
-    let rows = win.app.chart_doc().transposed_rows.clone();
-    let row_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
-    assert_eq!(
-        row_names, expected_columns,
-        "columns layout on ran step drew {row_names:?}, expected {expected_columns:?}"
-    );
-
-    let rects = win.app.composed_plot_rects();
-    for cell in &rows {
-        assert!(
-            rects.iter().any(|rect| {
-                (rect.left() - cell.cell.right()).abs() < 1.0
-                    && (rect.top() - cell.cell.top()).abs() < 1.0
-                    && (rect.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT
-                        - cell.cell.bottom())
-                    .abs()
-                        < 1.0
-            }),
-            "no composed tile stands beside transposed row {:?} at {:?}",
-            cell.name,
-            cell.cell
-        );
-    }
-
-    // NodeView::Grid Columns mode also draws the sortable heading strip and
-    // quartile ladders, and sorts rows and tiles identically on heading click.
-    let strip = win
-        .app
-        .chart_doc()
-        .column_heading_strip
-        .clone()
-        .expect("step grid Columns mode draws a heading strip");
-    let drawn_rows = win.app.chart_doc().column_rows_drawn.clone();
-    assert!(drawn_rows
-        .iter()
-        .all(|r| r.value_strip.is_some() && r.quartile_ladder.is_some()));
-    let name_pos = strip
-        .headings
-        .iter()
-        .find(|(f, _)| *f == brightfield_shell::app::SortField::Name)
-        .expect("Name heading")
-        .1
-        .center();
-    win.run(vec![
-        vec![egui::Event::PointerMoved(name_pos)],
-        vec![egui::Event::PointerMoved(name_pos), button(name_pos, true)],
-        vec![egui::Event::PointerMoved(name_pos), button(name_pos, false)],
-        Vec::new(),
-        Vec::new(),
-    ]);
-    win.settle();
-    let mut alpha = expected_columns;
-    alpha.sort_by_key(|c| c.to_ascii_lowercase());
-    let sorted_names: Vec<String> = win
-        .app
-        .chart_doc()
-        .column_rows_drawn
-        .iter()
-        .map(|r| r.column.clone())
-        .collect();
-    assert_eq!(sorted_names, alpha);
-}
-
-#[test]
-fn a_brush_on_a_step_tables_tile_narrows_its_rows() {
-    let root = TempDir::new("brush-narrows");
-    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
-    win.run_to_completion();
-
-    win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Charts);
-    win.settle();
-
-    let total = housing_filtered_count(None);
-    let cell = win
-        .app
-        .chart_doc()
-        .transposed_rows
-        .iter()
-        .find(|r| r.name == "median_income")
-        .expect("transposed row for median_income")
-        .clone();
-    let plot_rect = win
-        .app
-        .composed_plot_rects()
-        .into_iter()
-        .find(|rect| {
-            (rect.left() - cell.cell.right()).abs() < 1.0
-                && (rect.top() - cell.cell.top()).abs() < 1.0
-                && (rect.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT
-                    - cell.cell.bottom())
-                .abs()
-                    < 1.0
-        })
-        .expect("plot rect beside median_income");
-
-    win.brush_tile(plot_rect, 0.30, 0.62);
-
-    let doc = win.app.chart_doc_mut();
-    assert!(
-        doc.selection_active(),
-        "brushing the step table's tile did not activate selection"
-    );
-    let rows_count = doc.composed.rows.expect("composed row count after brush");
-    assert_eq!(rows_count.total, total);
-    assert!(
-        rows_count.selected > 0 && rows_count.selected < total,
-        "brush did not narrow selected rows ({} of {total})",
-        rows_count.selected
-    );
-
-    let mark = doc
-        .live_dashboard()
-        .expect("step session holds a live dashboard")
-        .rows_mark();
-    let grid_rows = doc
-        .live_coordinator()
-        .expect("step session holds a live coordinator")
-        .session()
-        .step_rows_count(mark, RowsAudience::Reader)
-        .expect("reader row count");
-    assert_eq!(grid_rows, rows_count.selected);
-
-    win.app.set_grid_layout(GridLayout::Rows);
-    win.settle();
-    let drawn = win
-        .app
-        .chart_doc()
-        .grid_drawn()
-        .expect("narrowed grid drew rows");
-    assert_eq!(drawn.rows, rows_count.selected);
-}
-
-#[test]
 fn a_step_the_run_did_not_make_keeps_its_preview() {
     let root = TempDir::new("not-reached");
     let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), Some(SORT_ORDER));
@@ -847,7 +659,7 @@ fn a_step_tables_columns_carry_finetype_labels() {
 fn a_ran_step_behind_an_upstream_edit_carries_its_spine_state_in_the_header() {
     let root = TempDir::new("stale-upstream");
     let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), Some(SORT_ORDER));
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    let mut win = reopen(&folder, TALL_SCREEN);
     win.run_to_completion();
 
     // Edit the upstream filter step on disk so the downstream sort step's run
@@ -865,7 +677,7 @@ fn a_ran_step_behind_an_upstream_edit_carries_its_spine_state_in_the_header() {
     )
     .expect("upstream edit writes");
 
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    let mut win = reopen(&folder, TALL_SCREEN);
     let spine_step = win
         .app
         .protocol_model()
@@ -907,209 +719,6 @@ fn a_ran_step_behind_an_upstream_edit_carries_its_spine_state_in_the_header() {
     );
 }
 
-#[test]
-fn a_step_table_without_coordinates_draws_all_tiles_including_the_first() {
-    let root = TempDir::new("non-coord-columns");
-    let folder = root.0.join("data");
-    std::fs::create_dir_all(&folder).expect("folder");
-    let data = folder.join("metrics.csv");
-    let mut csv = String::from("house_age,median_income,population\n");
-    for i in 0..120 {
-        let age = 20 + (i % 30);
-        let inc = 2.0 + f64::from(i % 40) * 0.25;
-        let pop = 400 + i * 15;
-        csv.push_str(&format!("{age},{inc:.2},{pop}\n"));
-    }
-    std::fs::write(&data, csv).expect("csv writes");
-
-    let boot = Boot::data_file(&data.to_string_lossy()).expect("metrics opens");
-    let mut win = Window::over_at(boot, TRANSPOSED_SCREEN);
-    win.app.chart_doc_mut().apply_grid_view(RowsView {
-        condition: Some(FILTER_CONDITION.to_string()),
-        order: None,
-    });
-    win.settle();
-    win.app
-        .save_protocol(&win.ctx)
-        .expect("has protocol")
-        .expect("saved");
-
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
-    win.run_to_completion();
-
-    let step = "metrics_filtered_by_house_age";
-    win.click_grid_under(step);
-    win.app.set_grid_layout(GridLayout::Charts);
-    win.settle();
-
-    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Charts);
-    let rows = win.app.chart_doc().transposed_rows.clone();
-    let row_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
-    assert_eq!(
-        row_names,
-        vec!["house_age", "median_income", "population"],
-        "columns mode without coordinates must include tile 0 (`house_age`): {row_names:?}"
-    );
-
-    let rects = win.app.composed_plot_rects();
-    assert_eq!(rects.len(), 3, "expected 3 tiles: {rects:?}");
-    for (i, cell) in rows.iter().enumerate() {
-        assert!(
-            rects.iter().any(|rect| {
-                (rect.left() - cell.cell.right()).abs() < 1.0
-                    && (rect.top() - cell.cell.top()).abs() < 1.0
-                    && (rect.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT
-                        - cell.cell.bottom())
-                    .abs()
-                        < 1.0
-            }),
-            "row {i} ({:?}) at {:?} had no matching tile in {rects:?}",
-            cell.name,
-            cell.cell
-        );
-    }
-
-    // Brushing tile 0 (`house_age`) also narrows the step table rows.
-    let tile0_rect = rects[0];
-    win.brush_tile(tile0_rect, 0.25, 0.65);
-    assert!(win.app.chart_doc().selection_active());
-    let counts = win.app.chart_doc().composed.rows.expect("row count");
-    assert!(counts.selected > 0 && counts.selected < counts.total);
-}
-
-#[test]
-fn a_one_column_step_table_stays_in_columns_layout_with_its_tile() {
-    let root = TempDir::new("one-tile-columns");
-    let folder = root.0.join("data");
-    std::fs::create_dir_all(&folder).expect("folder");
-    let data = folder.join("single.csv");
-    let mut csv = String::from("tag,house_age\n");
-    for i in 0..80 {
-        let age = 20 + (i % 30);
-        csv.push_str(&format!("only,{age}\n"));
-    }
-    std::fs::write(&data, csv).expect("csv writes");
-
-    let boot = Boot::data_file(&data.to_string_lossy()).expect("single opens");
-    let mut win = Window::over_at(boot, TRANSPOSED_SCREEN);
-    win.app.chart_doc_mut().apply_grid_view(RowsView {
-        condition: Some(FILTER_CONDITION.to_string()),
-        order: None,
-    });
-    win.settle();
-    win.app
-        .save_protocol(&win.ctx)
-        .expect("has protocol")
-        .expect("saved");
-
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
-    win.run_to_completion();
-
-    let step = "single_filtered_by_house_age";
-    win.click_grid_under(step);
-    win.app.set_grid_layout(GridLayout::Charts);
-    win.settle();
-
-    assert_eq!(
-        win.app.drawn_grid_layout(),
-        GridLayout::Charts,
-        "1-tile table must draw in Columns mode rather than falling back to Rows"
-    );
-    let rows = win.app.chart_doc().transposed_rows.clone();
-    let row_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
-    assert_eq!(row_names, vec!["tag", "house_age"]);
-    let drawn_rows = win.app.chart_doc().column_rows_drawn.clone();
-    assert!(
-        drawn_rows[0]
-            .omission
-            .as_deref()
-            .is_some_and(|r| r.contains("one distinct value")),
-        "expected omission reason on 1-value column: {:?}",
-        drawn_rows[0].omission
-    );
-
-    let rects = win.app.composed_plot_rects();
-    assert_eq!(rects.len(), 1);
-    assert!(
-        (rects[0].left() - rows[1].cell.right()).abs() < 1.0
-            && (rects[0].top() - rows[1].cell.top()).abs() < 1.0
-            && (rects[0].bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT
-                - rows[1].cell.bottom())
-            .abs()
-                < 1.0,
-        "single tile {:?} does not align with house_age row {:?}",
-        rects[0],
-        rows[1].cell
-    );
-}
-
-#[test]
-fn clear_selection_toolbar_sits_above_row_zero_without_overlap() {
-    let root = TempDir::new("toolbar-clearance");
-    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
-    win.run_to_completion();
-
-    win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Charts);
-    win.settle();
-
-    let row0_before = win.app.chart_doc().transposed_rows[0].clone();
-    let plot0_before = win
-        .app
-        .composed_plot_rects()
-        .into_iter()
-        .find(|rect| {
-            (rect.left() - row0_before.cell.right()).abs() < 1.0
-                && (rect.top() - row0_before.cell.top()).abs() < 1.0
-        })
-        .expect("tile beside row 0");
-
-    let clear_ctrl = win
-        .app
-        .named_controls()
-        .iter()
-        .find(|c| c.name == "Clear selection")
-        .expect("Clear selection toolbar control")
-        .rect;
-    assert!(
-        clear_ctrl.bottom() <= row0_before.cell.top() + 0.5,
-        "Clear selection {:?} overlaps row 0 {:?}",
-        clear_ctrl,
-        row0_before.cell
-    );
-    assert!(
-        clear_ctrl.bottom() <= plot0_before.top() + 0.5,
-        "Clear selection {:?} overlaps plot 0 {:?}",
-        clear_ctrl,
-        plot0_before
-    );
-
-    win.brush_tile(plot0_before, 0.25, 0.60);
-    assert!(win.app.chart_doc().selection_active());
-
-    let clear_after_brush = win
-        .app
-        .named_controls()
-        .iter()
-        .find(|c| c.name == "Clear selection")
-        .expect("Clear selection toolbar control after brush")
-        .rect;
-    let row0_after = win.app.chart_doc().transposed_rows[0].clone();
-    assert!(
-        clear_after_brush.bottom() <= row0_after.cell.top() + 0.5,
-        "Clear selection {:?} overlaps row 0 {:?} after brushing",
-        clear_after_brush,
-        row0_after.cell
-    );
-
-    win.click_at(clear_after_brush.center());
-    assert!(
-        !win.app.chart_doc().selection_active(),
-        "clicking Clear selection toolbar button did not clear active selection"
-    );
-}
-
 /// Whether the chart pane's Clear selection is drawn disabled, read from the
 /// accesskit node at the control's own rect. The pane also lays its toolbar
 /// out once in an invisible sizing pass, which egui reports as a disabled
@@ -1135,44 +744,44 @@ fn clear_selection_disabled(win: &Window) -> bool {
     node.is_disabled()
 }
 
-/// A step's charts, opened from its spine row, hold no selection, so their
-/// Clear selection is drawn greyed until a brush makes one, and live after.
+/// The opening table's charts hold no selection, so their Clear selection is
+/// drawn greyed until a brush makes one, live after, and a click on it clears
+/// the selection.
 #[test]
 fn clear_selection_is_greyed_until_a_brush_makes_a_selection() {
     let root = TempDir::new("clear-greyed");
     let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
     win.read_accesskit();
     win.run_to_completion();
+    win.show_chart();
 
-    win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Charts);
-    win.settle();
-
-    // The step's own filter is published to the charts, and is not a
-    // selection Clear selection could retract.
     assert!(!win.app.chart_doc().selection_active());
     assert!(
         clear_selection_disabled(&win),
         "Clear selection is drawn live with nothing selected"
     );
 
-    let row0 = win.app.chart_doc().transposed_rows[0].clone();
-    let plot0 = win
-        .app
-        .composed_plot_rects()
-        .into_iter()
-        .find(|rect| {
-            (rect.left() - row0.cell.right()).abs() < 1.0
-                && (rect.top() - row0.cell.top()).abs() < 1.0
-        })
-        .expect("tile beside row 0");
-    win.brush_tile(plot0, 0.25, 0.60);
+    let hero = win.hero_rect();
+    win.brush_hero(hero, 0.25, 0.60);
     win.settle();
     assert!(win.app.chart_doc().selection_active());
     assert!(
         !clear_selection_disabled(&win),
         "Clear selection stays greyed over a held selection"
+    );
+
+    let clear = win
+        .app
+        .named_controls()
+        .iter()
+        .find(|c| c.name == "Clear selection")
+        .expect("Clear selection toolbar control after brush")
+        .rect;
+    win.click_at(clear.center());
+    assert!(
+        !win.app.chart_doc().selection_active(),
+        "clicking Clear selection did not clear the selection"
     );
 }
 
@@ -1190,22 +799,12 @@ fn returning_after_a_saved_chart_over_a_step_restores_its_generated_session() {
     )
     .expect("write saved chart");
 
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
     win.run_to_completion();
 
     win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Charts);
-    win.settle();
     let expected_cols = housing_columns();
-    assert_eq!(
-        win.app
-            .chart_doc()
-            .transposed_rows
-            .iter()
-            .map(|r| r.name.clone())
-            .collect::<Vec<_>>(),
-        expected_cols
-    );
+    assert_eq!(tile_names(&win), expected_cols);
 
     // Open saved chart over step A.
     win.press_key(
@@ -1231,74 +830,7 @@ fn returning_after_a_saved_chart_over_a_step_restores_its_generated_session() {
         "returning to step A grid must restore its generated session rather than saved chart"
     );
     assert!(win.app.chart_doc().spec_path.is_none());
-    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Charts);
-    assert_eq!(
-        win.app
-            .chart_doc()
-            .transposed_rows
-            .iter()
-            .map(|r| r.name.clone())
-            .collect::<Vec<_>>(),
-        expected_cols
-    );
-}
-
-#[test]
-fn brushing_a_step_and_switching_nodes_preserves_selection_active_and_escape() {
-    let root = TempDir::new("roundtrip-brush");
-    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), Some(SORT_ORDER));
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
-    win.run_to_completion();
-
-    win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Charts);
-    win.settle();
-
-    let total = housing_filtered_count(None);
-    let cell = win
-        .app
-        .chart_doc()
-        .transposed_rows
-        .iter()
-        .find(|r| r.name == "median_income")
-        .expect("median_income row")
-        .clone();
-    let plot_rect = win
-        .app
-        .composed_plot_rects()
-        .into_iter()
-        .find(|rect| {
-            (rect.left() - cell.cell.right()).abs() < 1.0
-                && (rect.top() - cell.cell.top()).abs() < 1.0
-        })
-        .expect("median_income tile");
-    win.brush_tile(plot_rect, 0.30, 0.62);
-
-    assert!(win.app.chart_doc().selection_active());
-    let narrowed = win.app.chart_doc().composed.rows.expect("row count");
-    assert!(narrowed.selected > 0 && narrowed.selected < total);
-
-    // Visit another step and return to step A.
-    win.click_grid_under(SORT_STEP);
-    assert!(!win.app.chart_doc().selection_active());
-
-    win.click_grid_under(FILTER_STEP);
-    assert!(
-        win.app.chart_doc().selection_active(),
-        "selection_active() dropped across park/checkout round-trip"
-    );
-    assert_eq!(win.app.chart_doc().composed.rows, Some(narrowed));
-
-    // Esc / Clear selection must retract the restored selection.
-    win.press_key(egui::Key::Escape, egui::Modifiers::NONE);
-    assert!(
-        !win.app.chart_doc().selection_active(),
-        "Esc did not clear restored brush after node round-trip"
-    );
-    assert_eq!(
-        win.app.chart_doc().composed.rows.map(|r| r.selected),
-        Some(total)
-    );
+    assert_eq!(tile_names(&win), expected_cols);
 }
 
 #[test]
@@ -1353,397 +885,61 @@ fn a_snapshot_held_by_an_open_saved_chart_survives_a_run_landing() {
 }
 
 #[test]
-fn an_unrun_steps_list_draws_from_its_preview() {
+fn an_unrun_steps_grid_draws_its_preview_and_writes_nothing() {
     brightfield_shell::data_grid::use_own_preview_gate_on_this_thread();
-    let root = TempDir::new("unrun-list-preview");
+    let root = TempDir::new("unrun-preview");
     let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
-    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
-
-    let opening_age = win
-        .app
-        .protocol_model()
-        .columns()
-        .iter()
-        .find(|c| c.column == "house_age")
-        .expect("opening house_age")
-        .clone();
-    assert!(
-        opening_age
-            .min
-            .as_deref()
-            .and_then(|s| s.parse::<f64>().ok())
-            .is_some_and(|v| v < 28.0),
-        "expected opening house_age min < 28, got {:?}",
-        opening_age.min
-    );
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
 
     let before_files = files_under(&folder);
     win.click_grid_under(FILTER_STEP);
+    win.wait_for_preview_profile();
     assert!(win.app.chart_doc().grid_preview().is_some());
-
-    win.switch_grid_layout(GridLayout::List);
-    assert_eq!(win.app.drawn_grid_layout(), GridLayout::List);
-
-    let list = win
-        .app
-        .chart_doc()
-        .column_list_drawn
-        .clone()
-        .expect("unrun step drew column list");
-    assert!(
-        list.tiles_drawn.is_empty(),
-        "unrun step must not draw live crossfilter tiles: {:?}",
-        list.tiles_drawn
-    );
-
-    let expected_cols = housing_columns();
-    let list_cols: Vec<String> = list.lines.iter().map(|l| l.column.clone()).collect();
-    assert_eq!(list_cols, expected_cols);
-
-    let age_line = list
-        .lines
-        .iter()
-        .find(|l| l.column == "house_age")
-        .expect("house_age line")
-        .clone();
-    assert!(
-        age_line.range_text.starts_with("29 to "),
-        "expected filtered preview range starting at 29, got {:?} (opening table started at {:?})",
-        age_line.range_text,
-        opening_age.min
-    );
-    assert!(
-        !win.filled_rects_inside(age_line.spark_rect).is_empty(),
-        "expected static preview bars inside unrun step sparkline {:?}",
-        age_line.spark_rect
-    );
-
-    // Clicking a line (even on its non-brushing sparkline area) opens its chart row from preview stats.
-    win.click_and_settle(age_line.name_rect.center());
-    let after_open = win
-        .app
-        .chart_doc()
-        .column_list_drawn
-        .clone()
-        .expect("list after open");
-    assert_eq!(after_open.open_rows.len(), 1);
-    let opened = &after_open.open_rows[0];
-    assert_eq!(opened.column, "house_age");
-    assert!(opened.value_strip.is_some());
-    assert!(opened.quartile_ladder.is_some());
-    assert!(
-        !win.filled_rects_inside(opened.tile_rect).is_empty(),
-        "expected static preview histogram inside opened chart row {:?}",
-        opened.tile_rect
-    );
-    assert!(
-        opened
-            .receipt
-            .entries
-            .iter()
-            .any(|(label, val, ..)| *label == "min" && val == "29"),
-        "expected receipt min = 29 from preview, got {:?}",
-        opened.receipt.entries
-    );
-
-    // Sorting the heading strip reorders the preview list.
-    let name_heading = after_open
-        .heading
-        .headings
-        .iter()
-        .find(|(f, _)| *f == brightfield_shell::app::SortField::Name)
-        .expect("name heading")
-        .1
-        .center();
-    win.click_and_settle(name_heading);
-    let mut alpha = expected_cols.clone();
-    alpha.sort_by_key(|c| c.to_ascii_lowercase());
-    let sorted_cols: Vec<String> = win
-        .app
-        .chart_doc()
-        .column_list_drawn
-        .as_ref()
-        .expect("sorted list")
-        .lines
-        .iter()
-        .map(|l| l.column.clone())
-        .collect();
-    assert_eq!(sorted_cols, alpha);
-
-    // Charts mode also draws all columns from the preview profile.
-    win.switch_grid_layout(GridLayout::Charts);
-    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Charts);
-    let chart_rows = win.app.chart_doc().column_rows_drawn.clone();
-    assert_eq!(chart_rows.len(), expected_cols.len());
-    let charts_age = chart_rows
-        .iter()
-        .find(|r| r.column == "house_age")
-        .expect("house_age chart row");
-    assert!(charts_age.value_strip.is_some());
-    assert!(charts_age.quartile_ladder.is_some());
-    assert!(
-        !win.filled_rects_inside(charts_age.tile_rect).is_empty(),
-        "expected static preview histogram in Charts mode"
-    );
-    assert!(
-        charts_age
-            .receipt
-            .entries
-            .iter()
-            .any(|(label, val, ..)| *label == "min" && val == "29"),
-        "expected Charts mode receipt min = 29, got {:?}",
-        charts_age.receipt.entries
-    );
-
-    // Switching back to Rows keeps the preview rows and preview labels.
-    win.switch_grid_layout(GridLayout::Rows);
-    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Rows);
     assert!(win.drew(PREVIEW_LABEL));
     assert!(win.drew(PREVIEW_COUNT));
     assert_eq!(
+        win.app.chart_doc().grid_drawn().expect("preview rows").rows,
+        PREVIEW_ROWS
+    );
+    assert_eq!(
+        win.app.composed_plot_rects(),
+        Vec::<egui::Rect>::new(),
+        "an unrun step composes no chart of its own"
+    );
+    assert_eq!(
         files_under(&folder),
         before_files,
-        "viewing an unrun step's preview columns wrote files into the Protocol folder"
+        "viewing an unrun step's preview wrote files into the Protocol folder"
     );
 }
 
+/// A brush held on the opening table is neither shown on an unrun step's
+/// preview nor changed by viewing it.
 #[test]
-fn an_unrun_steps_sparklines_do_not_brush() {
+fn an_unrun_step_leaves_the_opening_tables_brush_alone() {
     brightfield_shell::data_grid::use_own_preview_gate_on_this_thread();
     let root = TempDir::new("unrun-no-brush");
     let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
 
-    // 1. In List, Charts, and wide Rows side list, dragging across a sparkline or chart area
-    //    never creates a selection, never narrows rows, and never narrows sibling sparklines.
-    let mut win = reopen(&folder, WIDE_SCREEN);
-    win.click_grid_under(FILTER_STEP);
-    win.switch_grid_layout(GridLayout::List);
-
-    assert!(!win.app.chart_doc().selection_active());
-    let list_before = win
-        .app
-        .chart_doc()
-        .column_list_drawn
-        .clone()
-        .expect("preview list");
-    let income_spark = list_before
-        .lines
-        .iter()
-        .find(|l| l.column == "median_income")
-        .expect("median_income line")
-        .spark_rect;
-    let pop_line_before = list_before
-        .lines
-        .iter()
-        .find(|l| l.column == "population")
-        .expect("population line")
-        .clone();
-    let pop_bars_before = win.filled_rects_inside(pop_line_before.spark_rect);
-
-    win.brush_tile(income_spark, 0.30, 0.62);
-    win.settle();
-
-    assert!(
-        !win.app.chart_doc().selection_active(),
-        "dragging an unrun step's sparkline activated selection"
-    );
-    assert!(win.app.chart_doc().gesture_ink.is_none());
-    assert!(win.app.composed_plot_rects().is_empty());
-
-    let list_after = win
-        .app
-        .chart_doc()
-        .column_list_drawn
-        .clone()
-        .expect("preview list after drag");
-    let pop_line_after = list_after
-        .lines
-        .iter()
-        .find(|l| l.column == "population")
-        .expect("population line after drag");
-    assert_eq!(pop_line_after.median_text, pop_line_before.median_text);
-    assert_eq!(pop_line_after.range_text, pop_line_before.range_text);
-    assert_eq!(
-        win.filled_rects_inside(pop_line_after.spark_rect),
-        pop_bars_before,
-        "dragging an unrun step's sparkline changed sibling sparkline bars"
-    );
-
-    // Dragging a chart area in Charts mode does not brush either.
-    win.switch_grid_layout(GridLayout::Charts);
-    let chart_tile = win
-        .app
-        .chart_doc()
-        .column_rows_drawn
-        .iter()
-        .find(|r| r.column == "median_income")
-        .expect("median_income chart row")
-        .tile_rect;
-    win.brush_tile(chart_tile, 0.30, 0.62);
-    win.settle();
-    assert!(!win.app.chart_doc().selection_active());
-
-    // Dragging the wide Rows side list does not brush or narrow the preview rows.
-    win.switch_grid_layout(GridLayout::Rows);
-    assert_eq!(
-        win.app.chart_doc().grid_drawn().expect("rows").rows,
-        PREVIEW_ROWS
-    );
-    let side_income_spark = win
-        .app
-        .chart_doc()
-        .column_list_drawn
-        .as_ref()
-        .expect("wide rows side list")
-        .lines
-        .iter()
-        .find(|l| l.column == "median_income")
-        .expect("side list median_income")
-        .spark_rect;
-    win.brush_tile(side_income_spark, 0.30, 0.62);
-    win.settle();
-    assert!(!win.app.chart_doc().selection_active());
-    assert_eq!(
-        win.app.chart_doc().grid_drawn().expect("rows").rows,
-        PREVIEW_ROWS
-    );
-
-    // 2. If the opening table already holds an active brush in the background,
-    //    viewing and dragging on the unrun step neither shows nor mutates that brush.
-    let mut win2 = reopen(&folder, TRANSPOSED_SCREEN);
-    win2.app.set_grid_layout(GridLayout::Charts);
-    win2.settle();
-    let opening_cell = win2
-        .app
-        .chart_doc()
-        .transposed_rows
-        .iter()
-        .find(|r| r.name == "median_income")
-        .expect("opening median_income")
-        .clone();
-    let opening_plot = win2
-        .app
-        .composed_plot_rects()
-        .into_iter()
-        .find(|rect| {
-            (rect.left() - opening_cell.cell.right()).abs() < 1.0
-                && (rect.top() - opening_cell.cell.top()).abs() < 1.0
-        })
-        .expect("opening plot");
-    win2.brush_tile(opening_plot, 0.30, 0.62);
-    assert!(win2.app.chart_doc().selection_active());
-    let background_rows = win2.app.chart_doc().composed.rows;
-
-    win2.click_grid_under(FILTER_STEP);
-    win2.switch_grid_layout(GridLayout::List);
-    let age_line = win2
-        .app
-        .chart_doc()
-        .column_list_drawn
-        .as_ref()
-        .expect("unrun list")
-        .lines
-        .iter()
-        .find(|l| l.column == "house_age")
-        .expect("house_age")
-        .clone();
-    assert!(
-        age_line.range_text.starts_with("29 to "),
-        "unrun step leaked opening table range {:?} while background brush active",
-        age_line.range_text
-    );
-    win2.brush_tile(age_line.spark_rect, 0.25, 0.70);
-    win2.settle();
-    assert_eq!(
-        win2.app.chart_doc().composed.rows,
-        background_rows,
-        "dragging on unrun step mutated background table selection"
-    );
-    win2.switch_grid_layout(GridLayout::Rows);
-    assert_eq!(
-        win2.app
-            .chart_doc()
-            .grid_drawn()
-            .expect("preview rows")
-            .rows,
-        PREVIEW_ROWS
-    );
-}
-
-#[test]
-fn an_unrun_step_says_to_run_it_to_brush() {
-    brightfield_shell::data_grid::use_own_preview_gate_on_this_thread();
-    const NOTICE: &str = "Run the step to brush its columns";
-    let root = TempDir::new("unrun-notice");
-    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
-    let mut win = reopen(&folder, WIDE_ROWS_SCREEN);
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    win.show_chart();
+    let hero = win.hero_rect();
+    win.brush_hero(hero, 0.30, 0.62);
+    assert!(win.app.chart_doc().selection_active());
+    let background_rows = win.app.chart_doc().composed.rows;
 
     win.click_grid_under(FILTER_STEP);
     win.wait_for_preview_profile();
-
-    // Wide Rows (with side list at 1440x900) shows the notice without overlapping anything.
-    assert!(
-        win.drew(NOTICE),
-        "wide Rows side list on unrun step did not say {NOTICE:?}"
-    );
-    assert!(win.drew(PREVIEW_LABEL));
-    assert!(win.drew(PREVIEW_COUNT));
     assert_eq!(
-        win.collision_report("unrun step wide rows"),
-        None,
-        "overlapping text in unrun step wide Rows"
-    );
-
-    // List mode shows the notice cleanly, both closed and with an open row.
-    win.switch_grid_layout(GridLayout::List);
-    assert!(
-        win.drew(NOTICE),
-        "List mode on unrun step did not say {NOTICE:?}"
+        win.app.chart_doc().grid_drawn().expect("preview rows").rows,
+        PREVIEW_ROWS,
+        "the unrun step's preview was narrowed by the opening table's brush"
     );
     assert_eq!(
-        win.collision_report("unrun step list"),
-        None,
-        "overlapping text in unrun step List"
+        win.app.chart_doc().composed.rows,
+        background_rows,
+        "viewing an unrun step changed the opening table's selection"
     );
-    let income_at = win
-        .app
-        .chart_doc()
-        .column_list_drawn
-        .as_ref()
-        .expect("list")
-        .lines
-        .iter()
-        .find(|l| l.column == "median_income")
-        .expect("median_income")
-        .name_rect
-        .center();
-    win.click_and_settle(income_at);
-    assert_eq!(
-        win.collision_report("unrun step list open row"),
-        None,
-        "overlapping text in unrun step List open row"
-    );
-
-    // Charts mode shows the notice cleanly.
-    win.switch_grid_layout(GridLayout::Charts);
-    assert!(
-        win.drew(NOTICE),
-        "Charts mode on unrun step did not say {NOTICE:?}"
-    );
-    assert_eq!(
-        win.collision_report("unrun step charts"),
-        None,
-        "overlapping text in unrun step Charts"
-    );
-
-    // Once the step runs, the notice disappears and the grid brushes normally.
-    win.run_to_completion();
-    win.click_grid_under(FILTER_STEP);
-    assert!(!win.drew(NOTICE));
-    win.switch_grid_layout(GridLayout::List);
-    assert!(!win.drew(NOTICE));
-    win.switch_grid_layout(GridLayout::Charts);
-    assert!(!win.drew(NOTICE));
 }
 
 fn run_record_count(folder: &Path) -> usize {

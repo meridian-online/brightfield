@@ -353,9 +353,7 @@ fn layout_remembering(recents: &[(&str, &str, RunState, u64)]) -> SavedLayout {
             // The door draws no column for it, so the fixture states the
             // default rather than varying it — a row's grid layout is what
             // reopening it restores, not what listing it draws.
-            grid_layout: brightfield_workbench::GridLayout::default(),
             grid_sort: Default::default(),
-            grid_scale: Default::default(),
             opened_at: now - ago,
         })
         .collect();
@@ -3260,6 +3258,12 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
         if start.protocol.is_some() {
             if let Some(run) = boot.protocol.run.as_mut() {
                 run.run_id = "first-run".to_string();
+            }
+            for (index, step) in boot.protocol.steps.values_mut().enumerate() {
+                if step.duration_ms.is_some() {
+                    step.start_ms = Some((index as u64) * 100);
+                    step.duration_ms = Some(100);
+                }
             }
         }
         // The window the start itself asks for — its content's own natural

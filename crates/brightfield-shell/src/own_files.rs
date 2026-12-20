@@ -65,7 +65,7 @@ pub struct OwnProtocol {
 ///
 /// The reason when nothing in `opened` can be read, or the folder cannot be written.
 pub fn create(opened: &Path) -> Result<OwnProtocol, String> {
-    create_in(&protocols_dir::root(), opened)
+    create_in(&protocols_dir::new_protocol_parent(), opened)
 }
 
 /// [`create`], making the Protocol folder in `parent` rather than in the Protocols folder.
@@ -103,7 +103,7 @@ pub fn create_all(
     let first = opened.first().ok_or("nothing was given to open")?;
     let mut found = sources::discover_all(opened)?;
     found.skipped.extend(refused);
-    create_of(&protocols_dir::root(), first, found)
+    create_of(&protocols_dir::new_protocol_parent(), first, found)
 }
 
 /// The Protocol folder for `sources`, in `parent`, named after `named`, recorded in the trust
@@ -849,6 +849,11 @@ pub fn run_loads(p: &OwnProtocol, runner: &Runner) -> Result<(), String> {
 ///
 /// What `arc` printed, when the run did not succeed.
 pub fn run_preview(dir: &Path, runner: &Runner) -> Result<(), String> {
+    // A preview never runs a step that reads a secret: the analyst's Run does, asking for any it
+    // is missing first.
+    if crate::secret_check::preview_needs_secrets(runner, dir) {
+        return Err(crate::secret_check::NEEDS_SECRETS_PREVIEW.to_string());
+    }
     let _writing = protocol_database_lock(dir);
     let finished: Finished = Run::begin(runner, dir, || {}).wait();
     // Brightfield ran it to make the tables it previews, so it is marked as a preview: the door
@@ -1083,6 +1088,16 @@ pub fn drop_unmade_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> 
 ///
 /// The reason when a table cannot be snapshotted or the engine cannot load the snapshots.
 pub fn profile(p: &mut OwnProtocol) -> Result<(), String> {
+    profile_with(p, &LoadOptions::packaged())
+}
+
+/// [`profile`], with explicit [`LoadOptions`] so a test can supply a type source without placing a
+/// bundle beside the test binary.
+///
+/// # Errors
+///
+/// As [`profile`].
+pub fn profile_with(p: &mut OwnProtocol, options: &LoadOptions) -> Result<(), String> {
     let snapshots = p.dir.join(PROFILE_DIR);
     std::fs::create_dir_all(&snapshots).map_err(|e| format!("{}: {e}", snapshots.display()))?;
     let db = arc::spec::protocol_db_path(&p.dir).map_err(|e| e.to_string())?;
@@ -1117,7 +1132,7 @@ pub fn profile(p: &mut OwnProtocol) -> Result<(), String> {
     let parsed = parse_spec(&spec, Format::Yaml).map_err(|e| format!("profile spec: {e}"))?;
     let analysis = analyse_spec(&parsed.spec).map_err(|e| format!("profile spec: {e}"))?;
     let load = Engine::new()
-        .load_spec_with(parsed.spec, analysis, None, &LoadOptions::packaged())
+        .load_spec_with(parsed.spec, analysis, None, options)
         .map_err(|e| format!("could not profile the raw tables: {e}"))?;
     p.profiles = load.session.profile_sources();
     Ok(())
@@ -1324,9 +1339,10 @@ fn text_columns(p: &OwnProtocol, table: &str) -> HashSet<String> {
 /// Run the Protocol afterwards to make the table.
 ///
 /// The open goes on whatever happens here: a refusal, such as a step of the analyst's own already
-/// named `countries`, is said on stderr, and the map then draws with nothing behind it. A table of
-/// the analyst's own named as one of the countries tables is left alone, since the countries step
-/// would replace it.
+/// named `countries`, is said on stderr and leaves the Protocol without a bundled `countries` step
+/// (generated dashboard opens still fall back to [`crate::boundaries::bundled_backdrop_copy`]). A
+/// table of the analyst's own named as one of the countries tables is left alone, since the
+/// countries step would replace it.
 pub fn add_countries_for_a_map(p: &OwnProtocol, runner: &Runner) {
     let [table] = p.sources.tables.as_slice() else {
         return;
@@ -1351,7 +1367,7 @@ pub fn add_countries_for_a_map(p: &OwnProtocol, runner: &Runner) {
     }
     if let Err(e) = crate::boundaries::add_countries(runner, &p.dir) {
         eprintln!(
-            "warning: {}: the map draws no countries behind its points: {e}",
+            "warning: {}: could not add bundled countries step (maps fall back to the bundled backdrop): {e}",
             p.dir.display()
         );
     }
@@ -1569,18 +1585,13 @@ pub fn is_model_step(name: &str) -> bool {
     name.starts_with(SILVER_STEP) || name.starts_with(FAILED_STEP)
 }
 
-/// The names of the steps the own-files Protocol of several tables in `dir` was made with, each
-/// table's load and its silver and failed steps, when `dir` holds one and `table` is one of its
-/// tables: what a step recorded from that table's grid comes after.
+/// The names of the steps the own-files Protocol in `dir` was made with: each source table's
+/// load, silver and failed steps.
 #[must_use]
-pub fn folder_table_steps(dir: &Path, table: &str) -> Option<HashSet<String>> {
+pub fn folder_made_with_steps(dir: &Path) -> Option<HashSet<String>> {
     own_protocol_dir(dir)?;
     let sources = read_sources(dir).ok()?;
-    if !sources
-        .tables
-        .iter()
-        .any(|t| t.name.eq_ignore_ascii_case(table))
-    {
+    if sources.tables.is_empty() {
         return None;
     }
     Some(
@@ -1596,6 +1607,23 @@ pub fn folder_table_steps(dir: &Path, table: &str) -> Option<HashSet<String>> {
             })
             .collect(),
     )
+}
+
+/// The names of the steps the own-files Protocol of several tables in `dir` was made with, each
+/// table's load and its silver and failed steps, when `dir` holds one and `table` is one of its
+/// tables: what a step recorded from that table's grid comes after.
+#[must_use]
+pub fn folder_table_steps(dir: &Path, table: &str) -> Option<HashSet<String>> {
+    own_protocol_dir(dir)?;
+    let sources = read_sources(dir).ok()?;
+    if !sources
+        .tables
+        .iter()
+        .any(|t| t.name.eq_ignore_ascii_case(table))
+    {
+        return None;
+    }
+    folder_made_with_steps(dir)
 }
 
 /// Open the own-files Protocol of one source in `dir` again: the table its open recorded, the
@@ -1634,9 +1662,10 @@ pub struct Reopened {
 }
 
 /// Run the preview an open of the Protocol in `dir` makes ([`run_preview`]), carrying on past a
-/// step file in the Protocol's folder that the system refused to read: the file is answered, and
-/// the open goes on over the tables the last run made, so a file whose permissions were changed
-/// does not keep the explorer out of the whole Protocol.
+/// step file in the Protocol's folder that the system refused to read, and past a step that reads
+/// a secret: the file is answered, and the open goes on over the tables the last run made, so a
+/// file whose permissions were changed, or a secret that Run asks for, does not keep the explorer
+/// out of the whole Protocol (`an_own_files_protocol_reading_a_secret_still_reopens`).
 ///
 /// # Errors
 ///
@@ -1644,6 +1673,10 @@ pub struct Reopened {
 pub fn run_preview_for_open(dir: &Path, runner: &Runner) -> Result<Option<PathBuf>, String> {
     match run_preview(dir, runner) {
         Ok(()) => Ok(None),
+        // A step that reads a secret waits for the analyst's Run; the open goes on over the
+        // tables the last run made, as it does past a refused step file
+        // (`an_own_files_protocol_reading_a_secret_still_reopens`).
+        Err(log) if log == crate::secret_check::NEEDS_SECRETS_PREVIEW => Ok(None),
         Err(log) => refused_step_file(dir, &log).map(Some).ok_or(log),
     }
 }
@@ -1669,12 +1702,12 @@ fn refused_step_file(dir: &Path, log: &str) -> Option<PathBuf> {
     named.then(|| dir.join(rel))
 }
 
-/// The own-files Protocol of one source in `dir` with its raw table read afresh from the source
-/// file and profiled, for its silver steps to be written again from what the file holds now: a
+/// The own-files Protocol in `dir` with its raw tables read afresh from its source
+/// files and profiled, for its silver steps to be written again from what the files hold now: a
 /// column added, renamed or retyped since the Protocol was made.
 ///
-/// Only the load steps are run. The steps after them were written for the file's earlier columns,
-/// and a silver step naming a column the file no longer has would fail the run before the new
+/// Only the load steps are run. The steps after them were written for the files' earlier columns,
+/// and a silver step naming a column a file no longer has would fail the run before the new
 /// columns could be profiled. arc runs a whole manifest, so the loads are run from a manifest of
 /// their own in a temporary folder, naming the Protocol's database by path (arc's `db:` key) so
 /// they write the tables the Protocol reads. The Protocol's own `arcform.yaml` is not touched.
@@ -1682,7 +1715,7 @@ fn refused_step_file(dir: &Path, log: &str) -> Option<PathBuf> {
 /// # Errors
 ///
 /// The reason when the folder holds no record of its tables, a source file it names is missing,
-/// its manifest cannot be read, the temporary manifest cannot be written, the load fails, or the raw table cannot be profiled.
+/// its manifest cannot be read, the temporary manifest cannot be written, the load fails, or the raw tables cannot be profiled.
 pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
     let mut p = OwnProtocol {
         dir: dir.to_path_buf(),
@@ -1843,6 +1876,115 @@ pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
         protocol: p,
         refused,
     })
+}
+
+/// The outcome of [`reload_multi_table`]: the reloaded Protocol, any step file
+/// refused during the preview run, and any non-refusal error from the final
+/// preview run after the updated model and silver steps were written to disk.
+#[derive(Debug)]
+pub struct MultiTableReload {
+    /// The Protocol, its raw tables profiled from the reloaded source files.
+    pub protocol: OwnProtocol,
+    /// A step file inside the Protocol folder that the OS refused to read.
+    pub refused: Option<PathBuf>,
+    /// Error from the post-write preview run (for example a downstream step
+    /// referencing a removed column), returned alongside the written Protocol
+    /// so the window reopens over the updated `model.ossie.yaml` instead of
+    /// keeping a stale in-memory model.
+    pub run_error: Option<String>,
+}
+
+/// Reload a multi-table own-files Protocol in `dir` from its source files on disk:
+/// re-run the source load steps and profile the refreshed raw tables
+/// ([`reload_one_source`]), rewrite the data packages, sync any added or removed
+/// columns and updated row counts into the written model while keeping roles,
+/// joins, and analyst decisions intact, rewrite the silver steps (keeping
+/// downstream steps after them), and re-run the Protocol over the refreshed raw
+/// tables.
+///
+/// A run stopped by a step file the system refused does not stop the reload
+/// ([`run_preview_for_open`]): the Protocol stays open over the tables its last
+/// run made, and the refused file is returned for the window to name. A run
+/// that fails for another reason after the model and silver steps have been
+/// written still returns `Ok` with `run_error: Some(...)` so the window adopts
+/// the updated model on disk and surfaces the error banner rather than holding
+/// a stale in-memory model.
+///
+/// # Errors
+///
+/// The reason when the folder holds no record of its tables or no model Brightfield
+/// reads, a source file it names is missing, or a load or pre-run write fails.
+pub fn reload_multi_table(dir: &Path, runner: &Runner) -> Result<MultiTableReload, String> {
+    let _reopening = reopen_lock(dir);
+    let p = reload_one_source(dir, runner)?;
+    write_packages(&p)?;
+    let model_path = dir.join(MODEL_FILE);
+    let text = std::fs::read_to_string(&model_path)
+        .map_err(|e| format!("{}: {e}", model_path.display()))?;
+    let mut model =
+        brightfield_ossie::read(&text).map_err(|e| format!("{}: {e}", model_path.display()))?;
+    let before = model.clone();
+    sync_model_fields_from_profiles(&mut model, &p);
+    if model != before {
+        crate::discovery::write_model_file(dir, &brightfield_ossie::write(&model))?;
+    }
+    write_silver(&p, &model)?;
+    drop_unmade_silver(&p, &model)?;
+    let (refused, run_error) = match run_preview_for_open(&p.dir, runner) {
+        Ok(refused) => (refused, None),
+        Err(err) => (None, Some(err)),
+    };
+    Ok(MultiTableReload {
+        protocol: p,
+        refused,
+        run_error,
+    })
+}
+
+/// Bring each source dataset's field list and row count in `model` in line with
+/// the freshly profiled raw tables in `p`: analyst-decided fields keep their
+/// metadata untouched, Dovetail-decided fields take the refreshed FineType
+/// label from the fresh profile, newly added columns are appended, and columns
+/// removed from the source file are dropped so [`write_silver`] does not select
+/// a missing column. Combined datasets have no raw table of their own and are
+/// left unchanged.
+fn sync_model_fields_from_profiles(model: &mut Model, p: &OwnProtocol) {
+    use brightfield_ossie::DecidedBy;
+    for dataset in &mut model.datasets {
+        if dataset.meta.combination.is_some() {
+            continue;
+        }
+        let Some(ProfileOutcome::Profiled {
+            row_count, columns, ..
+        }) = p
+            .profiles
+            .iter()
+            .find(|s| s.name == dataset.name)
+            .map(|s| &s.outcome)
+        else {
+            continue;
+        };
+        dataset.meta.rows = Some(*row_count);
+        let mut next_fields = Vec::with_capacity(columns.len());
+        let mut present: HashSet<&str> = HashSet::new();
+        for col in columns {
+            if LINEAGE.contains(&col.name.as_str()) {
+                continue;
+            }
+            present.insert(col.name.as_str());
+            if let Some(existing) = dataset.fields.iter().find(|f| f.name == col.name) {
+                let mut field = existing.clone();
+                if field.meta.decided_by != DecidedBy::Analyst {
+                    field.meta.finetype = crate::discovery::usable_finetype_label(col);
+                }
+                next_fields.push(field);
+            } else {
+                next_fields.push(crate::discovery::field_from_profile(col));
+            }
+        }
+        dataset.fields = next_fields;
+        dataset.primary_key.retain(|k| present.contains(k.as_str()));
+    }
 }
 
 /// Copy the silver table `name` to a Parquet file in the Protocol folder, its lineage columns
@@ -2310,6 +2452,8 @@ mod tests {
             top: None,
             example: None,
             moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         let f = field(&column);
         assert_eq!(f["type"], "string");
@@ -2325,5 +2469,168 @@ mod tests {
         let f = field(&column);
         assert_eq!(f["type"], "date");
         assert_eq!(f["x-finetype-label"], "datetime.date.iso");
+    }
+
+    #[test]
+    fn sync_model_fields_updates_dovetail_labels_and_keeps_analyst_labels() {
+        use brightfield_engine::{SemanticType, SourceProfile, ValueCheck};
+        use brightfield_ossie::{
+            Dataset, DatasetMeta, DecidedBy, Field, FieldMeta, ModelMeta, Role,
+        };
+
+        let make_col = |name: &str, semantic: SemanticType| ColumnProfile {
+            name: name.into(),
+            type_name: "VARCHAR".into(),
+            non_null: 3,
+            nulls: 0,
+            distinct: 3,
+            min: None,
+            max: None,
+            semantic,
+            temporal: None,
+            top: None,
+            example: None,
+            moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+        };
+        let make_field = |name: &str, label: Option<&str>, decided_by: DecidedBy| Field {
+            name: name.into(),
+            expression_sql: name.into(),
+            dialects: Vec::new(),
+            dialects_only: false,
+            extras: Default::default(),
+            datatype: None,
+            meta: FieldMeta {
+                finetype: label.map(str::to_string),
+                decided_by,
+                other: serde_json::Map::new(),
+            },
+            other_extensions: Vec::new(),
+        };
+
+        let mut model = Model {
+            name: "test".into(),
+            description: None,
+            metrics: Vec::new(),
+            extras: Default::default(),
+            datasets: vec![Dataset {
+                name: "cities".into(),
+                description: None,
+                metrics: Vec::new(),
+                extras: Default::default(),
+                source: "raw_cities".into(),
+                primary_key: vec!["city".into(), "dropped".into()],
+                fields: vec![
+                    make_field("city", None, DecidedBy::Dovetail),
+                    make_field(
+                        "population",
+                        Some("representation.numeric.integer_number"),
+                        DecidedBy::Dovetail,
+                    ),
+                    make_field("when_at", Some("datetime.date.iso"), DecidedBy::Dovetail),
+                    make_field(
+                        "code",
+                        Some("geography.location.country_code"),
+                        DecidedBy::Analyst,
+                    ),
+                    make_field("dropped", None, DecidedBy::Dovetail),
+                ],
+                meta: DatasetMeta {
+                    role: Role::Unclear,
+                    role_evidence: Vec::new(),
+                    role_scores: None,
+                    folded_into: None,
+                    fold_column: None,
+                    combined_into: None,
+                    combination: None,
+                    excluded: false,
+                    decided_by: DecidedBy::Dovetail,
+                    source_file: "cities.csv".into(),
+                    source_part: None,
+                    rows: Some(2),
+                    other: serde_json::Map::new(),
+                },
+                other_extensions: Vec::new(),
+            }],
+            relationships: Vec::new(),
+            meta: ModelMeta {
+                generator: "test".into(),
+                pass: None,
+                typing: None,
+                sample_rows: None,
+                rejected: Vec::new(),
+                skipped_sources: Vec::new(),
+                other: serde_json::Map::new(),
+            },
+            other_extensions: Vec::new(),
+        };
+
+        let p = OwnProtocol {
+            dir: PathBuf::from("/tmp/unused"),
+            sources: SourceSet::default(),
+            profiles: vec![SourceProfile {
+                name: "cities".into(),
+                outcome: ProfileOutcome::Profiled {
+                    row_count: 5,
+                    columns: vec![
+                        make_col("city", SemanticType::Unlabelled),
+                        // Retyped from integer to unusable/text: stale Dovetail label must clear.
+                        make_col("population", SemanticType::Unlabelled),
+                        // Retyped from iso date to timestamp: Dovetail label must update.
+                        make_col(
+                            "when_at",
+                            SemanticType::Labelled {
+                                label: "datetime.timestamp.iso_8601".into(),
+                                confidence: 0.99,
+                                check: ValueCheck::Checked {
+                                    checked: 5,
+                                    failed: 0,
+                                },
+                            },
+                        ),
+                        // Analyst-decided column keeps its label even when fresh profile says Unlabelled.
+                        make_col("code", SemanticType::Unlabelled),
+                        // Newly added column is appended with its fresh label.
+                        make_col(
+                            "region",
+                            SemanticType::Labelled {
+                                label: "geography.location.region".into(),
+                                confidence: 0.95,
+                                check: ValueCheck::Checked {
+                                    checked: 5,
+                                    failed: 0,
+                                },
+                            },
+                        ),
+                    ],
+                },
+            }],
+        };
+
+        sync_model_fields_from_profiles(&mut model, &p);
+
+        let ds = &model.datasets[0];
+        assert_eq!(ds.meta.rows, Some(5));
+        assert_eq!(ds.primary_key, vec!["city".to_string()]);
+        let field_of = |name: &str| ds.fields.iter().find(|f| f.name == name);
+        assert!(field_of("dropped").is_none());
+        assert_eq!(field_of("population").unwrap().meta.finetype, None);
+        assert_eq!(
+            field_of("when_at").unwrap().meta.finetype.as_deref(),
+            Some("datetime.timestamp.iso_8601")
+        );
+        assert_eq!(
+            field_of("code").unwrap().meta.decided_by,
+            DecidedBy::Analyst
+        );
+        assert_eq!(
+            field_of("code").unwrap().meta.finetype.as_deref(),
+            Some("geography.location.country_code")
+        );
+        assert_eq!(
+            field_of("region").unwrap().meta.finetype.as_deref(),
+            Some("geography.location.region")
+        );
     }
 }

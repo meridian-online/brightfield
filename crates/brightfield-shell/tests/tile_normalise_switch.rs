@@ -27,18 +27,36 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::layout::{StackOffset, STACK_OFFSET_KEY};
 
-/// The authored grouped fixture, opened as a document — the shape the card's
-/// claim is about, and the one no generated dashboard has: the generator gives
-/// each tile a single column, so no tile it composes carries a colour group.
+/// The authored grouped fixture, opened as a document: the shape these tests'
+/// claim is about, and the one no generated dashboard has. The generator
+/// gives each tile a single column, so no tile it composes carries a colour
+/// group.
 fn grouped_fixture() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/rect-bin-count-grouped-shares.yaml")
 }
 
-fn housing_boot() -> Boot {
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()))
+/// The housing sample without its coordinate pair, in a folder `TempDir`
+/// holds: its hero is a histogram, which carries a scale switch.
+fn no_coord_housing_boot() -> (tempfile::TempDir, Boot) {
+    let dir = tempfile::tempdir().expect("tempdir for the no-coordinate sample");
+    let raw = std::fs::read_to_string(housing()).expect("the sample reads");
+    let mut lines = raw.lines();
+    let header: Vec<&str> = lines.next().expect("a header").split(',').collect();
+    let keep: Vec<usize> = (0..header.len())
+        .filter(|&i| header[i] != "longitude" && header[i] != "latitude")
+        .collect();
+    let pick = |cells: Vec<&str>| keep.iter().map(|&i| cells[i]).collect::<Vec<_>>().join(",");
+    let mut out = pick(header.clone());
+    out.push('\n');
+    for line in lines {
+        out.push_str(&pick(line.split(',').collect()));
+        out.push('\n');
+    }
+    let path = dir.path().join("housing_no_coordinates.csv");
+    std::fs::write(&path, out).expect("the sample writes");
+    let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
+    (dir, boot)
 }
 
 fn grouped_boot() -> Boot {
@@ -60,11 +78,17 @@ impl Live {
     fn open(boot: Boot) -> Self {
         let size = boot.window_size();
         let ctx = egui::Context::default();
-        Self {
+        let mut live = Self {
             app: MeridianApp::headless(boot, Mode::Light),
             ctx,
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1)),
+        };
+        live.settle();
+        if live.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            live.app.open_queue().ask_verb("show-chart");
+            live.settle();
         }
+        live
     }
 
     fn run(&mut self, frames: Vec<Vec<egui::Event>>) {
@@ -202,7 +226,7 @@ fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — offered on a grouped plot, in its box, at the switch's own place; and
+// Where it is offered: on a grouped plot, in its box, at the switch's own place; and
 // nowhere on a page whose tiles carry no group.
 // ---------------------------------------------------------------------------
 
@@ -257,14 +281,15 @@ fn the_normalise_control_sits_at_the_scale_switch_s_own_inset() {
     let control = grouped.control();
     let grouped_box = grouped.app.composed_plot_rects()[control.plot];
 
-    let mut housing = Live::open(housing_boot());
+    let (_hold, boot) = no_coord_housing_boot();
+    let mut housing = Live::open(boot);
     housing.settle();
     let switch = housing
         .doc()
         .scale_switches
         .first()
         .cloned()
-        .expect("the housing dashboard draws scale switches");
+        .expect("the histogram hero draws a scale switch");
     let switch_box = housing.app.composed_plot_rects()[switch.plot];
 
     assert!(
@@ -330,43 +355,31 @@ fn the_control_offers_its_two_readings_and_names_its_column() {
     }
 }
 
-/// **The housing dashboard draws none of these.** Its tiles each carry one
-/// column and no colour group, so there is no stack to re-measure — and the
-/// scale switches beside them are what says the page drew its chrome at all,
-/// rather than this passing over a page that drew nothing.
-///
-/// One switch per histogram tile, which on this file is one per column: the
-/// coordinate pair's joint map earns none, and the pair's own two columns
-/// each earn one like every other column.
+/// **A histogram hero with no colour group draws no normalise control.** The
+/// housing sample without its coordinate pair opens on a histogram hero of
+/// one column, so there is no stack to re-measure. The hero's scale switch is
+/// what says the page drew its chrome at all, and it is drawn on the same
+/// plot a normalise control would be, rather than this passing over a page
+/// that drew nothing or over a map that carries neither.
 #[test]
-fn the_housing_dashboard_draws_no_normalise_control() {
-    let mut live = Live::open(housing_boot());
+fn a_histogram_hero_with_no_colour_group_draws_no_normalise_control() {
+    let (_hold, boot) = no_coord_housing_boot();
+    let mut live = Live::open(boot);
     live.settle();
-    let histograms = live
-        .doc()
-        .tile_columns()
-        .iter()
-        .filter(|c| {
-            c.tile.as_deref() == Some(brightfield_shell::chart_kinds::BINNED_HISTOGRAM.as_str())
-        })
-        .count();
+    let hero = &live.doc().composed.plots[0];
     assert!(
-        histograms > 1,
-        "fixture check: the page drew {histograms} histogram tiles, so the \
-         switch count below is not a reading of anything"
-    );
-    assert_eq!(
-        live.doc().scale_switches.len(),
-        histograms,
-        "fixture check: every histogram tile drew its scale switch"
+        hero.marks
+            .contains(&brightfield_spec::vocab::MarkKind::RectY),
+        "fixture check: the hero is not a histogram: {:?}",
+        hero.marks
     );
     assert!(
-        live.doc()
-            .composed
-            .plots
-            .iter()
-            .all(|p| p.group_column.is_none()),
-        "fixture check: no tile on this page carries a colour group"
+        hero.group_column.is_none(),
+        "fixture check: the hero carries a colour group"
+    );
+    assert!(
+        live.doc().scale_switches.iter().any(|s| s.plot == 0),
+        "fixture check: the histogram hero drew no scale switch, so the page drew no chrome"
     );
     assert!(
         live.doc().normalise_switches.is_empty(),
@@ -376,7 +389,7 @@ fn the_housing_dashboard_draws_no_normalise_control() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a click writes the plot's own spec, and the choice survives a brush.
+// What a click does: it writes the plot's own spec, and the choice survives a brush.
 // ---------------------------------------------------------------------------
 
 /// **A click writes one key onto the clicked plot and leaves the rest alone.**
@@ -500,8 +513,10 @@ fn the_choice_survives_a_brush_on_a_sibling_plot() {
     );
 }
 
-/// Minimal `ColumnFacts` for a plot tile so `ChartDoc::select_tile` has a
-/// column to select on each plot of a two-plot spec.
+/// Minimal `ColumnFacts` for the first plot of a two-plot spec, so a press
+/// the canvas heard, which selects the plot under it, has a column to move
+/// off. One entry only: the page composes its first plot as a hero and every
+/// plot past the list, so the grouped histogram is still drawn.
 fn tile_facts(column: &str) -> brightfield_shell::one_step::ColumnFacts {
     brightfield_shell::one_step::ColumnFacts {
         column: column.to_string(),
@@ -518,6 +533,10 @@ fn tile_facts(column: &str) -> brightfield_shell::one_step::ColumnFacts {
         min: None,
         max: None,
         moments: None,
+        distinct: 0,
+        distinct_approximate: false,
+        top_values: Vec::new(),
+        temporal: None,
         title: None,
         icon: None,
         representation: brightfield_shell::representation::Representation::default(),
@@ -601,37 +620,43 @@ hconcat:
 /// The sibling of `a_press_on_the_switch_is_not_a_press_on_the_canvas` in
 /// `tests/tile_scale_switch.rs`. Without `doc.normalise_switches` in the
 /// `on_chrome` gate of `drive_gestures`, pressing the control on a brushable
-/// grouped tile both moves the window's selected tile to that plot and starts
-/// a brush drag under the control.
+/// grouped plot starts a brush drag under the control, and a press between
+/// its segments clears the plot's committed brush.
 #[test]
 fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
     let (_hold, boot) = brushable_grouped_boot();
     let mut live = Live::open(boot);
-    live.app
-        .chart_doc_mut()
-        .set_tile_columns(vec![tile_facts("hour"), tile_facts("depth")]);
     live.settle();
 
     let control = live.control();
     assert_eq!(control.plot, 1, "the grouped histogram is plot 1");
     assert_eq!(control.active, StackOffset::Normalize);
+    // The first plot's column selected first, so a press the canvas heard,
+    // which selects the plot under it and so drops a selection by name, shows
+    // as the selection moving. Selected by name, with no tile columns, so
+    // the authored page still composes both its plots.
+    live.app
+        .chart_doc_mut()
+        .set_column_facts(&[tile_facts("hour")]);
+    live.settle();
+    assert_eq!(
+        live.control().plot,
+        1,
+        "fixture check: the grouped plot is still drawn"
+    );
+    live.app.chart_doc_mut().select_column("hour");
+    assert_eq!(
+        live.doc().selected_column_name(),
+        Some("hour"),
+        "fixture check: no column is selected, so the press below could select none and pass"
+    );
     assert!(
         live.doc().composed.plots[control.plot].gesture.is_some(),
         "fixture check: the grouped plot carries a live brush binding"
     );
 
-    // Select the sibling tile first so a missing gate cannot hide behind an
-    // empty selection.
-    live.click(live.at(0, 0.5));
-    assert_eq!(
-        live.doc().selected_column().map(|c| c.column.as_str()),
-        Some("hour"),
-        "the press on the sibling tile body did not select it, so the gate below measures nothing"
-    );
-
     // Press the `count` segment of plot 1's normalise control and inspect the
-    // press frame before releasing: neither the selected tile nor the brush
-    // state may move.
+    // press frame before releasing: the brush state may not move.
     let count_pos = control
         .states
         .iter()
@@ -650,22 +675,18 @@ fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
         vec![egui::Event::PointerMoved(count_pos), button(true)],
     ]);
     assert_eq!(
-        live.doc().selected_column().map(|c| c.column.as_str()),
+        live.doc().selected_column_name(),
         Some("hour"),
-        "the press on the normalise control moved the window's selected tile"
+        "the press on the normalise control selected the plot under it"
     );
     assert!(
         live.doc().gesture_ink.is_none(),
         "the press on the normalise control started a brush: {:?}",
         live.doc().gesture_ink
     );
-    assert!(
-        !live.doc().gesture_latched,
-        "the press on the normalise control latched a canvas gesture"
-    );
 
-    // Release and settle: the control threw to counts, while the selected tile
-    // and brush state remain unchanged.
+    // Release and settle: the control threw to counts, while the brush state
+    // remains unchanged.
     live.run(vec![
         vec![egui::Event::PointerMoved(count_pos), button(false)],
         Vec::new(),
@@ -675,11 +696,6 @@ fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
         live.control().active,
         StackOffset::None,
         "the click still threw the normalise control"
-    );
-    assert_eq!(
-        live.doc().selected_column().map(|c| c.column.as_str()),
-        Some("hour"),
-        "throwing the normalise control moved the window's selected tile"
     );
     assert!(
         live.doc().selection_sql().is_none(),
@@ -694,8 +710,7 @@ fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
     );
 
     // With a brush already committed on the grouped plot, a press on the
-    // normalise control must neither select the tile nor clear the committed
-    // brush.
+    // normalise control must not clear the committed brush.
     live.brush(control.plot, 0.2, 0.6);
     let committed_sql = live.doc().selection_sql();
     assert!(
@@ -709,24 +724,11 @@ fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
         "fixture check: the grouped plot holds a committed brush rectangle"
     );
 
-    // Re-select plot 0 (which has no brush binding, so plot 1's brush stands).
-    live.click(live.at(0, 0.5));
-    assert_eq!(
-        live.doc().selected_column().map(|c| c.column.as_str()),
-        Some("hour")
-    );
-    assert_eq!(live.doc().selection_sql(), committed_sql);
-
     // Click the control's centre (between the two segments, inside `rect`),
     // which does not throw the switch and therefore would clear plot 1's brush
     // through `resolve_gesture` if `on_chrome` missed `normalise_switches`.
     let mid = live.control().rect.center();
     live.click(mid);
-    assert_eq!(
-        live.doc().selected_column().map(|c| c.column.as_str()),
-        Some("hour"),
-        "a press on the normalise control moved the window's selected tile"
-    );
     assert_eq!(
         live.doc().selection_sql(),
         committed_sql,

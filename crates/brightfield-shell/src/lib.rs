@@ -79,6 +79,10 @@
 //! - [`run`] — the ledger strip's Run control underneath: `arc` running that
 //!   Protocol in a child process of this binary, on a worker, and the run
 //!   records it leaves beside the spec, read back newest first.
+//! - [`secrets`] — the local credential vault, macOS Keychain [`secrets::SecretStore`]
+//!   backend, non-secret `credentials.json` index, and explicit per-Protocol bindings.
+//! - [`credentials_sheet`] — the Credentials sheet UI for **This Protocol** bindings and
+//!   machine-wide saved credentials.
 //! - [`open_queue`] — the window's ways in as one queue of requests, and where each path goes:
 //!   a Protocol opened where it is, or a new one made of the data.
 //! - [`beyond_edition`] — the first step of a Protocol this edition cannot run, and why: what
@@ -117,6 +121,7 @@
 //!   noticed by mtime poll and surfaced through `Subject::status`.
 
 pub mod app;
+pub mod appearance;
 pub mod ask_grant;
 pub mod asset_confirm;
 pub mod assets;
@@ -132,15 +137,16 @@ pub mod chart_kinds;
 pub mod chart_picture;
 pub mod chart_rename;
 pub mod check_form;
+pub mod column_explorer;
 pub mod column_format;
 pub mod column_header;
-pub mod column_list;
 pub mod column_order;
 pub mod column_profiles;
 pub mod column_record;
-pub mod column_rows;
+pub mod credentials_sheet;
 pub mod dashboard;
 pub mod dashboard_file;
+pub mod dashboard_place;
 pub mod data_file;
 pub mod data_grid;
 pub mod default_app;
@@ -151,8 +157,12 @@ pub mod downloaded_assets;
 pub mod draft;
 pub mod edition;
 pub mod editor;
+pub mod explorer_filter;
+pub mod explorer_rebin;
 pub mod export;
+pub mod extensions_ensure;
 pub mod file_protocols;
+pub mod filter_profiles;
 pub(crate) mod flat_cast;
 pub mod four_square;
 pub mod gallery;
@@ -160,9 +170,14 @@ pub mod generated;
 pub mod grants;
 pub mod grid_foot;
 pub mod grid_scale;
+pub mod grid_shading;
 pub mod housing;
 pub mod inspector;
 pub mod interval_drag;
+pub mod join_profile_ui;
+pub mod join_profile_worker;
+pub mod join_sql;
+pub mod join_sync;
 pub mod legend;
 // One of the crate's three modules that write `unsafe`, beside `mac_open` and `mac_menu`:
 // Foundation's security-scoped bookmark calls behind the grant store.
@@ -181,6 +196,7 @@ pub mod mac_menu;
 pub mod mac_open;
 pub mod mac_prefs;
 pub mod menu_bar;
+pub mod mini_map_card;
 pub mod model_file;
 pub mod model_inspector;
 pub mod model_pane;
@@ -193,6 +209,8 @@ pub mod open_queue;
 pub mod operation;
 pub mod operation_panel;
 pub mod operation_ui;
+pub mod operator_form;
+pub mod operator_ui;
 pub mod organise_joins;
 pub mod organise_joins_view;
 pub mod overlays;
@@ -218,6 +236,11 @@ pub mod resample;
 pub mod ribbon;
 pub mod rosetta;
 pub mod run;
+pub mod secret_check;
+pub mod secrets;
+pub mod secrets_picker;
+pub mod secrets_probe;
+pub mod secrets_run_sheet;
 pub mod share_dialog;
 pub mod share_door;
 pub mod share_menu;
@@ -231,6 +254,7 @@ pub mod spine_pick;
 mod sql_ident;
 pub mod starts;
 pub mod startup;
+pub mod startup_trace;
 pub mod step_values;
 pub mod table_session;
 pub mod telemetry;
@@ -261,18 +285,26 @@ pub mod design {
     pub use meridian_egui::Mode;
 }
 
-/// Apply the Meridian Design System theme and turn off egui's unaligned-widget
-/// debug marker, which draws in dev builds and is not a committed feature.
+/// Apply the Meridian Design System styles for `mode` and turn off egui's
+/// unaligned-widget debug marker without re-installing fonts.
 ///
 /// **The marker's own switch does not exist in a release build.** egui declares
 /// `Style::debug` under `#[cfg(debug_assertions)]`, and its own doc restricts
 /// it to debug builds. Naming the field is therefore a compile error where
 /// that cfg is off — which is a `--release` build, including the one the
-/// packaged application is cut from. The
-/// suppression is therefore a debug-build concern end to end, and the guard
-/// below is what makes the release profile compile rather than a tidiness.
-pub fn apply_theme_without_unaligned_marker(ctx: &egui::Context, mode: design::Mode) {
-    design::apply(ctx, mode);
+/// packaged application is cut from. The suppression is therefore a
+/// debug-build concern end to end, and the guard below is what makes the
+/// release profile compile rather than a tidiness.
+pub fn apply_mode_without_unaligned_marker(ctx: &egui::Context, mode: design::Mode) {
+    let style = design::meridian_style(mode);
+    // Set the mode-specific style on both theme slots and select the mode so
+    // the active style matches `mode` regardless of egui's own theme guess.
+    ctx.set_style_of(egui::Theme::Light, style.clone());
+    ctx.set_style_of(egui::Theme::Dark, style);
+    ctx.set_theme(match mode {
+        design::Mode::Light => egui::ThemePreference::Light,
+        design::Mode::Dark => egui::ThemePreference::Dark,
+    });
     // Both theme slots, so a dev build draws no debug artefact behind the
     // canvas whichever mode it installs.
     #[cfg(debug_assertions)]
@@ -284,6 +316,13 @@ pub fn apply_theme_without_unaligned_marker(ctx: &egui::Context, mode: design::M
             style.debug.show_unaligned = false;
         });
     }
+}
+
+/// Install the bundled Meridian fonts and apply `mode`'s styles via
+/// [`apply_mode_without_unaligned_marker`].
+pub fn apply_theme_without_unaligned_marker(ctx: &egui::Context, mode: design::Mode) {
+    design::install_fonts(ctx);
+    apply_mode_without_unaligned_marker(ctx, mode);
 }
 
 #[cfg(test)]

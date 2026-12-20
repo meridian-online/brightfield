@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::{ChartDoc, GridLayout, RegionsSwitchDrawn};
+use brightfield_shell::app::{ChartDoc, RegionsSwitchDrawn};
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::ast::SpecValue;
@@ -102,7 +102,12 @@ impl Live {
             .join("tests/data/california_housing_sample.csv");
         let boot = Boot::data_file(path.to_str().expect("utf-8 path"))
             .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-        Self::boot(boot)
+        let mut live = Self::boot(boot);
+        if live.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            live.app.open_queue().ask_verb("show-chart");
+            live.settle();
+        }
+        live
     }
 
     fn boot(boot: Boot) -> Self {
@@ -257,26 +262,6 @@ impl Live {
         live.regions()
             .drawn_on(&self.doc().composed.plots[plot])
             .is_some_and(|r| !r.regions.is_empty())
-    }
-
-    /// Throw the grid pane's layout switch to columns, the layout in which a
-    /// press on a tile body selects its column, as `tests/tile_scale_switch.rs`
-    /// does before its own press test.
-    fn transpose(&mut self) {
-        let at = self
-            .doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Charts)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Charts);
     }
 
     fn save(&mut self, panel: &Path) {
@@ -628,7 +613,7 @@ fn regions_plot(live: &Live) -> usize {
 }
 
 #[test]
-fn a_tile_switch_keeps_the_profiles_the_region_names_read() {
+fn a_regions_switch_keeps_the_profiles_the_region_names_read() {
     let mut live = Live::housing();
     let plot = regions_plot(&live);
     let read = |live: &Live| {
@@ -641,18 +626,6 @@ fn a_tile_switch_keeps_the_profiles_the_region_names_read() {
         "the open profiled the table, so a job carries its profiles"
     );
 
-    let scale = live.doc().scale_switches[0].clone();
-    assert!(
-        live.app.chart_doc_mut().set_plot_scale(
-            scale.plot,
-            scale.axis,
-            brightfield_spec::layout::ScaleType::Log
-        ),
-        "the scale switch rebuilds the page"
-    );
-    live.settle();
-    assert_eq!(read(&live), opened, "a scale switch keeps them");
-
     live.throw(plot, false);
     live.throw(plot, true);
     assert_eq!(read(&live), opened, "the regions switch keeps them");
@@ -661,29 +634,30 @@ fn a_tile_switch_keeps_the_profiles_the_region_names_read() {
 #[test]
 fn a_press_on_the_regions_switch_is_not_a_press_on_the_canvas() {
     let mut live = Live::housing();
-    live.transpose();
     let plot = regions_plot(&live);
-    let other = live
-        .doc()
-        .tile_columns()
-        .iter()
-        .position(|c| c.paired.is_none())
-        .expect("a transposed histogram tile");
-    let rect = live.app.composed_plot_rects()[other];
-    live.click(egui::pos2(rect.center().x, rect.center().y));
-    let selected = live.doc().selected_column().map(|c| c.column.clone());
     assert!(
-        selected.is_some(),
-        "the press on a tile body selected it, so the check below measures something"
+        live.doc().selected_column().is_none(),
+        "nothing is selected before the press, so a selection after it is the press's"
     );
 
     let switch = live.switch(plot);
-    live.click(switch.states[0].1.center());
+    let was = switch.active;
+    let (_, other) = switch
+        .states
+        .iter()
+        .find(|(state, _)| *state != was)
+        .copied()
+        .expect("the switch offers the state it is not in");
+    live.click(other.center());
     live.settle();
-    assert_eq!(
-        live.doc().selected_column().map(|c| c.column.clone()),
-        selected,
-        "the press on the regions switch moved the window's selected tile"
+    assert_ne!(
+        live.switch(plot).active,
+        was,
+        "the press landed on the switch and threw it, so the checks below measure something"
+    );
+    assert!(
+        live.doc().selected_column().is_none(),
+        "the press on the regions switch selected the hero's column"
     );
     assert!(
         live.doc().selection_sql().is_none(),

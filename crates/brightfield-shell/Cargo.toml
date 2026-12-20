@@ -1,6 +1,6 @@
 [package]
 name = "brightfield-shell"
-version = "0.1.9"
+version = "0.1.10"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -62,6 +62,11 @@ arrow = { workspace = true }
 # --script ndjson parsing for the headless shot's scripted RawInput.
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Validates individual visible grid cells against a column's FineType JSON
+# schema when the profile reports failed values (`crate::grid_shading`).
+# Already in the workspace and Cargo.lock through `brightfield-ossie` and
+# `dovetail -> finetype-core`; MIT, adds no new crate to the graph.
+jsonschema = { workspace = true }
 # The tables a map takes its outlines through a key from, keyed by table, as the SQL lowering reads them.
 indexmap = { workspace = true }
 # arc's manifest `Step`, built for a typed SQL step that no file holds yet;
@@ -177,8 +182,11 @@ brightfield-report = { path = "../brightfield-report" }
 # finetype-core -> jsonschema`.
 posthog = { version = "1.9", default-features = false, features = ["tls"] }
 # Random install ID (v4) made at opt-in and per-event deduplication IDs (v7) for
-# `crate::telemetry`. Already in Cargo.lock on the 1.x line.
+# `crate::telemetry`, plus opaque item IDs for `crate::secrets`. Already in Cargo.lock on the 1.x line.
 uuid = { version = "1", features = ["serde", "v4", "v7"] }
+# Wipes resolved secret buffers on drop in `crate::secrets` and `crate::run` (`--secrets-stdin`).
+# Apache-2.0 OR MIT, and already in Cargo.lock on the 1.x line.
+zeroize = "1"
 
 # The Mac's open events, `crate::mac_open`: winit does not forward the application delegate's
 # open-files or open-URLs callbacks, so the shell listens for the Apple Events that carry them.
@@ -187,6 +195,9 @@ uuid = { version = "1", features = ["serde", "v4", "v7"] }
 # that take a four-character code are sent by selector rather than through the
 # `objc2-core-services` feature, which would bring a crate the graph does not hold.
 [target.'cfg(target_os = "macos")'.dependencies]
+# macOS Keychain storage behind `crate::secrets::MacKeychainStore` (`apple-native` uses
+# Security.framework directly, with no non-macOS keyring backends enabled). MIT OR Apache-2.0.
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
 # The completion handler the open panel calls when the analyst chooses, so the panel runs without
 # blocking the window (`crate::mac_open::begin_open_panel`). Not new to the graph: rfd resolves the
 # same line.
@@ -245,6 +256,9 @@ managed-edition = []
 # place of the bundled one. The Store build turns this on; it needs that script
 # to have run.
 managed-duckdb = ["managed-edition", "brightfield-engine/managed-duckdb", "dep:libduckdb-sys"]
+# Minimal harness hooks exposing async shelf-preview installation and tile
+# focus/return helpers for `brightfield-bench`. Disabled in shipped builds.
+bench-hooks = []
 
 [[bin]]
 name = "brightfield-shell"

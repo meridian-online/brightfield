@@ -84,6 +84,15 @@ Over the graph the palette lists every command the registry scopes to the Protoc
 
 A command joins the chart palette only with a proof that choosing it there acts: `every_chart_palette_candidate_actually_dispatches` in `crates/brightfield-shell/tests/overlay_wiring.rs` chooses each row through the palette and reads the state it changes, and panics on a row it has no arm for. The window's own commands are proved apart, by `every_window_verb_on_the_chart_palette_acts_from_it` in the same file, which runs the proof `window_verb_proof` names for each, on a test thread of its own: the sweep's frame already holds a window for each of its arms, and one more overflows the thread's stack. So a window command added to the chart palette takes a proof in `window_verb_proof` and raises that test's count.
 
+## Operators
+
+An operator, one of arc's packaged executors recorded as an `op:` step (such as `parquet_export` or `http_fetch`), is listed as an operation is, from the same catalogue. Its title, sentence and aliases are arc's (`arc::words::of` on its bare name), `arc operation list` and `arc operation search` list the explorer-facing operators with the operations, and the palette ranks an operator's row on the same six tiers.
+
+- **No group or badge of its own.** An operator's row sits under its stage (Connect, Shape, Model or Publish) among that stage's operations, led by its title, as an operation's is (`stage_of_verb` in `overlays.rs`). The owner ruled on 2026-12-16 that the analyst sees one catalogue. An operator runs only on Run, where an operation previews as it is made; its form says so (see `docs/operation-forms.md`), and its row does not.
+- **A long name is split at `_` as well as `-`.** Operators are named in snake case, so "export" finds `parquet_export` at the long name's tier as "derive" finds `derive-column`.
+- **Listed when its slot is built.** As with an operation, an operator's row is in the palette, the ribbon's stage tab and the Data menu once its window slot is (`crate::operator_ui::built`), and a word for an operator with no slot matches nothing. Today `convert_charset` and `encrypt_column` are built production slots under Shape; `registered_operator_slot_interleaves_seamlessly_under_its_stage` in `tests/palette_words.rs` checks both production rows and temporary test slots across stages.
+- **No key by default.** An operator's row shows a key only when its slot takes one, since the grid's letters are the operations'.
+
 ## Choosing a row
 
 Confirming a row goes through `MeridianApp::start_operation`, the entry point its key uses, and nothing about the word travels: the step, the panel and the history say the long name. Long names are still looked up exactly when an operation is recorded; aliases are for finding an operation only. A filter or sort chosen from the palette is asked in the row at the grid's foot, as its key asks, and each other operation starts in its own place. `crates/brightfield-shell/tests/operation_from_a_word.rs` types a word, takes the row, saves, and holds the step to the one its key records for the same cell and arguments, byte for byte.
@@ -98,6 +107,5 @@ Frecency orders rows within a tier on a typed query, and within each stage on an
 
 ## Out of scope
 
-- **Operators.** The palette lists operations only. When operators are listed, their words come from the same catalogue.
 - **Spreadsheet formulas.** Most are functions used inside an expression, not operations, and are a design of their own.
 - **The palette's layout, card and where it opens** are unchanged by word search.

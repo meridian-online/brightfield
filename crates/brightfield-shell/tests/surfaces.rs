@@ -1563,6 +1563,14 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          rung, so its scrim and width are the layer's; what it has is no baseline of its own",
     ),
     (
+        "bf-overlay-credentials",
+        "the Credentials sheet, opened by `open-credentials` (unbound), Preferences \
+         Manage…, or the app menu (`OpenQueue::ask_credentials`). It has no dedicated \
+         keystroke for an OverlayCase to press. Its behaviour is credentials_sheet.rs's. \
+         It is shown through ModalLayer on the default rung, so its scrim and width are \
+         the layer's; what it has is no baseline of its own",
+    ),
+    (
         "bf-overlay-rename-chart",
         "the Rename chart name field, opened by ⇧F2. It opens only over a draft \
          or a saved chart or dashboard file of a Protocol folder, other than the \
@@ -1570,6 +1578,15 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          a booted chart or contract fixture with no Protocol folder behind it. \
          Its behaviour is rename_chart.rs's. It is shown through ModalLayer, so \
          its scrim and width are the layer's; what it has is no baseline of its own",
+    ),
+    (
+        "bf-overlay-add-to-dashboard",
+        "the Add to dashboard list, opened by ⇧⌘D. It opens only over a saved \
+         chart file of a Protocol folder, while an OverlayCase presses a key over \
+         a booted chart or contract fixture with no Protocol folder behind it. \
+         Its behaviour is add_chart_to_dashboard.rs's. It is shown through \
+         ModalLayer, so its scrim and width are the layer's; what it has is no \
+         baseline of its own",
     ),
     (
         "bf-overlay-export-report-confirm",

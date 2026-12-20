@@ -153,7 +153,10 @@ const PUBLISH: &[Group] = &[
     ],
 ];
 
-const GRID: &[Group] = &[&[entry("show-stored-values", "code")]];
+const GRID: &[Group] = &[
+    &[entry("show-stored-values", "code")],
+    &[entry("step-back", "chevron-left")],
+];
 const CHART: &[Group] = &[
     &[
         entry("set-channel", "adjustments"),
@@ -167,7 +170,10 @@ const CHART: &[Group] = &[
         entry("reset-extent", "maximize"),
         entry("cycle-axis-lock", "lock"),
     ],
-    &[entry("undo", "arrow-back-up")],
+    &[
+        entry("step-back", "chevron-left"),
+        entry("undo", "arrow-back-up"),
+    ],
 ];
 const MODEL_VIEW: &[Group] = &[
     &[
@@ -290,6 +296,7 @@ mod tests {
         for entry in every_entry() {
             assert!(
                 !operations::is_operation_verb(entry.longname)
+                    && !operations::is_operator_verb(entry.longname)
                     && !matches!(
                         entry.longname,
                         "filter-rows-at-cursor" | "sort-rows-at-cursor"

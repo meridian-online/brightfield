@@ -90,7 +90,16 @@ impl Session {
         std::fs::copy(housing(), &data).expect("the housing fixture copies");
         let boot = Boot::data_file(data.to_str().expect("utf-8 path"))
             .unwrap_or_else(|e| panic!("open {}: {e}", data.display()));
-        Self::around(boot, folder, root)
+        let mut session = Self::around(boot, folder, root);
+        session.show_chart();
+        session
+    }
+
+    fn show_chart(&mut self) {
+        if self.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            self.app.open_queue().ask_verb("show-chart");
+            self.settle();
+        }
     }
 
     fn around(boot: Boot, folder: PathBuf, root: TempDir) -> Self {
@@ -208,27 +217,14 @@ impl Session {
         }
     }
 
-    /// The state `column`'s tile is drawn on, read off the composed plot.
+    /// The scale `column`'s tile is on, read off the spec the page was loaded from.
     fn active(&self, column: &str) -> ScaleType {
-        self.app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .active
+        crate::support::harness::tile_x_scale(self.app.chart_doc(), column)
     }
 
     /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let plot = self
-            .app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .plot;
+        let plot = crate::support::harness::tile_plot(self.app.chart_doc(), column);
         assert!(self.app.chart_doc_mut().set_plot_scale(
             plot,
             brightfield_spec::layout::PlotAxis::X,
@@ -564,7 +560,8 @@ fn a_saved_protocol_with_no_chart_file_opens_with_a_generated_dashboard() {
     let files = saved.files();
     assert!(!files.iter().any(|f| f.starts_with("dashboards")));
 
-    let reopened = saved.reopen();
+    let mut reopened = saved.reopen();
+    reopened.show_chart();
 
     assert_eq!(reopened.active("population"), ScaleType::Linear);
     assert_eq!(reopened.active("house_age"), ScaleType::Linear);
@@ -753,6 +750,7 @@ fn an_open_on_a_worker_does_not_land_over_a_document_opened_after_it_began() {
         std::thread::sleep(std::time::Duration::from_millis(10));
         window.run(Vec::new());
     }
+    window.show_chart();
     assert_eq!(
         window.active("population"),
         ScaleType::Linear,

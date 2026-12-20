@@ -64,14 +64,16 @@
 //! lives as long as the document. A relaunch reads the record's outcome and
 //! not the words the run printed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use brightfield_engine::semantic;
 use brightfield_protocol::ContractView;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The environment variable that turns this binary into `arc`.
 ///
@@ -609,6 +611,36 @@ pub struct Finished {
     pub succeeded: bool,
 }
 
+/// Owns resolved secret values for one `arc run` invocation and wipes every value buffer on drop.
+struct ZeroizingSecrets(BTreeMap<String, String>);
+
+impl ZeroizingSecrets {
+    fn new(secrets: BTreeMap<String, String>) -> Self {
+        Self(secrets)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn as_map(&self) -> &BTreeMap<String, String> {
+        &self.0
+    }
+
+    fn clear_and_zeroize(&mut self) {
+        for value in self.0.values_mut() {
+            value.zeroize();
+        }
+        self.0.clear();
+    }
+}
+
+impl Drop for ZeroizingSecrets {
+    fn drop(&mut self) {
+        self.clear_and_zeroize();
+    }
+}
+
 /// A run on a worker thread.
 ///
 /// The shape [`crate::remote::Fetch`] has, for the reason it has it: the
@@ -628,6 +660,24 @@ impl Run {
     /// its working directory, and this writes nothing.
     #[must_use]
     pub fn begin(runner: &Runner, dir: &Path, wake: impl Fn() + Send + 'static) -> Self {
+        Self::begin_with_secrets(runner, dir, BTreeMap::new(), wake)
+    }
+
+    /// Start `runner` on the Protocol whose spec is in `dir`, piping `secrets` over child stdin
+    /// via `--secrets-stdin` when non-empty.
+    ///
+    /// When `secrets` is empty, spawns `arc run` with `Stdio::null()` and no `--secrets-stdin`
+    /// flag, identical to [`Self::begin`]. When non-empty, writes the JSON object to child stdin,
+    /// closes stdin immediately, and zeroises all in-memory secret buffers without writing temp
+    /// files to disk.
+    #[must_use]
+    pub fn begin_with_secrets(
+        runner: &Runner,
+        dir: &Path,
+        secrets: BTreeMap<String, String>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let secrets = ZeroizingSecrets::new(secrets);
         let (tx, outcome) = mpsc::channel();
         // A Protocol the analyst stopped trusting while it was open runs nothing, whichever part
         // of the window asks: the run ends at once, unrun, saying why.
@@ -650,6 +700,7 @@ impl Run {
             None => None,
         };
         if let Some(log) = refused {
+            drop(secrets);
             tx.send(Finished {
                 record: None,
                 log,
@@ -673,7 +724,8 @@ impl Run {
             // A failed send is a window that dropped this `Run` — it went home
             // or opened something else. The child has already finished and its
             // record is on disk for whichever window opens this Protocol next.
-            tx.send(run_to_completion(&program, &worker_dir)).ok();
+            tx.send(run_to_completion(&program, &worker_dir, secrets))
+                .ok();
             wake();
         });
         Self {
@@ -778,6 +830,16 @@ where
         command.env(ASSETS_DIR_ENV, assets_dir);
     }
     command
+}
+
+/// Build the `arc run --no-download-assets` command for `brightfield-bench`
+/// using the exact `arc_command` construction `run_to_completion` uses, so
+/// offline asset-download refusal and runner environment variables stay in
+/// lockstep with the shell.
+#[cfg(feature = "bench-hooks")]
+#[must_use]
+pub fn bench_arc_run_command(program: &Path, dir: &Path) -> Command {
+    arc_command(program, dir, ["run", "--no-download-assets"])
 }
 
 /// The DuckDB CLI that [`crate::protocol::load_protocol_through_arc`] gives arc
@@ -892,14 +954,66 @@ pub(crate) fn arc_with_args_and_env(
 /// not by which is newest: a run that ends before its step loop writes no
 /// record, and reading the newest one then would report the previous run's
 /// outcome as this one's.
-fn run_to_completion(program: &Path, dir: &Path) -> Finished {
+fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) -> Finished {
     let _hold = hold_for(dir);
     let before: BTreeSet<PathBuf> = record_paths_newest_first(dir).into_iter().collect();
     // Refuse implicit pack downloads inside `Run::begin`
     // (`run_begin_always_passes_no_download_assets_and_never_downloads_silently`):
     // explicit pack downloads go through `crate::assets::AssetTransfer` so no
     // open, reload, or run triggers hidden network traffic.
-    let output = arc_command(program, dir, ["run", "--no-download-assets"]).output();
+    let (output, stdin_write_error) = if secrets.is_empty() {
+        let output = arc_command(program, dir, ["run", "--no-download-assets"]).output();
+        (output, None)
+    } else {
+        let payload = match serde_json::to_string(secrets.as_map()) {
+            Ok(json) => Zeroizing::new(json),
+            Err(_) => {
+                secrets.clear_and_zeroize();
+                return Finished {
+                    record: None,
+                    log: "could not encode secrets for arc run".to_string(),
+                    succeeded: false,
+                };
+            }
+        };
+        secrets.clear_and_zeroize();
+
+        let mut command = arc_command(
+            program,
+            dir,
+            ["run", "--no-download-assets", "--secrets-stdin"],
+        );
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                drop(payload);
+                return Finished {
+                    record: None,
+                    log: format!("could not start the runner {}: {e}", program.display()),
+                    succeeded: false,
+                };
+            }
+        };
+        let mut write_err: Option<String> = None;
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Err(e) = stdin
+                .write_all(payload.as_bytes())
+                .and_then(|()| stdin.flush())
+            {
+                if e.kind() != std::io::ErrorKind::BrokenPipe {
+                    write_err = Some(format!("could not pipe secrets to runner stdin: {e}"));
+                }
+            }
+            drop(stdin);
+        }
+        // Wipe the serialised JSON payload immediately after closing the pipe.
+        drop(payload);
+        (child.wait_with_output(), write_err)
+    };
     let output = match output {
         Ok(output) => output,
         Err(e) => {
@@ -921,10 +1035,16 @@ fn run_to_completion(program: &Path, dir: &Path) -> Finished {
         }
         log.push_str(&stderr);
     }
+    if let Some(err) = &stdin_write_error {
+        if !log.is_empty() && !log.ends_with('\n') {
+            log.push('\n');
+        }
+        log.push_str(err);
+    }
     Finished {
         record,
         log,
-        succeeded: output.status.success(),
+        succeeded: output.status.success() && stdin_write_error.is_none(),
     }
 }
 

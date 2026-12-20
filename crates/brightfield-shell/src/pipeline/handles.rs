@@ -68,8 +68,9 @@ pub struct PlotHandle {
     /// Read off the drawn mark's channel map
     /// ([`ChannelMap::stacked_group`](brightfield_render::channel::ChannelMap::stacked_group)),
     /// so it is the group the picture was actually composed with. A plot whose
-    /// marks carry no stack has none, which is the case for a generated tile —
-    /// `the_housing_dashboard_draws_no_normalise_control` reads that page.
+    /// marks carry no stack has none, as a histogram hero of one column does:
+    /// `a_histogram_hero_with_no_colour_group_draws_no_normalise_control`
+    /// reads that hero's group as `None`.
     pub group_column: Option<String>,
     /// **What this plot's stacks were measured against** when it was composed
     /// — its resolved `stackOffset`. The state the normalise control shows,
@@ -171,6 +172,15 @@ pub struct PlotHandle {
     /// the plot carries no plot title. Read by tile head chrome so controls
     /// drop below a long or wrapped title instead of painting over it.
     pub title_box: Option<kurbo::Rect>,
+    /// **Each drawn y-axis tick label and its plot-local bounding box**, planned
+    /// through [`brightfield_render::axis::plan_y_axis_labels`] so layout checks
+    /// see the exact glyphs and boxes rendered.
+    pub y_tick_label_boxes: Vec<(String, kurbo::Rect)>,
+    /// **Each drawn horizontal (`barX`) count or fraction label and its
+    /// plot-local bounding box**, planned through
+    /// [`brightfield_render::mark::plan_bar_x_labels`] so layout checks see the
+    /// exact glyphs and boxes rendered.
+    pub bar_label_boxes: Vec<(String, kurbo::Rect)>,
 }
 
 /// One of the three parts of an axis a pointer can land on.
@@ -287,9 +297,9 @@ pub enum HoverKind {
 /// answer can come from rows the brush has already excluded from the picture.
 /// Which mark that is comes off the composed spec rather than off a position,
 /// and
-/// `a_brush_on_a_tile_leaves_the_hover_reading_only_what_the_map_still_draws`
-/// is what holds it: it brushes a tile and then asks the map about a row that
-/// brush excluded.
+/// `a_selection_leaves_the_hover_reading_only_what_the_map_still_draws`
+/// is what holds it: it puts another plot's clause on the selection and then
+/// asks the map about a row that clause excluded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoverLayer {
     /// The mark's depth-first index — the engine's own mark numbering, so it
@@ -300,6 +310,10 @@ pub struct HoverLayer {
     /// y, colour, size. Empty for [`HoverKind::Bin`], whose source column and
     /// group come back from the engine's bin read.
     pub channels: Vec<(Channel, String)>,
+    /// Additional tooltip channels declared via Mosaic `channels: { label: col }`
+    /// on a `dot` mark (such as auto-inferred identity columns on geographic
+    /// point maps), in declared order.
+    pub tooltip_channels: Vec<(String, String)>,
     /// The tick formats the plot wrote for its positional axes, which a readout prints a value
     /// on that axis with.
     pub tick_formats: brightfield_spec::layout::TickFormats,
@@ -574,6 +588,27 @@ fn hover_channels(mark: &brightfield_spec::ast::Mark, map: &ChannelMap) -> Vec<(
         .collect()
 }
 
+/// Additional `(label, column)` pairs declared under `channels:` on a `dot`
+/// mark, preserving YAML key order.
+fn hover_tooltip_channels(mark: &brightfield_spec::ast::Mark) -> Vec<(String, String)> {
+    if mark.kind != MarkKind::Dot {
+        return Vec::new();
+    }
+    let Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Object(map))) =
+        mark.options.get("channels")
+    else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter_map(|(label, value)| match value {
+            SpecValue::String(col) if !label.is_empty() && !col.is_empty() => {
+                Some((label.clone(), col.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether this mark narrows under a live selection — the `filterBy:` that
 /// separates a generated tile's subset layer from the ghost behind it.
 fn narrows(mark: &brightfield_spec::ast::Mark) -> bool {
@@ -712,6 +747,7 @@ pub(super) fn hover_layer(
         return Some(HoverLayer {
             mark,
             channels: Vec::new(),
+            tooltip_channels: Vec::new(),
             tick_formats: tick_formats.clone(),
             kind,
         });
@@ -720,6 +756,7 @@ pub(super) fn hover_layer(
         scales.get(channel).and_then(units_per_pixel)?;
     }
     let channels = hover_channels(marks[mark], &maps[mark]);
+    let tooltip_channels = hover_tooltip_channels(marks[mark]);
     let positional = channels
         .iter()
         .filter(|(c, _)| matches!(c, Channel::X | Channel::Y))
@@ -727,6 +764,7 @@ pub(super) fn hover_layer(
     (positional == 2).then(|| HoverLayer {
         mark,
         channels,
+        tooltip_channels,
         tick_formats: tick_formats.clone(),
         kind: HoverKind::Rows,
     })

@@ -260,8 +260,17 @@ fn a_shipped_protocol_start_runs_and_lands_on_its_panel_beside_its_grid() {
     );
     let panes = win.app.canvas_panes();
     assert!(
+        panes.pane("map").is_some() && panes.pane("grid").is_none(),
+        "a shipped start should open full-width without the split grid"
+    );
+    assert!(!win.app.split_is_open());
+
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    let panes = win.app.canvas_panes();
+    assert!(
         panes.pane("map").is_some() && panes.pane("grid").is_some(),
-        "the canvas did not draw the panel beside its grid"
+        "Split did not open the panel beside its grid"
     );
     let drawn = win
         .app
@@ -288,17 +297,17 @@ fn a_shipped_protocol_start_runs_and_lands_on_its_panel_beside_its_grid() {
     assert_eq!(again.app.panel_tiles().and_then(|t| t.selected()), Some(0));
 }
 
-/// **A boot of a shipped Protocol start opens on its panel beside its grid**,
+/// **A boot of a shipped Protocol start opens full-width on its panel**,
 /// where a click on its card lands, rather than on the tiles: the route a
 /// relaunch that remembers the start takes, and the one its card's
-/// thumbnail is drawn through.
+/// thumbnail is drawn through. Split (`⌘\`) opens its grid beside it.
 #[test]
 fn a_boot_of_a_shipped_protocol_start_opens_on_its_panel_beside_its_grid() {
     let _config = datasets_into_scratch("boot_panel");
     let protocol = shipped_protocol::fixture("shipped-sample", 1);
     let boot = Boot::shipped_protocol(ID, protocol, Flow::Vertical, Some(&runner()))
         .expect("the start boots");
-    let win = Window::over(boot, runner());
+    let mut win = Window::over(boot, runner());
     assert_eq!(
         win.app.panel_tiles().and_then(|t| t.selected()),
         Some(0),
@@ -306,8 +315,17 @@ fn a_boot_of_a_shipped_protocol_start_opens_on_its_panel_beside_its_grid() {
     );
     let panes = win.app.canvas_panes();
     assert!(
+        panes.pane("map").is_some() && panes.pane("grid").is_none(),
+        "the boot should open the panel full-width without the split grid"
+    );
+    assert!(!win.app.split_is_open());
+
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    let panes = win.app.canvas_panes();
+    assert!(
         panes.pane("map").is_some() && panes.pane("grid").is_some(),
-        "the canvas did not draw the panel beside its grid"
+        "Split did not open the panel beside its grid"
     );
     let drawn = win
         .app
@@ -1861,6 +1879,89 @@ fn the_retail_starts_two_columns_end_together() {
         .collect();
     assert_eq!(heights.len(), 2, "{heights:?}");
     assert_eq!(heights[0], heights[1], "the columns' heights: {heights:?}");
+}
+
+/// **Half-width gallery dashboards stay inside the chart pane beside the grid**:
+/// every shipped dashboard start opened beside its grid at half width composes
+/// to the chart pane's width rather than widening by a hidden tile column,
+/// keeps every plot and right-hand legend/colourbar inside the chart pane, and
+/// leaves every plot with a positive, uninverted data area.
+#[test]
+fn half_width_gallery_dashboards_fit_inside_chart_pane_without_right_clipping() {
+    let _config = datasets_into_scratch("half_width_gallery_fit");
+    for id in [
+        starts::PALMER_PENGUINS,
+        starts::EPOCH_AI_MODELS,
+        starts::ONLINE_RETAIL,
+        starts::NYC_YELLOW_TAXI,
+        starts::USGS_EARTHQUAKES,
+    ] {
+        let start = starts::find(id).unwrap_or_else(|| panic!("missing gallery start {id}"));
+        let boot = shipped_protocol::boot_start(start)
+            .unwrap_or_else(|e| panic!("{id} failed to boot offline: {e}"));
+        let mut win = Window::over(boot, runner());
+        assert!(
+            !win.app.split_is_open(),
+            "{id}: gallery start should open full-width by default"
+        );
+        assert!(
+            win.app.canvas_panes().pane("grid").is_none(),
+            "{id}: gallery start should not draw a split grid before Split is asked for"
+        );
+        win.app.open_queue().ask_verb("split-canvas");
+        win.settle();
+        let panes = win.app.canvas_panes();
+        let map_body = panes
+            .pane("map")
+            .unwrap_or_else(|| panic!("{id}: chart pane did not draw"))
+            .body;
+        assert!(
+            panes.pane("grid").is_some(),
+            "{id}: grid pane did not draw beside the dashboard after Split"
+        );
+        let doc = win.app.chart_doc();
+        assert!(
+            doc.composed.width as f32 <= map_body.width() + 1.0,
+            "{id}: composed page width {} overflowed half-width chart pane {}",
+            doc.composed.width,
+            map_body.width()
+        );
+        let plot_rects = win.app.composed_plot_rects();
+        assert!(
+            plot_rects.len() >= 2,
+            "{id}: expected multi-plot gallery dashboard, got {} plot(s)",
+            plot_rects.len()
+        );
+        for (idx, rect) in plot_rects.iter().enumerate() {
+            assert!(
+                rect.right() <= map_body.right() + 1.0,
+                "{id}: plot {idx} right edge {:.1} clipped past chart pane right {:.1}",
+                rect.right(),
+                map_body.right()
+            );
+        }
+        let page = panes
+            .page
+            .unwrap_or_else(|| panic!("{id}: composed page rect missing"));
+        for (idx, plot) in doc.composed.plots.iter().enumerate() {
+            assert!(
+                plot.layout.plot_width() > 20.0 && plot.layout.plot_height() > 15.0,
+                "{id}: plot {idx} ({}) collapsed or inverted data area ({:.1} x {:.1})",
+                plot.path,
+                plot.layout.plot_width(),
+                plot.layout.plot_height()
+            );
+            if let Some(band) = plot.legend_right {
+                let band_right = page.left() + (band.x + band.width) as f32;
+                assert!(
+                    band_right <= map_body.right() + 1.0,
+                    "{id}: plot {idx} right legend/colourbar edge {:.1} clipped past chart pane right {:.1}",
+                    band_right,
+                    map_body.right()
+                );
+            }
+        }
+    }
 }
 
 /// **Every shipped gallery dashboard draws its headline once**: its panel spec

@@ -158,9 +158,9 @@ pub const NAVIGATOR_GRAPH_WIDTH: f32 = 10.0 * meridian_design::spacing::SPACE_9;
 pub const NAVIGATOR_RAIL_MIN_WIDTH: f32 = 160.0;
 
 /// The inspector rail's default width, outer, in logical points.
-pub const INSPECTOR_RAIL_WIDTH: f32 = 280.0;
+pub const INSPECTOR_RAIL_WIDTH: f32 = 348.0;
 /// The inspector rail's floor, outer, in logical points.
-pub const INSPECTOR_RAIL_MIN_WIDTH: f32 = 200.0;
+pub const INSPECTOR_RAIL_MIN_WIDTH: f32 = 220.0;
 
 /// The ledger rail's default height, outer, in logical points: what it opens
 /// at over each of its panes — *Log*, *Quality*, the *Editor* and *Versions* —

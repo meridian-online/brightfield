@@ -245,6 +245,24 @@ impl RegionReader {
         Ok(arrow.collect())
     }
 
+    /// [`Session::rebin_numeric_column`] on this reader's connection: the same
+    /// statement over `table`, so a worker can bin a column of the session's
+    /// rows again while the session's own connection keeps serving the window.
+    /// An [`Self::interrupt`] stops it with DuckDB's words.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::rebin_numeric_column`].
+    pub fn rebin_numeric_column(
+        &self,
+        table: &str,
+        column: &str,
+        where_sql: Option<&str>,
+        scale: crate::RebinScale,
+    ) -> Result<crate::NumericRebin, String> {
+        crate::Profiler::plain(&self.conn).rebin_numeric_column(table, column, where_sql, scale)
+    }
+
     /// Stop the query this reader is running, from any thread. The running
     /// [`Self::query`] returns an error. An interrupt issued before a query
     /// starts is lost, because DuckDB clears it at statement start.
@@ -318,7 +336,7 @@ impl Session {
             .map_err(|e| EngineError::EmitFailed { cause: e })?;
 
         let mark_kind = self.mark_kind_at(index);
-        self.execute_emitted(index, &mark_kind, &emitted)
+        self.execute_emitted_unrecorded(index, &mark_kind, &emitted)
     }
 
     /// The emitted rows SQL for a mark's step under the CURRENT

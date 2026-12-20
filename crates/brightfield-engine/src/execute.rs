@@ -445,6 +445,27 @@ impl Session {
         mark_kind: &str,
         emitted: &EmittedQuery,
     ) -> Result<Vec<RecordBatch>, EngineError> {
+        self.execute_emitted_with_timing(mark_index, mark_kind, emitted, true)
+    }
+
+    /// Execute an emitted query without attributing its duration to chart-mark
+    /// per-tile timings (used by row-table grid reads in `execute_step_rows`).
+    pub(super) fn execute_emitted_unrecorded(
+        &mut self,
+        mark_index: usize,
+        mark_kind: &str,
+        emitted: &EmittedQuery,
+    ) -> Result<Vec<RecordBatch>, EngineError> {
+        self.execute_emitted_with_timing(mark_index, mark_kind, emitted, false)
+    }
+
+    fn execute_emitted_with_timing(
+        &mut self,
+        mark_index: usize,
+        mark_kind: &str,
+        emitted: &EmittedQuery,
+        record_timing: bool,
+    ) -> Result<Vec<RecordBatch>, EngineError> {
         // Execute the freshly-emitted SQL directly — it is already
         // param-interpolated, so it is always the correct query for
         // the current param_state; never serve a cached string that might predate
@@ -470,6 +491,7 @@ impl Session {
             return Ok(batches);
         }
 
+        let started = std::time::Instant::now();
         // Automatic pre-aggregation: when a serve is registered for this mark
         // whose direct SQL matches the emitted SQL byte-for-byte, run the cube
         // re-query instead and cache its (identical) result under the DIRECT
@@ -488,6 +510,12 @@ impl Session {
                 Ok(batches) => {
                     self.preagg.stats.cube_hits += 1;
                     self.sql_cache.insert(sql, batches.clone());
+                    if record_timing {
+                        self.record_mark_query_ms(
+                            mark_index,
+                            started.elapsed().as_secs_f64() * 1000.0,
+                        );
+                    }
                     return Ok(batches);
                 }
                 Err(_) => {
@@ -511,6 +539,9 @@ impl Session {
             .map_err(|e| self.classify_query_failure(mark_index, mark_kind, sql.clone(), e))?;
 
         self.sql_cache.insert(sql, batches.clone());
+        if record_timing {
+            self.record_mark_query_ms(mark_index, started.elapsed().as_secs_f64() * 1000.0);
+        }
         Ok(batches)
     }
 }

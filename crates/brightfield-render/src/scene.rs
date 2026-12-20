@@ -11,8 +11,10 @@ use peniko::Fill;
 use vello::Scene;
 
 use crate::axis::{
-    compute_ticks, compute_ticks_formatted, nice_linear_domain, render_plot_title, render_x_axis,
-    render_x_axis_with_reserves, render_y_axis, render_y_axis_with_reserves, PlotAxes,
+    axis_kind, compute_ticks, compute_ticks_formatted, nice_linear_domain, render_plot_title,
+    render_x_axis, render_x_axis_with_reserves, render_y_axis_with_options,
+    render_y_axis_with_reserves, y_title_right_edge, y_title_top_bound, AxisKind, PlotAxes,
+    YAxisOptions,
 };
 use crate::channel::{Channel, ChannelMap};
 use crate::grid::{render_x_grid, render_y_grid};
@@ -282,7 +284,15 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         }
         if let Some(y_scale) = scales.get(Channel::Y) {
             let y_ticks = compute_ticks(y_scale, 5);
-            render_y_axis(&mut scene, &data.layout, &y_ticks, None, ink);
+            render_y_axis_with_reserves(
+                &mut scene,
+                &data.layout,
+                &y_ticks,
+                None,
+                (0.0, 0.0),
+                axis_kind(y_scale) == Some(AxisKind::Category),
+                ink,
+            );
         }
     }
     if let Some(graticule) = &graticule {
@@ -552,6 +562,10 @@ pub struct PlotOptions<'a> {
     pub colour_reverse: bool,
     /// Theme ink palette.
     pub ink: ChartInk,
+    /// Omit axes, gridlines, graticule, titles, inline legends, and sample
+    /// notices (used for compact mini-map previews) while preserving all mark
+    /// layers including geographic backdrops.
+    pub strip_chrome: bool,
 }
 
 /// [`build_multi_mark_scene`] with the positional domains a sampled plot must
@@ -581,6 +595,7 @@ pub fn build_multi_mark_scene_with_domains(
         colour_override: &colour_override,
         colour_reverse: false,
         ink,
+        strip_chrome: false,
     };
     build_multi_mark_scene_pinned(entries, &opts)
 }
@@ -655,34 +670,12 @@ pub struct DrawnPlot {
     pub rows_past: PastEnds,
 }
 
-/// Whether a plot draws its full axes, gridlines, titles, and notices or
-/// renders bare marks as a compact sparkline.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PlotAppearance {
-    /// Standard full-frame chart with axes, gridlines, titles, and notices.
-    #[default]
-    Full,
-    /// Bare mark-only rendering for compact column list sparklines.
-    Sparkline,
-}
-
 /// [`build_multi_mark_scene_pinned`], keeping which layers laid down no ink.
 ///
 /// A layer's ink is counted as the draw commands it added to the scene, so
 /// asking costs nothing beyond the drawing itself.
 pub fn draw_plot(entries: &[&ChartData<'_>], opts: &PlotOptions<'_>) -> DrawnPlot {
-    draw_plot_with_appearance(entries, opts, PlotAppearance::Full)
-}
-
-/// Draw a plot with explicit [`PlotAppearance`], sharing scale inference,
-/// pinned domains, axis ends, and mark drawing identically between full rows
-/// and bare sparklines.
-pub fn draw_plot_with_appearance(
-    entries: &[&ChartData<'_>],
-    opts: &PlotOptions<'_>,
-    appearance: PlotAppearance,
-) -> DrawnPlot {
-    draw_plot_with_counting(entries, &[], opts, None, appearance)
+    draw_plot_with_counting(entries, &[], opts, None)
 }
 
 /// Infer positional scales, apply unsampled domains and active pins, and count
@@ -731,7 +724,7 @@ fn count_for_scales(
     count_rows_past(&counted, scales, held)
 }
 
-/// [`draw_plot_with_appearance`] counting out-of-range rows from the single
+/// [`draw_plot`] counting out-of-range rows from the single
 /// scale inference pass (or reusing `pre_pinned` when margins did not move), so
 /// axis titles share their row with the counts without inferring scales twice.
 pub fn draw_plot_with_counting(
@@ -739,7 +732,6 @@ pub fn draw_plot_with_counting(
     counts_rows: &[bool],
     opts: &PlotOptions<'_>,
     pre_pinned: Option<(ScaleSet, PastEnds)>,
-    appearance: PlotAppearance,
 ) -> DrawnPlot {
     if entries.is_empty() {
         return DrawnPlot {
@@ -759,11 +751,7 @@ pub fn draw_plot_with_counting(
                 &domains_yielding_to_navigation(opts.domains, entries[0]),
             );
             apply_pinned_domains(&mut scales, &active_pins);
-            let rows_past = if appearance == PlotAppearance::Full {
-                count_for_scales(entries, counts_rows, opts.pins, &scales)
-            } else {
-                PastEnds::default()
-            };
+            let rows_past = count_for_scales(entries, counts_rows, opts.pins, &scales);
             (scales, rows_past)
         }
     };
@@ -788,9 +776,10 @@ pub fn draw_plot_with_counting(
         tick_formats: opts.tick_formats,
         grid: opts.grid,
         rows_past,
-        appearance,
+        has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
+        strip_chrome: opts.strip_chrome,
     };
-    let (scene, blank) = draw_multi_mark_scene_with_appearance(entries, &frame, &scales);
+    let (scene, blank) = draw_multi_mark_scene(entries, &frame, &scales);
     DrawnPlot {
         scene,
         scales,
@@ -1461,7 +1450,8 @@ struct FrameOptions<'a> {
     tick_formats: &'a TickFormats,
     grid: GridLines,
     rows_past: PastEnds,
-    appearance: PlotAppearance,
+    has_sample_notice: bool,
+    strip_chrome: bool,
 }
 
 /// Draw a plot's two positional axes into `scene` and say where their parts
@@ -1497,12 +1487,33 @@ fn draw_axes(
             frame.tick_formats.y.as_ref(),
         );
         let reserves = axis_count_reserves(y_scale, frame.rows_past.y, false);
-        render_y_axis_with_reserves(
+        let top_bound = frame
+            .titles
+            .plot
+            .as_deref()
+            .map_or(0.0, |title| y_title_top_bound(title, layout.width));
+        let mut bottom_bound = if frame.has_sample_notice {
+            (layout.height - crate::sample_notice::NOTICE_BAND).max(0.0)
+        } else {
+            layout.height
+        };
+        if let Some(x_title) = x
+            .as_ref()
+            .and_then(|axis| axis.title)
+            .filter(|x_title| x_title.x0 <= y_title_right_edge() + 4.0)
+        {
+            bottom_bound = bottom_bound.min((x_title.y0 - 4.0).max(0.0));
+        }
+        render_y_axis_with_options(
             scene,
             layout,
             &y_ticks,
-            frame.titles.y.as_deref(),
-            reserves,
+            YAxisOptions {
+                title: frame.titles.y.as_deref(),
+                title_reserves: reserves,
+                title_bounds: (top_bound, bottom_bound),
+                ellipsize_labels: axis_kind(y_scale) == Some(AxisKind::Category),
+            },
             ink,
         )
     });
@@ -1566,7 +1577,8 @@ pub fn plot_axis_targets_with_rows_past(
         tick_formats,
         grid: GridLines::default(),
         rows_past,
-        appearance: PlotAppearance::Full,
+        has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
+        strip_chrome: false,
     };
     draw_axes(
         &mut Scene::new(),
@@ -1595,14 +1607,6 @@ fn draw_multi_mark_scene(
     frame: &FrameOptions<'_>,
     scales: &ScaleSet,
 ) -> (Scene, Vec<usize>) {
-    draw_multi_mark_scene_with_appearance(entries, frame, scales)
-}
-
-fn draw_multi_mark_scene_with_appearance(
-    entries: &[&ChartData<'_>],
-    frame: &FrameOptions<'_>,
-    scales: &ScaleSet,
-) -> (Scene, Vec<usize>) {
     let layout = &entries[0].layout;
     // One canvas per plot, read off the scale set the marks will draw against —
     // so the frame's chrome and the ink inside it cannot disagree about the mode.
@@ -1610,15 +1614,16 @@ fn draw_multi_mark_scene_with_appearance(
     let mut scene = Scene::new();
     render_background(&mut scene, layout, ink);
 
-    let full = frame.appearance == PlotAppearance::Full;
     // A frame-suppressing mark (geo — it projects its own coordinate space and
-    // reads as a map) drops the grid + axes for the whole plot (geo).
-    let suppress_frame = entries
-        .iter()
-        .any(|e| e.renderer.suppresses_frame(e.channel_map));
+    // reads as a map) or a stripped mini-map drops the grid + axes for the
+    // whole plot while keeping all mark layers (including country backdrops).
+    let suppress_frame = frame.strip_chrome
+        || entries
+            .iter()
+            .any(|e| e.renderer.suppresses_frame(e.channel_map));
 
     // Grid lines (behind marks), on each axis the plot did not switch off.
-    if full && !suppress_frame {
+    if !suppress_frame {
         if let Some(x_scale) = scales.get(Channel::X).filter(|_| frame.grid.x) {
             let x_ticks = compute_ticks_formatted(
                 x_scale,
@@ -1639,11 +1644,9 @@ fn draw_multi_mark_scene_with_appearance(
 
     // A projected plot's graticule: ONE per plot, stroked before any layer so
     // every layer's marks sit on it, and labelled below where the axes would be.
-    let graticule = if full {
-        crate::mark::PlotGraticule::of(scales)
-    } else {
-        None
-    };
+    let graticule = (!frame.strip_chrome)
+        .then(|| crate::mark::PlotGraticule::of(scales))
+        .flatten();
 
     // Render each mark layer, clipped to the plot area.
     let plot_clip = plot_area_rect(layout);
@@ -1666,10 +1669,6 @@ fn draw_multi_mark_scene_with_appearance(
     }
     scene.pop_layer();
 
-    if !full {
-        return (scene, blank);
-    }
-
     // Axes (on top of marks), each carrying its resolved title (Derive already
     // resolved to a field name upstream; None = suppressed / underivable).
     if !suppress_frame {
@@ -1681,12 +1680,14 @@ fn draw_multi_mark_scene_with_appearance(
     }
 
     // Per-plot title, above the frame (the top margin has grown to make room).
-    if let Some(plot_title) = frame.titles.plot.as_deref() {
-        render_plot_title(&mut scene, layout, plot_title, ink);
+    if !frame.strip_chrome {
+        if let Some(plot_title) = frame.titles.plot.as_deref() {
+            render_plot_title(&mut scene, layout, plot_title, ink);
+        }
     }
 
     // Colour legend — unless a standalone `legend:` node has relocated it.
-    if frame.draw_inline_legend {
+    if frame.draw_inline_legend && !frame.strip_chrome {
         if let Some(fill_scale) = scales
             .get(Channel::Fill)
             .or_else(|| scales.get(Channel::Stroke))
@@ -1698,8 +1699,10 @@ fn draw_multi_mark_scene_with_appearance(
     // The sampling notice, last, so nothing draws over it. PER PLOT, from this
     // plot's own entries — a dashboard may hold one sampled plot beside a
     // complete one, and a page-level device would mark the complete one too.
-    if let Some(fact) = entries.iter().find_map(|e| e.sample) {
-        render_sample_notice(&mut scene, layout, fact);
+    if !frame.strip_chrome {
+        if let Some(fact) = entries.iter().find_map(|e| e.sample) {
+            render_sample_notice(&mut scene, layout, fact);
+        }
     }
 
     (scene, blank)
@@ -1877,7 +1880,8 @@ pub fn build_multi_mark_scene_anchored(
         tick_formats: &tick_formats,
         grid: GridLines::default(),
         rows_past: PastEnds::default(),
-        appearance: PlotAppearance::Full,
+        has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
+        strip_chrome: false,
     };
     let (scene, _) = draw_multi_mark_scene(entries, &frame, &anchored);
     (scene, anchored)
@@ -3315,6 +3319,7 @@ mod tests {
                     colour_override: &ColourOverride::default(),
                     colour_reverse: false,
                     ink: ChartInk::LIGHT,
+                    strip_chrome: false,
                 },
             );
             for channel in [Channel::X, Channel::Y] {
@@ -3434,6 +3439,7 @@ mod tests {
                     colour_override: &ColourOverride::default(),
                     colour_reverse: false,
                     ink: ChartInk::LIGHT,
+                    strip_chrome: false,
                 },
             )
         };
@@ -3778,6 +3784,7 @@ mod tests {
                 colour_override: &ColourOverride::default(),
                 colour_reverse: false,
                 ink: ChartInk::LIGHT,
+                strip_chrome: false,
             },
         )
         .1
@@ -4120,6 +4127,7 @@ mod tests {
                 colour_override: &ColourOverride::default(),
                 colour_reverse: false,
                 ink: ChartInk::LIGHT,
+                strip_chrome: false,
             },
         )
         .1

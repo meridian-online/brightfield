@@ -31,8 +31,27 @@
 #         read-only. Engine red and shell red together points at the host or
 #         the data; shell red alone points at the start.
 #
+#   crates/brightfield-engine/tests/preview_extensions.rs
+#     pre_lock_core_extension_fts_loads_and_runs_post_lock_model
+#     pre_lock_community_extension_webbed_loads_and_preserves_post_lock_isolation
+#     pre_lock_query_farm_extension_loads_and_preserves_post_lock_isolation
+#     installed_unvetted_community_extension_is_refused_never_missing
+#     pin_mismatch_on_community_extension_refuses_naming_arc_upgrade
+#     warm_preview_loads_external_core_extension_pre_lock
+#       - pre-lock DuckDB extension loading over real core, community, and
+#         Query.Farm extensions installed into a fresh HOME.
+#
 # PINNED (inputs fixed by this repo, run in alarm mode whatever the tests
 # above did, so a network failure never hides them):
+#
+#   crates/brightfield-engine/tests/finetype_bundle.rs
+#     a_label_arrives_that_a_database_type_could_not_have_produced
+#     a_column_whose_values_contradict_its_label_is_unusable_and_not_merely_unlabelled
+#     the_bundled_extension_and_the_bundled_duckdb_agree
+#     repeated_cold_opens_of_an_airports_csv_produce_identical_semantic_labels
+#       - engine semantic typing, validation rejection, ABI agreement, and
+#         deterministic repeated cold-open classification over the pinned
+#         FineType bundle.
 #
 #   crates/brightfield-shell/tests/column_header_band.rs
 #     the_full_band_names_what_a_varchar_column_means
@@ -116,6 +135,7 @@ case "$mode" in
     targets=(
       "crosswalk_start|-p brightfield-shell --test shell|crosswalk_chart::the_crosswalk_chart_start_opens_over_the_network_drawing_every_row|1"
       "engine_httpfs|-p brightfield-engine --lib||2"
+      "engine_preview_extensions|-p brightfield-engine --test preview_extensions||6"
     )
     ;;
   drift)
@@ -241,6 +261,33 @@ bundle_is_pinned || {
   exit 1
 }
 
+failed=$network_failed
+
+engine_floor=4
+engine_log="${tmp}/finetype-bundle-engine.log"
+
+engine_code=0
+BRIGHTFIELD_FINETYPE_BUNDLE="$bundle" cargo test --locked -p brightfield-engine --test finetype_bundle \
+  -- --ignored --test-threads=1 --nocapture >"$engine_log" 2>&1 || engine_code=$?
+cat "$engine_log"
+
+engine_ran=$(executed "$engine_log")
+echo "--- finetype_bundle --ignored: cargo exited ${engine_code}, ${engine_ran} test(s) executed (floor ${engine_floor})"
+
+if [ "$engine_code" -ne 0 ]; then
+  error "engine FineType bundle tests failed" "cargo test exited ${engine_code} over the pinned FineType bundle in brightfield-engine::finetype_bundle."
+  failed=1
+fi
+
+if [ "$engine_ran" -lt "$engine_floor" ]; then
+  error "executed too few engine bundle tests" "expected at least ${engine_floor} ignored test(s) to execute in finetype_bundle, ${engine_ran} executed — a covered test was renamed, deleted or un-ignored."
+  failed=1
+fi
+
+if [ "$engine_code" -eq 0 ] && [ "$engine_ran" -ge "$engine_floor" ]; then
+  echo "${engine_ran} engine FineType bundle test(s) executed and passed (floor ${engine_floor})"
+fi
+
 # The same guard shape as above. The floor is 2 because column_header_band.rs
 # carries two `#[ignore]`d tests today.
 floor=2
@@ -254,7 +301,6 @@ cat "$log"
 ran=$(executed "$log")
 echo "--- column_header_band --ignored: cargo exited ${code}, ${ran} test(s) executed (floor ${floor})"
 
-failed=$network_failed
 if [ "$code" -ne 0 ]; then
   error "the grid does not name what a column means" "cargo test exited ${code} over a real FineType bundle. The failure above names the column and quotes what the band drew; a header reading the storage type in both halves of its leaf-and-storage row is the regression this covers."
   failed=1

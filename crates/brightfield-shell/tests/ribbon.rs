@@ -9,7 +9,7 @@
 use crate::support::scenes;
 
 use brightfield_keys::ribbon::{context_groups, stage_groups, Context, Stage};
-use brightfield_keys::{registry, Availability, BindingContext, VerbStatus};
+use brightfield_keys::{registry, Availability, BindingContext, Need, Selected, VerbStatus};
 use brightfield_shell::ribbon::RibbonPick;
 use brightfield_shell::window::RUN_PROTOCOL;
 use brightfield_workbench::arrangement::{CANVAS, RIBBON_BAND, RIBBON_BAND_HEIGHT, TITLE_BAND};
@@ -77,7 +77,10 @@ fn missing(win: &Window, longname: &str) -> String {
 
 #[test]
 fn the_command_row_draws_under_the_title_band_at_its_declared_height() {
-    let win = scenes::data_file();
+    let mut win = scenes::data_file();
+    assert!(win.app.ribbon().collapsed, "ribbon defaults collapsed");
+    assert_eq!(win.app.region_rect(RIBBON_BAND), None);
+    win.press("alt-r");
     let title = win.app.region_rect(TITLE_BAND).expect("the title band");
     let row = win.app.region_rect(RIBBON_BAND).expect("the ribbon band");
     assert!(
@@ -137,6 +140,7 @@ fn double_click(win: &mut Window, at: egui::Pos2) {
 #[test]
 fn double_clicking_the_selected_tab_puts_the_command_row_away() {
     let mut win = scenes::data_file();
+    win.press("alt-r");
     let canvas = win.app.region_rect(CANVAS).expect("the canvas");
     let shape = tab(&win, RibbonPick::Stage(Stage::Shape)).center();
     double_click(&mut win, shape);
@@ -166,6 +170,20 @@ fn double_clicking_the_selected_tab_puts_the_command_row_away() {
 #[test]
 fn toggle_ribbon_puts_it_away_and_brings_it_back() {
     let mut win = scenes::data_file();
+    assert!(win.app.ribbon().collapsed);
+    assert_eq!(
+        win.app.region_rect(RIBBON_BAND),
+        None,
+        "the band starts put away"
+    );
+    assert!(win.app.layout().ribbon_collapsed);
+    win.press("alt-r");
+    assert!(!win.app.ribbon().collapsed);
+    assert!(win.app.region_rect(RIBBON_BAND).is_some());
+    assert!(
+        !win.app.layout().ribbon_collapsed,
+        "the layout file was not told"
+    );
     win.press("alt-r");
     assert!(win.app.ribbon().collapsed);
     assert_eq!(
@@ -173,14 +191,7 @@ fn toggle_ribbon_puts_it_away_and_brings_it_back() {
         None,
         "the band is put away"
     );
-    assert!(
-        win.app.layout().ribbon_collapsed,
-        "the layout file was not told"
-    );
-    win.press("alt-r");
-    assert!(!win.app.ribbon().collapsed);
-    assert!(win.app.region_rect(RIBBON_BAND).is_some());
-    assert!(!win.app.layout().ribbon_collapsed);
+    assert!(win.app.layout().ribbon_collapsed);
 }
 
 #[test]
@@ -194,12 +205,22 @@ fn a_window_whose_layout_kept_the_ribbon_collapsed_opens_it_collapsed() {
     );
     assert!(app.ribbon().collapsed);
     assert!(!app.ribbon().dropdown);
+
+    let mut open_layout = brightfield_shell::startup::default_layout();
+    open_layout.ribbon_collapsed = false;
+    let open_app = brightfield_shell::window::MeridianApp::headless_with_layout(
+        brightfield_shell::window::Boot::empty(),
+        open_layout,
+        brightfield_shell::design::Mode::Light,
+    );
+    assert!(!open_app.ribbon().collapsed);
+    assert!(!open_app.ribbon().dropdown);
 }
 
 #[test]
 fn a_tab_of_a_collapsed_ribbon_opens_its_commands_as_a_dropdown_row() {
     let mut win = scenes::data_file();
-    win.press("alt-r");
+    assert!(win.app.ribbon().collapsed);
     assert_eq!(command(&win, "copy-chart-picture"), None);
     win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
     assert!(win.app.ribbon().collapsed, "the click opened the ribbon");
@@ -230,7 +251,7 @@ fn a_tab_of_a_collapsed_ribbon_opens_its_commands_as_a_dropdown_row() {
 #[test]
 fn escape_and_a_click_outside_close_the_dropdown() {
     let mut win = scenes::data_file();
-    win.press("alt-r");
+    assert!(win.app.ribbon().collapsed);
     win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
     assert!(win.app.ribbon().dropdown);
     win.key(egui::Key::Escape);
@@ -254,7 +275,7 @@ fn escape_and_a_click_outside_close_the_dropdown() {
 #[test]
 fn going_home_puts_a_dropped_row_away() {
     let mut win = scenes::data_file();
-    win.press("alt-r");
+    assert!(win.app.ribbon().collapsed);
     win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
     assert!(win.app.ribbon().dropdown);
     win.choose("open-home");
@@ -270,8 +291,9 @@ fn going_home_puts_a_dropped_row_away() {
 fn a_press_on_the_dropped_row_gives_the_pane_under_it_no_focus() {
     use brightfield_shell::node_activity::NodeActivity;
     let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
     assert_eq!(win.app.focused_canvas_pane(), Some(NodeActivity::Chart));
-    win.press("alt-r");
+    assert!(win.app.ribbon().collapsed);
     win.click(tab(&win, RibbonPick::Context).center());
     assert!(
         win.app.ribbon().dropdown,
@@ -281,7 +303,7 @@ fn a_press_on_the_dropped_row_gives_the_pane_under_it_no_focus() {
         .app
         .canvas_panes()
         .pane_showing(NodeActivity::Grid)
-        .expect("the data file opens split, its grid beside its chart")
+        .expect("the chart split shows the grid beside the chart")
         .rect;
     let (longname, over_grid) = win
         .app
@@ -307,7 +329,8 @@ fn a_press_on_the_dropped_row_gives_the_pane_under_it_no_focus() {
 #[test]
 fn choosing_a_command_from_the_dropdown_closes_it_and_runs_the_command() {
     let mut win = scenes::data_file();
-    win.press("alt-r");
+    win.press("cmd-alt-c");
+    assert!(win.app.ribbon().collapsed);
     win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
     let copy = command(&win, "copy-chart-picture").expect("the row lists Copy picture");
     pause(&mut win);
@@ -353,6 +376,7 @@ fn a_tab_the_narrow_band_cuts_away_is_no_control_and_no_anchor() {
 #[test]
 fn clicking_a_command_performs_it() {
     let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
     win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
     let copy = command(&win, "copy-chart-picture").expect("Publish lists Copy picture");
     win.applied.clear();
@@ -544,10 +568,15 @@ fn would_say(win: &Window, longname: &str) -> Option<String> {
 #[test]
 fn every_model_key_with_nothing_picked_says_its_sentence() {
     let mut swept = 0;
-    for verb in registry()
-        .iter()
-        .filter(|v| brightfield_shell::model_pane::RESHAPE_VERBS.contains(&v.longname))
-    {
+    for verb in registry().iter().filter(|v| {
+        brightfield_shell::model_pane::RESHAPE_VERBS.contains(&v.longname)
+            && v.needs.iter().any(|r| {
+                matches!(
+                    r.need,
+                    Need::Selected(Selected::ModelTable | Selected::ModelJoin)
+                )
+            })
+    }) {
         for binding in verb
             .binding_specs
             .iter()
@@ -580,6 +609,39 @@ fn every_model_key_with_nothing_picked_says_its_sentence() {
         }
     }
     assert!(swept > 0, "no model key was pressed");
+
+    // `add-join` stays available with nothing picked when two materialised tables exist,
+    // and says its sentence when fewer than two materialised tables remain.
+    let mut win = scenes::scene_for("add-join", BindingContext::Workspace);
+    {
+        let pane = win.app.model_pane_mut().expect("the model pane is open");
+        pane.focus.selected = None;
+    }
+    win.settle();
+    assert_eq!(
+        win.app.availability_of("add-join"),
+        Some(Availability::Available)
+    );
+    {
+        let pane = win.app.model_pane_mut().expect("the model pane is open");
+        for dataset in pane.model.datasets.iter_mut().skip(1) {
+            dataset.meta.excluded = true;
+        }
+    }
+    win.settle();
+    let sentence = missing(&win, "add-join");
+    assert_eq!(sentence, "Add join needs at least two tables.");
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "add-join");
+    win.press("shift-a");
+    assert!(
+        !win.answered.contains(&"add-join"),
+        "shift-a performed add-join with only one table"
+    );
+    assert!(
+        on_screen(&win, &sentence),
+        "shift-a for add-join left {sentence:?} off the screen: {}",
+        win.said()
+    );
 }
 
 #[test]
@@ -634,6 +696,7 @@ fn a_canvas_key_over_another_view_says_nothing() {
 #[test]
 fn e_on_a_chart_that_draws_no_shelf_says_its_sentence() {
     let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
     win.app.set_shelf_band_drawn(true);
     win.settle();
     scenes::hold_keys(&mut win, BindingContext::Workspace, "set-channel");
@@ -785,7 +848,6 @@ fn option_typed_into_a_text_field_shows_no_key_tips_and_opens_no_tab() {
 #[test]
 fn key_tips_still_show_on_a_collapsed_ribbon() {
     let mut win = scenes::data_file();
-    win.press("alt-r");
     assert!(win.app.ribbon().collapsed);
     hold_option(&mut win);
     assert!(win.app.key_tips());
@@ -847,6 +909,7 @@ fn steps_sheet_draws_on_the_canvas_from_shift_s_and_from_the_graph_ribbon() {
     );
 
     // Clicking Steps sheet on the Graph contextual tab opens and closes it too.
+    win.press("alt-r");
     win.click(tab(&win, RibbonPick::Context).center());
     let button =
         command(&win, "open-steps-sheet").expect("the Graph ribbon tab lists open-steps-sheet");

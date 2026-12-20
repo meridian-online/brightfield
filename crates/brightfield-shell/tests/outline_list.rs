@@ -679,20 +679,13 @@ fn pane_columns(doc: &ProtocolDoc) -> Vec<SpineRowDrawn> {
 }
 
 #[test]
-fn the_outline_pane_draws_the_rugs_while_a_list_is_open_and_the_types_when_none_is() {
+fn the_outline_pane_draws_the_rugs_while_a_list_is_open_and_no_column_when_none_is() {
     let stage = Stage::new(Mode::Light);
     let mut doc = doc();
     let ctx = settled_pane(&mut doc);
 
-    // With no list open a numeric row says its type, as it did before there was
-    // a list to open: the type the profile gave it, and no rug.
-    let plain = pane_columns(&doc);
-    assert_eq!(plain.len(), housing_facts().len());
-    for (row, facts) in plain.iter().zip(housing_facts()) {
-        assert_eq!(row.kind, facts.leaf, "{} says its type", row.label);
-        assert!(row.kind_rect.is_some(), "{} lays its type out", row.label);
-        assert!(row.rug.is_none(), "{} draws a rug", row.label);
-    }
+    // With no list open the pane lists no column: the Columns tab lists them.
+    assert_eq!(pane_columns(&doc), []);
 
     // With one open, the rows are the pane's own and the rugs are the values
     // the grid head is drawn from, reached through the model's own opening of
@@ -717,10 +710,10 @@ fn the_outline_pane_draws_the_rugs_while_a_list_is_open_and_the_types_when_none_
         );
     }
 
-    // Closed again, the rows say their types.
+    // Closed again, the pane lists no column.
     doc.model.close_column_list();
     run_pane(&mut doc, &ctx, Mode::Light);
-    assert_eq!(pane_columns(&doc), plain);
+    assert_eq!(pane_columns(&doc), []);
 }
 
 // ---------------------------------------------------------------------------
@@ -1415,26 +1408,21 @@ fn the_outline_pane_feeds_the_list_the_windows_events_and_takes_back_its_reports
 }
 
 #[test]
-fn with_no_shelf_cell_active_the_outline_draws_as_it_does_today() {
+fn with_no_shelf_cell_active_the_outline_lists_no_columns() {
     let mut doc = doc();
     let ctx = settled_pane(&mut doc);
     let today = doc.spine_drawn.clone();
     assert!(
-        today.iter().any(|r| r.label.ends_with("9 columns")),
-        "the plain caption heads the columns: {:?}",
+        today.iter().all(|r| !r.label.ends_with("columns")
+            && r.role != brightfield_shell::protocol::SpineRole::Column),
+        "the pane drew a caption or a row of columns with no list open: {:?}",
         today.iter().map(|r| r.label.as_str()).collect::<Vec<_>>()
     );
-    let rows: Vec<&str> = today
-        .iter()
-        .filter(|r| r.role == brightfield_shell::protocol::SpineRole::Column)
-        .map(|r| r.label.as_str())
-        .collect();
-    assert_eq!(rows, names());
     assert!(
         today
             .iter()
-            .all(|r| !r.washed || r.role != brightfield_shell::protocol::SpineRole::Column),
-        "no column row is washed: nothing has the cursor"
+            .any(|r| r.role == brightfield_shell::protocol::SpineRole::Asset),
+        "the pane drew no spine, so the absence above says nothing"
     );
 
     // Opened and closed again, the pane is what it was.

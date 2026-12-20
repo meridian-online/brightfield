@@ -222,35 +222,15 @@ pub struct InspectorPane {
 /// The window's handle on which of the inspector's sections it is drawing the
 /// pane's body for, and on what the chart's sections drew.
 ///
-/// One pane draws the Column, Encoding, Reads, Fields and Parameters
-/// sections, each under its own header, so the window says which one before
-/// each body. The Encoding section's rows point at the shelf, which the window
-/// holds: a click on one is handed back here for the window to open the cell.
+/// One pane draws the Column, Reads and Parameters sections, each under its
+/// own header, so the window says which one before each body.
 #[derive(Clone, Default)]
 pub struct SectionHandle(Rc<RefCell<SectionState>>);
 
 #[derive(Default)]
 struct SectionState {
     drawing: Option<Section>,
-    go_to: Option<brightfield_workbench::channel::ShelfChannel>,
-    encoding: Vec<EncodingRow>,
     reads: Option<String>,
-    fields: Vec<String>,
-    counts: std::collections::BTreeMap<Section, usize>,
-}
-
-/// One row the Encoding section drew: a channel, what its cell names, the key
-/// that goes to the cell, and where the row was drawn.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EncodingRow {
-    /// The channel.
-    pub channel: brightfield_workbench::channel::ShelfChannel,
-    /// The row's words: the channel's name and what is on it.
-    pub label: String,
-    /// The key the shelf's cell for the channel is reached by.
-    pub keystroke: &'static str,
-    /// Where the row was drawn.
-    pub rect: egui::Rect,
 }
 
 impl SectionHandle {
@@ -259,10 +239,7 @@ impl SectionHandle {
     pub fn begin(&self) {
         let mut state = self.0.borrow_mut();
         state.drawing = None;
-        state.encoding.clear();
         state.reads = None;
-        state.fields.clear();
-        state.counts.clear();
     }
 
     /// Say which section the pane's body is drawn for next.
@@ -274,38 +251,10 @@ impl SectionHandle {
         self.0.borrow().drawing
     }
 
-    /// Note the count `section`'s header carried.
-    pub fn counted(&self, section: Section, count: usize) {
-        self.0.borrow_mut().counts.insert(section, count);
-    }
-
-    /// The count `section`'s header carried on the last frame, if it had one.
-    #[must_use]
-    pub fn count(&self, section: Section) -> Option<usize> {
-        self.0.borrow().counts.get(&section).copied()
-    }
-
-    /// The rows the Encoding section drew on the last frame.
-    #[must_use]
-    pub fn encoding(&self) -> Vec<EncodingRow> {
-        self.0.borrow().encoding.clone()
-    }
-
     /// The line the Reads section drew on the last frame.
     #[must_use]
     pub fn reads(&self) -> Option<String> {
         self.0.borrow().reads.clone()
-    }
-
-    /// The columns the Fields section listed on the last frame, in order.
-    #[must_use]
-    pub fn fields(&self) -> Vec<String> {
-        self.0.borrow().fields.clone()
-    }
-
-    /// The shelf cell an Encoding row's click asked for, taken once.
-    pub fn take_go_to(&self) -> Option<brightfield_workbench::channel::ShelfChannel> {
-        self.0.borrow_mut().go_to.take()
     }
 }
 
@@ -479,9 +428,8 @@ pub struct ColumnCommand {
 }
 
 /// The commands a column offers that are not operations: putting it on a
-/// channel of the chart. Each acts on the selected column, because a column
-/// selected on the dashboard puts the Outline's cursor on its row, which is
-/// where these verbs read it.
+/// channel of the chart. Each acts on the selected column, picked in the
+/// Columns tab or on the dashboard.
 ///
 /// [`RETYPE_COLUMN`] is not here: the window lists it on its own while the
 /// grid shows rows the model pane opened, since it retypes the column in the
@@ -1069,19 +1017,13 @@ fn table_body(ui: &mut egui::Ui, inspected: &InspectedTable, mode: Mode) {
 /// about it.
 pub const NOT_RUN: &str = crate::protocol::NOT_RUN;
 
-/// What the Encoding and Reads sections say over a chart drawn with no live
-/// session behind it, as a still picture is.
+/// What the Reads section says over a chart drawn with no live session behind
+/// it, as a still picture is.
 pub const NOT_LIVE: &str =
     "This chart was drawn without a live session, so there is nothing to read.";
 
-/// What the Encoding section says for a chart with no mark to read it from.
-pub const NO_ENCODING: &str = "This chart has no mark to read an encoding from.";
-
 /// What the Reads section says for a chart with no table behind it.
 pub const NO_READS: &str = "This chart reads no table: its data is written in the spec.";
-
-/// What the Fields section says when no columns are known for the chart.
-pub const NO_FIELDS: &str = "No fields are known for this chart's table.";
 
 /// One line in the muted ink, for a section with nothing to show.
 fn muted_line(ui: &mut egui::Ui, mode: Mode, text: &str) {
@@ -1091,32 +1033,6 @@ fn muted_line(ui: &mut egui::Ui, mode: Mode, text: &str) {
             .font(ui_font())
             .color(chrome::colour(sem.text.muted)),
     );
-}
-
-/// The Fields section: the columns the chart can put on a channel, which are
-/// the columns the shelf's list offers, each with its semantic type's leaf.
-fn fields_body(ui: &mut egui::Ui, doc: &ChartDoc, drawn: &SectionHandle, mode: Mode) {
-    let facts = doc.column_facts();
-    if facts.is_empty() {
-        muted_line(ui, mode, NO_FIELDS);
-        return;
-    }
-    let sem = semantic(mode.is_dark());
-    for column in facts.columns() {
-        drawn.0.borrow_mut().fields.push(column.column.clone());
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(&column.column)
-                    .font(ui_font())
-                    .color(chrome::colour(sem.text.primary)),
-            );
-            ui.label(
-                egui::RichText::new(&column.leaf)
-                    .font(ui_font())
-                    .color(chrome::colour(sem.text.muted)),
-            );
-        });
-    }
 }
 
 /// One caption-and-value line of the column block.
@@ -1165,9 +1081,7 @@ impl Item<ChartDoc> for InspectorPane {
     fn ui(&mut self, doc: &mut ChartDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
         match self.sections.current() {
             Some(Section::Column) => self.column_section(doc, ui, cx),
-            Some(Section::Encoding) => self.encoding_section(doc, ui, cx.mode),
             Some(Section::Reads) => self.reads_section(doc, ui, cx.mode),
-            Some(Section::Fields) => fields_body(ui, doc, &self.sections, cx.mode),
             // Parameters, and a pane drawn with no section named: its live
             // controls.
             _ => self.parameters_section(doc, ui, cx),
@@ -1211,39 +1125,6 @@ impl InspectorPane {
         }
     }
 
-    /// The Encoding section: each of the shelf's channels and what is on it,
-    /// as a row whose key is the key that goes to the shelf's cell. A click
-    /// asks the window to open that cell, since the shelf in the chart pane is
-    /// where the encoding is edited.
-    fn encoding_section(&mut self, doc: &ChartDoc, ui: &mut egui::Ui, mode: Mode) {
-        if doc.live_spec().is_none() {
-            muted_line(ui, mode, NOT_LIVE);
-            return;
-        }
-        let Some(channels) = crate::window::hero_shelf_channels(doc) else {
-            muted_line(ui, mode, NO_ENCODING);
-            return;
-        };
-        for channel in brightfield_workbench::channel::ShelfChannel::ALL {
-            let label = format!("{} \u{b7} {}", channel.word(), channels.says(channel).0);
-            let keystroke = crate::shelf::cell_key(channel);
-            let drawn = meridian_egui::menu_item(
-                ui,
-                meridian_egui::MenuItem::new(&label).keystroke(keystroke),
-            );
-            let mut state = self.sections.0.borrow_mut();
-            if drawn.clicked {
-                state.go_to = Some(channel);
-            }
-            state.encoding.push(EncodingRow {
-                channel,
-                label,
-                keystroke,
-                rect: drawn.response.rect,
-            });
-        }
-    }
-
     /// The Reads section: the table the chart reads and the rows it draws,
     /// `ranking · 19,028 of 19,028 rows`.
     fn reads_section(&mut self, doc: &mut ChartDoc, ui: &mut egui::Ui, mode: Mode) {
@@ -1266,8 +1147,14 @@ impl InspectorPane {
     /// What the Reads section says, or `None` for a chart with no live
     /// session or no mark that reads a table.
     ///
-    /// The table is named as the Protocol names it where the chart's columns
-    /// belong to one, and by the spec's `data:` name otherwise.
+    /// A generated page reads its table under [`crate::data_file::SOURCE`],
+    /// and a chart with derived columns reads it under `<table>_derived`
+    /// ([`crate::chart_kinds::is_derived_source_of`]). Both synthetic names
+    /// are replaced by the Protocol's own name for the held table so it agrees
+    /// with the Columns section. A chart whose presenting mark reads a
+    /// different table directly (such as a choropleth reading
+    /// `<table>_countries`) keeps that table's own name so the label matches
+    /// the rows counted.
     ///
     /// The rows are the presenting mark's, as the grid reads them, or the
     /// first mark's that reads a table where the presenting mark's rows are
@@ -1279,10 +1166,20 @@ impl InspectorPane {
         use crate::column_header::thousands;
         let spec = doc.live_spec()?;
         let (mark, source) = crate::pipeline::reads_source(spec)?;
-        // A data file's chart reads its table under the source name the
-        // window loaded it as; the Protocol's own name for that table is the
-        // one the reader knows it by, and the one the Column section names.
-        let table = self.table.get().map_or(source, |t| t.table);
+        // A generated page reads its table under the synthetic `opened` source
+        // name, and a derived-column chart reads `<table>_derived`; substitute
+        // the Protocol's own table name for those, while keeping the
+        // presenting mark's real source name when a chart reads another table
+        // (such as a choropleth reading `<table>_countries`).
+        let table = match self.table.get() {
+            Some(t)
+                if source == crate::data_file::SOURCE
+                    || crate::chart_kinds::is_derived_source_of(&source, &t.table) =>
+            {
+                t.table
+            }
+            _ => source,
+        };
         if let Some(rows) = doc.composed.rows {
             return Some(format!(
                 "{table} \u{b7} {} of {} rows",
@@ -1429,12 +1326,8 @@ pub enum Section {
     /// The selected column: what it is, its values, and what can be done
     /// with it.
     Column,
-    /// A chart's channels and the fields on them.
-    Encoding,
     /// The table a chart reads and the rows it draws.
     Reads,
-    /// The fields a chart can use.
-    Fields,
     /// A chart's live controls: its sliders.
     Parameters,
     /// The focused node's facts. Always last.
@@ -1449,9 +1342,7 @@ impl Section {
         match self {
             Self::Operation => "Operation",
             Self::Column => "Column",
-            Self::Encoding => "Encoding",
             Self::Reads => "Reads",
-            Self::Fields => "Fields",
             Self::Parameters => "Parameters",
             Self::Step => "Step",
         }
@@ -1470,8 +1361,8 @@ pub struct InspectorSelection {
 }
 
 /// The sections the inspector draws for `selection`, in the order they stack:
-/// Operation, then the column's, then the chart's Encoding, Reads, Fields and
-/// Parameters, then Step, which is always there and always last.
+/// Operation, then the column's, then the chart's Reads and Parameters, then
+/// Step, which is always there and always last.
 #[must_use]
 pub fn sections_for(selection: &InspectorSelection) -> Vec<Section> {
     let mut sections = Vec::new();
@@ -1482,12 +1373,7 @@ pub fn sections_for(selection: &InspectorSelection) -> Vec<Section> {
         if selection.column {
             sections.push(Section::Column);
         }
-        sections.extend([
-            Section::Encoding,
-            Section::Reads,
-            Section::Fields,
-            Section::Parameters,
-        ]);
+        sections.extend([Section::Reads, Section::Parameters]);
     }
     sections.push(Section::Step);
     sections
@@ -1618,9 +1504,7 @@ mod tests {
             [
                 Section::Operation,
                 Section::Column,
-                Section::Encoding,
                 Section::Reads,
-                Section::Fields,
                 Section::Parameters,
                 Section::Step
             ]
@@ -1630,13 +1514,7 @@ mod tests {
                 chart: true,
                 ..Default::default()
             }),
-            [
-                Section::Encoding,
-                Section::Reads,
-                Section::Fields,
-                Section::Parameters,
-                Section::Step
-            ]
+            [Section::Reads, Section::Parameters, Section::Step]
         );
         assert_eq!(
             sections_for(&InspectorSelection::default()),

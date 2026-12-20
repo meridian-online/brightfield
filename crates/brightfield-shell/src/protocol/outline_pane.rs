@@ -1,10 +1,8 @@
 //! The navigator rail's Protocol spine, outline, places strip, thin spine,
-//! column verb chips, and join curves.
+//! the shelf's column picker under the spine, and join curves.
 
 use brightfield_keys::BindingContext;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind};
-use brightfield_protocol::panel::{kind_label, OutlineRow};
-use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::{chrome, EmptyState, Item, ItemCtx, ItemId, Subject};
 use meridian_design::{control, semantic, spacing};
 
@@ -13,12 +11,10 @@ use crate::shelf::ListReport;
 use crate::spine::SpineState;
 use crate::text_ink;
 
-use super::nav::PUT_COLUMN_VERBS;
-use super::run_state::status_colour;
 use super::spine::{Spine, SpineMarker, SpineRole, SpineRow};
 use super::{
-    hash_graph, ui_font, GraphChipDrawn, OutlineChipDrawn, ProtocolDoc, RailGraphInput, SpineAsk,
-    SpineRowDrawn, SpineTables, ThinMarkDrawn, ICON_OUTLINE, OUTLINE,
+    hash_graph, ui_font, with_pending_steps, GraphChipDrawn, ProtocolDoc, RailGraphInput, SpineAsk,
+    SpineRowDrawn, SpineTables, ThinMarkDrawn, ThinMarkKind, ICON_OUTLINE, OUTLINE,
 };
 
 // ---------------------------------------------------------------------------
@@ -68,7 +64,10 @@ impl Item<ProtocolDoc> for OutlinePane {
             }
             doc.spine_drawn.clear();
             doc.spine_curves.clear();
+            doc.new_chart_chip = None;
             doc.thin_marks.clear();
+            doc.shelf_list_viewport = None;
+            doc.shelf_list_needs_card = false;
             let overridden = doc.spine_override.clone();
             if let Some(o) = overridden {
                 let override_hash = hash_graph(&o.graph);
@@ -98,17 +97,70 @@ impl Item<ProtocolDoc> for OutlinePane {
                 let statuses = doc.model.statuses.clone();
                 let marks = doc.model.step_marks();
                 let focused = doc.model.selection_site();
+                let pending = match doc.pending_steps.as_slice() {
+                    [] => None,
+                    [one] => Some(one.clone()),
+                    many => {
+                        let last = &many[many.len() - 1];
+                        let summary = many
+                            .iter()
+                            .map(|p| p.summary.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" \u{b7} ");
+                        Some(crate::spine::PendingSpineStep {
+                            kind: last.kind,
+                            summary,
+                            parent_table: last.parent_table.clone(),
+                        })
+                    }
+                };
                 let input = RailGraphInput {
                     graph: &graph,
                     statuses: &statuses,
                     marks: &marks,
                     override_hash: 0,
                 };
-                let clicked = doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode);
+                let clicked = if let Some(pending) = &pending {
+                    let strip_h = control::binding(spacing::ROW_DENSE).row + spacing::SPACE_2;
+                    let avail = ui.available_rect_before_wrap();
+                    let dag_rect = egui::Rect::from_min_max(
+                        avail.min,
+                        egui::pos2(avail.max.x, (avail.max.y - strip_h).max(avail.min.y)),
+                    );
+                    let strip_rect = egui::Rect::from_min_max(
+                        egui::pos2(avail.min.x, dag_rect.max.y),
+                        avail.max,
+                    );
+                    let mut dag_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(dag_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    dag_ui.shrink_clip_rect(dag_rect);
+                    let clicked =
+                        doc.draw_rail_graph_over(&mut dag_ui, &input, focused.as_ref(), cx.mode);
+                    let mut strip_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(strip_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    strip_ui.shrink_clip_rect(strip_rect);
+                    doc.graph_pending_strip =
+                        Some(draw_graph_pending_strip(&mut strip_ui, pending, cx.mode));
+                    clicked
+                } else {
+                    doc.graph_pending_strip = None;
+                    doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode)
+                };
                 if let Some(id) = clicked {
                     if doc.model.is_report_node(&id) {
                         doc.canvas_pick =
                             Some(crate::window::CanvasHolds::Report { node: id.clone() });
+                    } else if doc.model.has_views() && doc.model.is_tabular_node(&id) {
+                        doc.canvas_pick = Some(crate::window::CanvasHolds::View {
+                            node: id.clone(),
+                            view: super::NodeView::Grid,
+                        });
                     }
                     doc.model.select_id(id);
                     cx.request_repaint();
@@ -117,6 +169,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             return;
         }
         let overridden = doc.spine_override.clone();
+        let picking = doc.spine_pick.clone();
         let spine = match &overridden {
             // The selected table's row is the one marked, and the model's step is a row to go
             // back by, so it is never the selected one here.
@@ -127,12 +180,18 @@ impl Item<ProtocolDoc> for OutlinePane {
                 }
                 spine
             }
-            None => doc.model.spine_with_joins(),
+            None => {
+                let spine = doc.model.spine_with_joins();
+                if picking.is_none() && !doc.pending_steps.is_empty() {
+                    with_pending_steps(spine, &doc.pending_steps)
+                } else {
+                    spine
+                }
+            }
         };
         // While the spine picks a table for an operation, a row stands for a
         // table when it is the table's own asset row: under an override, the
         // row the model's table opens from.
-        let picking = doc.spine_pick.clone();
         let table_of = |row: &SpineRow| -> Option<String> {
             match &overridden {
                 Some(o) => o.tables.table(row).map(str::to_string),
@@ -157,34 +216,35 @@ impl Item<ProtocolDoc> for OutlinePane {
         }
         let spine = spine;
         let mut pick_clicked: Option<String> = None;
-        let columns = doc.model.column_rows();
+        let mut row_clicked = false;
+        // The second press of the double click whose first took a table for the pick: the pick
+        // has closed, and the press is not a click on the row under it.
+        // The mark is kept until the spine's next click, which comes frames after the first.
+        let second_press = doc.spine_pick_took_on_click
+            && picking.is_none()
+            && ui.input(|i| {
+                i.pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+            });
+        let holds = doc.canvas_holds.clone();
         let spine_caption = match &overridden {
             Some(o) => o.caption.clone(),
             None => doc.model.spine_caption(),
         };
-        let outline_caption = doc.model.outline_caption();
-        let holds = doc.canvas_holds.clone();
-        // A column's row offers the column verbs only while the dashboard or a
-        // draft holds the canvas: the hero they put a column on is drawn there
-        // and nowhere else, and a chip that put a column on a chart nobody can
-        // see would be a control that does nothing visible.
-        let verbs = matches!(
-            holds,
-            crate::window::CanvasHolds::Dashboard { .. } | crate::window::CanvasHolds::Draft { .. }
-        );
-        let mut outline_chips: Vec<OutlineChipDrawn> = Vec::new();
-        let mut put: Option<(String, &'static str)> = None;
         let mut drawn: Vec<SpineRowDrawn> = Vec::new();
         let mut curves: Vec<SpineCurveDrawn> = Vec::new();
         let mut clicked: Option<AssetId> = None;
-        let mut column: Option<String> = None;
         let mut pick: Option<crate::window::CanvasHolds> = None;
         // The pages a click on a chart or dashboard's own row puts on the
         // canvas, each with the table it reads: the chart the document holds,
         // and every other chart or dashboard node of the graph that reads a
         // table or view.
         let pages = doc.model.row_pages();
+        // The step rows that are controls: those whose step makes a node to select.
+        let makers = steps_that_make_a_node(&doc.model.spine_graph());
         let mut graph_picked = false;
+        let mut new_chart_picked = false;
+        let mut new_chart_chip = None;
         let mut fold_family: Option<AssetId> = None;
         // The list a shelf cell opens takes the columns' place while it is open.
         // It is taken out of the model for the frame, because drawing it moves
@@ -201,6 +261,18 @@ impl Item<ProtocolDoc> for OutlinePane {
         let holds_graph =
             overridden.is_none() && matches!(holds, crate::window::CanvasHolds::Graph);
         let mut ask: Option<SpineAsk> = None;
+        // The saved operator steps whose rows carry **Edit step**, read before
+        // the list borrows the document.
+        let edit_refusal = doc.edit_step_refusal.clone();
+        let saved_ops: std::collections::BTreeSet<String> = spine
+            .rows
+            .iter()
+            .filter(|row| {
+                row.role == SpineRole::Step && doc.model.is_saved_operator_step(&row.label)
+            })
+            .map(|row| row.label.clone())
+            .collect();
+        let mut edit_asked: Option<String> = None;
         // The open places stand above the spine and do not scroll with it
         // (`places_ui`). The model's, while its spine stands in for this
         // document's, are drawn here too.
@@ -216,140 +288,219 @@ impl Item<ProtocolDoc> for OutlinePane {
                 cx.request_repaint();
             }
         }
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(spacing::SPACE_1);
-                // The spine's caption shares its row with the graph chip at the
-                // trailing end; the outline's caption below has the row to
-                // itself.
-                let style = SpineListStyle {
-                    caption: &spine_caption,
-                    holds_graph,
-                    chip_live,
-                    shows: &|row| match &overridden {
-                        Some(o) => o.tables.table(row) == Some(o.selected_table.as_str()),
-                        None => holds.shows(row),
-                    },
-                    senses_click: &|row| match &overridden {
-                        // While the spine picks, a table the operation can read is the
-                        // one kind of row that answers a click.
-                        _ if picking.is_some() => pick_table(row).is_some_and(|table| {
-                            picking
-                                .as_ref()
-                                .is_some_and(|pick| pick.candidate(&table).is_some())
-                        }),
-                        // The table already in the grid is not a control: a click on it would
-                        // reopen the rows it is showing.
-                        Some(o) => {
-                            row.role == SpineRole::Model
-                                || o.tables
-                                    .table(row)
-                                    .is_some_and(|table| table != o.selected_table)
-                        }
-                        None => default_senses_click(row),
-                    },
-                    muted: &|row| {
-                        picking.as_ref().is_some_and(|pick| {
-                            pick_table(row).is_none_or(|table| {
-                                pick.dimmed.iter().any(|d| d.eq_ignore_ascii_case(&table))
-                            })
-                        })
-                    },
-                    folds: overridden.is_none(),
-                };
-                let listed = spine_list_ui(ui, &spine, &style, cx.mode);
-                graph_picked = listed.graph_picked;
-                // A fold control folds the spine's own list, the one list that
-                // draws it. While the spine picks, a family's row is not a
-                // table, so it is drawn disabled and its control with it.
-                if style.folds {
-                    fold_family = listed
-                        .fold_clicked
-                        .and_then(|i| spine.rows.get(i))
-                        .and_then(|row| row.fold.as_ref())
-                        .map(|fold| fold.family.clone());
-                }
-                drawn = listed.rows;
-                curves = listed.curves;
-                if let Some(pick) = &picking {
-                    // A click puts the cursor on the table: Enter takes it.
-                    pick_clicked = listed
-                        .clicked
-                        .and_then(|i| spine.rows.get(i))
-                        .and_then(&pick_table)
-                        .and_then(|table| pick.candidate(&table).map(|(name, _)| name.clone()));
-                } else if overridden.is_some() {
-                    if let (Some(row), Some(o)) =
-                        (listed.clicked.and_then(|i| spine.rows.get(i)), &overridden)
-                    {
-                        ask = match row.role {
-                            SpineRole::Model => Some(SpineAsk::Model),
-                            _ => o.tables.table(row).map(|t| SpineAsk::Table(t.to_string())),
-                        };
+        let mut draw_spine = |ui: &mut egui::Ui, drawn: &mut Vec<SpineRowDrawn>| {
+            ui.add_space(spacing::SPACE_1);
+            // The spine's caption shares its row with the graph chip at the
+            // trailing end; the outline's caption below has the row to
+            // itself.
+            // New chart's chip stands on the document's own spine while it
+            // can act, and not while the spine picks a table for an operation.
+            let new_chart = doc
+                .new_chart_offer
+                .as_deref()
+                .filter(|_| overridden.is_none() && picking.is_none());
+            let style = SpineListStyle {
+                caption: &spine_caption,
+                holds_graph,
+                chip_live,
+                new_chart,
+                shows: &|row| match &overridden {
+                    Some(o) => o.tables.table(row) == Some(o.selected_table.as_str()),
+                    None => holds.shows(row),
+                },
+                senses_click: &|row| match &overridden {
+                    // While the spine picks, a table the operation can read is the
+                    // one kind of row that answers a click.
+                    _ if picking.is_some() => pick_table(row).is_some_and(|table| {
+                        picking
+                            .as_ref()
+                            .is_some_and(|pick| pick.candidate(&table).is_some())
+                    }),
+                    // The table already in the grid is not a control: a click on it would
+                    // reopen the rows it is showing.
+                    Some(o) => {
+                        row.role == SpineRole::Model
+                            || o.tables
+                                .table(row)
+                                .is_some_and(|table| table != o.selected_table)
                     }
-                } else if let Some(row) = listed.clicked.and_then(|i| spine.rows.get(i)) {
-                    match (row.role, row.id.as_ref(), row.view) {
-                        // A view row addresses no node the nav can focus — it
-                        // names one way of looking at the node above it, and
-                        // what it moves is the canvas.
-                        (SpineRole::View, Some(id), Some(v)) => {
-                            pick = Some(crate::window::CanvasHolds::View {
-                                node: id.clone(),
-                                view: v,
+                    None => {
+                        default_senses_click(row)
+                            || (row.role == SpineRole::Step && makers.contains(&row.label))
+                    }
+                },
+                muted: &|row| {
+                    picking.as_ref().is_some_and(|pick| {
+                        pick_table(row).is_none_or(|table| {
+                            pick.dimmed.iter().any(|d| d.eq_ignore_ascii_case(&table))
+                        })
+                    })
+                },
+                folds: overridden.is_none(),
+                edits_step: &|row| {
+                    overridden.is_none()
+                        && picking.is_none()
+                        && row.role == SpineRole::Step
+                        && saved_ops.contains(&row.label)
+                },
+                edit_refusal: edit_refusal.as_deref(),
+            };
+            let listed = spine_list_ui(ui, &spine, &style, cx.mode);
+            graph_picked = listed.graph_picked;
+            edit_asked = listed
+                .edit_asked
+                .and_then(|i| spine.rows.get(i))
+                .map(|row| row.label.clone());
+            new_chart_picked = listed.new_chart_picked;
+            new_chart_chip = listed.new_chart_chip;
+            // A fold control folds the spine's own list, the one list that
+            // draws it. While the spine picks, a family's row is not a
+            // table, so it is drawn disabled and its control with it.
+            if style.folds {
+                fold_family = listed
+                    .fold_clicked
+                    .and_then(|i| spine.rows.get(i))
+                    .and_then(|row| row.fold.as_ref())
+                    .map(|fold| fold.family.clone());
+            }
+            *drawn = listed.rows;
+            curves = listed.curves;
+            row_clicked = listed.clicked.is_some();
+            if second_press {
+                // Answered by the first press.
+            } else if let Some(pick) = &picking {
+                // A click puts the cursor on the table, and a click on the table under the
+                // cursor takes it, as Enter does.
+                pick_clicked = listed
+                    .clicked
+                    .and_then(|i| spine.rows.get(i))
+                    .and_then(&pick_table)
+                    .and_then(|table| pick.candidate(&table).map(|(name, _)| name.clone()));
+            } else if overridden.is_some() {
+                if let (Some(row), Some(o)) =
+                    (listed.clicked.and_then(|i| spine.rows.get(i)), &overridden)
+                {
+                    ask = match row.role {
+                        SpineRole::Model => Some(SpineAsk::Model),
+                        _ => o.tables.table(row).map(|t| SpineAsk::Table(t.to_string())),
+                    };
+                }
+            } else if let Some(row) = listed.clicked.and_then(|i| spine.rows.get(i)) {
+                match (row.role, row.id.as_ref(), row.view) {
+                    // A view row addresses no node the nav can focus — it
+                    // names one way of looking at the node above it, and
+                    // what it moves is the canvas.
+                    (SpineRole::View, Some(id), Some(v)) => {
+                        pick = Some(crate::window::CanvasHolds::View {
+                            node: id.clone(),
+                            view: v,
+                        });
+                    }
+                    // A chart or dashboard's row is an asset row, and what
+                    // it moves is the canvas, as the view row it replaced
+                    // did: the page is what a reader clicks it to see.
+                    (SpineRole::Asset, Some(id), _) if pages.iter().any(|(d, _)| d == id) => {
+                        if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {
+                            pick = Some(crate::window::CanvasHolds::Dashboard {
+                                node: node.clone(),
+                                table: table.clone(),
                             });
                         }
-                        // A chart or dashboard's row is an asset row, and what
-                        // it moves is the canvas, as the view row it replaced
-                        // did: the page is what a reader clicks it to see.
-                        (SpineRole::Asset, Some(id), _) if pages.iter().any(|(d, _)| d == id) => {
-                            if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {
-                                pick = Some(crate::window::CanvasHolds::Dashboard {
-                                    node: node.clone(),
-                                    table: table.clone(),
+                    }
+                    (SpineRole::Asset, Some(id), _) if doc.model.is_report_node(id) => {
+                        clicked = Some(id.clone());
+                        pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
+                    }
+                    (SpineRole::Asset, Some(id), _) => {
+                        clicked = Some(id.clone());
+                        if doc.model.has_views() && doc.model.is_tabular_node(id) {
+                            pick = Some(crate::window::CanvasHolds::View {
+                                node: id.clone(),
+                                view: super::NodeView::Grid,
+                            });
+                        }
+                    }
+                    // A step row selects what the step makes and puts its grid
+                    // on the canvas, as a step's mark in the thin spine does,
+                    // so the Editor shows the step's SQL.
+                    (SpineRole::Step, _, _) => {
+                        let target = listed
+                            .clicked
+                            .and_then(|i| step_target_asset(&spine, i, &doc.model.spine_graph()));
+                        if let Some(id) = target {
+                            if doc.model.is_report_node(&id) {
+                                pick =
+                                    Some(crate::window::CanvasHolds::Report { node: id.clone() });
+                            } else if doc.model.has_views() && doc.model.is_tabular_node(&id) {
+                                pick = Some(crate::window::CanvasHolds::View {
+                                    node: id.clone(),
+                                    view: super::NodeView::Grid,
                                 });
                             }
+                            clicked = Some(id);
                         }
-                        (SpineRole::Asset, Some(id), _) if doc.model.is_report_node(id) => {
-                            clicked = Some(id.clone());
-                            pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
-                        }
-                        (SpineRole::Asset, Some(id), _) => clicked = Some(id.clone()),
-                        _ => {}
                     }
+                    _ => {}
                 }
-                ui.add_space(spacing::SPACE_4);
-                if let Some(list) = list.as_mut() {
-                    let shown = list.show(ui, cx.mode);
-                    drawn.extend(list_records(&shown));
-                    list_reports = shown.reports;
-                    return;
-                }
-                drawn.push(caption_row(ui, &outline_caption, cx.mode));
-                for row in &columns {
-                    let (record, response, chips) = outline_row(ui, row, verbs, cx.mode);
-                    drawn.push(record);
-                    if let Some(chip) = chips.iter().find(|c| c.clicked) {
-                        put = Some((chip.column.clone(), chip.verb));
-                    } else if response.clicked() {
-                        // A column row addresses no node, so it cannot go
-                        // through `select_id` — the nav would be asked to
-                        // focus an id absent from its graph.
-                        column = Some(row.label.clone());
-                    }
-                    outline_chips.extend(chips);
-                }
-            });
+            }
+        };
+        let avail = ui.available_height();
+        let picker_gap = spacing::SPACE_4;
+        let picker_fits_in_rail =
+            avail >= SHELF_LIST_FALLBACK_FLOOR + picker_gap + SPINE_MIN_HEIGHT_WITH_PICKER;
+        if let Some(active_list) = list.as_mut().filter(|_| picker_fits_in_rail) {
+            // Give the open shelf picker its own bounded scroll budget beneath a
+            // capped spine scroll area so a multi-step spine never pushes the
+            // picker off screen, while a short one-step spine shrinks to its own
+            // natural height and keeps the same layout.
+            let list_budget = (avail * 0.62)
+                .max(SHELF_LIST_MIN_HEIGHT)
+                .min(avail - picker_gap - SPINE_MIN_HEIGHT_WITH_PICKER);
+            let spine_cap = (avail - picker_gap - list_budget).max(SPINE_MIN_HEIGHT_WITH_PICKER);
+            egui::ScrollArea::vertical()
+                .id_salt("outline-spine-with-picker")
+                .max_height(spine_cap)
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    draw_spine(ui, &mut drawn);
+                });
+            ui.add_space(picker_gap);
+            let picker_viewport = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+            doc.shelf_list_viewport = Some(picker_viewport);
+            doc.shelf_list_needs_card = false;
+            let shown = egui::ScrollArea::vertical()
+                .id_salt("outline-shelf-list")
+                .auto_shrink([false, false])
+                .show(ui, |ui| active_list.show(ui, cx.mode))
+                .inner;
+            drawn.extend(list_records(&shown));
+            list_reports = shown.reports;
+        } else {
+            doc.shelf_list_viewport = None;
+            doc.shelf_list_needs_card = list.is_some();
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    draw_spine(ui, &mut drawn);
+                });
+        }
         doc.model.column_list = list;
-        doc.outline_chips = outline_chips;
         if !list_reports.is_empty() {
             doc.model.list_reports.extend(list_reports);
             cx.request_repaint();
         }
         doc.spine_drawn = drawn;
         doc.spine_curves = curves;
+        if row_clicked {
+            doc.spine_pick_took_on_click = false;
+        }
         if ask.is_some() {
             doc.spine_ask = ask;
+            cx.request_repaint();
+        }
+        if let Some(step) = edit_asked {
+            doc.ask_edit_step(&step);
             cx.request_repaint();
         }
         if pick_clicked.is_some() {
@@ -359,24 +510,17 @@ impl Item<ProtocolDoc> for OutlinePane {
         if let Some(id) = clicked {
             doc.model.select_id(id);
         }
-        if let Some(column) = column.filter(|column| doc.model.holds_column(column)) {
-            doc.model.pick_column(&column);
-            cx.request_repaint();
-        }
-        // A click on a chip does what `z` and its channel do, on the chip's
-        // row: the row is picked, which puts the Outline's cursor on it, and
-        // the verb is dispatched as the chord dispatches it.
-        if let Some((column, verb)) = put {
-            doc.model.pick_column(&column);
-            doc.model.dispatch(verb, None);
-            cx.request_repaint();
-        }
         if let Some(pick) = pick {
             doc.canvas_pick = Some(pick);
             cx.request_repaint();
         }
         if graph_picked {
             doc.graph_pick = true;
+            cx.request_repaint();
+        }
+        doc.new_chart_chip = new_chart_chip;
+        if new_chart_picked {
+            doc.new_chart_pick = true;
             cx.request_repaint();
         }
         if let Some(family) = fold_family {
@@ -455,6 +599,19 @@ pub fn places_ui(ui: &mut egui::Ui, places: &[PlaceTab]) -> (Vec<PlaceDrawn>, Op
 /// scroll in their own area: a third, so the spine keeps the rest.
 pub const PLACES_MAX_SHARE: f32 = 1.0 / 3.0;
 
+/// Target minimum visible height reserved for the active shelf picker in the
+/// left rail so its heading, tab strip, query line, clickable rows, and key
+/// hints stay visible beneath a multi-step spine without scrolling.
+pub const SHELF_LIST_MIN_HEIGHT: f32 = 240.0;
+
+/// Hard visibility floor below which the left rail cannot host the active
+/// shelf picker alongside the spine, falling back to the floating shelf card.
+pub const SHELF_LIST_FALLBACK_FLOOR: f32 = 160.0;
+
+/// Minimum vertical height kept for the spine above an open shelf picker so
+/// the top rows stay visible and scrollable.
+const SPINE_MIN_HEIGHT_WITH_PICKER: f32 = 72.0;
+
 /// Where an open place was drawn, as a test reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlaceDrawn {
@@ -488,6 +645,13 @@ pub struct SpineListDrawn {
     pub fold_clicked: Option<usize>,
     /// The head row's chip was clicked.
     pub graph_picked: bool,
+    /// The index, into the `Spine::rows` passed in, of the step row whose
+    /// menu's **Edit step** was chosen.
+    pub edit_asked: Option<usize>,
+    /// Where the head row's New chart chip was drawn, when it was.
+    pub new_chart_chip: Option<egui::Rect>,
+    /// The head row's New chart chip was clicked.
+    pub new_chart_picked: bool,
 }
 
 /// How one spine list is dressed: its caption and chip, and which rows carry
@@ -498,6 +662,9 @@ pub struct SpineListStyle<'a> {
     /// The head row's on-canvas bar.
     pub holds_graph: bool,
     pub chip_live: bool,
+    /// What hovering the head row's New chart chip says, when the chip is
+    /// drawn: only where `new-chart` can act.
+    pub new_chart: Option<&'a str>,
     /// The on-canvas bar, per row.
     pub shows: &'a dyn Fn(&SpineRow) -> bool,
     /// Which rows are controls: a click on one is answered, and a click on
@@ -512,10 +679,19 @@ pub struct SpineListStyle<'a> {
     /// disabled. Elsewhere a folded family's row draws its member count alone,
     /// with no control, and an unfolded family's first member draws neither.
     pub folds: bool,
+    /// Which step rows carry a menu with **Edit step**: a saved operator step's
+    /// row on the document's own spine. None elsewhere.
+    pub edits_step: &'a dyn Fn(&SpineRow) -> bool,
+    /// Why **Edit step** is unavailable, which the menu draws it disabled
+    /// with, or `None` where it is available.
+    pub edit_refusal: Option<&'a str>,
 }
 
 /// The rule the outline pane uses for which spine rows are controls: an asset
-/// or a view row answers a click, and a step or a caption is a readout.
+/// or a view row answers a click, and a step or a caption is a readout. The
+/// outline pane's own spine also makes a control of each step row whose step
+/// makes a node ([`steps_that_make_a_node`]), whose click selects that node so
+/// its SQL can be read.
 pub(crate) fn default_senses_click(row: &SpineRow) -> bool {
     matches!(row.role, SpineRole::Asset | SpineRole::View)
 }
@@ -553,6 +729,7 @@ pub(crate) fn spine_list_ui(
     let mut rows: Vec<SpineRowDrawn> = Vec::with_capacity(spine.rows.len() + 1);
     let mut clicked = None;
     let mut fold_clicked = None;
+    let mut edit_asked = None;
     // Every row's gutter is one width: as many lanes as the widest row uses.
     let step_lanes = spine
         .rows
@@ -578,6 +755,9 @@ pub(crate) fn spine_list_ui(
     let (record, graph_picked) =
         spine_head_row(ui, style.caption, style.holds_graph, style.chip_live, mode);
     rows.push(record);
+    let (new_chart_chip, new_chart_picked) = style
+        .new_chart
+        .map_or((None, false), |hint| new_chart_row(ui, hint, mode));
     let first = rows.len();
     for (i, row) in spine.rows.iter().enumerate() {
         if row.role == SpineRole::Unjoined {
@@ -586,17 +766,25 @@ pub(crate) fn spine_list_ui(
             rows.push(record);
             continue;
         }
+        if row.role == SpineRole::Pending {
+            rows.push(pending_spine_row(ui, row, gutter, mode));
+            continue;
+        }
         let (record, clicks) = spine_row(
             ui,
             row,
             (style.shows)(row),
             ((style.senses_click)(row), (style.muted)(row), style.folds),
             (gutter, step_lanes, timed),
+            ((style.edits_step)(row)).then_some(style.edit_refusal),
             mode,
         );
         rows.push(record);
         if clicks.row {
             clicked = Some(i);
+        }
+        if clicks.edit {
+            edit_asked = Some(i);
         }
         if clicks.fold {
             fold_clicked = Some(i);
@@ -616,6 +804,9 @@ pub(crate) fn spine_list_ui(
         clicked,
         fold_clicked,
         graph_picked,
+        edit_asked,
+        new_chart_chip,
+        new_chart_picked,
     }
 }
 
@@ -849,8 +1040,56 @@ fn spine_head_row(
     )
 }
 
+/// The **New chart row** under the spine's head: one `+ new chart` chip at
+/// the leading edge, drawn while `new-chart` can act on the table or view in
+/// focus, taking the verb ⌥⌘N takes. `hint` is what hovering it says.
+///
+/// # Why a row of its own
+///
+/// The chip acts on the focus, which the spine's bar marks, and not on any
+/// one row, so it sits with the head, the one row that addresses no single
+/// member. It is not on the head row itself because the head's caption and
+/// graph chip fill it at the rail's default width, and the caption's step
+/// count would be cut to make room.
+///
+/// Returns where the chip was drawn and whether it was clicked.
+fn new_chart_row(ui: &mut egui::Ui, hint: &str, mode: Mode) -> (Option<egui::Rect>, bool) {
+    let b = control::binding(spacing::ROW_DENSE);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), b.row),
+        egui::Sense::hover(),
+    );
+    let font = caption_font();
+    let width = chrome::chip_width(ui, NEW_CHART_CHIP, font.clone());
+    let chip = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left() + spacing::SPACE_4,
+            rect.center().y - control::HEIGHT_XS / 2.0,
+        ),
+        egui::vec2(width, control::HEIGHT_XS),
+    );
+    if chip.right() > rect.right() - spacing::SPACE_4 || !ui.clip_rect().contains_rect(chip) {
+        return (None, false);
+    }
+    let response = chrome::chip(
+        ui,
+        chip,
+        NEW_CHART_CHIP,
+        font,
+        false,
+        egui::Sense::click(),
+        mode,
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .on_hover_text(hint);
+    (Some(chip), response.clicked())
+}
+
 /// The word on the chip in the spine's head.
 const GRAPH_CHIP: &str = "graph";
+
+/// The words on the spine head's New chart chip.
+pub const NEW_CHART_CHIP: &str = "+ new chart";
 
 /// What hovering the graph chip says. One sentence for both of the chip's
 /// states, because the same box puts the graph on the canvas and puts back
@@ -904,6 +1143,7 @@ fn spine_row(
     on_canvas: bool,
     (senses_click, muted, folds): (bool, bool, bool),
     (gutter, lanes, timed): (f32, u8, bool),
+    edit_menu: Option<Option<&str>>,
     mode: Mode,
 ) -> (SpineRowDrawn, SpineRowClicks) {
     use meridian_egui::{Fold, Gutter, StepEntry, StepRow, Timeline};
@@ -989,6 +1229,31 @@ fn spine_row(
         .inner;
     let rect = drawn.response.rect;
     let (fold_rect, name_rect) = (drawn.fold_rect, drawn.name_rect);
+    // A saved operator step's row opens a menu on a secondary click, whether
+    // or not the row is a control: a step that writes nothing makes no node,
+    // so this menu is the one way to its form. An inert row's own response
+    // takes the click sense, so one widget holds both the menu and its marks'
+    // words below (`an_unknown_operator_is_refused_calmly` hovers such a row).
+    let response = if edit_menu.is_some() && !drawn.response.sense.senses_click() {
+        drawn.response.interact(egui::Sense::click())
+    } else {
+        drawn.response.clone()
+    };
+    let mut edit = false;
+    if let Some(refusal) = edit_menu {
+        response.context_menu(|ui| {
+            if ui
+                .add_enabled(refusal.is_none(), egui::Button::new(super::EDIT_STEP))
+                .clicked()
+            {
+                edit = true;
+                ui.close();
+            }
+            if let Some(refusal) = refusal {
+                ui.label(refusal);
+            }
+        });
+    }
     let (timeline_kept, output_kept) = (drawn.timeline_kept, drawn.output_kept);
 
     let flag = if row.marks.is_empty() {
@@ -997,10 +1262,10 @@ fn spine_row(
         // The words are on hover over the whole row, whether or not the row
         // had room for the flag, and on a row a pick has disabled as well.
         let words = row.marks.join("\n\n");
-        if drawn.response.enabled() {
-            drawn.response.clone().on_hover_text(words);
+        if response.enabled() {
+            response.clone().on_hover_text(words);
         } else {
-            drawn.response.clone().on_disabled_hover_text(words);
+            response.clone().on_disabled_hover_text(words);
         }
         let room_right = name_room_right(ui, rect, output.filter(|_| output_kept), timeline_kept);
         step_row_flag(ui, rect, name_rect, room_right, mode)
@@ -1040,6 +1305,7 @@ fn spine_row(
         SpineRowClicks {
             row: drawn.clicked,
             fold: drawn.fold_clicked,
+            edit,
         },
     )
 }
@@ -1092,6 +1358,8 @@ struct SpineRowClicks {
     row: bool,
     /// Its fold control.
     fold: bool,
+    /// **Edit step** on its menu.
+    edit: bool,
 }
 
 /// The step mark a step's [`SpineState`] draws, one to one.
@@ -1110,16 +1378,23 @@ pub fn spine_state_mark(state: SpineState) -> meridian_egui::StepMark {
 /// Draw the thin column of step marks (`meridian_egui::step_mark`) for the
 /// step rows in `spine` (`thin_shows_one_mark_per_step_with_the_focused_one_marked`),
 /// inside a vertical scroll area so tall Protocols scroll within the rail.
+///
+/// Failed-rows quarantine steps (`<table>__failed` with `row_count > 0`) draw
+/// as a warning-ink diamond mark, and an unrecorded grid-footer `pending`
+/// draft step draws as a dashed hollow accent circle connected by a dashed edge
+/// beneath its parent table's step.
 /// Returns the drawn marks and the index in `spine.rows` of any clicked step.
 pub fn spine_thin_ui(
     ui: &mut egui::Ui,
     spine: &Spine,
     focused_row: Option<usize>,
+    pending: &[crate::spine::PendingSpineStep],
     mode: Mode,
 ) -> (Vec<ThinMarkDrawn>, Option<usize>) {
-    let _ = mode;
     let mut drawn = Vec::new();
     let mut clicked = None;
+    let mut pending_drawn = vec![false; pending.len()];
+    let mut last_rect: Option<egui::Rect> = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -1129,34 +1404,433 @@ pub fn spine_thin_ui(
                 if !matches!(row.role, SpineRole::Step | SpineRole::Model) {
                     continue;
                 }
+                let asset_row = first_step_asset(spine, idx);
+                let quarantine = asset_row.and_then(|asset| {
+                    let rows = asset.row_count.filter(|&n| n > 0)?;
+                    asset
+                        .label
+                        .ends_with("__failed")
+                        .then(|| crate::spine::QuarantineBadgeInfo {
+                            table_name: asset.label.clone(),
+                            failed_rows: rows,
+                        })
+                });
                 let mark = row
                     .state
                     .map_or_else(|| marker_mark(row.marker), spine_state_mark);
+                let state_word = meridian_design::marks::word(mark);
                 let focused = focused_row == Some(idx);
-                let resp = ui
-                    .horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(spacing::SPACE_2);
-                        meridian_egui::step_mark(ui, mark, focused)
-                    })
-                    .inner;
-                let hover = format!("{} ({})", row.shown(), meridian_design::marks::word(mark));
-                let resp = resp.on_hover_text(hover);
+                let (resp, kind, shown, tooltip) = if row.marker == SpineMarker::Unrecorded {
+                    let tip = format!(
+                        "Pending: {} \u{b7} Press \u{2318}S to save step",
+                        row.shown()
+                    );
+                    let resp = draw_thin_pending_cell(ui, last_rect, focused, true, mode)
+                        .on_hover_text(tip.clone());
+                    (resp, ThinMarkKind::Pending, row.shown().to_string(), tip)
+                } else {
+                    match quarantine {
+                        // Draw the warning diamond only when the step itself is Ok, so a
+                        // stale, failed, running, or unrun quarantine step always keeps its
+                        // real run-state mark visible in the Thin column.
+                        Some(q) if mark == meridian_egui::StepMark::Ok => {
+                            let tip = format!("{} ({state_word})", q.thin_tooltip());
+                            let resp = ui
+                                .horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.add_space(spacing::SPACE_2);
+                                    thin_quarantine_diamond(ui, focused, mode)
+                                })
+                                .inner
+                                .on_hover_text(tip.clone());
+                            (resp, ThinMarkKind::Quarantine, q.table_name, tip)
+                        }
+                        Some(q) => {
+                            let tip = format!("{} ({state_word})", q.thin_tooltip());
+                            let resp = ui
+                                .horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.add_space(spacing::SPACE_2);
+                                    meridian_egui::step_mark(ui, mark, focused)
+                                })
+                                .inner
+                                .on_hover_text(tip.clone());
+                            (resp, ThinMarkKind::Step, q.table_name, tip)
+                        }
+                        None => {
+                            let tip = match asset_row {
+                                Some(asset) if asset.output.is_some() => format!(
+                                    "{} \u{b7} {} \u{b7} {} ({state_word})",
+                                    row.shown(),
+                                    asset.shown(),
+                                    asset.output.as_deref().unwrap_or_default()
+                                ),
+                                _ => format!("{} ({state_word})", row.shown()),
+                            };
+                            let resp = ui
+                                .horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.add_space(spacing::SPACE_2);
+                                    meridian_egui::step_mark(ui, mark, focused)
+                                })
+                                .inner
+                                .on_hover_text(tip.clone());
+                            (resp, ThinMarkKind::Step, row.shown().to_string(), tip)
+                        }
+                    }
+                };
                 if resp.clicked() {
                     clicked = Some(idx);
                 }
                 let visible = ui.clip_rect().intersects(resp.rect);
+                last_rect = Some(resp.rect);
                 drawn.push(ThinMarkDrawn {
                     step: row.label.clone(),
-                    shown: row.shown().to_string(),
+                    shown,
                     mark,
+                    kind,
+                    tooltip,
                     focused,
                     rect: resp.rect,
                     visible,
+                    clickable: true,
                 });
+
+                for (p_idx, p) in pending.iter().enumerate() {
+                    if !pending_drawn[p_idx]
+                        && asset_row.is_some_and(|a| a.label.eq_ignore_ascii_case(&p.parent_table))
+                    {
+                        let mark_drawn = draw_thin_pending_mark(ui, last_rect, p, mode);
+                        last_rect = Some(mark_drawn.rect);
+                        drawn.push(mark_drawn);
+                        pending_drawn[p_idx] = true;
+                    }
+                }
+            }
+            for (p_idx, p) in pending.iter().enumerate() {
+                if !pending_drawn[p_idx] {
+                    let mark_drawn = draw_thin_pending_mark(ui, last_rect, p, mode);
+                    last_rect = Some(mark_drawn.rect);
+                    drawn.push(mark_drawn);
+                }
             }
         });
     (drawn, clicked)
+}
+
+/// First asset row listed under step `step_idx` before the next step or model row.
+fn first_step_asset(spine: &Spine, step_idx: usize) -> Option<&SpineRow> {
+    for row in spine.rows.iter().skip(step_idx + 1) {
+        if matches!(row.role, SpineRole::Step | SpineRole::Model) {
+            break;
+        }
+        if row.role == SpineRole::Asset {
+            return Some(row);
+        }
+    }
+    None
+}
+
+/// Paint a dashed vertical connector between two `y` coordinates along `x`.
+fn paint_dashed_vertical(
+    painter: &egui::Painter,
+    x: f32,
+    y_start: f32,
+    y_end: f32,
+    stroke: egui::Stroke,
+) {
+    if y_end <= y_start {
+        return;
+    }
+    let dash = 2.0;
+    let gap = 2.0;
+    let mut y = y_start;
+    while y < y_end {
+        let next = (y + dash).min(y_end);
+        painter.line_segment([egui::pos2(x, y), egui::pos2(x, next)], stroke);
+        y += dash + gap;
+    }
+}
+
+/// Paint a dashed hollow circle centred at `centre` with radius `r`.
+fn paint_dashed_circle(painter: &egui::Painter, centre: egui::Pos2, r: f32, stroke: egui::Stroke) {
+    const DASHES: usize = 6;
+    const SUB_STEPS: usize = 3;
+    let step_angle = std::f32::consts::TAU / DASHES as f32;
+    let dash_arc = step_angle * 0.56;
+    for i in 0..DASHES {
+        let start = -std::f32::consts::FRAC_PI_2 + i as f32 * step_angle;
+        let pts: Vec<egui::Pos2> = (0..=SUB_STEPS)
+            .map(|s| {
+                let a = start + dash_arc * (s as f32 / SUB_STEPS as f32);
+                centre + egui::vec2(a.cos() * r, a.sin() * r)
+            })
+            .collect();
+        painter.add(egui::Shape::line(pts, stroke));
+    }
+}
+
+/// Paint the warning-ink outlined diamond mark (hollow diamond outline with a
+/// centre dot) for an `ok` failed-rows quarantine table in
+/// [`crate::spine::SpineWidth::Thin`], matching [`meridian_egui::step_mark`]'s
+/// cell size while staying distinct in shape from [`meridian_egui::StepMark::Failed`]'s
+/// solid filled diamond.
+fn thin_quarantine_diamond(ui: &mut egui::Ui, focused: bool, mode: Mode) -> egui::Response {
+    use meridian_egui::MeridianUi;
+    let t = ui.tokens();
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::splat(t.step_mark_cell), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let sem = semantic(mode.is_dark());
+        let painter = ui.painter();
+        if focused {
+            painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.selected_background));
+            painter.rect_filled(row_bar(rect), 0.0, chrome::colour(sem.rows.cursor_bar));
+        } else if response.hovered() {
+            painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+        }
+        let warn_ink = chrome::colour(sem.marks.stale);
+        let d = t.step_mark_diamond_reach;
+        let c = rect.center();
+        let points = vec![
+            c - egui::vec2(0.0, d),
+            c + egui::vec2(d, 0.0),
+            c + egui::vec2(0.0, d),
+            c - egui::vec2(d, 0.0),
+        ];
+        painter.add(egui::Shape::closed_line(
+            points,
+            egui::Stroke::new(t.step_mark_stroke, warn_ink),
+        ));
+        painter.circle_filled(c, t.step_mark_dot_radius, warn_ink);
+    }
+    response
+}
+
+/// Paint the dashed pending draft mark cell (with optional click sense and
+/// focus treatment) and its dashed connector beneath the preceding mark in
+/// [`crate::spine::SpineWidth::Thin`].
+fn draw_thin_pending_cell(
+    ui: &mut egui::Ui,
+    prev_rect: Option<egui::Rect>,
+    focused: bool,
+    clickable: bool,
+    mode: Mode,
+) -> egui::Response {
+    use meridian_egui::MeridianUi;
+    let t = ui.tokens();
+    let sense = if clickable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(spacing::SPACE_2);
+        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(t.step_mark_cell), sense);
+        if ui.is_rect_visible(rect) {
+            let sem = semantic(mode.is_dark());
+            let painter = ui.painter();
+            if focused {
+                painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.selected_background));
+                painter.rect_filled(row_bar(rect), 0.0, chrome::colour(sem.rows.cursor_bar));
+            } else if response.hovered() {
+                painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+            }
+            let accent = chrome::colour(sem.borders.focus);
+            let r = t.step_mark / 2.0;
+            let centre = rect.center();
+            let connector_top =
+                prev_rect.map_or(rect.top(), |prev| prev.center().y + r + t.step_mark_stroke);
+            let connector_bottom = centre.y - r - t.step_mark_stroke;
+            paint_dashed_vertical(
+                painter,
+                centre.x,
+                connector_top,
+                connector_bottom,
+                egui::Stroke::new(1.25, accent),
+            );
+            paint_dashed_circle(
+                painter,
+                centre,
+                r,
+                egui::Stroke::new(t.step_mark_stroke, accent),
+            );
+        }
+        response
+    })
+    .inner
+}
+
+/// Paint the dashed pending draft mark and its dashed connector beneath the
+/// preceding mark in [`crate::spine::SpineWidth::Thin`].
+fn draw_thin_pending_mark(
+    ui: &mut egui::Ui,
+    prev_rect: Option<egui::Rect>,
+    pending: &crate::spine::PendingSpineStep,
+    mode: Mode,
+) -> ThinMarkDrawn {
+    let tip = pending.tooltip();
+    let resp = draw_thin_pending_cell(ui, prev_rect, false, false, mode).on_hover_text(tip.clone());
+    let visible = ui.clip_rect().intersects(resp.rect);
+    ThinMarkDrawn {
+        step: "pending".to_string(),
+        shown: pending.summary.clone(),
+        mark: meridian_egui::StepMark::NotRun,
+        kind: ThinMarkKind::Pending,
+        tooltip: tip,
+        focused: false,
+        rect: resp.rect,
+        visible,
+        clickable: false,
+    }
+}
+
+/// Paint a [`SpineRole::Pending`] draft row inside [`spine_list_ui`] (`SpineWidth::List`).
+fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, gutter: f32, mode: Mode) -> SpineRowDrawn {
+    use meridian_egui::MeridianUi;
+    let sem = semantic(mode.is_dark());
+    let b = control::binding(spacing::ROW_DENSE);
+    let t = ui.tokens();
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), b.row),
+        egui::Sense::hover(),
+    );
+    let tooltip = row.marks.join("\n");
+    if !tooltip.is_empty() {
+        response.clone().on_hover_text(tooltip);
+    }
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+    }
+    let accent = chrome::colour(sem.borders.focus);
+    let through_stroke = egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle));
+    for &lane in &row.lanes.through {
+        let x =
+            rect.left() + b.pad_x + gutter + f32::from(lane) * t.gutter_lane + t.step_mark / 2.0;
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            through_stroke,
+        );
+    }
+    let lane_idx = f32::from(row.lanes.node.unwrap_or(0));
+    let mark_x = rect.left() + b.pad_x + gutter + lane_idx * t.gutter_lane + t.step_mark / 2.0;
+    let mark_y = rect.center().y;
+    let r = t.step_mark / 2.0;
+    let node_continues = row
+        .lanes
+        .node
+        .is_some_and(|lane| row.lanes.through.contains(&lane));
+    if !node_continues {
+        paint_dashed_vertical(
+            painter,
+            mark_x,
+            rect.top(),
+            mark_y - r - t.step_mark_stroke,
+            egui::Stroke::new(1.25, accent),
+        );
+    }
+    let circle_fill = if response.hovered() {
+        sem.rows.hover_background
+    } else {
+        sem.surfaces.sidebar
+    };
+    painter.circle_filled(egui::pos2(mark_x, mark_y), r, chrome::colour(circle_fill));
+    paint_dashed_circle(
+        painter,
+        egui::pos2(mark_x, mark_y),
+        r,
+        egui::Stroke::new(t.step_mark_stroke, accent),
+    );
+    let text_left = mark_x + r + spacing::SPACE_3;
+    let content = egui::Rect::from_min_max(
+        egui::pos2(text_left, rect.top()),
+        egui::pos2(rect.right() - b.pad_x, rect.bottom()),
+    );
+    let trailing = row.output.as_deref().unwrap_or("unsaved");
+    let ends = text_ink::row_ends(
+        painter,
+        content,
+        &text_ink::TwoEndedRow {
+            leading: row.shown(),
+            trailing,
+            font: ui_font(),
+            gap: spacing::SPACE_3,
+            leading_ink: chrome::colour(sem.text.secondary),
+            trailing_ink: accent,
+        },
+    );
+    SpineRowDrawn {
+        label: row.label.clone(),
+        kind: trailing.to_string(),
+        depth: row.depth,
+        marker: SpineMarker::Unrecorded,
+        mark: Some(meridian_egui::StepMark::NotRun),
+        duration: None,
+        fold_rect: None,
+        flag: None,
+        role: SpineRole::Pending,
+        rect,
+        name_rect: ends.leading,
+        kind_rect: Some(ends.trailing),
+        rug: None,
+        on_canvas: None,
+        washed: false,
+        chip: None,
+        control: false,
+        struck: false,
+        muted: false,
+    }
+}
+
+/// Paint a compact pending draft strip beneath the rail DAG in [`crate::spine::SpineWidth::Graph`].
+fn draw_graph_pending_strip(
+    ui: &mut egui::Ui,
+    pending: &crate::spine::PendingSpineStep,
+    mode: Mode,
+) -> (egui::Rect, String) {
+    use meridian_egui::MeridianUi;
+    let sem = semantic(mode.is_dark());
+    let b = control::binding(spacing::ROW_DENSE);
+    let t = ui.tokens();
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), b.row),
+        egui::Sense::hover(),
+    );
+    let _ = response.on_hover_text(pending.tooltip());
+    let painter = ui.painter();
+    let accent = chrome::colour(sem.borders.focus);
+    painter.line_segment(
+        [rect.left_top(), rect.right_top()],
+        egui::Stroke::new(1.0, chrome::colour(sem.borders.divider)),
+    );
+    let r = t.step_mark / 2.0;
+    let mark_x = rect.left() + b.pad_x + r;
+    let mark_y = rect.center().y;
+    paint_dashed_circle(
+        painter,
+        egui::pos2(mark_x, mark_y),
+        r,
+        egui::Stroke::new(t.step_mark_stroke, accent),
+    );
+    let content = egui::Rect::from_min_max(
+        egui::pos2(mark_x + r + spacing::SPACE_3, rect.top()),
+        egui::pos2(rect.right() - b.pad_x, rect.bottom()),
+    );
+    let _ = text_ink::row_ends(
+        painter,
+        content,
+        &text_ink::TwoEndedRow {
+            leading: &pending.summary,
+            trailing: "\u{2318}S",
+            font: ui_font(),
+            gap: spacing::SPACE_2,
+            leading_ink: chrome::colour(sem.text.secondary),
+            trailing_ink: accent,
+        },
+    );
+    (rect, pending.summary.clone())
 }
 
 /// The asset id a click on step row `step_idx` focuses: the first asset row
@@ -1168,12 +1842,19 @@ pub(super) fn step_target_asset(
     graph: &AssetGraph,
 ) -> Option<AssetId> {
     let step = spine.rows.get(step_idx)?;
+    // Only a node the step makes: an asset row under a step that makes nothing can be the
+    // next step's input, such as a file it reads.
+    let made = |id: &AssetId| {
+        graph.nodes.get(id).is_some_and(|n| {
+            n.kind != AssetKind::Source && n.step.as_deref() == Some(step.label.as_str())
+        })
+    };
     for row in spine.rows.iter().skip(step_idx + 1) {
         if matches!(row.role, SpineRole::Step | SpineRole::Model) {
             break;
         }
         if row.role == SpineRole::Asset {
-            if let Some(id) = row.id.as_ref() {
+            if let Some(id) = row.id.as_ref().filter(|id| made(id)) {
                 return Some(id.clone());
             }
         }
@@ -1181,10 +1862,19 @@ pub(super) fn step_target_asset(
     graph
         .nodes
         .iter()
-        .find(|(_, n)| {
-            n.kind != AssetKind::Source && n.step.as_deref() == Some(step.label.as_str())
-        })
+        .find(|(id, _)| made(id))
         .map(|(id, _)| id.clone())
+}
+
+/// The names of the steps in `graph` that make a node that is not a source: the step rows
+/// a click on selects something, and so the step rows the spine draws as controls.
+pub(super) fn steps_that_make_a_node(graph: &AssetGraph) -> std::collections::BTreeSet<String> {
+    graph
+        .nodes
+        .values()
+        .filter(|n| n.kind != AssetKind::Source)
+        .filter_map(|n| n.step.clone())
+        .collect()
 }
 
 /// The model table opened by clicking step row `step_idx` in an overridden
@@ -1270,197 +1960,6 @@ fn name_room_right(
         right -= width + gap;
     }
     right
-}
-
-/// One outline row: status dot, label, kind — and, when it is the selection,
-/// the cursor fill and the bar in the focus ink.
-///
-/// The row rect is allocated *before* anything is painted into it, which is
-/// what lets the fill sit under the content rather than beside it. The version
-/// this replaces used `Ui::selectable_label`, whose wash is the framework's,
-/// and then swapped the label ink on top of it — two signals for one state, one
-/// of them not from the token layer at all.
-///
-/// A **column** row (`depth` 1) differs in three ways, each of them a fact
-/// about the row rather than a decoration: it is indented one rung, it draws no
-/// status dot because it has no producing step of its own, and its right edge
-/// carries [`OutlineRow::note`] — the leaf of its type — where an asset row
-/// carries its kind.
-///
-/// **Under the pointer, a column's row gives up its type for the column
-/// verbs** where `verbs` allows them: three chips, x, y and c, that put the
-/// column on that channel of the hero's shelf ([`column_verb_chips`]). The
-/// name is then fitted to the room the chips leave, as a list row's name is
-/// fitted to the room its rug leaves.
-fn outline_row(
-    ui: &mut egui::Ui,
-    row: &OutlineRow,
-    verbs: bool,
-    mode: Mode,
-) -> (SpineRowDrawn, egui::Response, Vec<OutlineChipDrawn>) {
-    let sem = semantic(mode.is_dark());
-    let b = control::binding(spacing::ROW_DENSE);
-    let sense = egui::Sense::click();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), b.row), sense);
-    let painter = ui.painter().clone();
-    paint_row_marks(
-        &painter,
-        rect,
-        RowMarks {
-            picked: row.selected,
-            hovered: response.hovered(),
-            on_canvas: false,
-        },
-        mode,
-    );
-    let dot = b.icon / 4.0;
-    let mut x = rect.left() + b.pad_x + f32::from(row.depth) * spacing::SPACE_4;
-    if row.depth == 0 {
-        painter.circle_filled(
-            egui::pos2(x + dot, rect.center().y),
-            dot,
-            status_colour(row.status, mode),
-        );
-    }
-    x += b.icon + spacing::ICON_LABEL_GAP;
-    let content = egui::Rect::from_min_max(
-        egui::pos2(x, rect.top()),
-        egui::pos2(rect.right() - b.pad_x, rect.bottom()),
-    );
-    // The trailing end's own ui, made on every row whether it draws the chips
-    // or not: a child takes one of its parent's automatic ids, so a row that
-    // made one only under the pointer would move the ids of every row after it
-    // and lose their pointer state for a frame. It is a little taller than the
-    // row so the chips are centred on the row's line: the design system's key
-    // chip is a point taller than a dense row, and a ui no taller than the row
-    // would hang it from the row's top instead.
-    let mut trail = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(content.expand2(egui::vec2(0.0, spacing::SPACE_2)))
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    let chips = if verbs && row.depth > 0 && ui.rect_contains_pointer(rect) {
-        column_verb_chips(&mut trail, &row.label)
-    } else {
-        Vec::new()
-    };
-    let primary = chrome::colour(sem.text.primary);
-    let right = row.note.as_deref().unwrap_or_else(|| kind_label(row.kind));
-    let (name_rect, kind, kind_rect) = match chips.iter().map(|c| c.rect.left()).reduce(f32::min) {
-        Some(left) => {
-            let room = left - spacing::SPACE_3 - content.left();
-            let galley = text_ink::fit(&painter, &row.label, ui_font(), room, primary);
-            let at = egui::Rect::from_min_size(
-                egui::pos2(content.left(), content.center().y - galley.size().y / 2.0),
-                galley.size(),
-            );
-            painter.galley(at.min, galley, primary);
-            (at, String::new(), None)
-        }
-        None => {
-            // The type is laid out first and the name fitted to what is left —
-            // the shape [`spine_row`] above already uses, and the shape this
-            // row did not. It budgeted characters at both ends
-            // (`truncate(.., 26)` and `truncate(.., 20)`) and drew them at
-            // opposite anchors, so `updated` and `TIMESTAMP WITH TIME ZONE`
-            // arrived on top of one another in a rail this width:
-            // `no_two_texts_are_drawn_into_one_place` measured 18 points of
-            // shared ink. A character budget is a guess at a width, and twenty
-            // characters of that type name is wider than the room this rail
-            // leaves.
-            let ends = text_ink::row_ends(
-                &painter,
-                content,
-                &text_ink::TwoEndedRow {
-                    leading: &row.label,
-                    trailing: right,
-                    font: ui_font(),
-                    gap: spacing::SPACE_3,
-                    leading_ink: primary,
-                    trailing_ink: chrome::colour(sem.text.muted),
-                },
-            );
-            (ends.leading, right.to_string(), Some(ends.trailing))
-        }
-    };
-    (
-        SpineRowDrawn {
-            label: row.label.clone(),
-            kind,
-            depth: row.depth,
-            marker: if row.depth == 0 {
-                SpineMarker::Filled
-            } else {
-                SpineMarker::None
-            },
-            mark: None,
-            duration: None,
-            fold_rect: None,
-            flag: None,
-            role: SpineRole::Column,
-            rect,
-            name_rect,
-            kind_rect,
-            rug: None,
-            on_canvas: None,
-            washed: row.selected,
-            chip: None,
-            control: sense.senses_click(),
-            struck: false,
-            muted: false,
-        },
-        response,
-        chips,
-    )
-}
-
-/// [`PUT_COLUMN_VERBS`] with the keys the registry binds each to, in the
-/// order the chips read: x, y, colour. Read once, off the registry, so a key
-/// moved there moves on the chip and in its tooltip.
-fn put_column_bindings() -> &'static [(ShelfChannel, &'static str, &'static str)] {
-    static BINDINGS: std::sync::OnceLock<Vec<(ShelfChannel, &'static str, &'static str)>> =
-        std::sync::OnceLock::new();
-    BINDINGS.get_or_init(|| {
-        let reg = brightfield_keys::registry::registry();
-        PUT_COLUMN_VERBS
-            .iter()
-            .filter_map(|(channel, verb)| {
-                let keys = reg.iter().find(|v| v.longname == *verb)?.primary_key()?;
-                Some((*channel, *verb, keys))
-            })
-            .collect()
-    })
-}
-
-/// **The column verbs on `column`'s row**: a key chip per channel, x, y and c,
-/// laid right to left from the row's trailing end in `ui` so they read x, y, c.
-///
-/// Each chip is the design system's [`meridian_egui::key_chip()`] with the
-/// channel's letter — the second key of its chord — and its tooltip the design
-/// system's action tooltip, naming the verb and its keys. A chip senses a
-/// click of its own over the chip's box; the row under it does not see that
-/// click.
-fn column_verb_chips(ui: &mut egui::Ui, column: &str) -> Vec<OutlineChipDrawn> {
-    let mut chips = Vec::new();
-    for (channel, verb, keys) in put_column_bindings().iter().rev() {
-        let letter = keys.rsplit(' ').next().unwrap_or(keys);
-        let chip = meridian_egui::key_chip(ui, letter);
-        let hovered = ui.rect_contains_pointer(chip.rect);
-        let id = egui::Id::new(("outline-column-verb", column, *verb));
-        let click = ui.interact(chip.rect, id, egui::Sense::click());
-        let click = meridian_egui::tooltip_for_action(click, verb, Some(keys));
-        chips.push(OutlineChipDrawn {
-            column: column.to_string(),
-            channel: *channel,
-            verb,
-            rect: chip.rect,
-            hovered,
-            clicked: click.clicked(),
-        });
-        ui.add_space(spacing::SPACE_2);
-    }
-    chips.reverse();
-    chips
 }
 
 /// What a row of the spine or the Outline is, as far as its paint goes.

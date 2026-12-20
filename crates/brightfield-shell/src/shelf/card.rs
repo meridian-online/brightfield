@@ -78,6 +78,20 @@ impl ColumnList {
     /// from included; a click on another cell is the band's, which opens that
     /// cell's list in its place.
     pub fn show_card(&mut self, ctx: &egui::Context, cell: egui::Rect, mode: Mode) -> CardDrawn {
+        self.show_card_with_dismiss(ctx, cell, mode, true)
+    }
+
+    /// [`Self::show_card`], with control over whether a primary click outside
+    /// the card on this frame backs out of the list. Pass `false` on the frame
+    /// the list was opened from another region (such as a chart's axis title)
+    /// so that opening click does not immediately dismiss the card.
+    pub fn show_card_with_dismiss(
+        &mut self,
+        ctx: &egui::Context,
+        cell: egui::Rect,
+        mode: Mode,
+        allow_outside_close: bool,
+    ) -> CardDrawn {
         let frame = floating_card_frame(mode);
         // The frame draws its rule on the card's top and foot outside the list's
         // height, so the list is given that much less.
@@ -101,12 +115,13 @@ impl ColumnList {
         let card = shown.inner;
         let mut list = card.inner;
         let rect = card.response.rect;
-        let outside = ctx.input(|i| {
-            i.pointer.primary_clicked()
-                && i.pointer
-                    .interact_pos()
-                    .is_some_and(|at| !rect.contains(at))
-        });
+        let outside = allow_outside_close
+            && ctx.input(|i| {
+                i.pointer.primary_clicked()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|at| !rect.contains(at))
+            });
         if outside {
             list.reports.push(ListReport::BackedOut);
         }

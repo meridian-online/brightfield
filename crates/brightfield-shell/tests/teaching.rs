@@ -19,8 +19,11 @@ use scenes::Window;
 /// without clicking any command that would already seed a teaching message.
 fn grid_cell_scene() -> Window {
     let mut win = scenes::data_file();
-    // Switch to Grid by keyboard so no pointer command is taught yet, then
-    // click a data cell to place the grid's cursor.
+    // Open the ribbon and ensure Grid view by keyboard so no pointer command is
+    // taught yet, then click a data cell to place the grid's cursor.
+    if win.app.ribbon().collapsed {
+        win.press("alt-r");
+    }
     win.press("cmd-alt-g");
     scenes::hold_keys(&mut win, BindingContext::Grid, "filter-rows-at-cursor");
     assert!(
@@ -166,6 +169,7 @@ fn a_command_with_no_key_teaches_nothing() {
     // (the chart is live), and its Workspace binding (`=`) does not fire while
     // `dispatch_context()` is `GridFocused`.
     let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
     scenes::hold_keys(&mut win, BindingContext::Grid, "filter-rows-at-cursor");
     assert_eq!(
         win.app.dispatch_context(),
@@ -231,6 +235,7 @@ fn the_next_mouse_use_replaces_the_message() {
 #[test]
 fn a_command_chosen_from_a_menu_teaches_its_key() {
     let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
     assert_eq!(
         win.app.dispatch_context(),
         brightfield_keys::DispatchContext::CanvasFocused
@@ -255,6 +260,7 @@ fn a_command_chosen_from_a_menu_teaches_its_key() {
 #[test]
 fn a_command_chosen_from_the_mark_menu_teaches_its_key() {
     let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
     win.app.set_menu_host(MenuHost::Mark);
     win.settle();
     let mark = win.app.mark_rect().expect("the title band drew the mark");

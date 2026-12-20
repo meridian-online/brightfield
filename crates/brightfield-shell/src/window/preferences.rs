@@ -101,6 +101,18 @@ impl MeridianApp {
         trusted_folders: &[PathBuf],
     ) {
         match action {
+            crate::preferences::PreferencesAction::SetAppearance(choice) => {
+                self.switch_appearance(ctx, choice);
+                if self.persist_appearance {
+                    if let Err(why) = crate::appearance::save(choice) {
+                        self.toasts.push(Toast::new(
+                            Severity::Warning,
+                            format!("Could not save appearance setting: {why}"),
+                        ));
+                    }
+                }
+                ctx.request_repaint();
+            }
             crate::preferences::PreferencesAction::Choose => {
                 self.preferences_pick_requested = true;
             }
@@ -147,6 +159,9 @@ impl MeridianApp {
             }
             crate::preferences::PreferencesAction::OpenDownloadedAssets => {
                 self.open_downloaded_assets(ctx);
+            }
+            crate::preferences::PreferencesAction::OpenCredentials => {
+                self.open_credentials(ctx);
             }
         }
     }
@@ -320,20 +335,54 @@ impl MeridianApp {
         });
     }
 
-    /// **Ask once whether to make Brightfield the default app**, at this window's first free
-    /// moment, where `from_the_app` says this launch can ask macOS and the Preferences file keeps
+    /// **Offer once to make Brightfield the default app**, after the explorer opens their first
+    /// file, where `from_the_app` says this launch can ask macOS and the Preferences file keeps
     /// no answer ([`crate::default_app::due`]). `main` passes whether macOS can be asked
     /// ([`crate::default_app::available`]), so a build run from the repo leaves the question for
-    /// the app's first launch.
+    /// the app's first launch, and cold launch itself stays modal-free.
     #[must_use]
     pub fn offering_default_app(mut self, from_the_app: bool) -> Self {
         if from_the_app && crate::default_app::due() {
-            self.default_app_question = DefaultAppQuestion::Due;
+            self.default_app_question = DefaultAppQuestion::AfterFirstFile;
         }
         self
     }
 
-    /// Put the default-app question up once the modal slot is free and no open is waiting, and
+    /// Record that the explorer has opened a file in this launch so a deferred default-app offer
+    /// can be presented once the modal slot is free and no folder-grant sheet is active.
+    pub(super) fn note_first_file_opened(&mut self) {
+        if self.default_app_question == DefaultAppQuestion::AfterFirstFile {
+            self.default_app_question = DefaultAppQuestion::Due;
+        }
+    }
+
+    /// Yield the default-app modal back to `Due` while a native folder-grant or Protocols-folder
+    /// sheet takes precedence, so the native sheet does not stack over the modal
+    /// (`default_app_modal_yields_when_a_folder_grant_sheet_opens_and_returns_after`).
+    pub(super) fn yield_default_app_for_folder_panel(&mut self) {
+        if matches!(self.overlay, Some(Overlay::DefaultApp)) {
+            self.overlay = None;
+        }
+        if self.default_app_question == DefaultAppQuestion::Shown {
+            self.default_app_question = DefaultAppQuestion::Due;
+        }
+    }
+
+    /// Whether an active or imminent onboarding prompt (folder-grant sheet, default-app modal, or
+    /// macOS's default-app confirmation prompts) should hold off the front-door usage telemetry
+    /// card so onboarding prompts never stack. A default-app offer waiting on the first file open
+    /// does not block cold launch's non-blocking front-door card.
+    pub(super) fn onboarding_prompt_blocks_telemetry_card(&self) -> bool {
+        self.folder_panel_active()
+            || matches!(
+                self.default_app_question,
+                DefaultAppQuestion::Due | DefaultAppQuestion::Shown
+            )
+            || self.default_app_asking.is_some()
+    }
+
+    /// Put the default-app question up once the first file has opened, the modal slot is free, no
+    /// folder-grant or Protocols-folder sheet is pending or active, and no open is waiting, and
     /// back up once another sheet that took its place before it was answered has closed.
     pub(super) fn raise_default_app_question(&mut self) {
         if self.default_app_question == DefaultAppQuestion::Shown
@@ -341,9 +390,14 @@ impl MeridianApp {
         {
             self.default_app_question = DefaultAppQuestion::Due;
         }
+        if self.folder_panel_active() {
+            self.yield_default_app_for_folder_panel();
+            return;
+        }
         if self.default_app_question == DefaultAppQuestion::Due
             && self.overlay.is_none()
             && self.pending_open.is_none()
+            && self.opening.is_none()
             && self.held_for_question.is_empty()
             && self.open_queue.has_launched()
         {
@@ -360,6 +414,7 @@ impl MeridianApp {
         if answer == crate::default_app::Answer::Accepted {
             self.ask_macos_for_default(ctx);
         }
+        ctx.request_repaint();
     }
 
     /// **Make Brightfield the default app for CSV, Parquet and DuckDB files**, as Preferences'
@@ -370,6 +425,7 @@ impl MeridianApp {
             self.settle_default_app_question(crate::default_app::Answer::Accepted);
         }
         self.ask_macos_for_default(ctx);
+        ctx.request_repaint();
     }
 
     /// How many times this window has asked macOS to make Brightfield the default app, counting
@@ -629,6 +685,17 @@ impl MeridianApp {
             {
                 layout.repoint(&rest, now);
             }
+        }
+        for (was, now) in &report.moved {
+            let rebased = canonical_from
+                .as_ref()
+                .and_then(|c| was.strip_prefix(from).ok().map(|rest| c.join(rest)))
+                .filter(|c| c != was);
+            let mut from_dirs: Vec<&std::path::Path> = vec![was.as_path()];
+            if let Some(rest) = rebased.as_deref() {
+                from_dirs.push(rest);
+            }
+            self.repoint_protocol_secret_bindings(&from_dirs, now);
         }
         if let Some(open) = &open {
             let moved_to = report

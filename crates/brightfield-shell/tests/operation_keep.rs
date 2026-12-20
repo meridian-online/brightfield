@@ -73,6 +73,7 @@ fn a_kept_draft_is_an_unsaved_step_at_the_spines_foot() {
     assert_eq!(kept[0].statement, model);
     assert_eq!(kept[0].reads, [win.table()]);
     assert!(win.app.protocol_model().is_typed("h"));
+    win.expand_spine();
     assert!(
         win.spine_labels().iter().any(|l| l == "Step h"),
         "{:?}",

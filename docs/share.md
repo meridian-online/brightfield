@@ -29,13 +29,20 @@ The menu shows the selected node's section first, then the Protocol's. Each sect
 - **A chart over a table shares its picture.** Both the chart and the table's rows are in focus there, and the picture is what the chart is for (`share_menu::sections`).
 - **The panel grid keeps the picture section, greyed.** With no tile open there is no chart to draw, so the picture rows are unavailable with "Open a tile to share its picture." They stay listed because the picture is what the grid is there to hand over, and the sentence says how to reach one.
 - **Every row is a registered verb.** The menu offers nothing the palette, the ribbon's Publish tab and the keys do not reach too, and each row reads its label, keycap and unavailable sentence through `ribbon::ribbon_views`, as the ribbon does. A row that opens a dialog or the save panel ends in an ellipsis, and an early-access row ends in ↗ (`share_menu::menu_label`).
+- **A row that writes a file names its format.** The menu reads "Export chart as PNG…", "Save rows as Excel (.xlsx)…", "Save rows as CSV (.csv)…" and "Save a copy (.zip)…" (`share_menu::file_label`), so an explorer knows what lands on disk before the save panel opens. These words are the menu's alone: the palette and the ribbon keep each command's own label, which is what the palette searches and ranks (`docs/palette-search.md`), and a refusal sentence keeps naming the command by that label. Copy chart as picture writes no file and names none. The early-access rows keep their own words, with ↗ and no price. The menu is as wide as its widest label, so a named format never wraps.
 - **Keys.** The arrows walk the rows and wrap, Enter takes the row under the cursor, and Escape or a press outside closes the menu. A greyed row's sentence shows under the pointer, or once the keys have walked to it, so a menu that opens on a greyed row is not covered by its reason.
 
 The ribbon's Publish tab lists `share`, the two picture verbs, the two rows verbs and `share-protocol`.
 
 ## The picture
 
-The picture rows are the chart-picture verbs that were there before Share, unchanged: the plot under the pointer, or the first plot. Copy confirms with a toast. `early-access-publish` ("Keep it published") opens the early-access page with `want=publish`.
+The picture rows are the chart-picture verbs that were there before Share: the plot under the pointer, or the first plot, drawn as the headless export draws it with its legend beside or under it (`chart_picture::render_plot`). Copy confirms with a toast, and so does a saved picture ("Exported <name>.png").
+
+- **The name it is offered under.** The save panel opens in the Protocol's `exports/` folder with the chart's own name, the one Rename chart shows: a draft's name, or the stem of the saved chart's or dashboard's file (`MeridianApp::chart_name_on_canvas`). A panel opened from its tile offers the panel's file name, and the table's generated dashboard, which has no name of its own, offers its title. With neither, it offers `chart`.
+- **The panel opens once the menu has gone.** The save panel blocks the window, so whatever is on the screen when it opens stays there behind it. The Share menu closes in the frame its row is picked, but that frame was drawn with the menu open, so the panel waits two frames (`SAVE_DIALOG_WAIT_FRAMES`) and opens over a window that no longer shows the menu. The rows' save panel waits the same way.
+- **A map's picture leaves out the pane's empty space.** A map keeps its shape, so in a box taller than it needs, such as a portrait pane beside the grid, it is drawn centred with empty space above and below it. Its picture closes each run of empty rows outside the rows the map spans (`legend::map_span`) up to 12 points (`chart_picture::MAP_PICTURE_GAP`), so what is handed over is the heading, the map and its legend at the map's own shape. Rows inside the map, such as the sea between two coasts, are never closed. `tests/choropleth_pick.rs` (`a_named_maps_picture_has_its_title_and_legend_and_not_the_panes_empty_space`) holds the name, the heading, the legend and the shape.
+
+`early-access-publish` ("Keep it published") opens the early-access page with `want=publish`.
 
 ## The rows
 
@@ -53,7 +60,7 @@ Parquet stays on the command line, because a spreadsheet user cannot open it. Th
 
 ## The Protocol
 
-`share-protocol` ("Save a copy to share…") opens a dialog titled "Share <name>". Before anything is written it lists every source and what happens to it, each credentials file, and the last run's results with their size. `share_protocol.rs` holds the logic (`plan`, `bring_in`, `write_archive`) and `share_dialog.rs` draws it.
+`share-protocol` ("Save a copy (.zip)…" in the menu) opens a dialog titled "Share <name>". Before anything is written it lists every source and what happens to it, each credentials file, and the last run's results with their size. `share_protocol.rs` holds the logic (`plan`, `bring_in`, `write_archive`) and `share_dialog.rs` draws it.
 
 The row is not called "Save Protocol" because `save-protocol` is already ⌘S, and two commands of that name would be ambiguous in the palette.
 
@@ -118,6 +125,7 @@ It is built from an allow-list, not from the whole folder minus exclusions, so n
 It never holds:
 
 - a dotenv file the manifest names, since those hold credentials. The dialog lists each as "stays here: credentials", and the manifest keeps naming it for the receiver to supply their own;
+- secret values stored in local Keychain. Declared secret environment-variable names travel in `arcform.yaml`, and the dialog lists each declared secret from `arc::spec::required_secrets` as "stays here: stored in your Keychain (names only travel in arcform.yaml)";
 - the working database, since the results travel as `.results/` and a run rebuilds it;
 - the `.profile` folder, `exports/`, hidden files, or any other file nobody reads;
 - a link entry: every entry is a regular file, and a symlink under an allow-listed path that points outside the folder is refused.

@@ -1,16 +1,20 @@
 //! The engine-level suites: cold open, and interaction latency through the
 //! coordinator seam — the exact seam the live shell blocks its frame on.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
 
 use brightfield_engine::coordinator::{Coordinator, Interaction};
+use brightfield_engine::nearest::{NearestAxis, NearestProbe};
 use brightfield_engine::{
     assemble_batches, AxisExtent, NavigationExtent, RecordBatch, RowsAudience, SqlPredicate,
 };
 use brightfield_spec::analysis::{
     analyse_spec, build_brushable_bindings, plot_node_path, ComponentPath,
 };
+use brightfield_spec::ast::{Component, Spec, SpecValue, ValueOrParamRef};
+use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Format};
 use brightfield_sql::ir::ScalarValue;
 use serde::Serialize;
@@ -187,6 +191,98 @@ pub struct PreAggSummary {
     pub serve_failures: usize,
 }
 
+/// Target bound for the ten-million-row sampled raw-scatter brush latency
+/// ratio against 100,000 and 1,000,000 rows.
+pub const SAMPLED_BRUSH_RATIO_BOUND: f64 = 10.0;
+
+/// Hover hit radius in logical pixels for nearest-point reads, matching the
+/// shell's pointer-hover probe (`HOVER_RADIUS` in `chart_item.rs`).
+pub const HOVER_RADIUS_PX: f64 = 12.0;
+
+/// Per-gesture live-dashboard latency split into its DuckDB query phase and
+/// its Vello scene composition phase.
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryComposeSplit {
+    /// Total `LiveDashboard::apply` wall time (query + compose), ms.
+    pub total_ms: Stats,
+    /// DuckDB query phase inside `LiveDashboard::apply` (mark queries,
+    /// automatic sample estimation on settled zoom, unsampled facts, row
+    /// counts), ms.
+    pub duckdb_query_ms: Stats,
+    /// Scene composition phase inside `LiveDashboard::apply` (Arrow assembly,
+    /// layout, scale/axis build, Vello scene encoding, overlays), ms.
+    pub compose_ms: Stats,
+}
+
+/// Ten-million-row sampled raw-scatter (`crossfilter-dots`) brush and settled
+/// zoom ratios against 100,000 and 1,000,000 rows, split into DuckDB query and
+/// scene compose medians.
+///
+/// Emitted only when `100_000`, `1_000_000`, and `10_000_000` rows all ran;
+/// omitted on partial runs such as `--quick`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SampledBrushRatios {
+    /// Scenario the ratios were computed from (`crossfilter-dots`).
+    pub scenario: String,
+    /// Sampled brush total p50 at 100,000 rows, ms.
+    pub brush_100k_p50_ms: f64,
+    /// Sampled brush total p50 at 1,000,000 rows, ms.
+    pub brush_1m_p50_ms: f64,
+    /// Sampled brush total p50 at 10,000,000 rows, ms.
+    pub brush_10m_p50_ms: f64,
+    /// Ratio of 10,000,000-row sampled brush p50 to 100,000-row p50.
+    pub ratio_10m_vs_100k: f64,
+    /// Ratio of 10,000,000-row sampled brush p50 to 1,000,000-row p50.
+    pub ratio_10m_vs_1m: f64,
+    /// Ratio bound (`10.0`).
+    pub bound: f64,
+    /// Whether both brush ratios stay at or under [`Self::bound`].
+    pub within_bound: bool,
+    /// DuckDB query phase p50 of sampled brush at 100,000 rows, ms.
+    pub brush_100k_query_ms: f64,
+    /// Scene compose phase p50 of sampled brush at 100,000 rows, ms.
+    pub brush_100k_compose_ms: f64,
+    /// DuckDB query phase p50 of sampled brush at 1,000,000 rows, ms.
+    pub brush_1m_query_ms: f64,
+    /// Scene compose phase p50 of sampled brush at 1,000,000 rows, ms.
+    pub brush_1m_compose_ms: f64,
+    /// DuckDB query phase p50 of sampled brush at 10,000,000 rows, ms.
+    pub brush_10m_query_ms: f64,
+    /// Scene compose phase p50 of sampled brush at 10,000,000 rows, ms.
+    pub brush_10m_compose_ms: f64,
+    /// Sampled settled zoom total p50 at 100,000 rows, ms.
+    pub zoom_100k_p50_ms: f64,
+    /// Sampled settled zoom total p50 at 1,000,000 rows, ms.
+    pub zoom_1m_p50_ms: f64,
+    /// Sampled settled zoom total p50 at 10,000,000 rows, ms.
+    pub zoom_10m_p50_ms: f64,
+    /// Ratio of 10,000,000-row sampled settled zoom p50 to 100,000-row p50.
+    pub zoom_ratio_10m_vs_100k: f64,
+    /// Ratio of 10,000,000-row sampled settled zoom p50 to 1,000,000-row p50.
+    pub zoom_ratio_10m_vs_1m: f64,
+    /// DuckDB query phase p50 of sampled settled zoom at 100,000 rows, ms.
+    pub zoom_100k_query_ms: f64,
+    /// Scene compose phase p50 of sampled settled zoom at 100,000 rows, ms.
+    pub zoom_100k_compose_ms: f64,
+    /// DuckDB query phase p50 of sampled settled zoom at 1,000,000 rows, ms.
+    pub zoom_1m_query_ms: f64,
+    /// Scene compose phase p50 of sampled settled zoom at 1,000,000 rows, ms.
+    pub zoom_1m_compose_ms: f64,
+    /// DuckDB query phase p50 of sampled settled zoom at 10,000,000 rows, ms.
+    pub zoom_10m_query_ms: f64,
+    /// Scene compose phase p50 of sampled settled zoom at 10,000,000 rows, ms.
+    pub zoom_10m_compose_ms: f64,
+}
+
+/// Nearest-point hover-read measurement on a scenario's row-level mark.
+#[derive(Debug, Clone)]
+pub struct NearestPointMeasurement {
+    /// Latency distribution over distinct uncached `Session::nearest_row` probes.
+    pub stats: Stats,
+    /// Number of probes that resolved a real row inside the hit radius.
+    pub matched_reads: usize,
+}
+
 /// One scenario × row-count measurement at the engine seam.
 #[derive(Debug, Clone, Serialize)]
 pub struct EngineMeasurement {
@@ -204,6 +300,11 @@ pub struct EngineMeasurement {
     /// plus the re-composite into a Vello scene — the full cost the live
     /// window's frame blocks on for one committed brush step.
     pub live_apply: Stats,
+    /// `live_apply` split into its DuckDB query phase and Vello scene compose phase.
+    pub live_apply_split: QueryComposeSplit,
+    /// Settled pan/zoom on `LiveDashboard` (sampled when above the primitive cap),
+    /// split into its DuckDB query phase and Vello scene compose phase.
+    pub live_navigation_split: QueryComposeSplit,
     /// Per-gesture `Coordinator::apply` latency for a **settled navigation** —
     /// the pan/zoom extent pushed at the aggregating mark's plot and every mark
     /// of that plot re-queried.
@@ -379,6 +480,11 @@ pub fn run_engine_suites(
     let t = Instant::now();
     let mut coord = Coordinator::load(spec.clone(), analysis, spec_dir)
         .map_err(|e| format!("{}: load error: {e}", scenario.name))?;
+    if let Some(dir) = spec_dir {
+        coord
+            .session_mut()
+            .set_geometry_keys(brightfield_shell::boundaries::geometry_keys_in(dir));
+    }
     let load_ms = t.elapsed().as_secs_f64() * 1000.0;
     coord.session_mut().set_preagg_enabled(preagg);
 
@@ -524,7 +630,7 @@ pub fn run_engine_suites(
     // Put the frame back before anything else is measured: a leftover extent
     // would scope every figure below under a gesture the record does not name.
     coord.apply(Interaction::Navigate {
-        plot: ComponentPath(nav_plot),
+        plot: ComponentPath(nav_plot.clone()),
         extent: NavigationExtent::default(),
     });
 
@@ -588,6 +694,8 @@ pub fn run_engine_suites(
     let compose_memory = sampler.finish(arrow_chunk_bytes, arrow_assembled_bytes);
     present.map_err(|e| format!("{}: first present: {e}", scenario.name))?;
     let mut live_ms = Vec::with_capacity(iterations);
+    let mut live_query_ms = Vec::with_capacity(iterations);
+    let mut live_compose_ms = Vec::with_capacity(iterations);
     for i in 0..iterations {
         let interaction = drag_select(
             scenario.drag,
@@ -598,11 +706,67 @@ pub fn run_engine_suites(
             i,
         );
         let t = Instant::now();
-        dash.apply(interaction)
+        let composed = dash
+            .apply(interaction)
             .map_err(|e| format!("{}: live apply {i}: {e}", scenario.name))?;
         live_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        live_query_ms.push(composed.timings.duckdb_query_ms);
+        live_compose_ms.push(composed.timings.compose_ms);
+    }
+
+    // Clear the brush before measuring settled navigation on the live
+    // (sampled) dashboard so navigation runs over the full table rather than a
+    // pre-brushed subset.
+    dash.apply(Interaction::ClearSelect {
+        name: selection.clone(),
+        contributor: contributor.clone(),
+    })
+    .map_err(|e| format!("{}: clear brush before live navigation: {e}", scenario.name))?;
+
+    let mut live_nav_ms = Vec::with_capacity(iterations);
+    let mut live_nav_query_ms = Vec::with_capacity(iterations);
+    let mut live_nav_compose_ms = Vec::with_capacity(iterations);
+    for i in 0..iterations {
+        let (lo, hi) = scenario.drag.interval_in(nav_domain, i);
+        let interaction = Interaction::Navigate {
+            plot: ComponentPath(nav_plot.clone()),
+            extent: NavigationExtent {
+                x: Some(AxisExtent::new(nav_column.clone(), lo, hi)),
+                y: None,
+            },
+        };
+        let t = Instant::now();
+        let composed = dash
+            .apply(interaction)
+            .map_err(|e| format!("{}: live navigation {i}: {e}", scenario.name))?;
+        live_nav_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        live_nav_query_ms.push(composed.timings.duckdb_query_ms);
+        live_nav_compose_ms.push(composed.timings.compose_ms);
+    }
+    if dash
+        .coordinator()
+        .session()
+        .navigation_extent(&nav_plot)
+        .is_none_or(|e| e.x.is_none())
+    {
+        return Err(format!(
+            "{}: live navigation left no active extent on {nav_plot}",
+            scenario.name
+        ));
     }
     drop(dash);
+
+    let live_apply = Stats::from_ms(live_ms).expect("iterations > 0");
+    let live_apply_split = QueryComposeSplit {
+        total_ms: live_apply.clone(),
+        duckdb_query_ms: Stats::from_ms(live_query_ms).expect("iterations > 0"),
+        compose_ms: Stats::from_ms(live_compose_ms).expect("iterations > 0"),
+    };
+    let live_navigation_split = QueryComposeSplit {
+        total_ms: Stats::from_ms(live_nav_ms).expect("iterations > 0"),
+        duckdb_query_ms: Stats::from_ms(live_nav_query_ms).expect("iterations > 0"),
+        compose_ms: Stats::from_ms(live_nav_compose_ms).expect("iterations > 0"),
+    };
 
     Ok(EngineMeasurement {
         load_ms: (load_ms * 1000.0).round() / 1000.0,
@@ -610,12 +774,328 @@ pub fn run_engine_suites(
         marks,
         coordinator_apply: Stats::from_ms(apply_ms).expect("iterations > 0"),
         navigation_apply: Stats::from_ms(nav_ms).expect("iterations > 0"),
-        live_apply: Stats::from_ms(live_ms).expect("iterations > 0"),
+        live_apply,
+        live_apply_split,
+        live_navigation_split,
         brushed_step_rows,
         unfiltered_step_rows,
         preagg: preagg_summary,
         compose_memory,
     })
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// Compute the ten-million-row sampled raw-scatter (`crossfilter-dots`) brush
+/// and settled-zoom scaling ratios against `100_000` and `1_000_000` rows.
+///
+/// Returns `None` whenever `100_000`, `1_000_000`, or `10_000_000` is absent
+/// for `crossfilter-dots` (such as on `--quick` runs) or when a denominator is
+/// non-positive.
+pub fn compute_sampled_brush_ratios<'a>(
+    rows: impl IntoIterator<Item = (&'a str, u64, &'a EngineMeasurement)>,
+) -> Option<SampledBrushRatios> {
+    let mut r100k: Option<&EngineMeasurement> = None;
+    let mut r1m: Option<&EngineMeasurement> = None;
+    let mut r10m: Option<&EngineMeasurement> = None;
+    for (scenario, count, measurement) in rows {
+        if scenario != "crossfilter-dots" {
+            continue;
+        }
+        match count {
+            100_000 => r100k = Some(measurement),
+            1_000_000 => r1m = Some(measurement),
+            10_000_000 => r10m = Some(measurement),
+            _ => {}
+        }
+    }
+    let (m100k, m1m, m10m) = (r100k?, r1m?, r10m?);
+    let b100k = m100k.live_apply_split.total_ms.p50_ms;
+    let b1m = m1m.live_apply_split.total_ms.p50_ms;
+    let b10m = m10m.live_apply_split.total_ms.p50_ms;
+    let z100k = m100k.live_navigation_split.total_ms.p50_ms;
+    let z1m = m1m.live_navigation_split.total_ms.p50_ms;
+    let z10m = m10m.live_navigation_split.total_ms.p50_ms;
+    if b100k <= 0.0 || b1m <= 0.0 || z100k <= 0.0 || z1m <= 0.0 {
+        return None;
+    }
+    let ratio_10m_vs_100k = round3(b10m / b100k);
+    let ratio_10m_vs_1m = round3(b10m / b1m);
+    let zoom_ratio_10m_vs_100k = round3(z10m / z100k);
+    let zoom_ratio_10m_vs_1m = round3(z10m / z1m);
+    let bound = SAMPLED_BRUSH_RATIO_BOUND;
+    Some(SampledBrushRatios {
+        scenario: "crossfilter-dots".to_string(),
+        brush_100k_p50_ms: b100k,
+        brush_1m_p50_ms: b1m,
+        brush_10m_p50_ms: b10m,
+        ratio_10m_vs_100k,
+        ratio_10m_vs_1m,
+        bound,
+        within_bound: ratio_10m_vs_100k <= bound && ratio_10m_vs_1m <= bound,
+        brush_100k_query_ms: m100k.live_apply_split.duckdb_query_ms.p50_ms,
+        brush_100k_compose_ms: m100k.live_apply_split.compose_ms.p50_ms,
+        brush_1m_query_ms: m1m.live_apply_split.duckdb_query_ms.p50_ms,
+        brush_1m_compose_ms: m1m.live_apply_split.compose_ms.p50_ms,
+        brush_10m_query_ms: m10m.live_apply_split.duckdb_query_ms.p50_ms,
+        brush_10m_compose_ms: m10m.live_apply_split.compose_ms.p50_ms,
+        zoom_100k_p50_ms: z100k,
+        zoom_1m_p50_ms: z1m,
+        zoom_10m_p50_ms: z10m,
+        zoom_ratio_10m_vs_100k,
+        zoom_ratio_10m_vs_1m,
+        zoom_100k_query_ms: m100k.live_navigation_split.duckdb_query_ms.p50_ms,
+        zoom_100k_compose_ms: m100k.live_navigation_split.compose_ms.p50_ms,
+        zoom_1m_query_ms: m1m.live_navigation_split.duckdb_query_ms.p50_ms,
+        zoom_1m_compose_ms: m1m.live_navigation_split.compose_ms.p50_ms,
+        zoom_10m_query_ms: m10m.live_navigation_split.duckdb_query_ms.p50_ms,
+        zoom_10m_compose_ms: m10m.live_navigation_split.compose_ms.p50_ms,
+    })
+}
+
+fn quote_sql_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn plot_dimensions_for_mark(spec: &Spec, mark_path: &str) -> (f64, f64) {
+    fn attr_f64(node: &brightfield_spec::ast::PlotNode, key: &str) -> Option<f64> {
+        match node.attributes.get(key) {
+            Some(SpecValue::Float(v)) if *v > 0.0 => Some(*v),
+            Some(SpecValue::Integer(v)) if *v > 0 => Some(*v as f64),
+            _ => None,
+        }
+    }
+    fn walk(comp: &Component, path: &str, target_plot: &str) -> Option<(f64, f64)> {
+        match comp {
+            Component::Plot(node) => {
+                if path == target_plot {
+                    let w = attr_f64(node, "width").unwrap_or(440.0);
+                    let h = attr_f64(node, "height").unwrap_or(300.0);
+                    return Some((w, h));
+                }
+                for (i, item) in node.items.iter().enumerate() {
+                    if let Some(dims) = walk(item, &format!("{path}/plot[{i}]"), target_plot) {
+                        return Some(dims);
+                    }
+                }
+                None
+            }
+            Component::HConcat(node) => node
+                .items
+                .iter()
+                .enumerate()
+                .find_map(|(i, item)| walk(item, &format!("{path}/hconcat[{i}]"), target_plot)),
+            Component::VConcat(node) => node
+                .items
+                .iter()
+                .enumerate()
+                .find_map(|(i, item)| walk(item, &format!("{path}/vconcat[{i}]"), target_plot)),
+            _ => None,
+        }
+    }
+    let target_plot = plot_node_path(mark_path);
+    spec.root
+        .as_ref()
+        .and_then(|root| walk(root, "root", target_plot))
+        .unwrap_or((440.0, 300.0))
+}
+
+fn first_row_level_mark(spec: &Spec) -> Option<(usize, String, String, String)> {
+    let marks = brightfield_sql::emit::collect_marks_with_paths(spec);
+    for (idx, (mark, path)) in marks.iter().enumerate() {
+        if mark.kind != MarkKind::Dot {
+            continue;
+        }
+        let x = match mark.options.get("x") {
+            Some(ValueOrParamRef::Value(v)) => v.as_str()?.to_string(),
+            _ => continue,
+        };
+        let y = match mark.options.get("y") {
+            Some(ValueOrParamRef::Value(v)) => v.as_str()?.to_string(),
+            _ => continue,
+        };
+        return Some((idx, (*path).clone(), x, y));
+    }
+    None
+}
+
+fn f64_cell(batch: &RecordBatch, col: usize, row: usize) -> Result<f64, String> {
+    use duckdb::arrow::array::{Array, Float64Array};
+    use duckdb::arrow::compute::cast;
+    use duckdb::arrow::datatypes::DataType;
+    let cast_col = cast(batch.column(col), &DataType::Float64)
+        .map_err(|e| format!("cast column {col} to f64: {e}"))?;
+    let arr = cast_col
+        .as_any()
+        .downcast_ref::<Float64Array>()
+        .ok_or_else(|| format!("column {col} is not Float64"))?;
+    if arr.is_null(row) {
+        return Err(format!("column {col} row {row} is NULL"));
+    }
+    Ok(arr.value(row))
+}
+
+/// Measure nearest-point hover-read latency (`Session::nearest_row`) over
+/// `iterations` distinct pointer positions on `scenario`'s first row-level
+/// mark (`MarkKind::Dot`).
+///
+/// Returns `Ok(None)` when `scenario` carries no row-level mark (such as
+/// `slider-drag`). Every probe position is distinct, anchored inside the hit
+/// radius of a real row, and verified to return `rows == 1` and execute
+/// uncached in DuckDB.
+pub fn measure_nearest_point(
+    scenario: &Scenario,
+    spec_dir: Option<&Path>,
+    iterations: usize,
+) -> Result<Option<NearestPointMeasurement>, String> {
+    let parsed = parse_spec(&scenario.spec_text, Format::Yaml)
+        .map_err(|e| format!("{}: parse error: {e}", scenario.name))?;
+    let spec = parsed.spec;
+    let Some((mark_index, mark_path, x_col, y_col)) = first_row_level_mark(&spec) else {
+        return Ok(None);
+    };
+    let (plot_width, plot_height) = plot_dimensions_for_mark(&spec, &mark_path);
+    let analysis =
+        analyse_spec(&spec).map_err(|e| format!("{}: analysis error: {e}", scenario.name))?;
+    let mut coord = Coordinator::load(spec, analysis, spec_dir)
+        .map_err(|e| format!("{}: load error for nearest-point: {e}", scenario.name))?;
+    if let Some(dir) = spec_dir {
+        coord
+            .session_mut()
+            .set_geometry_keys(brightfield_shell::boundaries::geometry_keys_in(dir));
+    }
+
+    let base_sql = coord
+        .session()
+        .region_rows_sql(mark_index)
+        .map_err(|e| format!("{}: nearest-point rows sql: {e}", scenario.name))?;
+    let reader = coord
+        .session()
+        .region_reader()
+        .map_err(|e| format!("{}: nearest-point reader: {e}", scenario.name))?;
+    let qx = quote_sql_ident(&x_col);
+    let qy = quote_sql_ident(&y_col);
+
+    let bounds_sql = format!(
+        "SELECT MIN({qx})::DOUBLE, MAX({qx})::DOUBLE, MIN({qy})::DOUBLE, MAX({qy})::DOUBLE \
+         FROM ({base_sql}) AS bf_np_bounds \
+         WHERE {qx} IS NOT NULL AND {qy} IS NOT NULL"
+    );
+    let bounds_batches = reader
+        .query(&bounds_sql)
+        .map_err(|e| format!("{}: nearest-point bounds query: {e}", scenario.name))?;
+    let bounds_batch = bounds_batches
+        .iter()
+        .find(|b| b.num_rows() > 0)
+        .ok_or_else(|| format!("{}: nearest-point bounds returned no rows", scenario.name))?;
+    let x_min = f64_cell(bounds_batch, 0, 0)?;
+    let x_max = f64_cell(bounds_batch, 1, 0)?;
+    let y_min = f64_cell(bounds_batch, 2, 0)?;
+    let y_max = f64_cell(bounds_batch, 3, 0)?;
+    let per_pixel_x = if x_max > x_min {
+        (x_max - x_min) / plot_width
+    } else {
+        1.0
+    };
+    let per_pixel_y = if y_max > y_min {
+        (y_max - y_min) / plot_height
+    } else {
+        1.0
+    };
+
+    let anchors_sql = format!(
+        "SELECT {qx}::DOUBLE, {qy}::DOUBLE \
+         FROM ({base_sql}) AS bf_np_anchors \
+         WHERE {qx} IS NOT NULL AND {qy} IS NOT NULL \
+         LIMIT {iterations}"
+    );
+    let anchor_batches = reader
+        .query(&anchors_sql)
+        .map_err(|e| format!("{}: nearest-point anchor query: {e}", scenario.name))?;
+    drop(reader);
+    let mut anchors = Vec::with_capacity(iterations);
+    for batch in &anchor_batches {
+        for r in 0..batch.num_rows() {
+            anchors.push((f64_cell(batch, 0, r)?, f64_cell(batch, 1, r)?));
+        }
+    }
+    if anchors.is_empty() {
+        return Err(format!(
+            "{}: nearest-point found no non-null anchor rows",
+            scenario.name
+        ));
+    }
+
+    let mut read_cols = vec![x_col.clone()];
+    if y_col != x_col {
+        read_cols.push(y_col.clone());
+    }
+
+    let mut seen_positions = HashSet::with_capacity(iterations);
+    let mut samples_ms = Vec::with_capacity(iterations);
+    let exec_before = coord.session().duckdb_execute_count();
+    for i in 0..iterations {
+        let (ax, ay) = anchors[i % anchors.len()];
+        // Tiny deterministic sub-pixel offset unique to `i` (< 1.0 logical px,
+        // well inside `HOVER_RADIUS_PX = 12.0`), so every pointer position is
+        // strictly distinct even when a table has repeated coordinates.
+        let step = (i + 1) as f64;
+        let dx = (((i % 5) as f64 - 2.0) * 0.08 + step * 0.003) * per_pixel_x;
+        let dy = (((i % 7) as f64 - 3.0) * 0.08 + step * 0.005) * per_pixel_y;
+        let at_x = ax + dx;
+        let at_y = ay + dy;
+        if !seen_positions.insert((at_x.to_bits(), at_y.to_bits())) {
+            return Err(format!(
+                "{}: nearest-point probe {i} repeated a pointer position",
+                scenario.name
+            ));
+        }
+        let probe = NearestProbe {
+            x: NearestAxis {
+                column: x_col.clone(),
+                at: at_x,
+                per_pixel: per_pixel_x,
+            },
+            y: NearestAxis {
+                column: y_col.clone(),
+                at: at_y,
+                per_pixel: per_pixel_y,
+            },
+            read: read_cols.clone(),
+            radius: HOVER_RADIUS_PX,
+        };
+        let t = Instant::now();
+        let read = coord
+            .session_mut()
+            .nearest_row(mark_index, &probe)
+            .map_err(|e| format!("{}: nearest_row probe {i}: {e}", scenario.name))?;
+        samples_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        if !read.found() || read.rows != 1 || read.cells.is_empty() {
+            return Err(format!(
+                "{}: nearest_row probe {i} matched {} rows ({} cells) — measurement would be vacuous",
+                scenario.name,
+                read.rows,
+                read.cells.len()
+            ));
+        }
+    }
+    let exec_delta = coord
+        .session()
+        .duckdb_execute_count()
+        .saturating_sub(exec_before);
+    if exec_delta < iterations {
+        return Err(format!(
+            "{}: nearest_row executed {exec_delta} DuckDB queries over {iterations} probes",
+            scenario.name
+        ));
+    }
+
+    Ok(Some(NearestPointMeasurement {
+        stats: Stats::from_ms(samples_ms).expect("iterations > 0"),
+        matched_reads: iterations,
+    }))
 }
 
 #[cfg(test)]
@@ -799,5 +1279,135 @@ mod tests {
         assert_eq!(Drag::Brush.interval(4), brush_interval(4));
         assert_eq!(Drag::Slider.interval(4), slider_interval(4));
         assert_ne!(Drag::Brush.interval(4), Drag::Slider.interval(4));
+    }
+
+    fn test_dots_scenario(parquet: &Path) -> Scenario {
+        let template = include_str!("../../../benchmarks/specs/crossfilter-dots.yaml");
+        Scenario {
+            name: "crossfilter-dots".to_string(),
+            spec_text: template.replace("__DATA_PARQUET__", parquet.to_str().expect("utf-8 path")),
+            drag: Drag::Brush,
+            brush_column: "value_a",
+            brush_domain: (0.0, 100.0),
+            expect_cube: false,
+        }
+    }
+
+    fn test_slider_scenario(parquet: &Path) -> Scenario {
+        let template = include_str!("../../../benchmarks/specs/slider-drag.yaml");
+        Scenario {
+            name: "slider-drag".to_string(),
+            spec_text: template.replace("__DATA_PARQUET__", parquet.to_str().expect("utf-8 path")),
+            drag: Drag::Slider,
+            brush_column: "value_c",
+            brush_domain: (0.0, 40.0),
+            expect_cube: true,
+        }
+    }
+
+    #[test]
+    fn sampled_brush_splits_query_and_compose_and_computes_ratios() {
+        let dir = std::env::temp_dir().join(format!("bf-bench-split-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = duckdb::Connection::open_in_memory().expect("duckdb");
+        let parquet = crate::data::ensure_dataset(&conn, &dir, 1_000).expect("dataset");
+        let sc = test_dots_scenario(&parquet);
+
+        let measured = run_engine_suites(&sc, None, 3, true).expect("engine suite runs");
+        assert_eq!(measured.live_apply_split.total_ms.n, 3);
+        assert_eq!(measured.live_apply_split.duckdb_query_ms.n, 3);
+        assert_eq!(measured.live_apply_split.compose_ms.n, 3);
+        assert!(measured.live_apply_split.duckdb_query_ms.p50_ms > 0.0);
+        assert!(measured.live_apply_split.compose_ms.p50_ms > 0.0);
+
+        assert_eq!(measured.live_navigation_split.total_ms.n, 3);
+        assert_eq!(measured.live_navigation_split.duckdb_query_ms.n, 3);
+        assert_eq!(measured.live_navigation_split.compose_ms.n, 3);
+        assert!(measured.live_navigation_split.duckdb_query_ms.p50_ms > 0.0);
+        assert!(measured.live_navigation_split.compose_ms.p50_ms > 0.0);
+
+        let make_row = |brush_q: f64, brush_c: f64, zoom_q: f64, zoom_c: f64| {
+            let mut m = measured.clone();
+            let b_tot = Stats::from_ms(vec![brush_q + brush_c]).expect("stats");
+            let z_tot = Stats::from_ms(vec![zoom_q + zoom_c]).expect("stats");
+            m.live_apply = b_tot.clone();
+            m.live_apply_split = QueryComposeSplit {
+                total_ms: b_tot,
+                duckdb_query_ms: Stats::from_ms(vec![brush_q]).expect("stats"),
+                compose_ms: Stats::from_ms(vec![brush_c]).expect("stats"),
+            };
+            m.live_navigation_split = QueryComposeSplit {
+                total_ms: z_tot,
+                duckdb_query_ms: Stats::from_ms(vec![zoom_q]).expect("stats"),
+                compose_ms: Stats::from_ms(vec![zoom_c]).expect("stats"),
+            };
+            m
+        };
+        let r100k = make_row(10.0, 2.0, 8.0, 2.0);
+        let r1m = make_row(18.0, 2.0, 14.0, 2.0);
+        let r10m = make_row(32.0, 4.0, 26.0, 4.0);
+
+        let ratios = compute_sampled_brush_ratios([
+            ("crossfilter-dots", 100_000, &r100k),
+            ("crossfilter-dots", 1_000_000, &r1m),
+            ("crossfilter-dots", 10_000_000, &r10m),
+        ])
+        .expect("ratios computed when 100k, 1M, and 10M are present");
+
+        assert_eq!(ratios.bound, SAMPLED_BRUSH_RATIO_BOUND);
+        assert!((ratios.ratio_10m_vs_100k - 3.0).abs() < 1e-6);
+        assert!((ratios.ratio_10m_vs_1m - 1.8).abs() < 1e-6);
+        assert!(ratios.within_bound);
+        assert_eq!(ratios.brush_10m_query_ms, 32.0);
+        assert_eq!(ratios.brush_10m_compose_ms, 4.0);
+        assert_eq!(ratios.zoom_10m_query_ms, 26.0);
+        assert_eq!(ratios.zoom_10m_compose_ms, 4.0);
+        assert!((ratios.zoom_ratio_10m_vs_100k - 3.0).abs() < 1e-6);
+        assert!((ratios.zoom_ratio_10m_vs_1m - 1.875).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sampled_brush_ratios_is_none_when_10m_not_run() {
+        let dir = std::env::temp_dir().join(format!("bf-bench-no10m-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = duckdb::Connection::open_in_memory().expect("duckdb");
+        let parquet = crate::data::ensure_dataset(&conn, &dir, 1_000).expect("dataset");
+        let sc = test_dots_scenario(&parquet);
+        let measured = run_engine_suites(&sc, None, 2, true).expect("engine suite runs");
+
+        let ratios = compute_sampled_brush_ratios([
+            ("crossfilter-dots", 10_000, &measured),
+            ("crossfilter-dots", 100_000, &measured),
+        ]);
+        assert!(
+            ratios.is_none(),
+            "sampled_brush_ratios must be None when 10^7 is not present"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nearest_point_read_returns_matched_row_and_stats() {
+        let dir = std::env::temp_dir().join(format!("bf-bench-nearest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = duckdb::Connection::open_in_memory().expect("duckdb");
+        let parquet = crate::data::ensure_dataset(&conn, &dir, 1_000).expect("dataset");
+
+        let dots = test_dots_scenario(&parquet);
+        let measured = measure_nearest_point(&dots, None, 5)
+            .expect("nearest-point runs cleanly")
+            .expect("row-level scenario produces nearest-point stats");
+        assert_eq!(measured.matched_reads, 5);
+        assert_eq!(measured.stats.n, 5);
+        assert!(measured.stats.p50_ms > 0.0);
+        assert!(measured.stats.p95_ms >= measured.stats.p50_ms);
+
+        let slider = test_slider_scenario(&parquet);
+        let none = measure_nearest_point(&slider, None, 5).expect("slider-drag succeeds");
+        assert!(none.is_none(), "slider-drag has no row-level mark");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

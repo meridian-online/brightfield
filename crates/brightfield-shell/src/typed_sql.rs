@@ -136,12 +136,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use brightfield_engine::{
-    preview_row_count_stoppable, statement_reading, FileReader, PreviewBounds, PreviewOp,
-    PreviewRefusal, PreviewStop, StatementReading, WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
+    preview_row_count_stoppable, statement_reading, FileReader, PreviewBounds,
+    PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
+    StatementReading, WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use crate::data_grid::{GridPage, PreviewHooks, PREVIEW_ROWS};
-use crate::generated::{sql_step_name_for, GeneratedStep, StepEffect};
+use crate::extensions_ensure::{
+    collect_preview_extensions, preview_mode, run_inside_gate_with_ensure, vetted_policy,
+    EnsureContext, EnsureError, PreviewExtensionConfig,
+};
+use crate::generated::{
+    declared_extensions_for_chain, sql_step_name_for, GeneratedStep, StepEffect,
+};
 use crate::one_step::ColumnFacts;
 use crate::operation::{recognise, Recognised};
 use crate::run::Runner;
@@ -188,12 +195,68 @@ pub struct PatchStep {
     pub column_types: std::collections::BTreeMap<String, String>,
 }
 
+/// One typed asset an unsaved operator step reads or produces, carrying the
+/// asset kind reported by `arc::spec::check_operator_with` (`"table"`,
+/// `"file"`, `"directory"`, `"pattern"`, or `"remote"`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypedAsset {
+    /// Asset name or path, as resolved by the operator's typed config parser.
+    pub name: String,
+    /// Asset kind string (`"table"`, `"file"`, `"directory"`, `"pattern"`, or `"remote"`).
+    pub kind: String,
+}
+
+impl From<arc::spec::OperatorStepAsset> for TypedAsset {
+    fn from(asset: arc::spec::OperatorStepAsset) -> Self {
+        Self {
+            name: asset.name,
+            kind: asset.kind,
+        }
+    }
+}
+
+/// What a kept `op:` operator step carries beyond its step name: its operator
+/// ref (`name@ver`), `with:` JSON block, resolved typed reads/produces assets,
+/// optional one-line step description, and any explicit secret bindings staged
+/// by the operator form to record after Save writes `arcform.yaml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatorStep {
+    /// Operator reference written on record (for example `"parquet_export@1"`).
+    pub op_ref: String,
+    /// Candidate `with:` mapping passed to `arc operator record --with`.
+    pub with: serde_json::Value,
+    /// Typed assets this step reads (tables, files, directories, patterns, remotes).
+    pub reads: Vec<TypedAsset>,
+    /// Typed assets this step produces; empty for write-nothing operators
+    /// (such as `finetype_validate` or `ducklake_publish`).
+    pub produces: Vec<TypedAsset>,
+    /// Optional one-line step description (`--description`).
+    pub description: Option<String>,
+    /// Explicit local-secrets bindings chosen in the operator form, keyed by
+    /// `with:` property name, persisted to `credentials.json` only after
+    /// `arc operator record` succeeds.
+    pub secret_picks: std::collections::BTreeMap<String, crate::secrets_picker::SecretPick>,
+}
+
+/// What a kept `join-tables` step with inline key cleaning carries beyond its
+/// `StepRequest` and SQL statement: the commit configuration recorded at Save
+/// plus optional DuckDB prelude SQL creating temporary cleaned source tables so
+/// previews work cleanly before Save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptJoinStep {
+    /// Join commit configuration passed to [`crate::join_sync::record_grid_join_with_cleaning`].
+    pub config: crate::join_sync::JoinCommitConfig,
+    /// Optional DuckDB setup SQL creating temporary cleaned tables referenced by
+    /// [`TypedStep::statement`] before Save materialises permanent clean steps.
+    pub setup_sql: Option<String>,
+}
+
 /// **A statement kept from the palette and not yet saved**: a step of the
 /// Protocol that no file records, with the tables it reads and, once counted,
 /// the rows its table holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedStep {
-    /// The step's name, which is also the table it makes (except for a check step).
+    /// The step's name, which is also the table it makes (except for a check or operator step).
     pub name: String,
     /// The statement, as typed.
     pub statement: String,
@@ -212,13 +275,24 @@ pub struct TypedStep {
     /// Save writes its Parquet file under `patches/`, records its `read-file`
     /// step, and then records the `patch-rows` step through arc.
     pub patch: Option<PatchStep>,
+    /// Present for a kept `op:` operator step: Save records it through
+    /// `arc operator record` without executing a live DuckDB preview.
+    pub operator: Option<OperatorStep>,
+    /// Present for a kept `join-tables` step that carries inline key-cleaning
+    /// rules: previews run `setup_sql` ahead of `statement`, and Save records
+    /// its pre-join clean step(s) and join step via
+    /// [`crate::join_sync::record_grid_join_with_cleaning`].
+    pub join_config: Option<KeptJoinStep>,
+    /// DuckDB extensions declared for this step (from `DraftModel.extensions`
+    /// when kept from an operation draft).
+    pub extensions: Vec<String>,
 }
 
 impl TypedStep {
     /// The step as one of the steps after the load, on the first table it
-    /// reads: a SQL step with the statement as its argument, a check step, or,
-    /// for a step an operation made, that operation's generated step with
-    /// arc's model as its argument.
+    /// reads: a SQL step with the statement as its argument, a check step, an
+    /// operator step, or, for a step an operation made, that operation's
+    /// generated step with arc's model as its argument.
     #[must_use]
     pub fn as_generated(&self) -> GeneratedStep {
         let effect = if let Some(check) = &self.check {
@@ -226,33 +300,57 @@ impl TypedStep {
                 risk: check.risk.clone(),
                 severity: check.severity,
             }
+        } else if let Some(op) = &self.operator {
+            StepEffect::Operator {
+                op_ref: op.op_ref.clone(),
+                produces_table: op
+                    .produces
+                    .iter()
+                    .find(|a| a.kind.eq_ignore_ascii_case("table"))
+                    .map(|a| a.name.clone()),
+            }
         } else if let Some(request) = &self.operation {
             StepEffect::Generated(request.long_name.clone())
         } else {
             StepEffect::Sql
         };
-        let on = self.reads.first().cloned().unwrap_or_default();
-        // Before Save, the patch file's `read-file` step is not yet in the
-        // manifest, so preview runs `setup_sql` ahead of arc's model and the
-        // unsaved step lists its base table in `reads`.
-        let (reads, argument) = if let Some(patch) = &self.patch {
+        let (reads, argument) = if let Some(op) = &self.operator {
+            let table_reads: Vec<String> = op
+                .reads
+                .iter()
+                .filter(|a| a.kind.eq_ignore_ascii_case("table"))
+                .map(|a| a.name.clone())
+                .collect();
+            (table_reads, op.op_ref.clone())
+        } else if let Some(patch) = &self.patch {
+            // Before Save, the patch file's `read-file` step is not yet in the
+            // manifest, so preview runs `setup_sql` ahead of arc's model and the
+            // unsaved step lists its base table in `reads`.
+            let on = self.reads.first().cloned().unwrap_or_default();
             (
-                if on.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![on.clone()]
-                },
+                if on.is_empty() { Vec::new() } else { vec![on] },
                 format!("{}\n{}", patch.setup_sql, self.statement),
             )
+        } else if let Some(join) = &self.join_config {
+            // Before Save, pre-join clean steps are not yet recorded in the
+            // manifest, so preview prepends `setup_sql` ahead of the cleaned
+            // join statement (`kept_cleaned_grid_join_previews_before_save`).
+            let arg = match join.setup_sql.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(setup) => format!("{setup}\n{}", self.statement),
+                None => self.statement.clone(),
+            };
+            (self.reads.clone(), arg)
         } else {
             (self.reads.clone(), self.statement.clone())
         };
+        let on = reads.first().cloned().unwrap_or_default();
         GeneratedStep {
             name: self.name.clone(),
             effect,
             on,
             reads,
             argument,
+            extensions: self.extensions.clone(),
         }
     }
 }
@@ -352,9 +450,47 @@ pub struct TypedSource {
     /// under the table's name by a read that names it: the other tables of
     /// the model the grid's table belongs to, read from their grid copies.
     pub file_roots: Vec<(String, PathBuf)>,
+    /// DuckDB extensions declared on the load step, if any.
+    pub load_extensions: Vec<String>,
+    /// Manifest extension pins, trust flag, edition, and install coordinator
+    /// governing pre-lock extension loading and Studio auto-install.
+    pub extensions: PreviewExtensionConfig,
 }
 
 impl TypedSource {
+    /// Collect deduplicated [`PreviewExtensionRequest`] entries for `chain`
+    /// plus any `extra_declared` extensions (such as `DraftModel.extensions`)
+    /// and `extra_sql` `LOAD` fallbacks, resolving manifest pins and adding
+    /// `"json"` when non-empty over a JSON source.
+    #[must_use]
+    pub fn extensions_for_chain(
+        &self,
+        chain: &[(String, PreviewOp)],
+        extra_declared: &[String],
+        extra_sql: Option<&str>,
+    ) -> Vec<PreviewExtensionRequest> {
+        let mut declared = declared_extensions_for_chain(&self.load_extensions, &self.steps, chain);
+        declared.extend(extra_declared.iter().cloned());
+        collect_preview_extensions(
+            declared,
+            chain,
+            extra_sql,
+            Some(self.reader),
+            &self.extensions.pins,
+        )
+    }
+
+    /// Context passed to [`crate::extensions_ensure::ExtensionEnsureCoordinator`]
+    /// when a preview encounters missing DuckDB extensions.
+    #[must_use]
+    pub fn ensure_context(&self) -> EnsureContext<'_> {
+        EnsureContext {
+            runner: self.runner.as_ref(),
+            protocol_dir: self.protocol_dir(),
+            protocol_trusted: self.extensions.protocol_trusted,
+            edition: self.extensions.edition,
+        }
+    }
     /// The Protocol folder relative step paths resolve against: the parent of
     /// `.grid/` when `data` is an own-files grid copy, else `data.parent()`.
     #[must_use]
@@ -503,8 +639,9 @@ pub struct TypedAnswer {
 pub enum TypedProfile {
     /// The rows are being profiled.
     Reading,
-    /// Each column of the statement's rows, in the statement's order.
-    Read(Arc<[ColumnFacts]>),
+    /// Each column of the statement's rows, in the statement's order: what
+    /// the grid's band reads of it, and the profile that was read from.
+    Read(Arc<[ColumnFacts]>, Arc<[brightfield_engine::ColumnProfile]>),
     /// Why the rows could not be profiled, in DuckDB's or the preview's words.
     Failed(String),
     /// The profile was stopped by an edit before it landed: nothing failed,
@@ -520,7 +657,7 @@ impl TypedProfile {
     #[must_use]
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Read(a), Self::Read(b)) => Arc::ptr_eq(a, b),
+            (Self::Read(a, _), Self::Read(b, _)) => Arc::ptr_eq(a, b),
             (Self::Reading, Self::Reading) | (Self::Stopped, Self::Stopped) => true,
             (Self::Failed(a), Self::Failed(b)) => a == b,
             _ => false,
@@ -551,62 +688,152 @@ struct ProfileOf {
 /// loaded and the steps a statement reads made, from the first read until the
 /// form closes: the root table and the steps it was opened over, and the
 /// connection, or why it could not be opened.
-struct Warm {
+pub(crate) struct Warm {
     root: String,
     upstream: Vec<(String, PreviewOp)>,
+    extensions: Vec<PreviewExtensionRequest>,
     preview: Result<WarmPreview, PreviewRefusal>,
 }
 
 /// Where a reader keeps its [`Warm`] connection, shared with its workers. A
 /// worker takes it inside the preview gate, so one read uses it at a time.
-type WarmSlot = Arc<Mutex<Option<Warm>>>;
+pub(crate) type WarmSlot = Arc<Mutex<Option<Warm>>>;
 
-/// **Run `read` on the warm connection over `root` and `upstream`**, opening it
-/// first when `slot` holds none over them: a statement that reads the tables
-/// the last one read finds them made, and one that reads others drops the
-/// connection and loads the file again. An open refused for any reason but
-/// `stop` is kept, so each read of the same tables answers with it at once.
-fn on_warm<T>(
-    slot: &WarmSlot,
-    source: &TypedSource,
-    root: &str,
-    upstream: &[(String, PreviewOp)],
-    stop: &PreviewStop,
-    read: impl FnOnce(&mut WarmPreview) -> Result<T, PreviewRefusal>,
+pub(crate) struct WarmAsk<'a> {
+    pub(crate) hooks: &'a PreviewHooks,
+    pub(crate) slot: &'a WarmSlot,
+    pub(crate) source: &'a TypedSource,
+    pub(crate) root: &'a str,
+    pub(crate) upstream: &'a [(String, PreviewOp)],
+    pub(crate) required_extensions: &'a [PreviewExtensionRequest],
+    pub(crate) over: &'a PreviewStop,
+    pub(crate) stop: &'a PreviewStop,
+    pub(crate) only_if_empty: bool,
+    /// The largest data file the connection is opened over, in bytes.
+    pub(crate) file_limit: u64,
+}
+
+/// **Run `read` on the warm connection over `ask.root` and `ask.upstream`**,
+/// opening it first inside `ask.hooks`'s preview gate when `ask.slot` holds
+/// none over them. When `WarmPreview::open_stoppable` reports missing
+/// extensions, both `ask.slot` and the preview gate are released while
+/// `arc extensions ensure` runs, then re-acquired for a single retry. An open
+/// refused for any reason other than `stop` or a refusal from `ensure` is kept,
+/// so each read of the same tables answers with it at once.
+pub(crate) fn on_warm<T>(
+    ask: &WarmAsk<'_>,
+    mut read: impl FnMut(&mut WarmPreview) -> Result<T, PreviewRefusal>,
 ) -> Result<T, PreviewRefusal> {
+    let is_stopped = || ask.over.is_stopped() || ask.stop.is_stopped();
     // A read the text has moved past leaves the connection, and the tables a
     // newer read made on it, as they are.
-    if stop.is_stopped() {
+    if is_stopped() {
         return Err(PreviewRefusal::Superseded);
     }
-    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let fits = held
-        .as_ref()
-        .is_some_and(|warm| warm.root == root && warm.upstream == upstream);
-    if !fits {
-        // The old connection's memory goes before the new one loads.
-        *held = None;
-        let preview = WarmPreview::open_stoppable(
-            &source.data,
-            source.reader,
-            root,
-            upstream,
-            PREVIEW_FILE_LIMIT_BYTES,
-            stop,
-        );
-        if preview.as_ref().err() == Some(&PreviewRefusal::Superseded) {
-            return Err(PreviewRefusal::Superseded);
-        }
-        *held = Some(Warm {
-            root: root.to_owned(),
-            upstream: upstream.to_vec(),
-            preview,
-        });
+    let ctx = ask.source.ensure_context();
+    let preview_exts = PreviewExtensions {
+        requests: ask.required_extensions,
+        vetted: vetted_policy(),
+        mode: preview_mode(ctx.edition),
+    };
+
+    enum Attempt<T> {
+        Done(Result<T, PreviewRefusal>),
+        NeedsEnsure(Vec<String>),
     }
-    match held.as_mut().map(|warm| &mut warm.preview) {
-        Some(Ok(preview)) => read(preview),
-        Some(Err(why)) => Err(why.clone()),
-        None => unreachable!("the slot was filled above"),
+
+    let try_once =
+        |allow_ensure: bool,
+         read: &mut dyn FnMut(&mut WarmPreview) -> Result<T, PreviewRefusal>| {
+            ask.hooks.read_inside_until(is_stopped, || {
+                let mut held = ask.slot.lock().unwrap_or_else(PoisonError::into_inner);
+                if ask.only_if_empty && held.is_some() {
+                    return Attempt::Done(Err(PreviewRefusal::Superseded));
+                }
+                let fits = held.as_ref().is_some_and(|warm| {
+                    warm.root == ask.root
+                        && warm.upstream == ask.upstream
+                        && match &warm.preview {
+                            Ok(preview) => preview.has_extensions(ask.required_extensions),
+                            Err(_) => warm.extensions == ask.required_extensions,
+                        }
+                });
+                if !fits {
+                    // The old connection's memory goes before the new one loads.
+                    *held = None;
+                    let preview = WarmPreview::open_stoppable(
+                        &ask.source.data,
+                        ask.source.reader,
+                        ask.root,
+                        ask.upstream,
+                        ask.file_limit,
+                        ask.stop,
+                        preview_exts,
+                    );
+                    match preview {
+                        Err(PreviewRefusal::ExtensionsMissing(missing)) if allow_ensure => {
+                            return Attempt::NeedsEnsure(missing);
+                        }
+                        Err(
+                            why @ (PreviewRefusal::Superseded
+                            | PreviewRefusal::ExtensionsMissing(_)
+                            | PreviewRefusal::ExtensionRefused(_)),
+                        ) => {
+                            // Leave superseded and transient extension refusals
+                            // out of the warm slot so later reads retry after
+                            // the analyst runs `arc upgrade` or reconnects.
+                            return Attempt::Done(Err(why));
+                        }
+                        other => {
+                            *held = Some(Warm {
+                                root: ask.root.to_owned(),
+                                upstream: ask.upstream.to_vec(),
+                                extensions: ask.required_extensions.to_vec(),
+                                preview: other,
+                            });
+                        }
+                    }
+                }
+                let answer = match held.as_mut().map(|warm| &mut warm.preview) {
+                    Some(Ok(preview)) => read(preview),
+                    Some(Err(why)) => Err(why.clone()),
+                    None => unreachable!("the slot was filled above"),
+                };
+                Attempt::Done(answer)
+            })
+        };
+
+    match try_once(true, &mut read) {
+        None => Err(PreviewRefusal::Superseded),
+        Some(Attempt::Done(res)) => res,
+        Some(Attempt::NeedsEnsure(missing)) => {
+            if is_stopped() {
+                return Err(PreviewRefusal::Superseded);
+            }
+            match ask.source.extensions.coordinator.ensure_extensions(
+                &ctx,
+                &missing,
+                ask.stop,
+                &mut |_| {},
+            ) {
+                Ok(()) => {
+                    if is_stopped() {
+                        return Err(PreviewRefusal::Superseded);
+                    }
+                    match try_once(false, &mut read) {
+                        None => Err(PreviewRefusal::Superseded),
+                        Some(Attempt::Done(res)) => res,
+                        Some(Attempt::NeedsEnsure(_)) => {
+                            unreachable!("second attempt disables ensure")
+                        }
+                    }
+                }
+                Err(EnsureError::Cancelled) => Err(PreviewRefusal::Superseded),
+                Err(EnsureError::Refused { message, .. }) => {
+                    Err(PreviewRefusal::ExtensionRefused(message))
+                }
+            }
+        }
     }
 }
 
@@ -701,19 +928,23 @@ impl TypedReads {
             }
             let (root, upstream) =
                 source.read_over(source.chain_reading(std::slice::from_ref(&source.root_table)));
-            hooks.read_inside_until(
-                || over.is_stopped(),
-                || {
-                    // A read that went in first has opened the connection it
-                    // needs, which this one would only replace.
-                    let opened = slot
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .is_some();
-                    if !opened {
-                        let _ = on_warm(&slot, &source, &root, &upstream, &over, |_| Ok(()));
-                    }
+            let exts = source.extensions_for_chain(&upstream, &[], None);
+            // A read that went in first has opened the connection it needs,
+            // which this one would only replace (`only_if_empty: true`).
+            let _ = on_warm(
+                &WarmAsk {
+                    hooks: &hooks,
+                    slot: &slot,
+                    source: &source,
+                    root: &root,
+                    upstream: &upstream,
+                    required_extensions: &exts,
+                    over: &over,
+                    stop: &over,
+                    only_if_empty: true,
+                    file_limit: PREVIEW_FILE_LIMIT_BYTES,
                 },
+                |_| Ok(()),
             );
         });
         self.workers.push(worker);
@@ -814,12 +1045,8 @@ impl TypedReads {
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            let Some((result, profile_of)) = hooks
-                .read_inside_until(
-                    || over.is_stopped() || stopped.is_stopped(),
-                    || read_typed(&source, &warm, &text, &stopped),
-                )
-                .flatten()
+            let Some((result, profile_of)) =
+                read_typed(&hooks, &source, &warm, &text, &over, &stopped)
             else {
                 return;
             };
@@ -831,12 +1058,7 @@ impl TypedReads {
             let Some(of) = profile_of else {
                 return;
             };
-            if let Some(profile) = hooks
-                .read_inside_until(
-                    || over.is_stopped() || stopped.is_stopped(),
-                    || profile_rows(&source, &warm, &of, &held, &stopped),
-                )
-                .flatten()
+            if let Some(profile) = profile_rows(&hooks, &source, &warm, &of, &held, &over, &stopped)
             {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
@@ -947,21 +1169,15 @@ impl TypedReads {
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            if let Some(profile) = hooks
-                .read_inside_until(
-                    || over.is_stopped() || stopped.is_stopped(),
-                    || {
-                        profile_rows(
-                            &source,
-                            &warm,
-                            &profile_of(&source, &text, statement_reading(&text).as_ref()),
-                            &held,
-                            &stopped,
-                        )
-                    },
-                )
-                .flatten()
-            {
+            if let Some(profile) = profile_rows(
+                &hooks,
+                &source,
+                &warm,
+                &profile_of(&source, &text, statement_reading(&text).as_ref()),
+                &held,
+                &over,
+                &stopped,
+            ) {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
             }
@@ -1146,15 +1362,23 @@ pub(crate) fn spawn_row_count_behind(
             return;
         }
         let (root, chain) = source.read_over(chain);
-        let Some(count) = worker_hooks.read_inside_until(
-            || stopped.is_stopped(),
-            || {
+        let required = source.extensions_for_chain(&chain, &[], None);
+        let ctx = source.ensure_context();
+        let Some(count) = run_inside_gate_with_ensure(
+            &worker_hooks,
+            &source.extensions.coordinator,
+            &ctx,
+            &required,
+            &stopped,
+            &mut |_| {},
+            |preview_exts| {
                 preview_row_count_stoppable(
                     &source.data,
                     source.reader,
                     &root,
                     &chain,
                     PreviewBounds::new(&stopped),
+                    preview_exts,
                 )
             },
         ) else {
@@ -1194,30 +1418,48 @@ fn profile_of<E>(
 /// reader's warm connection under the preview's limits, leaving out the columns
 /// the applied grid hides, once `held` is off. `None` when it was stopped.
 fn profile_rows(
+    hooks: &PreviewHooks,
     source: &TypedSource,
     warm: &WarmSlot,
     of: &ProfileOf,
     held: &AtomicBool,
+    over: &PreviewStop,
     stop: &PreviewStop,
 ) -> Option<TypedProfile> {
     while held.load(Ordering::SeqCst) {
-        if stop.is_stopped() {
+        if over.is_stopped() || stop.is_stopped() {
             return None;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
     let hidden = source.raw_columns();
     let (upstream, statement) = split_chain(&of.chain, 1);
-    match on_warm(warm, source, &of.root, upstream, stop, |preview| {
-        preview.chain_profile(statement, &of.table, stop)
-    }) {
-        Ok((_, columns)) => Some(TypedProfile::Read(
-            columns
-                .iter()
+    let required = source.extensions_for_chain(&of.chain, &[], None);
+    match on_warm(
+        &WarmAsk {
+            hooks,
+            slot: warm,
+            source,
+            root: &of.root,
+            upstream,
+            required_extensions: &required,
+            over,
+            stop,
+            only_if_empty: false,
+            file_limit: PREVIEW_FILE_LIMIT_BYTES,
+        },
+        |preview| preview.chain_profile(statement, &of.table, stop),
+    ) {
+        Ok((_, columns)) => {
+            let shown: Arc<[brightfield_engine::ColumnProfile]> = columns
+                .into_iter()
                 .filter(|column| !hidden.contains(&column.name))
-                .map(crate::one_step::facts_of_column)
-                .collect(),
-        )),
+                .collect();
+            Some(TypedProfile::Read(
+                shown.iter().map(crate::one_step::facts_of_column).collect(),
+                shown,
+            ))
+        }
         Err(PreviewRefusal::Superseded) => None,
         Err(refusal) => Some(TypedProfile::Failed(refusal.to_string())),
     }
@@ -1232,27 +1474,42 @@ fn profile_rows(
 /// after only the steps it reads and theirs. A statement DuckDB cannot parse
 /// is read after no step, and its preview refuses it in DuckDB's words.
 fn read_typed(
+    hooks: &PreviewHooks,
     source: &TypedSource,
     warm: &WarmSlot,
     text: &str,
+    over: &PreviewStop,
     stop: &PreviewStop,
 ) -> Option<(TypedResult, Option<ProfileOf>)> {
     let parsed = statement_reading(text);
-    if stop.is_stopped() {
+    if over.is_stopped() || stop.is_stopped() {
         return None;
     }
     let of = profile_of(source, text, parsed.as_ref());
     let (upstream, statement) = split_chain(&of.chain, 1);
-    let page = match on_warm(warm, source, &of.root, upstream, stop, |preview| {
-        preview.chain_page(statement, PREVIEW_ROWS, stop)
-    }) {
+    let required = source.extensions_for_chain(&of.chain, &[], Some(text));
+    let page = match on_warm(
+        &WarmAsk {
+            hooks,
+            slot: warm,
+            source,
+            root: &of.root,
+            upstream,
+            required_extensions: &required,
+            over,
+            stop,
+            only_if_empty: false,
+            file_limit: PREVIEW_FILE_LIMIT_BYTES,
+        },
+        |preview| preview.chain_page(statement, PREVIEW_ROWS, stop),
+    ) {
         Ok(batches) => {
             crate::data_grid::page_of_hiding(&batches, &source.shown, &source.raw_columns())
         }
         Err(PreviewRefusal::Superseded) => return None,
         Err(refusal) => return Some((Err((text.to_string(), refusal.to_string())), None)),
     };
-    if stop.is_stopped() {
+    if over.is_stopped() || stop.is_stopped() {
         return None;
     }
     let reading = parsed.unwrap_or_default();
@@ -1261,7 +1518,7 @@ fn read_typed(
         .as_ref()
         .and_then(|runner| recognise(runner, text).ok())
         .unwrap_or(Recognised::Other);
-    if stop.is_stopped() {
+    if over.is_stopped() || stop.is_stopped() {
         return None;
     }
     let (filter_rows, filter_page) = match &recognised {
@@ -1275,9 +1532,22 @@ fn read_typed(
             )];
             let (root, counted) = source.read_over(filter.clone());
             let (upstream, steps) = split_chain(&counted, 1);
-            let rows = match on_warm(warm, source, &root, upstream, stop, |preview| {
-                preview.chain_row_count(steps, stop)
-            }) {
+            let filter_exts = source.extensions_for_chain(&counted, &[], None);
+            let rows = match on_warm(
+                &WarmAsk {
+                    hooks,
+                    slot: warm,
+                    source,
+                    root: &root,
+                    upstream,
+                    required_extensions: &filter_exts,
+                    over,
+                    stop,
+                    only_if_empty: false,
+                    file_limit: PREVIEW_FILE_LIMIT_BYTES,
+                },
+                |preview| preview.chain_row_count(steps, stop),
+            ) {
                 Ok(rows) => Some(rows),
                 Err(PreviewRefusal::Superseded) => return None,
                 Err(_) => None,
@@ -1294,9 +1564,22 @@ fn read_typed(
             let ordered = filter.len();
             let (root, filter) = source.read_over(filter);
             let (upstream, steps) = split_chain(&filter, ordered);
-            let page = match on_warm(warm, source, &root, upstream, stop, |preview| {
-                preview.chain_page(steps, PREVIEW_ROWS, stop)
-            }) {
+            let filter_page_exts = source.extensions_for_chain(&filter, &[], None);
+            let page = match on_warm(
+                &WarmAsk {
+                    hooks,
+                    slot: warm,
+                    source,
+                    root: &root,
+                    upstream,
+                    required_extensions: &filter_page_exts,
+                    over,
+                    stop,
+                    only_if_empty: false,
+                    file_limit: PREVIEW_FILE_LIMIT_BYTES,
+                },
+                |preview| preview.chain_page(steps, PREVIEW_ROWS, stop),
+            ) {
                 Ok(batches) => Some(crate::data_grid::page_of_hiding(
                     &batches,
                     &source.shown,
@@ -1358,6 +1641,8 @@ mod tests {
             shown: crate::data_grid::Shown::new(),
             casts: Vec::new(),
             file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: PreviewExtensionConfig::default(),
         }
     }
 
@@ -1500,12 +1785,15 @@ mod tests {
                 on: String::new(),
                 reads: Vec::new(),
                 argument: "-- generated: read-delimited\nCREATE OR REPLACE TABLE \"extra\" AS\nSELECT *\nFROM read_csv('data/raw.csv');\n".to_owned(),
+                extensions: Vec::new(),
             }],
             order: None,
             runner: None,
             shown: crate::data_grid::Shown::new(),
             casts: Vec::new(),
             file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: PreviewExtensionConfig::default(),
         };
         let chain = source.chain_reading(&["extra".to_owned()]);
         assert_eq!(chain.len(), 1);
@@ -1515,5 +1803,138 @@ mod tests {
             }
             other => panic!("expected ReadDelimited, got {other:?}"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn typed_reads_releases_preview_gate_during_extension_ensure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct HomeGuard(Option<std::ffi::OsString>);
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(prev) => std::env::set_var("HOME", prev),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&fake_home).expect("create fake home");
+        let _home_guard = HomeGuard(std::env::var_os("HOME"));
+        std::env::set_var("HOME", &fake_home);
+
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "v\n1\n2\n").expect("write csv");
+        let started = dir.path().join("started.flag");
+        let release = dir.path().join("release.flag");
+        let count_file = dir.path().join("count.txt");
+        let stub_path = dir.path().join("stub-arc");
+        let script = format!(
+            "#!/usr/bin/env python3\n\
+             import json, os, sys, time\n\
+             args = sys.argv[1:]\n\
+             if args[:2] == ['extensions', 'ensure']:\n\
+             \x20   n = 1\n\
+             \x20   if os.path.exists({count:?}):\n\
+             \x20       n = int(open({count:?}).read().strip()) + 1\n\
+             \x20   open({count:?}, 'w').write(str(n))\n\
+             \x20   print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
+             \x20   open({started:?}, 'w').close()\n\
+             \x20   deadline = time.time() + 10\n\
+             \x20   while not os.path.exists({release:?}) and time.time() < deadline:\n\
+             \x20       time.sleep(0.01)\n\
+             \x20   print(json.dumps({{'event':'ready','extension':'fts','source':'core','status':'installed','pinned':False}}), flush=True)\n\
+             \x20   print(json.dumps({{'event':'done','ok':True}}), flush=True)\n\
+             \x20   sys.exit(0)\n\
+             sys.exit(2)\n",
+            count = count_file.to_string_lossy(),
+            started = started.to_string_lossy(),
+            release = release.to_string_lossy(),
+        );
+        std::fs::write(&stub_path, script).expect("write stub");
+        let mut perms = std::fs::metadata(&stub_path)
+            .expect("stub metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub_path, perms).expect("chmod stub");
+
+        let source = TypedSource {
+            data: csv,
+            reader: FileReader::Csv,
+            root_table: "items".to_owned(),
+            steps: Vec::new(),
+            order: None,
+            runner: Some(Runner::at(&stub_path)),
+            shown: crate::data_grid::Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+            load_extensions: vec!["fts".to_owned()],
+            extensions: PreviewExtensionConfig {
+                protocol_trusted: true,
+                edition: crate::edition::Edition::Full,
+                coordinator: crate::extensions_ensure::ExtensionEnsureCoordinator::new(),
+                ..Default::default()
+            },
+        };
+        let hooks = PreviewHooks::isolated();
+        let sibling = hooks.beside_the_grid();
+        let mut reads = TypedReads::new(source, TYPED_PAUSE, || {}).with_hooks(hooks.clone());
+        reads.edit("SELECT count(*) FROM items", Instant::now());
+        reads.read_now();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !started.exists() {
+            assert!(Instant::now() < deadline, "stub never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // While `on_warm` is running `arc extensions ensure`, the preview gate
+        // must be free for sibling readers.
+        assert_eq!(
+            hooks.gate_live_count(),
+            0,
+            "typed_sql::on_warm must release preview gate during ensure"
+        );
+        assert_eq!(sibling.read_inside_until(|| false, || 77_u32), Some(77));
+
+        std::fs::write(&release, "go").expect("release stub");
+        while reads.reading() {
+            reads.poll();
+            assert!(Instant::now() < deadline, "typed read never settled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The retry ran once with `allow_ensure = false` (stub invoked once)
+        // and surfaced the still-missing extension refusal cleanly.
+        assert_eq!(
+            std::fs::read_to_string(&count_file)
+                .expect("read count")
+                .trim(),
+            "1"
+        );
+        assert!(
+            reads.refusal().is_some_and(|r| r.contains("fts")),
+            "expected missing extension refusal after single retry, got: {:?}",
+            reads.refusal()
+        );
+
+        // A subsequent typed statement over the same table must retry ensure
+        // rather than reusing a cached extension refusal from the warm slot.
+        reads.edit("SELECT sum(v) FROM items", Instant::now());
+        reads.read_now();
+        while reads.reading() {
+            reads.poll();
+            assert!(Instant::now() < deadline, "second typed read never settled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&count_file)
+                .expect("read count")
+                .trim(),
+            "2",
+            "second typed read must invoke ensure again instead of caching extension refusal"
+        );
     }
 }

@@ -28,11 +28,9 @@
 //!   chips are entries, read off the record the raster leaves.
 //! - **enabled**: a greyed control senses nothing. The list still carries it
 //!   by its label, because greyed words still read.
-//! - **area**: a tile's scale switch is interacted over its segment clipped to
-//!   the pane, and on the housing baseline the column tiles sit outside the
-//!   hero's pane, so their switches register with an empty interact rect that
-//!   no pointer can land in. The list names no such state —
-//!   `a_tile_switch_state_the_pane_clips_away_names_no_control`.
+//! - **area**: a switch state is interacted over its segment clipped to the
+//!   pane, so a state clipped to nothing has an empty interact rect that no
+//!   pointer can land in, and the list names no such state.
 //!
 //! # What an entry has to sit over
 //!
@@ -54,7 +52,6 @@
 //! file is open, and its cards and rows are its own tests' subject.
 
 use crate::support::harness::click_at;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::GRAPH_CHIP_HINT;
 use brightfield_shell::window::{Boot, MeridianApp, HOME_CONTROL_NAME};
@@ -113,8 +110,22 @@ impl Live {
         self.run(vec![Vec::new(), Vec::new(), Vec::new()]);
     }
 
+    /// Expand the navigator spine from Thin to List so its full rows and graph
+    /// chip are drawn.
+    fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            let caret = self
+                .app
+                .rail_collapse_rect(NAVIGATOR_RAIL)
+                .expect("the navigator rail drew its caret")
+                .center();
+            self.run(vec![click_at(caret), Vec::new(), Vec::new()]);
+        }
+    }
+
     /// Click the graph chip where the last frame drew it, and settle.
     fn click_graph_chip(&mut self) {
+        self.expand_spine();
         let at = self.graph_chip().rect.center();
         self.run(vec![click_at(at), Vec::new(), Vec::new()]);
     }
@@ -321,8 +332,8 @@ fn the_list_names_the_first_screens_controls_by_name() {
     // The carets draw no words, so each is named by its hover text — and the
     // entry has to be the one at that rail's caret, not a stray string.
     for (rail, name) in [
-        (NAVIGATOR_RAIL, "Hide the navigator"),
-        (INSPECTOR_RAIL, "Show the inspector"),
+        (NAVIGATOR_RAIL, "Show the navigator"),
+        (INSPECTOR_RAIL, "Hide the inspector"),
         (LEDGER_RAIL, "Show the ledger"),
     ] {
         let caret = live.named(name);
@@ -347,6 +358,7 @@ fn the_list_names_the_first_screens_controls_by_name() {
         );
     }
 
+    live.expand_spine();
     let chip = live.named(GRAPH_CHIP_HINT);
     assert_eq!(
         chip.by,
@@ -392,6 +404,7 @@ fn the_list_names_the_first_screens_controls_by_name() {
 #[test]
 fn hovering_the_graph_chip_and_the_inspectors_caret_paints_their_names() {
     let mut live = Live::housing();
+    live.expand_spine();
     let chip = live.graph_chip().rect.center();
     let caret = live
         .app
@@ -405,7 +418,7 @@ fn hovering_the_graph_chip_and_the_inspectors_caret_paints_their_names() {
 
     for (pos, name, what) in [
         (chip, GRAPH_CHIP_HINT, "the graph chip"),
-        (caret, "Show the inspector", "the inspector's caret"),
+        (caret, "Hide the inspector", "the inspector's caret"),
     ] {
         assert!(
             !away.iter().any(|t| t == name),
@@ -428,24 +441,6 @@ fn with_the_graph_on_the_canvas_every_control_still_carries_a_name() {
         "the chip did not put the graph on the canvas"
     );
 
-    // The grid pane is not drawn on this branch, so neither is its layout
-    // switch, however recently it was.
-    for layout in GridLayout::ALL {
-        let word = layout.word();
-        let stale: Vec<_> = live
-            .app
-            .named_controls()
-            .iter()
-            .filter(|c| c.name == word)
-            .map(|c| c.rect)
-            .collect();
-        assert!(
-            stale.is_empty(),
-            "with the graph on the canvas the list names the grid's {word:?} \
-             layout state at {stale:?}, where no grid pane is drawn"
-        );
-    }
-
     let chips = live.app.canvas_chips().to_vec();
     assert!(!chips.is_empty(), "the graph drew no view chip on any node");
     for chip in &chips {
@@ -460,57 +455,6 @@ fn with_the_graph_on_the_canvas_every_control_still_carries_a_name() {
         assert_eq!(entry.by, NamedBy::Label);
     }
     assert_every_control_is_named(&live, "the graph on the canvas");
-}
-
-/// **A tile switch's state the pane clips to nothing names no control.** A
-/// state is interacted over its rect's intersection with the pane's clip,
-/// so when that leaves nothing, no pointer can land on the state and an
-/// entry for it — at the painted rect or at the empty one — names a control
-/// that is not there.
-///
-/// On the housing baseline the column tiles sit outside the hero's pane, so
-/// every switch they draw is such a state; the guard below says so rather
-/// than passing over a page that clipped nothing. A state the clip leaves
-/// some of is held by `assert_every_control_is_named` both ways instead.
-/// Normalise controls are read the same way, though the housing dashboard
-/// composes no grouped histogram and so draws none.
-#[test]
-fn a_tile_switch_state_the_pane_clips_away_names_no_control() {
-    let live = Live::housing();
-    let doc = live.app.chart_doc();
-    let clipped: Vec<(egui::Rect, egui::Rect)> = doc
-        .scale_switches
-        .iter()
-        .flat_map(|s| {
-            s.states
-                .iter()
-                .map(|(_, seg)| (*seg, seg.intersect(s.clip)))
-        })
-        .chain(doc.normalise_switches.iter().flat_map(|s| {
-            s.states
-                .iter()
-                .map(|(_, seg)| (*seg, seg.intersect(s.clip)))
-        }))
-        .filter(|(_, hit)| !hit.is_positive())
-        .collect();
-    assert!(
-        !clipped.is_empty(),
-        "no tile switch state on the housing baseline is clipped to nothing, so \
-         this reads nothing"
-    );
-    let controls = live.app.named_controls();
-    for (seg, hit) in clipped {
-        let named: Vec<_> = controls
-            .iter()
-            .filter(|c| c.rect == seg || c.rect == hit)
-            .map(|c| (c.name.as_str(), c.rect))
-            .collect();
-        assert!(
-            named.is_empty(),
-            "the tile switch state painted at {seg:?} is clipped to nothing and \
-             the list still names it: {named:?}"
-        );
-    }
 }
 
 /// The front door names none of the last document's header controls: the

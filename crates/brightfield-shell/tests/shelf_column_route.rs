@@ -22,7 +22,7 @@ use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::PlotHandle;
-use brightfield_shell::protocol::{OutlineChipDrawn, SpineRole, SpineRowDrawn, OUTLINE};
+use brightfield_shell::protocol::{SpineRole, SpineRowDrawn, OUTLINE};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::text_ink;
@@ -64,11 +64,6 @@ fn key_down_with(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     }
 }
 
-/// Frames the pointer is held still on a chip before a tooltip is read: egui
-/// refuses a tooltip while the pointer's recent history still holds the jump it
-/// arrived by — see `tile_scale_switch.rs`, which this is measured against.
-const STILL_FRAMES: usize = 12;
-
 /// One headless window over a data file.
 struct Window {
     app: Box<MeridianApp>,
@@ -94,6 +89,20 @@ impl Window {
             commands: Vec::new(),
         };
         win.settle();
+        if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            win.app.open_queue().ask_verb("show-chart");
+            if !win
+                .app
+                .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+            {
+                win.app.open_queue().ask_verb("toggle-inspector-rail");
+            }
+            win.settle();
+        }
+        if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            win.app.open_queue().ask_verb("cycle-spine-width");
+            win.settle();
+        }
         win
     }
 
@@ -166,6 +175,20 @@ impl Window {
             win.app.own_protocol().is_some(),
             "the open made no Protocol to rename"
         );
+        if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            win.app.open_queue().ask_verb("show-chart");
+            if !win
+                .app
+                .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+            {
+                win.app.open_queue().ask_verb("toggle-inspector-rail");
+            }
+            win.settle();
+        }
+        if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            win.app.open_queue().ask_verb("cycle-spine-width");
+            win.settle();
+        }
         win
     }
 
@@ -226,17 +249,6 @@ impl Window {
         self.settle();
     }
 
-    /// The Outline's row for `column`, as the last frame drew it: the plain
-    /// row under the table, not a row of a shelf's list.
-    fn column_row(&self, column: &str) -> SpineRowDrawn {
-        self.app
-            .spine_rows()
-            .iter()
-            .find(|r| r.role == SpineRole::Column && r.depth == 1 && r.label == column)
-            .unwrap_or_else(|| panic!("the Outline drew no row for {column}"))
-            .clone()
-    }
-
     /// The spine row labelled `label`.
     fn spine_row(&self, label: &str) -> SpineRowDrawn {
         self.app
@@ -247,41 +259,17 @@ impl Window {
             .clone()
     }
 
-    /// The chips the Outline drew on `column`'s row on the last frame.
-    fn chips(&self, column: &str) -> Vec<OutlineChipDrawn> {
-        self.app
-            .outline_chips()
-            .iter()
-            .filter(|c| c.column == column)
-            .cloned()
-            .collect()
-    }
-
-    /// The chip that puts `column` on `channel`, with the pointer brought onto
-    /// the row first so the row draws it.
-    fn chip(&mut self, column: &str, channel: ShelfChannel) -> OutlineChipDrawn {
-        let row = self.column_row(column);
-        self.point(row.name_rect.center());
-        self.chips(column)
-            .into_iter()
-            .find(|c| c.channel == channel)
-            .unwrap_or_else(|| panic!("{column}'s row under the pointer drew no {channel:?} chip"))
-    }
-
-    /// Select `column` in the Outline, as a click on its row selects it.
+    /// Select `column` on the dashboard, as a press on its plot selects it,
+    /// which puts the Outline's cursor on it, then give the Outline the keys.
     fn select_in_outline(&mut self, column: &str) {
-        let row = self.column_row(column);
-        self.click(row.name_rect.center());
+        self.app.chart_doc_mut().select_column(column);
+        self.settle();
         assert_eq!(
             self.app.protocol_model().outline_column(),
             Some(column),
-            "a click on {column}'s row left the Outline's cursor elsewhere"
+            "selecting {column} on the dashboard left the Outline's cursor elsewhere"
         );
-        assert_eq!(
-            self.app.focused_pane(),
-            Some(PaneKey::new(OUTLINE)),
-            "a click on {column}'s row did not give the Outline the keys"
-        );
+        self.focus(OUTLINE);
     }
 
     /// Give the keys to `pane` and let the frames after it settle.
@@ -390,28 +378,6 @@ impl Window {
             "the list's cursor did not reach {column}: it is on {:?}",
             cursor(self)
         );
-    }
-
-    /// The text painted on the frame drawn with the pointer resting on `at`,
-    /// tooltips included.
-    fn resting_text(&mut self, at: egui::Pos2) -> Vec<String> {
-        // Zeroed here and not at construction: the window installs the design
-        // system's whole `Style` on its first draw, which replaces a delay set
-        // before it.
-        for theme in [egui::Theme::Light, egui::Theme::Dark] {
-            self.ctx
-                .style_mut_of(theme, |style| style.interaction.tooltip_delay = 0.0);
-        }
-        self.run(vec![egui::Event::PointerMoved(at)]);
-        for _ in 0..STILL_FRAMES {
-            self.run(Vec::new());
-        }
-        assert!(
-            self.ctx.input(|i| i.pointer.is_still()),
-            "the pointer is still moving by egui's reading after {STILL_FRAMES} frames"
-        );
-        self.run(Vec::new());
-        self.texts.iter().map(|t| t.text.clone()).collect()
     }
 
     /// Open the palette with `space`, type `longname` and confirm it.
@@ -573,228 +539,6 @@ fn z_x_puts_the_column_on_x_and_does_not_also_cycle_the_axis_lock() {
     assert!(win.marked_unsaved());
 }
 
-/// **AC2, the chips.** Under the pointer a column's row draws three chips,
-/// x, y and c, left to right inside the row, in place of its type; a row the
-/// pointer is not on keeps its type.
-#[test]
-fn a_columns_row_under_the_pointer_trades_its_type_for_three_chips() {
-    let mut win = Window::fixture();
-    let at_rest = win.column_row(VALUE);
-    assert!(
-        !at_rest.kind.is_empty() && at_rest.kind_rect.is_some(),
-        "median_house_value's row drew no type at rest, so its giving one up proves nothing"
-    );
-    let type_text = at_rest.kind.clone();
-    assert!(
-        win.chips(VALUE).is_empty(),
-        "the row drew chips with no pointer on it"
-    );
-
-    win.point(at_rest.name_rect.center());
-
-    let chips = win.chips(VALUE);
-    let channels: Vec<ShelfChannel> = chips.iter().map(|c| c.channel).collect();
-    assert_eq!(
-        channels,
-        vec![ShelfChannel::X, ShelfChannel::Y, ShelfChannel::Colour],
-        "the row under the pointer drew chips {channels:?}"
-    );
-    let row = win.column_row(VALUE);
-    for pair in chips.windows(2) {
-        assert!(
-            pair[0].rect.right() <= pair[1].rect.left(),
-            "the chips do not read left to right: {:?}",
-            chips.iter().map(|c| c.rect).collect::<Vec<_>>()
-        );
-    }
-    for chip in &chips {
-        // Inside the row across it, and centred on its line: the design
-        // system's key chip is a point taller than a dense row, so it overhangs
-        // the row by half a point above and below rather than hanging from its
-        // top.
-        assert!(
-            row.rect.left() <= chip.rect.left() && chip.rect.right() <= row.rect.right(),
-            "the {:?} chip {:?} is outside its row {:?}",
-            chip.channel,
-            chip.rect,
-            row.rect
-        );
-        assert!(
-            (chip.rect.center().y - row.rect.center().y).abs() <= 0.5,
-            "the {:?} chip {:?} is not centred on its row {:?}",
-            chip.channel,
-            chip.rect,
-            row.rect
-        );
-        assert!(
-            row.name_rect.right() <= chip.rect.left(),
-            "the name {:?} runs under the {:?} chip {:?}",
-            row.name_rect,
-            chip.channel,
-            chip.rect
-        );
-    }
-    assert!(
-        row.kind.is_empty() && row.kind_rect.is_none(),
-        "the row under the pointer still drew its type {:?}",
-        row.kind
-    );
-    let painted = win.text_in(row.rect);
-    assert_eq!(
-        painted
-            .iter()
-            .filter(|t| ["x", "y", "c"].contains(&t.as_str()))
-            .count(),
-        3,
-        "the row drew {painted:?}, not the three chips' letters"
-    );
-    assert!(
-        !painted.contains(&type_text),
-        "the row under the pointer painted its type {type_text:?} as well: {painted:?}"
-    );
-    let other = win.column_row(INCOME);
-    assert!(
-        !other.kind.is_empty() && win.chips(INCOME).is_empty(),
-        "a row the pointer is not on gave up its type"
-    );
-}
-
-/// **AC2, the preview.** The pointer on the c chip draws the hero with the
-/// column on colour and the band's colour cell says so; the window is not
-/// marked unsaved. The pointer leaving the chip puts the kept chart back and
-/// adds nothing to what Save writes.
-///
-/// Run with no pane focused and with the hero's pane focused. With the hero's
-/// pane unfocused the shelf lets go every frame and backs out of any preview it
-/// does not know to be a chip's, which would put the kept chart back even if
-/// leaving the chip did not; with the hero's pane focused only the chip's own
-/// back-out does.
-#[test]
-fn the_pointer_on_a_chip_previews_the_column_and_leaving_it_puts_the_kept_chart_back() {
-    for hero_focused in [false, true] {
-        preview_and_back_out(hero_focused);
-    }
-}
-
-fn preview_and_back_out(hero_focused: bool) {
-    let mut win = Window::fixture();
-    if hero_focused {
-        assert!(
-            win.app.focus_pane(PaneKey::new(CHART)),
-            "the hero's pane takes focus"
-        );
-        win.settle();
-    }
-    let kept = win.spec();
-    let chip = win.chip(VALUE, ShelfChannel::Colour);
-
-    win.point(chip.rect.center());
-
-    assert_eq!(
-        win.hero_column(Channel::Fill).as_deref(),
-        Some(VALUE),
-        "the pointer on the c chip did not draw the hero by median_house_value"
-    );
-    assert_eq!(
-        win.app.chart_doc().shelf_preview(),
-        Some((ShelfChannel::Colour, VALUE)),
-        "the hero is drawn with the column but not as a preview"
-    );
-    let cell = win.cell_text(ShelfChannel::Colour);
-    assert!(
-        win.cell_names(ShelfChannel::Colour, VALUE) && cell.iter().any(|t| t == "preview"),
-        "the colour cell drew {cell:?}, not the column as a preview"
-    );
-    assert!(!win.marked_unsaved(), "a preview marked the window unsaved");
-
-    // Off the chip and onto the row's name: the row still draws its chips.
-    let row = win.column_row(VALUE);
-    win.point(row.name_rect.center());
-    assert!(
-        !win.chips(VALUE).is_empty(),
-        "the row stopped drawing its chips"
-    );
-
-    assert_unpainted(
-        &win,
-        &format!("after the pointer left the chip, hero focused: {hero_focused}"),
-    );
-    assert_eq!(
-        win.app.chart_doc().shelf_preview(),
-        None,
-        "the preview outlived the pointer"
-    );
-    assert!(
-        !win.cell_text(ShelfChannel::Colour)
-            .iter()
-            .any(|t| t == "preview"),
-        "the colour cell still says preview"
-    );
-    assert!(
-        !win.marked_unsaved(),
-        "backing out of a preview marked the window unsaved"
-    );
-    assert!(
-        !win.app.chart_doc().has_unsaved_edit(),
-        "the preview left an edit for Save to write"
-    );
-    assert_eq!(
-        win.spec(),
-        kept,
-        "the kept chart is not the one drawn before the preview"
-    );
-}
-
-/// **AC2, the click.** A click on a chip keeps the column on its channel, as
-/// `z` and the channel does: the c chip on `median_house_value` leaves the
-/// spec `z c` leaves, kept, and marks the window unsaved.
-#[test]
-fn a_click_on_the_c_chip_does_what_z_c_does() {
-    let mut by_chip = Window::fixture();
-    let chip = by_chip.chip(VALUE, ShelfChannel::Colour);
-    by_chip.click(chip.rect.center());
-    // The pointer goes away, so nothing the chip is still previewing can pass
-    // for what the click kept.
-    by_chip.point(egui::pos2(1.0, 1.0));
-
-    let mut by_keys = Window::fixture();
-    by_keys.select_in_outline(VALUE);
-    by_keys.chord(egui::Key::C, "c");
-
-    assert_eq!(
-        by_chip.hero_column(Channel::Fill).as_deref(),
-        Some(VALUE),
-        "a click on the c chip did not keep median_house_value on colour"
-    );
-    assert_eq!(by_chip.app.chart_doc().shelf_preview(), None);
-    assert!(
-        by_chip.marked_unsaved(),
-        "a click that kept a column left the title unmarked"
-    );
-    assert!(
-        by_chip.spec() == by_keys.spec(),
-        "the c chip left a different spec from z c"
-    );
-}
-
-/// **AC2, the tooltip.** The pointer resting on a chip draws the design
-/// system's action tooltip, naming the verb and its keys.
-#[test]
-fn a_chips_tooltip_names_the_verb_and_its_keys() {
-    let mut win = Window::fixture();
-    for (channel, verb, keys) in [
-        (ShelfChannel::X, "put-column-on-x", "z x"),
-        (ShelfChannel::Colour, "put-column-on-colour", "z c"),
-    ] {
-        let chip = win.chip(VALUE, channel);
-        let painted = win.resting_text(chip.rect.center());
-        assert!(
-            painted.iter().any(|t| t == verb) && painted.iter().any(|t| t == keys),
-            "resting on the {channel:?} chip painted {painted:?}, not {verb} and {keys}"
-        );
-    }
-}
-
 /// **AC3.** `z a` on a spine row still opens and closes its fold, through the
 /// keys on the window: the crosswalk's family, picked by the jump.
 #[test]
@@ -952,8 +696,6 @@ fn the_protocol_palette_greys_the_put_rows_over_the_graph_with_their_sentence() 
     win.select_in_outline(VALUE);
     let kept = win.spec();
     win.graph_to_canvas();
-    let row = win.column_row(VALUE);
-    win.click(row.name_rect.center());
     assert_eq!(win.app.protocol_model().outline_column(), Some(VALUE));
 
     let rows = win.palette_rows();
@@ -1049,8 +791,6 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
     let mut win = Window::fixture();
     win.select_in_outline(VALUE);
     win.graph_to_canvas();
-    let row = win.column_row(VALUE);
-    win.click(row.name_rect.center());
     let reg = registry::registry();
     let missing = win.palette_missing();
     let enabled: Vec<String> = win
@@ -1324,6 +1064,14 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} opened no Downloaded assets sheet"
                 );
             }
+            "open-credentials" => {
+                let mut at = Window::crosswalk();
+                assert_eq!(
+                    at.confirm_leaving(verb),
+                    Some("credentials"),
+                    "{verb} opened no Credentials sheet"
+                );
+            }
             "share-protocol" => {
                 let mut at = Window::own_protocol();
                 at.graph_to_canvas();
@@ -1380,13 +1128,18 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                 assert_ne!(at.app.ribbon(), before, "{verb} did not move the ribbon");
             }
             verb if brightfield_keys::places::PLACE_VERBS.contains(&verb) => {
-                // The dashboard's chart, then the graph: two places, the graph
-                // current, so each verb is seen to move the list.
+                // The opening grid, the dashboard's chart, then the graph:
+                // three places, the graph current, so each verb is seen to move
+                // the list.
                 let mut at = Window::fixture();
                 at.graph_to_canvas();
                 at.settle();
                 let before = at.app.open_places().clone();
-                assert_eq!(before.places().len(), 2, "{verb}: two places were not open");
+                assert_eq!(
+                    before.places().len(),
+                    3,
+                    "{verb}: three places were not open"
+                );
                 at.confirm(verb);
                 assert_ne!(
                     *at.app.open_places(),
@@ -1469,8 +1222,7 @@ fn a_modified_c_after_a_z_puts_nothing() {
 /// dashboard (the chart document's own selection, which a press on its tile
 /// ends in) puts the cursor on `median_income`'s row, and a `z c` from the
 /// Outline then keeps that column on colour: the chord acts on the column the
-/// dashboard chose, not on the one the cursor held before. A press on a row in
-/// the Outline selects the same column on the dashboard, the mirror's other way.
+/// dashboard chose, not on the one the cursor held before.
 #[test]
 fn a_column_selected_on_the_dashboard_moves_the_outlines_cursor_to_its_row() {
     let mut win = Window::fixture();
@@ -1481,7 +1233,7 @@ fn a_column_selected_on_the_dashboard_moves_the_outlines_cursor_to_its_row() {
             .selected_column()
             .map(|c| c.column.as_str()),
         Some(VALUE),
-        "a click on {VALUE}'s row left the dashboard's selection elsewhere"
+        "selecting {VALUE} left the dashboard's selection elsewhere"
     );
     let table = win
         .app
@@ -1532,39 +1284,6 @@ fn a_column_selected_on_the_dashboard_moves_the_outlines_cursor_to_its_row() {
     );
 }
 
-/// **Over the graph a column's row draws no chips.** With the dashboard on the
-/// canvas the pointer on a column's row brings its three chips; with the graph
-/// on the canvas the same pointer on the same row brings none and the row keeps
-/// its type, because a column put on a chart nobody can see is dropped and a
-/// chip whose click puts nothing is a control that does nothing.
-#[test]
-fn over_the_graph_a_columns_row_draws_no_chips() {
-    let mut win = Window::fixture();
-    let row = win.column_row(VALUE);
-    win.point(row.name_rect.center());
-    assert_eq!(
-        win.chips(VALUE).len(),
-        PUT_VERBS.len(),
-        "over the dashboard the pointer on the row drew {:?}, so this proves nothing about the graph",
-        win.chips(VALUE)
-    );
-
-    win.graph_to_canvas();
-    let row = win.column_row(VALUE);
-    win.point(row.name_rect.center());
-
-    assert!(
-        win.app.outline_chips().is_empty(),
-        "over the graph the Outline drew chips whose click puts nothing: {:?}",
-        win.app.outline_chips()
-    );
-    let row = win.column_row(VALUE);
-    assert!(
-        !row.kind.is_empty(),
-        "over the graph the row under the pointer drew no type in the chips' place"
-    );
-}
-
 /// **`u` takes a put back from the Outline.** `z c` on `median_house_value`
 /// paints the hero's colour; `u` with the Outline still holding the keys takes
 /// it back, the hero is drawn as it was and the band's colour cell no longer
@@ -1603,48 +1322,30 @@ fn u_after_z_c_from_the_outline_takes_the_put_back() {
     );
 }
 
-/// **A column with no tile: the Outline's cursor stays on its row.** A click on
-/// the row of `sensor` in the baseline file, a column the generated dashboard
-/// drew no tile for, puts the Outline's cursor on that row, and the next frames
-/// leave it there: the window mirrors the chart document's selection back every
-/// frame, so a selection the document could not hold came back as none.
+/// **A column with no tile: the Outline's cursor stays on it.** Selecting
+/// `sensor`, a column the generated dashboard drew no tile for, puts the Outline's cursor on that column, and the next frames leave it
+/// there: the window mirrors the chart document's selection back every frame,
+/// so a selection the document could not hold came back as none.
 #[test]
-fn a_click_on_the_row_of_a_column_with_no_tile_keeps_the_outlines_cursor_there() {
+fn a_selected_column_with_no_tile_keeps_the_outlines_cursor_there() {
     let mut win = Window::baseline();
-    let row = win.column_row(SENSOR);
-
-    win.click(row.name_rect.center());
-    assert_eq!(
-        win.app.protocol_model().outline_column(),
-        Some(SENSOR),
-        "a click on {SENSOR}'s row left the Outline's cursor elsewhere"
-    );
-    assert_eq!(
-        win.app.focused_pane(),
-        Some(PaneKey::new(OUTLINE)),
-        "a click on {SENSOR}'s row did not give the Outline the keys"
-    );
+    win.select_in_outline(SENSOR);
 
     for frame in 1..=3 {
         win.run(Vec::new());
         assert_eq!(
             win.app.protocol_model().outline_column(),
             Some(SENSOR),
-            "the Outline's cursor left {SENSOR}'s row on frame {frame} after the click"
+            "the Outline's cursor left {SENSOR} on frame {frame} after it was selected"
         );
     }
 }
 
-/// **A column with no tile: `z` puts it as a chip click does.** `z x`, `z y`
-/// and `z c` on the row of `sensor` leave the spec the chip of the same channel
-/// on that row leaves, the band's cell for the channel names the column, and
-/// the title is marked unsaved.
-///
-/// The spec is what the page is drawn from, so the same spec is the same
-/// chart. The hero's own layer is not read: this file's hero has no hover
-/// layer to read a channel's column from.
+/// **A column with no tile: `z` puts it.** `z x`, `z y` and `z c` with
+/// `sensor` picked change the spec, the band's cell for the channel names the
+/// column, and the title is marked unsaved.
 #[test]
-fn z_on_the_row_of_a_column_with_no_tile_puts_it_as_a_chip_click_does() {
+fn z_puts_a_column_with_no_tile_on_each_channel() {
     for (key, letter, channel) in [
         (egui::Key::X, "x", ShelfChannel::X),
         (egui::Key::Y, "y", ShelfChannel::Y),
@@ -1652,24 +1353,13 @@ fn z_on_the_row_of_a_column_with_no_tile_puts_it_as_a_chip_click_does() {
     ] {
         let before = Window::baseline().spec();
 
-        let mut by_chip = Window::baseline();
-        let chip = by_chip.chip(SENSOR, channel);
-        by_chip.click(chip.rect.center());
-        // The pointer goes away, so nothing the chip is still previewing can
-        // pass for what the click kept.
-        by_chip.point(egui::pos2(1.0, 1.0));
-        assert!(
-            by_chip.spec() != before && by_chip.cell_names(channel, SENSOR),
-            "the {letter} chip on {SENSOR}'s row put nothing on {channel:?}, so the comparison proves nothing"
-        );
-
         let mut by_keys = Window::baseline();
         by_keys.select_in_outline(SENSOR);
         by_keys.chord(key, letter);
 
         assert!(
             by_keys.cell_names(channel, SENSOR),
-            "z {letter} on {SENSOR}'s row left the band's {channel:?} cell reading {:?}",
+            "z {letter} with {SENSOR} selected left the band's {channel:?} cell reading {:?}",
             by_keys.cell_text(channel)
         );
         assert_eq!(by_keys.app.chart_doc().shelf_preview(), None);
@@ -1678,8 +1368,8 @@ fn z_on_the_row_of_a_column_with_no_tile_puts_it_as_a_chip_click_does() {
             "z {letter} kept a column and left the title unmarked"
         );
         assert!(
-            by_keys.spec() == by_chip.spec(),
-            "z {letter} on {SENSOR}'s row left a different spec from the {letter} chip"
+            by_keys.spec() != before,
+            "z {letter} with {SENSOR} selected left the spec as it was"
         );
     }
 }

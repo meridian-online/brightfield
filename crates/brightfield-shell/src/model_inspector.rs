@@ -73,6 +73,17 @@ pub enum ModelAction {
     PickRole(String),
     /// Open the selection's rows in the grid: a table's silver rows, or a join's joined rows.
     OpenInGrid(Selection),
+    /// Materialise this join into a Protocol step, or open its existing step in the grid.
+    MaterialiseJoin(String),
+    /// Select and inspect a join's profile and settings.
+    InspectJoin(String),
+    /// Open the add-join picker from the Model header or a table row, with optional endpoints.
+    OpenAddJoin {
+        from: Option<String>,
+        to: Option<String>,
+    },
+    /// Run discovery again around the analyst's decisions.
+    Rediscover,
     /// Make one edit, as a picker answers once its choices are made.
     Edit(Edit),
 }
@@ -96,8 +107,30 @@ impl ModelAction {
             ModelAction::AddJoin(_) => "Add join\u{2026}".into(),
             ModelAction::PickRole(_) => "Change role".into(),
             ModelAction::OpenInGrid(_) => "Open in grid".into(),
+            ModelAction::MaterialiseJoin(_) => "Materialise step \u{2192}".into(),
+            ModelAction::InspectJoin(_) => "Edit".into(),
+            ModelAction::OpenAddJoin { .. } => "+ Add join".into(),
+            ModelAction::Rediscover => "Rediscover".into(),
             ModelAction::Edit(_) => "Apply".into(),
         }
+    }
+
+    /// Whether carrying out this action can open the Protocol database for
+    /// writing (via saving and running loads, rediscovering the model, or
+    /// removing recorded steps).
+    #[must_use]
+    pub const fn writes_protocol_db(&self) -> bool {
+        matches!(
+            self,
+            Self::Keep(_)
+                | Self::Drop(_)
+                | Self::ChangeRole { .. }
+                | Self::Unfold(_)
+                | Self::LeaveOut(_)
+                | Self::Include(_)
+                | Self::Rediscover
+                | Self::Edit(_)
+        )
     }
 }
 
@@ -250,7 +283,7 @@ impl ModelPicker {
 }
 
 /// `dataset`'s columns, without the lineage columns every table carries.
-fn columns(model: &Model, dataset: &str) -> Vec<String> {
+pub(crate) fn columns(model: &Model, dataset: &str) -> Vec<String> {
     model
         .datasets
         .iter()
@@ -454,6 +487,22 @@ pub fn role_picker_for(model: &Model, dataset: &str) -> Result<ModelPicker, Stri
 ///
 /// When `from` has no table of its own, or there is no other table to join it to.
 pub fn add_join_picker(model: &Model, from: &str, to: Option<&str>) -> Result<ModelPicker, String> {
+    add_join_picker_with_default(model, from, to, None)
+}
+
+/// [`add_join_picker`] with an optional overlap-ranked or pre-selected `(from_column, to_column)`
+/// pair. Any pre-selected side that is present on its table takes precedence over name-matching
+/// fallback.
+///
+/// # Errors
+///
+/// When `from` has no table of its own, or there is no other table to join it to.
+pub fn add_join_picker_with_default(
+    model: &Model,
+    from: &str,
+    to: Option<&str>,
+    default_keys: Option<(Option<String>, Option<String>)>,
+) -> Result<ModelPicker, String> {
     if !materialised(model, from) {
         return Err(format!(
             "{from} has no table of its own to join: it is left out or folded into another"
@@ -478,7 +527,26 @@ pub fn add_join_picker(model: &Model, from: &str, to: Option<&str>) -> Result<Mo
         },
     };
     let from_choices = columns(model, from);
-    let (from_column, to_column) = shared_column(&from_choices, &to_columns(&tables, &to));
+    let to_choices = to_columns(&tables, &to);
+    let (fallback_from, fallback_to) = shared_column(&from_choices, &to_choices);
+    let (pref_from, pref_to) = default_keys.unwrap_or((None, None));
+    let pref_to = pref_to.filter(|c| to_choices.contains(c));
+    let from_column = pref_from
+        .filter(|c| from_choices.contains(c))
+        .unwrap_or_else(|| {
+            if let Some(tc) = pref_to.as_ref().filter(|tc| from_choices.contains(tc)) {
+                tc.clone()
+            } else {
+                fallback_from
+            }
+        });
+    let to_column = pref_to.unwrap_or_else(|| {
+        if to_choices.contains(&from_column) {
+            from_column.clone()
+        } else {
+            fallback_to
+        }
+    });
     Ok(ModelPicker::AddJoin {
         from: from.to_string(),
         from_choices,
@@ -775,6 +843,54 @@ pub fn silver_rows_sql(dataset: &str) -> String {
         LINEAGE.join(", "),
         quoted(dataset)
     )
+}
+
+/// Whether the Protocol in `dir`'s database currently holds a table or view named `table`
+/// (compared case-insensitively as DuckDB resolves identifiers).
+///
+/// # Errors
+///
+/// The reason when the database cannot be opened or queried.
+pub fn table_exists(dir: &Path, table: &str) -> Result<bool, String> {
+    let conn = attach(dir)?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM ( \
+                SELECT table_name AS name FROM duckdb_tables() \
+                WHERE database_name = '__run' AND lower(table_name) = lower(?) \
+                UNION ALL \
+                SELECT view_name AS name FROM duckdb_views() \
+                WHERE database_name = '__run' AND lower(view_name) = lower(?) \
+             )",
+            [table, table],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// Write `table` from the Protocol in `dir`'s database to a Parquet file named `table` in the
+/// Protocol's `.grid` folder, omitting Brightfield's internal staging lineage columns
+/// (`__source_file`, `__source_part`, `__source_row`) on non-quarantine, non-raw tables when at
+/// least one other column remains, matching [`crate::node_rows::rows_from_run`].
+///
+/// # Errors
+///
+/// The reason when the folder cannot be made, the database cannot be opened or the copy fails.
+pub fn snapshot_table(dir: &Path, table: &str) -> Result<PathBuf, String> {
+    let folder = dir.join(GRID_DIR);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let file = folder.join(format!("{table}.parquet"));
+    let conn = attach(dir)?;
+    let raw_tables = crate::protocol_panels::raw_load_tables(dir);
+    let select =
+        crate::protocol_panels::select_without_lineage(&conn, &quoted(table), table, &raw_tables);
+    conn.execute_batch(&format!(
+        "COPY ({select}) TO {} (FORMAT parquet)",
+        literal(&file.to_string_lossy())
+    ))
+    .map_err(|e| format!("could not copy the rows to {}: {e}", file.display()))?;
+    Ok(file)
 }
 
 /// Write what `sql` selects from the Protocol in `dir`'s database to a Parquet file named `name`

@@ -58,18 +58,30 @@
 //! after-image, and each Save's text stays a version of its own.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
-use arc::spec::{read_versions, VersionLine, HISTORY_MAX_ENTRIES, MANIFEST_FILENAME};
+use arc::spec::{
+    read_versions, VersionLine, HISTORY_MAX_ENTRIES, MANIFEST_FILENAME, VERSIONS_FILENAME,
+};
 use brightfield_spec::layout::collect_plot_nodes;
 use brightfield_spec::{
-    parse_spec, serialise_value, Component, Format, Mark, PlotNode, Spec, SpecValue,
-    ValueOrParamRef,
+    serialise_value, Component, Mark, PlotNode, Spec, SpecValue, ValueOrParamRef,
 };
+use sha2::{Digest, Sha256};
 
 // Re-exported so a caller that reads the store back, as a test does, names
 // arcform's types through this crate and not through a second `arc` pin.
 pub use arc::spec::{HistoryEntry, HistoryKind, HistoryWay, LocalHistory};
+
+/// The legacy version log filename arc used before [`VERSIONS_FILENAME`].
+/// arc keeps it private, still reads it, and renames it on the next write;
+/// moving a file's history rewrites lines in it too when present.
+const OLD_VERSIONS_FILENAME: &str = "arcform-log.txt";
+
+/// The marker file inside each per-file snapshot directory naming the canonical
+/// file path the directory snapshots. Mirrors arc's private `SPEC_PATH_FILE`.
+const SPEC_PATH_FILE: &str = "spec-path";
 
 /// The word brightfield names itself by in the store, so a version written
 /// here is listed as reached by brightfield and not by arcform's terminal.
@@ -275,24 +287,36 @@ pub fn record_unsaved(
     let folder = file
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty());
-    let made = match folder {
-        Some(folder) if !folder.exists() => {
-            std::fs::create_dir(folder).map_err(|e| {
-                NotRecorded::new(format!(
-                    "the folder {} cannot be made: {e}",
-                    folder.display()
-                ))
-            })?;
-            Some(folder)
+    let mut made: Vec<&Path> = Vec::new();
+    if let Some(folder) = folder {
+        let mut missing = Vec::new();
+        let mut cur = Some(folder);
+        while let Some(dir) = cur {
+            if dir.as_os_str().is_empty() || dir.exists() {
+                break;
+            }
+            missing.push(dir);
+            cur = dir.parent();
         }
-        _ => None,
-    };
+        for dir in missing.into_iter().rev() {
+            if let Err(e) = std::fs::create_dir(dir) {
+                for created in made.into_iter().rev() {
+                    let _ = std::fs::remove_dir(created);
+                }
+                return Err(NotRecorded::new(format!(
+                    "the folder {} cannot be made: {e}",
+                    dir.display()
+                )));
+            }
+            made.push(dir);
+        }
+    }
     match history.record_unsaved_for_file(file, &text) {
         Ok(_) => Ok(()),
         Err(e) => {
-            if let Some(folder) = made {
-                // Only the folder made here, and only while it is empty.
-                let _ = std::fs::remove_dir(folder);
+            for created in made.into_iter().rev() {
+                // Only the folders made here, and only while each is empty.
+                let _ = std::fs::remove_dir(created);
             }
             Err(NotRecorded::new(e.to_string()))
         }
@@ -529,7 +553,10 @@ pub enum ChartChange {
     Channel {
         /// The plot's path, as `root/hconcat[0]/vconcat[1]` names it.
         plot: String,
-        /// The mark's ordinal among the plot's marks, from 0.
+        /// The mark's ordinal among the plot's data marks, from 0, excluding
+        /// any automatic countries backdrop layer (`is_countries_backdrop`); on
+        /// a map carrying that backdrop this ordinal is shifted relative to raw
+        /// YAML layer indices and `ChartEdit` mark ordinals.
         mark: usize,
         /// The channel's key, as the chart spells it (`x`).
         channel: String,
@@ -702,6 +729,413 @@ impl HistoryStore {
             .read_for_file(file, id)
             .map_err(|e| NotListed::new(e.to_string()))
     }
+
+    /// **Move the local snapshots and Protocol version log entries of `from` to
+    /// `to`**, so a renamed chart or dashboard keeps its version history under
+    /// its new path.
+    ///
+    /// First asks arc's store for `from`'s entries while the log still names
+    /// `from`, so any snapshots still keyed under an earlier Protocol folder
+    /// path (after a Protocol rename or move) are adopted before the key moves.
+    /// Then moves `from`'s snapshot directory to `to`'s key (merging cleanly
+    /// and pruning to [`HISTORY_MAX_ENTRIES`] if `to` already had snapshots),
+    /// updates its `spec-path` marker, and rewrites matching `"file"` entries
+    /// in the Protocol folder's version log (`protocol-versions.jsonl`, and
+    /// `arcform-log.txt` if present) without touching other lines.
+    ///
+    /// A file with no recorded snapshots and no matching log lines is a no-op.
+    /// If moving the local snapshot directory fails, the version log is left
+    /// untouched so snapshots and log stay aligned. Moving the snapshot
+    /// directory leaves the old path empty so a later file of the old name
+    /// starts fresh; a copy of the Protocol folder made before the rename whose
+    /// chart history has not yet been read therefore lists those entries as not
+    /// on this machine.
+    ///
+    /// # Errors
+    ///
+    /// [`NotRecorded`] when the store cannot be opened, either path's parent
+    /// cannot be canonicalised, the snapshot directory cannot be moved, or the
+    /// version log cannot be updated.
+    pub fn move_file(&self, from: &Path, to: &Path) -> Result<(), NotRecorded> {
+        let from_canonical = canonical_file_path(from)?;
+        let to_canonical = canonical_file_path(to)?;
+        if from_canonical == to_canonical {
+            return Ok(());
+        }
+        let history = self.open()?;
+        // Materialise any snapshots still under an earlier Protocol folder path
+        // while the version log still names `from`.
+        let _ = history.entries_for_file(from).map_err(|e| {
+            NotRecorded::new(format!(
+                "could not read history for {}: {e}",
+                from.display()
+            ))
+        })?;
+        move_store_dir(history.root(), &from_canonical, &to_canonical)?;
+        rewrite_version_logs(from, to)
+    }
+}
+
+/// **Move a chart or dashboard file's version history from `from` to `to`**,
+/// updating the local history store when `store` is `Some` and the Protocol
+/// folder's version log either way.
+///
+/// # Errors
+///
+/// [`NotRecorded`] with the reason if the snapshots or version log could not be
+/// moved.
+pub fn move_file_versions(
+    store: Option<&HistoryStore>,
+    from: &Path,
+    to: &Path,
+) -> Result<(), NotRecorded> {
+    match store {
+        Some(store) => store.move_file(from, to),
+        None => rewrite_version_logs(from, to),
+    }
+}
+
+/// The canonical key path for `file`: its file name joined onto its
+/// canonicalised parent directory. Mirrors arc's `LocalHistory::file_key`.
+fn canonical_file_path(file: &Path) -> Result<PathBuf, NotRecorded> {
+    let name = file
+        .file_name()
+        .ok_or_else(|| NotRecorded::new(format!("{} names no file", file.display())))?;
+    if file.is_dir() {
+        return Err(NotRecorded::new(format!(
+            "{} is a directory; local history keeps a file's versions",
+            file.display()
+        )));
+    }
+    let parent = match file.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let canonical = std::fs::canonicalize(parent)
+        .map_err(|e| NotRecorded::new(format!("{}: {e}", parent.display())))?;
+    Ok(canonical.join(name))
+}
+
+/// The per-file snapshot directory for `canonical_file` under `root`: the first
+/// 16 lowercase hex digits of `SHA-256(canonical_file)`. Mirrors arc's private
+/// `LocalHistory::key_for`.
+fn store_key_dir(root: &Path, canonical_file: &Path) -> PathBuf {
+    use std::fmt::Write as _;
+
+    let digest = Sha256::digest(canonical_file.as_os_str().as_encoded_bytes());
+    let mut key = String::with_capacity(16);
+    for byte in &digest[..8] {
+        let _ = write!(key, "{byte:02x}");
+    }
+    root.join(key)
+}
+
+/// Move `from_canonical`'s snapshot directory under `root` to `to_canonical`'s
+/// key and update its `spec-path` marker. If `to_canonical`'s key directory
+/// already exists, merge snapshots into it (preferring `from_canonical` on an
+/// id clash), prune oldest-first to [`HISTORY_MAX_ENTRIES`], and remove the old
+/// directory.
+fn move_store_dir(
+    root: &Path,
+    from_canonical: &Path,
+    to_canonical: &Path,
+) -> Result<(), NotRecorded> {
+    let old_dir = store_key_dir(root, from_canonical);
+    let new_dir = store_key_dir(root, to_canonical);
+    if old_dir == new_dir || !old_dir.exists() {
+        return Ok(());
+    }
+    if !old_dir.is_dir() {
+        return Err(NotRecorded::new(format!(
+            "history entry {} is not a folder",
+            old_dir.display()
+        )));
+    }
+    let marker = format!("{}\n", to_canonical.display());
+    if !new_dir.exists() {
+        std::fs::rename(&old_dir, &new_dir).map_err(|e| {
+            NotRecorded::new(format!(
+                "could not move history from {} to {}: {e}",
+                old_dir.display(),
+                new_dir.display()
+            ))
+        })?;
+        write_atomic(&new_dir.join(SPEC_PATH_FILE), marker.as_bytes())?;
+        return Ok(());
+    }
+    if !new_dir.is_dir() {
+        return Err(NotRecorded::new(format!(
+            "history target {} is not a folder",
+            new_dir.display()
+        )));
+    }
+    let old_entries = snapshot_files_in(&old_dir)?;
+    let existing_new = snapshot_files_in(&new_dir)?;
+    for (_, _, id, file_name) in &old_entries {
+        // Remove any prior file for the same entry id in `new_dir` (which may
+        // carry a different `.way` suffix) before writing the moved snapshot.
+        for (_, _, new_id, new_name) in &existing_new {
+            if new_id == id && new_name != file_name {
+                let _ = std::fs::remove_file(new_dir.join(new_name));
+            }
+        }
+        let bytes = std::fs::read(old_dir.join(file_name)).map_err(|e| {
+            NotRecorded::new(format!(
+                "could not read snapshot {}: {e}",
+                old_dir.join(file_name).display()
+            ))
+        })?;
+        write_atomic(&new_dir.join(file_name), &bytes)?;
+    }
+    write_atomic(&new_dir.join(SPEC_PATH_FILE), marker.as_bytes())?;
+    prune_store_dir(&new_dir)?;
+    std::fs::remove_dir_all(&old_dir).map_err(|e| {
+        NotRecorded::new(format!(
+            "could not remove old history folder {}: {e}",
+            old_dir.display()
+        ))
+    })
+}
+
+/// Snapshot files under `key_dir`, sorted oldest first by `(millis, seq)`.
+/// Each tuple is `(millis, seq, entry_id, file_name)`.
+fn snapshot_files_in(key_dir: &Path) -> Result<Vec<(u64, u32, String, String)>, NotRecorded> {
+    let read = std::fs::read_dir(key_dir)
+        .map_err(|e| NotRecorded::new(format!("could not read {}: {e}", key_dir.display())))?;
+    let mut found = Vec::new();
+    for entry in read {
+        let entry = entry
+            .map_err(|e| NotRecorded::new(format!("could not read {}: {e}", key_dir.display())))?;
+        let name = entry.file_name();
+        let Some(file_name) = name.to_str() else {
+            continue;
+        };
+        let Some(stem) = file_name.strip_suffix(".yaml") else {
+            continue;
+        };
+        let id = stem.split_once('.').map_or(stem, |(id, _)| id);
+        let Some((millis, seq)) = parse_entry_stamp(id) else {
+            continue;
+        };
+        found.push((millis, seq, id.to_string(), file_name.to_string()));
+    }
+    found.sort_by_key(|(millis, seq, _, _)| (*millis, *seq));
+    Ok(found)
+}
+
+/// Parse `<millis>-<seq>-<kind>` into `(millis, seq)`. Mirrors arc's `parse_id`.
+fn parse_entry_stamp(id: &str) -> Option<(u64, u32)> {
+    let mut parts = id.splitn(3, '-');
+    let millis = parts.next()?.parse().ok()?;
+    let seq = parts.next()?.parse().ok()?;
+    kind_of(parts.next()?)?;
+    Some((millis, seq))
+}
+
+/// Prune `key_dir` to at most [`HISTORY_MAX_ENTRIES`] snapshots, dropping the
+/// oldest first. Mirrors arc's `prune`.
+fn prune_store_dir(key_dir: &Path) -> Result<(), NotRecorded> {
+    let entries = snapshot_files_in(key_dir)?;
+    if entries.len() > HISTORY_MAX_ENTRIES {
+        for (_, _, _, file_name) in &entries[..entries.len() - HISTORY_MAX_ENTRIES] {
+            let _ = std::fs::remove_file(key_dir.join(file_name));
+        }
+    }
+    Ok(())
+}
+
+/// Rewrite every matching `"file"` entry in the Protocol folder's version log
+/// (`protocol-versions.jsonl` and, if present, `arcform-log.txt`) from `from`'s
+/// relative path to `to`'s relative path.
+fn rewrite_version_logs(from: &Path, to: &Path) -> Result<(), NotRecorded> {
+    let (Some((old_folder, old_inside)), Some((new_folder, new_inside))) =
+        (log_place(from), log_place(to))
+    else {
+        return Ok(());
+    };
+    if old_folder != new_folder || old_inside == new_inside {
+        return Ok(());
+    }
+    for filename in [VERSIONS_FILENAME, OLD_VERSIONS_FILENAME] {
+        let path = old_folder.join(filename);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(NotRecorded::new(format!(
+                    "could not read {}: {e}",
+                    path.display()
+                )));
+            }
+        };
+        if let Some(updated) = rewrite_log_text(&text, &old_inside, &new_inside) {
+            write_atomic(&path, updated.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// Rewrite matching JSON log lines in `text` whose top-level `"file"` equals
+/// `old` so their `"file"` becomes `new`, returning `None` when no line
+/// matched.
+fn rewrite_log_text(text: &str, old: &str, new: &str) -> Option<String> {
+    let mut changed = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let ending = &line[body.len()..];
+        if let Some(rewritten) = rewrite_log_line_file(body, old, new) {
+            out.push_str(&rewritten);
+            out.push_str(ending);
+            changed = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    changed.then_some(out)
+}
+
+/// Rewrite the top-level `"file"` JSON string value in `line` from `old` to
+/// `new`, preserving key order, spacing, and other fields byte-for-byte
+/// (`rewrite_log_line_file_preserves_key_order_and_ignores_unrelated_fields`).
+/// Returns `None` when `line` is not a JSON object with `"file" == old`.
+fn rewrite_log_line_file(line: &str, old: &str, new: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(line).ok()?;
+    if parsed.get("file").and_then(serde_json::Value::as_str) != Some(old) {
+        return None;
+    }
+    let encoded_new = serde_json::to_string(new).ok()?;
+    let bytes = line.as_bytes();
+    let mut i = skip_ws(bytes, 0);
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    let mut spans = Vec::new();
+    loop {
+        i = skip_ws(bytes, i);
+        if bytes.get(i) == Some(&b'}') {
+            break;
+        }
+        let (k_start, k_end) = scan_json_string(bytes, i)?;
+        let key: String = serde_json::from_str(&line[k_start..k_end]).ok()?;
+        i = skip_ws(bytes, k_end);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i = skip_ws(bytes, i + 1);
+        let (v_start, v_end) = scan_json_value(bytes, i)?;
+        if key == "file" {
+            if let Ok(val) = serde_json::from_str::<String>(&line[v_start..v_end]) {
+                if val == old {
+                    spans.push((v_start, v_end));
+                }
+            }
+        }
+        i = skip_ws(bytes, v_end);
+        match bytes.get(i) {
+            Some(&b',') => i += 1,
+            Some(&b'}') => break,
+            _ => return None,
+        }
+    }
+    if spans.is_empty() {
+        return None;
+    }
+    let mut rewritten = line.to_string();
+    for (start, end) in spans.into_iter().rev() {
+        rewritten.replace_range(start..end, &encoded_new);
+    }
+    Some(rewritten)
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn scan_json_string(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return Some((start, i + 1)),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn scan_json_value(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    match bytes.get(start)? {
+        b'"' => scan_json_string(bytes, start),
+        b'{' | b'[' => {
+            let mut i = start;
+            let mut depth = 0usize;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'"' => {
+                        let (_, end) = scan_json_string(bytes, i)?;
+                        i = end;
+                    }
+                    b'{' | b'[' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' | b']' => {
+                        depth = depth.checked_sub(1)?;
+                        i += 1;
+                        if depth == 0 {
+                            return Some((start, i));
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            None
+        }
+        _ => {
+            let mut i = start;
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && !matches!(bytes[i], b',' | b'}' | b']')
+            {
+                i += 1;
+            }
+            (i > start).then_some((start, i))
+        }
+    }
+}
+
+/// Write `bytes` to `target` via a sibling temporary file and atomic rename.
+fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), NotRecorded> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let name = target
+        .file_name()
+        .map_or_else(|| "tmp".to_string(), |n| n.to_string_lossy().into_owned());
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(NotRecorded::new(format!(
+            "could not write {}: {e}",
+            target.display()
+        )));
+    }
+    if let Err(e) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(NotRecorded::new(format!(
+            "could not update {}: {e}",
+            target.display()
+        )));
+    }
+    Ok(())
 }
 
 /// The lines of the version log of `file`'s Protocol that name `file`, in the
@@ -787,15 +1221,16 @@ fn time_of(at: &str) -> Option<SystemTime> {
 #[must_use]
 pub fn changes_between(before: &str, after: &str) -> Vec<ChartChange> {
     let parsed = (
-        parse_spec(before, Format::Yaml),
-        parse_spec(after, Format::Yaml),
+        crate::chart_text::parse_for_edit(before),
+        crate::chart_text::parse_for_edit(after),
     );
     let (Ok(old), Ok(new)) = parsed else {
         return outside(before, after);
     };
     let (old, new) = (old.spec, new.spec);
     let mut changes = named_changes(&old, &new);
-    let beyond = without_channels(&old) != without_channels(&new);
+    let beyond = without_channels(&old) != without_channels(&new)
+        || backdrop_edited_outside_projection_switch(&old, &new);
     if beyond || (changes.is_empty() && before != after) {
         changes.extend(outside(before, after));
     }
@@ -851,12 +1286,48 @@ fn named_changes(old: &Spec, new: &Spec) -> Vec<ChartChange> {
     changes
 }
 
-/// The marks among a plot's items, in order. A legend or an interactor is not
-/// one, which is how a [`ChartEdit`](brightfield_spec::edit::ChartEdit) counts
-/// a mark's ordinal.
+/// Whether any paired plot edited its countries backdrop layer directly (its
+/// fill, stroke, filter, or presence without a matching `projectionType`
+/// switch between a map and a non-map).
+fn backdrop_edited_outside_projection_switch(old: &Spec, new: &Spec) -> bool {
+    fn backdrops(plot: &PlotNode) -> Vec<&Mark> {
+        plot.items
+            .iter()
+            .filter_map(|item| match item {
+                Component::Mark(mark) if brightfield_spec::vocab::is_countries_backdrop(mark) => {
+                    Some(mark)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let new_plots = collect_plot_nodes(new);
+    for (path, old_plot) in collect_plot_nodes(old) {
+        let Some((_, new_plot)) = new_plots.iter().find(|(p, _)| *p == path) else {
+            continue;
+        };
+        let old_b = backdrops(old_plot);
+        let new_b = backdrops(new_plot);
+        if old_b == new_b {
+            continue;
+        }
+        let projection_switched =
+            old_plot.attributes.get("projectionType") != new_plot.attributes.get("projectionType");
+        let switched_presence = old_b.is_empty() != new_b.is_empty();
+        if !(switched_presence && projection_switched) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The data marks among a plot's items, in order, excluding any automatic
+/// countries backdrop layer. A legend or an interactor is not a mark.
 fn marks(plot: &PlotNode) -> impl Iterator<Item = &Mark> {
     plot.items.iter().filter_map(|item| match item {
-        Component::Mark(mark) => Some(mark),
+        Component::Mark(mark) if !brightfield_spec::vocab::is_countries_backdrop(mark) => {
+            Some(mark)
+        }
         _ => None,
     })
 }
@@ -925,6 +1396,9 @@ fn strip(component: &mut Component) {
     match component {
         Component::Plot(plot) => {
             plot.attributes.clear();
+            plot.items.retain(|item| {
+                !matches!(item, Component::Mark(mark) if brightfield_spec::vocab::is_countries_backdrop(mark))
+            });
             for item in &mut plot.items {
                 if let Component::Mark(mark) = item {
                     mark.options.clear();
@@ -1026,6 +1500,80 @@ hconcat:
                 .iter()
                 .any(|c| matches!(c, ChartChange::EditedOutsideChannels { .. })),
             "expected EditedOutsideChannels for concat title edit: {changes:?}"
+        );
+    }
+
+    #[test]
+    fn rewrite_log_line_file_preserves_key_order_and_ignores_unrelated_fields() {
+        let line = r#"{"at":"2026-10-03T07:15:02.123Z","protocol":"charts/a.yaml","file":"charts/a.yaml","kind":"save","interface":"brightfield","version":"1791011702123-000-save","steps":[{"step":"s1","change":"added"}]}"#;
+        let rewritten =
+            rewrite_log_line_file(line, "charts/a.yaml", "charts/spread.yaml").expect("matches");
+        assert_eq!(
+            rewritten,
+            r#"{"at":"2026-10-03T07:15:02.123Z","protocol":"charts/a.yaml","file":"charts/spread.yaml","kind":"save","interface":"brightfield","version":"1791011702123-000-save","steps":[{"step":"s1","change":"added"}]}"#
+        );
+        // Non-matching file and non-JSON lines are untouched.
+        assert_eq!(
+            rewrite_log_line_file(line, "charts/other.yaml", "charts/spread.yaml"),
+            None
+        );
+        assert_eq!(
+            rewrite_log_line_file("not json", "charts/a.yaml", "charts/spread.yaml"),
+            None
+        );
+    }
+
+    #[test]
+    fn editing_backdrop_style_alongside_named_change_reports_edited_outside_channels() {
+        let before = "\
+plot:
+  - mark: geo
+    data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }
+    fill: \"#7f7a7530\"
+  - mark: dot
+    data: { from: pts }
+    x: longitude
+    y: latitude
+projectionType: equirectangular
+";
+        let after_backdrop_edit = "\
+plot:
+  - mark: geo
+    data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }
+    fill: \"#cccccc\"
+  - mark: dot
+    data: { from: pts }
+    x: lon_2
+    y: latitude
+projectionType: equirectangular
+";
+        let changes = changes_between(before, after_backdrop_edit);
+        assert!(
+            changes
+                .iter()
+                .any(|c| matches!(c, ChartChange::Channel { channel, .. } if channel == "x")),
+            "expected named x channel change: {changes:?}"
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|c| matches!(c, ChartChange::EditedOutsideChannels { .. })),
+            "editing the backdrop fill must still report EditedOutsideChannels: {changes:?}"
+        );
+
+        let after_projection_switch = "\
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: income
+    y: latitude
+";
+        let switched = changes_between(before, after_projection_switch);
+        assert!(
+            !switched
+                .iter()
+                .any(|c| matches!(c, ChartChange::EditedOutsideChannels { .. })),
+            "removing the automatic backdrop alongside projectionType must not report EditedOutsideChannels: {switched:?}"
         );
     }
 }

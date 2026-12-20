@@ -121,7 +121,9 @@ fn open(dir: &Path, manifest: &str, models: &[(&str, &str)]) -> scenes::Window {
     inputs.tiles = std::mem::take(&mut boot.protocol.tiles);
     inputs.source = boot.protocol.source.take();
     boot.protocol = inputs;
-    scenes::Window::open(boot)
+    let mut win = scenes::Window::open(boot);
+    win.expand_spine();
+    win
 }
 
 fn open_bands(stem: &str) -> (PathBuf, scenes::Window) {
@@ -572,7 +574,8 @@ fn clicking_a_saved_chart_over_an_unrun_table_after_unsaved_work_opens_it_when_p
     assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
     assert!(win.app.has_unsaved_work());
 
-    // Click saved chart `b` over unrun `price_bands`: asks the close question.
+    // Click saved chart `b` over unrun `price_bands`: internal navigation does
+    // not block, so preview runs immediately and lands directly on `b`.
     let rect_b = win
         .app
         .spine_rows()
@@ -581,11 +584,6 @@ fn clicking_a_saved_chart_over_an_unrun_table_after_unsaved_work_opens_it_when_p
         .expect("saved chart b in spine")
         .rect;
     win.click(rect_b.center());
-    assert_eq!(win.app.open_overlay(), Some("close-question"));
-
-    // Confirm Close without saving: preview runs and lands directly on `b`.
-    win.frame(egui::Modifiers::NONE, vec![scenes::press(egui::Key::D)]);
-    win.settle();
     assert_eq!(win.app.open_overlay(), None);
     until(&mut win, "saved chart b after preview", |win| {
         win.app.protocol_model().held_chart() == Some(&chart_b)

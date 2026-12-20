@@ -1040,7 +1040,26 @@ pub fn plot_path_after(spec: &Spec, edit: &ChartEdit) -> String {
         return path.to_string();
     }
     let mut clone = spec.clone();
-    place_colour_legend_tracked(&mut clone, path, *at)
+    place_colour_legend_tracked(&mut clone, path, *at, &mut [])
+}
+
+/// Update each component path in `paths` across `edit` applied to `spec`.
+///
+/// [`ChartEdit::PlaceColourLegend`] moves components in the concat tree
+/// (wrapping a plot in a `vconcat`, deleting a standalone legend, or lifting a
+/// single-entry concat); other edits return `paths` unchanged.
+#[must_use]
+pub fn component_paths_after(spec: &Spec, edit: &ChartEdit, paths: &[String]) -> Vec<String> {
+    let ChartEdit::PlaceColourLegend { plot, at } = edit else {
+        return paths.to_vec();
+    };
+    if paths.is_empty() || plot_at_path(spec, &plot.0).is_none() {
+        return paths.to_vec();
+    }
+    let mut clone = spec.clone();
+    let mut tracked = paths.to_vec();
+    let _ = place_colour_legend_tracked(&mut clone, &plot.0, *at, &mut tracked);
+    tracked
 }
 
 /// The number of entries of the concat at component path `path`.
@@ -1179,14 +1198,38 @@ fn remove_unnamed_colour_legends(
     (steps, current_plot)
 }
 
+/// Apply each [`StandaloneRemovalStep`] to `tracked`.
+fn shift_paths_for_removal(steps: &[StandaloneRemovalStep], tracked: &mut [String]) {
+    for step in steps {
+        match step {
+            StandaloneRemovalStep::Delete { parent, key, index } => {
+                for p in tracked.iter_mut() {
+                    *p = shift_path_after_delete(p, parent, key, *index);
+                }
+            }
+            StandaloneRemovalStep::Lift { parent, key } => {
+                for p in tracked.iter_mut() {
+                    *p = shift_path_after_lift(p, parent, key);
+                }
+            }
+        }
+    }
+}
+
 /// [`ChartEdit::PlaceColourLegend`]'s mutation; its doc says what each move
 /// leaves.
 fn place_colour_legend(spec: &mut Spec, plot_path: &str, at: LegendPlacement) {
-    let _ = place_colour_legend_tracked(spec, plot_path, at);
+    let _ = place_colour_legend_tracked(spec, plot_path, at, &mut []);
 }
 
-/// [`place_colour_legend`], returning the plot's path after the move.
-fn place_colour_legend_tracked(spec: &mut Spec, plot_path: &str, at: LegendPlacement) -> String {
+/// [`place_colour_legend`], returning the plot's path after the move and
+/// updating any component paths in `tracked` across deletes, lifts, and wraps.
+fn place_colour_legend_tracked(
+    spec: &mut Spec,
+    plot_path: &str,
+    at: LegendPlacement,
+    tracked: &mut [String],
+) -> String {
     match (legends_below(spec, plot_path), at) {
         (Some(_), LegendPlacement::Below) => plot_path.to_string(),
         (Some((parent, legends)), LegendPlacement::Right | LegendPlacement::None) => {
@@ -1199,17 +1242,24 @@ fn place_colour_legend_tracked(spec: &mut Spec, plot_path: &str, at: LegendPlace
             };
             for &index in legends.iter().rev() {
                 concat.items.remove(index);
+                for p in tracked.iter_mut() {
+                    *p = shift_path_after_delete(p, &parent, "vconcat", index);
+                }
             }
             let plot_path = if concat.items.len() == 1 && concat.title.is_none() {
                 let plot = concat.items.remove(0);
                 if let Some(slot) = component_at_mut(spec, &parent) {
                     *slot = plot;
                 }
+                for p in tracked.iter_mut() {
+                    *p = shift_path_after_lift(p, &parent, "vconcat");
+                }
                 parent
             } else {
                 plot_path.to_string()
             };
-            let (_, plot_path) = remove_unnamed_colour_legends(spec, &plot_path);
+            let (steps, plot_path) = remove_unnamed_colour_legends(spec, &plot_path);
+            shift_paths_for_removal(&steps, tracked);
             let Some(p) = plot_at_path_mut(spec, &plot_path) else {
                 return plot_path;
             };
@@ -1235,7 +1285,8 @@ fn place_colour_legend_tracked(spec: &mut Spec, plot_path: &str, at: LegendPlace
                     })
                 })
                 .or_else(|| first_unnamed_colour_legend_options(spec, plot_path));
-            let (_, plot_path) = remove_unnamed_colour_legends(spec, plot_path);
+            let (steps, plot_path) = remove_unnamed_colour_legends(spec, plot_path);
+            shift_paths_for_removal(&steps, tracked);
             let fresh = fresh_plot_name(spec);
             let Some(slot) = component_at_mut(spec, &plot_path) else {
                 return plot_path;
@@ -1273,7 +1324,16 @@ fn place_colour_legend_tracked(spec: &mut Spec, plot_path: &str, at: LegendPlace
                 items: vec![plot, colour_legend(options)],
                 title: None,
             });
-            format!("{plot_path}/vconcat[0]")
+            let nested = format!("{plot_path}/vconcat[0]");
+            let child_prefix = format!("{plot_path}/");
+            for p in tracked.iter_mut() {
+                if *p == plot_path {
+                    *p = nested.clone();
+                } else if let Some(tail) = p.strip_prefix(&child_prefix) {
+                    *p = format!("{nested}/{tail}");
+                }
+            }
+            nested
         }
         (None, LegendPlacement::Right) => {
             if colour_legend_placement(spec, plot_path) != LegendPlacement::Right {
@@ -1289,7 +1349,8 @@ fn place_colour_legend_tracked(spec: &mut Spec, plot_path: &str, at: LegendPlace
             if let Some(p) = plot_at_path_mut(spec, plot_path) {
                 p.items.retain(|c| !is_colour_legend(c));
             }
-            let (_, plot_path) = remove_unnamed_colour_legends(spec, plot_path);
+            let (steps, plot_path) = remove_unnamed_colour_legends(spec, plot_path);
+            shift_paths_for_removal(&steps, tracked);
             plot_path
         }
     }
@@ -2951,5 +3012,50 @@ width: 300
             assert_eq!(LegendPlacement::from_wire(at.wire_name()), Some(at));
         }
         assert_eq!(LegendPlacement::from_wire("left"), None);
+    }
+
+    #[test]
+    fn component_paths_after_shifts_later_sibling_when_below_legend_is_removed() {
+        const BELOW_WITH_SIBLING: &str = "\
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+        fill: c
+    name: chart
+  - legend: color
+    for: chart
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+";
+        let spec = parse(BELOW_WITH_SIBLING);
+        let edit = ChartEdit::PlaceColourLegend {
+            plot: ComponentPath("root/vconcat[0]".to_string()),
+            at: LegendPlacement::Right,
+        };
+        let tracked = vec!["root/vconcat[2]".to_string()];
+        assert_eq!(
+            component_paths_after(&spec, &edit, &tracked),
+            vec!["root/vconcat[1]".to_string()]
+        );
+
+        let to_below = ChartEdit::PlaceColourLegend {
+            plot: ComponentPath("root/vconcat[0]".to_string()),
+            at: LegendPlacement::Below,
+        };
+        let mut after_right = spec.clone();
+        apply_for_fresh_load(&mut after_right, &edit).expect("moves to right");
+        assert_eq!(
+            component_paths_after(&after_right, &to_below, &["root/vconcat[1]".to_string()]),
+            vec!["root/vconcat[1]".to_string()],
+            "wrapping plot 0 in a vconcat leaves sibling 1 at its own path"
+        );
     }
 }

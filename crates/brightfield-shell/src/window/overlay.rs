@@ -20,9 +20,9 @@ use crate::typed_sql::{TypedAnswer, TypedReads};
 
 use super::closing::Leaving;
 use super::{
-    archive_file_name, chart_choice, chart_rename_sheet, display_name, downloaded_assets_state,
-    protocols_dir_override, ArchiveToSave, CanvasHolds, ExportReportConfirmSheet, GrantAsk,
-    GrantThen, MeridianApp, ModelDoc,
+    archive_file_name, chart_choice, chart_rename_sheet, credentials_state, dashboard_add_sheet,
+    display_name, downloaded_assets_state, protocols_dir_override, ArchiveToSave, CanvasHolds,
+    ExportReportConfirmSheet, GrantAsk, GrantThen, MeridianApp, ModelDoc,
 };
 
 /// Which grammar overlay is open over the workspace, holding the live
@@ -74,8 +74,13 @@ pub(super) enum Overlay {
     /// The question Chart asks over a table several charts read: which to
     /// open, or a new chart.
     WhichChart(chart_choice::WhichChartSheet),
+    /// The sheet the shelf's `+ Add layer` button opens: pick a table from the
+    /// Protocol to layer marks onto the chart.
+    AddLayer(super::shelf_host::AddLayerSheet),
     /// The name field Rename chart opens over the chart on the canvas.
     RenameChart(chart_rename_sheet::RenameChartSheet),
+    /// Add to dashboard's list of dashboards over the saved chart on the canvas.
+    AddToDashboard(dashboard_add_sheet::AddToDashboardSheet),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
     /// The organise sheet over the Protocol's joins, opened by `o`: tick the ones to keep,
@@ -100,6 +105,12 @@ pub(super) enum Overlay {
     /// The Downloaded assets sheet: Operator packs, Cached datasets, and Runtime
     /// artefacts ([`crate::downloaded_assets`]).
     DownloadedAssets(Box<crate::downloaded_assets::DownloadedAssetsSheet>),
+    /// The Credentials sheet: **This Protocol** explicit bindings and machine-wide saved
+    /// Keychain credentials ([`crate::credentials_sheet`]).
+    Credentials(Box<crate::credentials_sheet::CredentialsSheet>),
+    /// Secrets for this run: the sheet a Run raises when a step it would execute reads an
+    /// unsupplied secret ([`crate::secrets_run_sheet`]).
+    SecretsForRun(Box<crate::secrets_run_sheet::SecretsRunSheet>),
     /// Confirmation modal before exporting a bound report PDF when narrative premise checks
     /// failed or did not run.
     ExportReportConfirm(Box<ExportReportConfirmSheet>),
@@ -182,12 +193,16 @@ fn export_report_confirm_body(ui: &mut egui::Ui, sheet: &ExportReportConfirmShee
     decision
 }
 
-/// Where the first launch's default-app question stands in this launch.
+/// Where the default-app question stands in this launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DefaultAppQuestion {
     /// Not this launch's to ask: it is not from the app, or the question has been answered.
     Settled,
-    /// To ask once the window's modal slot is free and no open is waiting.
+    /// Eligible this launch, waiting until the explorer opens their first file so cold launch
+    /// stays modal-free.
+    AfterFirstFile,
+    /// First file has opened; ready to ask once the window's modal slot is free, no folder-grant
+    /// sheet is pending or active, and no open is waiting.
     Due,
     /// Up in the modal slot.
     Shown,
@@ -209,14 +224,20 @@ fn default_app_body(ui: &mut egui::Ui) -> Option<bool> {
     );
     ui.add_space(gap);
     ui.horizontal(|ui| {
-        let make = ui
-            .button(crate::preferences::MAKE_DEFAULT)
-            .on_hover_text("macOS shows its own confirmation for each kind")
-            .clicked();
-        let not_now = ui.button(DEFAULT_APP_NOT_NOW).clicked();
-        if make {
+        ui.spacing_mut().item_spacing.x = ui.tokens().control_gap;
+        let make = meridian_egui::button(
+            ui,
+            meridian_egui::Button::new(crate::preferences::MAKE_DEFAULT)
+                .weight(meridian_egui::Weight::Primary),
+        );
+        let make_clicked = make.clicked;
+        make.response
+            .on_hover_text("macOS shows its own confirmation for each kind");
+        let not_now_clicked =
+            meridian_egui::button(ui, meridian_egui::Button::new(DEFAULT_APP_NOT_NOW)).clicked;
+        if make_clicked {
             Some(true)
-        } else if not_now {
+        } else if not_now_clicked {
             Some(false)
         } else {
             None
@@ -394,6 +415,9 @@ impl MeridianApp {
     /// commands [`crate::menu_bar::Sheet::stops`] leaves live.
     pub(super) fn sheet(&self) -> crate::menu_bar::Sheet {
         use crate::menu_bar::Sheet;
+        if self.folder_panel_active() {
+            return Sheet::Up;
+        }
         match self.overlay {
             None
             | Some(
@@ -560,6 +584,15 @@ impl MeridianApp {
                     None => None,
                 }
             }
+            CanvasHolds::Chart if self.tiles.is_some() && viewable => {
+                if !self.prepare_leave_panel_for_grid() {
+                    return;
+                }
+                Some(CanvasHolds::View {
+                    node: node.clone(),
+                    view: NodeView::Grid,
+                })
+            }
             _ => None,
         };
         if let Some(holds) = holds {
@@ -599,6 +632,7 @@ impl MeridianApp {
         let mut make_in: Option<NewProtocolPlace> = None;
         let mut which_open: Option<(PathBuf, crate::telemetry::events::OpenHow)> = None;
         let mut which_chart = None;
+        let mut add_layer_table = None;
         let mut preferences_action = None;
         // The folders the Preferences sheet listed as trusted this frame, which its Remove names
         // by place in the list.
@@ -606,10 +640,14 @@ impl MeridianApp {
         let mut question_dismissed = false;
         let mut browser_effect = None;
         let mut organise_apply = None;
+        let mut organise_add_join = None;
+        let mut organise_inspect = None;
         let mut default_app_answer = None;
         let mut asset_answer = None;
         let mut downloaded_assets_action = None;
         let mut downloaded_assets_inspect = None;
+        let mut credentials_action = None;
+        let mut secrets_run_answer = None;
         let mut preferences_needs_assets = false;
         let mut share_save: Option<(PathBuf, String)> = None;
         let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
@@ -660,7 +698,7 @@ impl MeridianApp {
                 // in `tests/typed_sql_keep.rs`).
                 if !close
                     && picker.delegate.altitude() == Altitude::View
-                    && self.has_protocol_to_save()
+                    && self.protocol.doc.model.source().is_some()
                     && crate::overlays::is_statement(picker.query())
                 {
                     becomes = Some(Overlay::Statement(StatementCard::new(
@@ -870,8 +908,16 @@ impl MeridianApp {
                 close = closes;
                 which_chart = answer;
             }
+            Overlay::AddLayer(sheet) => {
+                let (closes, answer) = self.add_layer_ui(ctx, sheet);
+                close = closes;
+                add_layer_table = answer;
+            }
             Overlay::RenameChart(sheet) => {
                 close = self.rename_chart_ui(ctx, sheet);
+            }
+            Overlay::AddToDashboard(sheet) => {
+                close = self.add_to_dashboard_ui(ctx, sheet);
             }
             Overlay::SourcesBrowser(open) => {
                 // A viewport-sized sheet for its three columns, through ModalLayer's sheet rung
@@ -908,8 +954,41 @@ impl MeridianApp {
                 });
                 close =
                     shown.dismissed || !matches!(shown.inner, crate::organise_joins::Effect::None);
-                if let crate::organise_joins::Effect::Apply(actions) = shown.inner {
-                    organise_apply = Some(actions);
+                match shown.inner {
+                    crate::organise_joins::Effect::Apply(actions) => {
+                        organise_apply = Some(actions);
+                    }
+                    crate::organise_joins::Effect::AddJoin {
+                        from,
+                        from_col,
+                        to,
+                        to_col,
+                    } => {
+                        let pending = sheet.changes();
+                        if !pending.is_empty() {
+                            organise_apply = Some(pending);
+                        }
+                        organise_add_join = Some((from, from_col, to, to_col));
+                    }
+                    crate::organise_joins::Effect::InspectProfile(rel) => {
+                        // Preserve any other row ticks/unticks while keeping `rel` alive so
+                        // inspecting an unticked join selects it instead of dropping it first.
+                        let pending: Vec<_> = sheet
+                            .changes()
+                            .into_iter()
+                            .filter(|action| {
+                                !matches!(
+                                    action,
+                                    crate::model_inspector::ModelAction::Drop(r) if r == &rel
+                                )
+                            })
+                            .collect();
+                        if !pending.is_empty() {
+                            organise_apply = Some(pending);
+                        }
+                        organise_inspect = Some(rel);
+                    }
+                    crate::organise_joins::Effect::None | crate::organise_joins::Effect::Close => {}
                 }
             }
             Overlay::Preferences(sheet) => {
@@ -931,16 +1010,18 @@ impl MeridianApp {
                 });
                 sheet.assets_total_bytes = self.assets_summary_total_bytes();
                 let chrome = ModalChrome::new().title("Preferences").esc_hint("close");
+                let inputs = crate::preferences::PreferencesInputs {
+                    sheet,
+                    appearance: self.appearance,
+                    folder: folder.as_deref(),
+                    overridden,
+                    default_app: default_app.as_ref(),
+                    trusted: &trusted_folders,
+                    telemetry: telemetry_pref,
+                    credentials_count: self.credentials_vault.entries().len(),
+                };
                 let shown = ModalLayer::show(ctx, "bf-overlay-preferences", &chrome, |ui| {
-                    crate::preferences::body(
-                        ui,
-                        sheet,
-                        folder.as_deref(),
-                        overridden,
-                        default_app.as_ref(),
-                        &trusted_folders,
-                        telemetry_pref,
-                    )
+                    crate::preferences::body(ui, &inputs)
                 });
                 preferences_action = shown.inner;
                 // Closing the sheet with an offer waiting leaves the Protocols where they are:
@@ -973,11 +1054,40 @@ impl MeridianApp {
                 downloaded_assets_inspect = out.inspect_opened;
                 close = dismissed;
             }
+            Overlay::SecretsForRun(sheet) => {
+                let chrome = ModalChrome::new()
+                    .title(crate::secrets_run_sheet::TITLE)
+                    .esc_hint("cancel");
+                let vault = &self.credentials_vault;
+                let shown = ModalLayer::show(ctx, "bf-overlay-secrets-for-run", &chrome, |ui| {
+                    crate::secrets_run_sheet::body(ui, sheet, vault)
+                });
+                // Esc and a click on the backdrop are Cancel: the run is let go unrun.
+                secrets_run_answer = shown.inner.or(shown
+                    .dismissed
+                    .then_some(crate::secrets_run_sheet::SecretsRunAction::Cancel));
+                close = false;
+            }
+            Overlay::Credentials(sheet) => {
+                let (act, dismissed) = credentials_state::draw_credentials_overlay(
+                    ctx,
+                    sheet,
+                    &self.credentials_vault,
+                );
+                credentials_action = act;
+                close = dismissed;
+            }
             Overlay::DefaultApp => {
-                // Enter is Make Brightfield the default, read before the card draws so no button
-                // takes the press as well; Esc and a click on the backdrop are Not now.
-                let enter =
-                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                // Enter is Make Brightfield the default and Esc is Not now, both read before the
+                // card draws so no button takes Enter and Esc dismisses immediately even on the
+                // modal's opening frame or while a hover popup is open; a click on the backdrop is
+                // also Not now.
+                let (enter, esc) = ctx.input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                    )
+                });
                 let chrome = ModalChrome::new()
                     .title("Make Brightfield the default app?")
                     .enter_hint("make it the default")
@@ -987,7 +1097,7 @@ impl MeridianApp {
                     ModalLayer::show(ctx, "bf-overlay-default-app", &chrome, default_app_body);
                 default_app_answer = if enter || shown.inner == Some(true) {
                     Some(crate::default_app::Answer::Accepted)
-                } else if shown.inner == Some(false) || shown.dismissed {
+                } else if esc || shown.inner == Some(false) || shown.dismissed {
                     Some(crate::default_app::Answer::Declined)
                 } else {
                     None
@@ -1124,6 +1234,23 @@ impl MeridianApp {
         if let Some(actions) = organise_apply {
             self.apply_organised_joins(ctx, &actions);
         }
+        if let Some((from, from_col, to, to_col)) = organise_add_join {
+            self.perform_model_action(
+                ctx,
+                crate::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::AddJoin {
+                    from,
+                    from_columns: vec![from_col],
+                    to,
+                    to_columns: vec![to_col],
+                }),
+            );
+        }
+        if let Some(rel) = organise_inspect {
+            if self.model_behind_grid() {
+                self.back_to_model();
+            }
+            self.perform_model_action(ctx, crate::model_inspector::ModelAction::InspectJoin(rel));
+        }
         if question_dismissed {
             self.dismiss_close_question(ctx);
         }
@@ -1132,6 +1259,9 @@ impl MeridianApp {
         // looks for the Protocols a file already has.
         if let Some(answer) = which_chart {
             self.answer_which_chart(ctx, answer);
+        }
+        if let Some(table) = add_layer_table {
+            self.add_layer_from_table(ctx, &table);
         }
         if let Some((path, how)) = which_open {
             if path.is_dir() {
@@ -1157,11 +1287,17 @@ impl MeridianApp {
         if let Some(action) = downloaded_assets_action {
             self.perform_downloaded_assets_action(ctx, action);
         }
+        if let Some(action) = credentials_action {
+            self.perform_credentials_action(ctx, action);
+        }
         if let Some(answer) = default_app_answer {
             self.answer_default_app(ctx, answer);
         }
         if let Some(answer) = asset_answer {
             self.answer_asset_confirm(ctx, answer);
+        }
+        if let Some(answer) = secrets_run_answer {
+            self.answer_secrets_for_run(ctx, answer);
         }
         if share_managed_datasets {
             self.apply(
@@ -1214,7 +1350,9 @@ impl MeridianApp {
             Overlay::Preferences(_) => "preferences",
             Overlay::WhichProtocol(_) => "which-protocol",
             Overlay::WhichChart(_) => "which-chart",
+            Overlay::AddLayer(_) => "add-layer",
             Overlay::RenameChart(_) => "rename-chart",
+            Overlay::AddToDashboard(_) => "add-to-dashboard",
             Overlay::SourcesBrowser(_) => "sources-browser",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",
@@ -1222,6 +1360,8 @@ impl MeridianApp {
             Overlay::ShareMenu(_) => "share-menu",
             Overlay::AssetConfirm(_) => "asset-confirm",
             Overlay::DownloadedAssets(_) => "downloaded-assets",
+            Overlay::Credentials(_) => "credentials",
+            Overlay::SecretsForRun(_) => "secrets-for-run",
             Overlay::ExportReportConfirm(_) => "export-report-confirm",
         })
     }

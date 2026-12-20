@@ -60,6 +60,14 @@ pub const NOT_KEPT_ON_A_JOIN_BODY: &str =
     "A view or statement on a join is not kept as a step yet. \
      Keep it on one of the join's tables.";
 
+/// Optional extra metadata attached when keeping an operation draft.
+#[derive(Default)]
+pub(crate) struct DraftExtras {
+    pub(crate) extensions: Vec<String>,
+    pub(crate) patch: Option<crate::typed_sql::PatchStep>,
+    pub(crate) join_config: Option<crate::typed_sql::KeptJoinStep>,
+}
+
 impl MeridianApp {
     /// The kept statement whose table's grid the canvas holds, when it holds
     /// one.
@@ -120,6 +128,21 @@ impl MeridianApp {
         self.typed = Some(typed);
     }
 
+    /// Extension preview policy for the open Protocol: manifest pins (when
+    /// present), trust state (`self.restricted.is_none() && self.held_untrusted().is_none()`),
+    /// active edition, and the shared install coordinator.
+    pub(super) fn preview_extension_config(
+        &self,
+        pins: Option<&crate::extensions_ensure::ExtensionPins>,
+    ) -> crate::extensions_ensure::PreviewExtensionConfig {
+        crate::extensions_ensure::PreviewExtensionConfig {
+            pins: pins.cloned().unwrap_or_default(),
+            protocol_trusted: self.restricted.is_none() && self.held_untrusted().is_none(),
+            edition: crate::edition::current(),
+            coordinator: crate::extensions_ensure::shared_coordinator(),
+        }
+    }
+
     /// What a statement on the statement form is read against: the window's
     /// data file and the table it loads as, with the steps the Protocol
     /// generated after the load as the steps the statement may read; each
@@ -130,10 +153,8 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         let source = model.source()?;
         let reader = brightfield_engine::FileReader::for_path(&source.data)?;
-        let mut steps = model
-            .generated()
-            .map(|generated| generated.steps.clone())
-            .unwrap_or_default();
+        let generated = model.generated();
+        let mut steps = generated.map(|g| g.steps.clone()).unwrap_or_default();
         if let Some(replacing) = replacing {
             let later: BTreeSet<&str> = self
                 .charts
@@ -146,6 +167,10 @@ impl MeridianApp {
                 .collect();
             steps.retain(|step| !later.contains(step.name.as_str()));
         }
+        let load_extensions = generated
+            .map(|g| g.load_extensions.clone())
+            .unwrap_or_default();
+        let extensions = self.preview_extension_config(generated.map(|g| &g.extension_pins));
         Some(TypedSource {
             data: source.data.clone(),
             reader,
@@ -160,6 +185,8 @@ impl MeridianApp {
             // Protocol's database last changed. The spine writes the copy of each table an
             // operation takes.
             file_roots: self.current_model_file_roots(),
+            load_extensions,
+            extensions,
         })
     }
 
@@ -398,9 +425,8 @@ impl MeridianApp {
     /// in the grid with the cursor on its first cell and the keys, and its
     /// rows are counted on a worker.
     ///
-    /// Over a join's rows nothing is kept: the join is no table of the
-    /// Protocol's a step could stand on, so a banner says so
-    /// (`a_statement_typed_on_a_joins_grid_is_not_kept`).
+    /// When `views_are_steps` is false, nothing is kept and a banner says so
+    /// (`a_statement_typed_on_a_joins_grid_is_kept_and_recorded`).
     pub(super) fn keep_statement(
         &mut self,
         ctx: &egui::Context,
@@ -465,6 +491,9 @@ impl MeridianApp {
                 operation: None,
                 check: None,
                 patch: None,
+                operator: None,
+                join_config: None,
+                extensions: Vec::new(),
             });
         }
         self.bring_kept_to_front(ctx, &name);
@@ -488,19 +517,24 @@ impl MeridianApp {
         request: crate::operation::StepRequest,
         model: String,
     ) -> bool {
-        self.keep_draft_with_patch(ctx, name, request, model, None)
+        self.keep_draft_with_extras(ctx, name, request, model, DraftExtras::default())
     }
 
-    /// [`Self::keep_draft`], carrying an optional [`crate::typed_sql::PatchStep`]
-    /// for grid-edited `patch-rows` steps.
-    pub(crate) fn keep_draft_with_patch(
+    /// [`Self::keep_draft`], carrying declared extensions, optional grid-edited
+    /// `patch-rows` metadata, or cleaned-join commit metadata.
+    pub(crate) fn keep_draft_with_extras(
         &mut self,
         ctx: &egui::Context,
         name: String,
         request: crate::operation::StepRequest,
         model: String,
-        patch: Option<crate::typed_sql::PatchStep>,
+        extras: DraftExtras,
     ) -> bool {
+        let DraftExtras {
+            extensions,
+            patch,
+            join_config,
+        } = extras;
         if !self.charts.doc.views_are_steps() {
             self.notifications.raise(
                 Notification::new(
@@ -573,7 +607,9 @@ impl MeridianApp {
             return false;
         }
         if kept {
-            self.charts.doc.replace_draft(&name, request, model, patch);
+            self.charts
+                .doc
+                .replace_draft(&name, request, model, extensions, patch, join_config);
         } else {
             self.charts.doc.keep_typed(TypedStep {
                 name: name.clone(),
@@ -583,9 +619,121 @@ impl MeridianApp {
                 operation: Some(request),
                 check: None,
                 patch,
+                operator: None,
+                join_config,
+                extensions,
             });
         }
         self.bring_kept_to_front(ctx, &name);
+        true
+    }
+
+    /// **Keep an `op:` operator step as the unsaved step `name`**: overlays
+    /// its typed `reads`/`produces` assets on the Protocol graph and spine
+    /// (without writing `arcform.yaml` or executing the operator) so Save
+    /// (`⌘S`) or Run records it through `arc operator record`.
+    ///
+    /// Replaces an existing unsaved operator step of the same `name` in place.
+    /// Returns `false` (leaving state untouched) on an untrusted, read-only,
+    /// or non-editable Protocol, on a name collision with an existing step, or
+    /// when a table the operator reads is marked for removal.
+    pub fn keep_operator_step(
+        &mut self,
+        name: String,
+        operator: crate::typed_sql::OperatorStep,
+        ctx: &egui::Context,
+    ) -> bool {
+        if self.editable_protocol_dir().is_none() {
+            return false;
+        }
+        let lower = name.to_lowercase();
+        let replacing_kept = self
+            .charts
+            .doc
+            .typed_steps()
+            .iter()
+            .any(|s| s.name == name && s.operator.is_some());
+        let taken = !replacing_kept && {
+            let model = &self.protocol.doc.model;
+            self.charts
+                .doc
+                .typed_steps()
+                .iter()
+                .any(|s| s.name.to_lowercase() == lower)
+                || model
+                    .source()
+                    .is_some_and(|source| source.name.to_lowercase() == lower)
+                || model
+                    .generated()
+                    .is_some_and(|g| g.steps.iter().any(|s| s.name.to_lowercase() == lower))
+                || model.has_step(&name)
+        };
+        if taken {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("remove-step"),
+                    Severity::Warning,
+                    "This step was not kept",
+                )
+                .body(format!("The Protocol already has a step named {name}.")),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        let reads_removed: Vec<String> = {
+            let model = &self.protocol.doc.model;
+            let read_tables: Vec<String> = operator
+                .reads
+                .iter()
+                .filter(|a| a.kind.eq_ignore_ascii_case("table"))
+                .map(|a| a.name.to_lowercase())
+                .collect();
+            self.charts
+                .doc
+                .removing_steps()
+                .into_iter()
+                .filter(|step| {
+                    model
+                        .tables_of_step(step)
+                        .iter()
+                        .any(|t| read_tables.contains(t))
+                })
+                .collect()
+        };
+        if !reads_removed.is_empty() {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("remove-step"),
+                    Severity::Warning,
+                    "This step was not kept",
+                )
+                .body(reads_removed_sentence(&reads_removed)),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        if replacing_kept {
+            if !self.charts.doc.replace_operator(&name, operator) {
+                return false;
+            }
+        } else {
+            let reads = operator.reads.iter().map(|a| a.name.clone()).collect();
+            self.charts.doc.keep_typed(TypedStep {
+                name: name.clone(),
+                statement: String::new(),
+                reads,
+                rows: None,
+                operation: None,
+                check: None,
+                patch: None,
+                operator: Some(operator),
+                join_config: None,
+                extensions: Vec::new(),
+            });
+        }
+        self.lay_out_typed_steps();
+        self.protocol.doc.model.select_step_output(&name);
+        ctx.request_repaint();
         true
     }
 
@@ -620,18 +768,27 @@ impl MeridianApp {
     /// one step takes the rails a Protocol of several opens with, as a Save
     /// that adds a step does.
     pub(super) fn lay_out_typed_steps(&mut self) {
-        let Some(source) = self.protocol.doc.model.source().cloned() else {
-            return;
-        };
         let was_one_step = self.ledger_opens_collapsed();
         self.step_sql_read = None;
-        match source.inputs_with_typed(self.charts.doc.typed_steps()) {
+        let reloaded = if let Some(source) = self.protocol.doc.model.source().cloned() {
+            source.inputs_with_typed(self.charts.doc.typed_steps())
+        } else if let Some(dir) = self.editable_protocol_dir() {
+            let duckdb = crate::run::reading_duckdb();
+            crate::protocol::load_protocol_through_arc_with_typed(
+                &dir,
+                duckdb.as_deref(),
+                self.charts.doc.typed_steps(),
+            )
+        } else {
+            return;
+        };
+        match reloaded {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
                 self.bump_step_values_revision();
                 self.hold_moved_node(false);
                 if was_one_step && !self.ledger_opens_collapsed() {
-                    self.apply_rail_defaults();
+                    self.apply_rail_defaults_for_growth();
                 }
                 self.say_folder_refused();
                 self.say_reading_refused();
@@ -657,7 +814,7 @@ impl MeridianApp {
             .doc
             .typed_steps()
             .iter()
-            .filter(|s| s.rows.is_none() && s.check.is_none())
+            .filter(|s| s.rows.is_none() && s.check.is_none() && s.operator.is_none())
         {
             let Some(chain) = crate::generated::preview_chain(generated, &step.name) else {
                 continue;
@@ -677,13 +834,15 @@ impl MeridianApp {
                     data: source.data.clone(),
                     reader,
                     root_table: source.name.clone(),
-                    steps: Vec::new(),
+                    steps: generated.steps.clone(),
                     order: None,
-                    runner: None,
+                    runner: self.runner.clone(),
                     shown: crate::data_grid::Shown::new(),
                     casts: source.casts.clone(),
                     // The chain handed over already loads the tables the spine picked.
                     file_roots: Vec::new(),
+                    load_extensions: generated.load_extensions.clone(),
+                    extensions: self.preview_extension_config(Some(&generated.extension_pins)),
                 },
                 chain.clone(),
                 self.charts.doc.preview_hooks().beside_the_grid(),

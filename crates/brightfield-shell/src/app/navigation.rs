@@ -203,14 +203,17 @@ impl ChartDoc {
             // `apply_interaction` has already filed the engine's own account of
             // it — `no marks rendered successfully`, which names the mechanism
             // and leaves the reader to guess the cause. This replaces it,
-            // because this is the frame that knows the gesture was a pan.
-            self.interaction_fault = Some(ChartFault {
-                title: FRAME_OFF_THE_DATA.to_string(),
-                detail: "Nothing to draw in this range. The rows on screen are the \
-                         ones from before the gesture; the axes are where the gesture \
-                         left them. Reset the frame to bring the two back together."
-                    .to_string(),
-            });
+            // because this is the frame that knows the gesture was a pan. The
+            // engine's words still go to the log as this banner is raised.
+            let engine = self.interaction_fault.take().and_then(|fault| fault.log);
+            let mut fault = ChartFault::new(
+                FRAME_OFF_THE_DATA,
+                "Nothing to draw in this range. The rows on screen are the \
+                 ones from before the gesture; the axes are where the gesture \
+                 left them. Reset the frame to bring the two back together.",
+            );
+            fault.log = engine;
+            self.interaction_fault = Some(fault);
         }
         applied
     }

@@ -180,15 +180,17 @@ fn has(drawn: &[String], text: &str) -> bool {
     drawn.iter().any(|t| t == text)
 }
 
-/// **`w` on a cell opens the Inspector rail with its Operation section at the
-/// top.** A data file's rail starts collapsed, so the key is what opens it.
+/// **`w` on a cell opens a collapsed Inspector rail with its Operation section
+/// at the top.** A raw data file opens on Grid with the rail open, so this test
+/// collapses the rail first to verify the key opens it.
 #[test]
 fn w_opens_the_operation_section_at_the_top() {
     let mut win = Window::housing(Some(runner()));
     assert!(
-        win.app.rail_is_collapsed(INSPECTOR_RAIL),
-        "a data file's inspector rail starts collapsed"
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "a raw data file's Grid opens with the inspector rail open"
     );
+    collapse_rail(&mut win);
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");
     assert!(matches!(
@@ -230,6 +232,7 @@ fn a_short_window_keeps_the_step_header_in_the_rail() {
 #[test]
 fn escape_closes_the_operation_section() {
     let mut win = Window::housing(Some(runner()));
+    collapse_rail(&mut win);
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");
     assert!(win.showing_operation_pane());
@@ -240,6 +243,11 @@ fn escape_closes_the_operation_section() {
         "Esc left open the rail the key opened"
     );
     open_rail(&mut win);
+    on_inspector(&mut win);
+    assert!(
+        !win.app.inspector_sections().is_empty(),
+        "the Inspector drew no section, so the check below proves nothing"
+    );
     assert!(
         !win.app
             .inspector_sections()
@@ -250,20 +258,12 @@ fn escape_closes_the_operation_section() {
     );
 }
 
-/// **Esc leaves open a rail that was open before the key**, and Enter leaves
-/// the rail as it is.
+/// **Esc leaves open a rail that was open before the key**, and Enter, which
+/// ends the asking as Esc does, shuts again a rail the key opened.
 #[test]
 fn escape_leaves_an_already_open_rail_open() {
     let mut win = Window::housing(Some(runner()));
-    let collapse = win
-        .app
-        .rail_collapse_rect(INSPECTOR_RAIL)
-        .expect("the collapsed rail draws its control");
-    win.click(collapse.center());
-    assert!(
-        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
-        "the control did not open the rail"
-    );
+    open_rail(&mut win);
 
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");
@@ -275,17 +275,17 @@ fn escape_leaves_an_already_open_rail_open() {
         "Esc shut a rail the key did not open"
     );
 
-    // Enter leaves the rail open, even one the key opened. The Operation
-    // section goes with the asking, since nothing is asked once the operation
-    // is applied.
+    // Enter puts back a rail the key opened, as Esc does: the asking is over
+    // however it ended.
     let mut win = Window::housing(Some(runner()));
+    collapse_rail(&mut win);
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");
     win.key(egui::Key::Enter);
     assert_eq!(win.doc().foot_asking(), None);
     assert!(
-        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
-        "Enter shut the rail the key opened"
+        win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "Enter left open the rail the key opened"
     );
 }
 
@@ -388,20 +388,29 @@ fn the_panel_shows_sort_rows_for_order_by() {
     win.key(egui::Key::O);
     assert!(win.showing_operation_pane());
 
-    let drawn = win.until_rail_draws(&order_by.description);
+    let drawn = win.until_rail_draws(
+        brightfield_shell::operation_panel::plain_prose(&order_by.description).as_str(),
+    );
+    let order_by_prose = brightfield_shell::operation_panel::plain_prose(&order_by.description);
+    let summary_prose = brightfield_shell::operation_panel::plain_prose(&arc.summary);
     for expected in [
         "Sort rows",
+        summary_prose.as_str(),
         TABLE,
         "house_age",
         "the cursor",
         "order_by",
-        order_by.description.as_str(),
+        order_by_prose.as_str(),
     ] {
         assert!(
             has(&drawn, expected),
             "the panel did not draw {expected:?}: {drawn:?}"
         );
     }
+    assert!(
+        drawn.iter().all(|t| !t.contains('`')),
+        "the panel rendered raw markdown backticks: {drawn:?}"
+    );
     for offered in &order_by.offered {
         assert!(
             has(&drawn, &offered.word),
@@ -438,6 +447,29 @@ fn escape_from_a_field_a_press_opened_leaves_the_rail_open() {
     );
 }
 
+/// Collapse the rail by its collapse control, when it is open.
+fn collapse_rail(win: &mut Window) {
+    if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        let collapse = win
+            .app
+            .rail_collapse_rect(INSPECTOR_RAIL)
+            .expect("the open rail draws its collapse control");
+        win.click(collapse.center());
+    }
+    assert!(
+        win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the rail did not collapse"
+    );
+}
+
+/// Put the rail on its Inspector tab, whose sections these tests read: a
+/// grid opens it on Columns.
+fn on_inspector(win: &mut Window) {
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    win.settle();
+}
+
 /// Open the rail by its collapse control, when it is collapsed.
 fn open_rail(win: &mut Window) {
     if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
@@ -459,7 +491,9 @@ fn open_rail(win: &mut Window) {
 fn escape_puts_the_rail_back_on_the_pane_it_was_on() {
     let mut win = Window::housing(Some(runner()));
     open_rail(&mut win);
+    on_inspector(&mut win);
     let before = win.app.inspector_sections().to_vec();
+    assert!(!before.is_empty(), "the Inspector drew no section");
     assert!(!before.iter().any(|(s, _)| *s == Section::Operation));
 
     win.press_cell(2, HOUSE_AGE);
@@ -489,14 +523,21 @@ fn a_grid_with_no_table_in_view_leaves_the_rail_alone() {
     for open in [false, true] {
         if open {
             open_rail(&mut win);
+        } else {
+            collapse_rail(&mut win);
         }
         no_panel_for_a_grid_with_no_table(&mut win);
     }
 }
 
 fn no_panel_for_a_grid_with_no_table(win: &mut Window) {
+    on_inspector(win);
     let collapsed = win.app.rail_is_collapsed(INSPECTOR_RAIL);
     let pane = win.app.inspector_sections().to_vec();
+    assert!(
+        collapsed || !pane.is_empty(),
+        "an open Inspector drew no section, so the checks below prove nothing"
+    );
 
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");

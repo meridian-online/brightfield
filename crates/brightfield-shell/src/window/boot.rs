@@ -56,11 +56,11 @@ use super::{
 /// # Who still reads this, now that a saved layout outranks it
 ///
 /// Not a decoy, and worth naming the readers rather than leaving that to be
-/// rediscovered. A boot whose dashboard the generator laid out as a hero
-/// beside a column is sized by [`rows_layout_window_size`] instead, which is
-/// this arithmetic asked about a page height the tile column is out of. What
-/// reaches here is the rest: a live window booting some other document with
-/// no restored layout to outrank it, `capture::capture_png` and the
+/// rediscovered. A boot whose dashboard the generator laid out as a hero and
+/// a column is sized by [`generated_window_size`] instead, which is this
+/// arithmetic with the grid pane beside the hero added across. What reaches
+/// here is the rest: a live window booting some other document with no
+/// restored layout to outrank it, `capture::capture_png` and the
 /// `brightfield-shot` binary behind it, which need a deterministic
 /// content-derived size for the PNG tier, and the tests that hold this
 /// arithmetic to a real laid-out frame rather than to a second copy of itself.
@@ -68,48 +68,40 @@ use super::{
 /// once caught clipping the bottom seventeen rows of its own chart.
 #[must_use]
 pub fn chart_window_size(composed: &Composed) -> (f32, f32) {
-    window_around(composed, composed.height as f32)
+    window_around(composed, 0.0, composed.height as f32)
 }
 
-/// The natural window for a dashboard the generator laid out as **a hero
-/// beside a column** — the arithmetic [`chart_window_size`] performs, asked
-/// about the page height the ROWS layout draws rather than about the page's
-/// own.
+/// The natural window for a dashboard the generator laid out as **a hero and
+/// a column**: what the window draws of it, which is the hero's pane and the
+/// grid's pane beside it.
 ///
-/// The rows layout is the hero pane beside the grid; the tile column is
-/// composed out of sight beside the hero and clipped to that pane. The
-/// generator's page, though, is as tall as the taller of the two — the hero
-/// at [`crate::dashboard::HERO_HEIGHT`], the column at one
-/// [`crate::dashboard::COLUMN_TILE_HEIGHT`] per tile — so a table that earns
-/// more tiles composes a taller page, and a window read straight off that page
-/// is sized around a picture the layout it opens on does not draw. A file
-/// whose columns grew by two opened taller by the two tiles they earned, on a
-/// layout showing neither.
+/// The page composes its hero alone, so the page is as wide as the hero. The
+/// grid pane beside it takes the share the generator declares for the column
+/// it stood in for, [`crate::dashboard::COLUMN_TILE_WIDTH`], and the
+/// [`crate::dashboard::HERO_GUTTER`] between the two, so the window is
+/// [`chart_window_size`]'s arithmetic with those two added across. The split
+/// the window opens on divides its canvas at that ratio, which is the room the
+/// hero was declared at.
 ///
-/// So the height is the page's, **capped** at the hero's, and that cap is what
-/// takes the column back out of the answer:
-/// `the_window_a_data_file_opens_at_does_not_grow_with_the_tile_count` builds
-/// a boot over two tables whose tile counts differ, checks that their composed
-/// pages differ in height, and reads one window size back from both.
-///
-/// A cap and not a substitution, because the hero's declared height is the
-/// ceiling here rather than the floor: a page shorter than the hero — which
-/// the generator does not emit today, and which a change to the hero's own
-/// weight could — keeps its own height instead of being stretched to one.
-///
-/// The width is the page's, untouched. The page is as wide as the hero, the
-/// gutter and one tile whatever the column holds, so the across axis did not
-/// carry the tile count in the first place.
+/// The height is the page's, capped at [`crate::dashboard::HERO_HEIGHT`], so a
+/// table that earns more tiles does not open taller: the tiles are not drawn.
+/// `the_window_a_data_file_opens_at_does_not_grow_with_the_tile_count` reads
+/// one size back from two tables whose tile counts differ.
 #[must_use]
-pub fn rows_layout_window_size(composed: &Composed) -> (f32, f32) {
+pub fn generated_window_size(composed: &Composed) -> (f32, f32) {
+    let beside = crate::dashboard::HERO_GUTTER + crate::dashboard::COLUMN_TILE_WIDTH;
     let hero = f32::from(u16::try_from(crate::dashboard::HERO_HEIGHT).unwrap_or(u16::MAX));
-    window_around(composed, (composed.height as f32).min(hero))
+    window_around(
+        composed,
+        f32::from(u16::try_from(beside).unwrap_or(u16::MAX)),
+        (composed.height as f32).min(hero),
+    )
 }
 
-/// [`chart_window_size`]'s arithmetic over an explicit page height, so that it
-/// and [`rows_layout_window_size`] differ in the height they are asked about
-/// and in no other term.
-fn window_around(composed: &Composed, page_h: f32) -> (f32, f32) {
+/// [`chart_window_size`]'s arithmetic over a page `beside` points wider and
+/// `page_h` tall, so it and [`generated_window_size`] differ in those two
+/// terms and no other.
+fn window_around(composed: &Composed, beside: f32, page_h: f32) -> (f32, f32) {
     let inset = chrome::pane_content_inset();
     // Every band and rail the window lays out before the canvas gets what is
     // left, read out of the arrangement rather than restated here.
@@ -119,7 +111,7 @@ fn window_around(composed: &Composed, page_h: f32) -> (f32, f32) {
     // plot gave up out of its own box, and under a plot in one the layout
     // carved from its column, so the window a page asks for is the one it asks
     // for with no legend.
-    let pane_w = composed.width as f32 + 2.0 * inset;
+    let pane_w = composed.width as f32 + beside + 2.0 * inset;
     let w = (pane_w + across).ceil();
 
     let pane_h = page_h + chart_toolbar_band(composed) + 2.0 * inset;
@@ -148,8 +140,9 @@ pub(super) fn chrome_budget(surface: Surface) -> (f32, f32) {
     let plan = arrangement::default_arrangement();
     let across = rail_default(plan.expect_region(arrangement::NAVIGATOR_RAIL))
         + rail_default(plan.expect_region(arrangement::INSPECTOR_RAIL));
+    // The ribbon starts collapsed by default, so it consumes no height in the
+    // boot window's budget.
     let mut down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
-        + band_extent(plan.expect_region(arrangement::RIBBON_BAND))
         + band_extent(plan.expect_region(arrangement::STATUS_BAND))
         + rail_default(plan.expect_region(arrangement::LEDGER_RAIL));
     if surface == Surface::Graph {
@@ -165,13 +158,13 @@ pub(super) fn chrome_budget(surface: Surface) -> (f32, f32) {
 pub(super) fn boot_tile_body(count: usize) -> egui::Vec2 {
     let [w, h] = WindowGeometry::default().size;
     // The rails are shut while the tiles hold the canvas
-    // (`MeridianApp::apply_rail_defaults`), so each takes its collapsed
-    // extent rather than the open one `chrome_budget` counts.
+    // (`MeridianApp::apply_rail_defaults`), and the ribbon starts collapsed, so
+    // each rail takes its collapsed extent and the collapsed ribbon is omitted
+    // from the height budget.
     let plan = arrangement::default_arrangement();
     let across = rail_collapsed(plan.expect_region(arrangement::NAVIGATOR_RAIL))
         + rail_collapsed(plan.expect_region(arrangement::INSPECTOR_RAIL));
     let down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
-        + band_extent(plan.expect_region(arrangement::RIBBON_BAND))
         + band_extent(plan.expect_region(arrangement::STATUS_BAND))
         + rail_collapsed(plan.expect_region(arrangement::LEDGER_RAIL));
     crate::panel_tiles::body_for_canvas(egui::vec2(w - across, h - down), count)
@@ -440,6 +433,20 @@ pub const fn graph_takes_the_canvas(has_graph: bool, has_chart: bool) -> bool {
     has_graph && !has_chart
 }
 
+/// Whether `generated` carries any user-recorded step beyond the bundled
+/// boundary backdrop steps (`countries`, `country_names`) added automatically
+/// for a coordinate table.
+pub(super) fn has_recorded_work(generated: &crate::generated::GeneratedProtocol) -> bool {
+    generated.steps.iter().any(|step| {
+        let is_bundled_backdrop = step.reads.is_empty()
+            && (step.name.eq_ignore_ascii_case(crate::boundaries::COUNTRIES)
+                || step
+                    .name
+                    .eq_ignore_ascii_case(crate::boundaries::COUNTRY_NAMES));
+        !is_bundled_backdrop
+    })
+}
+
 /// What the canvas opens on over a Protocol that holds `table`: the table's
 /// dashboard, when the graph has one, else the table's grid.
 ///
@@ -610,6 +617,22 @@ impl CanvasHolds {
     }
 }
 
+/// Which opening surface and resting chrome defaults a [`Boot`] asks for.
+///
+/// Raw single-file drops open onto the compact Data Grid beside a thin
+/// Protocol spine, collapsed console, and open right rail, while authored and
+/// saved Protocols keep their dashboard with calm chrome and a list spine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpeningSurface {
+    /// Standard Protocol, bare chart, or front-door open.
+    #[default]
+    Default,
+    /// Raw single data file opened without an authored or saved chart.
+    RawSingleFile,
+    /// Authored or saved Protocol carrying a dashboard, chart, or panels.
+    AuthoredDashboard,
+}
+
 /// What a window opens with: both documents' contents.
 ///
 /// One value rather than two entry points, because the window holds both
@@ -633,6 +656,16 @@ pub struct Boot {
     /// composed it — what the spec editor opens. `None` for the shipped
     /// starts (embedded fixtures, no file to edit) and for [`Boot::empty`].
     pub spec_path: Option<std::path::PathBuf>,
+    /// Table-row bindings for a saved chart or dashboard read from `charts/`
+    /// or `dashboards/`, when this boot auto-opened one on an agent-authored
+    /// Protocol. Carried into `ChartDoc::drawn_over` so external edits re-read
+    /// and Save writes back to the chart's own file.
+    pub drawn_over: Option<crate::dashboard_file::DrawnOver>,
+    /// Temporary folder holding Parquet copies of tables from a hand-written
+    /// Protocol's last run, when this boot auto-opened a chart or dashboard
+    /// over them. Carried into `MeridianApp::run_table_copy` so the copies
+    /// live for as long as the document holds them.
+    pub run_table_copy: Option<super::RunTableCopy>,
     /// How this document's picture was chosen, when one chart kind chose the
     /// whole of it — see [`crate::app::Authored`].
     ///
@@ -670,9 +703,9 @@ pub struct Boot {
     /// A dotted asset id to select before the first frame, for a scripted
     /// capture that needs a cursor to act on. The graph's, and nothing else's.
     pub focus: Option<String>,
-    /// **The id this document's grid layout is recorded under**, when the
+    /// **The id this document's grid view is recorded under**, when the
     /// route that built this boot knows one — the same string
-    /// [`SavedLayout::grid_layout_of`](brightfield_workbench::persist::SavedLayout::grid_layout_of)
+    /// [`SavedLayout::grid_sort_of`](brightfield_workbench::persist::SavedLayout::grid_sort_of)
     /// and [`SavedLayout::remember`](brightfield_workbench::persist::SavedLayout::remember)
     /// key their row by, and the one [`MeridianApp::open_protocol_path`] reads
     /// from `path` because that is the argument it was called with.
@@ -689,8 +722,8 @@ pub struct Boot {
     /// kind of file [`Boot::data_file`] does from the args route, where this
     /// field is set one call up.
     ///
-    /// Read once, while the window is assembled, to seed
-    /// [`MeridianApp::grid_layout`] from whatever the layout remembers for
+    /// Read once, while the window is assembled, to seed the grid's sort
+    /// (`MeridianApp`'s `grid_sort`) from whatever the layout remembers for
     /// this id before the first frame draws it — the same lookup
     /// `open_protocol_path` already made for the front door's row, moved
     /// somewhere both routes reach.
@@ -715,6 +748,8 @@ pub struct Boot {
     /// as a model of their tables or onto the grid. Set with the boot otherwise empty, so the
     /// first frame draws the door and the open replaces it.
     pub open_later: Option<String>,
+    /// Which opening surface and chrome defaults this boot asks for.
+    pub opening: OpeningSurface,
 }
 
 impl Boot {
@@ -725,6 +760,8 @@ impl Boot {
             composed,
             live: None,
             spec_path: None,
+            drawn_over: None,
+            run_table_copy: None,
             authored: None,
             stacked_tiles: None,
             protocol: ProtocolInputs::empty(),
@@ -736,6 +773,7 @@ impl Boot {
             panels_problem: None,
             open_panel: None,
             open_later: None,
+            opening: OpeningSurface::Default,
         }
     }
 
@@ -746,6 +784,8 @@ impl Boot {
             composed: Composed::empty(),
             live: None,
             spec_path: None,
+            drawn_over: None,
+            run_table_copy: None,
             authored: None,
             stacked_tiles: None,
             protocol: inputs,
@@ -757,6 +797,7 @@ impl Boot {
             panels_problem: None,
             open_panel: None,
             open_later: None,
+            opening: OpeningSurface::Default,
         }
     }
 
@@ -768,6 +809,7 @@ impl Boot {
         Self {
             panels: Some(panels),
             flow,
+            opening: OpeningSurface::AuthoredDashboard,
             ..Self::empty()
         }
     }
@@ -792,6 +834,8 @@ impl Boot {
             composed: Composed::empty(),
             live: None,
             spec_path: None,
+            drawn_over: None,
+            run_table_copy: None,
             authored: None,
             stacked_tiles: None,
             protocol: ProtocolInputs::empty(),
@@ -803,6 +847,7 @@ impl Boot {
             panels_problem: None,
             open_panel: None,
             open_later: None,
+            opening: OpeningSurface::Default,
         }
     }
 
@@ -811,7 +856,7 @@ impl Boot {
     /// `opened_id` is `id` itself: this is the same string a landed start is
     /// remembered under, so a start reopened by
     /// [`SavedLayout::opened`](brightfield_workbench::persist::SavedLayout::opened)
-    /// — a launch with no spec named — restores the grid layout that id's
+    /// — a launch with no spec named — restores the grid sort that id's
     /// row carries, the same way a launch naming a path does.
     ///
     /// # Errors
@@ -1069,8 +1114,12 @@ impl Boot {
     ///
     /// A chart file that will not parse or load.
     fn with_saved_chart(mut opened: crate::data_file::OpenedFile) -> Result<Self, String> {
-        Self::read_saved_chart(&mut opened)?;
-        Ok(Self::of_opened_file(opened))
+        let has_saved_chart = Self::read_saved_chart(&mut opened)?;
+        let mut boot = Self::of_opened_file(opened);
+        if has_saved_chart {
+            boot.opening = OpeningSurface::AuthoredDashboard;
+        }
+        Ok(boot)
     }
 
     /// The document of the own-files Protocol `protocol` of one source, `opened` being its
@@ -1143,13 +1192,14 @@ impl Boot {
     }
 
     /// Put the chart Save wrote under `opened`'s Protocol's `dashboards/` (or, saved before that,
-    /// `panels/`) in place of its generated dashboard, when that file is there. `opened` is left as it was when the file is not there,
-    /// and when it will not parse or load.
+    /// `panels/`) in place of its generated dashboard, when that file is there. Returns `true`
+    /// when a saved chart file was loaded and `false` when none existed. `opened` is left as it
+    /// was when the file is not there, and when it will not parse or load.
     ///
     /// # Errors
     ///
     /// A chart file that will not parse or load.
-    fn read_saved_chart(opened: &mut crate::data_file::OpenedFile) -> Result<(), String> {
+    fn read_saved_chart(opened: &mut crate::data_file::OpenedFile) -> Result<bool, String> {
         Self::read_saved_chart_tried(opened).map_err(|(_, refusal)| refusal)
     }
 
@@ -1157,13 +1207,22 @@ impl Boot {
     /// is the older `panels/` file when no `dashboards/` file is there.
     pub(super) fn read_saved_chart_tried(
         opened: &mut crate::data_file::OpenedFile,
-    ) -> Result<(), (std::path::PathBuf, String)> {
-        // Where Save writes, then where a Protocol saved before it did kept the chart.
+    ) -> Result<bool, (std::path::PathBuf, String)> {
+        Self::read_saved_chart_tried_with_fallbacks(opened, &[])
+    }
+
+    pub(super) fn read_saved_chart_tried_with_fallbacks(
+        opened: &mut crate::data_file::OpenedFile,
+        fallbacks: &[std::path::PathBuf],
+    ) -> Result<bool, (std::path::PathBuf, String)> {
+        // Where Save writes, then where a Protocol saved before it did kept the chart,
+        // then any caller-supplied legacy fallbacks (such as `dashboards/joins/<rel>.yaml`).
         let chart = [
             opened.protocol.chart_file(),
             opened.protocol.older_chart_file(),
         ]
         .into_iter()
+        .chain(fallbacks.iter().cloned())
         .find(|path| path.is_file());
         if let Some(chart) = chart {
             // Absolute, as Save names the file it wrote: the chart document's
@@ -1179,8 +1238,9 @@ impl Boot {
             opened.live = live;
             opened.composed = composed;
             opened.spec_file = Some(chart);
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// What an opened data file becomes, for **both** routes that open one.
@@ -1233,6 +1293,12 @@ impl Boot {
             fields: vec![tile.field().clone()],
             block: tile.block().to_string(),
         });
+        let has_recorded_steps = inputs.generated.as_ref().is_some_and(has_recorded_work);
+        let opening = if protocol.model_grid.is_none() && !has_recorded_steps {
+            OpeningSurface::RawSingleFile
+        } else {
+            OpeningSurface::Default
+        };
         Self {
             live: Some(live),
             spec_path: spec_file,
@@ -1243,6 +1309,7 @@ impl Boot {
                 .hero_index()
                 .map(|_| dashboard.column_tiles().len()),
             protocol: inputs,
+            opening,
             ..Self::charts(composed)
         }
     }
@@ -1478,9 +1545,14 @@ impl Boot {
             for line in inputs.degrade_report() {
                 eprintln!("{spec}: {line}");
             }
+            let boot = if !crate::protocol::offline_optin() && focus.is_none() && sample.is_none() {
+                Self::open_agent_chart_or_graph(&dir, inputs, flow)
+            } else {
+                Self::protocol(inputs, flow, focus)
+            };
             return Ok(Self {
                 opened_id: Some(remembered_id(spec)),
-                ..Self::protocol(inputs, flow, focus)
+                ..boot
             });
         }
         // A chart spec named on the command line boots **live**: the session
@@ -1554,26 +1626,190 @@ impl Boot {
             // the envelope deliberately leaves to scroll.
             let (w, h) = ProtocolModel::boot_extent(&self.protocol, self.flow);
             protocol_window_size_for(w as f32, h as f32)
-        } else if self.stacked_tiles.is_some() {
-            // A generated hero-and-column dashboard, which opens on the rows
-            // layout — so the column beside the hero is out of sight and out
-            // of the size. See `rows_layout_window_size`.
-            rows_layout_window_size(&self.composed)
+        } else if self.stacked_tiles.is_some() && self.drawn_over.is_none() {
+            // A generated hero-and-column dashboard: the hero's pane and the
+            // grid's beside it. See `generated_window_size`.
+            generated_window_size(&self.composed)
         } else {
             chart_window_size(&self.composed)
         }
+    }
+
+    /// Auto-open the first dashboard under `dashboards/` (or, if none opens,
+    /// the first chart under `charts/`) of a hand-written / agent-authored
+    /// Protocol whose target table has rows in the last run.
+    ///
+    /// Falls back cleanly to [`Self::protocol`] on the Protocol Graph when no
+    /// charts exist, the Protocol has not run yet, or loading fails. Never runs
+    /// the Protocol and never writes into `dir`.
+    fn open_agent_chart_or_graph(
+        dir: &std::path::Path,
+        mut inputs: ProtocolInputs,
+        flow: Flow,
+    ) -> Self {
+        use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
+        use brightfield_protocol::graph::AssetKind;
+
+        let graph = &inputs.graph_collapsed;
+        let candidates: Vec<(AssetId, AssetKind, String, AssetId, String)> =
+            [AssetKind::Dashboard, AssetKind::Chart]
+                .into_iter()
+                .flat_map(|wanted_kind| {
+                    graph.nodes.iter().filter_map(move |(id, node)| {
+                        if node.kind != wanted_kind {
+                            return None;
+                        }
+                        let table_id = crate::protocol::tables_read_by_in(graph, id)
+                            .into_iter()
+                            .next()?;
+                        let table_label = graph
+                            .nodes
+                            .get(table_id)
+                            .map(|n| n.label.clone())
+                            .unwrap_or_else(|| table_id.clone());
+                        Some((
+                            id.clone(),
+                            node.kind,
+                            node.label.clone(),
+                            table_id.clone(),
+                            table_label,
+                        ))
+                    })
+                })
+                .collect();
+        if candidates.is_empty() {
+            return Self::protocol(inputs, flow, None);
+        }
+
+        let known_tables: Vec<String> = graph
+            .nodes
+            .values()
+            .filter(|n| n.kind.is_tabular())
+            .map(|n| n.label.clone())
+            .collect();
+
+        for (chart_id, kind, chart_label, table_id, table_label) in candidates {
+            let folder = match kind {
+                AssetKind::Chart => CHARTS_DIR,
+                AssetKind::Dashboard => DASHBOARDS_DIR,
+                _ => continue,
+            };
+            let file = dir.join(folder).join(format!("{chart_label}.yaml"));
+            if !file.is_file() {
+                continue;
+            }
+            let file = std::path::absolute(&file).unwrap_or(file);
+            let Ok(copy) = super::RunTableCopy::new() else {
+                continue;
+            };
+            let rows_file = match crate::node_rows::rows_from_run(
+                dir,
+                std::slice::from_ref(&table_label),
+                copy.path(),
+                false,
+            ) {
+                Ok(crate::node_rows::NodeRows::Ready { tables, .. }) => {
+                    match tables.into_iter().next() {
+                        Some((_, path)) => path,
+                        None => continue,
+                    }
+                }
+                Ok(crate::node_rows::NodeRows::NotReached { .. }) | Err(_) => continue,
+            };
+            let Ok(mut opened) = crate::data_file::open(&rows_file.to_string_lossy()) else {
+                continue;
+            };
+            if !opened.protocol.name.eq_ignore_ascii_case(&table_label) {
+                continue;
+            }
+            opened.protocol.dir = dir.to_path_buf();
+            opened.protocol.through_arc = true;
+
+            let built = super::chart_choice::compose_chart_file(
+                dir,
+                file.clone(),
+                &table_label,
+                &rows_file,
+                &opened.protocol.profiles,
+                &known_tables,
+                |others| {
+                    if others.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    let chart_rows_dir = copy.path().join("chart-rows");
+                    std::fs::create_dir_all(&chart_rows_dir)
+                        .map_err(|e| format!("could not make {}: {e}", chart_rows_dir.display()))?;
+                    match crate::node_rows::rows_from_run_verbatim(
+                        dir,
+                        others,
+                        &chart_rows_dir,
+                        false,
+                    )? {
+                        crate::node_rows::NodeRows::Ready { tables, .. } => Ok(tables),
+                        crate::node_rows::NodeRows::NotReached { tables, reasons } => {
+                            Err(reasons.into_values().next().unwrap_or_else(|| {
+                                format!(
+                                    "no run of the Protocol has made {} yet: run it first",
+                                    tables.join(" or ")
+                                )
+                            }))
+                        }
+                    }
+                },
+            );
+            let built = match built {
+                Ok(built) => built,
+                Err(e) => {
+                    eprintln!("{}: {e}", file.display());
+                    continue;
+                }
+            };
+
+            let generated = arc::spec::Manifest::load(dir).ok().and_then(|manifest| {
+                crate::generated::generated_protocol_of_hand_written_table(
+                    &manifest,
+                    dir,
+                    &opened.protocol,
+                )
+            });
+            inputs.hold_node(table_id);
+            inputs.held_chart = Some(chart_id);
+            inputs.columns.clone_from(&opened.protocol.columns);
+            inputs.tiles.clone_from(&opened.protocol.tiles);
+            inputs.source = Some(opened.protocol);
+            inputs.generated = generated;
+
+            return Self {
+                composed: built.composed,
+                live: Some(built.live),
+                spec_path: Some(built.spec_path),
+                drawn_over: Some(built.drawn_over),
+                run_table_copy: Some(copy),
+                authored: None,
+                stacked_tiles: Some(0),
+                protocol: inputs,
+                fetched: None,
+                flow,
+                focus: None,
+                opened_id: None,
+                panels: None,
+                panels_problem: None,
+                open_panel: None,
+                open_later: None,
+                opening: OpeningSurface::AuthoredDashboard,
+            };
+        }
+        Self::protocol(inputs, flow, None)
     }
 
     /// The window title: the subject of whatever the canvas will hold.
     ///
     /// The same answer [`MeridianApp::title`] gives once the window exists,
     /// because both read [`graph_takes_the_canvas`] over the same documents.
-    /// It matters more here than it looks: `main` hands this string to
-    /// `eframe::run_native`, which is where the OS window's title comes from,
-    /// and a `ViewportCommand::Title` is sent afterwards by opening a start
-    /// (`open_start`) and by going home (`open_home`) — both private, both
-    /// re-titling from the documents they just changed. A title that is wrong
-    /// at this call stays wrong until one of those runs.
+    /// On frame 1 (and whenever the title changes), `MeridianApp::draw` sends
+    /// `ViewportCommand::Title` from `MeridianApp::title` so the OS window
+    /// title matches this value while `eframe::run_native` keeps the stable
+    /// application name `"Brightfield"` for the macOS application menu.
     #[must_use]
     pub fn title(&self) -> String {
         if let Some(panels) = &self.panels {
@@ -1670,6 +1906,43 @@ fn load_saved_chart(
     };
     let mut parsed = brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
         .map_err(|e| format!("parse error: {e}"))?;
+    // A saved dashboard that layers marks from another table of the Protocol
+    // reads that table by name without a `data:` path on disk; bind any such
+    // table from the Protocol's last run so reopening draws every layer.
+    let extra_tables: Vec<String> = crate::protocol_panels::protocol_tables(&resolved.text)
+        .into_iter()
+        .filter(|name| {
+            !parsed
+                .spec
+                .data
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(name))
+        })
+        .collect();
+    if !extra_tables.is_empty() {
+        if let Some(proto_dir) = charts.parent() {
+            let into = proto_dir
+                .join(crate::model_inspector::GRID_DIR)
+                .join("chart-rows");
+            if std::fs::create_dir_all(&into).is_ok() {
+                if let Ok(crate::node_rows::NodeRows::Ready { tables, .. }) =
+                    crate::node_rows::rows_from_run_verbatim(proto_dir, &extra_tables, &into, false)
+                {
+                    for (name, path) in tables {
+                        parsed.spec.data.insert(
+                            name,
+                            brightfield_spec::ast::DataSource {
+                                kind: brightfield_spec::ast::DataSourceKind::File(
+                                    path.to_string_lossy().into_owned(),
+                                ),
+                                extras: Default::default(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
     parsed.base_dir = chart.parent().map(std::path::Path::to_path_buf);
     let base = saved_chart_base(&parsed.spec, data);
     let name = chart.file_name().map_or_else(
@@ -1693,7 +1966,7 @@ fn load_saved_chart(
         );
     }
     let mut live = loaded.sampled();
-    live.set_names_charts(resolved.names_charts);
+    live.set_named_chart_paths(resolved.named_chart_paths);
     let composed = live.present()?;
     // The command line's copy of the diagnostics the window raises as banners,
     // as the chart route prints them.
@@ -1778,7 +2051,19 @@ impl MeridianApp {
     /// entry: it clears the session, the spec path, the authored record and
     /// everything else that belonged to the outgoing document, so each of them
     /// has to be put back **after** it rather than before.
-    pub(super) fn adopt_boot(&mut self, mut boot: Boot) {
+    pub(super) fn adopt_boot(&mut self, boot: Boot) {
+        self.adopt_boot_inner(boot, false);
+    }
+
+    /// [`Self::adopt_boot`] for an in-place reload of the open document:
+    /// preserves the reader's canvas view (when still viewable), navigator
+    /// spine width, and rail collapse state instead of snapping back to
+    /// fresh-open defaults.
+    pub(super) fn adopt_boot_reloading(&mut self, boot: Boot) {
+        self.adopt_boot_inner(boot, true);
+    }
+
+    fn adopt_boot_inner(&mut self, mut boot: Boot, preserve_chrome: bool) {
         self.landing = None;
         self.landing_reload = None;
         // What arrives is not the restricted Protocol; `open_restricted` marks it again after.
@@ -1793,8 +2078,9 @@ impl MeridianApp {
         self.own_protocol = None;
         self.empty_protocol = None;
         self.browser_requested = false;
-        // The rows copied for a table of the document that is going.
-        self.run_table_copy = None;
+        // The rows copied for a table of the document that is going, replaced
+        // by any copies carried by the arriving boot.
+        self.run_table_copy = boot.run_table_copy;
         // The sources browser adds to the Protocol it was opened over, which is going: an add
         // that gave an empty Protocol its first source, or an open of another, closes it.
         if matches!(
@@ -1804,6 +2090,14 @@ impl MeridianApp {
             self.overlay = None;
         }
         self.tiles = panel_tiles_of(boot.panels, boot.panels_problem);
+        self.panel_before_grid = None;
+        self.opening_surface = boot.opening;
+        if !preserve_chrome
+            && (self.opening_surface == OpeningSurface::AuthoredDashboard || self.tiles.is_some())
+        {
+            self.graph_reached_from = None;
+            self.canvas_holds = CanvasHolds::Chart;
+        }
         // The model pane belongs to the own-files Protocol it was opened for, and a different
         // document is arriving. `open_model_pane` and `open_model_in_grid` put it back after.
         self.model = None;
@@ -1816,6 +2110,7 @@ impl MeridianApp {
         // dashboard composed from a spec someone wrote carries, so the pane
         // needs no arm of its own for a dashboard nobody wrote.
         self.charts.doc.spec_path = boot.spec_path;
+        self.charts.doc.drawn_over = boot.drawn_over;
         self.charts.doc.wire_watch();
         if let Some(authored) = boot.authored {
             self.charts.doc.set_authored(authored);
@@ -1827,6 +2122,12 @@ impl MeridianApp {
         // one file's chart beside another file's Protocol is a state nothing
         // downstream is written for.
         self.protocol.doc.open(boot.protocol);
+        if !preserve_chrome {
+            self.casual_file_drop = self.opening_surface == OpeningSurface::RawSingleFile
+                && self.protocol.doc.model.source().is_some_and(|source| {
+                    !crate::one_step::OneStepProtocol::manifest_path_in(&source.dir).is_file()
+                });
+        }
         // …and the files its remote sources were fetched into, for the life of
         // the document that reads them — see [`Boot::fetched`].
         self.remote_files = boot.fetched;
@@ -1835,10 +2136,17 @@ impl MeridianApp {
         // above — so it runs before `wire_columns` rather than after: a
         // later default that read a wired column would want the order
         // reversed, and that is the cost if this placement turns out wrong.
-        self.documents_changed();
+        if preserve_chrome {
+            self.documents_changed_reloading();
+        } else {
+            self.documents_changed();
+        }
         self.wire_chart_columns();
         if let Some(index) = open_panel {
             self.open_panel_with_grid(index);
+            if !preserve_chrome {
+                self.apply_rail_defaults();
+            }
         }
     }
 }
