@@ -559,11 +559,30 @@ pub fn below_title(band: Rect, top: f64) -> Rect {
 /// draw north at the bottom.
 #[must_use]
 pub fn map_top(scales: &ScaleSet) -> Option<f64> {
+    map_span(scales).map(|(top, _)| top)
+}
+
+/// How far below its box's top a projected plot's map begins and ends, in
+/// points: [`map_top`], and the lowest the same two edges reach; for a plot of
+/// shapes, such as a choropleth, the rows the box its shapes were fitted round
+/// spans ([`ScaleSet::shape_frame`]). `None` for a plot with neither.
+///
+/// The picture Share hands over keeps these rows whole and closes up the empty
+/// space a portrait box leaves above and below them
+/// ([`crate::chart_picture::render_plot`]).
+#[must_use]
+pub fn map_span(scales: &ScaleSet) -> Option<(f64, f64)> {
     /// Points along each edge; enough to find where a conic's parallel peaks.
     const SAMPLES: u32 = 16;
-    let projection = scales.projection()?;
-    let data = scales.geo_extent()?;
     let y = scales.get(Channel::Y)?;
+    let Some(data) = scales.geo_extent() else {
+        // A plot of shapes: the box its shapes were fitted round, already in
+        // projected units.
+        let (_, _, v0, v1) = scales.shape_frame()?;
+        let (a, b) = (y.map_f64(v0), y.map_f64(v1));
+        return (a.is_finite() && b.is_finite()).then(|| (a.min(b), a.max(b)));
+    };
+    let projection = scales.projection()?;
     (0..=SAMPLES)
         .flat_map(|i| {
             let lon = data.lon_min + data.lon_span() * f64::from(i) / f64::from(SAMPLES);
@@ -571,8 +590,11 @@ pub fn map_top(scales: &ScaleSet) -> Option<f64> {
         })
         .flatten()
         .map(|(_, v)| y.map_f64(v))
-        .filter(|top| top.is_finite())
-        .reduce(f64::min)
+        .filter(|v| v.is_finite())
+        .fold(None, |span, v| match span {
+            None => Some((v, v)),
+            Some((top, bottom)) => Some((f64::min(top, v), f64::max(bottom, v))),
+        })
 }
 
 /// A band a plot gave up at its right for its legend: the plot's path, the

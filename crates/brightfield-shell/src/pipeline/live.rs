@@ -1,6 +1,6 @@
 //! Live session-holding dashboard, re-querying, overlay inking, and region/shape queries.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use arrow::record_batch::RecordBatch;
@@ -15,11 +15,10 @@ use brightfield_render::scale::{PinnedDomains, ViewExtent};
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
 };
-use brightfield_render::PlotAppearance;
 use brightfield_spec::analysis::{analyse_spec, ChannelField, ComponentPath, SpecAnalysis};
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
-use brightfield_spec::edit::{plot_at_path, plot_at_path_mut};
-use brightfield_spec::layout::{collect_plot_nodes, Rect, ScaleType};
+use brightfield_spec::edit::plot_at_path;
+use brightfield_spec::layout::{resolve_plot_stack_offset, Rect, StackOffset, STACK_OFFSET_KEY};
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
 use brightfield_sql::emit::as_bound_selection_default;
@@ -32,10 +31,7 @@ use super::compose::{
     unsampled_facts, ComposeInputs,
 };
 use super::handles::{dead_shape_toggles, text_column, PlotHandle, ShapeLayer};
-use super::reshape::{
-    desired_grid_attr, hero_bound_spacer, reshape_column_stack_root, restore_plot_attr,
-    set_declared_width, spec_with_column_tile_height,
-};
+use super::reshape::set_declared_width;
 use super::{compute_row_count, presenting_rows_mark, spec_data_files, Composed};
 use crate::design::Mode;
 use crate::regions::{ink_regions, KnownColumn, RegionJob, RegionsWorker};
@@ -166,19 +162,12 @@ pub struct LiveDashboard {
     /// and a whole-table read on every gesture would slow the page; emptied
     /// when the spec is reloaded, as the tables may have been made again.
     unmatched: HashMap<String, Option<brightfield_engine::Unmatched>>,
-    /// Whether the dashboard names saved charts, whose plots it does not edit.
-    names_charts: bool,
-    /// Whether this dashboard's live spec is currently stacked by [`Self::set_column_stack`].
-    column_stacked: bool,
-    /// Optional uniform pixel height for column tiles when the grid's columns
-    /// view draws fixed chart rows.
-    column_tile_height: Option<f64>,
-    /// Ephemeral per-tile attributes (`xScale`, `yScale`, `xLabel`) before the
-    /// grid's columns view overrode them, keyed by `(plot_path, attr_key)`.
-    /// `None` records that no attribute stood there.
-    pub(super) grid_scale_saved: BTreeMap<(String, String), Option<SpecValue>>,
-    /// Per-plot placement override for scoped partial composition in list/wide
-    /// grid modes (`None` uses the full spec layout).
+    /// Component paths of `chart:` entries resolved when this dashboard was
+    /// loaded. Plots at or inside these paths come from saved chart files and
+    /// take no edits here.
+    named_chart_paths: Vec<String>,
+    /// Per-plot placement override that composes the hero alone (`None` uses
+    /// the full spec layout).
     plot_placements: Option<Vec<PlotPlacement>>,
     /// Uncapped per-mark SQL-keyed result cache used during scoped composition
     /// so unchanged ghost/contributor marks and previously queried visible marks
@@ -188,58 +177,62 @@ pub struct LiveDashboard {
     mark_cache_sample: Option<SampleRate>,
 }
 
-/// Per-plot placement instruction for partial/re-homed compositions such as
-/// column lists: draw the hero at its spec rect, draw an on-screen tile at an
-/// explicit size and appearance, or skip composing and querying an off-screen
-/// plot while keeping `Composed::plots` indices aligned with tile columns.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Per-plot placement instruction for a composition that draws some of the
+/// page's plots: draw the hero at its spec rect, or skip composing and
+/// querying a plot no surface draws while keeping `Composed::plots` indices
+/// aligned with tile columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlotPlacement {
     /// Compose at the spec's hero rect with full appearance.
     Hero,
-    /// Re-home into the grid pane at exact logical `(width, height)` with the
-    /// chosen appearance.
-    Tile {
-        width: f32,
-        height: f32,
-        appearance: PlotAppearance,
-    },
-    /// Off screen: skip query and composition, emitting a zero-sized stub
+    /// Compose at mini-card dimensions with axes, titles, legends, and
+    /// dense-region overlays stripped while preserving data marks and
+    /// geographic backdrops.
+    MiniHero,
+    /// Drawn nowhere: skip query and composition, emitting a zero-sized stub
     /// [`PlotHandle`].
     Skip,
 }
 
-/// Maximum tile count above which wide tables switch to viewport-scoped
-/// plot composition even in `Rows` and `Charts` modes.
-pub const WIDE_GRID_TILE_LIMIT: usize = 24;
-
-/// Build hero-only placements for wide generated dashboards when no tile list
-/// or chart grid is on screen (`None` for ordinary tables up to
-/// [`WIDE_GRID_TILE_LIMIT`]).
+/// Placements that compose a generated dashboard's first plot alone, when
+/// `has_hero`, and skip each of its column tiles, whatever the table's width:
+/// `a_wide_table_composes_its_hero_alone_in_the_grid_and_the_split_dashboard`
+/// reads the count composed. The first plot is the hero, or the sole tile of
+/// a table that earned one, which is the whole picture.
 #[must_use]
-pub(crate) fn wide_hero_placements(plot_len: usize, has_hero: bool) -> Option<Vec<PlotPlacement>> {
-    if plot_len <= WIDE_GRID_TILE_LIMIT {
-        return None;
-    }
+pub(crate) fn hero_placements(plot_len: usize, has_hero: bool) -> Vec<PlotPlacement> {
     let mut placements = vec![PlotPlacement::Skip; plot_len];
     if has_hero && plot_len > 0 {
         placements[0] = PlotPlacement::Hero;
     }
-    Some(placements)
+    placements
 }
 
-/// Target value for an ephemeral grid columns-view attribute override.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum GridAttrTarget {
-    /// Override `xScale`/`yScale` to `ScaleType`, preserving absent baseline
-    /// when `Linear`.
-    Scale(ScaleType),
-    /// Override a plot attribute (such as `xLabel: null`) explicitly.
-    Value(Option<SpecValue>),
+/// Placements that compose a generated dashboard's first plot at mini-card
+/// dimensions with stripped chrome and skip every remaining plot.
+#[must_use]
+pub(crate) fn mini_hero_placements(plot_len: usize) -> Vec<PlotPlacement> {
+    let mut placements = vec![PlotPlacement::Skip; plot_len];
+    if plot_len > 0 {
+        placements[0] = PlotPlacement::MiniHero;
+    }
+    placements
+}
+
+/// **What a generated dashboard of `plot_len` plots is composed with when it
+/// is opened**, before its first `present`: its first plot, the hero or a sole
+/// tile, and no column tile. Every route that builds a generated dashboard's
+/// session reads this (opening a data file, and a move to a ran step's table),
+/// so no first frame composes the tiles the window does not draw.
+#[must_use]
+pub(crate) fn opening_placements(plot_len: usize) -> Vec<PlotPlacement> {
+    hero_placements(plot_len, true)
 }
 
 type ExecutedMarks = (
     Vec<Result<Vec<RecordBatch>, EngineError>>,
     Vec<Option<MarkFacts>>,
+    Vec<f64>,
 );
 
 /// What each plot's axes are drawn at, keyed by plot node path.
@@ -362,10 +355,7 @@ impl LiveDashboard {
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
                 unmatched: HashMap::new(),
-                names_charts: false,
-                column_stacked: false,
-                column_tile_height: None,
-                grid_scale_saved: BTreeMap::new(),
+                named_chart_paths: Vec::new(),
                 plot_placements: None,
                 mark_cache: Vec::new(),
                 mark_cache_sample: None,
@@ -468,10 +458,7 @@ impl LiveDashboard {
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
                 unmatched: HashMap::new(),
-                names_charts: false,
-                column_stacked: false,
-                column_tile_height: None,
-                grid_scale_saved: BTreeMap::new(),
+                named_chart_paths: Vec::new(),
                 plot_placements: None,
                 mark_cache: Vec::new(),
                 mark_cache_sample: None,
@@ -525,6 +512,38 @@ impl LiveDashboard {
         &self.spec
     }
 
+    /// **The source the rows at [`Self::rows_mark`] are read from**, by its
+    /// name in the session: the table whose columns the grid's band and the
+    /// column explorer describe. `None` for a rows mark with inline data.
+    #[must_use]
+    pub fn rows_source(&self) -> Option<&str> {
+        let marks = collect_marks(&self.spec);
+        match marks.get(self.rows_mark()).and_then(|m| m.data.as_ref()) {
+            Some(MarkData::From { source, .. }) => Some(source.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The serial of the session behind this dashboard: another session is
+    /// another set of rows, whatever its tables are called.
+    #[must_use]
+    pub fn serial(&self) -> u64 {
+        self.coordinator.serial()
+    }
+
+    /// A reader on a second connection to this dashboard's session, for a
+    /// worker ([`brightfield_engine::Session::region_reader`]).
+    ///
+    /// # Errors
+    ///
+    /// Why DuckDB would not open the second connection.
+    pub fn region_reader(&self) -> Result<brightfield_engine::RegionReader, String> {
+        self.coordinator
+            .session()
+            .region_reader()
+            .map_err(|e| e.to_string())
+    }
+
     /// The box the next composite will be laid out into.
     #[must_use]
     pub fn viewport(&self) -> Rect {
@@ -576,48 +595,15 @@ impl LiveDashboard {
         true
     }
 
-    /// Hold the hero `points` short of the composed page's height, and say
-    /// whether that is news — the [`LiveDashboard::set_viewport`] shape, for
-    /// the same reason and on the same frame.
-    ///
-    /// The page a generated dashboard composes onto is as tall as its **column**
-    /// needs, and an `hconcat` offers every item that flexes its whole height,
-    /// so the hero would be composed at the column's height and reach below the
-    /// map pane it is drawn in. The generator emits it under a `vspace` for
-    /// this: a spacer does not flex, so what is written here comes off the
-    /// hero's share rather than the column's. See
-    /// [`crate::dashboard::HERO_BOUND`], and
-    /// `the_hero_is_composed_whole_inside_the_map_pane` for the frame that
-    /// reads the result back.
-    ///
-    /// `false`, and no write, for a spec whose root is not the shape
-    /// [`crate::dashboard::Dashboard::to_spec`] emits. An authored spec has no
-    /// such spacer and must not acquire one.
-    pub fn set_hero_bound(&mut self, points: f64) -> bool {
-        let Some(space) = hero_bound_spacer(&mut self.spec) else {
-            return false;
-        };
-        let next = SpecValue::Float(points);
-        if space.value == next {
-            return false;
-        }
-        space.value = next;
-        true
-    }
-
     /// Declare the hero `hero` points wide and each stacked tile `tile` points
     /// wide, and say whether that is news — the [`LiveDashboard::set_viewport`]
-    /// shape, for the same reason and on the same frame:
-    /// `the_transposed_canvas_drops_the_columns_pane_and_gives_the_map_its_width`
-    /// reads the split back off the panes it produces.
+    /// shape, for the same reason and on the same frame.
     ///
     /// A constrained `hconcat` shares its residual out in proportion to its
     /// items' declared widths, so these two numbers are the split of the page
     /// between the hero and the column beside it. The emitted spec's own pair
     /// puts the hero at [`crate::dashboard::HERO_SHARE`] of the page; the
-    /// transposed layout writes a different pair, because there the hero fills
-    /// a pane the column has left and the column is as wide as a row's
-    /// summaries leave it.
+    /// canvas writes the hero pane's own width, so the hero fills that pane.
     ///
     /// **Numeric, not structural**: the value already there is read through
     /// the same two arms the layout reads it through, so a spec that declares
@@ -626,8 +612,7 @@ impl LiveDashboard {
     /// re-present per frame is what a structural comparison would cost.
     ///
     /// `false`, and no write, for a spec whose root is not the shape
-    /// [`crate::dashboard::Dashboard::to_spec`] emits — as
-    /// [`Self::set_hero_bound`].
+    /// [`crate::dashboard::Dashboard::to_spec`] emits.
     pub fn set_page_widths(&mut self, hero: f64, tile: f64) -> bool {
         let Some(Component::HConcat(row)) = self.spec.root.as_mut() else {
             return false;
@@ -664,30 +649,6 @@ impl LiveDashboard {
         news
     }
 
-    /// Whether this dashboard's live spec is currently stacked in the uniform
-    /// single-column `vconcat` layout created by [`Self::set_column_stack`].
-    #[must_use]
-    pub(crate) const fn is_column_stacked(&self) -> bool {
-        self.column_stacked
-    }
-
-    /// Restore [`Self::is_column_stacked`] across an in-place reload of the
-    /// live spec.
-    pub(crate) fn set_column_stacked_flag(&mut self, stacked: bool) {
-        self.column_stacked = stacked;
-    }
-
-    /// Hold each column tile at `height` in logical points during layout when
-    /// `Some`, or restore proportional stretching when `None`.
-    pub(crate) fn set_column_tile_height(&mut self, height: Option<f64>) -> bool {
-        let normalized = height.filter(|h| h.is_finite() && *h > 0.0);
-        if self.column_tile_height == normalized {
-            return false;
-        }
-        self.column_tile_height = normalized;
-        true
-    }
-
     /// Clear cached per-mark query results when underlying session tables,
     /// sample rates, or specs change.
     pub(crate) fn invalidate_mark_cache(&mut self) {
@@ -695,39 +656,24 @@ impl LiveDashboard {
         self.mark_cache_sample = self.coordinator.session().sample();
     }
 
-    /// Current partial/re-homed per-plot placement instructions, when active.
+    /// Current per-plot placement instructions, when active.
     #[must_use]
     pub(crate) fn plot_placements(&self) -> Option<&[PlotPlacement]> {
         self.plot_placements.as_deref()
     }
 
-    /// Set partial/re-homed per-plot placement instructions, returning whether
-    /// any active placement changed enough to require re-composing.
+    /// Whether the current placements compose only a stripped mini-hero plot.
+    #[must_use]
+    pub(crate) fn is_mini_hero(&self) -> bool {
+        self.plot_placements.as_deref().is_some_and(|ps| {
+            ps.contains(&PlotPlacement::MiniHero) && !ps.contains(&PlotPlacement::Hero)
+        })
+    }
+
+    /// Set per-plot placement instructions, returning whether any placement
+    /// changed and the page needs re-composing.
     pub(crate) fn set_plot_placements(&mut self, next: Option<Vec<PlotPlacement>>) -> bool {
-        let same = match (&self.plot_placements, &next) {
-            (None, None) => true,
-            (Some(a), Some(b)) if a.len() == b.len() => {
-                a.iter().zip(b).all(|(x, y)| match (x, y) {
-                    (PlotPlacement::Hero, PlotPlacement::Hero)
-                    | (PlotPlacement::Skip, PlotPlacement::Skip) => true,
-                    (
-                        PlotPlacement::Tile {
-                            width: w1,
-                            height: h1,
-                            appearance: a1,
-                        },
-                        PlotPlacement::Tile {
-                            width: w2,
-                            height: h2,
-                            appearance: a2,
-                        },
-                    ) => a1 == a2 && (*w1 - *w2).abs() < 0.25 && (*h1 - *h2).abs() < 0.25,
-                    _ => false,
-                })
-            }
-            _ => false,
-        };
-        if same {
+        if self.plot_placements == next {
             return false;
         }
         if next.is_none() {
@@ -737,190 +683,125 @@ impl LiveDashboard {
         true
     }
 
-    /// Whether [`Self::set_column_stack`] with `stack` would reshape the page:
-    /// a stacking other than the page's, over a root of the generated shape.
-    pub(crate) fn restacks_to(&self, stack: bool) -> bool {
-        self.column_stacked != stack
-            && self
-                .spec
-                .root
-                .as_ref()
-                .and_then(|root| reshape_column_stack_root(root, stack))
-                .is_some()
-    }
-
-    /// Reshape a multi-plot generated dashboard between its hero-plus-column
-    /// `hconcat` layout and a uniform single `vconcat` of the plots (including
-    /// plot 0) so columns mode over tables without a separate hero pane shows
-    /// tile 0 alongside the remaining tiles.
-    ///
-    /// Returns `Some(remap)` mapping old plot paths to new plot paths when the
-    /// root tree changed, or `None` when the tree already matched `stack` or
-    /// did not have the generated shape.
-    pub(crate) fn set_column_stack(&mut self, stack: bool) -> Option<HashMap<String, String>> {
-        if self.column_stacked == stack {
-            return None;
-        }
-        let new_root = reshape_column_stack_root(self.spec.root.as_ref()?, stack)?;
-        let mut new_spec = self.spec.clone();
-        new_spec.root = Some(new_root);
-        let old_paths: Vec<String> = collect_plot_nodes(&self.spec)
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect();
-        let new_paths: Vec<String> = collect_plot_nodes(&new_spec)
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect();
-        if old_paths.len() != new_paths.len() {
-            return None;
-        }
-        let analysis = analyse_spec(&new_spec).ok()?;
-        let remap: HashMap<String, String> = old_paths
-            .iter()
-            .cloned()
-            .zip(new_paths.iter().cloned())
-            .collect();
-
-        self.view_extents = std::mem::take(&mut self.view_extents)
-            .into_iter()
-            .map(|(k, v)| (remap.get(&k).cloned().unwrap_or(k), v))
-            .collect();
-        self.pins = std::mem::take(&mut self.pins)
-            .into_iter()
-            .map(|(k, v)| (remap.get(&k).cloned().unwrap_or(k), v))
-            .collect();
-        if let Some(legends) = &mut self.right_legends {
-            for band in legends {
-                if let Some(next) = remap.get(&band.path) {
-                    band.path = next.clone();
-                }
-            }
-        }
-        self.grid_scale_saved = std::mem::take(&mut self.grid_scale_saved)
-            .into_iter()
-            .map(|((path, key), prev)| ((remap.get(&path).cloned().unwrap_or(path), key), prev))
-            .collect();
-        self.regions.stop_all();
-        for path in &old_paths {
-            self.regions.forget(path);
-        }
-
-        self.reload_preserving_state(new_spec, analysis, Some(&remap));
-        self.column_stacked = stack;
-        Some(remap)
-    }
-
-    /// A clone of the live spec with transient columns-view scale overrides
-    /// restored so persistent chart edits remain independent of ephemeral grid state.
-    pub(crate) fn spec_without_grid_scales(&self) -> Spec {
-        let mut spec = self.spec.clone();
-        for ((path, key), prev) in &self.grid_scale_saved {
-            if let Some(plot) = plot_at_path_mut(&mut spec, path) {
-                restore_plot_attr(plot, key, prev.clone());
-            }
-        }
-        spec
-    }
-
-    /// Apply or restore ephemeral scale and label overrides for column tiles in
-    /// memory without recording document edits or writing any file.
-    pub(crate) fn apply_grid_scales(
+    /// Apply a view-only `stackOffset` toggle on the plot at `path` in memory
+    /// without recording a persistent document edit or dropping active
+    /// crossfilter selections. Returns `Ok(None)` when the plot already shows
+    /// `offset`, leaving domain pins and zoom extents untouched.
+    pub(crate) fn set_plot_stack_offset(
         &mut self,
-        targets: &BTreeMap<(String, String), GridAttrTarget>,
-    ) -> bool {
-        if targets.is_empty() && self.grid_scale_saved.is_empty() {
-            return false;
-        }
-        let stale_changes_spec = self.grid_scale_saved.iter().any(|(key, prev)| {
-            !targets.contains_key(key)
-                && plot_at_path(&self.spec, &key.0)
-                    .is_some_and(|plot| plot.attributes.get(&key.1) != prev.as_ref())
-        });
-        let target_changes_spec = !stale_changes_spec
-            && targets.iter().any(|((path, key), target)| {
-                let Some(plot) = plot_at_path(&self.spec, path) else {
-                    return false;
-                };
-                let current = plot.attributes.get(key);
-                let baseline = if self.grid_scale_saved.is_empty() {
-                    current
-                } else {
-                    self.grid_scale_saved
-                        .get(&(path.clone(), key.clone()))
-                        .map_or(current, Option::as_ref)
-                };
-                current != desired_grid_attr(target, baseline).as_ref()
-            });
-        if !stale_changes_spec && !target_changes_spec {
-            if !self.grid_scale_saved.is_empty() {
-                self.grid_scale_saved.retain(|key, prev| {
-                    let Some(target) = targets.get(key) else {
-                        return false;
-                    };
-                    let Some(plot) = plot_at_path(&self.spec, &key.0) else {
-                        return true;
-                    };
-                    let desired = desired_grid_attr(target, prev.as_ref());
-                    desired.as_ref() != prev.as_ref()
-                        && plot.attributes.get(&key.1) == desired.as_ref()
-                });
-            }
-            return false;
+        path: &str,
+        offset: StackOffset,
+    ) -> Result<Option<Composed>, String> {
+        if plot_at_path(&self.spec, path).map(resolve_plot_stack_offset) == Some(offset) {
+            return Ok(None);
         }
         let mut new_spec = self.spec.clone();
-        let mut next_saved = self.grid_scale_saved.clone();
-        let mut changed = false;
-
-        let stale: Vec<(String, String)> = next_saved
-            .keys()
-            .filter(|k| !targets.contains_key(*k))
-            .cloned()
-            .collect();
-        for key in stale {
-            if let Some(prev) = next_saved.remove(&key) {
-                if let Some(plot) = plot_at_path_mut(&mut new_spec, &key.0) {
-                    changed |= restore_plot_attr(plot, &key.1, prev);
-                }
-            }
-        }
-
-        for ((path, key), target) in targets {
-            let Some(plot) = plot_at_path_mut(&mut new_spec, path) else {
-                continue;
-            };
-            let current = plot.attributes.get(key).cloned();
-            let baseline = next_saved
-                .entry((path.clone(), key.clone()))
-                .or_insert_with(|| current.clone())
-                .clone();
-            let desired = desired_grid_attr(target, baseline.as_ref());
-            if current != desired {
-                changed |= restore_plot_attr(plot, key, desired.clone());
-            }
-            if desired == baseline {
-                next_saved.remove(&(path.clone(), key.clone()));
-            }
-        }
-
-        if !changed {
-            self.grid_scale_saved = next_saved;
-            return false;
-        }
-        let Ok(analysis) = analyse_spec(&new_spec) else {
-            return false;
+        let edit = brightfield_spec::edit::ChartEdit::SetPlotAttribute {
+            plot: ComponentPath(path.to_string()),
+            key: STACK_OFFSET_KEY.to_string(),
+            value: SpecValue::String(offset.wire_name().to_string()),
         };
-        self.grid_scale_saved = next_saved;
-        self.reload_preserving_state(new_spec, analysis, None);
-        true
+        brightfield_spec::edit::apply(&mut new_spec, &edit)
+            .map_err(|reason| reason.reason().to_string())?;
+        let analysis = analyse_spec(&new_spec).map_err(|e| e.to_string())?;
+
+        let prev_spec = self.spec.clone();
+        let prev_pins = self.pins.get(path).cloned();
+        let prev_extent = self.view_extents.get(path).cloned();
+        let prev_nav = self
+            .coordinator
+            .session()
+            .navigation_extents()
+            .get(path)
+            .cloned();
+        let prev_right_legends = self.right_legends.clone();
+
+        let bins_y = plot_at_path(&new_spec, path).is_some_and(|plot| {
+            plot.items.iter().any(|item| {
+                matches!(
+                    item,
+                    Component::Mark(mark)
+                        if matches!(
+                            mark.options.get("y"),
+                            Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Bin { .. }))
+                        )
+                )
+            })
+        });
+        // Clear any non-written value-axis pin or zoom extent on this plot so
+        // switching between raw counts and `[0, 1]` shares rescales the value
+        // axis cleanly while keeping fixed bin axes (such as `xDomain: Fixed`)
+        // and active crossfilter selections intact.
+        if let Some(pin) = self.pins.get_mut(path) {
+            if bins_y {
+                if !pin.x_written {
+                    pin.x = None;
+                }
+            } else if !pin.y_written {
+                pin.y = None;
+            }
+        }
+        if let Some(extent) = self.view_extents.get_mut(path) {
+            if bins_y {
+                extent.x = None;
+            } else {
+                extent.y = None;
+            }
+            if extent.x.is_none() && extent.y.is_none() {
+                self.view_extents.remove(path);
+            }
+        }
+        self.right_legends = None;
+        self.reload_preserving_state(new_spec, analysis);
+        if let Some(mut nav) = prev_nav.clone() {
+            if bins_y {
+                nav.x = None;
+            } else {
+                nav.y = None;
+            }
+            self.coordinator
+                .session_mut()
+                .set_navigation_extent(path, nav);
+        }
+
+        match self.present() {
+            Ok(composed) => Ok(Some(composed)),
+            Err(e) => {
+                if let Ok(prev_analysis) = analyse_spec(&prev_spec) {
+                    self.reload_preserving_state(prev_spec, prev_analysis);
+                }
+                match prev_pins {
+                    Some(pin) => {
+                        self.pins.insert(path.to_string(), pin);
+                    }
+                    None => {
+                        self.pins.remove(path);
+                    }
+                }
+                match prev_extent {
+                    Some(extent) => {
+                        self.view_extents.insert(path.to_string(), extent);
+                    }
+                    None => {
+                        self.view_extents.remove(path);
+                    }
+                }
+                if let Some(nav) = prev_nav {
+                    self.coordinator
+                        .session_mut()
+                        .set_navigation_extent(path, nav);
+                }
+                self.right_legends = prev_right_legends;
+                Err(e)
+            }
+        }
     }
 
-    fn reload_preserving_state(
-        &mut self,
-        new_spec: Spec,
-        analysis: SpecAnalysis,
-        remap: Option<&HashMap<String, String>>,
-    ) {
+    /// Load `new_spec` into the session in place, keeping the held
+    /// selections, so a view-only change leaves a brush where it was
+    /// (`count_and_share_then_a_shelf_undo_keep_the_hero_alone`). The plots'
+    /// navigation extents are put back after the reload too.
+    fn reload_preserving_state(&mut self, new_spec: Spec, analysis: SpecAnalysis) {
         let saved_nav: Vec<(String, NavigationExtent)> = self
             .coordinator
             .session()
@@ -941,8 +822,7 @@ impl LiveDashboard {
         }
         // Swap selection state without executing subscriber marks: the reload
         // immediately retires derived state and the caller re-presents, so
-        // `present()` executes only the active marks on screen
-        // (`a_wide_table_scale_and_layout_switch_with_brush_queries_only_visible_tiles`).
+        // the marks run once, in that `present()`.
         for (name, contrib, _) in &saved_selections {
             self.coordinator
                 .session_mut()
@@ -951,21 +831,15 @@ impl LiveDashboard {
         self.coordinator
             .session_mut()
             .reload_spec(new_spec.clone(), analysis);
-        for (old_k, extent) in saved_nav {
-            let next_k = remap
-                .and_then(|map| map.get(&old_k).cloned())
-                .unwrap_or(old_k);
+        for (path, extent) in saved_nav {
             self.coordinator
                 .session_mut()
-                .set_navigation_extent(&next_k, extent);
+                .set_navigation_extent(&path, extent);
         }
         for (name, contrib, pred) in saved_selections {
-            let next_contrib = remap
-                .and_then(|map| map.get(&contrib.0))
-                .map_or(contrib, |next| ComponentPath(next.clone()));
             self.coordinator
                 .session_mut()
-                .set_selection_state(&name, next_contrib, pred);
+                .set_selection_state(&name, contrib, pred);
         }
 
         self.spec = new_spec;
@@ -977,8 +851,12 @@ impl LiveDashboard {
         let mark_count = collect_marks(&self.spec).len();
         let Some(placements) = self.plot_placements.as_deref() else {
             let results = self.coordinator.session_mut().execute_all();
+            let mark_query_ms = self
+                .coordinator
+                .session_mut()
+                .take_mark_query_timings(mark_count);
             let facts = unsampled_facts(self.coordinator.session_mut(), results.len());
-            return (results, facts);
+            return (results, facts, mark_query_ms);
         };
 
         let active_marks = active_marks_for_placements(&self.spec, placements);
@@ -1029,7 +907,11 @@ impl LiveDashboard {
             };
             facts.push(fact);
         }
-        (results, facts)
+        let mark_query_ms = self
+            .coordinator
+            .session_mut()
+            .take_mark_query_timings(mark_count);
+        (results, facts, mark_query_ms)
     }
 
     /// Composite the CURRENT materialisation into a dashboard scene — the first
@@ -1049,8 +931,13 @@ impl LiveDashboard {
     ///
     /// As [`compose_spec`](super::compose_spec) (returns `Err` when composition fails).
     pub fn present(&mut self) -> Result<Composed, String> {
+        self.present_inner(0.0)
+    }
+
+    fn present_inner(&mut self, pre_query_ms: f64) -> Result<Composed, String> {
         self.composes += 1;
-        let (results, facts) = self.execute_for_present();
+        let query_started = std::time::Instant::now();
+        let (results, facts, mark_query_ms) = self.execute_for_present();
         // Same reasoning, same seam: a mark that could not be narrowed to the
         // frame has to keep saying so on every repaint, not only the first.
         let beyond = marks_beyond_frame(self.coordinator.session(), &self.spec, results.len());
@@ -1062,25 +949,12 @@ impl LiveDashboard {
         // drives a brush through exactly this second call and reads a moved
         // count back.
         let rows = compute_row_count(self.coordinator.session(), &self.spec);
-        let layout_spec = if self.plot_placements.is_none() {
-            self.column_tile_height.and_then(|tile_h| {
-                (self.viewport.height > 0.0).then(|| {
-                    spec_with_column_tile_height(
-                        &self.spec,
-                        self.column_stacked,
-                        tile_h,
-                        self.viewport.height,
-                    )
-                })
-            })
-        } else {
-            None
-        };
+        let duckdb_query_ms = pre_query_ms + query_started.elapsed().as_secs_f64() * 1000.0;
+        let compose_started = std::time::Instant::now();
         let mut composed = compose_from_results(
             &self.spec,
             results,
             &ComposeInputs {
-                layout_spec: layout_spec.as_ref(),
                 facts: &facts,
                 extents: &self.view_extents,
                 beyond_frame: &beyond,
@@ -1088,6 +962,7 @@ impl LiveDashboard {
                 mode: self.mode,
                 session: Some(self.coordinator.session()),
                 plot_placements: self.plot_placements.as_deref(),
+                mark_query_ms: &mark_query_ms,
             },
             &mut self.pins,
             &mut self.right_legends,
@@ -1100,11 +975,16 @@ impl LiveDashboard {
             composed = composed.with_diagnostics(LoadDiagnostics::from_composition(&dead));
         }
         // The rows each plot is drawn over now, so an answer found over other
-        // rows (before a parameter moved) is not drawn over these.
-        self.regions
-            .note_shown(self.coordinator.session(), &self.spec, &composed.plots);
+        // rows (before a parameter moved) is not drawn over these. Mini-map
+        // previews omit dense-region overlays.
+        if !self.is_mini_hero() {
+            self.regions
+                .note_shown(self.coordinator.session(), &self.spec, &composed.plots);
+        }
         composed.bare = Some(composed.scene.clone());
         self.ink_overlays(&mut composed);
+        composed.timings.duckdb_query_ms = duckdb_query_ms;
+        composed.timings.compose_ms = compose_started.elapsed().as_secs_f64() * 1000.0;
         Ok(composed)
     }
 
@@ -1132,9 +1012,12 @@ impl LiveDashboard {
 
     /// The overlays [`Self::present`] and [`Self::reink`] draw over the bare
     /// page, in the one order both keep: the regions, then the committed
-    /// selections over them.
+    /// selections over them. Mini-map previews omit dense-region labels and
+    /// contours while keeping committed selections live.
     fn ink_overlays(&self, composed: &mut Composed) {
-        ink_regions(composed, &self.regions, self.coordinator.session());
+        if !self.is_mini_hero() {
+            ink_regions(composed, &self.regions, self.coordinator.session());
+        }
         ink_committed_selections(composed, self.coordinator.session());
     }
 
@@ -1187,9 +1070,6 @@ impl LiveDashboard {
             .session_mut()
             .reload_spec(spec.clone(), analysis);
         self.spec = spec;
-        self.column_stacked = false;
-        self.column_tile_height = None;
-        self.grid_scale_saved.clear();
         self.plot_placements = None;
         self.unmatched.clear();
         self.hide_raw_columns();
@@ -1274,6 +1154,8 @@ impl LiveDashboard {
             }
             _ => None,
         };
+        let pre_query_started = std::time::Instant::now();
+        self.coordinator.session_mut().clear_mark_query_timings();
         if let Some(placements) = &self.plot_placements {
             let active = active_marks_for_placements(&self.spec, placements);
             self.coordinator.apply_state_for(interaction, &active);
@@ -1304,7 +1186,8 @@ impl LiveDashboard {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);
         }
-        let composed = self.present();
+        let pre_query_ms = pre_query_started.elapsed().as_secs_f64() * 1000.0;
+        let composed = self.present_inner(pre_query_ms);
 
         // A gesture onto empty space composes nothing ("no marks rendered
         // successfully"), and the caller keeps the picture it already had. The
@@ -1446,16 +1329,30 @@ impl LiveDashboard {
         self.region_columns = columns;
     }
 
-    /// Record whether the dashboard names saved charts. Such a dashboard takes
-    /// no edits: its file holds an entry for a chart, not the plot's own text.
-    pub fn set_names_charts(&mut self, named: bool) {
-        self.names_charts = named;
+    /// Record the component paths of the `chart:` entries resolved when this
+    /// dashboard was loaded. Plots at or inside these paths come from saved
+    /// chart files and take no edits here.
+    pub fn set_named_chart_paths(&mut self, paths: Vec<String>) {
+        self.named_chart_paths = paths;
     }
 
-    /// Whether the dashboard names saved charts.
+    /// Component paths of the `chart:` entries this dashboard resolved.
+    #[must_use]
+    pub fn named_chart_paths(&self) -> &[String] {
+        &self.named_chart_paths
+    }
+
+    /// Whether `plot_path` comes from a named chart entry (at or inside one of
+    /// [`Self::named_chart_paths`]).
+    #[must_use]
+    pub fn is_named_chart_path(&self, plot_path: &str) -> bool {
+        crate::dashboard_file::path_is_named_chart(&self.named_chart_paths, plot_path)
+    }
+
+    /// Whether the dashboard names any saved charts.
     #[must_use]
     pub fn names_charts(&self) -> bool {
-        self.names_charts
+        !self.named_chart_paths.is_empty()
     }
 
     /// What [`Self::set_region_columns`] was last given.
@@ -1654,7 +1551,7 @@ impl LiveDashboard {
         };
         // The grid's own clause is a filter the grid already shows, not a
         // selection somebody made.
-        self.clauses_apart_from(Some(crate::app::GRID_CONTRIBUTOR))
+        self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
             .iter()
             .any(|(name, _)| *name == by.0)
     }
@@ -1709,19 +1606,57 @@ impl LiveDashboard {
     /// skipped, as it is at emit.
     #[must_use]
     pub fn selection_clauses(&self) -> Vec<(String, Predicate)> {
-        self.clauses_apart_from(None)
+        self.clauses_apart_from(&[])
     }
 
     /// The selection clauses held by chart gestures alone — excluding the
     /// grid's own `where` clause ([`crate::app::GRID_CONTRIBUTOR`]).
     #[must_use]
     pub fn gesture_selection_clauses(&self) -> Vec<(String, Predicate)> {
-        self.clauses_apart_from(Some(crate::app::GRID_CONTRIBUTOR))
+        self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
     }
 
-    /// [`Self::selection_clauses`] without the clause of the contributor at
-    /// `skip`, when one is named.
-    fn clauses_apart_from(&self, skip: Option<&str>) -> Vec<(String, Predicate)> {
+    /// The selection clauses held by gestures on charts alone: without the
+    /// grid's `where` and without the column explorer's condition
+    /// ([`crate::explorer_filter::EXPLORER_CONTRIBUTOR`]).
+    #[must_use]
+    pub fn chart_gesture_clauses(&self) -> Vec<(String, Predicate)> {
+        self.clauses_apart_from(&[
+            crate::app::GRID_CONTRIBUTOR,
+            crate::explorer_filter::EXPLORER_CONTRIBUTOR,
+        ])
+    }
+
+    /// The selection the rows read at [`Self::rows_mark`] are filtered by,
+    /// when that mark names one.
+    #[must_use]
+    pub fn rows_selection(&self) -> Option<String> {
+        let marks = collect_marks(&self.spec);
+        match marks.get(self.rows_mark()).and_then(|m| m.data.as_ref()) {
+            Some(MarkData::From {
+                filter_by: Some(by),
+                ..
+            }) => Some(by.0.clone()),
+            _ => None,
+        }
+    }
+
+    /// **What narrows the rows read at [`Self::rows_mark`], as DuckDB SQL**:
+    /// the clause the selection that mark is filtered by holds, without the
+    /// contributors named in `skip`. `None` when the mark is filtered by no
+    /// selection, or the selection holds no clause apart from theirs.
+    #[must_use]
+    pub fn rows_selection_sql(&self, skip: &[&str]) -> Option<String> {
+        let by = self.rows_selection()?;
+        self.clauses_apart_from(skip)
+            .into_iter()
+            .find(|(name, _)| *name == by)
+            .map(|(_, clause)| clause.to_string())
+    }
+
+    /// [`Self::selection_clauses`] without the clauses of the contributors
+    /// named in `skip`.
+    fn clauses_apart_from(&self, skip: &[&str]) -> Vec<(String, Predicate)> {
         let as_bound = as_bound_selection_default();
         let mut held: Vec<(String, Predicate)> = self
             .coordinator
@@ -1736,7 +1671,7 @@ impl LiveDashboard {
                 };
                 let by_source: Vec<(String, Predicate)> = contributors
                     .iter()
-                    .filter(|(path, _)| skip != Some(path.0.as_str()))
+                    .filter(|(path, _)| !skip.contains(&path.0.as_str()))
                     .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
                     .collect();
                 let clause = compile_selection(node, NO_SELF_EXCLUDE, &by_source);

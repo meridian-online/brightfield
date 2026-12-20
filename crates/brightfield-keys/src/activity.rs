@@ -24,6 +24,11 @@ pub const ACTIVITY_VERBS: [&str; 3] = [SHOW_GRID, SHOW_CHART, RELATE];
 /// of the node, so the switcher does not list it.
 pub const NEW_CHART: &str = "new-chart";
 
+/// The verb that peels off the last uncommitted exploratory move (a pending
+/// grid filter, sort, kept summary/step, or chart tweak) without modifying the
+/// saved Protocol.
+pub const STEP_BACK: &str = "step-back";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,7 +53,9 @@ mod tests {
         assert_eq!(key(RELATE), "⌥⌘M");
         assert_eq!(key(SPLIT_CANVAS), "⌘\\");
         assert_eq!(key(NEW_CHART), "⌥⌘N");
+        assert_eq!(key(STEP_BACK), "⌥⌘Z");
         assert!(!ACTIVITY_VERBS.contains(&NEW_CHART));
+        assert!(!ACTIVITY_VERBS.contains(&STEP_BACK));
     }
 
     #[test]

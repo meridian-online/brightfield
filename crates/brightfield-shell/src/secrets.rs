@@ -1103,6 +1103,52 @@ impl CredentialsVault {
         Ok(true)
     }
 
+    /// Relocate any explicit Protocol bindings stored under `from_dirs` (such as a staged
+    /// Protocol folder and its pre-move canonical path) to `to_dir`, persisting the index
+    /// when any bindings moved (`repoint_protocol_bindings_migrates_staged_bindings`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if persisting the updated index fails (rolling back in-memory state).
+    pub fn repoint_protocol_bindings(
+        &mut self,
+        from_dirs: &[&Path],
+        to_dir: &Path,
+    ) -> Result<bool, SecretStoreError> {
+        let to_key = canonical_protocol_key(to_dir);
+        let mut keys_to_move: Vec<PathBuf> = Vec::new();
+        for &dir in from_dirs {
+            for candidate in [canonical_protocol_key(dir), dir.to_path_buf()] {
+                if candidate != to_key
+                    && self.index.protocol_bindings.contains_key(&candidate)
+                    && !keys_to_move.contains(&candidate)
+                {
+                    keys_to_move.push(candidate);
+                }
+            }
+        }
+        if keys_to_move.is_empty() {
+            return Ok(false);
+        }
+        let prev_index = self.index.clone();
+        let mut moved = BTreeMap::new();
+        for old_key in keys_to_move {
+            if let Some(bindings) = self.index.protocol_bindings.remove(&old_key) {
+                moved.extend(bindings);
+            }
+        }
+        self.index
+            .protocol_bindings
+            .entry(to_key)
+            .or_default()
+            .extend(moved);
+        if let Err(e) = self.save() {
+            self.index = prev_index;
+            return Err(e);
+        }
+        Ok(true)
+    }
+
     /// Resolve only the secrets explicitly bound to `protocol_dir` and declared by `manifest`
     /// (`undeclared_bindings_are_not_resolved_for_run`).
     ///
@@ -1147,6 +1193,67 @@ impl CredentialsVault {
         }
         Ok(resolved)
     }
+}
+
+/// Inspect declared `manifest.dotenv` files inside `protocol_dir` and return the set of
+/// environment-variable names that have non-empty values, without retaining secret values in
+/// memory.
+///
+/// Paths that resolve outside `protocol_dir` or cannot be read are skipped
+/// (`dotenv_defined_keys_handles_export_quotes_overrides_and_outside_paths`).
+#[must_use]
+pub fn dotenv_defined_keys(protocol_dir: &Path, dotenv_paths: &[String]) -> BTreeSet<String> {
+    let Ok(canon_dir) = std::fs::canonicalize(protocol_dir) else {
+        return BTreeSet::new();
+    };
+    let mut keys = BTreeSet::new();
+    for rel in dotenv_paths {
+        let candidate = protocol_dir.join(rel);
+        let Ok(canon_file) = std::fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !canon_file.starts_with(&canon_dir) || !canon_file.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&canon_file) else {
+            continue;
+        };
+        let contents = Zeroizing::new(raw);
+        for line in contents.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let body = trimmed
+                .strip_prefix("export ")
+                .or_else(|| trimmed.strip_prefix("export\t"))
+                .map_or(trimmed, str::trim_start);
+            let Some((raw_key, raw_val)) = body.split_once('=') else {
+                continue;
+            };
+            let key = raw_key.trim();
+            if !is_valid_env_var_name(key) {
+                continue;
+            }
+            let val = raw_val.trim();
+            let effective = if val.len() >= 2
+                && ((val.starts_with('"') && val.ends_with('"'))
+                    || (val.starts_with('\'') && val.ends_with('\'')))
+            {
+                &val[1..val.len() - 1]
+            } else if val.starts_with('#') {
+                ""
+            } else {
+                val.split(" #").next().unwrap_or(val).trim()
+            };
+            if effective.trim().is_empty() {
+                keys.remove(key);
+            } else {
+                keys.insert(key.to_string());
+            }
+        }
+    }
+    keys
 }
 
 fn validate_label(raw: &str) -> Result<String, SecretStoreError> {
@@ -1439,6 +1546,86 @@ mod tests {
             store.len(),
             1,
             "staged replacement Keychain item must be cleaned up on rollback"
+        );
+    }
+
+    #[test]
+    fn dotenv_defined_keys_handles_export_quotes_overrides_and_outside_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let proto = root.path().join("proto");
+        std::fs::create_dir_all(&proto).unwrap();
+        std::fs::write(root.path().join("outside.env"), "OUTSIDE_SECRET=nope\n").unwrap();
+        std::fs::write(
+            proto.join(".env"),
+            "# comment\nPLAIN=abc\nexport QUOTED=\"xyz\"\nEMPTY=\nCOMMENT_ONLY= # fill me in\nHASH_ONLY=#comment\nCLEARED=was_set\n",
+        )
+        .unwrap();
+        std::fs::write(proto.join(".env.local"), "CLEARED=\nEXTRA='123'\n").unwrap();
+
+        let keys = dotenv_defined_keys(
+            &proto,
+            &[
+                "../outside.env".to_string(),
+                ".env".to_string(),
+                ".env.local".to_string(),
+            ],
+        );
+        assert!(keys.contains("PLAIN"));
+        assert!(keys.contains("QUOTED"));
+        assert!(keys.contains("EXTRA"));
+        assert!(!keys.contains("EMPTY"));
+        assert!(!keys.contains("COMMENT_ONLY"));
+        assert!(!keys.contains("HASH_ONLY"));
+        assert!(!keys.contains("CLEARED"));
+        assert!(!keys.contains("OUTSIDE_SECRET"));
+    }
+
+    #[test]
+    fn repoint_protocol_bindings_migrates_staged_bindings() {
+        let root = tempfile::tempdir().unwrap();
+        let index_path = root.path().join("credentials.json");
+        let staged = root.path().join("staged_proto");
+        let promoted = root.path().join("protocols").join("promoted_proto");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::create_dir_all(&promoted).unwrap();
+        let staged_canonical = staged.canonicalize().unwrap();
+
+        let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+        let mut vault = CredentialsVault::load(index_path.clone(), Arc::clone(&store)).unwrap();
+        let entry = vault
+            .add_single(
+                "PII Key",
+                Some("PII_KEY".to_string()),
+                "secret-value-for-migration-123",
+            )
+            .unwrap();
+        vault
+            .bind_protocol_var(&staged, "PII_KEY", &entry.id, None)
+            .unwrap();
+        assert!(vault.bindings_for_protocol(&staged).is_some());
+
+        // Simulate moving/deleting the staging directory before repointing.
+        std::fs::remove_dir_all(&staged).unwrap();
+        assert!(vault
+            .repoint_protocol_bindings(&[&staged, &staged_canonical], &promoted)
+            .unwrap());
+
+        assert!(vault.bindings_for_protocol(&staged).is_none());
+        assert!(vault.bindings_for_protocol(&staged_canonical).is_none());
+        let bound = vault
+            .bindings_for_protocol(&promoted)
+            .expect("promoted dir carries migrated binding");
+        assert_eq!(bound["PII_KEY"].entry_id, entry.id);
+
+        // Reload from disk to verify credentials.json persisted the migration.
+        let reloaded = CredentialsVault::load(index_path, store).unwrap();
+        assert!(reloaded.bindings_for_protocol(&staged_canonical).is_none());
+        assert_eq!(
+            reloaded
+                .bindings_for_protocol(&promoted)
+                .expect("persisted migrated binding")["PII_KEY"]
+                .entry_id,
+            entry.id
         );
     }
 }

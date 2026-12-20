@@ -4,7 +4,7 @@ Brightfield runs locally on your Mac and starts with usage sending off in both t
 
 ## Consent and controls
 
-When you open Brightfield for the first time, a non-blocking card appears on the front door beneath the Start controls offering two equal-weight buttons: **Send usage** and **Don't send**, along with **See what's sent ›** (which opens this document). It waits until any first-launch folder-grant sheet or default-app modal has finished so onboarding prompts never stack, and once shown it never blocks opening a file, taking a start, or opening a Protocol.
+When you open Brightfield for the first time, a non-blocking card appears on the front door beside the Welcome and Start controls (or beneath Start on narrow windows) offering two equal-weight buttons: **Send usage** and **Don't send**, along with **See what's sent ›** (which opens this document). Cold launch itself has zero modals and zero folder-grant sheets in both editions; if a folder-grant sheet or default-app modal is active, the card waits until it finishes so onboarding prompts never stack, and once shown it never blocks opening a file, taking a start, or opening a Protocol.
 
 - **Choosing Send usage** creates a random UUID v4 install ID stored in `<config_dir>/preferences.json` (`telemetry_consent: "enabled"`, `telemetry_install_id: "<uuid>"`), records a session sentinel, and starts the background sender after the first window frame renders.
 - **Choosing Don't send** persists `telemetry_consent: "disabled"`, hides the card permanently, and sends nothing.
@@ -115,5 +115,5 @@ Independently of telemetry consent, Brightfield sets the HTTP User-Agent `bright
 ## Reversible implementation defaults
 
 - `posthog` 1.9.1's `stateful` disk-store module is crate-private (`pub(crate)`), so Brightfield pairs `posthog::Client::capture_batch_immediate` with its own atomic disk queue under `telemetry/queue/`. When `posthog` exposes a public stateful client API, only `telemetry/sender.rs` and `telemetry/queue.rs` need to change. Verified from `posthog` 1.9.1 source that the crate keeps no persistent identifier of its own.
-- The front-door opt-in card is placed directly beneath the Start verb spine and above Datasets and Protocols so first-launch explorers see it without scrolling while keeping **Open…** primary.
+- The front-door opt-in card sits beside the Welcome and Start controls on wide windows (and beneath Start on narrow windows), above Datasets and Protocols, so first-launch explorers see it without scrolling while keeping **Open…** primary and keeping the Protocols section visible.
 - The macOS managed preference key is `DisableTelemetry`, the transparency log cap is 1 MiB, the offline queue cap is 500 events, the `command_refused` burst cap is 1 second per `(command_id, context)`, and file size bands split at 1 MiB, 10 MiB, 100 MiB, and 1 GiB.

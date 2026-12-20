@@ -57,6 +57,35 @@ pub fn glyph_for(
     glyph_for_resolved(label, icon_name, storage, coordinate)
 }
 
+/// The glyph a column of `profile` draws in a column list, the one the grid's
+/// header draws: by the label and icon the column's `facts` hold, else by the
+/// profile's own label and the catalogue's icon for it.
+///
+/// The facts lead because a profile of the rows a `where` keeps, or of a typed
+/// statement's, carries no FineType type of its own.
+#[must_use]
+pub fn glyph_for_column(
+    profile: &brightfield_engine::ColumnProfile,
+    facts: Option<&crate::one_step::ColumnFacts>,
+    catalogue: Option<&SchemaCatalogue>,
+) -> Glyph {
+    let label = facts
+        .and_then(|f| f.label.as_deref())
+        .or(match &profile.semantic {
+            SemanticType::Labelled { label, .. } => Some(label.as_str()),
+            _ => None,
+        });
+    let icon = facts
+        .and_then(|f| f.icon.as_deref())
+        .or_else(|| catalogue?.icon(label?));
+    glyph_for_resolved(
+        label,
+        icon,
+        &profile.type_name,
+        facts.is_some_and(|f| f.coordinate),
+    )
+}
+
 /// Choose the column glyph when an already-resolved usable label and optional
 /// catalogue icon name are on hand.
 #[must_use]

@@ -1,10 +1,16 @@
 //! Column profiles: the columns of a table as the inspector and the grid's header band read them,
 //! the worker read behind each, and the profile of the rows the grid's `where` keeps.
 
-use crate::column_profiles::{ColumnProfiles, PreviewProfilesRead, ProfileRead};
+use crate::column_profiles::{ColumnProfiles, ProfileRead};
+use crate::filter_profiles::{FilterAsk, FilterProfileStatus, FilterRead};
 use crate::inspector::InspectedTable;
 
-use super::{MeridianApp, PREVIEW_REQUIRES_DATA_FILE};
+use super::MeridianApp;
+
+/// What a read of a step's table's columns says outside a Protocol made from
+/// a data file, whose preview has no file to read.
+pub(super) const PREVIEW_REQUIRES_DATA_FILE: &str =
+    "Brightfield reads the columns of a step's table in a Protocol made from a data file.";
 
 /// How a profile of a table is asked for.
 #[derive(Clone, Copy)]
@@ -18,12 +24,6 @@ enum ProfileAsk {
         for_inspector: bool,
     },
 }
-
-/// The name the rows the grid's `where` keeps are made under, on the preview
-/// connection that measures them for the header band
-/// ([`MeridianApp::follow_grid_condition`]). Chosen to stay clear of a step's
-/// name: arc names a step after its table, in plain words.
-const GRID_ROWS_TABLE: &str = "__brightfield_grid_rows";
 
 impl MeridianApp {
     /// **The columns of `table`, profiled**: the file's own table's from its
@@ -96,99 +96,162 @@ impl MeridianApp {
             .node_of_step_table(table)
             .and_then(|node| model.content_hash_of(node));
         let key = self.profile_key_for(table, hash, &source);
-        let profiles = &mut self.charts.column_profiles;
         match ask {
             // Until the inspector draws the table, nothing is read, and what
             // it will draw first is the reading line.
-            ProfileAsk::Peek => profiles.peek(&key).unwrap_or(ProfileRead::Reading),
-            ProfileAsk::Read { for_inspector } => profiles.read(
-                key,
-                &source,
-                &self.charts.doc.preview_hooks().beside_the_grid(),
-                for_inspector,
-            ),
+            ProfileAsk::Peek => self
+                .charts
+                .column_profiles
+                .peek(&key)
+                .unwrap_or(ProfileRead::Reading),
+            ProfileAsk::Read { for_inspector } => {
+                // Return a standing profile without re-running model-table copy checks on each
+                // frame, keeping stored columns visible during an in-flight run while still
+                // letting fresh asks retry a passing refusal.
+                if let Some(standing) = self.charts.column_profiles.read_cached(&key, for_inspector)
+                {
+                    return standing;
+                }
+                match self.ensure_model_copies_for_table(table) {
+                    super::operation_host::ModelCopiesStatus::Ready => {}
+                    super::operation_host::ModelCopiesStatus::Waiting => {
+                        return ProfileRead::Reading;
+                    }
+                    super::operation_host::ModelCopiesStatus::Failed(err) => {
+                        return ProfileRead::Failed(err);
+                    }
+                }
+                // Re-read `typed_source` in case `ensure_model_copies_for_table` just wrote or
+                // refreshed a model table's grid copy on disk.
+                let Some(source) = self.typed_source(None) else {
+                    return ProfileRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string());
+                };
+                let model = &self.protocol.doc.model;
+                let hash = model
+                    .node_of_step_table(table)
+                    .and_then(|node| model.content_hash_of(node));
+                let key = self.profile_key_for(table, hash, &source);
+                self.charts.column_profiles.read(
+                    key,
+                    &source,
+                    &self.charts.doc.preview_hooks().beside_the_grid(),
+                    for_inspector,
+                )
+            }
         }
     }
 
-    /// **Measure the grid's columns over the rows its `where` keeps**, so the
-    /// header band's counts, ranges and histograms describe the rows the grid
-    /// shows. The rows are read as a preview reads a step's table: the data
-    /// file loaded on a connection of its own, the condition kept as one more
-    /// step, and that table profiled on a worker, under the preview's limits.
-    /// After a move to another node, the file loaded is the copy of that
-    /// node's rows the grid reads, under the casts its session read it
-    /// through ([`Self::moved_source`]).
-    /// An answer is kept against the condition and the file, so returning to
-    /// a condition already read reads nothing.
+    /// **Measure the grid's columns over the rows the grid shows**, so the
+    /// header band's and the Columns tab's counts, ranges and histograms
+    /// describe those rows while something narrows them: the grid's `where`,
+    /// a brush on a chart, or a value or range chosen in the column explorer
+    /// ([`crate::app::ChartDoc::rows_condition`]).
     ///
-    /// With no condition, the band describes the whole table again. A read
-    /// that cannot be made (a file over the preview's size, a condition
-    /// DuckDB refuses, a read that runs out of time) leaves the band on the
-    /// whole table's figures, and is not read again until the condition or
-    /// the file changes.
-    pub(super) fn follow_grid_condition(&mut self, ctx: &egui::Context) {
-        let condition = self
-            .charts
-            .doc
-            .grid_view()
-            .condition
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .map(str::to_owned);
-        let Some(condition) = condition else {
+    /// The rows are profiled on a worker over a connection kept warm between
+    /// reads ([`crate::filter_profiles`]): the data file is loaded once, and
+    /// each condition is run over the loaded table. After a move to another
+    /// node, the file loaded is the copy of that node's rows the grid reads,
+    /// under the casts its session read it through ([`Self::moved_source`]).
+    /// Each column the explorer filters is profiled once more, over the rows
+    /// every condition but its own keeps, and takes that profile's place in
+    /// what the Columns tab lists, so its other values stay to compare.
+    ///
+    /// An ask made while a pointer button is down waits out the drag; one
+    /// made with none down is read at once. An answer is kept against the
+    /// condition and the file, so returning to a condition already read reads
+    /// nothing, and with no condition the band describes the whole table
+    /// again at once.
+    ///
+    /// A read that cannot be made (a file over the preview's size, a
+    /// condition DuckDB refuses, a read that runs out of time) leaves the
+    /// band on the whole table's figures, and is not read again until the
+    /// condition or the file changes.
+    ///
+    /// With `drawn` false neither the header band nor the Columns tab is on
+    /// screen, so no read is started and one under way is stopped; the
+    /// answers kept stay, and the frame that draws either again asks.
+    pub(super) fn follow_grid_condition(&mut self, ctx: &egui::Context, drawn: bool) {
+        // A session put back, or rebuilt, is brought up to what the explorer
+        // holds before the condition is read off it.
+        self.charts.doc.publish_explorer_filter();
+        if !drawn {
+            self.charts.grid_rows_profiles.rest();
+            return;
+        }
+        let Some(condition) = self.charts.doc.rows_condition() else {
+            self.explorer.filter_status = FilterProfileStatus::Current;
+            self.explorer.shown = None;
             self.charts.doc.clear_grid_rows_facts();
             // A condition kept again after this is a fresh ask, and a read
             // of the one cleared stops rather than holding the preview gate.
-            self.charts.grid_rows_profiles.stop_the_inspectors();
+            self.charts.grid_rows_profiles.rest();
             return;
         };
         if self.charts.doc.column_facts().is_empty() {
+            self.explorer.filter_status = FilterProfileStatus::Current;
             return;
         }
         // The rows the grid reads: the file's own table under the window's
         // casts, or after a move the copy of the moved-to node's rows under
-        // the casts its session read them through. A model's join is held by
-        // no file, and keeps its own figures.
-        let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
-        let source = if in_join {
-            None
-        } else if self.has_moved() {
+        // the casts its session read them through. A model table's or a
+        // join's grid is opened from the snapshot of its rows, so it is that
+        // file's own table.
+        let source = if self.has_moved() {
             self.moved_source()
         } else {
             self.typed_source(None)
         };
         let Some(source) = source else {
+            self.explorer.filter_status = FilterProfileStatus::LimitFallback;
+            self.explorer.shown = None;
             self.charts.doc.clear_grid_rows_facts();
-            self.charts.grid_rows_profiles.stop_the_inspectors();
+            self.charts.grid_rows_profiles.rest();
             return;
         };
-        let mut key = ColumnProfiles::root_key(&source);
-        key.chain.1.push((
-            GRID_ROWS_TABLE.to_string(),
-            brightfield_engine::PreviewOp::Where(condition.clone()),
-        ));
-        key.table = GRID_ROWS_TABLE.to_string();
+        let excluding = self.charts.doc.rows_conditions_excluding();
+        let ask = FilterAsk {
+            condition: condition.clone(),
+            own: excluding
+                .iter()
+                .filter_map(|(column, other)| Some((column.clone(), other.clone()?)))
+                .collect(),
+        };
         let hooks = self.charts.doc.preview_hooks().beside_the_grid();
-        // Asked as the inspector asks, once per frame for what it shows: a
-        // refusal that may pass, such as running out of time, is read again
-        // only when the condition or the file changes, not on every frame.
-        match self.charts.grid_rows_profiles.read_profiles(
-            key,
-            &source,
-            &hooks,
-            true,
-            Some(ctx.clone()),
-        ) {
-            PreviewProfilesRead::Read(table) => {
-                if self.charts.doc.grid_band_condition() != Some(condition.as_str()) {
+        let immediate = !ctx.input(|i| i.pointer.any_down());
+        let request = crate::filter_profiles::FilterRequest {
+            source_key: ColumnProfiles::root_key(&source),
+            ask,
+            source: &source,
+            file_limit: self.charts.doc.preview_file_limit,
+            hooks: &hooks,
+            immediate,
+            now: std::time::Instant::now(),
+            wake: Some(ctx),
+        };
+        match self.charts.grid_rows_profiles.read(request) {
+            FilterRead::Read(answer) => {
+                self.explorer.filter_status = FilterProfileStatus::Current;
+                let fresh = !self
+                    .explorer
+                    .shown
+                    .as_ref()
+                    .is_some_and(|shown| shown.of(&answer, &excluding));
+                if self.charts.doc.grid_band_condition() != Some(condition.as_str()) || fresh {
                     self.charts
                         .doc
-                        .set_grid_rows_profile(condition, &table.profiles);
+                        .set_grid_rows_profile(condition, std::sync::Arc::clone(&answer.rows));
+                }
+                if fresh {
+                    self.explorer.shown =
+                        Some(super::explorer_rail::ShownRows::new(&answer, excluding));
                 }
             }
-            PreviewProfilesRead::Reading => {}
-            PreviewProfilesRead::Failed(_) => self.charts.doc.clear_grid_rows_facts(),
+            FilterRead::Reading => self.explorer.filter_status = FilterProfileStatus::Loading,
+            FilterRead::Refused(_) => {
+                self.explorer.filter_status = FilterProfileStatus::LimitFallback;
+                self.explorer.shown = None;
+                self.charts.doc.clear_grid_rows_facts();
+            }
         }
     }
 
@@ -198,6 +261,21 @@ impl MeridianApp {
     #[must_use]
     pub const fn grid_rows_profile_under_way(&self) -> bool {
         self.charts.grid_rows_profiles.is_reading()
+    }
+
+    /// How many reads of the rows a filter keeps the window has started.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn filter_profiles_started(&self) -> usize {
+        self.charts.grid_rows_profiles.started()
+    }
+
+    /// How many reads of the rows a filter keeps were stopped before their
+    /// answer was kept.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn filter_profiles_discarded(&self) -> usize {
+        self.charts.grid_rows_profiles.discarded()
     }
 
     /// Whether the inspector is describing a step's table whose columns it
@@ -265,5 +343,73 @@ impl MeridianApp {
         };
         let columns = self.column_profile_for(&table.table, ask);
         Some(InspectedTable { table, columns })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::{Boot, Mode};
+
+    /// A passing refusal held for a table stays shown on a repeat inspector ask,
+    /// while a fresh ask (by name via `for_inspector: false`) falls through
+    /// `read_cached` and starts a new profile read.
+    #[test]
+    fn column_profile_for_retries_passing_refusal_on_fresh_ask() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "k,v\n1,10\n2,20\n").expect("write csv");
+        let boot = Boot::data_file(&csv.to_string_lossy()).expect("open csv");
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+
+        let source = app.typed_source(None).expect("typed source");
+        let key = app.profile_key_for("items", None, &source);
+        app.charts
+            .column_profiles
+            .seed_passing_for_test(key, "took too long", true);
+
+        // Repeat inspector ask keeps showing the passing refusal without starting a read.
+        assert_eq!(
+            app.column_profile_for(
+                "items",
+                ProfileAsk::Read {
+                    for_inspector: true,
+                },
+            ),
+            ProfileRead::Failed("took too long".to_string())
+        );
+        assert_eq!(app.column_profiles_started(), 0);
+
+        // Fresh ask by name (`for_inspector: false`) starts a new profile read.
+        assert_eq!(
+            app.column_profile_for(
+                "items",
+                ProfileAsk::Read {
+                    for_inspector: false,
+                },
+            ),
+            ProfileRead::Reading
+        );
+        assert_eq!(app.column_profiles_started(), 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let columns = loop {
+            match app.column_profile_for(
+                "items",
+                ProfileAsk::Read {
+                    for_inspector: false,
+                },
+            ) {
+                ProfileRead::Read(cols) => break cols,
+                ProfileRead::Reading => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "retry read never settled"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                ProfileRead::Failed(err) => panic!("retry read failed: {err}"),
+            }
+        };
+        assert_eq!(columns.len(), 2);
     }
 }

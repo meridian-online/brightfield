@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use crate::support::harness::{button, housing};
 use brightfield_engine::{RowsAudience, RowsView};
 use brightfield_render::channel::Channel;
-use brightfield_shell::app::{GridLayout, HoverReadout};
+use brightfield_shell::app::HoverReadout;
 use brightfield_shell::data_grid::fetch_page;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::LiveDashboard;
@@ -52,8 +52,9 @@ const SCREEN: egui::Rect = egui::Rect {
 /// distance and the readout has a determinate answer; a coordinate typed here
 /// would go on being plausible the day the sample changed, and the hover would
 /// then be aimed at empty space — a readout that never appears and a test that
-/// fails for the wrong reason. And the brush case partitions these rows by the
-/// interval it swept, which needs the values the engine is filtering on.
+/// fails for the wrong reason. And the selection case partitions these rows
+/// by the interval it selects, which needs the values the engine is filtering
+/// on.
 struct FixtureRow {
     longitude: f64,
     latitude: f64,
@@ -170,42 +171,6 @@ fn settle(app: &mut MeridianApp, ctx: &egui::Context) {
     for _ in 0..4 {
         frame(app, ctx, Vec::new());
     }
-}
-
-/// **Throw the layout switch on the grid pane's header band to its columns
-/// state**, and settle.
-///
-/// Each tiled column's own picture is on screen only with the grid
-/// transposed: untransposed the grid pane draws a table and each column's
-/// distribution is a rug in its header band, so a gesture aimed at a tile has
-/// no tile to land on until this is thrown. `tests/navigator_spine.rs` carries
-/// the same helper, in the shape that file's own harness uses.
-///
-/// The click is aimed at the rect the frame recorded for the control, and the
-/// state is read back: a miss would leave the caller sweeping a box no tile is
-/// drawn in.
-fn transpose_the_grid(app: &mut MeridianApp, ctx: &egui::Context) {
-    let at = app
-        .chart_doc()
-        .grid_layout_switch
-        .as_ref()
-        .expect("the grid pane's header band drew a layout switch")
-        .states
-        .iter()
-        .find(|(state, _)| *state == GridLayout::Charts)
-        .expect("the switch offers a columns state")
-        .1
-        .center();
-    frame(app, ctx, vec![egui::Event::PointerMoved(at)]);
-    frame(app, ctx, vec![button(at, true)]);
-    frame(app, ctx, vec![button(at, false)]);
-    settle(app, ctx);
-    assert_eq!(
-        app.grid_layout(),
-        GridLayout::Charts,
-        "the click at {at:?} did not throw the switch, so the tile the caller \
-         aims at is not on screen"
-    );
 }
 
 /// **Where a data point lands on screen**, in window-space logical points.
@@ -533,110 +498,62 @@ fn a_hover_is_not_an_interaction() {
 // AC3 — the row is one the chart is drawing, which means the layer that narrows
 // ---------------------------------------------------------------------------
 
-/// Sweep a brush over the hero, from `from` to `to`, and settle it.
-fn brush(app: &mut MeridianApp, ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) {
-    frame(app, ctx, vec![egui::Event::PointerMoved(from)]);
-    frame(app, ctx, vec![button(from, true)]);
-    frame(app, ctx, vec![egui::Event::PointerMoved(to)]);
-    frame(app, ctx, vec![button(to, false)]);
-    for _ in 0..2 {
-        frame(app, ctx, Vec::new());
-    }
-}
-
-/// **With a brush committed, a hover finds only rows the chart is drawing.**
+/// **With a selection on the shared crossfilter, a hover finds only rows the
+/// chart is drawing.**
 ///
-/// This is the assertion the ghost layer would fail. A generated tile is two
+/// This is the assertion the ghost layer would fail. A generated plot is two
 /// marks over one table — a ghost that never narrows, drawn first, and the
 /// subset that reads the shared selection, drawn over it — and a nearest read
-/// wired to the wrong one keeps answering with rows the brush has already taken
-/// out of the picture. Nothing about that shows up in a query count or in a
-/// readout's shape; only brushing and then asking outside the brush shows it.
+/// wired to the wrong one keeps answering with rows the selection has already
+/// taken out of the picture.
 ///
-/// # Why the brush is on a column tile and the hover is on the map
+/// # Why the clause is published from another plot
 ///
-/// Crossfilter **self-exclusion** is why. A plot that publishes a clause is not
-/// filtered by its own clause — that is what keeps a brushed histogram showing
-/// the bars you are selecting between — so brushing the hero and then hovering
-/// the hero reads every row whichever layer the read runs against, and would
-/// pass with the ghost. The brush therefore goes on a stacked tile, whose
-/// clause the hero's subset layer *does* receive.
+/// Crossfilter **self-exclusion**: a plot that publishes a clause is not
+/// filtered by its own clause, so a brush on the hero and a hover on the hero
+/// read every row whichever layer the read runs against. The clause is put on
+/// the shared selection under the path of another plot the dashboard
+/// declares, which the hero's subset layer does receive.
 ///
-/// # What is derived and what is asserted
+/// # What is asserted
 ///
-/// The sweep's interval is read back through the tile's own x scale, exactly as
-/// the gesture inverts it, and the fixture's rows are then partitioned by it in
-/// this file. The aim is an excluded row whose nearest surviving row is more
-/// than [`CLEAR_OF_THE_RADIUS`] points away, so "no row was found" cannot be
-/// a surviving neighbour being found instead.
-///
-/// Three readings, and all three are needed. Before the brush the aim finds a
-/// row, so the aim is on a mark. After the brush the same aim finds nothing.
-/// And an aim on a *surviving* row still finds one, so what refused the middle
-/// reading is the predicate rather than the hover having stopped working.
+/// Three readings. Before the selection the aim finds a row, so the aim is on
+/// a mark. After it the same aim finds nothing. And an aim on a *surviving*
+/// row still finds one, so what refused the middle reading is the predicate
+/// rather than the hover having stopped working.
 #[test]
-fn a_brush_on_a_tile_leaves_the_hover_reading_only_what_the_map_still_draws() {
+fn a_selection_leaves_the_hover_reading_only_what_the_map_still_draws() {
+    use brightfield_engine::coordinator::Interaction;
+    use brightfield_engine::SqlPredicate;
+    use brightfield_spec::analysis::ComponentPath;
+    use brightfield_sql::ir::ScalarValue;
+
     let mut app = window();
     let ctx = egui::Context::default();
     settle(&mut app, &ctx);
-    transpose_the_grid(&mut app, &ctx);
 
-    // The first tiled column's own picture the grid pane drew whole — a
-    // histogram over one of the file's columns, with an `intervalX` brush on
-    // it.
-    let grid_body = app
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-    let rects = app.composed_plot_rects();
-    let tile = (1..rects.len())
-        .find(|i| grid_body.contains(rects[*i].min) && grid_body.contains(rects[*i].max))
-        .expect("a tiled column is drawn whole inside the grid pane");
-    let tile_rect = rects[tile];
-    let column = app.chart_doc().composed.plots[tile]
-        .x_column
-        .clone()
-        .expect("the tile bins a column");
-
-    // Sweep the right-hand third of the tile, and read the interval back
-    // through the same scale the gesture inverts through.
-    let from = egui::pos2(
-        tile_rect.left() + tile_rect.width() * 0.66,
-        tile_rect.center().y,
-    );
-    let to = egui::pos2(tile_rect.right() - 2.0, tile_rect.center().y);
-    let interval = {
-        let scale = app.chart_doc().composed.plots[tile]
-            .scales
-            .get(Channel::X)
-            .expect("the tile has an x scale");
-        let lo = scale
-            .inverse_f64(f64::from(from.x - tile_rect.min.x))
-            .expect("a continuous x scale");
-        let hi = scale
-            .inverse_f64(f64::from(to.x - tile_rect.min.x))
-            .expect("a continuous x scale");
-        (lo.min(hi), lo.max(hi))
-    };
-
-    // Partition the fixture by that interval, in screen coordinates.
+    // The top third of `median_income`, read off the fixture itself.
+    let column = "median_income";
     let rows = fixture_rows();
+    let mut values: Vec<f64> = rows.iter().map(|r| r.value(column)).collect();
+    values.sort_by(f64::total_cmp);
+    let interval = (values[values.len() * 2 / 3], values[values.len() - 1]);
+
     let kept: Vec<egui::Pos2> = rows
         .iter()
-        .filter(|r| r.value(&column) >= interval.0 && r.value(&column) <= interval.1)
+        .filter(|r| r.value(column) >= interval.0 && r.value(column) <= interval.1)
         .map(|r| at_data(&app, 0, r.longitude, r.latitude))
         .collect();
     assert!(
         !kept.is_empty() && kept.len() < rows.len(),
-        "the sweep kept {} of {} rows — it has to keep some and drop some",
+        "the interval kept {} of {} rows — it has to keep some and drop some",
         kept.len(),
         rows.len()
     );
     let hero = app.composed_plot_rects()[0];
     let dropped = rows
         .iter()
-        .filter(|r| r.value(&column) < interval.0 || r.value(&column) > interval.1)
+        .filter(|r| r.value(column) < interval.0 || r.value(column) > interval.1)
         .map(|r| at_data(&app, 0, r.longitude, r.latitude))
         .find(|at| {
             hero.contains(*at)
@@ -652,37 +569,65 @@ fn a_brush_on_a_tile_leaves_the_hover_reading_only_what_the_map_still_draws() {
 
     assert!(
         !readout_lines(&mut app, &ctx, dropped).is_empty(),
-        "the aim is not on a mark before any brush, so nothing below means \
+        "the aim is not on a mark before any selection, so nothing below means \
          anything"
     );
 
-    brush(&mut app, &ctx, from, to);
+    let other = app
+        .chart_doc()
+        .composed
+        .plots
+        .get(1)
+        .map(|plot| ComponentPath(plot.path.clone()))
+        .expect("the dashboard declares a plot beside the hero");
+    assert!(app.chart_doc_mut().apply_interaction(Interaction::Select {
+        name: brightfield_shell::dashboard::SELECTION.to_string(),
+        contributor: other,
+        predicate: SqlPredicate::Interval {
+            column: format!("\"{column}\""),
+            lo: ScalarValue::Float(interval.0),
+            hi: ScalarValue::Float(interval.1),
+            meta: None,
+        },
+    }));
+    settle(&mut app, &ctx);
     assert!(
         app.chart_doc().selection_sql().is_some(),
-        "the sweep on the tile committed no selection, so there is no brush to \
-         be outside of"
+        "the clause committed no selection, so there is nothing to be outside of"
     );
 
     assert!(
         readout_lines(&mut app, &ctx, dropped).is_empty(),
-        "a hover over a row the brush excluded still named it — the read is \
+        "a hover over a row the selection excluded still named it — the read is \
          running against the ghost layer, which never narrows"
     );
     assert!(
         !readout_lines(&mut app, &ctx, survivor).is_empty(),
-        "a hover over a row the brush KEPT found nothing either, so the reading \
-         above is the hover being broken rather than the brush narrowing it"
+        "a hover over a row the selection KEPT found nothing either, so the \
+         reading above is the hover being broken rather than the selection \
+         narrowing it"
     );
 }
 
 /// How far an excluded row has to be from every surviving row, in logical
-/// points, for "nothing was found there" to mean the brush and not a
+/// points, for "nothing was found there" to mean the selection and not a
 /// neighbour.
 ///
 /// Comfortably more than the pane's hit radius, which is deliberately not
 /// imported: a margin that tracked the radius would move with it and stop
 /// being a margin.
 const CLEAR_OF_THE_RADIUS: f32 = 40.0;
+
+/// Sweep a brush over the hero, from `from` to `to`, and settle it.
+fn brush(app: &mut MeridianApp, ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) {
+    frame(app, ctx, vec![egui::Event::PointerMoved(from)]);
+    frame(app, ctx, vec![button(from, true)]);
+    frame(app, ctx, vec![egui::Event::PointerMoved(to)]);
+    frame(app, ctx, vec![button(to, false)]);
+    for _ in 0..2 {
+        frame(app, ctx, Vec::new());
+    }
+}
 
 // ---------------------------------------------------------------------------
 // AC7 and AC9 — what the readout says, read off the accessibility tree
@@ -1185,5 +1130,284 @@ fn the_shipped_surfaces_behave_the_same_with_and_without_a_hover() {
     assert_eq!(
         with, without,
         "a hover changed what the shipped surfaces do"
+    );
+}
+
+/// **An auto-generated geographic point map over a multi-column CSV displays
+/// inferred identity columns (`name`, `city`, `country`) alongside coordinates
+/// in hover tooltips, keeps bundled country backdrop borders visible when dense
+/// regions are turned off, and carries both backdrop and tooltip channels into
+/// the four-square suggestions.**
+#[test]
+fn a_hover_on_an_auto_generated_geo_point_map_shows_inferred_identity_columns_and_keeps_backdrop_with_regions_off(
+) {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("hover_geo_identity_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let csv = dir.join("airports_sample.csv");
+    let rows_data = [
+        (
+            1,
+            "Keflavik International",
+            "Reykjavik",
+            "Iceland",
+            "KEF",
+            63.99,
+            -22.61,
+            171,
+            "N",
+            "airport",
+        ),
+        (
+            2,
+            "Jomo Kenyatta International",
+            "Nairobi",
+            "Kenya",
+            "NBO",
+            -1.32,
+            36.93,
+            5330,
+            "U",
+            "airport",
+        ),
+        (
+            3,
+            "Haneda Airport",
+            "Tokyo",
+            "Japan",
+            "HND",
+            35.55,
+            139.78,
+            35,
+            "U",
+            "airport",
+        ),
+        (
+            4,
+            "Sydney Kingsford Smith",
+            "Sydney",
+            "Australia",
+            "SYD",
+            -33.95,
+            151.18,
+            21,
+            "O",
+            "airport",
+        ),
+        (
+            5,
+            "John F Kennedy International",
+            "New York",
+            "United States",
+            "JFK",
+            40.64,
+            -73.78,
+            13,
+            "A",
+            "airport",
+        ),
+        (
+            6,
+            "Guarulhos International",
+            "Sao Paulo",
+            "Brazil",
+            "GRU",
+            -23.43,
+            -46.47,
+            2459,
+            "S",
+            "airport",
+        ),
+    ];
+    let mut text = String::from("id,name,city,country,iata,latitude,longitude,altitude,dst,type\n");
+    for (id, name, city, country, iata, lat, lon, alt, dst, kind) in rows_data {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            text,
+            "{id},{name},{city},{country},{iata},{lat},{lon},{alt},{dst},{kind}"
+        );
+    }
+    std::fs::write(&csv, text).expect("write multi-column geo CSV");
+
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 path")).expect("open geo CSV");
+    let app = MeridianApp::headless(boot, Mode::Light);
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+    }
+    let mut h = harness(app);
+
+    // Hero plot carries the bundled countries backdrop AND inferred identity tooltip channels.
+    assert!(
+        h.state().chart_doc().composed.plots[0]
+            .marks
+            .contains(&brightfield_spec::MarkKind::Geo),
+        "auto-generated geographic point map must include bundled countries geo backdrop: {:?}",
+        h.state().chart_doc().composed.plots[0].marks
+    );
+    let tooltip_cols: Vec<String> = h.state().chart_doc().composed.plots[0]
+        .hover
+        .as_ref()
+        .expect("hero map offers a hover layer")
+        .tooltip_channels
+        .iter()
+        .map(|(_, col)| col.clone())
+        .collect();
+    assert_eq!(
+        tooltip_cols,
+        vec![
+            "name".to_string(),
+            "city".to_string(),
+            "country".to_string()
+        ],
+        "hero map should infer name, city, country for hover tooltips"
+    );
+
+    // Hovering the Tokyo point shows name, city, country alongside longitude and latitude
+    // in the accessibility tree.
+    let tokyo = at_data(h.state(), 0, 139.78, 35.55);
+    h.hover_at(tokyo);
+    h.step();
+    h.step();
+    let lines = lines_on_screen(&h);
+    assert_eq!(
+        lines,
+        vec![
+            "name: Haneda Airport".to_string(),
+            "city: Tokyo".to_string(),
+            "country: Japan".to_string(),
+            "longitude: 139.78".to_string(),
+            "latitude: 35.55".to_string(),
+        ],
+        "hover tooltip on auto-generated geo map must show inferred identity columns alongside coordinates"
+    );
+
+    // Turning dense regions off must keep the bundled countries backdrop layer intact
+    // and preserve the enriched hover tooltip.
+    assert!(
+        h.state_mut().chart_doc_mut().set_plot_regions(0, false),
+        "turning regions off succeeds"
+    );
+    h.step();
+    h.step();
+    assert!(
+        h.state().chart_doc().composed.plots[0]
+            .marks
+            .contains(&brightfield_spec::MarkKind::Geo),
+        "turning dense regions off must keep the bundled countries backdrop layer: {:?}",
+        h.state().chart_doc().composed.plots[0].marks
+    );
+    let sydney = at_data(h.state(), 0, 151.18, -33.95);
+    h.hover_at(sydney);
+    h.step();
+    h.step();
+    let lines_off = lines_on_screen(&h);
+    assert_eq!(
+        lines_off,
+        vec![
+            "name: Sydney Kingsford Smith".to_string(),
+            "city: Sydney".to_string(),
+            "country: Australia".to_string(),
+            "longitude: 151.18".to_string(),
+            "latitude: -33.95".to_string(),
+        ],
+        "hover tooltip must remain enriched with regions turned off"
+    );
+
+    // Four-square suggestions over the same table carry the bundled countries backdrop
+    // and inferred identity tooltip channels on both the point-map and dashboard cards.
+    let draft_boot = Boot::data_file(csv.to_str().expect("utf-8 path")).expect("reopen geo CSV");
+    let mut draft_h = harness(MeridianApp::headless(draft_boot, Mode::Light));
+    let table = draft_h
+        .state()
+        .protocol_model()
+        .table()
+        .cloned()
+        .expect("table id");
+    let ctx = draft_h.ctx.clone();
+    assert!(
+        draft_h.state_mut().open_draft(&ctx, &table),
+        "open draft four-square"
+    );
+    draft_h.step();
+    let specs = draft_h
+        .state()
+        .four_square_specs()
+        .expect("four-square specs available");
+    let map_spec = specs
+        .iter()
+        .flatten()
+        .find(|s| s.contains("projectionType: equirectangular") && !s.contains("vconcat:"))
+        .expect("four-square offers point-map cell");
+    assert!(
+        map_spec.contains("mark: geo") && map_spec.contains("from: countries"),
+        "four-square point-map card must keep bundled countries backdrop:\n{map_spec}"
+    );
+    assert!(
+        map_spec.contains("channels:")
+            && map_spec.contains("name: name")
+            && map_spec.contains("city: city")
+            && map_spec.contains("country: country"),
+        "four-square point-map card must carry inferred identity channels:\n{map_spec}"
+    );
+    let dash_spec = specs[3].as_deref().expect("four-square dashboard spec");
+    assert!(
+        dash_spec.contains("mark: geo") && dash_spec.contains("from: countries"),
+        "four-square dashboard card must keep bundled countries backdrop:\n{dash_spec}"
+    );
+    assert!(
+        dash_spec.contains("channels:")
+            && dash_spec.contains("name: name")
+            && dash_spec.contains("city: city")
+            && dash_spec.contains("country: country"),
+        "four-square dashboard card must carry inferred identity channels:\n{dash_spec}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A hand-written `channels:` typo degrades cleanly to the encoded channels.**
+///
+/// If a hand-written spec writes `channels: { name: missing_col }` on a `dot`
+/// mark, the hover probe falls back to the encoded `x`/`y` channels so the
+/// coordinates still read out instead of disappearing entirely.
+#[test]
+fn a_dot_with_an_unknown_tooltip_channel_still_reads_its_coordinates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let csv = dir.path().join("points.csv");
+    std::fs::write(
+        &csv,
+        "name,longitude,latitude\n\
+         Sydney,151.18,-33.95\n\
+         London,-0.45,51.47\n",
+    )
+    .expect("write csv");
+    let spec_path = dir.path().join("typo.yaml");
+    std::fs::write(
+        &spec_path,
+        format!(
+            "data:\n  pts:\n    file: '{}'\nplot:\n  - mark: dot\n    data: {{ from: pts }}\n    x: longitude\n    y: latitude\n    channels:\n      name: nmae\nwidth: 600\nheight: 400\n",
+            csv.display()
+        ),
+    )
+    .expect("write spec");
+
+    let boot = Boot::open(
+        spec_path.to_str().expect("utf-8 spec path"),
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+    )
+    .expect("open spec");
+    let mut h = harness(MeridianApp::headless(boot, Mode::Light));
+    let pt = at_data(h.state(), 0, 151.18, -33.95);
+    h.hover_at(pt);
+    h.step();
+    h.step();
+
+    let lines = lines_on_screen(&h);
+    assert_eq!(
+        lines,
+        vec!["longitude: 151.18".to_string(), "latitude: -33.95".to_string()],
+        "an unknown column in channels: must degrade to encoded coordinates instead of clearing the readout"
     );
 }

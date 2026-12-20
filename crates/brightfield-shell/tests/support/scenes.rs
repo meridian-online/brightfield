@@ -150,6 +150,8 @@ pub struct Window {
     pub table: Option<String>,
     /// Every text the last frame drew, with the rect it landed in.
     pub drawn: Vec<(egui::Rect, String)>,
+    /// Whether the last frame asked for the next to be drawn at once.
+    pub repaint_asked: bool,
     /// The frame clock, at sixty frames a second, so a toast a test reads does
     /// not age out within it.
     time: f64,
@@ -194,6 +196,7 @@ impl Window {
             applied: Vec::new(),
             table: None,
             drawn: Vec::new(),
+            repaint_asked: false,
             time: 0.0,
         }
     }
@@ -230,6 +233,10 @@ impl Window {
             collect_placed_text(&clipped.shape, &mut self.drawn);
         }
         self.commands.extend(out.platform_output.commands);
+        self.repaint_asked = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|root| root.repaint_delay.is_zero());
         if let Some(root) = out.viewport_output.get(&egui::ViewportId::ROOT) {
             self.viewport_commands.extend(root.commands.iter().cloned());
         }
@@ -502,7 +509,9 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
         },
         Need::Condition(condition) => match condition {
             Condition::SelectionHeld => hold_a_selection(win),
-            Condition::EditToTakeBack | Condition::UnsavedWork => keep_a_column(win),
+            Condition::EditToTakeBack | Condition::UnsavedWork | Condition::ExploratoryMove => {
+                keep_a_column(win)
+            }
             Condition::ShelfDrawn => show_chart(win),
             Condition::ProtocolToRun
             | Condition::ProtocolToSave
@@ -513,6 +522,7 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::NotRunning
             | Condition::RowsReachable
             | Condition::ProtocolSource
+            | Condition::EditableProtocol
             | Condition::ViewRecorded
             | Condition::LoadedTable
             | Condition::PlacesShown
@@ -522,8 +532,10 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::CanvasSplits
             | Condition::RowsFitASheet
             | Condition::ReportToExport
-            | Condition::WhereEditable => true,
+            | Condition::WhereEditable
+            | Condition::TwoModelTables => true,
             Condition::ChartToRename => open_a_draft(win),
+            Condition::ChartToPlace => save_a_chart(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {
                 keep_a_second_table(win)
@@ -543,6 +555,26 @@ fn open_a_draft(win: &mut Window) -> bool {
     win.app.draft().is_some()
 }
 
+/// Save a new chart over the table or view in focus, picked from the
+/// suggestion four-square, so a saved chart of the Protocol's `charts/` folder
+/// holds the canvas.
+fn save_a_chart(win: &mut Window) -> bool {
+    if !open_a_draft(win) {
+        return false;
+    }
+    let ctx = win.ctx.clone();
+    if !win.app.pick_suggestion(&ctx, 0) {
+        return false;
+    }
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+    matches!(
+        win.app.availability_of("add-chart-to-dashboard"),
+        Some(brightfield_keys::Availability::Available)
+    )
+}
+
 /// Switch from the calm Grid opening to the table's generated Chart when a
 /// live chart is available behind it.
 fn show_chart(win: &mut Window) -> bool {
@@ -559,23 +591,34 @@ fn show_chart(win: &mut Window) -> bool {
         )
 }
 
-/// Click the first column row the Outline drew under a table, which puts the
-/// Outline's cursor on it and gives the Outline the keys.
+/// Select a column as a person does, which puts the Outline's cursor on it: a
+/// click on the first row of the Columns tab when the grid holds the canvas
+/// and the tab is drawn, or the first tile's column chosen on the dashboard,
+/// as a press on its plot chooses it, when the dashboard does.
 fn select_a_column(win: &mut Window) -> bool {
     if win.app.protocol_model().outline_column().is_some() {
         return true;
     }
-    win.expand_spine();
     let row = win
         .app
-        .spine_rows()
-        .iter()
-        .find(|r| r.role == SpineRole::Column && r.depth == 1)
-        .cloned();
-    let Some(row) = row else {
-        return false;
-    };
-    win.click(row.name_rect.center());
+        .column_explorer_drawn()
+        .and_then(|drawn| drawn.rows.first())
+        .map(|row| row.rect);
+    if let Some(row) = row {
+        win.click(row.center());
+    } else {
+        let Some(column) = win
+            .app
+            .chart_doc()
+            .tile_columns()
+            .first()
+            .map(|c| c.column.clone())
+        else {
+            return false;
+        };
+        win.app.chart_doc_mut().select_column(&column);
+        win.settle();
+    }
     win.app.protocol_model().outline_column().is_some()
 }
 
@@ -855,6 +898,7 @@ fn preferred_scene_for_verb(
         .iter()
         .find_map(|r| match r.need {
             Need::Selected(Selected::Model | Selected::ModelTable | Selected::ModelJoin)
+            | Need::Condition(Condition::TwoModelTables)
             | Need::Sources(2..) => Some(SceneKind::OwnFiles),
             Need::Selected(Selected::Graph) => Some(SceneKind::Crosswalk),
             Need::Condition(Condition::SelectionHeld) => Some(SceneKind::LiveChart),

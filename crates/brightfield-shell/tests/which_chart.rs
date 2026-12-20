@@ -489,6 +489,7 @@ fn chart_over_panel_tiles_is_greyed_and_its_key_says_why() {
 
 fn click_spine_asset(win: &mut scenes::Window, label: &str) {
     use brightfield_shell::protocol::SpineRole;
+    win.expand_spine();
     let rect = win
         .app
         .spine_rows()
@@ -759,7 +760,7 @@ fn clicking_a_saved_chart_over_another_table_moves_to_that_table_and_opens_it() 
 }
 
 #[test]
-fn clicking_a_saved_chart_with_unsaved_edits_asks_first_and_keep_editing_stays() {
+fn clicking_a_saved_chart_with_unsaved_edits_switches_without_blocking() {
     let mut win = scenes::two_tables("unsavedclick", &[("charts/a.yaml", PLOT_OVER_PRICES)]);
     let proto = win.app.protocol_model().protocol.clone();
     let chart_a = format!("chart.{proto}.a");
@@ -769,32 +770,24 @@ fn clicking_a_saved_chart_with_unsaved_edits_asks_first_and_keep_editing_stays()
     assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
     assert!(win.app.has_unsaved_work());
 
-    // Clicking the table's dashboard row over unsaved edits asks first and keeps
-    // `a` on the canvas behind the modal.
+    // Clicking the table's dashboard row over unsaved edits switches directly
+    // without raising a blocking Save modal.
     click_spine_asset(&mut win, "dashboard");
-    assert_eq!(win.app.open_overlay(), Some("close-question"));
-    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
     assert_eq!(
         win.app.canvas_holds(),
         &CanvasHolds::Dashboard {
-            node: chart_a.clone(),
+            node: generated(),
             table: opened(),
         }
     );
 
-    // Keep editing leaves `a` and its edits in place and does not re-ask.
-    key(&mut win, egui::Key::Escape);
-    win.settle();
-    win.settle();
-    assert_eq!(win.app.open_overlay(), None);
-    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
-    assert!(win.app.has_unsaved_work());
-
-    // Clicking `dashboard`'s open place asks again; D closes without saving and
-    // opens the dashboard.
+    // Switching back to `a`, editing it again, and clicking `dashboard`'s open
+    // place also switches directly without blocking.
+    click_spine_asset(&mut win, "a");
+    assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
     click_place_starting_with(&mut win, "dashboard");
-    assert_eq!(win.app.open_overlay(), Some("close-question"));
-    key(&mut win, egui::Key::D);
     assert_eq!(win.app.open_overlay(), None);
     assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
     assert_eq!(
@@ -807,31 +800,16 @@ fn clicking_a_saved_chart_with_unsaved_edits_asks_first_and_keep_editing_stays()
 }
 
 #[test]
-fn closing_an_unsaved_chart_place_onto_another_chart_asks_before_removing_it() {
+fn closing_an_unsaved_chart_place_onto_another_chart_closes_without_blocking() {
     let mut win = scenes::two_tables("unsavedclose", &[("charts/a.yaml", PLOT_OVER_PRICES)]);
-    let proto = win.app.protocol_model().protocol.clone();
-    let chart_a = format!("chart.{proto}.a");
 
     click_spine_asset(&mut win, "a");
     assert_eq!(win.app.open_places().places().len(), 2);
     assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
 
-    // ⌘W asks first and keeps `a`'s place open until the question is answered.
+    // ⌘W closes `a`'s place directly without raising a blocking modal and
+    // reopens the generated dashboard.
     win.press("cmd-w");
-    assert_eq!(win.app.open_overlay(), Some("close-question"));
-    assert_eq!(win.app.open_places().places().len(), 2);
-    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
-
-    // Keep editing leaves both places and the unsaved work intact.
-    key(&mut win, egui::Key::Escape);
-    assert_eq!(win.app.open_overlay(), None);
-    assert_eq!(win.app.open_places().places().len(), 2);
-    assert!(win.app.has_unsaved_work());
-
-    // Answering D closes `a`'s place and reopens the generated dashboard.
-    win.press("cmd-w");
-    assert_eq!(win.app.open_overlay(), Some("close-question"));
-    key(&mut win, egui::Key::D);
     assert_eq!(win.app.open_overlay(), None);
     assert_eq!(win.app.open_places().places().len(), 1);
     assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
@@ -878,7 +856,7 @@ fn clicking_a_broken_saved_chart_says_why_once_and_stays_on_the_held_view() {
 }
 
 #[test]
-fn clicking_a_saved_chart_over_another_table_from_an_edited_draft_asks_and_opens_it() {
+fn clicking_a_saved_chart_over_another_table_from_an_edited_draft_opens_without_blocking() {
     let mut win = scenes::two_tables("drafttoother", &[("charts/b.yaml", PLOT_OVER_BANDS)]);
     let proto = win.app.protocol_model().protocol.clone();
     let chart_b = format!("chart.{proto}.b");
@@ -893,11 +871,9 @@ fn clicking_a_saved_chart_over_another_table_from_an_edited_draft_asks_and_opens
     key(&mut win, egui::Key::Enter);
     assert!(win.app.has_unsaved_work());
 
-    // Clicking `b` (over `price_bands`) asks the close question and, on D,
-    // moves to `price_bands` and opens `b` rather than stopping on its grid.
+    // Clicking `b` (over `price_bands`) moves to `price_bands` and opens `b`
+    // directly without raising a blocking Save modal.
     click_spine_asset(&mut win, "b");
-    assert_eq!(win.app.open_overlay(), Some("close-question"));
-    key(&mut win, egui::Key::D);
     assert_eq!(win.app.open_overlay(), None);
     assert_eq!(win.app.protocol_model().table(), Some(&bands));
     assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_b));

@@ -76,6 +76,158 @@ const BAR_LABEL_PAD: f64 = 6.0;
 /// drift that would make such a test go red for a reason that is not a defect.
 pub const BAR_LABEL_SIZE: f32 = 10.0;
 
+/// Minimum font size (px) a horizontal bar's in-bar or tip label scales down to
+/// when the y-axis bands are tighter than [`BAR_LABEL_SIZE`] + descent.
+const MIN_BAR_LABEL_SIZE: f32 = 7.5;
+
+/// Descent fraction matching `axis::DESCENT` for conservative label bounding boxes.
+const BAR_LABEL_DESCENT: f64 = 0.25;
+
+/// One horizontal (`barX`) count/percentage label planned for drawing, with
+/// its exact font size and plot-local bounding box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedBarXLabel {
+    /// Formatted count, percentage, or `part / whole` fraction text.
+    pub text: String,
+    /// Horizontal anchor coordinate.
+    pub x: f64,
+    /// Baseline y coordinate.
+    pub y: f64,
+    /// Font size drawn for this plot's horizontal bar labels.
+    pub size: f32,
+    /// Horizontal text anchor relative to `x`.
+    pub anchor: TextAnchor,
+    /// Resolved fill colour (knockout inside bar, mark ink outside).
+    pub colour: Color,
+    /// Plot-local bounding box covering ascent and descent.
+    pub rect: Rect,
+}
+
+/// Choose the font size for horizontal (`barX`) labels given the distance
+/// `band_step` between adjacent bar centres.
+fn bar_x_label_size(band_step: f64) -> f32 {
+    let full_height = f64::from(BAR_LABEL_SIZE) * (1.0 + BAR_LABEL_DESCENT);
+    if !band_step.is_finite() || band_step >= full_height {
+        BAR_LABEL_SIZE
+    } else {
+        (((band_step - 0.5).max(0.0)) / (1.0 + BAR_LABEL_DESCENT))
+            .clamp(f64::from(MIN_BAR_LABEL_SIZE), f64::from(BAR_LABEL_SIZE)) as f32
+    }
+}
+
+/// Plan the labels for a horizontal (`barX`) mark layer: adapts font size to
+/// `band_step` when rows are tightly packed and skips any label whose bounding
+/// box would intersect an already-placed label.
+///
+/// Shared by [`BarRenderer::render`] and layout-inspection callers so reported
+/// bounding boxes match the rendered glyphs.
+#[must_use]
+pub fn plan_bar_x_labels(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+    highlight: Option<&HighlightState>,
+) -> Vec<PlacedBarXLabel> {
+    let Some(label_form) = channel_map.label() else {
+        return Vec::new();
+    };
+    let (Some(band_col), Some(value_col)) =
+        (channel_map.get(Channel::Y), channel_map.get(Channel::X))
+    else {
+        return Vec::new();
+    };
+    let (Some(band_scale), Some(value_scale)) = (scales.get(Channel::Y), scales.get(Channel::X))
+    else {
+        return Vec::new();
+    };
+    let Some(band_step) = band_scale.band_step() else {
+        return Vec::new();
+    };
+    let (Some(band_str), Some(value_f64)) = (
+        position_keys(batch, band_col, band_scale),
+        column_as_f64(batch, value_col),
+    ) else {
+        return Vec::new();
+    };
+
+    let baseline = value_scale.map_f64(0.0);
+    let counts = selected_counts(batch);
+    let drawn_total = (label_form == LabelForm::Percent)
+        .then(|| value_f64.iter().filter_map(|v| *v).sum::<f64>());
+    let opacity = MarkOpacity::of(channel_map, batch);
+    let size = bar_x_label_size(band_step);
+    let centre_offset = label_baseline_offset(size);
+
+    let mut placed_labels: Vec<PlacedBarXLabel> = Vec::with_capacity(batch.num_rows());
+    for i in 0..batch.num_rows() {
+        let Some(cat) = band_str[i].as_deref() else {
+            continue;
+        };
+        let Some(value) = value_f64[i] else {
+            continue;
+        };
+        let Some(centre) = band_scale.map_category(cat) else {
+            continue;
+        };
+        let tip = value_scale.map_f64(value);
+        let selected = counts.as_ref().and_then(|c| *c.get(i)?);
+        let selected_edge = selected_fraction_of(counts.as_ref(), i, value)
+            .map(|fraction| selected_tip(baseline, tip, fraction));
+        let Some(text) = bar_label(label_form, value, selected, drawn_total) else {
+            continue;
+        };
+        let width = crate::text::measure_width(&text, size);
+        let ink = resolve_colour(scales, channel_map, batch, i);
+        let row_deemphasised = highlight.is_some_and(|hs| !(hs.predicate)(i));
+        let knockout = if label_sits_on_deemphasised_fill(
+            BarAxis::X,
+            baseline,
+            tip,
+            width,
+            counts.is_some(),
+            selected_edge,
+            row_deemphasised,
+        ) {
+            scales.ink().on_deemphasised
+        } else {
+            scales.ink().on_solid
+        };
+        let placed = place_bar_label(width, baseline, tip, ink, knockout);
+        let x = placed.at;
+        let y = centre + centre_offset;
+        let (x0, x1) = match placed.anchor {
+            TextAnchor::Start => (x, x + width),
+            TextAnchor::Middle => (x - width / 2.0, x + width / 2.0),
+            TextAnchor::End => (x - width, x),
+        };
+        let rect = Rect::new(
+            x0,
+            y - f64::from(size),
+            x1,
+            y + f64::from(size) * BAR_LABEL_DESCENT,
+        );
+        let overlaps = placed_labels.iter().any(|other| {
+            other.rect.x0 < rect.x1
+                && rect.x0 < other.rect.x1
+                && other.rect.y0 < rect.y1
+                && rect.y0 < other.rect.y1
+        });
+        if overlaps {
+            continue;
+        }
+        placed_labels.push(PlacedBarXLabel {
+            text,
+            x,
+            y,
+            size,
+            anchor: placed.anchor,
+            colour: opacity.apply(placed.colour, i),
+            rect,
+        });
+    }
+    placed_labels
+}
+
 /// Format one number for an in-bar label.
 ///
 /// Integral values print without a decimal point — a count of rows is the
@@ -362,50 +514,57 @@ impl MarkRenderer for BarRenderer {
                 edge
             });
 
-            // The number, printed on the bar it belongs to.
-            if let Some(text) =
-                label_form.and_then(|form| bar_label(form, value, selected, drawn_total))
-            {
-                let centre_offset = label_baseline_offset(BAR_LABEL_SIZE);
-                let needed = match self.axis {
-                    // A vertical bar's label runs ACROSS the bar, so what has
-                    // to fit along the bar is the text's height, not its width.
-                    BarAxis::Y => f64::from(BAR_LABEL_SIZE),
-                    BarAxis::X => crate::text::measure_width(&text, BAR_LABEL_SIZE),
-                };
-                let row_deemphasised = highlight.is_some_and(|hs| !(hs.predicate)(i));
-                let knockout = if label_sits_on_deemphasised_fill(
-                    self.axis,
-                    baseline,
-                    tip,
-                    needed,
-                    counts.is_some(),
-                    selected_edge,
-                    row_deemphasised,
-                ) {
-                    scales.ink().on_deemphasised
-                } else {
-                    scales.ink().on_solid
-                };
-                let placed = place_bar_label(needed, baseline, tip, ink, knockout);
-                let (x, y) = match self.axis {
-                    BarAxis::Y => (centre, placed.at + centre_offset),
-                    BarAxis::X => (placed.at, centre + centre_offset),
-                };
-                draw_text(
-                    scene,
-                    &text,
-                    x,
-                    y,
-                    BAR_LABEL_SIZE,
-                    opacity.apply(placed.colour, i),
-                    match self.axis {
+            // The number, printed on the bar it belongs to. Horizontal bars
+            // (`BarAxis::X`) plan and draw their labels together below so tight
+            // row bands scale cleanly without colliding vertically
+            // (`eight_row_barx_count_and_fraction_labels_do_not_overlap`).
+            if matches!(self.axis, BarAxis::Y) {
+                if let Some(text) =
+                    label_form.and_then(|form| bar_label(form, value, selected, drawn_total))
+                {
+                    let centre_offset = label_baseline_offset(BAR_LABEL_SIZE);
+                    let needed = f64::from(BAR_LABEL_SIZE);
+                    let row_deemphasised = highlight.is_some_and(|hs| !(hs.predicate)(i));
+                    let knockout = if label_sits_on_deemphasised_fill(
+                        self.axis,
+                        baseline,
+                        tip,
+                        needed,
+                        counts.is_some(),
+                        selected_edge,
+                        row_deemphasised,
+                    ) {
+                        scales.ink().on_deemphasised
+                    } else {
+                        scales.ink().on_solid
+                    };
+                    let placed = place_bar_label(needed, baseline, tip, ink, knockout);
+                    draw_text(
+                        scene,
+                        &text,
+                        centre,
+                        placed.at + centre_offset,
+                        BAR_LABEL_SIZE,
+                        opacity.apply(placed.colour, i),
                         // A vertical bar's label is centred across the band and
                         // sits at the tip; the anchor that runs along the value
                         // axis has no horizontal meaning there.
-                        BarAxis::Y => TextAnchor::Middle,
-                        BarAxis::X => placed.anchor,
-                    },
+                        TextAnchor::Middle,
+                    );
+                }
+            }
+        }
+
+        if matches!(self.axis, BarAxis::X) && label_form.is_some() {
+            for label in plan_bar_x_labels(batch, channel_map, scales, highlight) {
+                draw_text(
+                    scene,
+                    &label.text,
+                    label.x,
+                    label.y,
+                    label.size,
+                    label.colour,
+                    label.anchor,
                 );
             }
         }
@@ -1022,5 +1181,61 @@ mod tests {
             !encoding.path_tags.is_empty(),
             "bar default render_interpolated should forward to render"
         );
+    }
+
+    #[test]
+    fn eight_row_barx_count_and_fraction_labels_do_not_overlap() {
+        let cats: Vec<&str> = vec![
+            "United Kingdom",
+            "Germany",
+            "EIRE",
+            "France",
+            "Netherlands",
+            "Spain",
+            "Belgium",
+            "Sweden",
+        ];
+        let vals = vec![36578.0, 763.0, 728.0, 560.0, 410.0, 390.0, 355.0, 325.0];
+        let sel = vec![12000.0, 210.0, 190.0, 140.0, 95.0, 88.0, 74.0, 62.0];
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("country", DataType::Utf8, false),
+            Field::new("count", DataType::Float64, false),
+            Field::new(SELECTED_COUNT_COLUMN, DataType::Float64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(cats)),
+                Arc::new(Float64Array::from(vals)),
+                Arc::new(Float64Array::from(sel)),
+            ],
+        )
+        .unwrap();
+
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Y, "country".to_string());
+        cm.insert(Channel::X, "count".to_string());
+        cm.set_label(LabelForm::Count);
+
+        let scales = infer_scales(&batch, &cm, (110.0, 240.0), (140.0, 44.0));
+        let labels = super::plan_bar_x_labels(&batch, &cm, &scales, None);
+        assert_eq!(labels.len(), 8, "all 8 fraction labels should fit");
+        assert!(
+            labels.iter().all(|l| l.text.contains(" / ")),
+            "expected crossfilter X / Y fractions, got {:?}",
+            labels.iter().map(|l| &l.text).collect::<Vec<_>>()
+        );
+        for i in 0..labels.len() {
+            for j in (i + 1)..labels.len() {
+                let a = labels[i].rect;
+                let b = labels[j].rect;
+                assert!(
+                    !(a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1),
+                    "bar labels {} ({a:?}) and {} ({b:?}) overlapped",
+                    labels[i].text,
+                    labels[j].text
+                );
+            }
+        }
     }
 }

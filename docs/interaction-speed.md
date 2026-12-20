@@ -48,8 +48,10 @@ It holds the table's row set too, so deleting the `raw scatter, two views` row â
 the row-level half of the comparison â€” fails there rather than leaving this page
 claiming only the fast half. And it reads every `benchmarks/results/*.md` and
 `*.json` path written on this page, in prose or as a link target, and fails if
-one is missing or names a different run from that record. The rest of the prose
-here it does not check.
+one is missing or names a different run from that record. When the cited record
+carries `sampled_brush_ratios`, it also pins the one-sentence ten-million-row
+sampled-brush ratio and query/compose split claim here and in
+`benchmarks/README.md`. The rest of the prose here it does not check.
 
 | chart | gesture | with a cube | without |
 |---|---|---|---|

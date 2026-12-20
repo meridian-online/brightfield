@@ -451,7 +451,15 @@ fn a_pending_view_stays_pending_beside_a_typed_step() {
 
 #[test]
 fn the_close_question_names_typed_steps() {
-    let (mut win, _f) = Window::housing(&TempDir::new("close"));
+    let root = TempDir::new("close");
+    let folder = root.0.join("data");
+    std::fs::create_dir_all(&folder).expect("the data file's folder");
+    std::fs::write(
+        folder.join("arcform.yaml"),
+        "name: california_housing\ndb: local.duckdb\n",
+    )
+    .expect("seed saved Protocol manifest");
+    let (mut win, _f) = Window::housing(&root);
     win.keep(BY_AGE);
     assert!(win.app.ask_before_closing());
     win.settle();

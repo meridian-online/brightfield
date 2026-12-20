@@ -292,6 +292,11 @@ fn the_window_title_names_the_open_protocol() {
         Some(&name),
         "the OS title names the Protocol"
     );
+    assert!(
+        !win.titles.iter().any(|t| t.ends_with(".parquet")),
+        "the OS title never flashes the internal .parquet grid copy: {:?}",
+        win.titles
+    );
 
     let two = input("titled-two");
     std::fs::write(two.join("left.csv"), "id,name\n1,Ada\n2,Bo\n").unwrap();
@@ -579,6 +584,13 @@ fn a_quit_being_asked_about_is_not_dropped_by_a_file_that_asks_which() {
 
     let mut win = Window::new();
     win.open(&lone);
+    // Reopen from its saved Protocol folder so Quit prompts over unsaved edits
+    // rather than closing silently as a casual raw file drop.
+    let lone_dir = open_dir(&win).expect("lone Protocol folder");
+    let ctx = win.ctx.clone();
+    win.app.leave(&ctx, Leaving::Home);
+    win.frame();
+    win.open(&lone_dir);
     leave_a_draft(&mut win);
     win.app.open_queue().ask_quit();
     win.frame();
@@ -755,12 +767,18 @@ fn a_file_that_asks(name: &str) -> (PathBuf, String) {
     )
 }
 
-/// A window holding a one-source Protocol named `name`, with a grid view not yet saved.
+/// A window holding an already-saved one-source Protocol named `name`, with a
+/// grid view not yet saved.
 fn a_window_with_a_draft(name: &str) -> Window {
     let csv = input(name).join(format!("{name}.csv"));
     std::fs::copy(housing(), &csv).expect("the housing sample copies");
     let mut win = Window::new();
     win.open(&csv);
+    let dir = open_dir(&win).expect("Protocol folder");
+    let ctx = win.ctx.clone();
+    win.app.leave(&ctx, Leaving::Home);
+    win.frame();
+    win.open(&dir);
     win.app
         .chart_doc_mut()
         .apply_grid_view(brightfield_engine::RowsView {
@@ -2202,5 +2220,93 @@ fn a_failed_open_on_the_windows_thread_drops_an_earlier_worker_open() {
             .any(|n| n.title == "Could not open that Protocol"),
         "the failure is said: {}",
         win.said()
+    );
+}
+
+/// Opening a CSV file from the welcome screen confirms the opened source filename (`Opened
+/// <file>.csv`) rather than exposing the internal `.grid/<table_name>.parquet` staging file, and
+/// subsequent reloads and reopens of that Protocol never name `.parquet` either.
+#[test]
+fn opening_a_csv_from_the_welcome_screen_toasts_the_csv_filename() {
+    use egui_kittest::kittest::Queryable as _;
+    use egui_kittest::Harness;
+
+    scratch();
+    let folder = input("welcome-csv-toast");
+    let csv = folder.join("airports.csv");
+    std::fs::write(
+        &csv,
+        "code,name,elevation\nSYD,Sydney,21\nMEL,Melbourne,434\nBNE,Brisbane,13\n",
+    )
+    .expect("the airports CSV writes");
+
+    let app = MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(runner()));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+    harness.step();
+    assert!(
+        harness.state().front_door_is_live(),
+        "starts on the welcome screen"
+    );
+
+    harness
+        .state()
+        .open_queue()
+        .push(OpenRequest::Path(csv.clone()));
+    harness.step();
+    harness.step();
+
+    assert!(
+        !harness.state().front_door_is_live(),
+        "opening the CSV leaves the welcome screen"
+    );
+    let dir = harness
+        .state()
+        .own_protocol()
+        .map(|p| p.dir.clone())
+        .expect("opening the CSV made a single-source Protocol");
+    assert!(
+        harness.query_by_label("Opened airports.csv").is_some(),
+        "confirmation toast should name the opened source CSV file; toasts: {}",
+        harness.state().toasts().len()
+    );
+    assert!(
+        harness.query_by_label("Opened airports.parquet").is_none(),
+        "confirmation toast must not expose the internal .parquet staging filename"
+    );
+
+    // Reloading the open Protocol must not expose the internal .parquet staging copy either.
+    let ctx = harness.ctx.clone();
+    harness.state_mut().reload_data_file(&ctx);
+    harness.step();
+    assert!(
+        harness.query_by_label("Opened airports").is_some(),
+        "reload toast should name the open Protocol"
+    );
+    assert!(
+        harness.query_by_label("Opened airports.parquet").is_none(),
+        "reload toast must not expose the internal .parquet staging filename"
+    );
+
+    // Returning Home and reopening the Protocol folder must also name the Protocol, not `.parquet`.
+    let ctx = harness.ctx.clone();
+    harness.state_mut().leave(&ctx, Leaving::Home);
+    harness.step();
+    harness.state().open_queue().push(OpenRequest::Path(dir));
+    harness.step();
+    harness.step();
+    assert_eq!(
+        harness.query_all_by_label("Opened airports").count(),
+        2,
+        "reopen toast should also name the reopened Protocol (alongside the reload toast)"
+    );
+    assert_eq!(
+        harness
+            .query_all_by_label("Opened airports.parquet")
+            .count(),
+        0,
+        "reopen toast must not expose the internal .parquet staging filename"
     );
 }

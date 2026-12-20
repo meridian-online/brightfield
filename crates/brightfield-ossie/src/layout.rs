@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use meridian_design::spacing;
 
-use crate::model::{Dataset, DecidedBy, Grade, Model, Relationship, Role};
+use crate::model::{Dataset, DecidedBy, Field, Grade, Model, Relationship, Role, Verified};
 
 /// Which region of the canvas a card sits in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +17,15 @@ pub enum Band {
     Events,
     Entities,
     Below,
+}
+
+/// One column shown in a card's compact preview on the model diagram.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardColumn {
+    pub name: String,
+    pub finetype: Option<String>,
+    pub is_join_key: bool,
+    pub is_primary_key: bool,
 }
 
 /// A placed dataset, whole pixels.
@@ -28,6 +37,12 @@ pub struct Card {
     pub width: f64,
     pub height: f64,
     pub band: Band,
+    /// Up to four prioritised columns shown in the card preview.
+    pub columns: Vec<CardColumn>,
+    /// Number of dataset fields omitted from `columns`.
+    pub more_columns: usize,
+    /// Top Y coordinate (whole layout pixels) of the `Open grid` footer row, when shown.
+    pub open_grid_y: Option<f64>,
 }
 
 /// A drawn join: its text and a chain of cubic Beziers, each `[control1, control2, end]`
@@ -39,6 +54,10 @@ pub struct EdgeLabel {
     pub grade: Grade,
     /// Whether the join is a proposal still waiting on the analyst ([`is_proposal`]), drawn as one.
     pub proposal: bool,
+    pub cardinality: String,
+    pub match_pct: Option<f64>,
+    pub warning_count: u64,
+    pub has_fanout: bool,
     pub points: Vec<(f64, f64)>,
 }
 
@@ -84,15 +103,17 @@ pub fn is_proposal(r: &Relationship) -> bool {
 }
 
 const MARGIN: f64 = spacing::SPACE_8 as f64;
-const CARD_WIDTH: f64 = 200.0;
+const CARD_WIDTH: f64 = 236.0;
 const HEADER_HEIGHT: f64 = 32.0;
-const LINE_HEIGHT: f64 = 20.0;
+const LINE_HEIGHT: f64 = spacing::ROW_DENSE as f64;
 const CARD_PAD: f64 = spacing::SPACE_5 as f64;
+const MAX_CARD_COLUMNS: usize = 4;
 const ROW_GAP: f64 = spacing::SPACE_6 as f64;
 /// Space between the two upper bands: wider than the widest join label drawn on it
-/// (a possible join's pill, about 240 pixels), so a label never covers a card.
-/// Layout cannot measure text, so this is an estimate with room to spare.
-const BAND_GAP: f64 = 280.0;
+/// (a self-explaining join pill with keys, cardinality, match rate, and proposal status),
+/// so a label never covers a card. Layout cannot measure text, so this is an estimate
+/// with room to spare.
+const BAND_GAP: f64 = 300.0;
 /// Inset of the first and last edge port from a card's side.
 const PORT_INSET: f64 = 8.0;
 /// How far an edge to the row below runs sideways before turning down.
@@ -265,10 +286,161 @@ pub fn list_rows(model: &Model) -> Vec<ListRow> {
     rows
 }
 
-fn card_height(folded: usize) -> f64 {
-    // One line for the key and field count, one more when references are folded in.
-    let lines = 1 + usize::from(folded > 0);
-    HEADER_HEIGHT + LINE_HEIGHT * lines as f64 + CARD_PAD
+/// Whether `label` names a non-generic semantic FineType type rather than a
+/// plain storage representation (text, numeric, or boolean).
+fn is_semantic_finetype(label: &str) -> bool {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("representation.text.")
+        || lower.starts_with("representation.numeric.")
+        || lower.starts_with("representation.boolean.")
+    {
+        return false;
+    }
+    let leaf = lower.rsplit('.').next().unwrap_or(&lower);
+    !matches!(
+        leaf,
+        "plain_text"
+            | "string"
+            | "text"
+            | "word"
+            | "integer"
+            | "integer_number"
+            | "decimal"
+            | "decimal_number"
+            | "float"
+            | "boolean"
+            | "binary"
+    )
+}
+
+/// Select up to [`MAX_CARD_COLUMNS`] preview columns for `d` in deterministic
+/// priority order: active/proposed join keys, then primary keys, then non-generic
+/// FineType semantic columns, then remaining columns in field order.
+fn card_columns<'a>(model: &'a Model, d: &'a Dataset) -> (Vec<CardColumn>, usize) {
+    let mut touching: Vec<&Relationship> = model
+        .relationships
+        .iter()
+        .filter(|r| r.from == d.name || r.to == d.name)
+        .collect();
+    touching.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let mut join_key_order: Vec<&str> = Vec::new();
+    let mut join_key_set: BTreeSet<&str> = BTreeSet::new();
+    for r in touching {
+        let cols: Vec<&str> = if r.from == d.name && r.to == d.name {
+            r.from_columns
+                .iter()
+                .chain(r.to_columns.iter())
+                .map(String::as_str)
+                .collect()
+        } else if r.from == d.name {
+            r.from_columns.iter().map(String::as_str).collect()
+        } else {
+            r.to_columns.iter().map(String::as_str).collect()
+        };
+        for col in cols {
+            if join_key_set.insert(col) {
+                join_key_order.push(col);
+            }
+        }
+    }
+
+    let pk_set: BTreeSet<&str> = d.primary_key.iter().map(String::as_str).collect();
+    let field_by_name =
+        |name: &str| -> Option<&'a Field> { d.fields.iter().find(|f| f.name == name) };
+
+    let mut columns = Vec::with_capacity(MAX_CARD_COLUMNS.min(d.fields.len()));
+    let mut seen: BTreeSet<&'a str> = BTreeSet::new();
+    let mut push_field = |f: &'a Field| {
+        if columns.len() >= MAX_CARD_COLUMNS || !seen.insert(f.name.as_str()) {
+            return;
+        }
+        columns.push(CardColumn {
+            name: f.name.clone(),
+            finetype: f.meta.finetype.clone(),
+            is_join_key: join_key_set.contains(f.name.as_str()),
+            is_primary_key: pk_set.contains(f.name.as_str()),
+        });
+    };
+
+    for name in join_key_order {
+        if let Some(f) = field_by_name(name) {
+            push_field(f);
+        }
+    }
+    for name in &d.primary_key {
+        if let Some(f) = field_by_name(name) {
+            push_field(f);
+        }
+    }
+    for f in &d.fields {
+        if f.meta.finetype.as_deref().is_some_and(is_semantic_finetype) {
+            push_field(f);
+        }
+    }
+    for f in &d.fields {
+        push_field(f);
+    }
+
+    let more_columns = d.fields.len().saturating_sub(columns.len());
+    (columns, more_columns)
+}
+
+fn format_match_pct(pct: f64, complete: bool) -> String {
+    let clamped = if complete {
+        pct.clamp(0.0, 100.0)
+    } else {
+        pct.clamp(0.0, 99.9)
+    };
+    let rounded = if complete {
+        (clamped * 10.0).round() / 10.0
+    } else {
+        ((clamped * 10.0).round() / 10.0).min(99.9)
+    };
+    if (rounded - rounded.round()).abs() < 0.05 {
+        format!("{rounded:.0}%")
+    } else {
+        format!("{rounded:.1}%")
+    }
+}
+
+fn edge_pill_text(r: &Relationship, match_pct: Option<f64>) -> String {
+    let left = r.from_columns.join(", ");
+    let right = r.to_columns.join(", ");
+    let complete = r.meta.evidence.value_overlap >= 1.0 && r.meta.evidence.orphans == 0;
+    match match_pct {
+        Some(pct) => format!(
+            "{left} = {right} \u{b7} {} \u{b7} {}",
+            r.meta.cardinality,
+            format_match_pct(pct, complete)
+        ),
+        None => format!("{left} = {right} \u{b7} {}", r.meta.cardinality),
+    }
+}
+
+fn build_card(model: &Model, d: &Dataset, x: f64, y: f64, band: Band) -> Card {
+    let (columns, more_columns) = card_columns(model, d);
+    let folded_line = usize::from(!folded_into(model, &d.name).is_empty());
+    let has_open_grid = d.has_own_table();
+    let has_footer = has_open_grid || more_columns > 0;
+    let footer_y = y + HEADER_HEIGHT + LINE_HEIGHT * (1 + columns.len() + folded_line) as f64;
+    let lines = 1 + columns.len() + folded_line + usize::from(has_footer);
+    let height = HEADER_HEIGHT + LINE_HEIGHT * lines as f64 + CARD_PAD;
+    Card {
+        dataset: d.name.clone(),
+        x,
+        y,
+        width: CARD_WIDTH,
+        height,
+        band,
+        columns,
+        more_columns,
+        open_grid_y: has_open_grid.then_some(footer_y),
+    }
 }
 
 fn rank(b: Band) -> u8 {
@@ -312,15 +484,9 @@ pub fn layout(model: &Model) -> ModelLayout {
     ] {
         let mut y = MARGIN;
         for d in by_band.get(&rank(band)).into_iter().flatten() {
-            let height = card_height(folded_into(model, &d.name).len());
-            cards.push(Card {
-                dataset: d.name.clone(),
-                x,
-                y,
-                width: CARD_WIDTH,
-                height,
-                band,
-            });
+            let card = build_card(model, d, x, y, band);
+            let height = card.height;
+            cards.push(card);
             y += height + ROW_GAP;
         }
         if y > MARGIN {
@@ -337,15 +503,9 @@ pub fn layout(model: &Model) -> ModelLayout {
     let mut x = MARGIN;
     let mut bottom = top_bottom.max(MARGIN);
     for d in below {
-        let height = card_height(folded_into(model, &d.name).len());
-        cards.push(Card {
-            dataset: d.name.clone(),
-            x,
-            y: below_y,
-            width: CARD_WIDTH,
-            height,
-            band: Band::Below,
-        });
+        let card = build_card(model, d, x, below_y, Band::Below);
+        let height = card.height;
+        cards.push(card);
         bottom = bottom.max(below_y + height);
         x += CARD_WIDTH + ROW_GAP;
         right = right.max(x - ROW_GAP);
@@ -450,19 +610,41 @@ pub fn layout(model: &Model) -> ModelLayout {
     let edges = planned
         .iter()
         .enumerate()
-        .map(|(i, j)| EdgeLabel {
-            relationship: j.r.name.clone(),
-            text: edge_text(j.r),
-            grade: j.r.meta.grade,
-            proposal: is_proposal(j.r),
-            points: route(
-                (port(j.s, j.sides.0, i), j.sides.0),
-                (port(j.e, j.sides.1, i), j.sides.1),
-                (
-                    to_row.iter().position(|&(k, _)| k == i).unwrap_or(0),
-                    to_row.len(),
+        .map(|(i, j)| {
+            let measured =
+                j.r.meta.verified != Verified::Unmeasured || j.r.meta.evidence.child_rows > 0;
+            let match_pct =
+                measured.then(|| (j.r.meta.evidence.value_overlap * 100.0).clamp(0.0, 100.0));
+            let has_fanout = j.r.meta.evidence.parent_duplicates > 0
+                || matches!(j.r.meta.cardinality.as_str(), "N:M" | "M:N" | "1:N");
+            let raw_warnings =
+                j.r.meta
+                    .evidence
+                    .orphans
+                    .saturating_add(j.r.meta.evidence.parent_duplicates);
+            let warning_count = if j.r.meta.warning.is_some() {
+                raw_warnings.max(1)
+            } else {
+                raw_warnings
+            };
+            EdgeLabel {
+                relationship: j.r.name.clone(),
+                text: edge_pill_text(j.r, match_pct),
+                grade: j.r.meta.grade,
+                proposal: is_proposal(j.r),
+                cardinality: j.r.meta.cardinality.clone(),
+                match_pct,
+                warning_count,
+                has_fanout,
+                points: route(
+                    (port(j.s, j.sides.0, i), j.sides.0),
+                    (port(j.e, j.sides.1, i), j.sides.1),
+                    (
+                        to_row.iter().position(|&(k, _)| k == i).unwrap_or(0),
+                        to_row.len(),
+                    ),
                 ),
-            ),
+            }
         })
         .collect();
 
@@ -543,4 +725,275 @@ fn down_the_gap(
         (b.0, b.1 - dip),
         b,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        DatasetMeta, Evidence, Field, FieldMeta, ModelMeta, RelationshipMeta, Verified,
+    };
+
+    fn field(name: &str, finetype: Option<&str>) -> Field {
+        Field {
+            name: name.to_string(),
+            expression_sql: name.to_string(),
+            dialects: Vec::new(),
+            dialects_only: false,
+            extras: BTreeMap::new(),
+            datatype: None,
+            meta: FieldMeta {
+                finetype: finetype.map(str::to_string),
+                decided_by: DecidedBy::Dovetail,
+                other: serde_json::Map::new(),
+            },
+            other_extensions: Vec::new(),
+        }
+    }
+
+    fn dataset(name: &str, role: Role, primary_key: Vec<&str>, fields: Vec<Field>) -> Dataset {
+        Dataset {
+            name: name.to_string(),
+            description: None,
+            metrics: Vec::new(),
+            extras: BTreeMap::new(),
+            source: format!("{name}.csv"),
+            primary_key: primary_key.into_iter().map(str::to_string).collect(),
+            fields,
+            meta: DatasetMeta {
+                role,
+                role_evidence: Vec::new(),
+                role_scores: None,
+                folded_into: None,
+                fold_column: None,
+                combined_into: None,
+                combination: None,
+                excluded: false,
+                decided_by: DecidedBy::Dovetail,
+                source_file: format!("{name}.csv"),
+                source_part: None,
+                rows: Some(33_237),
+                other: serde_json::Map::new(),
+            },
+            other_extensions: Vec::new(),
+        }
+    }
+
+    fn base_model(datasets: Vec<Dataset>, relationships: Vec<Relationship>) -> Model {
+        Model {
+            name: "test".to_string(),
+            description: None,
+            metrics: Vec::new(),
+            extras: BTreeMap::new(),
+            datasets,
+            relationships,
+            meta: ModelMeta {
+                generator: "test".to_string(),
+                pass: Some("full".to_string()),
+                typing: None,
+                sample_rows: None,
+                rejected: Vec::new(),
+                skipped_sources: Vec::new(),
+                other: serde_json::Map::new(),
+            },
+            other_extensions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn card_columns_order_join_keys_then_pk_then_finetype_then_remaining_capped_at_four() {
+        let orders = dataset(
+            "orders",
+            Role::Event,
+            vec!["id"],
+            vec![
+                field("notes", Some("representation.text.plain_text")),
+                field("country", Some("geography.location.country")),
+                field("id", Some("representation.numeric.integer_number")),
+                field("country_code", Some("representation.text.word")),
+                field("alpha", None),
+                field("beta", None),
+                field("gamma", None),
+            ],
+        );
+        let countries = dataset(
+            "countries",
+            Role::Entity,
+            vec!["code"],
+            vec![field("code", None)],
+        );
+        let rel = Relationship {
+            name: "orders_countries".to_string(),
+            from: "orders".to_string(),
+            to: "countries".to_string(),
+            from_columns: vec!["country_code".to_string()],
+            to_columns: vec!["code".to_string()],
+            meta: RelationshipMeta {
+                grade: Grade::Likely,
+                evidence: Evidence {
+                    value_overlap: 1.0,
+                    orphans: 0,
+                    child_rows: 100,
+                    child_type: None,
+                    parent_type: None,
+                    types_agree: true,
+                    name_similarity: 0.9,
+                    parent_duplicates: 0,
+                    other: serde_json::Map::new(),
+                },
+                cardinality: "N:1".to_string(),
+                verified: Verified::Full,
+                decided_by: DecidedBy::Dovetail,
+                warning: None,
+                materialised_step: None,
+                join_kind: None,
+                prefix: None,
+                left_clean_step: None,
+                right_clean_step: None,
+                key_cleaning: None,
+                other: serde_json::Map::new(),
+            },
+            extras: BTreeMap::new(),
+            other_extensions: Vec::new(),
+        };
+
+        let model = base_model(vec![orders, countries], vec![rel]);
+        let laid = layout(&model);
+        let card = laid
+            .cards
+            .iter()
+            .find(|c| c.dataset == "orders")
+            .expect("orders card");
+
+        assert_eq!(card.columns.len(), 4);
+        assert_eq!(card.more_columns, 3);
+        assert!(card.open_grid_y.is_some());
+        assert_eq!(
+            card.columns,
+            vec![
+                CardColumn {
+                    name: "country_code".to_string(),
+                    finetype: Some("representation.text.word".to_string()),
+                    is_join_key: true,
+                    is_primary_key: false,
+                },
+                CardColumn {
+                    name: "id".to_string(),
+                    finetype: Some("representation.numeric.integer_number".to_string()),
+                    is_join_key: false,
+                    is_primary_key: true,
+                },
+                CardColumn {
+                    name: "country".to_string(),
+                    finetype: Some("geography.location.country".to_string()),
+                    is_join_key: false,
+                    is_primary_key: false,
+                },
+                CardColumn {
+                    name: "notes".to_string(),
+                    finetype: Some("representation.text.plain_text".to_string()),
+                    is_join_key: false,
+                    is_primary_key: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn edge_label_carries_keys_cardinality_match_pct_and_warning_count() {
+        let orders = dataset(
+            "orders",
+            Role::Event,
+            vec!["id"],
+            vec![field("id", None), field("customer_id", None)],
+        );
+        let customers = dataset(
+            "customers",
+            Role::Entity,
+            vec!["id"],
+            vec![field("id", None)],
+        );
+        let rel = Relationship {
+            name: "orders_customers".to_string(),
+            from: "orders".to_string(),
+            to: "customers".to_string(),
+            from_columns: vec!["customer_id".to_string()],
+            to_columns: vec!["id".to_string()],
+            meta: RelationshipMeta {
+                grade: Grade::Likely,
+                evidence: Evidence {
+                    value_overlap: 0.935,
+                    orphans: 13,
+                    child_rows: 200,
+                    child_type: None,
+                    parent_type: None,
+                    types_agree: true,
+                    name_similarity: 0.9,
+                    parent_duplicates: 2,
+                    other: serde_json::Map::new(),
+                },
+                cardinality: "N:1".to_string(),
+                verified: Verified::Full,
+                decided_by: DecidedBy::Dovetail,
+                warning: Some("13 orders rows now point at no customers row".to_string()),
+                materialised_step: None,
+                join_kind: None,
+                prefix: None,
+                left_clean_step: None,
+                right_clean_step: None,
+                key_cleaning: None,
+                other: serde_json::Map::new(),
+            },
+            extras: BTreeMap::new(),
+            other_extensions: Vec::new(),
+        };
+        let unmeasured = Relationship {
+            name: "orders_customers_unmeasured".to_string(),
+            meta: RelationshipMeta {
+                evidence: Evidence {
+                    value_overlap: 0.0,
+                    orphans: 0,
+                    child_rows: 0,
+                    parent_duplicates: 0,
+                    ..rel.meta.evidence.clone()
+                },
+                verified: Verified::Unmeasured,
+                warning: None,
+                ..rel.meta.clone()
+            },
+            ..rel.clone()
+        };
+
+        let model = base_model(vec![orders, customers], vec![rel, unmeasured]);
+        let laid = layout(&model);
+
+        let measured_edge = laid
+            .edges
+            .iter()
+            .find(|e| e.relationship == "orders_customers")
+            .expect("measured edge");
+        assert_eq!(
+            measured_edge.text,
+            "customer_id = id \u{b7} N:1 \u{b7} 93.5%"
+        );
+        assert_eq!(measured_edge.cardinality, "N:1");
+        assert_eq!(measured_edge.match_pct, Some(93.5));
+        assert_eq!(measured_edge.warning_count, 15);
+        assert!(measured_edge.has_fanout);
+
+        let unmeasured_edge = laid
+            .edges
+            .iter()
+            .find(|e| e.relationship == "orders_customers_unmeasured")
+            .expect("unmeasured edge");
+        assert_eq!(unmeasured_edge.text, "customer_id = id \u{b7} N:1");
+        assert_eq!(unmeasured_edge.match_pct, None);
+        assert_eq!(unmeasured_edge.warning_count, 0);
+        assert!(!unmeasured_edge.has_fanout);
+
+        // Near-complete overlap or positive orphan count must never round up to 100%.
+        assert_eq!(format_match_pct(100.0, true), "100%");
+        assert_eq!(format_match_pct(99.97, false), "99.9%");
+        assert_eq!(format_match_pct(100.0, false), "99.9%");
+    }
 }

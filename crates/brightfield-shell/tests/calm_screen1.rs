@@ -222,6 +222,14 @@ fn authored_protocol_opens_dashboard_with_calm_chrome() {
         !app.rail_is_collapsed(NAVIGATOR_RAIL),
         "SpineWidth::List should keep NAVIGATOR_RAIL open"
     );
+    assert!(
+        !app.split_is_open(),
+        "bundled gallery start should open full-width with split_open = false"
+    );
+    assert!(
+        app.canvas_panes().pane("map").is_some() && app.canvas_panes().pane("grid").is_none(),
+        "bundled gallery start should draw only the full-width dashboard pane on open"
+    );
 }
 
 #[test]
@@ -522,24 +530,31 @@ fn landing_single_panel_start_from_front_door_opens_list_spine() {
 }
 
 #[test]
-fn going_home_from_chart_clears_encoding_named_controls() {
+fn going_home_from_a_grid_clears_the_column_explorers_named_controls() {
     let csv = data_path("california_housing_sample.csv");
     let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path"))
         .unwrap_or_else(|e| panic!("open {}: {e}", csv.display()));
     let mut win = scenes::Window::open(boot);
 
-    win.app.open_queue().ask_verb("show-chart");
+    win.app.open_queue().ask_verb("show-grid");
     win.settle();
     if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
+    let explorer: Vec<String> = win
+        .app
+        .column_explorer_drawn()
+        .expect("the open right rail over a grid draws the column explorer")
+        .controls
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
     assert!(
-        win.app
-            .named_controls()
+        explorer
             .iter()
-            .any(|c| c.name.starts_with("x axis \u{b7}")),
-        "open right rail over a chart should report Encoding rows in named_controls"
+            .all(|name| win.app.named_controls().iter().any(|c| &c.name == name)),
+        "the open right rail over a grid should report the explorer's controls in named_controls"
     );
 
     win.app.open_queue().ask_verb("open-home");
@@ -548,15 +563,1093 @@ fn going_home_from_chart_clears_encoding_named_controls() {
         win.app.front_door_is_live(),
         "open-home should return to the front door"
     );
+    assert!(win.app.column_explorer_drawn().is_none());
     let stale: Vec<String> = win
         .app
         .named_controls()
         .iter()
-        .filter(|c| c.name.starts_with("x axis \u{b7}") || c.name.starts_with("y axis \u{b7}"))
+        .filter(|c| explorer.contains(&c.name))
         .map(|c| c.name.clone())
         .collect();
     assert!(
         stale.is_empty(),
-        "front door frame must not carry stale Encoding rows from the previous chart: {stale:?}"
+        "front door frame must not carry stale explorer controls from the previous grid: {stale:?}"
+    );
+}
+
+#[test]
+fn keep_as_filter_appends_pending_mark_on_thin_spine_and_turns_solid_on_save() {
+    use brightfield_engine::coordinator::Interaction;
+    use brightfield_engine::{RowsView, SqlPredicate};
+    use brightfield_shell::protocol::{SpineRole, ThinMarkKind};
+    use brightfield_shell::startup::default_layout;
+    use brightfield_spec::analysis::ComponentPath;
+
+    let tmp = tempfile::Builder::new()
+        .prefix("calm-screen1-pending-")
+        .tempdir()
+        .expect("tempdir for pending draft mark test");
+    let data = tmp.path().join("california_housing_sample.csv");
+    std::fs::copy(data_path("california_housing_sample.csv"), &data).expect("copy csv fixture");
+    let history = tmp.path().join("history");
+    std::fs::create_dir_all(&history).expect("history dir");
+
+    let boot = Boot::data_file(data.to_str().expect("utf-8 fixture path")).expect("open csv");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+        .running_with(Some(runner()))
+        .keeping_history(Some(brightfield_protocol::HistoryStore::At(history)));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let draw = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    };
+    let settle = |app: &mut MeridianApp| {
+        for _ in 0..4 {
+            draw(app, Vec::new());
+        }
+    };
+    settle(&mut app);
+
+    assert_eq!(app.spine_width(), SpineWidth::Thin);
+    assert!(
+        !app.thin_marks()
+            .iter()
+            .any(|m| m.kind == ThinMarkKind::Pending),
+        "fresh single-file open must have no pending mark on thin spine"
+    );
+    let initial_steps = app
+        .thin_marks()
+        .iter()
+        .filter(|m| m.kind == ThinMarkKind::Step)
+        .count();
+
+    // Publish an ephemeral brush selection on the live coordinator, then promote it via Shift+W.
+    let sel_name = brightfield_shell::dashboard::SELECTION.to_owned();
+    let hero = ComponentPath(app.chart_doc().composed.plots[0].path.clone());
+    assert!(app.chart_doc_mut().apply_interaction(Interaction::Select {
+        name: sel_name,
+        contributor: hero,
+        predicate: SqlPredicate::Interval {
+            column: "\"house_age\"".to_owned(),
+            lo: brightfield_sql::ir::ScalarValue::Float(20.0),
+            hi: brightfield_sql::ir::ScalarValue::Float(40.0),
+            meta: None,
+        },
+    }));
+    settle(&mut app);
+
+    draw(
+        &mut app,
+        vec![
+            egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            },
+            egui::Event::Text("W".to_owned()),
+        ],
+    );
+    settle(&mut app);
+
+    // Thin spine immediately appends a dashed Pending mark with filter and Cmd+S tooltip.
+    let pending = app
+        .thin_marks()
+        .iter()
+        .find(|m| m.kind == ThinMarkKind::Pending)
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "Shift+W should append a Pending mark on Thin spine; marks={:?}",
+                app.thin_marks()
+            )
+        });
+    assert!(
+        pending.tooltip.contains("house_age") && pending.tooltip.contains('\u{2318}'),
+        "pending mark tooltip must name the filter and Cmd+S, got {:?}",
+        pending.tooltip
+    );
+
+    // Expanding to List shows the pending draft row beneath the table.
+    app.open_queue().ask_verb("cycle-spine-width");
+    settle(&mut app);
+    assert_eq!(app.spine_width(), SpineWidth::List);
+    assert!(
+        app.spine_rows()
+            .iter()
+            .any(|r| r.role == SpineRole::Pending),
+        "List spine should display the pending draft row while unrecorded"
+    );
+    // Cycle Graph -> Thin back to Thin, verifying the Graph pending strip renders
+    // cleanly below the rail DAG without overlapping it.
+    app.open_queue().ask_verb("cycle-spine-width");
+    settle(&mut app);
+    assert_eq!(app.spine_width(), SpineWidth::Graph);
+    let (strip_rect, strip_summary) = app
+        .graph_pending_strip()
+        .cloned()
+        .expect("Graph width should draw the pending draft strip beneath the DAG");
+    assert!(
+        strip_rect.is_positive(),
+        "Graph pending strip rect must have positive area: {strip_rect:?}"
+    );
+    assert!(
+        strip_summary.contains("house_age"),
+        "Graph pending strip should summarise the filter, got {strip_summary:?}"
+    );
+    let dag_rect = app
+        .rail_graph_rect()
+        .expect("Graph width should record rail_graph_rect above the pending strip");
+    let rail = app
+        .region_rect(NAVIGATOR_RAIL)
+        .expect("navigator rail should draw in Graph width");
+    assert!(
+        strip_rect.top() >= dag_rect.bottom() - 0.5 && strip_rect.bottom() <= rail.bottom() + 0.5,
+        "Graph pending strip {strip_rect:?} should sit cleanly below DAG {dag_rect:?} inside rail {rail:?}"
+    );
+    app.open_queue().ask_verb("cycle-spine-width");
+    settle(&mut app);
+    assert_eq!(app.spine_width(), SpineWidth::Thin);
+    assert_eq!(
+        app.graph_pending_strip(),
+        None,
+        "leaving Graph width must clear graph_pending_strip"
+    );
+
+    // Clearing the filter removes the pending mark immediately.
+    app.chart_doc_mut().apply_grid_view(RowsView::default());
+    settle(&mut app);
+    assert!(
+        !app.thin_marks()
+            .iter()
+            .any(|m| m.kind == ThinMarkKind::Pending),
+        "clearing the unrecorded filter must remove the pending mark immediately"
+    );
+
+    // Footer order by alone also appends a pending mark, and clearing removes it.
+    app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: None,
+        order: Some("\"house_age\" DESC".to_string()),
+    });
+    settle(&mut app);
+    let sort_pending = app
+        .thin_marks()
+        .iter()
+        .find(|m| m.kind == ThinMarkKind::Pending)
+        .cloned()
+        .expect("unrecorded order by should append a Pending mark on Thin spine");
+    assert!(
+        sort_pending.tooltip.contains("sort") && sort_pending.tooltip.contains('\u{2318}'),
+        "sort pending mark tooltip should describe the sort and Cmd+S, got {:?}",
+        sort_pending.tooltip
+    );
+
+    // Re-apply filter and save (Cmd+S): pending mark vanishes and becomes a solid recorded step.
+    app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some("\"house_age\" >= 30".to_string()),
+        order: None,
+    });
+    settle(&mut app);
+    let saved = app
+        .save_protocol(&ctx)
+        .expect("window holds a Protocol to save");
+    assert!(saved.is_ok(), "save_protocol failed: {saved:?}");
+    settle(&mut app);
+
+    assert!(
+        !app.thin_marks()
+            .iter()
+            .any(|m| m.kind == ThinMarkKind::Pending),
+        "after Cmd+S, no Pending mark should remain on the thin spine"
+    );
+    let after_steps = app
+        .thin_marks()
+        .iter()
+        .filter(|m| m.kind == ThinMarkKind::Step)
+        .count();
+    assert!(
+        after_steps > initial_steps,
+        "saving the filter should turn the pending mark into a solid recorded step ({after_steps} vs {initial_steps})"
+    );
+}
+
+#[test]
+fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_table() {
+    use crate::support::harness::click_at;
+    use brightfield_shell::own_files;
+    use brightfield_shell::protocol::ThinMarkKind;
+
+    let tmp = tempfile::Builder::new()
+        .prefix("calm-screen1-quarantine-")
+        .tempdir()
+        .expect("tempdir for quarantine badge test");
+    let protocols_dir = tmp.path().join("protocols");
+    std::fs::create_dir_all(&protocols_dir).expect("protocols dir");
+    let csv = tmp.path().join("clean_readings.csv");
+    let mut csv_text = String::from("day,reading\n");
+    for d in 1..=12u32 {
+        csv_text.push_str(&format!("2026-02-{d:02},{d}\n"));
+    }
+    std::fs::write(&csv, &csv_text).expect("write clean csv");
+
+    let run_bin = runner();
+    let mut own = own_files::create_in(&protocols_dir, &csv).expect("create own Protocol");
+    own_files::run_loads(&own, &run_bin).expect("run initial loads");
+    own_files::profile(&mut own).expect("profile initial table");
+    own_files::write_packages(&own).expect("write packages");
+    let model = brightfield_shell::discovery::sample_pass(
+        &brightfield_shell::discovery::StandIn,
+        &own,
+        None,
+    )
+    .expect("stand-in model");
+    own_files::write_silver(&own, &model).expect("write silver");
+    own_files::run_loads(&own, &run_bin).expect("run silver");
+
+    // Clean table (0 failed rows): no quarantine badge and no warning diamond on thin spine.
+    let mut app =
+        MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(run_bin.clone()));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let draw = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    };
+    let settle = |app: &mut MeridianApp| {
+        for _ in 0..4 {
+            draw(app, Vec::new());
+        }
+    };
+    app.adopt_own_protocol(&ctx, own.clone())
+        .expect("adopt clean own Protocol");
+    settle(&mut app);
+
+    assert_eq!(app.spine_width(), SpineWidth::Thin);
+    assert_eq!(
+        app.quarantine_badge_drawn(),
+        None,
+        "a table with 0 failed rows must draw no quarantine badge"
+    );
+    assert!(
+        !app.thin_marks()
+            .iter()
+            .any(|m| m.kind == ThinMarkKind::Quarantine),
+        "a table with 0 failed rows must draw no warning diamond mark on thin spine"
+    );
+
+    // Now populate clean_readings__failed with 2 failed rows and re-run the Protocol.
+    let failed_sql = own.dir.join("models/02_failed_clean_readings.sql");
+    std::fs::write(
+        &failed_sql,
+        "CREATE OR REPLACE TABLE \"clean_readings__failed\" AS \
+         SELECT 'clean_readings.csv' AS \"__source_file\", NULL::VARCHAR AS \"__source_part\", \
+         13::BIGINT AS \"__source_row\", 'day' AS \"column\", '2026-02-30' AS \"value\" \
+         UNION ALL \
+         SELECT 'clean_readings.csv', NULL::VARCHAR, 14::BIGINT, 'reading', 'bad';\n",
+    )
+    .expect("write failed rows sql");
+    let run_out = brightfield_shell::run::arc_with_args(&run_bin, &own.dir, &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run with failed rows failed:\n{}\n{}",
+        run_out.stdout, run_out.stderr
+    );
+
+    let own_for_stale = own.clone();
+    let mut app = MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(run_bin));
+    app.adopt_own_protocol(&ctx, own)
+        .expect("adopt Protocol with failed rows");
+    settle(&mut app);
+
+    assert_eq!(app.spine_width(), SpineWidth::Thin);
+    // 1. Thin spine draws a warning diamond mark for clean_readings__failed.
+    let warn_mark = app
+        .thin_marks()
+        .iter()
+        .find(|m| m.kind == ThinMarkKind::Quarantine)
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected Quarantine warning mark on thin spine; marks={:?}",
+                app.thin_marks()
+            )
+        });
+    assert!(
+        warn_mark.tooltip.contains("clean_readings__failed")
+            && warn_mark.tooltip.contains("2 rows")
+            && warn_mark.tooltip.contains("ok"),
+        "quarantine mark tooltip should name table, row count, and state, got {:?}",
+        warn_mark.tooltip
+    );
+    // Verify the ok quarantine mark paints an outlined hollow diamond + centre
+    // dot (zero solid filled diamond polygon), keeping its shape distinct from
+    // StepMark::Failed's filled diamond even without colour.
+    let raw_shapes = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        )
+        .shapes;
+    let mut outlined_diamonds = 0usize;
+    let mut filled_diamonds = 0usize;
+    let mut centre_dots = 0usize;
+    fn inspect_mark_shapes(
+        shape: &egui::Shape,
+        rect: egui::Rect,
+        outlined_diamonds: &mut usize,
+        filled_diamonds: &mut usize,
+        centre_dots: &mut usize,
+    ) {
+        match shape {
+            egui::Shape::Path(path)
+                if path.closed
+                    && path.points.len() == 4
+                    && path.points.iter().all(|p| rect.expand(1.0).contains(*p)) =>
+            {
+                if path.fill == egui::Color32::TRANSPARENT && path.stroke.width > 0.0 {
+                    *outlined_diamonds += 1;
+                } else if path.fill != egui::Color32::TRANSPARENT {
+                    *filled_diamonds += 1;
+                }
+            }
+            egui::Shape::Circle(circle)
+                if rect.contains(circle.center) && circle.fill != egui::Color32::TRANSPARENT =>
+            {
+                *centre_dots += 1;
+            }
+            egui::Shape::Vec(shapes) => {
+                for s in shapes {
+                    inspect_mark_shapes(s, rect, outlined_diamonds, filled_diamonds, centre_dots);
+                }
+            }
+            _ => {}
+        }
+    }
+    for clipped in &raw_shapes {
+        inspect_mark_shapes(
+            &clipped.shape,
+            warn_mark.rect,
+            &mut outlined_diamonds,
+            &mut filled_diamonds,
+            &mut centre_dots,
+        );
+    }
+    assert_eq!(
+        outlined_diamonds, 1,
+        "ok quarantine mark should paint one hollow stroked diamond inside {:?}",
+        warn_mark.rect
+    );
+    assert_eq!(
+        filled_diamonds, 0,
+        "ok quarantine mark must not paint StepMark::Failed's solid filled diamond"
+    );
+    assert_eq!(
+        centre_dots, 1,
+        "ok quarantine mark should paint its centre dot inside the outlined diamond"
+    );
+
+    // 2. Grid header draws clickable "2 failed rows" badge.
+    let badge = app
+        .quarantine_badge_drawn()
+        .cloned()
+        .expect("Grid header should draw clickable failed-rows badge");
+    assert_eq!(badge.failed_rows, Some(2));
+    assert_eq!(badge.target_table, "clean_readings__failed");
+    assert!(
+        badge.label.contains("2 failed rows"),
+        "badge label should read '2 failed rows', got {:?}",
+        badge.label
+    );
+
+    // The explorer's figures for the parent table, to tell the failed
+    // table's apart from below.
+    let figures = |app: &MeridianApp| -> Vec<(String, String, String)> {
+        app.column_explorer_drawn()
+            .map(|drawn| {
+                drawn
+                    .rows
+                    .iter()
+                    .map(|row| (row.column.clone(), row.summary.clone(), row.share.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let parent_figures = figures(&app);
+    assert!(
+        !parent_figures.is_empty(),
+        "the explorer drew no rows over the parent table"
+    );
+
+    // 3. Clicking the quarantine badge switches Grid directly to clean_readings__failed.
+    draw(&mut app, click_at(badge.rect.center()));
+    settle(&mut app);
+    match app.canvas_holds() {
+        CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } => {
+            assert_eq!(
+                app.protocol_model().label_of(node),
+                Some("clean_readings__failed"),
+                "clicking failed-rows badge should switch Grid to clean_readings__failed"
+            );
+        }
+        other => panic!("expected Grid view of clean_readings__failed, got {other:?}"),
+    }
+    // The rail's Columns tab describes the quarantine table: its columns, as
+    // the grid's header band states them.
+    assert_eq!(
+        app.right_rail_tab(),
+        brightfield_shell::window::RightRailTab::Columns
+    );
+    let band = app.chart_doc().grid_band_facts();
+    let explorer = app
+        .column_explorer_drawn()
+        .expect("the Columns tab drew the explorer");
+    let listed: Vec<&str> = explorer
+        .rows
+        .iter()
+        .map(|row| row.column.as_str())
+        .collect();
+    assert!(!listed.is_empty());
+    for column in &listed {
+        assert!(
+            band.get(column).is_some(),
+            "the explorer lists {column}, which the band does not: {listed:?}"
+        );
+    }
+    assert_eq!(
+        app.right_rail_labels().first().cloned(),
+        Some(format!("Columns ({})", explorer.matched)),
+    );
+    // Its figures are the failed table's, not the parent's: the failed rows
+    // are kept with where they came from, so it lists columns the parent
+    // does not, and none of its rows repeats one of the parent's.
+    let failed_figures = figures(&app);
+    assert!(
+        failed_figures
+            .iter()
+            .any(|(column, _, _)| parent_figures.iter().all(|(c, _, _)| c != column))
+            && failed_figures
+                .iter()
+                .all(|row| !parent_figures.contains(row)),
+        "the explorer drew the parent's figures over the failed table: \
+         parent {parent_figures:?}, failed {failed_figures:?}"
+    );
+    // Back link appears on the quarantine table's header.
+    let back = app
+        .quarantine_badge_drawn()
+        .cloned()
+        .expect("quarantine Grid header should draw Back to clean_readings link");
+    assert_eq!(back.failed_rows, None);
+    assert_eq!(back.target_table, "clean_readings");
+    assert!(
+        back.label.contains("Back to clean_readings"),
+        "back link should name parent table, got {:?}",
+        back.label
+    );
+
+    // 4. Switch to Chart view, then click the silver_clean_readings step mark
+    //    on the thin spine and verify it routes directly to clean_readings's Grid.
+    app.open_queue().ask_verb("show-chart");
+    settle(&mut app);
+    let silver_mark = app
+        .thin_marks()
+        .iter()
+        .find(|m| m.step == "silver_clean_readings")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected silver_clean_readings mark on thin spine; marks={:?}",
+                app.thin_marks()
+            )
+        });
+    draw(&mut app, click_at(silver_mark.rect.center()));
+    settle(&mut app);
+    match app.canvas_holds() {
+        CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } => {
+            assert_eq!(
+                app.protocol_model().label_of(node),
+                Some("clean_readings"),
+                "clicking silver_clean_readings mark on thin spine should open clean_readings Grid"
+            );
+        }
+        other => panic!("expected Grid view of clean_readings, got {other:?}"),
+    }
+
+    // 5. Clicking the quarantine diamond mark on the thin spine also routes directly to
+    //    clean_readings__failed Grid, and clicking Back link returns to clean_readings.
+    let warn_mark = app
+        .thin_marks()
+        .iter()
+        .find(|m| m.kind == ThinMarkKind::Quarantine)
+        .cloned()
+        .expect("quarantine mark on thin spine");
+    draw(&mut app, click_at(warn_mark.rect.center()));
+    settle(&mut app);
+    match app.canvas_holds() {
+        CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } => {
+            assert_eq!(
+                app.protocol_model().label_of(node),
+                Some("clean_readings__failed"),
+                "clicking quarantine diamond mark on thin spine should open clean_readings__failed Grid"
+            );
+        }
+        other => panic!("expected Grid view of clean_readings__failed, got {other:?}"),
+    }
+    let back = app
+        .quarantine_badge_drawn()
+        .cloned()
+        .expect("back link on quarantine table");
+    draw(&mut app, click_at(back.rect.center()));
+    settle(&mut app);
+    match app.canvas_holds() {
+        CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } => {
+            assert_eq!(
+                app.protocol_model().label_of(node),
+                Some("clean_readings"),
+                "clicking Back link should return Grid to clean_readings"
+            );
+        }
+        other => panic!("expected Grid view of clean_readings after Back link, got {other:?}"),
+    }
+
+    // 6. When the failed-rows step becomes stale (edited SQL on disk after a run),
+    //    the Thin spine keeps its real Stale run-state mark and names "stale" in
+    //    the tooltip instead of hiding it behind the Ok warning diamond.
+    std::fs::write(
+        &failed_sql,
+        "CREATE OR REPLACE TABLE \"clean_readings__failed\" AS \
+         SELECT 'clean_readings.csv' AS \"__source_file\", NULL::VARCHAR AS \"__source_part\", \
+         15::BIGINT AS \"__source_row\", 'day' AS \"column\", '2026-02-31' AS \"value\";\n",
+    )
+    .expect("edit failed rows sql to make step stale");
+    let mut stale_app =
+        MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(runner()));
+    stale_app
+        .adopt_own_protocol(&ctx, own_for_stale)
+        .expect("adopt stale Protocol");
+    settle(&mut stale_app);
+    let stale_mark = stale_app
+        .thin_marks()
+        .iter()
+        .find(|m| m.step == "failed_clean_readings")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected failed_clean_readings mark on thin spine; marks={:?}",
+                stale_app.thin_marks()
+            )
+        });
+    assert_eq!(
+        stale_mark.mark,
+        meridian_egui::StepMark::Stale,
+        "edited quarantine step should carry StepMark::Stale"
+    );
+    assert_eq!(
+        stale_mark.kind,
+        ThinMarkKind::Step,
+        "stale quarantine step must draw its real Stale step mark instead of the Ok diamond"
+    );
+    assert!(
+        stale_mark.tooltip.contains("stale"),
+        "stale quarantine tooltip must name its state, got {:?}",
+        stale_mark.tooltip
+    );
+}
+
+#[test]
+fn bundled_gallery_start_opens_full_width_and_reaches_grid_without_reopening_run_log() {
+    use brightfield_shell::protocol::SpineRole;
+
+    let _serial = palmer_lock();
+    scenes::scratch();
+
+    let boot = Boot::start_running(starts::PALMER_PENGUINS, Flow::Vertical, Some(&runner()))
+        .expect("boot Palmer Penguins getting-started Protocol");
+    let mut win = scenes::Window::open(boot);
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    // Opens full-width beside SpineWidth::List with collapsed ribbon, right rail, and Run log.
+    assert!(!win.app.split_is_open());
+    assert!(win.app.canvas_panes().pane("map").is_some());
+    assert!(win.app.canvas_panes().pane("grid").is_none());
+    assert_eq!(win.app.spine_width(), SpineWidth::List);
+    assert!(win.app.ribbon().collapsed);
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert!(win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Split (Cmd+\) opens the live Data Grid beside the dashboard, and closes back to full-width.
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    assert!(win.app.split_is_open());
+    assert!(
+        win.app.canvas_panes().pane("grid").is_some(),
+        "Split should open the Data Grid beside a bundled gallery start"
+    );
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "opening Split must not auto-reopen Run log"
+    );
+
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    assert!(!win.app.split_is_open());
+    assert!(
+        win.app.canvas_panes().pane("grid").is_none(),
+        "a second Split should return the gallery start to full width"
+    );
+    assert!(win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Grid (Cmd+Opt+G) switches to the table's standalone Grid; Chart returns to the dashboard;
+    // Run log stays collapsed throughout.
+    win.app.open_queue().ask_verb("show-grid");
+    win.settle();
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ),
+        "Grid should open the underlying table, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "switching to Grid must not auto-reopen Run log"
+    );
+
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert_eq!(
+        win.app.panel_tiles().and_then(|t| t.selected()),
+        Some(0),
+        "Chart should return to the gallery start panel"
+    );
+    assert!(!win.app.split_is_open());
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "returning to the panel must not auto-reopen Run log"
+    );
+
+    // Clicking a table node in the List spine opens its Grid without reopening Run log.
+    let table_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "penguins")
+        .cloned()
+        .expect("penguins table row in List spine");
+    win.click(table_row.rect.center());
+    win.settle();
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ),
+        "clicking a table node in the spine should open its Grid, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "clicking a table node in the spine must not auto-reopen Run log"
+    );
+}
+
+#[test]
+fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed_across_switches() {
+    use brightfield_shell::protocol::SpineRole;
+
+    scenes::scratch();
+    let tmp = tempfile::Builder::new()
+        .prefix("calm-screen1-authored-")
+        .tempdir()
+        .expect("tempdir for authored dashboard fixture");
+    let build_protocol = |dir: &std::path::Path, write_dashboard: bool| {
+        std::fs::create_dir_all(dir.join("data")).expect("data dir");
+        std::fs::create_dir_all(dir.join("models")).expect("models dir");
+        std::fs::create_dir_all(dir.join("charts")).expect("charts dir");
+        std::fs::write(
+            dir.join("data/orders.csv"),
+            "order_id,region,amount\n1,North,100\n2,South,250\n3,North,175\n4,West,320\n",
+        )
+        .expect("orders.csv");
+        std::fs::write(
+            dir.join("models/01_orders.sql"),
+            "CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv_auto('data/orders.csv');\n",
+        )
+        .expect("01_orders.sql");
+        std::fs::write(
+            dir.join("models/02_summary.sql"),
+            "CREATE OR REPLACE TABLE region_summary AS \
+             SELECT region, SUM(amount) AS total FROM orders GROUP BY region;\n",
+        )
+        .expect("02_summary.sql");
+        std::fs::write(
+            dir.join("arcform.yaml"),
+            concat!(
+                "name: authored_orders\n",
+                "engine: duckdb\n",
+                "steps:\n",
+                "  - name: load_orders\n",
+                "    sql: models/01_orders.sql\n",
+                "  - name: summarise_regions\n",
+                "    sql: models/02_summary.sql\n",
+            ),
+        )
+        .expect("arcform.yaml");
+        std::fs::write(
+            dir.join("charts/by_region.yaml"),
+            concat!(
+                "plot:\n",
+                "  - mark: barY\n",
+                "    data: { from: region_summary }\n",
+                "    x: region\n",
+                "    y: total\n",
+            ),
+        )
+        .expect("charts/by_region.yaml");
+        if write_dashboard {
+            std::fs::create_dir_all(dir.join("dashboards")).expect("dashboards dir");
+            std::fs::write(
+                dir.join("dashboards/overview.yaml"),
+                concat!(
+                    "vconcat:\n",
+                    "  - chart: by_region\n",
+                    "  - plot:\n",
+                    "      - mark: dot\n",
+                    "        data: { from: orders }\n",
+                    "        x: order_id\n",
+                    "        y: amount\n",
+                ),
+            )
+            .expect("dashboards/overview.yaml");
+        }
+        let out = brightfield_shell::run::arc_with_args(&runner(), dir, &["run"]);
+        assert!(
+            out.succeeded,
+            "arc run failed on {}: {}\n{}",
+            dir.display(),
+            out.stdout,
+            out.stderr
+        );
+    };
+
+    // Case 1: Authored multi-view dashboard (`dashboards/overview.yaml`).
+    let dash_dir = tmp.path().join("with_dashboard");
+    build_protocol(&dash_dir, true);
+    let _ = brightfield_shell::trust::Store::current().trust(&dash_dir);
+    let dash_boot = Boot::open(
+        &dash_dir.join("arcform.yaml").to_string_lossy(),
+        Flow::Vertical,
+        None,
+    )
+    .expect("Boot::open authored dashboard Protocol");
+    let mut dash_win = scenes::Window::open(dash_boot);
+    dash_win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    dash_win.settle();
+
+    assert!(
+        matches!(dash_win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "authored Protocol should open onto its dashboard, got {:?}",
+        dash_win.app.canvas_holds()
+    );
+    assert!(
+        !dash_win.app.split_is_open(),
+        "authored dashboard should open full-width (split_open = false)"
+    );
+    assert_eq!(dash_win.app.split_partner(), None);
+    assert!(dash_win.app.canvas_panes().pane("map").is_some());
+    assert!(dash_win.app.canvas_panes().pane("grid").is_none());
+    assert_eq!(dash_win.app.spine_width(), SpineWidth::List);
+    assert!(dash_win.app.ribbon().collapsed);
+    assert!(dash_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Split opens Data Grid beside the authored dashboard; Split again restores full width.
+    dash_win.app.open_queue().ask_verb("split-canvas");
+    dash_win.settle();
+    assert!(dash_win.app.split_is_open());
+    assert!(dash_win.app.split_partner().is_some());
+    assert!(dash_win.app.canvas_panes().pane("grid").is_some());
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    dash_win.app.open_queue().ask_verb("split-canvas");
+    dash_win.settle();
+    assert!(!dash_win.app.split_is_open());
+    assert!(dash_win.app.canvas_panes().pane("grid").is_none());
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Switching to Grid, another table in the spine, saved chart, and back to overview
+    // never auto-reopens Run log.
+    dash_win.app.open_queue().ask_verb("show-grid");
+    dash_win.settle();
+    assert!(matches!(
+        dash_win.app.canvas_holds(),
+        CanvasHolds::View {
+            view: NodeView::Grid,
+            ..
+        }
+    ));
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    let orders_row = dash_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "orders")
+        .cloned()
+        .expect("orders row in spine");
+    dash_win.click(orders_row.rect.center());
+    dash_win.settle();
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    let overview_row = dash_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "overview")
+        .cloned()
+        .expect("overview dashboard row in spine");
+    dash_win.click(overview_row.rect.center());
+    dash_win.settle();
+    assert!(
+        matches!(dash_win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "clicking overview row in spine should reopen dashboard, got {:?}",
+        dash_win.app.canvas_holds()
+    );
+    assert!(!dash_win.app.split_is_open());
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Case 2: Saved chart (`charts/by_region.yaml`, no `dashboards/`).
+    let chart_dir = tmp.path().join("with_chart_only");
+    build_protocol(&chart_dir, false);
+    let _ = brightfield_shell::trust::Store::current().trust(&chart_dir);
+    let chart_boot = Boot::open(
+        &chart_dir.join("arcform.yaml").to_string_lossy(),
+        Flow::Vertical,
+        None,
+    )
+    .expect("Boot::open saved chart Protocol");
+    let mut chart_win = scenes::Window::open(chart_boot);
+    chart_win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    chart_win.settle();
+
+    assert!(matches!(
+        chart_win.app.canvas_holds(),
+        CanvasHolds::Dashboard { .. }
+    ));
+    assert!(
+        !chart_win.app.split_is_open(),
+        "saved chart should open full-width (split_open = false)"
+    );
+    assert_eq!(chart_win.app.split_partner(), None);
+    assert!(chart_win.app.canvas_panes().pane("grid").is_none());
+    assert_eq!(chart_win.app.spine_width(), SpineWidth::List);
+    assert!(chart_win.app.ribbon().collapsed);
+    assert!(chart_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert!(chart_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    chart_win.app.open_queue().ask_verb("split-canvas");
+    chart_win.settle();
+    assert!(chart_win.app.split_partner().is_some());
+    assert!(chart_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Case 3: Multi-step Protocol booted on Graph where Run log starts open, user closes
+    // Run log (Cmd+J), and then switches to a table Grid and to an authored dashboard:
+    // Run log stays collapsed and the authored dashboard opens full-width.
+    let duckdb = brightfield_shell::run::reading_duckdb();
+    let inputs =
+        brightfield_shell::protocol::load_protocol_through_arc(&dash_dir, duckdb.as_deref())
+            .expect("load protocol through arc");
+    let mut graph_win = scenes::Window::open(Boot::protocol(inputs, Flow::Vertical, None));
+    graph_win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    graph_win.settle();
+    assert_eq!(graph_win.app.canvas_holds(), &CanvasHolds::Graph);
+    assert!(
+        !graph_win.app.rail_is_collapsed(LEDGER_RAIL),
+        "multi-step Graph boot starts with LEDGER_RAIL open"
+    );
+
+    graph_win.app.open_queue().ask_verb("toggle-console");
+    graph_win.settle();
+    assert!(
+        graph_win.app.rail_is_collapsed(LEDGER_RAIL),
+        "toggle-console should collapse Run log"
+    );
+
+    // Click table row `orders` in spine (triggers `take_run_table`): Run log must stay collapsed.
+    let orders_row = graph_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "orders")
+        .cloned()
+        .expect("orders row in Graph spine");
+    graph_win.click(orders_row.rect.center());
+    graph_win.settle();
+    assert!(
+        matches!(
+            graph_win.app.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ),
+        "clicking orders from Graph should open Grid, got {:?}",
+        graph_win.app.canvas_holds()
+    );
+    assert!(
+        graph_win.app.rail_is_collapsed(LEDGER_RAIL),
+        "switching from Graph to a table Grid must not auto-reopen user-closed Run log"
+    );
+    assert!(
+        !graph_win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "switching from Graph to a table Grid should open the right rail for Columns"
+    );
+
+    // If the user closes the right rail on that Grid and then runs the Protocol,
+    // reloading the table after the run must keep both the right rail and Run log collapsed.
+    graph_win.app.open_queue().ask_verb("toggle-inspector-rail");
+    graph_win.settle();
+    assert!(graph_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    let ctx = graph_win.ctx.clone();
+    assert!(
+        graph_win.app.run_protocol(&ctx),
+        "running through-arc Protocol from Grid should start"
+    );
+    let run_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while graph_win.app.run_outstanding() {
+        assert!(
+            std::time::Instant::now() < run_deadline,
+            "through-arc run from Grid did not finish within 60s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        graph_win.settle();
+    }
+    graph_win.settle();
+    assert!(
+        graph_win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "reloading a run table on Grid must not reopen a user-closed right rail"
+    );
+    assert!(
+        graph_win.app.rail_is_collapsed(LEDGER_RAIL),
+        "reloading a run table on Grid must not reopen a user-closed Run log"
+    );
+
+    // Click authored dashboard `overview` in spine: opens full-width and keeps Run log collapsed.
+    let overview_row = graph_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "overview")
+        .cloned()
+        .expect("overview row in spine");
+    graph_win.click(overview_row.rect.center());
+    graph_win.settle();
+    assert!(
+        matches!(graph_win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "clicking overview from spine should open dashboard, got {:?}",
+        graph_win.app.canvas_holds()
+    );
+    assert!(
+        !graph_win.app.split_is_open(),
+        "opening an authored dashboard from the spine should default to full width"
+    );
+    assert!(
+        graph_win.app.rail_is_collapsed(LEDGER_RAIL),
+        "switching to an authored dashboard must not auto-reopen user-closed Run log"
+    );
+
+    // Case 4: In a raw single-file Protocol that also has a saved chart (`charts/by_price.yaml`),
+    // opening the saved chart opens full-width, and returning to the generated dashboard restores
+    // the default split beside its rows.
+    let mut raw_win = scenes::data_file();
+    let raw_dir = raw_win
+        .app
+        .own_protocol()
+        .expect("raw data_file own Protocol")
+        .dir
+        .clone();
+    let raw_table_id = raw_win
+        .app
+        .protocol_model()
+        .table()
+        .cloned()
+        .expect("raw table id");
+    let raw_table_label = raw_win
+        .app
+        .protocol_model()
+        .label_of(&raw_table_id)
+        .expect("raw table label")
+        .to_string();
+    std::fs::create_dir_all(raw_dir.join("charts")).expect("charts dir");
+    std::fs::write(
+        raw_dir.join("charts/by_price.yaml"),
+        format!(
+            "plot:\n  - mark: dot\n    data: {{ from: {raw_table_label} }}\n    x: house_age\n    y: median_income\n"
+        ),
+    )
+    .expect("write saved chart");
+    let ctx = raw_win.ctx.clone();
+    raw_win.app.reload_data_file(&ctx);
+    raw_win.settle();
+    raw_win.expand_spine();
+
+    let saved_chart_row = raw_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "by_price")
+        .cloned()
+        .expect("saved chart row in raw file spine");
+    raw_win.click(saved_chart_row.rect.center());
+    raw_win.settle();
+    assert!(
+        !raw_win.app.split_is_open(),
+        "opening a saved chart from a raw-file Protocol should default to full width"
+    );
+    assert_eq!(raw_win.app.split_partner(), None);
+
+    let generated_row = raw_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "dashboard")
+        .cloned()
+        .expect("generated dashboard row in raw file spine");
+    raw_win.click(generated_row.rect.center());
+    raw_win.settle();
+    assert!(
+        raw_win.app.split_partner().is_some(),
+        "returning from a saved chart to the generated dashboard should restore the default split"
     );
 }

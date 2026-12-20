@@ -426,8 +426,8 @@ fn trust_does_not_lift_the_edition_restriction() {
     );
 }
 
-/// The window opens a trusted Protocol beyond the edition restricted, naming the step, why and
-/// where the full edition is, and offers no Trust.
+/// The window opens a trusted Protocol beyond the edition restricted, naming the step, why, and
+/// Brightfield Studio in plain text with no external URL, and offers no Trust.
 #[test]
 #[cfg_attr(
     not(feature = "managed-edition"),
@@ -451,7 +451,10 @@ fn a_trusted_protocol_beyond_the_edition_opens_restricted_in_the_window() {
     assert_eq!(beyond.step, "clean");
     let said = restricted.said();
     assert!(
-        said.contains("Step clean runs uv, which this edition can't run."),
+        said.contains("Step clean runs uv, which this edition can't run.")
+            && said.contains("Brightfield Studio runs it.")
+            && !said.contains("full edition")
+            && !said.contains(brightfield_shell::edition::full_edition_url()),
         "{said}"
     );
     assert!(!restricted.offers_trust(), "trust would not lift it");
@@ -480,9 +483,10 @@ fn a_trusted_protocol_beyond_the_edition_opens_restricted_in_the_window() {
         raised.iter().any(
             |(title, body)| title == brightfield_shell::window::BEYOND_EDITION_TITLE
                 && body.contains("Step clean runs uv")
-                && body.contains(brightfield_shell::edition::full_edition_url())
+                && body.contains("Brightfield Studio runs it.")
+                && !body.contains(brightfield_shell::edition::full_edition_url())
         ),
-        "the Run names the step and the full edition, not trust: {raised:?}"
+        "the Run names the step and Brightfield Studio without a URL, not trust: {raised:?}"
     );
     assert!(
         !raised
@@ -644,6 +648,7 @@ fn a_trusted_protocol_with_an_unknown_operator_opens_restricted_with_its_spine()
         "{said}"
     );
     assert!(!said.contains("full edition"), "{said}");
+    assert!(!said.contains("Brightfield Studio"), "{said}");
     assert!(!restricted.offers_trust(), "trust would not lift it");
     let mut steps: Vec<String> = app
         .protocol_model()

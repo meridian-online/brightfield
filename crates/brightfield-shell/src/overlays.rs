@@ -148,6 +148,7 @@ const WINDOW_CHART_VERBS: &[&str] = &[
     brightfield_keys::activity::SHOW_CHART,
     brightfield_keys::activity::RELATE,
     brightfield_keys::activity::NEW_CHART,
+    brightfield_keys::activity::STEP_BACK,
     crate::window::QUICK_OPEN,
     crate::window::OPEN_VERB,
     crate::window::NEW_PROTOCOL,
@@ -155,6 +156,7 @@ const WINDOW_CHART_VERBS: &[&str] = &[
     crate::window::UNTRUST_PROTOCOL,
     crate::window::OPEN_PREFERENCES,
     crate::window::OPEN_DOWNLOADED_ASSETS,
+    crate::window::OPEN_CREDENTIALS,
     crate::window::QUIT,
 ];
 
@@ -185,10 +187,15 @@ pub fn is_statement(text: &str) -> bool {
 #[must_use]
 pub fn chart_palette_verbs() -> Vec<&'static str> {
     let operations: Vec<&'static str> = crate::operation_ui::built().map(|ui| ui.verb).collect();
+    let operators: Vec<&'static str> = crate::operator_ui::built()
+        .into_iter()
+        .map(|ui| ui.verb)
+        .collect();
     CHART_PALETTE_VERBS
         .iter()
         .chain(PROTOCOL_CHART_VERBS)
         .chain(&operations)
+        .chain(&operators)
         .chain(&[brightfield_keys::activity::SPLIT_CANVAS])
         .chain(&brightfield_keys::ribbon::RIBBON_VERBS)
         .chain(&crate::share_door::VERBS)
@@ -214,13 +221,23 @@ pub fn protocol_palette_verbs() -> Vec<&'static str> {
 }
 
 /// The stage of the work the palette lists `longname` under: a built
-/// operation's own, else the stage whose ribbon tab lists it. A form joins its
-/// stage when it is built, with no list naming it here.
+/// operation's or operator's own, else the stage whose ribbon tab lists it.
+/// A form or slot joins its stage when it is built, with no list naming it
+/// here.
 #[must_use]
 pub fn stage_of_verb(longname: &str) -> Option<Stage> {
     crate::operation_ui::by_verb(longname)
         .map(|ui| ui.stage)
+        .or_else(|| crate::operator_ui::by_verb(longname).map(|ui| ui.stage))
         .or_else(|| brightfield_keys::ribbon::stage_of(longname))
+}
+
+/// The catalogue long name (`arc::words::of` key) for a built operation or
+/// operator verb.
+fn catalogue_name_of_verb(verb: &str) -> Option<&'static str> {
+    crate::operation_ui::by_verb(verb)
+        .map(|ui| ui.long_name)
+        .or_else(|| crate::operator_ui::by_verb(verb).map(|ui| ui.op_name))
 }
 
 /// The heading of the rows on an empty query that belong to no stage.
@@ -415,7 +432,7 @@ impl PickerDelegate for CommandPalette {
         );
         if let Some(situation) = &self.situation {
             for candidate in &mut eligible {
-                if crate::operation_ui::by_verb(candidate.longname).is_some() {
+                if catalogue_name_of_verb(candidate.longname).is_some() {
                     if let Some(verb) = self.reg.iter().find(|v| v.longname == candidate.longname) {
                         candidate.missing = crate::operation_ui::verb_availability(verb, situation)
                             .missing()
@@ -430,8 +447,7 @@ impl PickerDelegate for CommandPalette {
             self.matches = eligible
                 .into_iter()
                 .map(|mut c| {
-                    if let Some(words) = crate::operation_ui::by_verb(c.longname)
-                        .and_then(|ui| arc::words::of(ui.long_name))
+                    if let Some(words) = catalogue_name_of_verb(c.longname).and_then(arc::words::of)
                     {
                         c.title = Some(words.title.clone());
                         c.detail = Some(words.sentence.clone());
@@ -460,8 +476,7 @@ impl PickerDelegate for CommandPalette {
             self.matches = eligible
                 .into_iter()
                 .filter_map(|mut c| {
-                    if let Some(words) = crate::operation_ui::by_verb(c.longname)
-                        .and_then(|ui| arc::words::of(ui.long_name))
+                    if let Some(words) = catalogue_name_of_verb(c.longname).and_then(arc::words::of)
                     {
                         if let Some(rank) =
                             arc::words::rank(query, &arc::words::Candidate::from(words))

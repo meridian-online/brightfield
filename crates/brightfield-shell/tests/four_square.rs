@@ -72,39 +72,26 @@ fn suggested(win: &scenes::Window) -> [Cell; 4] {
     four_square::suggestions(&source.profiles, &label, &source.data, Some(&source.dir))
 }
 
-/// Move the pointer to `at` and let the frames after it settle.
-fn point(win: &mut scenes::Window, at: egui::Pos2) {
-    win.run(vec![vec![egui::Event::PointerMoved(at)]]);
-    win.settle();
-}
-
-/// Put `column` on `channel`, by the chip on its row in the Outline.
+/// Put `column` on `channel` through the band: a click on the channel's
+/// cell opens its list of columns under the spine, and a click on the
+/// column's row there keeps it.
 ///
-/// The window is made taller first: the Outline lists the housing sample's
-/// columns below the spine, and in the scene's 820-point window the later
-/// rows are drawn under the bottom console and the status band, where the
-/// pointer reaches no row and the row draws no chips.
+/// The window is made taller and the spine opened first, so the list has the
+/// room under the spine to be drawn there rather than as a card over the plot.
 fn put(win: &mut scenes::Window, column: &str, channel: ShelfChannel) {
     win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1200.0));
     win.settle();
     win.expand_spine();
+    let cell = win.app.shelf_drawn().expect("the band drew").cells[channel.index()];
+    win.click(cell.center());
     let row = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Column && r.depth == 1 && r.label == column)
-        .unwrap_or_else(|| panic!("the Outline drew no row for {column}"))
-        .clone();
-    point(win, row.name_rect.center());
-    let chip = win
-        .app
-        .outline_chips()
-        .iter()
-        .find(|c| c.column == column && c.channel == channel)
-        .unwrap_or_else(|| panic!("{column}'s row drew no {channel:?} chip"))
-        .clone();
-    win.click(chip.rect.center());
-    point(win, egui::pos2(1.0, 1.0));
+        .find(|r| r.role == SpineRole::Column && r.label == column)
+        .unwrap_or_else(|| panic!("the list under the spine drew no row for {column}"))
+        .rect;
+    win.click(row.center());
 }
 
 #[test]
@@ -233,15 +220,103 @@ fn picking_the_dashboard_cell_makes_a_draft_dashboard_drawn_as_the_page() {
     );
     let doc = win.app.chart_doc();
     assert!(
-        doc.stacked_tiles().is_some_and(|tiles| tiles > 0),
-        "the dashboard is not drawn as a hero beside its tiles"
-    );
-    assert!(
         doc.composed.plots.len() > 1,
         "the page holds {} plots, not the dashboard's",
         doc.composed.plots.len()
     );
+    // The draft draws its whole page, as the saved dashboard file does when
+    // opened: the hero and its tiles, not the hero alone.
+    assert_eq!(
+        doc.composed_plots(),
+        doc.composed.plots.len(),
+        "the draft composed {} of its {} plots",
+        doc.composed_plots(),
+        doc.composed.plots.len()
+    );
+    let viewport = win.app.chart_viewport().expect("the chart pane drew");
+    let rects = win.app.composed_plot_rects();
+    let tile = rects
+        .iter()
+        .skip(1)
+        .find(|rect| rect.is_positive())
+        .expect("a tile beside the hero was drawn");
+    assert!(
+        viewport.intersects(*tile),
+        "the first tile {tile:?} is outside the pane {viewport:?}"
+    );
     assert!(win.app.title().contains(UNSAVED_MARK));
+}
+
+/// **A dashboard draft keeps its whole page** through a reflow, a Save and
+/// the saved file read back, and a column put on the shelf; a draft closed
+/// without saving puts back the table's generated dashboard, its hero alone.
+#[test]
+fn a_dashboard_draft_keeps_its_whole_page_and_closing_it_puts_back_the_hero_alone() {
+    let mut win = scenes::data_file();
+    show_chart(&mut win);
+    assert_eq!(
+        win.app.chart_doc().composed_plots(),
+        1,
+        "fixture check: the generated dashboard composes its hero alone"
+    );
+    let generated = plot_paths(&win);
+    let table = held(&win);
+    let ctx = win.ctx.clone();
+    assert!(win.app.open_draft(&ctx, &table));
+    win.settle();
+    assert!(win.app.pick_suggestion(&ctx, 3), "the pick was refused");
+    win.settle();
+    let whole = |win: &scenes::Window| {
+        let doc = win.app.chart_doc();
+        (doc.composed_plots(), doc.composed.plots.len())
+    };
+    let (drawn, plots) = whole(&win);
+    assert!(plots > 1 && drawn == plots, "{drawn} of {plots}");
+    let page = plot_paths(&win);
+
+    // A reflow to another window keeps the whole page.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+    win.settle();
+    assert_eq!(
+        whole(&win),
+        (plots, plots),
+        "a reflow composed the hero alone"
+    );
+
+    // Closing the draft place puts the table's dashboard back, hero alone,
+    // without raising a blocking modal.
+    win.press("cmd-w");
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    assert!(
+        win.app.draft().is_none(),
+        "the draft stayed: {}",
+        win.said()
+    );
+    assert_eq!(
+        plot_paths(&win),
+        generated,
+        "the dashboard's page is not back"
+    );
+    assert_eq!(win.app.chart_doc().composed_plots(), 1);
+
+    // A second dashboard draft, edited on the shelf, keeps its whole page.
+    assert!(win.app.open_draft(&ctx, &table));
+    win.settle();
+    assert!(
+        win.app.pick_suggestion(&ctx, 3),
+        "the second pick was refused"
+    );
+    win.settle();
+    assert_eq!(plot_paths(&win), page, "the second draft drew another page");
+    let column = win
+        .app
+        .protocol_model()
+        .source()
+        .and_then(|s| s.profiles.first().map(|p| p.name.clone()))
+        .expect("a column");
+    put(&mut win, &column, ShelfChannel::Colour);
+    let (drawn, plots) = whole(&win);
+    assert_eq!(drawn, plots, "the shelf edit composed {drawn} of {plots}");
 }
 
 #[test]
@@ -385,58 +460,34 @@ fn going_back_to_the_charts_place_puts_the_dashboard_back() {
 }
 
 #[test]
-fn a_picked_draft_asks_before_it_is_left() {
-    use brightfield_shell::overlays::{AskedBefore, CloseAnswer};
+fn a_picked_draft_leaves_without_blocking() {
     let (mut win, table) = drafted();
     let ctx = win.ctx.clone();
     assert!(win.app.pick_suggestion(&ctx, 0));
     win.settle();
     let dashboard = place_at(&mut win, "dashboard");
     win.click(dashboard);
-    assert_eq!(
-        win.app.open_overlay(),
-        Some("close-question"),
-        "{}",
-        win.said()
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    assert!(
+        win.app.draft().is_none(),
+        "switching places did not drop the draft"
     );
-    assert_eq!(
-        win.app.close_question().map(|q| q.before),
-        Some(AskedBefore::MovingNode)
-    );
-    assert_eq!(
-        win.app.canvas_holds(),
-        &CanvasHolds::Draft {
-            table: table.clone()
-        },
-        "the canvas left an edited draft while the question asks"
-    );
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
-    win.settle();
-    assert!(win.app.draft().is_some_and(|d| d.picked), "the draft went");
-    assert_eq!(win.app.open_overlay(), None, "the question asked again");
 
+    assert!(win.app.open_draft(&ctx, &table));
+    win.settle();
+    assert!(win.app.pick_suggestion(&ctx, 0));
+    win.settle();
     win.press("cmd-w");
     assert_eq!(
         win.app.open_overlay(),
-        Some("close-question"),
-        "closing the edited draft's place did not ask"
+        None,
+        "closing an edited draft's place must not raise a blocking modal"
     );
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
-    win.settle();
-    assert!(
-        matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }),
-        "keeping editing left the draft"
-    );
-    assert!(
-        win.app.draft().is_some(),
-        "keeping editing dropped the draft"
-    );
+    assert!(win.app.draft().is_none(), "cmd-w did not drop the draft");
 }
 
 #[test]
-fn an_untouched_draft_over_other_unsaved_work_asks_before_it_is_left() {
+fn an_untouched_draft_over_other_unsaved_work_leaves_without_blocking() {
     let (mut win, _) = drafted();
     win.app
         .chart_doc_mut()
@@ -447,27 +498,16 @@ fn an_untouched_draft_over_other_unsaved_work_asks_before_it_is_left() {
     assert!(win.app.chart_doc().grid_view_unrecorded());
     win.settle();
     win.press("cmd-w");
-    assert_eq!(
-        win.app.open_overlay(),
-        Some("close-question"),
-        "{}",
-        win.said()
-    );
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     assert!(
-        win.app.chart_doc().grid_view_unrecorded(),
-        "closing the draft dropped the grid's order"
-    );
-    assert!(
-        win.app.draft().is_some(),
-        "the draft went before the answer"
+        win.app.draft().is_none(),
+        "cmd-w did not close the draft place"
     );
 }
 
 #[test]
 fn a_landed_run_keeps_the_four_square_over_its_draft() {
     let (mut win, _) = drafted();
-    win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
     let ctx = win.ctx.clone();
     assert!(win.app.run_protocol(&ctx), "the run did not start");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
@@ -480,11 +520,6 @@ fn a_landed_run_keeps_the_four_square_over_its_draft() {
     assert!(
         win.app.chart_doc().tile_columns().is_empty(),
         "the landed run gave the chart draft the table's tiles"
-    );
-    assert_eq!(
-        win.app.drawn_grid_layout(),
-        brightfield_shell::app::GridLayout::Rows,
-        "the draft's grid is drawn as transposed rows"
     );
     assert!(
         win.app.four_square_cells().is_some(),
@@ -726,4 +761,504 @@ fn picking_a_cell_while_previews_compose_leaves_no_stuck_activity() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opening a 12-column CSV, saving a `Filter rows` step (`status = 'returned'`),
+/// running it, and opening `New chart` omits internal `__source_file`,
+/// `__source_part`, and `__source_row` staging columns from the filtered
+/// output snapshot, the Grid, the Columns tab, and the four-square chart
+/// suggestions (`binned-histogram`, `scatter`, and `dashboard`).
+#[test]
+fn saved_filtered_csv_step_omits_internal_lineage_from_grid_and_new_chart_suggestions() {
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::node_rows::{rows_from_run, NodeRows};
+    use brightfield_shell::open_queue::OpenRequest;
+    use brightfield_shell::run::Runner;
+    use brightfield_shell::window::{Boot, MeridianApp};
+    use std::time::{Duration, Instant};
+
+    let expected_columns = [
+        "order_id",
+        "order_date",
+        "customer_id",
+        "region",
+        "category",
+        "product",
+        "status",
+        "quantity",
+        "unit_price",
+        "discount",
+        "shipping_cost",
+        "total_amount",
+    ];
+    let mut csv = format!("{}\n", expected_columns.join(","));
+    // Interleave returned and completed orders so `__source_row` has gaps in
+    // the filtered table (which would otherwise defeat `numbers_the_rows`).
+    let rows = [
+        (
+            1001,
+            "2026-01-03",
+            501,
+            "North",
+            "Apparel",
+            "Jacket",
+            "completed",
+            1,
+            120.0,
+            0.0,
+            8.5,
+            128.5,
+        ),
+        (
+            1002,
+            "2026-01-04",
+            502,
+            "South",
+            "Home",
+            "Lamp",
+            "returned",
+            2,
+            45.0,
+            5.0,
+            6.0,
+            91.0,
+        ),
+        (
+            1003,
+            "2026-01-05",
+            503,
+            "East",
+            "Tech",
+            "Mouse",
+            "completed",
+            3,
+            25.0,
+            0.0,
+            4.0,
+            79.0,
+        ),
+        (
+            1004,
+            "2026-01-06",
+            504,
+            "West",
+            "Apparel",
+            "Boots",
+            "returned",
+            1,
+            160.0,
+            10.0,
+            9.0,
+            159.0,
+        ),
+        (
+            1005,
+            "2026-01-07",
+            505,
+            "North",
+            "Tech",
+            "Keyboard",
+            "completed",
+            2,
+            85.0,
+            5.0,
+            5.0,
+            170.0,
+        ),
+        (
+            1006,
+            "2026-01-08",
+            506,
+            "South",
+            "Home",
+            "Kettle",
+            "returned",
+            4,
+            38.0,
+            4.0,
+            7.5,
+            155.5,
+        ),
+        (
+            1007,
+            "2026-01-09",
+            507,
+            "East",
+            "Apparel",
+            "Scarf",
+            "completed",
+            5,
+            18.0,
+            0.0,
+            3.5,
+            93.5,
+        ),
+        (
+            1008,
+            "2026-01-10",
+            508,
+            "West",
+            "Tech",
+            "Webcam",
+            "returned",
+            2,
+            92.0,
+            8.0,
+            6.5,
+            182.5,
+        ),
+        (
+            1009,
+            "2026-01-11",
+            509,
+            "North",
+            "Home",
+            "Mug",
+            "completed",
+            6,
+            14.0,
+            2.0,
+            4.5,
+            86.5,
+        ),
+        (
+            1010,
+            "2026-01-12",
+            510,
+            "South",
+            "Apparel",
+            "Coat",
+            "returned",
+            3,
+            210.0,
+            15.0,
+            12.0,
+            627.0,
+        ),
+        (
+            1011,
+            "2026-01-13",
+            511,
+            "East",
+            "Tech",
+            "Stand",
+            "completed",
+            1,
+            55.0,
+            0.0,
+            5.5,
+            60.5,
+        ),
+        (
+            1012,
+            "2026-01-14",
+            512,
+            "West",
+            "Home",
+            "Blanket",
+            "returned",
+            5,
+            64.0,
+            6.0,
+            9.5,
+            323.5,
+        ),
+    ];
+    for (id, date, cust, region, cat, prod, status, qty, price, disc, ship, total) in rows {
+        csv.push_str(&format!(
+            "{id},{date},{cust},{region},{cat},{prod},{status},{qty},{price},{disc},{ship},{total}\n"
+        ));
+    }
+
+    let root = scenes::scratch();
+    let input_dir = root
+        .join("input")
+        .join(format!("ecommerce-orders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&input_dir);
+    std::fs::create_dir_all(&input_dir).expect("create input dir");
+    let csv_path = input_dir.join("ecommerce_orders.csv");
+    std::fs::write(&csv_path, csv).expect("write ecommerce_orders.csv");
+
+    let app = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))));
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+
+    fn step_until(
+        harness: &mut egui_kittest::Harness<'_, MeridianApp>,
+        timeout: Duration,
+        mut done: impl FnMut(&MeridianApp) -> bool,
+        what: &str,
+    ) {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            harness.step();
+            if done(harness.state()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    // 1. Open the 12-column CSV through the real own-files Protocol flow.
+    harness
+        .state_mut()
+        .open_queue()
+        .push(OpenRequest::Path(csv_path.clone()));
+    step_until(
+        &mut harness,
+        Duration::from_secs(30),
+        |app| app.own_protocol().is_some() && !app.work_outstanding(),
+        "ecommerce_orders.csv to open as an own-files Protocol",
+    );
+    let protocol_dir = harness
+        .state()
+        .own_protocol()
+        .expect("own-files protocol")
+        .dir
+        .clone();
+
+    // 2. Apply `Filter rows` (`status = 'returned'`) and save (`Cmd+S`).
+    harness
+        .state_mut()
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("status = 'returned'".to_owned()),
+            order: None,
+        });
+    harness.step();
+    let ctx = harness.ctx.clone();
+    let saved = harness
+        .state_mut()
+        .save_protocol(&ctx)
+        .expect("save_protocol returned None");
+    assert!(saved.is_ok(), "saving filtered step failed: {saved:?}");
+    harness.step();
+
+    let filtered_label = "ecommerce_orders_filtered_by_status";
+    let filtered_node = harness
+        .state()
+        .protocol_model()
+        .node_of_step_table(filtered_label)
+        .cloned()
+        .expect("saved filtered step node exists on the spine");
+
+    // 3. Move to the filtered step's Grid (triggering the preview run that
+    //    materialises `ecommerce_orders_filtered_by_status` in DuckDB) and
+    //    verify both the Grid header band and the Columns tab unconditionally
+    //    before opening `New chart`.
+    assert!(
+        !harness.state_mut().move_to_node(
+            &ctx,
+            &filtered_node,
+            brightfield_shell::node_activity::NodeActivity::Grid,
+        ) || harness.state().protocol_model().table() == Some(&filtered_node),
+        "move_to_node should start preview run or immediately hold the filtered step"
+    );
+    step_until(
+        &mut harness,
+        Duration::from_secs(30),
+        |app| {
+            app.protocol_model().table() == Some(&filtered_node)
+                && !app.run_in_progress()
+                && !app.work_outstanding()
+        },
+        "preview run to materialise and move to ecommerce_orders_filtered_by_status",
+    );
+    // Open the right rail on the Columns tab so `column_explorer_drawn` is
+    // guaranteed to draw over the filtered step's Grid.
+    harness
+        .state_mut()
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Columns);
+    harness.step();
+    harness.step();
+
+    // 4. Grid and Columns tab assertions: only the 12 business columns appear.
+    let band_cols: Vec<String> = harness
+        .state()
+        .chart_doc()
+        .grid_band_facts()
+        .columns()
+        .map(|f| f.column.clone())
+        .collect();
+    assert_eq!(
+        band_cols, expected_columns,
+        "filtered step grid header band must show only the 12 business columns"
+    );
+    let explorer = harness
+        .state()
+        .column_explorer_drawn()
+        .expect("Columns tab must draw over the filtered step grid");
+    let explorer_cols: Vec<&str> = explorer.rows.iter().map(|r| r.column.as_str()).collect();
+    assert_eq!(
+        explorer_cols, expected_columns,
+        "Columns tab must list only the 12 business columns in order"
+    );
+
+    // 5. Open `View -> New chart` over the filtered step and wait for the
+    //    four-square cards to finish composing.
+    harness.state_mut().open_queue().ask_verb("new-chart");
+    step_until(
+        &mut harness,
+        Duration::from_secs(30),
+        |app| app.four_square_cells().is_some() && !app.four_square_pending(),
+        "New chart four-square to open and finish composing",
+    );
+
+    // 6. Engine integration assertion: `rows_from_run` omits `__source_*` from
+    //    the filtered output Parquet snapshot and keeps the 12 CSV columns in order.
+    let snap_dir = tempfile::tempdir().expect("snapshot temp dir");
+    let snap = rows_from_run(
+        &protocol_dir,
+        &[filtered_label.to_owned()],
+        snap_dir.path(),
+        false,
+    )
+    .expect("rows_from_run succeeds");
+    let NodeRows::Ready { tables, .. } = snap else {
+        panic!("expected Ready snapshot for {filtered_label}, got {snap:?}");
+    };
+    let parquet_path = &tables[0].1;
+    let conn = duckdb::Connection::open_in_memory().expect("duckdb opens");
+    let describe_sql = format!(
+        "DESCRIBE SELECT * FROM read_parquet('{}')",
+        parquet_path.to_string_lossy().replace('\'', "''")
+    );
+    let mut stmt = conn.prepare(&describe_sql).expect("describe prepares");
+    let output_cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("describe runs")
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        output_cols, expected_columns,
+        "filtered output snapshot leaked internal staging columns or altered column order"
+    );
+
+    // 7. Four-square suggestion assertions: binned-histogram, scatter, and
+    //    dashboard cards omit `__source_file`, `__source_part`, and `__source_row`.
+    let specs = harness
+        .state()
+        .four_square_specs()
+        .expect("four-square specs available");
+    assert!(
+        specs[0].is_some() && specs[1].is_some() && specs[3].is_some(),
+        "expected binned-histogram, scatter, and dashboard specs: {specs:?}"
+    );
+    for (i, spec_opt) in specs.iter().enumerate() {
+        if let Some(spec) = spec_opt {
+            for lineage in brightfield_ossie::LINEAGE {
+                assert!(
+                    !spec.contains(lineage),
+                    "four-square card {i} plotted internal lineage column {lineage}:\n{spec}"
+                );
+            }
+        }
+    }
+
+    // 8. A previously saved chart that explicitly references `__source_row` on
+    //    the filtered step still composes when opened, while the Grid stays
+    //    free of `__source_*` columns.
+    let charts_dir = protocol_dir.join("charts");
+    std::fs::create_dir_all(&charts_dir).expect("create charts dir");
+    let lineage_chart_path = charts_dir.join("by_source_row.yaml");
+    std::fs::write(
+        &lineage_chart_path,
+        format!(
+            "plot:\n  - mark: dot\n    data:\n      from: {filtered_label}\n    x: __source_row\n    y: total_amount\n"
+        ),
+    )
+    .expect("write lineage chart");
+
+    let reopened = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))));
+    let mut reopen_harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), reopened);
+    reopen_harness
+        .state_mut()
+        .open_queue()
+        .push(OpenRequest::Path(protocol_dir.clone()));
+    step_until(
+        &mut reopen_harness,
+        Duration::from_secs(30),
+        |app| {
+            app.protocol_model()
+                .node_of_step_table(filtered_label)
+                .is_some()
+                && !app.work_outstanding()
+        },
+        "reopened protocol to finish loading",
+    );
+    let chart_node = reopen_harness
+        .state()
+        .protocol_model()
+        .charts_reading(
+            reopen_harness
+                .state()
+                .protocol_model()
+                .node_of_step_table(filtered_label)
+                .expect("filtered node in reopened protocol"),
+        )
+        .into_iter()
+        .find(|id| {
+            reopen_harness
+                .state()
+                .protocol_model()
+                .label_of(id)
+                .is_some_and(|l| l == "by_source_row")
+        })
+        .expect("saved by_source_row chart node exists after reopen");
+    let reopen_filtered = reopen_harness
+        .state()
+        .protocol_model()
+        .node_of_step_table(filtered_label)
+        .cloned()
+        .expect("filtered node exists");
+    let reopen_ctx = reopen_harness.ctx.clone();
+    // Open the saved chart referencing `__source_row` through the spine/activity path.
+    reopen_harness.state_mut().move_to_node(
+        &reopen_ctx,
+        &reopen_filtered,
+        brightfield_shell::node_activity::NodeActivity::Grid,
+    );
+    step_until(
+        &mut reopen_harness,
+        Duration::from_secs(30),
+        |app| app.protocol_model().table() == Some(&reopen_filtered) && !app.work_outstanding(),
+        "reopened window to hold filtered step",
+    );
+    reopen_harness
+        .state_mut()
+        .open_queue()
+        .ask_verb("show-chart");
+    reopen_harness.step();
+    reopen_harness.step();
+    assert_eq!(
+        reopen_harness.state().canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_node,
+            table: reopen_filtered,
+        },
+        "saved chart referencing __source_row must open and compose cleanly"
+    );
+    assert!(
+        !reopen_harness.state().chart_doc().composed.plots.is_empty(),
+        "saved chart referencing __source_row must compose a plot"
+    );
+    let reopened_band_cols: Vec<String> = reopen_harness
+        .state()
+        .chart_doc()
+        .grid_band_facts()
+        .columns()
+        .map(|f| f.column.clone())
+        .collect();
+    assert_eq!(
+        reopened_band_cols, expected_columns,
+        "companion grid beside a lineage-referencing chart must still omit __source_* columns"
+    );
+
+    let _ = std::fs::remove_dir_all(&input_dir);
 }

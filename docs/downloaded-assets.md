@@ -14,7 +14,7 @@ The threshold between asking and not asking is arc's: 100 MB of download by defa
 
 ## A Run waits for its packs
 
-A Run, from the title band, a key, the palette or the missing-pack banner, goes through `MeridianApp::gate_run` (`crates/brightfield-shell/src/window/asset_gate.rs`) before the run starts:
+A Run, from the title band, a key, the palette or the missing-pack banner, goes through `MeridianApp::gate_run` (`crates/brightfield-shell/src/window/secret_gate.rs`), which first asks for any secrets its steps read (`docs/secrets.md`), then through the pack gate (`crates/brightfield-shell/src/window/asset_gate.rs`) before the run starts:
 
 1. **A Protocol with no operator step runs at once.** Only an operator step can declare a pack, so a Protocol of SQL, command and check steps starts no preflight, and its run starts as it always has.
 2. **Otherwise the preflight runs on a worker.** Every pack installed: the run starts. A preflight that fails hands the run to arc anyway, which says what is wrong in its own words.
@@ -28,7 +28,7 @@ While a held run checks or downloads, Run reads as under way and a second press 
 
 When the window shows a Protocol with an operator step, it runs the same preflight on a worker (`check_assets_on_open`). It checks again when the window shows another folder or the manifest's modification time or length changes. If a large pack is missing, a calm banner inline at the top of the canvas says `Needs <pack> (<size>)` and offers Download & run, which is a Run and so asks with the sheet. Nothing is raised and nothing is downloaded on open. A missing small pack shows no banner, since a Run downloads it without asking. The banner hides while a download for that Protocol is under way, and comes back if the download is cancelled or fails before the large packs are in. A restricted Protocol is not checked: it runs nothing until it is trusted.
 
-The folder checked is the one the window shows, including a hand-written Protocol opened with no table held. The window cannot run that Protocol, but the banner can still say what it needs. The banner draws inline at the top of the canvas (below the ribbon and clear of the rails), where the restricted banner draws when a Protocol is restricted; the two never show together since a restricted Protocol's packs are not checked. Its Download & run is offered on the terms Run is, greyed with Run's sentence wherever Run cannot act.
+The folder checked is the one the window shows, including a hand-written Protocol opened with no table held. The window cannot run that Protocol, but the banner can still say what it needs. The banner draws inline at the top of the canvas (below the ribbon and clear of the rails), where the restricted banner draws when a Protocol is restricted; the two never show together since a restricted Protocol's packs are not checked. Its Download & run is offered on the terms Run is, greyed with Run's sentence wherever Run cannot act. When the Protocol also misses a secret, the same band names both and offers Configure & run instead (`docs/secrets.md`).
 
 ## The Downloaded assets sheet
 

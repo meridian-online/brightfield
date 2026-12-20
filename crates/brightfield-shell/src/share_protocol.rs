@@ -109,13 +109,16 @@ pub struct SourceEntry {
     pub fate: Fate,
 }
 
-/// One dotenv file declared by the Protocol's manifest.
+/// One credential item declared by the Protocol's manifest: a dotenv file or a logical secret
+/// environment-variable name whose value stays in local Keychain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Credential {
     /// Inside the Protocol's folder: stays on this Mac and is never written into the archive.
     Stays(String),
     /// Named by an absolute path or pointing outside the folder: the opener would refuse it.
     Refused(String),
+    /// Declared secret env-var name in `arcform.yaml`: names travel while values stay in Keychain.
+    KeychainDeclared { env_var: String },
 }
 
 /// The shareability plan for a Protocol folder.
@@ -125,7 +128,7 @@ pub struct SharePlan {
     pub name: String,
     /// Every source the Protocol reads, deduplicated.
     pub sources: Vec<SourceEntry>,
-    /// Every dotenv file declared in `arcform.yaml`.
+    /// Every dotenv file and declared secret environment variable in `arcform.yaml`.
     pub credentials: Vec<Credential>,
     /// The size in bytes of the panels' tables written as Parquet from the last run's database.
     pub results_bytes: u64,
@@ -151,7 +154,7 @@ impl SharePlan {
         }
         if let Some(dotenv) = self.credentials.iter().find_map(|c| match c {
             Credential::Refused(path) => Some(path),
-            Credential::Stays(_) => None,
+            Credential::Stays(_) | Credential::KeychainDeclared { .. } => None,
         }) {
             return Some(format!("{dotenv} is outside the Protocol's folder."));
         }
@@ -448,7 +451,10 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     let manifest = arc::spec::Manifest::load(&canonical_dir).map_err(|e| e.to_string())?;
 
-    let credentials = classify_credentials(&canonical_dir, &manifest.dotenv);
+    let mut credentials = classify_credentials(&canonical_dir, &manifest.dotenv);
+    for env_var in collect_declared_secret_vars(&manifest) {
+        credentials.push(Credential::KeychainDeclared { env_var });
+    }
     let mut builder = PlanBuilder::new();
     let mut produced = Produced::new();
 
@@ -2016,6 +2022,51 @@ fn classify_credentials(canonical_dir: &Path, dotenvs: &[String]) -> Vec<Credent
             out.push(Credential::Refused(dotenv.clone()));
         } else {
             out.push(Credential::Stays(dotenv.clone()));
+        }
+    }
+    out
+}
+
+/// Collect declared secret environment-variable names from `manifest` for the Share dialog notice.
+///
+/// Uses `arc::spec::required_secrets` when every operator step resolves cleanly; if
+/// `arc::spec::required_secrets` returns an error on a manifest, falls back to top-level
+/// `secrets:`, step/hook `secrets:`, and `connections` declarations
+/// (`collect_declared_secret_vars_falls_back_when_operator_discovery_errors`).
+fn collect_declared_secret_vars(manifest: &arc::spec::Manifest) -> Vec<String> {
+    if let Ok(declared) = arc::spec::required_secrets(manifest) {
+        return declared.into_iter().map(|s| s.env_var).collect();
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |var: &str| {
+        if seen.insert(var.to_string()) {
+            out.push(var.to_string());
+        }
+    };
+    for service in manifest.secrets.values() {
+        for var in service.env.values() {
+            push(var);
+        }
+    }
+    let all_steps = manifest
+        .steps
+        .iter()
+        .chain(&manifest.hooks.on_init)
+        .chain(&manifest.hooks.on_success)
+        .chain(&manifest.hooks.on_failure)
+        .chain(&manifest.hooks.on_exit);
+    for step in all_steps {
+        if step_sql_file(step).is_some() {
+            continue;
+        }
+        for var in &step.secrets {
+            push(var);
+        }
+    }
+    for conn in manifest.connections.values() {
+        for var in conn.credentials.values() {
+            push(var);
         }
     }
     out
@@ -5064,5 +5115,36 @@ mod tests {
             archive_top_name("", Path::new("/tmp/Ventes été 2026")),
             "Ventes été 2026"
         );
+    }
+
+    #[test]
+    fn collect_declared_secret_vars_falls_back_when_operator_discovery_errors() {
+        let manifest: arc::spec::Manifest = serde_yaml::from_str(
+            "\
+name: future_op
+engine: duckdb
+secrets:
+  api:
+    type: bearer
+    env:
+      token: FUTURE_TOKEN
+steps:
+  - name: mystery
+    op: future_custom_op@99
+    with:
+      out: build/out.parquet
+  - name: notify_step
+    command: echo ok
+    secrets:
+      - HOOK_TOKEN
+",
+        )
+        .expect("deserialise manifest");
+        assert!(
+            arc::spec::required_secrets(&manifest).is_err(),
+            "test must exercise the fallback when required_secrets returns Err"
+        );
+        let vars = collect_declared_secret_vars(&manifest);
+        assert_eq!(vars, vec!["FUTURE_TOKEN", "HOOK_TOKEN"]);
     }
 }

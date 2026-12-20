@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use brightfield_workbench::arrangement::RegionId;
 use brightfield_workbench::workspace::{tabs_holding, tile_of};
-use brightfield_workbench::{arrangement, chrome, PaneKey, Request, Subject, Verb};
+use brightfield_workbench::{arrangement, chrome, PaneKey, Request, Verb};
 use egui::containers::{CentralPanel, Panel};
 use egui_tiles::{Container, Tile};
 use meridian_design::semantic;
@@ -23,29 +23,24 @@ use crate::protocol::{
 };
 
 use super::canvas_panes::{
-    advance_pane_scroll, canvas_head, drag_canvas_split, draw_canvas_chart_pane,
-    draw_canvas_pane_group, draw_canvas_standalone_split, draw_chart_pane, draw_empty_canvas,
-    draw_protocol_pane, empty_canvas_words, pane_header_of, with_canvas_banner, CanvasGroup,
-    CanvasHeader, PaneChromeContext, PaneContext,
-};
-use super::columns_pane::{
-    build_charts_placements, columns_pane_profiles, draw_charts_columns_pane,
-    draw_list_columns_pane, draw_preview_columns_pane, draw_transposed_pane_group,
-    list_rehomed_and_placements, transposed_row_count, wide_hero_placements_for, ColumnsPlace,
-    PreparedList, TransposedRows,
+    canvas_head, drag_canvas_split, draw_canvas_chart_pane, draw_canvas_pane_group,
+    draw_canvas_standalone_split, draw_chart_pane, draw_empty_canvas, draw_protocol_pane,
+    empty_canvas_words, with_canvas_banner, CanvasGroup, CanvasHeader, PaneChromeContext,
+    PaneContext, StandaloneSplit,
 };
 use super::grid_pane::{
-    draw_grid_header_switches, draw_sample_band, draw_unheld_pane, grid_pane_body,
-    grid_trailing_reserve, grid_trailing_room, UnheldGrid, UnheldNode,
+    draw_sample_band, draw_unheld_pane, hero_placements_for, HeaderButtons, HeaderButtonsDrawn,
+    NewChartHeaderControl, QuarantineBadgeDrawn, QuarantineHeaderControl, StepBackHeaderControl,
+    UnheldGrid, UnheldNode,
 };
 use super::{
     band_extent, canvas_occupants, canvas_pane_rects, display_name, door_empty_navigator,
     draw_canvas_grid_pane, draw_inspector_sections, draw_model_navigator_rail, draw_model_pane,
-    is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id, preview_run,
-    rail_collapse, rail_collapsed, rail_default, rail_min, region_panes, request_paths,
-    ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPane, CanvasPanes, GridChoices, GridContent,
-    GridPaneFrame, GridViewState, InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp,
-    Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, TitleActivity, TopBar, EXPORT_REPORT_PDF,
+    explorer_rail, is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id,
+    preview_run, rail_collapse, rail_collapsed, rail_default, rail_min, region_panes,
+    request_paths, ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPanes, GridContent, GridPaneFrame,
+    InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp, Move, Overlay,
+    ProtocolOpenTelemetry, RibbonRowDrawn, RightRailTab, TitleActivity, TopBar, EXPORT_REPORT_PDF,
     HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
 };
 
@@ -250,6 +245,10 @@ impl MeridianApp {
         if self.open_queue.take_downloaded_assets() {
             self.open_downloaded_assets(&ctx);
         }
+        // The app menu's Credentials…, below Downloaded Assets….
+        if self.open_queue.take_credentials() {
+            self.open_credentials(&ctx);
+        }
         self.raise_default_app_question();
         self.poll_default_app();
         // Before anything is laid out: a fetch that finished since the last
@@ -266,6 +265,10 @@ impl MeridianApp {
         self.poll_asset_runs(&ctx);
         self.poll_downloaded_assets(&ctx);
         self.check_assets_on_open(&ctx);
+        // The secrets the Protocol it holds needs and nothing supplies, read in-process for the
+        // canvas banner, and any held run waiting on its secrets check or sheet.
+        self.check_secrets_on_open();
+        self.poll_secret_runs(&ctx);
         // A preview of a node no run reached, for the same reason.
         self.poll_node_preview(&ctx);
         // A close that waited for those runs, now they have landed.
@@ -281,6 +284,9 @@ impl MeridianApp {
         // A count of a kept statement's rows that arrived since the last
         // frame, for the spine row that says it.
         self.poll_typed_counts();
+        // Background Join Profile and diagnostic sub-grid reads, plus Spine
+        // warning marks for committed join steps.
+        self.poll_join_workbench(&ctx);
         // A view the foot band left with nothing unrecorded since the last
         // frame: the window takes on the Protocol the folder holds now.
         if self.charts.doc.take_pending_settled() {
@@ -318,6 +324,7 @@ impl MeridianApp {
         // pane would draw whatever band the last canvas frame asked for.
         self.charts.doc.grid_density = None;
         self.report_view.begin_frame();
+        self.join_workbench.begin_frame();
         // **The hero's axes are targets on a frame that draws the band, so the
         // flag is cleared here, for every canvas branch.** The band is carved
         // by the two pane-group layouts. A frame that draws one picture, a
@@ -384,8 +391,8 @@ impl MeridianApp {
         self.settle_pending_foot_ask(&ctx);
         self.protocol.doc.canvas_holds = self.canvas_holds.clone();
         self.protocol.doc.returns_to = self.graph_reached_from.clone();
-        // The Outline lists the columns of a step's preview while the grid
-        // shows one over a table the window does not hold.
+        // The outline's rows carry the columns of a step's preview while the
+        // grid shows one over a table the window does not hold.
         let previewed = self.previewed_step_columns();
         self.protocol.doc.model.set_previewed_columns(previewed);
         // Sync the hero's out-of-range row counts into an open settings list so
@@ -406,6 +413,11 @@ impl MeridianApp {
         // canvas shows is added once and made current.
         self.sync_places();
         self.protocol.doc.places = self.place_tabs();
+        // New chart's button and the spine's chip read one control a frame.
+        let new_chart_control = self.new_chart_header_control();
+        self.protocol.doc.new_chart_offer = new_chart_control
+            .as_ref()
+            .map(NewChartHeaderControl::tooltip);
         self.protocol.doc.places_drawn.clear();
         let graph_on_canvas = self.graph_on_canvas();
         let canvas_holds = self.canvas_holds.clone();
@@ -417,19 +429,20 @@ impl MeridianApp {
         // per frame for.
         self.protocol.doc.spine_drawn.clear();
         self.protocol.doc.spine_curves.clear();
+        self.protocol.doc.new_chart_chip = None;
         self.protocol.doc.spine_body = None;
         self.protocol.doc.shelf_list_viewport = None;
         self.protocol.doc.shelf_list_needs_card = false;
         self.charts.shelf.opened_this_frame = false;
+        self.charts.shelf.can_add_layer = self.can_add_layer();
         self.protocol.doc.thin_marks.clear();
         self.protocol.doc.rail_graph_nodes.clear();
         self.protocol.doc.rail_graph_rect = None;
+        self.protocol.doc.graph_pending_strip = None;
         self.protocol.doc.spine_width = self.spine_width;
+        self.protocol.doc.pending_steps = self.pending_spine_steps();
         // …and the canvas's record of the chips it drew, for the same reason.
         self.protocol.doc.canvas_chips.clear();
-        // …and the Outline's column verbs, which a frame that draws its list,
-        // or no Outline, does not draw.
-        self.protocol.doc.outline_chips.clear();
         // …and the chart pane's record of its controls and the grid pane's two
         // switches, which a frame with the graph or the front door on the
         // canvas does not draw.
@@ -438,6 +451,21 @@ impl MeridianApp {
         // the graph or the tiles on the canvas does not draw.
         self.pane_header = None;
         self.crumb_link_rect = None;
+        self.quarantine_badge = None;
+        self.header_buttons_drawn = HeaderButtonsDrawn::default();
+
+        // A native folder-grant or Protocols-folder sheet is strictly window-modal: while one is
+        // active, suppress pointer and keyboard input before any hover read, shortcut handler, or
+        // Welcome/workspace widget can act on it. On macOS AppKit also blocks the host window via
+        // `beginSheetModalForWindow:completionHandler:`; gating input here prevents clicks queued
+        // during transitions or synthetic pointer hits from passing through to the view behind it.
+        if self.folder_panel_active() {
+            ctx.input_mut(|i| {
+                i.events.clear();
+                i.pointer = Default::default();
+                i.modifiers = Default::default();
+            });
+        }
 
         // The plot under the pointer, recorded before any key handler can open
         // an overlay over it: what a picture verb is about.
@@ -528,7 +556,9 @@ impl MeridianApp {
         // The node's activities, on the same gate.
         self.activity_keys(&ctx);
         self.new_chart_key(&ctx);
+        self.step_back_key(&ctx);
         self.rename_chart_key(&ctx);
+        self.add_to_dashboard_key(&ctx);
         // The canvas's split, on the same gate.
         self.split_key(&ctx);
         // The console, on the same gate.
@@ -627,10 +657,12 @@ impl MeridianApp {
         }
 
         // Only the document on the canvas rasters. The other one's texture is
-        // not freed — see `sweep`.
+        // not freed — see `sweep`. When the canvas shows Grid alone, the
+        // Column Explorer's mini-map card (if expanded) composes and rasters
+        // `HERO_PLOT` once at mini-card dimensions inside `INSPECTOR_RAIL`.
         if graph_on_canvas {
             self.protocol.doc.present(ctx.pixels_per_point(), mode);
-        } else {
+        } else if canvas_holds.view() != Some(NodeView::Grid) {
             self.charts.doc.present(ctx.pixels_per_point(), mode);
         }
         // The model's diagram rasters into a slot of the chart document's host, as a Protocol's
@@ -650,6 +682,14 @@ impl MeridianApp {
         let plan = arrangement::default_arrangement();
         self.regions.clear();
         self.strips.clear();
+        // The cards the last frame drew say which re-binned pictures are
+        // wanted: start the next, and stop one no card drew.
+        self.follow_explorer_rebins(&ctx);
+        // The explorer's record is this frame's or nothing: a frame that
+        // draws no rail, such as the front door's, names none of its controls.
+        self.explorer.drawn = None;
+        self.explorer.mini_map_drawn = None;
+        self.explorer.said = None;
         // Cleared once per frame rather than per `PaneChrome`: several regions
         // build one each, and clearing on construction meant the last one wiped
         // what the earlier ones recorded.
@@ -804,11 +844,23 @@ impl MeridianApp {
         self.empty_canvas_said = None;
         self.unheld_grid_said = None;
         // While a table's rows are in the grid with the model waiting behind, the navigator rail
-        // still lists the Protocol's spine, held by the model pane, with that table's row marked.
+        // still lists the Protocol's spine, held by the model pane, with the table currently shown
+        // on the canvas marked (including a derived step table moved to after Run).
         self.protocol.doc.spine_override = if self.model_behind_grid() {
+            let canvas_table = match self.canvas_holds() {
+                CanvasHolds::View {
+                    node,
+                    view: NodeView::Grid,
+                } => self.protocol.doc.model.label_of(node).map(str::to_string),
+                _ => None,
+            };
             self.model.as_mut().and_then(|model| {
-                let selected_table = model.grid_table.clone()?;
+                let grid_table = model.grid_table.clone()?;
                 let held = model.spine();
+                let selected_table = canvas_table
+                    .as_deref()
+                    .and_then(|label| held.tables.find_table(label))
+                    .map_or(grid_table, str::to_string);
                 Some(Box::new(crate::protocol::SpineOverride {
                     spine: held.spine.clone(),
                     caption: held.caption.clone(),
@@ -846,14 +898,15 @@ impl MeridianApp {
         // title band and ribbon and clear of the navigator and inspector rails.
         let canvas_restricted = (!door).then(|| self.restricted.clone()).flatten();
         let canvas_missing_packs = if !door && canvas_restricted.is_none() {
-            self.missing_packs_shown().map(|packs| {
-                let refused = match self.availability_of(RUN_PROTOCOL) {
-                    Some(brightfield_keys::Availability::Missing(reason)) => {
-                        Some(reason.to_string())
-                    }
-                    _ => None,
-                };
-                (packs.to_vec(), refused)
+            let packs = self.missing_packs_shown().map(<[_]>::to_vec);
+            let secrets = self.missing_secrets_shown().map(<[_]>::to_vec);
+            (packs.is_some() || secrets.is_some()).then(|| {
+                let refused = self.banner_run_refused(secrets.is_some());
+                (
+                    packs.unwrap_or_default(),
+                    secrets.unwrap_or_default(),
+                    refused,
+                )
             })
         } else {
             None
@@ -962,7 +1015,7 @@ impl MeridianApp {
                 self.front_door_ui(ui, &mut requests);
             });
             self.regions.push((canvas.id, drawn.response.rect));
-        } else if let Some(model) = self.model.as_mut().filter(|m| m.shown()) {
+        } else if self.model.as_ref().is_some_and(super::ModelDoc::shown) {
             // The model pane takes the canvas region, with the navigator rail beside it listing
             // the Protocol's spine; the ledger and inspector rails are not drawn, since both
             // documents are empty and they would show only their empty states. No stale door
@@ -976,12 +1029,32 @@ impl MeridianApp {
             self.door_help = None;
             self.door_open_file = None;
             self.door_new_protocol = None;
+            self.door_telemetry_rects = None;
+            let show_model_join_wb = self.sync_model_join_workbench(&ctx);
+            let (model_join_left_cols, model_join_right_cols) = if show_model_join_wb {
+                self.join_workbench
+                    .state
+                    .as_ref()
+                    .map(|s| {
+                        (
+                            s.left_table.clone(),
+                            s.right_table.clone(),
+                            s.clauses.clone(),
+                        )
+                    })
+                    .map(|(l, r, c)| self.join_workbench_table_columns(&l, &r, &c))
+                    .unwrap_or_default()
+            } else {
+                (Vec::new(), Vec::new())
+            };
             // ---- the navigator rail beside the pane: the Protocol's spine, with the model's
             // step marked as the one the canvas shows. It is drawn before the canvas, under the
             // ids and sizes the dock's navigator takes, so the rail keeps its width and its
             // collapsed state from one arrangement to the other.
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
             let spine_width = self.spine_width;
+            let model = self.model.as_mut().expect("checked shown above");
+            model.doc.suppress_join_inspector = true;
             let (rail_strip, rail_rect, rail_clicked) = draw_model_navigator_rail(
                 ui,
                 navigator,
@@ -999,6 +1072,9 @@ impl MeridianApp {
             }
             self.regions.push((navigator.id, rail_rect));
 
+            let mut model_join_actions = Vec::new();
+            let mut model_drop_choice = None;
+            let join_wb = &mut self.join_workbench;
             let drawn = CentralPanel::default()
                 .frame(chrome::region_frame(canvas.frame, ui, mode))
                 .show(ui, |ui| {
@@ -1008,7 +1084,85 @@ impl MeridianApp {
                         canvas_missing_packs.as_ref(),
                         &mut restricted_result,
                         &mut missing_packs_action,
-                        |ui| draw_model_pane(ui, model, mode, &mut requests),
+                        |ui| {
+                            if show_model_join_wb {
+                                let full = ui.max_rect();
+                                let base_h = join_wb.state.as_ref().map_or(0.0, |s| {
+                                    if s.expanded {
+                                        s.height.clamp(
+                                            crate::join_profile_ui::MIN_WORKBENCH_HEIGHT,
+                                            crate::join_profile_ui::MAX_WORKBENCH_HEIGHT,
+                                        )
+                                    } else {
+                                        crate::join_profile_ui::COLLAPSED_STRIP_HEIGHT
+                                    }
+                                });
+                                let extra_h = if join_wb.pending_drop_confirm.is_some() {
+                                    40.0
+                                } else {
+                                    0.0
+                                };
+                                let wb_h = (base_h + extra_h).min(
+                                    (full.height() * 0.55)
+                                        .max(crate::join_profile_ui::COLLAPSED_STRIP_HEIGHT),
+                                );
+                                let split_y = (full.max.y - wb_h).max(full.min.y + 80.0);
+                                let top_rect = egui::Rect::from_min_max(
+                                    full.min,
+                                    egui::pos2(full.max.x, split_y),
+                                );
+                                let bottom_rect = egui::Rect::from_min_max(
+                                    egui::pos2(full.min.x, split_y),
+                                    full.max,
+                                );
+                                let mut top_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(top_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                );
+                                top_ui.shrink_clip_rect(top_rect);
+                                draw_model_pane(&mut top_ui, model, mode, &mut requests);
+
+                                let mut bottom_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(bottom_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                );
+                                bottom_ui.shrink_clip_rect(bottom_rect);
+                                if let Some(confirm) = join_wb.pending_drop_confirm.as_ref() {
+                                    model_drop_choice =
+                                        super::join_workbench::draw_drop_confirm_bar(
+                                            &mut bottom_ui,
+                                            confirm,
+                                            mode,
+                                        );
+                                }
+                                if let (Some(state), Some(mode_ctx)) =
+                                    (join_wb.state.as_mut(), join_wb.mode.as_ref())
+                                {
+                                    let (actions, wb_drawn) = if state.expanded {
+                                        crate::join_profile_ui::draw_workbench(
+                                            &mut bottom_ui,
+                                            state,
+                                            mode_ctx,
+                                            &model_join_left_cols,
+                                            &model_join_right_cols,
+                                            mode,
+                                        )
+                                    } else {
+                                        crate::join_profile_ui::draw_collapsed_strip(
+                                            &mut bottom_ui,
+                                            state,
+                                            mode,
+                                        )
+                                    };
+                                    model_join_actions = actions;
+                                    join_wb.drawn = Some(wb_drawn);
+                                }
+                            } else {
+                                draw_model_pane(ui, model, mode, &mut requests);
+                            }
+                        },
                     );
                 });
             self.regions.push((canvas.id, drawn.response.rect));
@@ -1016,6 +1170,9 @@ impl MeridianApp {
             model_table_clicked = rail_clicked;
             if let Some(id) = rail_collapse_toggled {
                 self.toggle_rail_collapsed(id);
+            }
+            if !model_join_actions.is_empty() || model_drop_choice.is_some() {
+                self.apply_model_join_actions(&ctx, model_join_actions, model_drop_choice);
             }
         } else if let Some(name) = self.empty_protocol.as_ref().map(|p| display_name(&p.dir)) {
             // A Protocol with no sources, across the canvas region in place of the dock, with no
@@ -1028,6 +1185,7 @@ impl MeridianApp {
             self.door_help = None;
             self.door_open_file = None;
             self.door_new_protocol = None;
+            self.door_telemetry_rects = None;
             let said = empty_canvas_words(&name);
             let mut add = false;
             let drawn = CentralPanel::default()
@@ -1051,6 +1209,7 @@ impl MeridianApp {
             self.door_help = None;
             self.door_open_file = None;
             self.door_new_protocol = None;
+            self.door_telemetry_rects = None;
 
             // The inspector's own read of "what is selected" — the same value
             // `status_rail_ui` reads for the rail's status lines, computed here
@@ -1074,7 +1233,6 @@ impl MeridianApp {
             let asked = self.charts.inspector_inspected.take_asked();
             let inspected = self.inspected_table(asked);
             self.charts.inspector_inspected.set(inspected);
-            self.follow_grid_condition(ui.ctx());
             let verbs = self.column_verb_commands();
             self.charts.inspector_commands.set(verbs);
             self.close_stale_retype();
@@ -1095,6 +1253,9 @@ impl MeridianApp {
             let projection = self.projection.min(projections.len() - 1);
             let ledger_panel = self.ledger_panel.min(ledger_panes.len() - 1);
 
+            // An ask that has ended puts the rail back here, before the
+            // collapse below is read, so this frame draws the rail as it is.
+            self.sync_operation(ui.ctx());
             // Read before the borrows below take this app apart field by
             // field, so each rail's block has a plain `bool` rather than a
             // second borrow of `self`.
@@ -1108,7 +1269,6 @@ impl MeridianApp {
             self.sync_versions(
                 !ledger_collapsed && ledger_panes[ledger_panel] == crate::versions::VERSIONS,
             );
-            self.sync_operation(ui.ctx());
 
             // Each strip's words are the panes' own `Subject` titles, read
             // before the closures below take their borrows of the documents.
@@ -1134,15 +1294,31 @@ impl MeridianApp {
                 .cloned()
                 .unwrap_or_else(|| NAVIGATOR_DOOR_NAME.to_string());
             let inspector_labels = self.pane_titles(inspector_panes);
+            // The right rail's tab, chosen against what the canvas holds now,
+            // before anything below reads which tab is shown.
+            let tab_seen = self.tab_seen_now();
+            let grid_drawn = tab_seen.grid;
+            self.explorer
+                .follow(tab_seen, self.rail_before_ask.is_some());
+            let rail_tab = self.explorer.tab;
+            // The rows a condition keeps are profiled for the grid's header
+            // band and the Columns tab, so only while one of them is drawn,
+            // by the tab this frame shows.
+            let figures_drawn =
+                grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
+            self.follow_grid_condition(ui.ctx(), figures_drawn);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
             let inspector_sections = {
                 let doc = &self.charts.doc;
                 let selection = crate::inspector::InspectorSelection {
                     operation: doc.operation_in_hand().is_some()
-                        || doc.making().is_some_and(|making| making.form().is_some())
+                        || doc.making().is_some_and(|making| {
+                            making.form().is_some() && making.spec.long_name != "join-tables"
+                        })
                         || doc.making_check().is_some()
-                        || doc.making_by_example().is_some(),
+                        || doc.making_by_example().is_some()
+                        || doc.making_operator().is_some(),
                     column: doc.selected_column().is_some()
                         || self.charts.inspector_inspected.get().is_some(),
                     chart: !doc.is_empty(),
@@ -1153,10 +1329,12 @@ impl MeridianApp {
                 )
             };
             let step_section_open = !inspector_collapsed
+                && rail_tab == RightRailTab::Inspector
                 && inspector_sections
                     .iter()
                     .any(|(section, open)| *section == crate::inspector::Section::Step && *open);
             self.sync_step_values(ui.ctx(), step_section_open);
+            self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
             let mut inspector_toggled = None;
             // What the inspector's own collapsed stub names itself with, read
             // here for the reason `grid_title` below is: before the borrows
@@ -1166,9 +1344,12 @@ impl MeridianApp {
             // `InspectorPane::ui` takes, through `selected_column`, so the
             // stub and the open pane cannot disagree about what is selected.
             let inspector_stub_label = chrome::StubLabel {
-                name: self
-                    .chart_pane_title(PaneKey::new(CONTROLS))
-                    .unwrap_or_else(|| "Inspector".to_string()),
+                name: match rail_tab {
+                    RightRailTab::Columns => explorer_rail::COLUMNS_TAB.to_string(),
+                    RightRailTab::Inspector => self
+                        .chart_pane_title(PaneKey::new(CONTROLS))
+                        .unwrap_or_else(|| "Inspector".to_string()),
+                },
                 selection: self
                     .charts
                     .doc
@@ -1208,6 +1389,7 @@ impl MeridianApp {
                 self.preview_request()
             };
             let has_preview = preview.is_some();
+            let preview_step = preview.as_ref().map(|request| request.step.clone());
             let preview_source = preview.as_ref().and_then(|req| {
                 let source = self.typed_source(None)?;
                 let model = &self.protocol.doc.model;
@@ -1287,6 +1469,7 @@ impl MeridianApp {
                         Some(preview_run::PreviewPane::CannotSample(source)) => {
                             UnheldGrid::Failed(crate::node_preview::not_sampleable(source))
                         }
+                        Some(preview_run::PreviewPane::NeedsSecrets) => UnheldGrid::NeedsSecrets,
                         // A Protocol Brightfield did not make holds a table
                         // only from a run of it, and only once trusted.
                         None if self
@@ -1313,6 +1496,18 @@ impl MeridianApp {
                                     .unwrap_or_default(),
                             )
                         }
+                        None if model.node_step(&node).is_some_and(|step| {
+                            model.is_typed(step)
+                                && self
+                                    .charts
+                                    .doc
+                                    .typed_steps()
+                                    .iter()
+                                    .any(|t| t.name == step && t.operator.is_some())
+                        }) =>
+                        {
+                            UnheldGrid::UnsavedOperator
+                        }
                         None if model.source().is_none() && model.reading().is_some() => {
                             UnheldGrid::NotRun
                         }
@@ -1323,8 +1518,8 @@ impl MeridianApp {
                 });
             self.unheld_grid_said = unheld.as_ref().map(|(_, _, says)| says.body().to_string());
             // The held node's column profiles, which the shelf's settings read.
-            let held_table: Vec<brightfield_engine::ColumnProfile> =
-                node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model).to_vec();
+            let held_table: std::sync::Arc<[brightfield_engine::ColumnProfile]> =
+                node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model).into();
             // The band over the grid or chart of a node whose rows are a
             // sample.
             let sample_note = match &canvas_holds {
@@ -1343,8 +1538,6 @@ impl MeridianApp {
 
             let mut regions = std::mem::take(&mut self.regions);
             let mut strips = std::mem::take(&mut self.strips);
-            let mut dashboard_open_columns = std::mem::take(&mut self.dashboard_open_columns);
-            let mut node_grid_open_columns = std::mem::take(&mut self.node_grid_open_columns);
             let mut canvas_panes = CanvasPanes::default();
             let mut head = CanvasHeader {
                 header: &node_header,
@@ -1370,15 +1563,7 @@ impl MeridianApp {
             });
             let grid_focused = self.split_focus == crate::node_activity::NodeActivity::Grid;
             let mut pane_pressed: Option<crate::node_activity::NodeActivity> = None;
-            let mut canvas_scroll = self.canvas_scroll;
-            let mut side_list_scroll = self.side_list_scroll;
-            let mut side_list_drawn = false;
-            let mut grid_layout = self.grid_layout;
             let mut grid_sort = self.grid_sort;
-            let mut grid_scale = self.grid_scale;
-            // Any document with no tile column draws its grid as a table
-            // whichever layout is chosen (see `drawn_grid_layout`).
-            let drawn_layout = self.drawn_grid_layout();
             let mut canvas_split = self.canvas_split;
             let mut picks = RegionPicks::default();
             // **Whether the canvas draws the grid this frame**: as the node's
@@ -1434,13 +1619,113 @@ impl MeridianApp {
                 .availability_of(EXPORT_REPORT_PDF)
                 .and_then(|avail| avail.missing().map(str::to_owned));
             let mut report_action = crate::report_view::ReportViewAction::None;
-            let (ws, charts, protocol, affordances, tiles, report_view) = (
+            let quarantine_control = self.quarantine_header_control(&canvas_holds, grid_typed);
+            let mut quarantine_drawn: Option<QuarantineBadgeDrawn> = None;
+            let header_buttons = HeaderButtons {
+                new_chart: new_chart_control,
+                step_back: self.step_back_header_control(),
+            };
+            let mut buttons_drawn = HeaderButtonsDrawn::default();
+            // What the rail's Columns tab describes, by the reads the grid's
+            // header band is drawn from, worked out before the rail draws.
+            let (explorer_table, explorer_feed) = self.explorer_feed(
+                ui.ctx(),
+                &explorer_rail::FeedInputs {
+                    graph_on_canvas,
+                    typed: typed.as_deref(),
+                    preview: preview_step
+                        .as_deref()
+                        .map(|step| (step, preview_source.as_ref())),
+                    unheld: unheld
+                        .as_ref()
+                        .map(|(label, _, says)| (says.headline(label), says.body())),
+                    held: &held_table,
+                    draws: !inspector_collapsed && rail_tab == RightRailTab::Columns,
+                },
+            );
+            self.explorer.describe(explorer_table.clone());
+            // Decide before drawing `INSPECTOR_RAIL` whether the canvas will
+            // already draw `HERO_PLOT` (Split or Chart view) so the mini-map
+            // card auto-hides whenever the full hero is visible and `HERO_PLOT`
+            // is composed strictly once per frame.
+            let canvas_shows_hero = !graph_on_canvas
+                && unheld.is_none()
+                && !matches!(canvas_holds, CanvasHolds::Report { .. })
+                && !self.tiles.as_ref().is_some_and(|t| {
+                    matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
+                })
+                && canvas_holds.view() != Some(NodeView::Grid);
+            let expand_opens_split = self.canvas_splits();
+            let can_expand_mini_map = expand_opens_split
+                || matches!(
+                    self.availability_of(brightfield_keys::activity::SHOW_CHART),
+                    Some(brightfield_keys::Availability::Available)
+                );
+            let show_mini_map = !canvas_shows_hero
+                && self.tiles.is_none()
+                && !self.model_behind_grid()
+                && can_expand_mini_map
+                && matches!(explorer_table, explorer_rail::ExplorerTable::Held(_))
+                && matches!(explorer_feed, explorer_rail::ExplorerFeed::Columns { .. })
+                && self.charts.doc.has_auto_hero();
+            let mini_map_state = self.explorer.mini_map;
+            let mini_map_active = show_mini_map
+                && !inspector_collapsed
+                && rail_tab == RightRailTab::Columns
+                && !mini_map_state.collapsed;
+            let rail_labels = [
+                explorer_rail::columns_label(explorer_feed.columns()),
+                inspector_labels
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "Inspector".to_string()),
+            ];
+            let mut explorer_state = std::mem::take(&mut self.explorer.state);
+            let explorer_rebins = std::mem::take(&mut self.explorer.rebins);
+            let explorer_takes_keys = self.overlay.is_none() && !menus_open;
+            explorer_state.sort = grid_sort;
+            let show_grid_join_wb = if !graph_on_canvas
+                && unheld.is_none()
+                && canvas_holds.view() == Some(NodeView::Grid)
+                && grid_unheld.is_none()
+            {
+                self.sync_grid_join_workbench(&ctx)
+            } else {
+                self.reset_join_grid_filters_on_leave();
+                if !graph_on_canvas && unheld.is_none() {
+                    self.auto_collapse_committed_join_for_chart_or_split();
+                }
+                false
+            };
+            let (grid_join_left_cols, grid_join_right_cols) = if show_grid_join_wb {
+                self.join_workbench
+                    .state
+                    .as_ref()
+                    .map(|s| {
+                        (
+                            s.left_table.clone(),
+                            s.right_table.clone(),
+                            s.clauses.clone(),
+                        )
+                    })
+                    .map(|(l, r, c)| self.join_workbench_table_columns(&l, &r, &c))
+                    .unwrap_or_default()
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            let mut grid_join_actions = Vec::new();
+            let mut grid_join_wb_drawn = None;
+            let mut grid_join_tabs_drawn = None;
+            let mut columns_drawn: Option<explorer_rail::ColumnsTabDrawn> = None;
+            let mut quarantine_clicked: Option<brightfield_protocol::graph::AssetId> = None;
+            let (ws, charts, protocol, affordances, tiles, report_view, join_workbench) = (
                 self.layout.workspace_mut(),
                 &mut self.charts,
                 &mut self.protocol,
                 &mut self.affordances,
                 &mut self.tiles,
                 &mut self.report_view,
+                &mut self.join_workbench,
             );
             // A region draws its occupant under its own strip, so the pane's
             // header band is suppressed the same way a tab strip suppresses
@@ -1695,36 +1980,76 @@ impl MeridianApp {
                     // floor.
                     ui.set_min_width(ui.available_width());
                     let (strip, body) = chrome::rail_split(ui.max_rect());
-                    // One pane, so the strip names it and offers no choice.
+                    // Two tabs: the table's columns, and the inspector's
+                    // sections.
+                    let shown = match rail_tab {
+                        RightRailTab::Columns => 0,
+                        RightRailTab::Inspector => 1,
+                    };
                     inspector_strip = Some(chrome::rail_selector(
                         ui,
                         strip,
-                        &pane_labels(&inspector_labels),
-                        0,
+                        &pane_labels(&rail_labels),
+                        shown,
                         Some(collapse),
                         chrome::Trailing::default(),
                         mode,
                     ));
-                    inspector_toggled = draw_inspector_sections(
-                        ui,
-                        body,
-                        &inspector_sections,
-                        InspectorDocs {
-                            protocol: &mut *protocol,
-                            charts: &mut *charts,
-                        },
-                        PaneChromeContext {
-                            pane: PaneContext {
-                                ws,
-                                mode,
-                                focused,
-                                requests: &mut requests,
-                                affordances,
-                            },
-                            headed: &headed,
-                        },
-                    );
+                    match rail_tab {
+                        RightRailTab::Columns => {
+                            let catalogue = charts.doc.catalogue_arc();
+                            let mini_map = show_mini_map.then_some(explorer_rail::MiniMapDraw {
+                                doc: &mut charts.doc,
+                                state: mini_map_state,
+                                expand_opens_split,
+                            });
+                            columns_drawn = Some(explorer_rail::draw_columns_tab(
+                                ui,
+                                body,
+                                explorer_rail::ColumnsTabInputs {
+                                    feed: &explorer_feed,
+                                    catalogue: catalogue.as_deref(),
+                                    state: &mut explorer_state,
+                                    rebins: &explorer_rebins,
+                                    mini_map,
+                                    mode,
+                                    takes_keys: explorer_takes_keys,
+                                },
+                            ));
+                        }
+                        RightRailTab::Inspector => {
+                            inspector_toggled = draw_inspector_sections(
+                                ui,
+                                body,
+                                &inspector_sections,
+                                InspectorDocs {
+                                    protocol: &mut *protocol,
+                                    charts: &mut *charts,
+                                },
+                                PaneChromeContext {
+                                    pane: PaneContext {
+                                        ws,
+                                        mode,
+                                        focused,
+                                        requests: &mut requests,
+                                        affordances,
+                                    },
+                                    headed: &headed,
+                                },
+                            );
+                        }
+                    }
                 });
+            // A sort chosen in the explorer is the grid's sort, saved with the
+            // document, and the canvas below draws by it this frame.
+            if columns_drawn
+                .as_ref()
+                .and_then(|tab| tab.explorer.as_ref())
+                .is_some_and(|explorer| explorer.sort_changed)
+            {
+                grid_sort = explorer_state.sort;
+                ctx.request_repaint();
+            }
             if let Some(strip) = inspector_strip {
                 picks.inspector = strip.picked;
                 if strip.toggled {
@@ -1760,8 +2085,6 @@ impl MeridianApp {
                             // so the band is the only thing naming what is on it.
                             if matches!(canvas_holds, CanvasHolds::Report { .. }) {
                                 charts.doc.grid_density = None;
-                                charts.doc.set_column_tile_height(None);
-                                canvas_scroll = 0.0;
                                 report_action = crate::report_view::draw_report_canvas(
                                     ui,
                                     crate::report_view::ReportCanvasContext {
@@ -1774,15 +2097,13 @@ impl MeridianApp {
                                         mode,
                                     },
                                 );
-                            } else if let Some(tiles) =
-                                tiles.as_mut().filter(|t| t.selected().is_none())
-                            {
+                            } else if let Some(tiles) = tiles.as_mut().filter(|t| {
+                                matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
+                            }) {
                                 // **An arc Protocol's own panels, as tiles**, across
                                 // the whole canvas. Both documents are empty, so no
                                 // grid and no page stands here.
                                 charts.doc.grid_density = None;
-                                charts.doc.set_column_tile_height(None);
-                                canvas_scroll = 0.0;
                                 let area = ui.max_rect();
                                 tile_action = tiles.ui(
                                     ui,
@@ -1796,7 +2117,6 @@ impl MeridianApp {
                                 // standing from a previous frame is what a stale one
                                 // looks like.
                                 charts.doc.grid_density = None;
-                                charts.doc.set_column_tile_height(None);
                                 let (head, body) = chrome::rail_split(ui.max_rect());
                                 canvas_head(ui, head, &canvas_name, graph_counts.as_deref(), mode);
                                 let canvas_item = if protocol.doc.model.show_sheet() {
@@ -1822,8 +2142,6 @@ impl MeridianApp {
                                 );
                             } else if let Some((label, activity, says)) = &unheld {
                                 charts.doc.grid_density = None;
-                                charts.doc.set_column_tile_height(None);
-                                canvas_scroll = 0.0;
                                 let (panes, asked) = draw_unheld_pane(
                                     ui,
                                     ui.max_rect(),
@@ -1839,11 +2157,8 @@ impl MeridianApp {
                                 canvas_panes = panes;
                                 run_in_full |= asked;
                             } else if canvas_holds.view() == Some(NodeView::Grid) {
-                                // **The table's grid, as the canvas.** Either its rows
-                                // or, when toggled to Columns over a table with tiles,
-                                // the stacked column tiles and row summaries filling the
-                                // grid pane cleanly without writing anything into the
-                                // Protocol folder.
+                                // **The table's grid, as the canvas**: its rows under
+                                // the column header band.
                                 let mut body = ui.max_rect();
                                 // Rows of a sampled run say so over the grid, with
                                 // the run that reads the whole of them.
@@ -1858,386 +2173,64 @@ impl MeridianApp {
                                     run_in_full |= draw_sample_band(ui, band, note, mode);
                                     body.min.y = band.max.y;
                                 }
-                                if !previewed
-                                    && drawn_layout.is_columns()
-                                    && !charts.doc.tile_columns().is_empty()
-                                {
-                                    let has_map_hero = charts
-                                        .doc
-                                        .tile_columns()
-                                        .first()
-                                        .is_some_and(|c| c.paired.is_some());
-                                    let skip = usize::from(has_map_hero);
-                                    let mut grid_head = (!grid_typed).then_some(&mut head);
-                                    let reserve_pts =
-                                        grid_trailing_reserve(ui, grid_head.as_deref(), true);
-                                    let grid_subject = Subject::new(
-                                        grid_title.clone(),
-                                        brightfield_workbench::subject::Icon("table"),
-                                        brightfield_keys::BindingContext::Workspace,
-                                    )
-                                    .with_trailing_reserve(reserve_pts);
-                                    let (grid_body, grid_right, grid_size_note) = grid_pane_body(
-                                        ui,
-                                        body,
-                                        grid_subject,
-                                        grid_head.take(),
-                                        &mut requests,
-                                        mode,
-                                    );
-                                    let hero_w = f32::from(
-                                        u16::try_from(crate::dashboard::HERO_WIDTH)
-                                            .unwrap_or(u16::MAX),
-                                    );
-                                    let gutter = f32::from(
-                                        u16::try_from(crate::dashboard::HERO_GUTTER)
-                                            .unwrap_or(u16::MAX),
-                                    );
-                                    let tile_width =
-                                        crate::column_rows::tile_width_for_width(grid_body.width());
-                                    let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
-                                    let laid_width = from_x + tile_width;
-                                    let toolbar_h = crate::chart_item::ChartItem::header_height(
-                                        &charts.doc,
-                                        ui,
-                                        laid_width,
-                                        mode,
-                                    );
-                                    let rows_body = egui::Rect::from_min_max(
-                                        egui::pos2(
-                                            grid_body.left(),
-                                            (grid_body.top() + toolbar_h).min(grid_body.bottom()),
-                                        ),
-                                        grid_body.max,
-                                    );
-                                    charts.doc.grid_density = None;
-
-                                    let picked_sort = if drawn_layout
-                                        == crate::app::GridLayout::List
-                                    {
-                                        charts.doc.set_min_page_height(0.0);
-                                        charts.doc.set_column_tile_height(None);
-                                        let node_key = match &canvas_holds {
-                                            CanvasHolds::View { node, .. } => node.clone(),
-                                            _ => String::new(),
-                                        };
-                                        let open_columns =
-                                            node_grid_open_columns.entry(node_key).or_default();
-                                        let columns =
-                                            columns_pane_profiles(&charts.doc, skip, &held_table);
-                                        let order = crate::column_order::ordered(
-                                            &columns.profiles,
-                                            grid_sort,
-                                        );
-                                        let reach = crate::column_list::list_scroll_reach(
-                                            rows_body.size(),
-                                            &columns.profiles,
-                                            &order,
-                                            open_columns,
-                                        );
-                                        advance_pane_scroll(
-                                            ui,
-                                            rows_body,
-                                            reach,
-                                            &mut charts.doc,
-                                            &mut canvas_scroll,
-                                        );
-                                        let mut plan = crate::column_list::plan_list_layout(
-                                            rows_body,
-                                            &columns.profiles,
-                                            &order,
-                                            open_columns,
-                                            canvas_scroll,
-                                        );
-                                        plan.examples = crate::column_list::shows_examples_in(
-                                            ui.ctx(),
-                                            plan.heading_rect,
-                                        );
-                                        let (rehomed, placements) = list_rehomed_and_placements(
-                                            &charts.doc,
-                                            false,
-                                            &columns.tile_indices,
-                                            &plan,
-                                        );
-                                        charts.doc.set_plot_placements(placements);
-                                        if charts.doc.set_column_stack(!has_map_hero) {
-                                            ui.ctx().request_repaint();
-                                        }
-                                        if charts.doc.sync_grid_scales(Some((
-                                            grid_scale,
-                                            skip,
-                                            &held_table,
-                                        ))) {
-                                            ui.ctx().request_repaint();
-                                        }
-                                        draw_list_columns_pane(
-                                            ui,
-                                            ColumnsPlace {
-                                                first_body: egui::Rect::NOTHING,
-                                                laid_min: grid_body.min,
-                                                laid_clip: grid_body,
-                                                pane_area: rows_body,
-                                                from_x,
-                                                hero_w,
-                                                scroll: canvas_scroll,
-                                            },
-                                            charts,
-                                            PaneContext {
-                                                ws,
-                                                mode,
-                                                focused,
-                                                requests: &mut requests,
-                                                affordances,
-                                            },
-                                            CHART,
-                                            GridChoices {
-                                                layout: drawn_layout,
-                                                scale: grid_scale,
-                                                sort: grid_sort,
-                                            },
-                                            PreparedList {
-                                                columns: &columns,
-                                                plan: &plan,
-                                                rehomed,
-                                                open_columns,
-                                                brush_enabled: true,
-                                            },
-                                        )
-                                    } else {
-                                        let tiled_count =
-                                            charts.doc.tile_columns().len().saturating_sub(skip);
-                                        let row_count = transposed_row_count(
-                                            charts.doc.tile_columns(),
-                                            &held_table,
-                                            skip,
-                                        );
-                                        let tile_h = crate::column_rows::tile_height_for_width(
-                                            rows_body.width(),
-                                        );
-                                        #[allow(clippy::cast_precision_loss)]
-                                        let min_page = (tiled_count as f32 * tile_h).ceil();
-                                        charts.doc.set_min_page_height(min_page);
-                                        charts.doc.set_column_tile_height(Some(tile_h));
-                                        let reach = crate::column_rows::scroll_reach(
-                                            rows_body.width(),
-                                            rows_body.height(),
-                                            row_count,
-                                        );
-                                        advance_pane_scroll(
-                                            ui,
-                                            rows_body,
-                                            reach,
-                                            &mut charts.doc,
-                                            &mut canvas_scroll,
-                                        );
-                                        let columns =
-                                            columns_pane_profiles(&charts.doc, skip, &held_table);
-                                        let order = crate::column_order::ordered(
-                                            &columns.profiles,
-                                            grid_sort,
-                                        );
-                                        let charts_placements = build_charts_placements(
-                                            &charts.doc,
-                                            false,
-                                            &columns.tile_indices,
-                                            &order,
-                                            rows_body,
-                                            canvas_scroll,
-                                        );
-                                        charts.doc.set_plot_placements(charts_placements);
-                                        if charts.doc.set_column_stack(!has_map_hero) {
-                                            ui.ctx().request_repaint();
-                                        }
-                                        if charts.doc.sync_grid_scales(Some((
-                                            grid_scale,
-                                            skip,
-                                            &held_table,
-                                        ))) {
-                                            ui.ctx().request_repaint();
-                                        }
-                                        draw_charts_columns_pane(
-                                            ui,
-                                            ColumnsPlace {
-                                                first_body: egui::Rect::NOTHING,
-                                                laid_min: grid_body.min,
-                                                laid_clip: grid_body,
-                                                pane_area: rows_body,
-                                                from_x,
-                                                hero_w,
-                                                scroll: canvas_scroll,
-                                            },
-                                            charts,
-                                            PaneContext {
-                                                ws,
-                                                mode,
-                                                focused,
-                                                requests: &mut requests,
-                                                affordances,
-                                            },
-                                            CHART,
-                                            GridChoices {
-                                                layout: drawn_layout,
-                                                scale: grid_scale,
-                                                sort: grid_sort,
-                                            },
-                                            &columns,
-                                        )
-                                    };
-                                    if let Some(next) =
-                                        picked_sort.filter(|next| *next != grid_sort)
-                                    {
-                                        grid_sort = next;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    let header = pane_header_of(body, grid_body);
-                                    let room =
-                                        grid_trailing_room(header, grid_right, grid_size_note);
-                                    let (picked, picked_scale) = draw_grid_header_switches(
-                                        ui,
-                                        charts,
-                                        room,
-                                        drawn_layout,
-                                        Some(grid_scale),
-                                        mode,
-                                    );
-                                    if let Some(next) = picked.filter(|next| *next != grid_layout) {
-                                        grid_layout = next;
-                                        canvas_scroll = 0.0;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_scale.filter(|next| *next != grid_scale)
-                                    {
-                                        grid_scale = next;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    canvas_panes = CanvasPanes {
-                                        panes: vec![CanvasPane {
-                                            name: "grid",
-                                            activity: crate::node_activity::NodeActivity::Grid,
-                                            rect: body,
-                                            header,
-                                            body: grid_body,
-                                        }],
-                                        page: charts.doc.raster_rect,
-                                        ..CanvasPanes::default()
-                                    };
-                                } else if has_preview && drawn_layout.is_columns() {
-                                    let node_key = match &canvas_holds {
-                                        CanvasHolds::View { node, .. } => node.clone(),
-                                        _ => String::new(),
-                                    };
-                                    let open_columns =
-                                        node_grid_open_columns.entry(node_key).or_default();
-                                    let (panes, picked, picked_scale, picked_sort) =
-                                        draw_preview_columns_pane(
-                                            ui,
-                                            GridPaneFrame {
-                                                rect: body,
-                                                title: &grid_title,
-                                                head: (!grid_typed).then_some(&mut head),
-                                            },
-                                            charts,
-                                            mode,
-                                            GridViewState {
-                                                choices: GridChoices {
-                                                    layout: drawn_layout,
-                                                    scale: grid_scale,
-                                                    sort: grid_sort,
-                                                },
-                                                scroll: &mut canvas_scroll,
-                                                open_columns,
-                                            },
-                                            preview_source.as_ref(),
-                                            &mut requests,
-                                        );
-                                    canvas_panes = panes;
-                                    if let Some(next) = picked.filter(|next| *next != grid_layout) {
-                                        grid_layout = next;
-                                        canvas_scroll = 0.0;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_scale.filter(|next| *next != grid_scale)
-                                    {
-                                        grid_scale = next;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_sort.filter(|next| *next != grid_sort)
-                                    {
-                                        grid_sort = next;
-                                        ui.ctx().request_repaint();
-                                    }
+                                // Use compact distribution headers while the right rail is open
+                                // beside the Grid, and full headers when the Grid has the whole
+                                // canvas with the right rail collapsed.
+                                charts.doc.grid_density = Some(if inspector_collapsed {
+                                    GridDensity::Full
                                 } else {
-                                    charts.doc.set_column_tile_height(None);
-                                    charts.doc.set_min_page_height(0.0);
-                                    // Use compact distribution headers while the right rail is open
-                                    // beside the Grid, and full headers when the Grid has the whole
-                                    // canvas with the right rail collapsed.
-                                    charts.doc.grid_density = Some(if inspector_collapsed {
-                                        GridDensity::Full
-                                    } else {
-                                        GridDensity::Compact
-                                    });
-                                    canvas_scroll = 0.0;
-                                    let offer_switches = has_preview
-                                        || (!previewed && !charts.doc.tile_columns().is_empty());
-                                    let node_key = match &canvas_holds {
-                                        CanvasHolds::View { node, .. } => node.clone(),
-                                        _ => String::new(),
-                                    };
-                                    let open_columns =
-                                        node_grid_open_columns.entry(node_key).or_default();
-                                    let (panes, picked, picked_sort) = draw_canvas_grid_pane(
-                                        ui,
-                                        GridPaneFrame {
-                                            rect: body,
-                                            title: &grid_title,
-                                            head: (!grid_typed).then_some(&mut head),
-                                        },
-                                        charts,
-                                        GridContent {
-                                            table: &held_table,
-                                            has_preview,
-                                            preview_source: preview_source.as_ref(),
-                                            offer_switches,
-                                        },
-                                        PaneContext {
-                                            ws,
-                                            mode,
-                                            focused,
-                                            requests: &mut requests,
-                                            affordances,
-                                        },
-                                        GridViewState {
-                                            choices: GridChoices {
-                                                layout: drawn_layout,
-                                                scale: grid_scale,
-                                                sort: grid_sort,
-                                            },
-                                            scroll: &mut side_list_scroll,
-                                            open_columns,
-                                        },
-                                        &mut side_list_drawn,
-                                    );
-                                    canvas_panes = panes;
-                                    if let Some(next) = picked.filter(|next| *next != grid_layout) {
-                                        grid_layout = next;
-                                        canvas_scroll = 0.0;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_sort.filter(|next| *next != grid_sort)
-                                    {
-                                        grid_sort = next;
-                                        ui.ctx().request_repaint();
-                                    }
-                                }
+                                    GridDensity::Compact
+                                });
+                                let join_overlay = if show_grid_join_wb {
+                                    join_workbench.state.as_mut().and_then(|state| {
+                                        let mode_ctx = join_workbench.mode.as_ref()?;
+                                        Some(super::join_workbench::GridJoinOverlay {
+                                            state,
+                                            mode_ctx,
+                                            left_cols: &grid_join_left_cols,
+                                            right_cols: &grid_join_right_cols,
+                                            subgrid_page: join_workbench.subgrid_page.as_ref(),
+                                            subgrid_loading: join_workbench.subgrid_loading,
+                                            subgrid_error: join_workbench.subgrid_error.as_deref(),
+                                            actions: Vec::new(),
+                                            workbench_drawn: None,
+                                            tabs_drawn: None,
+                                        })
+                                    })
+                                } else {
+                                    None
+                                };
+                                let outcome = draw_canvas_grid_pane(
+                                    ui,
+                                    GridPaneFrame {
+                                        rect: body,
+                                        title: &grid_title,
+                                        head: (!grid_typed).then_some(&mut head),
+                                    },
+                                    charts,
+                                    GridContent {
+                                        has_preview,
+                                        mini_map_active,
+                                        quarantine: quarantine_control.as_ref(),
+                                        buttons: &header_buttons,
+                                        join_overlay,
+                                    },
+                                    PaneContext {
+                                        ws,
+                                        mode,
+                                        focused,
+                                        requests: &mut requests,
+                                        affordances,
+                                    },
+                                );
+                                canvas_panes = outcome.panes;
+                                quarantine_drawn = outcome.quarantine_badge;
+                                quarantine_clicked = outcome.quarantine_clicked;
+                                buttons_drawn = outcome.buttons;
+                                grid_join_actions = outcome.join_actions;
+                                grid_join_wb_drawn = outcome.join_workbench_drawn;
+                                grid_join_tabs_drawn = outcome.join_tabs_drawn;
                             } else {
-                                if charts.doc.set_column_stack(false) {
-                                    ui.ctx().request_repaint();
-                                }
                                 let mut body = ui.max_rect();
                                 // A tile open as the chart: the way back to every tile,
                                 // in a band above it, and the chart in what is left.
@@ -2304,102 +2297,17 @@ impl MeridianApp {
                                 // so a document that moves from one to the other
                                 // cannot draw the band the previous shape wanted.
                                 //
-                                // Transposed there is no table under the band at all:
-                                // the pane draws the columns as rows, and a density
-                                // left standing would have the grid item paint a band
-                                // over them on the next frame it is asked for one.
-                                //
                                 // And with the split closed, the hero has the canvas
-                                // to itself, whichever way the grid reads.
+                                // to itself.
                                 let grid_here = canvas_draws_grid;
-                                let transposed = grid_here && drawn_layout.is_columns();
                                 if grid_here {
-                                    charts.doc.grid_density = (stacked.is_some() && !transposed)
-                                        .then_some(GridDensity::Compact);
+                                    charts.doc.grid_density =
+                                        stacked.is_some().then_some(GridDensity::Compact);
                                 }
-                                if !(transposed && stacked.is_some()) {
-                                    // …and the rows the transposed layout drew are a
-                                    // record of a pane this frame is not drawing. Left
-                                    // standing they would report a layout the reader
-                                    // has already switched away from.
-                                    charts.doc.transposed_rows.clear();
-                                    charts.doc.set_column_tile_height(None);
-                                }
-                                if let Some(tiles) = stacked {
+                                if stacked.is_some() {
                                     let split = canvas_split;
                                     let rects = canvas_pane_rects(body, split);
-                                    let inset = chrome::header_band_height()
-                                        + 2.0 * chrome::pane_content_inset();
-                                    let ((floor, reach), prepared_list) = if transposed {
-                                        let pane_w = (rects.grid.width()
-                                            - 2.0 * chrome::pane_content_inset())
-                                        .max(1.0);
-                                        let rows_room = (rects.grid.height() - inset).max(0.0);
-                                        if drawn_layout == crate::app::GridLayout::List {
-                                            charts.doc.set_column_tile_height(None);
-                                            let columns =
-                                                columns_pane_profiles(&charts.doc, 1, &held_table);
-                                            let order = crate::column_order::ordered(
-                                                &columns.profiles,
-                                                grid_sort,
-                                            );
-                                            let reach = crate::column_list::list_scroll_reach(
-                                                egui::vec2(pane_w, rows_room),
-                                                &columns.profiles,
-                                                &order,
-                                                &dashboard_open_columns,
-                                            );
-                                            ((0.0, reach), Some((columns, order)))
-                                        } else {
-                                            let row_count = transposed_row_count(
-                                                charts.doc.tile_columns(),
-                                                &held_table,
-                                                1,
-                                            );
-                                            let tile_h =
-                                                crate::column_rows::tile_height_for_width(pane_w);
-                                            charts.doc.set_column_tile_height(Some(tile_h));
-                                            #[allow(clippy::cast_precision_loss)]
-                                            let min_page = (tiles as f32 * tile_h).ceil();
-                                            let reach = crate::column_rows::scroll_reach(
-                                                pane_w, rows_room, row_count,
-                                            );
-                                            ((min_page, reach), None)
-                                        }
-                                    } else {
-                                        ((0.0, 0.0), None)
-                                    };
-                                    charts.doc.set_min_page_height(floor);
-                                    // **The wheel belongs to the pane under the
-                                    // pointer, and to one of them.** Over the rows it
-                                    // scrolls them, and the chart's own wheel zoom
-                                    // stands down for the frame; over the hero it is
-                                    // the chart's, and the rows do not move.
-                                    let over_grid =
-                                        transposed && ui.rect_contains_pointer(rects.grid);
-                                    charts.doc.wheel_taken = over_grid;
-                                    // **A gesture holding a page origin pins the
-                                    // rows.** A drag reads every frame's pointer
-                                    // against the origin the page was drawn at when
-                                    // the button went down, so a page that moves
-                                    // under it keeps resolving to the tile the press
-                                    // landed on while the reader watches the picture
-                                    // slide — the ink and the clause part company and
-                                    // the clause is the one that gets committed. The
-                                    // clamp is skipped with it: a resize mid-gesture
-                                    // re-clamps to a new reach, which moves the page
-                                    // for exactly the same reason a wheel does.
-                                    let latched = charts.doc.gesture_latched;
-                                    let wheel = if reach > 0.0 && over_grid && !latched {
-                                        ui.input(|i| i.smooth_scroll_delta.y)
-                                    } else {
-                                        0.0
-                                    };
-                                    if !latched {
-                                        canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
-                                    }
-                                    let table: &[brightfield_engine::ColumnProfile] =
-                                        held_table.as_slice();
+                                    let table: &[brightfield_engine::ColumnProfile] = &held_table;
                                     charts.shelf.list_state =
                                         protocol.doc.model.column_list().map(|l| {
                                             crate::app::ShelfListState {
@@ -2430,71 +2338,28 @@ impl MeridianApp {
                                         Some((chart, grid)) => (chart, Some(grid)),
                                         None => (&mut head, None),
                                     };
-                                    let (mut drawn, picked, picked_scale, picked_sort) =
-                                        if transposed {
-                                            draw_transposed_pane_group(
-                                                ui,
-                                                CanvasGroup {
-                                                    body,
-                                                    table,
-                                                    item,
-                                                    split,
-                                                    head: hero_head,
-                                                    grid_head,
-                                                },
-                                                charts,
-                                                PaneContext {
-                                                    ws,
-                                                    mode,
-                                                    focused,
-                                                    requests: &mut requests,
-                                                    affordances,
-                                                },
-                                                GridChoices {
-                                                    layout: drawn_layout,
-                                                    scale: grid_scale,
-                                                    sort: grid_sort,
-                                                },
-                                                TransposedRows {
-                                                    scroll: canvas_scroll,
-                                                    prepared_list,
-                                                    open_columns: &mut dashboard_open_columns,
-                                                },
-                                            )
-                                        } else {
-                                            let (panes, picked, picked_sort) =
-                                                draw_canvas_pane_group(
-                                                    ui,
-                                                    CanvasGroup {
-                                                        body,
-                                                        table,
-                                                        item,
-                                                        split,
-                                                        head: hero_head,
-                                                        grid_head,
-                                                    },
-                                                    charts,
-                                                    PaneContext {
-                                                        ws,
-                                                        mode,
-                                                        focused,
-                                                        requests: &mut requests,
-                                                        affordances,
-                                                    },
-                                                    GridViewState {
-                                                        choices: GridChoices {
-                                                            layout: drawn_layout,
-                                                            scale: grid_scale,
-                                                            sort: grid_sort,
-                                                        },
-                                                        scroll: &mut side_list_scroll,
-                                                        open_columns: &mut dashboard_open_columns,
-                                                    },
-                                                    &mut side_list_drawn,
-                                                    grid_here,
-                                                );
-                                            (panes, picked, None, picked_sort)
-                                        };
+                                    let (mut drawn, sb_drawn) = draw_canvas_pane_group(
+                                        ui,
+                                        CanvasGroup {
+                                            body,
+                                            table,
+                                            item,
+                                            split,
+                                            head: hero_head,
+                                            grid_head,
+                                            buttons: &header_buttons,
+                                        },
+                                        charts,
+                                        PaneContext {
+                                            ws,
+                                            mode,
+                                            focused,
+                                            requests: &mut requests,
+                                            affordances,
+                                        },
+                                        grid_here,
+                                    );
+                                    buttons_drawn = sb_drawn;
                                     if let Some((chart, grid)) = split_heads {
                                         drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
                                             .into_iter()
@@ -2538,38 +2403,19 @@ impl MeridianApp {
                                     if grid_here {
                                         canvas_split = drag_canvas_split(ui, body, split);
                                     }
-                                    // The throw takes effect on the next frame, and it
-                                    // takes the scroll with it: the two arrangements
-                                    // scroll different panes over different pages, so
-                                    // a reach carried across would start the new one
-                                    // part way down.
-                                    if let Some(next) = picked.filter(|next| *next != grid_layout) {
-                                        grid_layout = next;
-                                        canvas_scroll = 0.0;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_scale.filter(|next| *next != grid_scale)
-                                    {
-                                        grid_scale = next;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_sort.filter(|next| *next != grid_sort)
-                                    {
-                                        grid_sort = next;
-                                        ui.ctx().request_repaint();
-                                    }
                                 } else if standalone_split && item == CHART {
-                                    charts.doc.set_min_page_height(0.0);
-                                    charts.doc.pane_views = None;
-                                    charts.doc.wheel_taken = false;
+                                    charts.doc.hero_pane = None;
                                     charts.doc.grid_density = Some(GridDensity::Compact);
-                                    canvas_scroll = 0.0;
                                     let split = canvas_split;
-                                    canvas_panes = draw_canvas_standalone_split(
+                                    let (panes, sb_drawn) = draw_canvas_standalone_split(
                                         ui,
-                                        body,
+                                        StandaloneSplit {
+                                            body,
+                                            item,
+                                            split,
+                                            head: &mut head,
+                                            buttons: &header_buttons,
+                                        },
                                         charts,
                                         PaneChromeContext {
                                             pane: PaneContext {
@@ -2581,25 +2427,17 @@ impl MeridianApp {
                                             },
                                             headed: &headed,
                                         },
-                                        item,
-                                        split,
-                                        &mut head,
                                     );
+                                    canvas_panes = panes;
+                                    buttons_drawn = sb_drawn;
                                     canvas_split = drag_canvas_split(ui, body, split);
                                 } else {
-                                    charts.doc.set_plot_placements(wide_hero_placements_for(
+                                    charts.doc.set_plot_placements(hero_placements_for(
                                         &charts.doc,
                                         true,
                                     ));
-                                    if charts.doc.sync_grid_scales(None) {
-                                        ui.ctx().request_repaint();
-                                    }
-                                    charts.doc.set_column_tile_height(None);
-                                    charts.doc.set_min_page_height(0.0);
-                                    charts.doc.pane_views = None;
-                                    charts.doc.wheel_taken = false;
-                                    canvas_scroll = 0.0;
-                                    draw_canvas_chart_pane(
+                                    charts.doc.hero_pane = None;
+                                    buttons_drawn = draw_canvas_chart_pane(
                                         ui,
                                         body,
                                         charts,
@@ -2615,6 +2453,7 @@ impl MeridianApp {
                                         },
                                         item,
                                         &mut head,
+                                        &header_buttons,
                                     );
                                 }
                             }
@@ -2635,6 +2474,21 @@ impl MeridianApp {
                 crumb_back = true;
             }
             self.pane_header = header_drawn;
+            self.quarantine_badge = quarantine_drawn;
+            self.header_buttons_drawn = buttons_drawn;
+            self.join_workbench.drawn = grid_join_wb_drawn;
+            self.join_workbench.tabs_drawn = grid_join_tabs_drawn;
+            if !grid_join_actions.is_empty() {
+                self.apply_grid_join_actions(&ctx, grid_join_actions);
+            }
+            if let Some(target_node) = quarantine_clicked {
+                self.protocol.doc.model.select_id(target_node.clone());
+                self.canvas_holds = CanvasHolds::View {
+                    node: target_node,
+                    view: NodeView::Grid,
+                };
+                ctx.request_repaint();
+            }
             if self.charts.doc.grid_drawn().is_some() != had_grid {
                 ctx.request_repaint();
             }
@@ -2670,18 +2524,8 @@ impl MeridianApp {
 
             self.regions = regions;
             self.strips = strips;
-            self.dashboard_open_columns = dashboard_open_columns;
-            self.node_grid_open_columns = node_grid_open_columns;
             self.canvas_panes = canvas_panes;
-            self.canvas_scroll = canvas_scroll;
-            self.side_list_scroll = if side_list_drawn {
-                side_list_scroll
-            } else {
-                0.0
-            };
-            self.take_grid_layout(grid_layout, Some(ui.ctx()));
             self.set_grid_sort(grid_sort);
-            self.set_grid_scale(grid_scale);
             self.canvas_split = canvas_split;
             // …and into the arrangement the shell saves, in the same
             // sentence. A drag that moved the edge and stopped there would be
@@ -2701,11 +2545,45 @@ impl MeridianApp {
             if let Some(next) = picks.ledger {
                 self.ledger_panel = next;
                 self.collapsed.remove(&arrangement::LEDGER_RAIL);
+                self.ledger_closed_by_user = false;
             }
-            if picks.inspector.is_some() {
+            if let Some(picked) = picks.inspector {
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
+                self.set_right_rail_tab(if picked == 0 {
+                    RightRailTab::Columns
+                } else {
+                    RightRailTab::Inspector
+                });
             }
-            if inspector_collapsed {
+            self.explorer.state = explorer_state;
+            self.explorer.rebins = explorer_rebins;
+            if !inspector_collapsed {
+                self.explorer.labels = rail_labels.to_vec();
+            }
+            // A card that asked for a picture is answered from the next
+            // frame's head, which starts the read; a card waiting behind the
+            // read under way is woken by its answer, so no frame is asked
+            // for it.
+            if self.explorer.rebins.can_start() {
+                ctx.request_repaint();
+            }
+            // A card refused while the session was away is tried again at a
+            // frame's head, so the frame after the session is put back is
+            // asked for here, once.
+            if self.charts.doc.take_session_put_back() && self.explorer.rebins.refuses_any() {
+                ctx.request_repaint();
+            }
+            let explorer_action = columns_drawn.and_then(|tab| {
+                self.explorer.said = tab.said;
+                self.explorer.mini_map_drawn = tab.mini_map;
+                self.explorer.drawn = tab.explorer;
+                tab.action
+            });
+            if let Some(action) = explorer_action {
+                self.take_explorer_action(&ctx, action);
+                ctx.request_repaint();
+            }
+            if inspector_collapsed || rail_tab == RightRailTab::Columns {
                 self.inspector_drawn.clear();
                 self.charts.inspector_sections.begin();
             } else {
@@ -2735,11 +2613,8 @@ impl MeridianApp {
                     self.run_protocol(&ctx);
                 }
                 crate::report_view::ReportViewAction::BackToPanels => {
-                    if self.tiles.is_some() {
-                        self.graph_reached_from = None;
-                        self.canvas_holds = CanvasHolds::Chart;
+                    if self.return_to_panel_from_grid(Some(&ctx)) {
                         self.report_view.reset(&self.report_worker);
-                        ctx.request_repaint();
                     }
                 }
             }
@@ -2753,6 +2628,9 @@ impl MeridianApp {
             for id in picks.collapse {
                 self.toggle_rail_collapsed(id);
             }
+        }
+        if self.explorer.drawn.is_none() {
+            crate::column_explorer::clear_focus_memory(&ctx);
         }
 
         for action in model_actions {
@@ -2774,6 +2652,10 @@ impl MeridianApp {
             Some(crate::protocol::SpineAsk::Table(_)) => {}
             None => {}
         }
+        // **Edit step** from the Step section or a step row's menu.
+        if let Some(step) = self.protocol.doc.take_edit_step_ask() {
+            self.start_edit_operator_step(&step, &ctx);
+        }
         self.status_rail_ui(ui, status_slot, graph_on_canvas, &mut requests);
         self.controls = self.name_controls(std::mem::take(&mut bar.controls));
 
@@ -2787,16 +2669,7 @@ impl MeridianApp {
         }
         self.apply(&ctx, graph_on_canvas, requests);
         if run_in_full {
-            self.run_as_it_stands(&ctx);
-        }
-        // An Encoding row clicked: the shelf's cell for its channel opens, as
-        // the cell's own key opens it. After the frame's requests, because the
-        // click also asked to focus the inspector, and the cell needs the
-        // chart's pane focused.
-        if let Some(channel) = self.charts.inspector_sections.take_go_to() {
-            if self.shelf_go_to(channel) {
-                ctx.request_repaint();
-            }
+            self.run_in_full(&ctx);
         }
         // A type chosen in the Column section's retype picker: the model behind the grid
         // takes it, after the panes have drawn, as the pane's own picker's choice is taken.
@@ -2879,9 +2752,15 @@ impl MeridianApp {
         // raised there hangs until something kills it. Without a dialog the
         // ask is still taken and counted, so a headless test can assert that
         // Cmd+O, the palette or the door's Open asked.
-        // The export's save dialog, on the same terms as the picker below it.
-        if let Some(picture) = self.picture_to_save.take() {
-            if self.dialogs_allowed {
+        // The export's save dialog, on the same terms as the picker below it,
+        // once the frames that clear the menu that asked for it are drawn
+        // (`SAVE_DIALOG_WAIT_FRAMES`).
+        if let Some(mut picture) = self.picture_to_save.take() {
+            if picture.wait > 0 {
+                picture.wait -= 1;
+                self.picture_to_save = Some(picture);
+                ctx.request_repaint();
+            } else if self.dialogs_allowed {
                 if let Some(path) = crate::chart_picture::ask_save_path(
                     picture.dir.as_deref(),
                     &format!("{}.png", picture.stem),
@@ -2890,8 +2769,12 @@ impl MeridianApp {
                 }
             }
         }
-        if let Some(rows) = self.rows_to_save.take() {
-            if self.dialogs_allowed {
+        if let Some(mut rows) = self.rows_to_save.take() {
+            if rows.wait > 0 {
+                rows.wait -= 1;
+                self.rows_to_save = Some(rows);
+                ctx.request_repaint();
+            } else if self.dialogs_allowed {
                 let (title, filter, ext) = match rows.format {
                     crate::export::DataFormat::Xlsx => {
                         ("Save table as Excel", "Excel workbook", ["xlsx"].as_slice())
@@ -2978,12 +2861,21 @@ impl MeridianApp {
             Some(crate::asset_confirm::BannerAction::ManageAssets) => {
                 self.open_downloaded_assets(&ctx);
             }
+            Some(crate::asset_confirm::BannerAction::ConfigureAndRun) => {
+                self.run_protocol(&ctx);
+            }
+            Some(crate::asset_confirm::BannerAction::ManageCredentials) => {
+                self.open_credentials(&ctx);
+            }
             None => {}
         }
         // An open held back for folders to grant, asked for now the frame is drawn.
         self.answer_grant_ask(&ctx);
         // The Protocols folder, which the managed edition's first launch and New Protocol ask for.
         self.answer_protocols_folder_ask(&ctx);
+        // Refresh the published menu rows when a native folder sheet just opened or closed this
+        // frame so AppKit greys menu commands immediately on the opening frame.
+        self.menu_state.publish(self.menu_rows());
         // A saved Protocol picked off the door. No dialog and no gate: the path
         // came off a row this build already decided it can reopen, so unlike
         // the picker above this runs on every tier.
@@ -3050,6 +2942,7 @@ impl MeridianApp {
         // pixel-identical to one drawn before they existed.
         self.shelf_card(&ctx, graph_on_canvas);
         self.overlay_ui(&ctx, graph_on_canvas);
+        self.draw_native_panel_modal_blocker(&ctx);
         if graph_on_canvas && !door {
             self.set_active_tab();
         }
@@ -3129,6 +3022,146 @@ impl MeridianApp {
 }
 
 impl MeridianApp {
+    /// Derive the pending draft spine steps from uncommitted exploratory moves
+    /// (grid-footer filters, sorts, and chart tweaks; kept steps already carry
+    /// `SpineMarker::Unrecorded` rows on the spine and render as dashed pending
+    /// marks in Thin width).
+    fn pending_spine_steps(&self) -> Vec<crate::spine::PendingSpineStep> {
+        if self.front_door_is_live() {
+            return Vec::new();
+        }
+        let parent_table = self
+            .charts
+            .doc
+            .grid_condition_held()
+            .map(str::to_owned)
+            .or_else(|| self.charts.doc.operation_table().map(str::to_owned))
+            .or_else(|| self.protocol.doc.model.table_label().map(str::to_owned))
+            .unwrap_or_default();
+        let moves = self.charts.doc.exploratory_moves();
+        let last_filter = moves
+            .iter()
+            .rposition(|mv| matches!(mv, crate::app::ExploratoryMove::GridFilter { .. }));
+        let last_sort = moves
+            .iter()
+            .rposition(|mv| matches!(mv, crate::app::ExploratoryMove::GridSort { .. }));
+        moves
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, mv)| match mv {
+                crate::app::ExploratoryMove::GridFilter { summary, .. }
+                    if last_filter == Some(idx) =>
+                {
+                    Some(crate::spine::PendingSpineStep {
+                        kind: crate::spine::PendingStepKind::Filter,
+                        summary: summary.clone(),
+                        parent_table: parent_table.clone(),
+                    })
+                }
+                crate::app::ExploratoryMove::GridSort { summary, .. } if last_sort == Some(idx) => {
+                    Some(crate::spine::PendingSpineStep {
+                        kind: crate::spine::PendingStepKind::Sort,
+                        summary: summary.clone(),
+                        parent_table: parent_table.clone(),
+                    })
+                }
+                crate::app::ExploratoryMove::GridFilter { .. }
+                | crate::app::ExploratoryMove::GridSort { .. } => None,
+                crate::app::ExploratoryMove::ChartTweak { summary }
+                | crate::app::ExploratoryMove::PlotEdit { summary }
+                | crate::app::ExploratoryMove::DraftPicked { summary } => {
+                    Some(crate::spine::PendingSpineStep {
+                        kind: crate::spine::PendingStepKind::ChartTweak,
+                        summary: summary.clone(),
+                        parent_table: parent_table.clone(),
+                    })
+                }
+                crate::app::ExploratoryMove::KeptStep { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Derive the Grid pane header's quarantine pill (`<N> failed rows`) or
+    /// back link (`← Back to <table>`) for the currently viewed table node.
+    fn quarantine_header_control(
+        &self,
+        canvas_holds: &CanvasHolds,
+        grid_typed: bool,
+    ) -> Option<QuarantineHeaderControl> {
+        if grid_typed {
+            return None;
+        }
+        let CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } = canvas_holds
+        else {
+            return None;
+        };
+        let model = &self.protocol.doc.model;
+        if let Some((target_node, info)) = model.quarantine_for_table(node) {
+            return Some(QuarantineHeaderControl::FailedRows { target_node, info });
+        }
+        if let Some((target_node, parent_table)) = model.parent_of_quarantine(node) {
+            return Some(QuarantineHeaderControl::BackToTable {
+                target_node,
+                parent_table,
+            });
+        }
+        None
+    }
+
+    /// Derive the visible `Step back` pane-header control whenever at least
+    /// one uncommitted exploratory move can be peeled off.
+    fn step_back_header_control(&self) -> Option<StepBackHeaderControl> {
+        if self.front_door_is_live() {
+            return None;
+        }
+        let top_summary = self
+            .charts
+            .doc
+            .top_exploratory_move()
+            .map(|mv| mv.summary().to_owned())
+            .or_else(|| {
+                self.charts
+                    .doc
+                    .has_shelf_keep_in_flight()
+                    .then(|| "chart edit".to_string())
+            })?;
+        let key_label = self.step_back_binding.map(|token| {
+            brightfield_keys::keys_label(token, brightfield_keys::KeyPlatform::host())
+        });
+        Some(StepBackHeaderControl {
+            key_label,
+            top_summary,
+        })
+    }
+
+    /// Derive the visible `New chart` pane-header control whenever
+    /// `new-chart` can act on the table or view in focus, by the same
+    /// availability the palette, the ribbon and ⌥⌘N read, and the suggestion
+    /// four-square is not already on the canvas.
+    fn new_chart_header_control(&self) -> Option<NewChartHeaderControl> {
+        if self.front_door_is_live() || self.four_square_shown().is_some() {
+            return None;
+        }
+        if !matches!(
+            self.availability_of(brightfield_keys::activity::NEW_CHART),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return None;
+        }
+        let table = self
+            .node_in_focus()
+            .as_ref()
+            .and_then(crate::node_activity::FocusedNode::table)
+            .map(|node| self.protocol.doc.model.node_label(node).to_owned())?;
+        let key_label = self.new_chart_binding.map(|token| {
+            brightfield_keys::keys_label(token, brightfield_keys::KeyPlatform::host())
+        });
+        Some(NewChartHeaderControl { key_label, table })
+    }
+
     /// Poll the Report preview background worker and schedule a new render when
     /// `CanvasHolds::Report` is active and any watched file or run state changed.
     fn poll_report_preview(&mut self, ctx: &egui::Context) {

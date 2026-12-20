@@ -1257,6 +1257,23 @@ impl MarkLower for RectLowerer {
                 ctx.stack_offset,
             ));
             keys.push((fill_q, SortDir::Asc));
+        } else if ctx.stack_offset == StackOffset::Normalize {
+            // An ungrouped binned count rect (such as a grey ghost layer behind
+            // a grouped stacked foreground) shares the plot's value axis with
+            // its grouped sibling. Under `stackOffset: normalize` every
+            // occupied bin is 100% of itself (`[0.0, 1.0]`); emitting raw
+            // counts alone would keep the shared axis on raw counts and crush
+            // the normalised sibling down to `< 1` pixel.
+            let (lo_col, hi_col) = match axis {
+                BinAxis::X => (STACK_LO_Y_COL, STACK_HI_Y_COL),
+                BinAxis::Y => (STACK_LO_X_COL, STACK_HI_X_COL),
+            };
+            aggregates.push(AggregateExpr::Raw(format!(
+                "CAST(0.0 AS DOUBLE) AS {lo_col}"
+            )));
+            aggregates.push(AggregateExpr::Raw(format!(
+                "CAST(1.0 AS DOUBLE) AS {hi_col}"
+            )));
         }
         Ok(QueryPlan::Order {
             input: Box::new(QueryPlan::Aggregation {
@@ -3537,6 +3554,61 @@ mod tests {
         assert!(
             sql.contains("\"delay\" IS NOT NULL AND (delay > 5)"),
             "row filter absent: {sql}"
+        );
+    }
+
+    /// An ungrouped binned rect (such as a grey ghost layer behind a grouped
+    /// stacked histogram) emits unit stack edges `[0.0, 1.0]` under
+    /// `stackOffset: normalize` so it shares the normalised value axis with
+    /// its grouped sibling instead of holding the axis at raw counts.
+    #[test]
+    fn an_ungrouped_binned_rect_emits_unit_stack_edges_under_normalize() {
+        let mut mark_y = binned_rect(MarkKind::RectY, "x", None);
+        mark_y.options.insert(
+            "fill".into(),
+            ValueOrParamRef::Value(SpecValue::String("#b7b3ae".into())),
+        );
+        let mut ctx = make_ctx();
+        ctx.stack_offset = StackOffset::Normalize;
+
+        let plan_y = RectLowerer.lower(&mark_y, &ctx).expect("lowers rectY");
+        let mut bindings = Vec::new();
+        let sql_y = crate::render::render_query(&plan_y, &mut bindings);
+        assert!(
+            sql_y.contains("CAST(0.0 AS DOUBLE) AS __bf_stack_y1"),
+            "missing normalised low edge: {sql_y}"
+        );
+        assert!(
+            sql_y.contains("CAST(1.0 AS DOUBLE) AS __bf_stack_y2"),
+            "missing normalised high edge: {sql_y}"
+        );
+
+        let mut mark_x = binned_rect(MarkKind::RectX, "y", None);
+        mark_x.options.insert(
+            "fill".into(),
+            ValueOrParamRef::Value(SpecValue::String("#b7b3ae".into())),
+        );
+        let plan_x = RectLowerer.lower(&mark_x, &ctx).expect("lowers rectX");
+        let mut bindings = Vec::new();
+        let sql_x = crate::render::render_query(&plan_x, &mut bindings);
+        assert!(
+            sql_x.contains("CAST(0.0 AS DOUBLE) AS __bf_stack_x1"),
+            "missing normalised low x edge: {sql_x}"
+        );
+        assert!(
+            sql_x.contains("CAST(1.0 AS DOUBLE) AS __bf_stack_x2"),
+            "missing normalised high x edge: {sql_x}"
+        );
+
+        // Without stackOffset: normalize, the ungrouped rect stays on raw counts.
+        let plain = RectLowerer
+            .lower(&mark_y, &make_ctx())
+            .expect("lowers unnormalised rectY");
+        let mut bindings = Vec::new();
+        let sql_plain = crate::render::render_query(&plain, &mut bindings);
+        assert!(
+            !sql_plain.contains("__bf_stack_y1") && !sql_plain.contains("__bf_stack_y2"),
+            "unnormalised ungrouped rect should not emit stack edges: {sql_plain}"
         );
     }
 

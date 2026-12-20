@@ -1098,6 +1098,49 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 );
                 let _ = std::fs::remove_dir_all(&dir);
             }
+            // A built packaged operator's verb, over a data file in a directory
+            // this test owns, with the grid's cursor on a cell. Confirming it
+            // from the chart palette starts the operator form (or reports its
+            // pending arc description / refusal on the status band).
+            verb if brightfield_shell::operator_ui::by_verb(verb).is_some() => {
+                let dir = save_fixture_dir();
+                let csv = dir.join("harbour.csv");
+                std::fs::write(
+                    &csv,
+                    "station,reading\nnorth,12\nsouth,31\neast,7\nwest,52\n",
+                )
+                .expect("the fixture writes");
+                let mut win = Window::open(
+                    Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
+                );
+                win.settle();
+                win.app.chart_doc_mut().grid_cursor =
+                    Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 0 });
+                win.settle();
+                if let Some(brightfield_keys::Availability::Missing(sentence)) =
+                    win.app.availability_of(verb)
+                {
+                    win.key(egui::Key::Space);
+                    win.settle();
+                    assert!(
+                        win.app
+                            .open_palette_missing()
+                            .contains(&(verb, sentence.clone())),
+                        "{verb} cannot start here and its row is not greyed with {sentence:?}"
+                    );
+                    let _ = std::fs::remove_dir_all(&dir);
+                    continue;
+                }
+                confirm_chart_verb(&mut win, verb);
+                win.settle();
+                assert!(
+                    win.app.making_operator().is_some()
+                        || win.app.spine_pick().is_some()
+                        || win.app.operation_said().is_some(),
+                    "{verb} started no operator and said nothing"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            }
             verb if brightfield_shell::share_door::Want::from_verb(verb).is_some() => {
                 let want =
                     brightfield_shell::share_door::Want::from_verb(verb).expect("matched above");
@@ -1213,12 +1256,15 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "show-grid" => grid_takes_the_canvas,
         "show-chart" => chart_takes_the_canvas_back,
         "new-chart" => new_chart_draws_the_four_square,
+        "step-back" => step_back_peels_exploratory_move,
         "relate" => relate_brings_the_model_back,
         "next-place" | "prev-place" => place_walk_moves,
         "close-place" => close_place_closes,
-        "quick-open" | "new-protocol" | "open-preferences" | "open-downloaded-assets" => {
-            opens_its_overlay
-        }
+        "quick-open"
+        | "new-protocol"
+        | "open-preferences"
+        | "open-downloaded-assets"
+        | "open-credentials" => opens_its_overlay,
         "open" => open_raises_the_picker,
         "rename-protocol" => rename_opens_the_name_field,
         "untrust-protocol" => untrust_reopens_restricted,
@@ -1246,7 +1292,7 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        25,
+        27,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
@@ -1285,6 +1331,23 @@ fn derive_by_example_opens_the_form(verb: &str) {
     assert!(
         win.app.making_by_example().is_some(),
         "{verb} did not open the derive-by-example form in the inspector"
+    );
+}
+
+fn step_back_peels_exploratory_move(verb: &str) {
+    let mut win = scenes::data_file();
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("\"house_age\" >= 20".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert!(win.app.chart_doc().grid_view_unrecorded());
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        !win.app.chart_doc().grid_view_unrecorded(),
+        "{verb} did not peel off the pending grid filter"
     );
 }
 
@@ -1436,6 +1499,7 @@ fn opens_its_overlay(verb: &str) {
     let want = match verb {
         "open-preferences" => "preferences",
         "open-downloaded-assets" => "downloaded-assets",
+        "open-credentials" => "credentials",
         other => other,
     };
     assert_eq!(
@@ -1489,4 +1553,117 @@ fn quit_closes(verb: &str) {
         win.app.is_closing(),
         "{verb} did not close a window with nothing to lose"
     );
+}
+
+fn empty_test_op_defaults(
+    _: &brightfield_shell::operator_ui::OperatorBegin<'_>,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    std::collections::BTreeMap::new()
+}
+
+fn test_op_name(draft: &brightfield_shell::operator_ui::OperatorDraft) -> String {
+    brightfield_shell::operator_ui::slug_step_name(&draft.op_name)
+}
+
+static OVERLAY_TEST_PARQUET: brightfield_shell::operator_ui::OperatorUi =
+    brightfield_shell::operator_ui::OperatorUi {
+        op_name: "parquet_export",
+        op_ref: "parquet_export@1",
+        verb: "op-parquet-export",
+        stage: brightfield_keys::ribbon::Stage::Publish,
+        icon: "download",
+        start: brightfield_shell::operator_ui::OperatorStart::Table { role: "input" },
+        binding_specs: &[],
+        defaults: empty_test_op_defaults,
+        field_widget: None,
+        name_rule: test_op_name,
+    };
+
+static OVERLAY_TEST_FETCH: brightfield_shell::operator_ui::OperatorUi =
+    brightfield_shell::operator_ui::OperatorUi {
+        op_name: "http_fetch",
+        op_ref: "http_fetch@1",
+        verb: "op-http-fetch",
+        stage: brightfield_keys::ribbon::Stage::Connect,
+        icon: "download",
+        start: brightfield_shell::operator_ui::OperatorStart::Protocol,
+        binding_specs: &[],
+        defaults: empty_test_op_defaults,
+        field_widget: None,
+        name_rule: test_op_name,
+    };
+
+#[test]
+fn operator_slot_availability_tracks_editable_protocol_and_trust() {
+    use brightfield_keys::Availability;
+    use brightfield_shell::operator_ui::{self, OperatorUi};
+
+    static SLOTS: [&OperatorUi; 2] = [&OVERLAY_TEST_PARQUET, &OVERLAY_TEST_FETCH];
+    operator_ui::with_test_slots(&SLOTS, || {
+        // Standalone chart has no editable Protocol: both operator slots are unavailable
+        // and name themselves by their catalogue titles.
+        let standalone = Window::live_chart("scatter.yaml");
+        assert!(!standalone.app.has_editable_protocol());
+        let fetch_missing = standalone
+            .app
+            .availability_of("op-http-fetch")
+            .expect("op-http-fetch registered");
+        assert!(
+            matches!(fetch_missing, Availability::Missing(ref s) if s.contains("Fetch a file over HTTP")),
+            "standalone chart should refuse op-http-fetch by catalogue title: {fetch_missing:?}"
+        );
+        let export_missing = standalone
+            .app
+            .availability_of("op-parquet-export")
+            .expect("op-parquet-export registered");
+        assert!(
+            matches!(export_missing, Availability::Missing(ref s) if s.contains("Export to Parquet")),
+            "standalone chart should refuse op-parquet-export by catalogue title: {export_missing:?}"
+        );
+
+        // Data-file Protocol opens on a trusted grid: both Protocol-scoped and Table-scoped
+        // operators are available.
+        let mut win = scenes::data_file();
+        assert!(win.app.has_editable_protocol());
+        assert_eq!(
+            win.app.availability_of("op-http-fetch"),
+            Some(Availability::Available)
+        );
+        assert_eq!(
+            win.app.availability_of("op-parquet-export"),
+            Some(Availability::Available)
+        );
+        assert!(
+            chart_palette_verbs().contains(&"op-parquet-export"),
+            "chart_palette_verbs must include built operator slots"
+        );
+        assert!(
+            chart_palette_verbs().contains(&"op-http-fetch"),
+            "chart_palette_verbs must include Protocol-scoped operator slots"
+        );
+
+        // Untrusting the Protocol revokes EditableProtocol and refuses operator slots
+        // with the trust-specific sentence rather than the generic EditableProtocol default.
+        assert_eq!(choose_on_chart_palette(&mut win, "untrust-protocol"), None);
+        win.settle();
+        assert!(!win.app.has_editable_protocol());
+        let untrusted_fetch = win
+            .app
+            .availability_of("op-http-fetch")
+            .expect("op-http-fetch registered");
+        let expected_trust_sentence =
+            brightfield_keys::Need::Condition(brightfield_keys::Condition::Trusted)
+                .default_sentence()
+                .replace("{command}", "Fetch a file over HTTP");
+        let generic_editable_sentence =
+            brightfield_keys::Need::Condition(brightfield_keys::Condition::EditableProtocol)
+                .default_sentence()
+                .replace("{command}", "Fetch a file over HTTP");
+        assert_ne!(expected_trust_sentence, generic_editable_sentence);
+        assert_eq!(
+            untrusted_fetch,
+            Availability::Missing(expected_trust_sentence),
+            "untrusted Protocol must refuse op-http-fetch with the trust sentence, not the generic EditableProtocol default"
+        );
+    });
 }

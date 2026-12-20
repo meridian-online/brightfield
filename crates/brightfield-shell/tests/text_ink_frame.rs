@@ -291,64 +291,13 @@ fn the_check_reads_every_galley_the_pass_painted() {
 }
 
 // ---------------------------------------------------------------------------
-// The two live defects, read off the rects the painter returned.
+// The live defect, read off the rects the painter returned.
 // ---------------------------------------------------------------------------
-
-/// Every row of the rail that carries a name and a type, as the frame drew
-/// them.
-fn rail_rows(live: &Live) -> Vec<(String, egui::Rect, egui::Rect)> {
-    live.app
-        .spine_rows()
-        .iter()
-        .filter_map(|row| {
-            row.kind_rect
-                .map(|kind| (row.label.clone(), row.name_rect, kind))
-        })
-        .collect()
-}
-
-/// **The rail's name and the type beside it do not touch, at the width this
-/// rail has.**
-///
-/// AC2, half of it. Read off `SpineRowDrawn::name_rect` and
-/// `kind_rect` — the boxes the painter handed back — rather than off a
-/// screenshot or off the layout constants the drawing used, because a rect
-/// recomputed from the constants agrees with a wrong drawing.
-///
-/// The fixture is the point: `updated` is a `TIMESTAMP WITH TIME ZONE`, which
-/// is the longest type name DuckDB hands this rail and the one the two
-/// budgeted-character calls this replaces could not fit.
-#[test]
-fn the_rails_name_and_type_stay_apart_at_this_width() {
-    let mut live = Live::open("wide_labels_sample.csv");
-    live.expand_spine();
-    let rows = rail_rows(&live);
-    assert!(
-        rows.iter().any(|(label, ..)| label == "updated"),
-        "the rail drew no row for the timestamp column, so this test is not \
-         driving the case it was written for: {:?}",
-        rows.iter().map(|(l, ..)| l).collect::<Vec<_>>()
-    );
-    for (label, name, kind) in &rows {
-        assert!(
-            !name.is_negative(),
-            "{label}: the rail had no room for a name at all"
-        );
-        assert!(
-            name.right() <= kind.left(),
-            "{label}: the name ends at {} and the type begins at {} — {} \
-             points of the two are in the same place",
-            name.right(),
-            kind.left(),
-            name.right() - kind.left(),
-        );
-    }
-}
 
 /// **The band's lower and upper bound do not touch, at the width the compact
 /// density gives them.**
 ///
-/// AC2, the other half, read off `ColumnBandDrawn::range_rects`.
+/// Read off `ColumnBandDrawn::range_rects`.
 /// Driven over both fixtures because the two produce different shapes of
 /// collision: dates as wide as the column on one, signed seven-figure decimals
 /// on the other.

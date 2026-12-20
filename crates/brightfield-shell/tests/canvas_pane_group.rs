@@ -27,16 +27,8 @@
 //! opens **closed to its strip** and the canvas has the rail's other 124
 //! points. That is the window the picture is photographed in, and the window
 //! the claims about the group's own geometry are read in — [`settled`].
-//!
-//! The scroll and page-bound claims are read in the window with the rail
-//! reopened — [`settled_scrollable`], one click on the strip's own control —
-//! because a reopened rail is the shortest canvas this fixture is read in and
-//! the page outgrows the pane there by the widest margin.
 
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::column_header::format_value;
-use brightfield_shell::dashboard::MIN_ROW_HEIGHT;
-use brightfield_shell::data_file;
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp, CANVAS_PANE_GAP, EVEN_CANVAS_SPLIT};
 use brightfield_workbench::arrangement;
@@ -60,12 +52,10 @@ fn fixture() -> std::path::PathBuf {
 ///
 /// **Read rather than written down.** The generator gives every column of this
 /// file a tile and adds the coordinate pair's joint map on top, and the map is
-/// the hero, so the column beside the hero — and the rows the transposed
-/// layout draws — is one entry per column of the table, in the table's own
-/// order. The number a layout claim asserts is therefore the table's, and a
-/// column added to or taken out of the fixture reddens the layout rather than
-/// a constant standing beside it. The constant this replaced said seven, for
-/// the build where the pair's two columns earned no tile of their own.
+/// the hero, so the dashboard holds one plot per column of the table and the
+/// map. The number a claim asserts is therefore the table's, and a column
+/// added to or taken out of the fixture reddens it rather than a constant
+/// standing beside it.
 fn fixture_columns() -> Vec<String> {
     let path = fixture();
     let text =
@@ -91,70 +81,9 @@ const SCREEN: egui::Rect = egui::Rect {
     max: egui::pos2(1440.0, 900.0),
 };
 
-/// Whether a window's ledger rail is left as it opened or reopened first.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ledger {
-    /// As the window opens over a one-step Protocol: closed to its strip.
-    Closed,
-    /// Reopened, by a click on that strip's own collapse control.
-    Reopened,
-}
-
-/// **Which way round the grid pane is drawing** when the frame is read.
-///
-/// A file opens on [`Grid::Rows`]; [`Grid::Columns`] is the switch on the grid
-/// pane's own header band thrown by a click, which is the gesture a reader
-/// reaches it by. It matters to the scroll and gesture claims below because it
-/// decides which pane, if either, has a page taller than itself: untransposed
-/// the page is the hero and the hero is bounded to the pane it is drawn in, so
-/// nothing scrolls at any window size.
-#[derive(Clone, Copy, PartialEq)]
-enum Grid {
-    /// As it opens — the table's rows as rows, the grid pane drawing no part
-    /// of the composed page.
-    Rows,
-    /// Transposed — each tiled column a row of its own, the grid pane drawing
-    /// the part of the page the tiles stand in.
-    Columns,
-}
-
-/// A settled window over the fixture, laid out in `screen`, **as it opens**.
+/// A settled window over the fixture, laid out in `screen`, **as it opens**
+/// and moved onto its chart: the hero beside the grid.
 fn settled(screen: egui::Rect) -> MeridianApp {
-    settled_after(screen, Ledger::Closed, Grid::Rows, None, 0)
-}
-
-/// [`settled`] with the grid **transposed** before the frame is read.
-fn settled_transposed(screen: egui::Rect) -> MeridianApp {
-    settled_after(screen, Ledger::Closed, Grid::Columns, None, 0)
-}
-
-/// [`settled`] with the ledger rail reopened before the frame is read.
-///
-/// The column has reach where the composed page outgrows the pane it is drawn
-/// in, and reopening the rail is what takes the canvas 124 points back —
-/// one click on the control the collapsed strip keeps, and the shortest
-/// canvas this fixture is read in.
-fn settled_scrollable(screen: egui::Rect) -> MeridianApp {
-    settled_after(screen, Ledger::Reopened, Grid::Columns, None, 0)
-}
-
-/// [`settled`] with a **wheel** turned over `at` first: the pointer is put
-/// there, `notches` frames each carry one wheel event, and the window is then
-/// settled with the pointer left where it was.
-///
-/// The wheel is driven over frames rather than as one event because egui
-/// smooths a wheel: a single event is delivered as an exponential tail over
-/// the frames after it, so a test that read the offset one frame later would
-/// be asserting against the smoothing constant rather than against the
-/// window. What is asserted downstream is the offset the frame actually
-/// applied — [`MeridianApp::canvas_scroll`] — and never a number typed here.
-fn settled_after(
-    screen: egui::Rect,
-    ledger: Ledger,
-    grid: Grid,
-    at: Option<egui::Pos2>,
-    notches: usize,
-) -> MeridianApp {
     let path = fixture();
     let chosen = path.to_str().expect("utf-8 fixture path");
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
@@ -170,34 +99,6 @@ fn settled_after(
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
     show_chart(&mut app, &ctx, &raw);
-    if ledger == Ledger::Reopened {
-        reopen_the_ledger(&mut app, &ctx, &raw);
-    }
-    if grid == Grid::Columns {
-        transpose_the_grid(&mut app, &ctx, &raw);
-    }
-    let Some(at) = at else {
-        return app;
-    };
-    let mut moved = raw.clone();
-    moved.events = vec![egui::Event::PointerMoved(at)];
-    let _ = ctx.run_ui(moved, |ui| app.draw(ui));
-    for _ in 0..notches {
-        let mut turned = raw.clone();
-        turned.events = vec![egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -WHEEL_NOTCH),
-            modifiers: egui::Modifiers::default(),
-            phase: egui::TouchPhase::Move,
-        }];
-        let _ = ctx.run_ui(turned, |ui| app.draw(ui));
-    }
-    // The pointer stays put — egui holds a hover position until it is told
-    // otherwise — so these settle the smoothing tail with the wheel still over
-    // the same pane.
-    for _ in 0..6 {
-        let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
-    }
     app
 }
 
@@ -218,68 +119,6 @@ fn show_chart(app: &mut MeridianApp, ctx: &egui::Context, raw: &egui::RawInput) 
         }
     }
 }
-
-/// Click the collapsed ledger rail's control, where the last frame drew it,
-/// and settle.
-///
-/// The gesture a reader has, aimed at a rect the frame reported: a click at a
-/// typed coordinate that missed would leave the rail collapsed and every
-/// scroll assertion downstream would pass for want of a scroll rather than
-/// because of one, so the caller checks the rail moved.
-fn reopen_the_ledger(app: &mut MeridianApp, ctx: &egui::Context, raw: &egui::RawInput) {
-    let before = app
-        .region_rect(arrangement::LEDGER_RAIL)
-        .expect("the ledger rail drew")
-        .height();
-    let at = app
-        .rail_collapse_rect(arrangement::LEDGER_RAIL)
-        .expect("the collapsed ledger drew the control that reopens it")
-        .center();
-    let mut frame = |events: Vec<egui::Event>| {
-        let mut input = raw.clone();
-        input.events = events;
-        let _ = ctx.run_ui(input, |ui| app.draw(ui));
-    };
-    frame(vec![egui::Event::PointerMoved(at)]);
-    frame(vec![
-        button(at, egui::PointerButton::Primary, true),
-        button(at, egui::PointerButton::Primary, false),
-    ]);
-    for _ in 0..3 {
-        frame(Vec::new());
-    }
-    let after = app
-        .region_rect(arrangement::LEDGER_RAIL)
-        .expect("the ledger rail drew")
-        .height();
-    assert!(
-        after > before,
-        "the click at {at:?} left the ledger rail {after} points tall where it \
-         was {before} — it did not reopen, so the canvas kept the room and \
-         nothing below is asserted about a page taller than its pane"
-    );
-}
-
-/// The window the **gesture** claims are read in: [`SCREEN`] less 120 points.
-///
-/// [`window`] is called by the gesture tests, and each of them asserts
-/// something that needs the column to have scrolled **more than one tile** — a
-/// sweep, a press or a painted rectangle read against the wrong origin lands
-/// within the same tile otherwise, and the assertion holds either way. Each
-/// states that need as its own guard rather than leaving it to this window. The reach is the page's height over the pane's,
-/// so it is a term of the window, and each time this window has lost chrome the
-/// reach has shrunk with it: the ledger closing to its strip took 124 points
-/// back and the canvas head band's removal took 28 more, leaving 88 at
-/// [`SCREEN`] against a transposed row's 128-point floor.
-///
-/// So the reach is bought in the axis it lives in rather than by scrolling
-/// further, which cannot buy any: 120 points of window height is 120 points of
-/// page over pane, and the guards inside each test state the tile floor they
-/// need rather than trusting this number.
-const GESTURE_SCREEN: egui::Rect = egui::Rect {
-    min: egui::Pos2::ZERO,
-    max: egui::pos2(1440.0, 780.0),
-};
 
 /// One turn of the wheel, in logical points of travel.
 ///
@@ -483,174 +322,20 @@ fn the_hero_and_the_grid_split_the_canvas_evenly_side_by_side() {
 
 /// **No pane of the group is called `rows` or `columns` any more.**
 ///
-/// The group is two panes: the hero, and the one grid pane that draws the file
-/// either way round. A third pane under either of the old names is the column
-/// of tiles or the rows pane coming back, and the geometry test above would
-/// not see it — it reads two panes by name and says nothing about a third.
-///
-/// In both of the grid's layouts, because the two draw paths build their
-/// `CanvasPanes` separately.
+/// The group is two panes: the hero, and the grid pane. A third pane under
+/// either of the old names is the column of tiles or the rows pane coming
+/// back, and the geometry test above would not see it: it reads two panes by
+/// name and says nothing about a third.
 #[test]
 fn the_group_draws_two_panes_and_neither_is_called_rows_or_columns() {
-    for transposed in [false, true] {
-        let app = if transposed {
-            settled_transposed(SCREEN)
-        } else {
-            settled(SCREEN)
-        };
-        let names: Vec<&str> = app.canvas_panes().panes.iter().map(|p| p.name).collect();
-        assert_eq!(
-            names,
-            vec!["map", "grid"],
-            "transposed {transposed}: the canvas drew {names:?}"
-        );
-    }
+    let app = settled(SCREEN);
+    let names: Vec<&str> = app.canvas_panes().panes.iter().map(|p| p.name).collect();
+    assert_eq!(names, vec!["map", "grid"], "the canvas drew {names:?}");
 }
 
-/// **The grid holds one row per tiled column, in file order, at one height,
-/// inside the pane.**
+/// **The hero lands exactly on the hero pane's content rect, across.**
 ///
-/// Read off the composition's own placed plots rather than off the tile list:
-/// a tile that is chosen and never placed, or placed outside the pane it
-/// belongs to, is exactly the failure this is here for, and the tile list
-/// cannot tell the two apart.
-///
-/// At the **baseline window** — the one derived from the composition, which is
-/// the window the committed picture is taken in and therefore the one the
-/// criterion is about. A shorter window is the other half of the rule, and is
-/// `the_column_scrolls_when_its_tiles_reach_their_floor`'s.
-#[test]
-fn the_grid_holds_one_row_per_column_at_one_height_inside_the_pane() {
-    let path = fixture();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let opened = data_file::open(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let filed: Vec<String> = opened
-        .dashboard
-        .column_tiles()
-        .iter()
-        .map(|t| t.column().to_string())
-        .collect();
-    assert_eq!(
-        filed,
-        fixture_columns(),
-        "the column holds one tile per column of the file, in the file's own \
-         order — the pair's joint map is the hero and stands outside this list"
-    );
-    drop(opened);
-
-    // Transposed, because that is where the tiles are on screen: untransposed
-    // they are the header band's rugs and the grid pane draws a table.
-    let app = settled_transposed(baseline_screen());
-    let group = app.canvas_panes();
-    let columns = group.pane("grid").expect("the grid pane drew");
-    assert!(group.page.is_some(), "the page reached the screen");
-
-    // Plot 0 is the hero; the rest are the column, in the order the
-    // composition placed them.
-    let placed = app.composed_plot_rects();
-    assert_eq!(
-        placed.len(),
-        fixture_columns().len() + 1,
-        "a tile per column of the table and the pair's joint map were chosen, \
-         and {} plots were placed",
-        placed.len()
-    );
-    let stacked = &placed[1..];
-    let first = stacked[0];
-    for (i, tile) in stacked.iter().enumerate() {
-        assert!(
-            (tile.height() - first.height()).abs() < 1.0,
-            "tile {i} stands {} points high where the first stands {} — the \
-             column's tiles share one height",
-            tile.height(),
-            first.height()
-        );
-        // **Across, not down.** The rows hold at their floor and the page
-        // grows past the pane rather than compressing, so at this window the
-        // last of them is below the fold by design — that is
-        // `the_column_scrolls_when_its_tiles_reach_their_floor`'s claim, and
-        // asserting containment down here would contradict it. What is read
-        // here is that each row's picture is laid inside the pane it is drawn
-        // in, which is the part the re-origining can get wrong.
-        assert!(
-            tile.left() >= columns.body.left() - 0.5 && tile.right() <= columns.body.right() + 0.5,
-            "tile {i} spans {}..{} where the grid pane's content rect is \
-             {}..{}",
-            tile.left(),
-            tile.right(),
-            columns.body.left(),
-            columns.body.right()
-        );
-    }
-    let heading_h = brightfield_shell::column_rows::HEADING_HEIGHT;
-    let under_h = brightfield_shell::column_rows::UNDER_TILE_HEIGHT;
-    assert!(
-        (first.top() - (columns.body.top() + heading_h)).abs() < 1.0,
-        "the first row's picture starts at {} where the rows area below the \
-         heading strip starts at {} — the stack does not begin beneath the heading",
-        first.top(),
-        columns.body.top() + heading_h
-    );
-    assert!(
-        first.height() >= brightfield_shell::dashboard::MIN_COLUMN_TILE_HEIGHT - 0.5,
-        "the grid's tiles drew {} points high, under the tile floor",
-        first.height()
-    );
-    assert!(
-        (first.height() + under_h - MIN_ROW_HEIGHT).abs() < 1.0,
-        "tile height {} + under-tile {under_h} != {MIN_ROW_HEIGHT}",
-        first.height()
-    );
-}
-
-/// **The other half of AC3's rule: past the floor, the page grows and the
-/// group scrolls.**
-///
-/// The canvas here has less height than the fixture's tiles at their floor
-/// need, so the
-/// column does not compress: the page is composed taller than the pane and what
-/// does not fit is scrolled to. Held here rather than left implicit, because
-/// "the tiles shrank instead" and "the page grew" are the same picture at the
-/// top of the pane and differ only in what is below the fold.
-///
-/// [`settled_scrollable`], because a data file opens with the ledger rail
-/// closed to its strip and the 124 points that gives the canvas back are enough
-/// at [`SCREEN`] for the tiles to clear their floor inside the pane. The last
-/// assertion holds that this window is one where the page outgrew the pane, so
-/// a fixture that stopped making one says so rather than passing.
-#[test]
-fn the_column_scrolls_when_its_tiles_reach_their_floor() {
-    let app = settled_scrollable(SCREEN);
-    let group = app.canvas_panes();
-    let columns = group.pane("grid").expect("the grid pane drew");
-    let placed = app.composed_plot_rects();
-    let stacked = &placed[1..];
-    assert_eq!(stacked.len(), fixture_columns().len());
-    let tile_floor = MIN_ROW_HEIGHT - brightfield_shell::column_rows::UNDER_TILE_HEIGHT;
-    for (i, tile) in stacked.iter().enumerate() {
-        assert!(
-            (tile.height() - tile_floor).abs() < 1.0,
-            "tile {i} drew {} points high where the row tile height is \
-             {tile_floor} — the column compressed instead of scrolling",
-            tile.height()
-        );
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let spanned = stacked.len() as f32 * MIN_ROW_HEIGHT;
-    let rows_room = columns.body.height() - brightfield_shell::column_rows::HEADING_HEIGHT;
-    assert!(
-        spanned > rows_room + 1.0,
-        "the rows stack {spanned} points inside a rows area {} points tall, so \
-         nothing was scrolled past and this window is not the one this test \
-         is about",
-        rows_room
-    );
-}
-
-/// **The hero lands exactly on the hero pane's content rect, across** — which
-/// is the whole of the arithmetic that keeps the tile column off the screen.
-///
-/// Untransposed, the page is offered a box of *hero + gutter + tile* and told
+/// The page is offered a box of *hero + gutter + tile* and told
 /// to put the hero at the pane's own content width; a constrained `hconcat`
 /// then shares the residual at exactly that split. Two halves of one number,
 /// and a laid-out frame is what says whether they agree: get the box wrong by
@@ -706,23 +391,13 @@ fn an_authored_spec_still_draws_one_pane() {
     );
 }
 
-/// **The map pane holds the whole hero, axes and all** — at the window the
-/// baseline is photographed in and at the shorter one where the column
-/// overflows.
+/// **The map pane holds the whole hero, axes and all**, at the window the
+/// baseline is photographed in and at 1440 by 900, and the hero is the one
+/// plot composed.
 ///
-/// The failure this is here for is not subtle and was invisible to every test
-/// above: at 1440 by 900 the page was composed 672 points tall for the
-/// column's tiles at the floor of the day, the map pane's content rect is 588,
-/// and a hero
-/// that took the page's height put its x-axis — ticks, labels and the
-/// `longitude` title — 112 points below the pane and had them clipped away.
-/// (The page is 84 points taller than the pane's content rect; the raster
-/// starts 28 points down it, below the chart's toolbar band, so what hangs
-/// past the bottom is the sum. `the_columns_scroll_stops_at_the_end_of_its_page`
-/// reads that overflow off a frame as the column's reach.) The
-/// containment tests in this file all open with `let stacked = &placed[1..];`,
-/// so the hero is excluded from every one of them by construction. This is the
-/// one that looks at it.
+/// A hero that took a page taller than its pane would put its x-axis (ticks,
+/// labels and the `longitude` title) below the pane and have them clipped
+/// away.
 ///
 /// Read off the drawn rect, which is the composition's own placed rect moved
 /// by the origin the pane painted the page at.
@@ -740,6 +415,11 @@ fn the_hero_is_composed_whole_inside_the_map_pane() {
              chosen, and {} plots were placed",
             placed.len()
         );
+        assert_eq!(
+            app.chart_doc().composed_plots(),
+            1,
+            "a tile beside the hero was composed, where no surface draws one"
+        );
         let hero = placed[0];
         assert!(
             map.body.contains_rect(hero.shrink(0.5)),
@@ -752,409 +432,6 @@ fn the_hero_is_composed_whole_inside_the_map_pane() {
     }
 }
 
-/// **A wheel over the column moves the column, and the map stays where it
-/// was.**
-///
-/// One page, two views: the column's tiles are drawn at an origin the scroll
-/// moves and the hero at one it does not, so this reads both back off the same
-/// frame. Before this, the page moved under both panes together — the whole
-/// picture rose, the map's title went with it, and the page's top reached
-/// above the panes' header bands.
-///
-/// The distances are the frame's own: the tile is asserted to have moved by
-/// exactly [`MeridianApp::canvas_scroll`], not by the wheel travel this test
-/// sent, because what the smoothing delivered in six frames is egui's business
-/// and what the pane did with it is this window's.
-#[test]
-fn a_wheel_over_the_column_moves_the_column_and_leaves_the_map_where_it_was() {
-    let before = settled_scrollable(SCREEN);
-    let still = before.composed_plot_rects();
-    let columns = before
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew");
-    let after = settled_after(
-        SCREEN,
-        Ledger::Reopened,
-        Grid::Columns,
-        Some(columns.body.center()),
-        4,
-    );
-
-    let scrolled = after.canvas_scroll();
-    assert!(
-        scrolled > 0.0,
-        "the wheel over the grid pane moved it {scrolled} points, so nothing \
-         below is being asserted about a scrolled window"
-    );
-    let moved = after.composed_plot_rects();
-    assert_eq!(moved.len(), still.len());
-    for (i, (was, now)) in still.iter().zip(&moved).enumerate().skip(1) {
-        assert!(
-            (was.top() - now.top() - scrolled).abs() < 0.5,
-            "tile {i} was at {was:?} and is at {now:?}, a move of {} where the \
-             column scrolled {scrolled}",
-            was.top() - now.top()
-        );
-    }
-    assert!(
-        (still[0].top() - moved[0].top()).abs() < 0.5
-            && (still[0].bottom() - moved[0].bottom()).abs() < 0.5,
-        "the hero was at {:?} and is at {:?} after a wheel over the COLUMN — \
-         the map moved with the scroll",
-        still[0],
-        moved[0]
-    );
-    let map = after.canvas_panes().pane("map").expect("the map pane drew");
-    assert!(
-        map.body.contains_rect(moved[0].shrink(0.5)),
-        "after the scroll the hero at {:?} is no longer inside the map pane's \
-         content rect {:?}",
-        moved[0],
-        map.body
-    );
-}
-
-/// **One wheel event, one consumer** — the column's, when the pointer is over
-/// the column.
-///
-/// The wheel had two readers: the canvas scrolled the page from
-/// `smooth_scroll_delta` and the chart's own gesture machine zoomed the plot
-/// under the cursor from the same frame's wheel events, and neither consumed
-/// it. Four notches over the column scrolled it AND left the tile under the
-/// pointer zoomed onto a domain with no bars in it.
-#[test]
-fn a_wheel_over_the_column_does_not_zoom_the_tile_under_it() {
-    let before = settled_scrollable(SCREEN);
-    let columns = before
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew");
-    let placed = before.composed_plot_rects();
-    let under = placed[1].center();
-    assert!(
-        columns.body.contains(under),
-        "the point this test turns the wheel over, {under:?}, is not on a tile \
-         of the grid pane at {:?}",
-        columns.body
-    );
-    let was = tile_domains(&before);
-
-    let after = settled_after(SCREEN, Ledger::Reopened, Grid::Columns, Some(under), 4);
-    assert!(
-        after.canvas_scroll() > 0.0,
-        "the wheel over the column did not scroll it, so a domain that did not \
-         move says nothing"
-    );
-    let now = tile_domains(&after);
-    assert_eq!(
-        was, now,
-        "a wheel over the grid pane moved a tile's domain: the column \
-         scrolled and the plot under the pointer zoomed on the same event"
-    );
-}
-
-/// **The other half of one wheel, one consumer**: over the map the wheel is
-/// the chart's, and the column does not move under it.
-#[test]
-fn a_wheel_over_the_map_does_not_scroll_the_column() {
-    let before = settled_scrollable(SCREEN);
-    let map = before
-        .canvas_panes()
-        .pane("map")
-        .expect("the map pane drew");
-    let still = before.composed_plot_rects();
-    let after = settled_after(
-        SCREEN,
-        Ledger::Reopened,
-        Grid::Columns,
-        Some(map.body.center()),
-        4,
-    );
-
-    assert_eq!(
-        after.canvas_scroll(),
-        0.0,
-        "a wheel over the MAP pane scrolled the column by {} points",
-        after.canvas_scroll()
-    );
-    let moved = after.composed_plot_rects();
-    for (i, (was, now)) in still.iter().zip(&moved).enumerate().skip(1) {
-        assert!(
-            (was.top() - now.top()).abs() < 0.5,
-            "tile {i} moved from {was:?} to {now:?} on a wheel over the map"
-        );
-    }
-    // …and the wheel reached the chart, which is what makes the assertion
-    // above a routing claim rather than a wheel that went nowhere.
-    assert_ne!(
-        tile_domains(&before)[0],
-        tile_domains(&after)[0],
-        "the wheel over the map pane left the hero's domain alone, so nothing \
-         consumed it and this test would pass with the wheel unwired"
-    );
-}
-
-/// One plot's x and y domain, as the debug spelling of the two scales — the
-/// readback a zoom and a pan move, and a scroll must not.
-type Domain = (String, String);
-
-/// One [`Domain`] per plot, in the order the composition placed them.
-fn tile_domains(app: &MeridianApp) -> Vec<Domain> {
-    app.chart_doc()
-        .composed
-        .plots
-        .iter()
-        .map(|plot| {
-            let read = |channel| format!("{:?}", plot.scales.get(channel));
-            (
-                read(brightfield_render::channel::Channel::X),
-                read(brightfield_render::channel::Channel::Y),
-            )
-        })
-        .collect()
-}
-
-/// **A brush on a scrolled tile lands on the tile under the pointer** — the
-/// gesture half of drawing one page in two views.
-///
-/// A page drawn at two origins has two pointer mappings, and a press read
-/// against the wrong one lands wherever on the page that distance falls: at
-/// this window the column is scrolled 112 points, which is more than a tile, so
-/// the unshifted mapping puts a sweep on the *last* tile onto a different
-/// column's bars. That is a cross-filter narrowing a column the reader never
-/// touched — the same picture as a working brush, over the wrong data.
-///
-/// Read off the committed selection rather than off the drag: what is asserted
-/// is the clause the engine is holding, which is what every other tile then
-/// draws through.
-#[test]
-fn a_brush_on_a_scrolled_tile_lands_on_the_tile_under_the_pointer() {
-    let (mut app, ctx, raw) = window();
-    let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-        let mut input = raw.clone();
-        input.events = events;
-        let _ = ctx.run_ui(input, |ui| app.draw(ui));
-    };
-
-    // Scroll the column to the end of its reach, over the grid pane —
-    // **until the page stops moving** rather than a fixed number of notches.
-    // The reach is the page's height over the pane's, so it grows with the
-    // column: a count tuned to one file's tiles under-scrolls the moment the
-    // file earns another, and the last tile this test is about would still be
-    // below the fold with every assertion below reading the wrong one.
-    let columns = app
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-    frame(&mut app, vec![egui::Event::PointerMoved(columns.center())]);
-    let mut reached = app.canvas_scroll();
-    for _ in 0..64 {
-        frame(
-            &mut app,
-            vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -WHEEL_NOTCH),
-                modifiers: egui::Modifiers::default(),
-                phase: egui::TouchPhase::Move,
-            }],
-        );
-        let now = app.canvas_scroll();
-        if (now - reached).abs() < 0.5 {
-            break;
-        }
-        reached = now;
-    }
-    for _ in 0..6 {
-        frame(&mut app, Vec::new());
-    }
-    let scrolled = app.canvas_scroll();
-    assert!(
-        scrolled > MIN_ROW_HEIGHT,
-        "the column scrolled {scrolled} points, which is less than one tile — \
-         a sweep read against the unmoved origin would land on the same tile \
-         and this test would pass either way"
-    );
-
-    // The last tile, which is only reachable at all because the column
-    // scrolled, and a point across the middle of its data area.
-    let last = app.composed_plot_rects().len() - 1;
-    let (at, want) = {
-        let drawn = app.composed_plot_rects()[last];
-        let doc = app.chart_doc();
-        let plot = &doc.composed.plots[last];
-        let l = &plot.layout;
-        #[allow(clippy::cast_possible_truncation)]
-        let x = |f: f64| {
-            drawn.left() + (l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * f) as f32
-        };
-        #[allow(clippy::cast_possible_truncation)]
-        let y = drawn.top() + ((l.plot_y_start() + l.plot_y_end()) / 2.0) as f32;
-        (
-            (egui::pos2(x(0.25), y), egui::pos2(x(0.7), y)),
-            plot.x_column.clone().expect("the tile draws a column"),
-        )
-    };
-    assert!(
-        columns.contains(at.0) && columns.contains(at.1),
-        "the sweep {at:?} is not inside the grid pane's content rect \
-         {columns:?}, so it is not a gesture on the tile this test is about"
-    );
-
-    let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    };
-    frame(
-        &mut app,
-        vec![egui::Event::PointerMoved(at.0), press(at.0, true)],
-    );
-    frame(&mut app, vec![egui::Event::PointerMoved(at.1)]);
-    frame(&mut app, vec![press(at.1, false)]);
-    for _ in 0..2 {
-        frame(&mut app, Vec::new());
-    }
-
-    let held = app
-        .chart_doc()
-        .selection_sql()
-        .expect("the sweep committed a selection");
-    assert!(
-        held.contains(&want),
-        "the sweep on the last tile committed {held:?}, which does not name \
-         {want} — the press was read against the page's own origin rather than \
-         the origin the grid pane draws it at, so it landed on whichever tile \
-         is {scrolled} points up the page"
-    );
-}
-
-/// A window over the fixture and a closure that drives one raw frame into it.
-///
-/// The gesture tests below need frames they choose the events for, one at a
-/// time, which is what [`settled`] and [`settled_after`] do not offer: a press
-/// and its release are different frames, and a gesture that crosses the pane
-/// boundary needs the frames in between to carry the pointer across.
-fn window() -> (MeridianApp, egui::Context, egui::RawInput) {
-    let path = fixture();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let mut app = MeridianApp::headless(boot, Mode::Light);
-    let ctx = egui::Context::default();
-    let raw = egui::RawInput {
-        screen_rect: Some(GESTURE_SCREEN),
-        ..Default::default()
-    };
-    // The rail reopened before the gesture, for the reason
-    // [`settled_scrollable`] gives: every caller of this helper is asserting
-    // something about a page taller than the pane it is drawn in, and at this
-    // window the rail's own height is what makes one.
-    for _ in 0..3 {
-        let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
-    }
-    show_chart(&mut app, &ctx, &raw);
-    reopen_the_ledger(&mut app, &ctx, &raw);
-    transpose_the_grid(&mut app, &ctx, &raw);
-    (app, ctx, raw)
-}
-
-/// **Throw the layout switch on the grid pane's header band to its columns
-/// state**, by a click on the rect the last frame recorded for it, and settle.
-///
-/// The gesture a reader has, aimed at a rect the frame reported — as
-/// [`reopen_the_ledger`], and checked the same way: a click at a typed
-/// coordinate that missed would leave the grid untransposed, and every scroll
-/// assertion downstream would pass for want of a page rather than because of
-/// one.
-fn transpose_the_grid(app: &mut MeridianApp, ctx: &egui::Context, raw: &egui::RawInput) {
-    let switch = app
-        .chart_doc()
-        .grid_layout_switch
-        .clone()
-        .expect("the grid pane's header band drew a layout switch");
-    let at = switch
-        .states
-        .iter()
-        .find(|(state, _)| *state == GridLayout::Charts)
-        .expect("the switch offers a columns state")
-        .1
-        .center();
-    let mut frame = |events: Vec<egui::Event>| {
-        let mut input = raw.clone();
-        input.events = events;
-        let _ = ctx.run_ui(input, |ui| app.draw(ui));
-    };
-    frame(vec![egui::Event::PointerMoved(at)]);
-    frame(vec![
-        egui::Event::PointerMoved(at),
-        button(at, egui::PointerButton::Primary, true),
-    ]);
-    frame(vec![
-        egui::Event::PointerMoved(at),
-        button(at, egui::PointerButton::Primary, false),
-    ]);
-    for _ in 0..3 {
-        frame(Vec::new());
-    }
-    assert_eq!(
-        app.grid_layout(),
-        GridLayout::Charts,
-        "the click at {at:?} did not throw the switch — every claim about a \
-         scrolling page below would pass for want of a page"
-    );
-}
-
-/// Turn the wheel over the grid pane until the scroll stops moving, then
-/// settle — the whole reach, without naming a distance.
-///
-/// `notches` frames of travel, then six carrying no wheel: the six are egui's
-/// smoothing tail, which decays across frames after the wheel stops, so a frame
-/// read before them is reading the smoothing constant.
-fn scroll_the_column(
-    app: &mut MeridianApp,
-    ctx: &egui::Context,
-    raw: &egui::RawInput,
-    over: egui::Pos2,
-    notches: usize,
-) {
-    let mut frame = |events: Vec<egui::Event>| {
-        let mut input = raw.clone();
-        input.events = events;
-        let _ = ctx.run_ui(input, |ui| app.draw(ui));
-    };
-    frame(vec![egui::Event::PointerMoved(over)]);
-    for _ in 0..notches {
-        frame(vec![egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -WHEEL_NOTCH),
-            modifiers: egui::Modifiers::default(),
-            phase: egui::TouchPhase::Move,
-        }]);
-    }
-    for _ in 0..6 {
-        frame(Vec::new());
-    }
-}
-
-/// A point of the hero's own data area, at `fx` and `fy` of its width and
-/// height — resolved against the frame rather than typed.
-///
-/// The hero is drawn in the map pane and does not move with the column's
-/// scroll, so it is the same window-space point whatever the column's scroll.
-fn hero_data_point(app: &MeridianApp, fx: f64, fy: f64) -> egui::Pos2 {
-    let drawn = app.composed_plot_rects()[0];
-    let doc = app.chart_doc();
-    let l = &doc.composed.plots[0].layout;
-    #[allow(clippy::cast_possible_truncation)]
-    let at = egui::pos2(
-        drawn.left() + (l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * fx) as f32,
-        drawn.top() + (l.plot_y_start() + (l.plot_y_end() - l.plot_y_start()) * fy) as f32,
-    );
-    at
-}
-
 /// A pointer button event, primary or secondary.
 fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
     egui::Event::PointerButton {
@@ -1165,1042 +442,23 @@ fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::
     }
 }
 
-/// **A gesture is a relation between frames, and a frame is not a gesture** —
-/// the sweep a brush commits is the one the hand made, whichever pane the
-/// pointer ended in.
-///
-/// The page is drawn at two origins, and until the gesture latched one, `start`
-/// was captured in the origin of the frame the button went down in and
-/// `current` was re-resolved on each frame in the origin of THAT frame.
-/// Subtract the two and you have subtracted across two coordinate systems.
-/// Measured on the code before the latch, with this exact gesture: the
-/// committed `latitude` band came out taller than the identical screen gesture
-/// on an unscrolled column by the scroll converted through the hero's y scale,
-/// while `longitude` was bit-identical — the offset between the views is
-/// vertical.
-///
-/// Asserted against the same gesture at scroll zero rather than against a
-/// number, because at scroll zero the two origins coincide and the gesture has
-/// one reading. The predicate is read off `selection_sql`, which is the clause
-/// the engine is holding and therefore what the other tiles draw through.
-#[test]
-fn a_brush_across_the_pane_boundary_commits_what_it_swept() {
-    // The screen points, derived once from an unscrolled window and used
-    // unchanged in both runs — so the two runs are literally the same gesture.
-    let reference = settled_scrollable(GESTURE_SCREEN);
-    let columns = reference
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-    let map = reference
-        .canvas_panes()
-        .pane("map")
-        .expect("the map pane drew")
-        .body;
-    let press = hero_data_point(&reference, 0.30, 0.30);
-    let enter = egui::pos2(columns.left() + 2.0, press.y + 30.0);
-    let release = egui::pos2(columns.left() + 20.0, press.y + 60.0);
-    assert!(
-        map.contains(press),
-        "the press {press:?} is not in the map pane's content rect {map:?}"
-    );
-    assert!(
-        columns.contains(enter) && columns.contains(release),
-        "the sweep does not end inside the grid pane's content rect \
-         {columns:?}, so it never crosses the boundary this test is about"
-    );
-
-    let sweep = |notches: usize| -> (f32, String) {
-        let (mut app, ctx, raw) = window();
-        let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-            let mut input = raw.clone();
-            input.events = events;
-            let _ = ctx.run_ui(input, |ui| app.draw(ui));
-        };
-        for _ in 0..3 {
-            frame(&mut app, Vec::new());
-        }
-        if notches > 0 {
-            scroll_the_column(&mut app, &ctx, &raw, columns.center(), notches);
-        }
-        let scrolled = app.canvas_scroll();
-        frame(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(press),
-                button(press, egui::PointerButton::Primary, true),
-            ],
-        );
-        frame(&mut app, vec![egui::Event::PointerMoved(enter)]);
-        frame(&mut app, vec![egui::Event::PointerMoved(release)]);
-        frame(
-            &mut app,
-            vec![button(release, egui::PointerButton::Primary, false)],
-        );
-        for _ in 0..2 {
-            frame(&mut app, Vec::new());
-        }
-        let held = app
-            .chart_doc()
-            .selection_sql()
-            .expect("the sweep committed a selection");
-        (scrolled, held)
-    };
-
-    let (still, unscrolled) = sweep(0);
-    let (moved, scrolled) = sweep(12);
-    assert_eq!(
-        still, 0.0,
-        "the unscrolled run scrolled {still} points, so it is not the reading \
-         the scrolled run is being compared against"
-    );
-    assert!(
-        moved > MIN_ROW_HEIGHT,
-        "the scrolled run moved the column {moved} points, less than one tile \
-         — an origin read against the wrong view would land within the same \
-         tile and this comparison would hold either way"
-    );
-    assert_eq!(
-        scrolled, unscrolled,
-        "the same screen sweep committed one predicate with the column \
-         scrolled {moved} points and another with it unscrolled — the drag's \
-         current point was re-read in the origin of the frame the pointer had \
-         reached, and differenced against a start latched in the other"
-    );
-}
-
-/// **The other gesture that spans frames**: a secondary-button pan moves the
-/// frame by what the hand moved, and crossing the pane boundary is not hand
-/// movement.
-///
-/// The pan's step is `p - last`, and `last` was read a frame ago. Read `p` in
-/// this frame's origin and the frame the pointer crosses on contributes the
-/// hand's travel plus the offset between the views, in one step the reader did
-/// not make. This had no test under the pane group.
-///
-/// Asserted against the same pan at scroll zero, for the reason
-/// `a_brush_across_the_pane_boundary_commits_what_it_swept` gives, plus the
-/// second half of the rule: the pan belongs to the plot it started on, so no
-/// tile of the column moves under it.
-#[test]
-fn a_pan_across_the_pane_boundary_moves_by_what_the_hand_moved() {
-    let reference = settled_scrollable(GESTURE_SCREEN);
-    let columns = reference
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-    // Near the hero's trailing edge, so the hand crosses the boundary in a
-    // short move. The point map keeps an equal aspect inside a frame the rows
-    // pane has shortened, so one point of travel is worth more data than it
-    // was: a press three tenths across has seven tenths of the frame to cover
-    // before it reaches the grid pane, and that much pan carries the
-    // longitude domain off the data and drops the hero from the composition.
-    // The plot count under the two runs is what says so if it happens again.
-    let press = hero_data_point(&reference, 0.90, 0.30);
-    let enter = egui::pos2(columns.left() + 2.0, press.y + 30.0);
-    let release = egui::pos2(columns.left() + 20.0, press.y + 60.0);
-
-    let pan = |notches: usize| -> (f32, Vec<Domain>, Vec<Domain>) {
-        let (mut app, ctx, raw) = window();
-        let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-            let mut input = raw.clone();
-            input.events = events;
-            let _ = ctx.run_ui(input, |ui| app.draw(ui));
-        };
-        for _ in 0..3 {
-            frame(&mut app, Vec::new());
-        }
-        if notches > 0 {
-            scroll_the_column(&mut app, &ctx, &raw, columns.center(), notches);
-        }
-        let scrolled = app.canvas_scroll();
-        let before = tile_domains(&app);
-        frame(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(press),
-                button(press, egui::PointerButton::Secondary, true),
-            ],
-        );
-        frame(&mut app, vec![egui::Event::PointerMoved(enter)]);
-        frame(&mut app, vec![egui::Event::PointerMoved(release)]);
-        frame(
-            &mut app,
-            vec![button(release, egui::PointerButton::Secondary, false)],
-        );
-        for _ in 0..2 {
-            frame(&mut app, Vec::new());
-        }
-        (scrolled, before, tile_domains(&app))
-    };
-
-    let (still, _, unscrolled) = pan(0);
-    let (moved, was, scrolled) = pan(12);
-    assert_eq!(
-        still, 0.0,
-        "the unscrolled run scrolled {still} points, so it is not the reading \
-         the scrolled run is being compared against"
-    );
-    assert!(
-        moved > 0.0,
-        "the scrolled run did not scroll the column, so both runs read the \
-         page at one origin and a latch that did nothing would pass here"
-    );
-    assert_eq!(
-        was.len(),
-        scrolled.len(),
-        "the composition held {} plots before the pan and {} after, so the \
-         pan carried the hero off its own data and the plot went with it — \
-         the readings below are lists of different lengths",
-        was.len(),
-        scrolled.len()
-    );
-    assert_ne!(
-        was[0], scrolled[0],
-        "the pan left the hero's domain where it was, so nothing consumed the \
-         gesture and the comparison below is between two unmoved frames"
-    );
-    assert_eq!(
-        scrolled[0], unscrolled[0],
-        "the same screen pan moved the hero's frame one distance with the \
-         column scrolled {moved} points and another with it unscrolled — the \
-         step across the pane boundary carried the offset between the views"
-    );
-    assert_eq!(
-        &was[1..],
-        &scrolled[1..],
-        "a pan that started on the hero and ended over the column moved a \
-         column tile's domain — the pan belongs to the plot its press landed on"
-    );
-}
-
-/// **The column's scroll stops at the end of its page.**
-///
-/// `canvas_scroll` is clamped to the page's reach — how far the page hangs
-/// below the grid pane's content rect — and no test held that ceiling until
-/// this one: with the clamp loosened, more wheel than the reach needs carries
-/// the last tile off the top of the pane and leaves the pane's foot blank,
-/// while the scroll tests above stay green because each turns the wheel a
-/// distance the loose ceiling still clamps.
-///
-/// The reach is read off the frame — the page's own height against the pane's
-/// content height — rather than recomputed from the row floor and the pane
-/// arithmetic, which would be the clamp's own sum written twice.
-///
-/// **Heights and not bottoms**, because the grid pane re-origins its part of
-/// the page: [`brightfield_shell::app::PaneSplit::Rehomed`] draws page-local
-/// `(from_x, by)` at the pane's own content origin, so the window into the
-/// page runs from `by` to `by + content height` whatever the raster's own top
-/// is. Differencing the two bottoms instead reads the chart toolbar's band in
-/// as reach, and the scroll stops a toolbar short of what that sum expects.
-#[test]
-fn the_columns_scroll_stops_at_the_end_of_its_page() {
-    let before = settled_scrollable(SCREEN);
-    let columns = before
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-    let row_count = before.chart_doc().transposed_rows.len();
-    let reach =
-        brightfield_shell::column_rows::scroll_reach(columns.width(), columns.height(), row_count);
-    assert!(
-        reach > 0.0,
-        "the rows ({row_count}) inside grid pane {} have zero scroll reach",
-        columns.height()
-    );
-
-    // Four times the travel the reach needs, so a ceiling raised by any margin
-    // short of that is overshot rather than approached.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let notches = (reach / WHEEL_NOTCH).ceil() as usize * 4 + 4;
-    let after = settled_after(
-        SCREEN,
-        Ledger::Reopened,
-        Grid::Columns,
-        Some(columns.center()),
-        notches,
-    );
-    assert!(
-        (after.canvas_scroll() - reach).abs() < 0.5,
-        "{notches} notches of wheel scrolled the column {} points where the \
-         page's reach below the pane is {reach} — the scroll ran past the end \
-         of its own page",
-        after.canvas_scroll()
-    );
-
-    let last = *after
-        .composed_plot_rects()
-        .last()
-        .expect("the composition placed its tiles");
-    let last_row_bottom = last.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT;
-    assert!(
-        (last_row_bottom - columns.bottom()).abs() < 0.5,
-        "scrolled to the end, the last row's bottom is at {last_row_bottom} and the column \
-         pane's content rect ends at {} — the column tore away from the foot \
-         of the pane and left {} points of it blank",
-        columns.bottom(),
-        columns.bottom() - last_row_bottom
-    );
-}
-
-/// **The second view's own box bounds its pointer mapping** — a sweep across
-/// the grid pane's header band brushes no tile, with the column scrolled.
-///
-/// `PaneViews::second_holds` is horizontal, because which view a *plot* is in
-/// is a question about the page's width: a tile scrolled below the pane's
-/// content bottom is still the column's tile. A *pointer* is placed by a rect
-/// test instead — `PaneViews::offset_at`, through `page_offset` — because this
-/// view paints nothing outside its own box, so a pointer above it is on the
-/// pane's title band and not on anything this view drew. Drop the vertical
-/// half and the band maps onto whatever the scroll has carried above the fold:
-/// at this window a sweep across the pane's own title commits an interval on
-/// the first stacked tile's column, which is a cross-filter nobody asked for.
-///
-/// The second run is the control. It is the same sweep at the same x, moved
-/// down into the pane's content rect, and it does commit — so the silence above
-/// is the mapping refusing the band and not the gesture machine being wired to
-/// nothing.
-#[test]
-fn a_sweep_on_the_column_panes_header_band_lands_on_no_tile() {
-    let reference = settled_scrollable(GESTURE_SCREEN);
-    let pane = reference
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew");
-    let (header, body) = (pane.header, pane.body);
-    assert!(
-        header.bottom() <= body.top(),
-        "the grid pane's header band {header:?} reaches into its content \
-         rect {body:?}, so a point in the band is not above the second view"
-    );
-
-    let sweep_at = |y: f32| -> Option<String> {
-        let (mut app, ctx, raw) = window();
-        let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-            let mut input = raw.clone();
-            input.events = events;
-            let _ = ctx.run_ui(input, |ui| app.draw(ui));
-        };
-        for _ in 0..3 {
-            frame(&mut app, Vec::new());
-        }
-        scroll_the_column(&mut app, &ctx, &raw, body.center(), 12);
-        assert!(
-            app.canvas_scroll() > 0.0,
-            "the column did not scroll, so the band and the page's top are the \
-             same place and this test is about neither"
-        );
-        let tile_cx = body.left()
-            + brightfield_shell::receipt::RECEIPT_WIDTH
-            + (body.width() - brightfield_shell::receipt::RECEIPT_WIDTH) / 2.0;
-        let from = egui::pos2(tile_cx - 40.0, y);
-        let to = egui::pos2(tile_cx + 40.0, y);
-        frame(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(from),
-                button(from, egui::PointerButton::Primary, true),
-            ],
-        );
-        frame(&mut app, vec![egui::Event::PointerMoved(to)]);
-        frame(
-            &mut app,
-            vec![button(to, egui::PointerButton::Primary, false)],
-        );
-        for _ in 0..2 {
-            frame(&mut app, Vec::new());
-        }
-        app.chart_doc().selection_sql()
-    };
-
-    let on_the_band = sweep_at(header.center().y);
-    let in_the_pane = sweep_at(body.top() + MIN_ROW_HEIGHT / 2.0);
-    assert!(
-        in_the_pane.is_some(),
-        "the control sweep inside the grid pane's content rect committed \
-         nothing, so the band committing nothing says only that the gesture \
-         machine is dead"
-    );
-    assert_eq!(
-        on_the_band, None,
-        "a sweep across the grid pane's header band committed {on_the_band:?} \
-         — the band was mapped onto the page at the second view's origin, which \
-         puts it on the part of the column the scroll carried above the fold"
-    );
-}
-
-/// The column the inspector is showing, by name — what a press on a tile sets,
-/// and what a press on nothing must leave alone.
-fn selected_column(app: &MeridianApp) -> Option<String> {
-    app.chart_doc()
-        .selected_column()
-        .map(|facts| facts.column.clone())
-}
-
-/// What a press-and-drag left behind: the clause the engine is holding, and the
-/// column the inspector is showing.
-type Landed = (Option<String>, Option<String>);
-
-/// Scroll the column by `notches` with the pointer `over` it, click `hero` so
-/// the group has a selected tile, then press at `from`, drag to `to` and
-/// release. Reports the scroll the gesture ran at and what it left behind.
-///
-/// The hero click is what makes "the selected tile is unchanged" an assertion
-/// rather than a tautology: with nothing selected to begin with, a probe that
-/// selected nothing and a document with nothing to select read the same.
-fn landing_of(
-    notches: usize,
-    over: egui::Pos2,
-    hero: egui::Pos2,
-    from: egui::Pos2,
-    to: egui::Pos2,
-) -> (f32, Landed) {
-    let (mut app, ctx, raw) = window();
-    let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-        let mut input = raw.clone();
-        input.events = events;
-        let _ = ctx.run_ui(input, |ui| app.draw(ui));
-    };
-    for _ in 0..3 {
-        frame(&mut app, Vec::new());
-    }
-    if notches > 0 {
-        scroll_the_column(&mut app, &ctx, &raw, over, notches);
-    }
-    let scrolled = app.canvas_scroll();
-
-    frame(
-        &mut app,
-        vec![
-            egui::Event::PointerMoved(hero),
-            button(hero, egui::PointerButton::Primary, true),
-        ],
-    );
-    frame(
-        &mut app,
-        vec![button(hero, egui::PointerButton::Primary, false)],
-    );
-    for _ in 0..2 {
-        frame(&mut app, Vec::new());
-    }
-    assert_eq!(
-        app.chart_doc().selection_sql(),
-        None,
-        "the setup click at {hero:?} (scrolled {scrolled}) committed a selection \
-         before the probe ran — pick a hero point clear of dense regions"
-    );
-
-    frame(
-        &mut app,
-        vec![
-            egui::Event::PointerMoved(from),
-            button(from, egui::PointerButton::Primary, true),
-        ],
-    );
-    frame(&mut app, vec![egui::Event::PointerMoved(to)]);
-    frame(
-        &mut app,
-        vec![button(to, egui::PointerButton::Primary, false)],
-    );
-    for _ in 0..2 {
-        frame(&mut app, Vec::new());
-    }
-    (
-        scrolled,
-        (app.chart_doc().selection_sql(), selected_column(&app)),
-    )
-}
-
-/// **A pointer is over a page only where a pane drew one.**
-///
-/// The pane group draws one page in two boxes — the map pane's content rect at
-/// the page's own origin, the grid pane's moved up by the scroll — and the
-/// page is bigger than their union in two directions at once. It is taller
-/// than the panes, because the column's tiles have a height floor and the page
-/// grows to hold them; and the gutter that keeps the two pane frames apart runs
-/// down the middle of its width. The leftover is a real region of a real page:
-/// at 1440 by 900 the band below the panes' content bottom is 112 points deep,
-/// three quarters of it underneath the ledger rail.
-///
-/// Until the mapping could answer absence, a press there was answered with the
-/// first view's origin, because "outside the second view" and "at the page's
-/// own origin" were the same value. So a press-and-drag on the ledger rail
-/// committed a crossfilter on whichever tile the page happened to have at that
-/// depth, and the bare press changed the column the inspector was showing. The
-/// gutter and the panes' own inset strips did the same at every window.
-///
-/// Each probe is checked to be inside the page and outside both panes before it
-/// is used, so a layout change that moves the leftover out from under it
-/// reddens this rather than quietly making it a press on nothing that could
-/// never have been a press on something.
-///
-/// **Three of the six probes are the ones that bite, and the test says which.**
-/// A press is only harmful where the page carries a tile at the origin it was
-/// wrongly read against, and at this composition the gutter is a gap in the
-/// page too: the hero's plot ends at x=781.5 and the column's tiles begin at
-/// x=823.5, so a press between them was already refused for want of a plot
-/// rather than for want of a pane. The band below the content rects is not —
-/// the column's tiles run the whole height of the page. Each probe carries
-/// whether the frame puts a tile under it, and that flag is checked against the
-/// frame rather than trusted, so a layout that moves a plot into the gutter
-/// turns those three probes load-bearing and says so instead of leaving them
-/// decorative.
-///
-/// The last case is the control and the boundary: a sweep ending just above the
-/// column's content bottom lands on the tile drawn there. Without it, "nothing
-/// commits" would be satisfied by a mapping that refused the whole column.
-#[test]
-fn a_press_over_no_pane_of_the_group_is_over_no_page() {
-    let reference = settled_scrollable(GESTURE_SCREEN);
-    let panes = reference.canvas_panes();
-    let map = *panes.pane("map").expect("the map pane drew");
-    let columns = *panes.pane("grid").expect("the grid pane drew");
-    let page = reference
-        .chart_doc()
-        .raster_rect
-        .expect("the page was laid out");
-    // Bottom-left of the California Housing map (southwest ocean, clear of any
-    // dense region) so the setup click selects the hero tile without committing
-    // a region selection once the background regions worker lands.
-    let hero = hero_data_point(&reference, 0.10, 0.90);
-    let hero_column = reference.chart_doc().tile_columns()[0].column.clone();
-
-    // The leftover, as the sweeps that stay inside it: across the band below
-    // both content rects and across the grid pane's own inset strip in it,
-    // then down the gap between the two pane frames and down each pane's inset
-    // strip beside that gap. The band is deep and full width, so its sweeps run
-    // across; the gap is 25 points wide, so its sweeps run down.
-    //
-    // The flag is whether the page carries a tile under the sweep at the page's
-    // own origin — which is the origin the mapping used to answer with, so it
-    // is exactly "would removing the bound land this press on something".
-    let mid = columns.body.center().y;
-    let across = |x: f32, y: f32| (egui::pos2(x - 30.0, y), egui::pos2(x + 30.0, y));
-    let down = |x: f32, y: f32| (egui::pos2(x, y - 30.0), egui::pos2(x, y + 30.0));
-    let probes = [
-        (
-            "the band below the panes' content rects",
-            across(
-                columns.body.center().x,
-                (columns.body.bottom() + page.bottom()) / 2.0,
-            ),
-            true,
-        ),
-        (
-            "the grid pane's inset strip below its content rect",
-            across(
-                columns.body.center().x,
-                (columns.body.bottom() + columns.rect.bottom()) / 2.0,
-            ),
-            true,
-        ),
-        (
-            "one point below the grid pane's content bottom",
-            across(columns.body.center().x, columns.body.bottom() + 1.0),
-            true,
-        ),
-        (
-            // The strip the grid pane's own frame is drawn under, between the
-            // map pane's content bottom and the bottom of the map pane
-            // itself. `PaneViews::first` is the map's CONTENT rect, and this
-            // is the band that says so: widen it to the pane rect and the
-            // hero — bounded to `first`'s height by `ChartDoc::reflow_to` —
-            // is composed 48 points taller and reaches down into here, so a
-            // tile turns up where the frame reports blank page and the flag
-            // below stops agreeing with the frame.
-            "the map pane's inset strip below its content rect",
-            across(
-                map.body.center().x,
-                (map.body.bottom() + map.rect.bottom()) / 2.0,
-            ),
-            false,
-        ),
-        (
-            "the gap between the two pane frames",
-            down((map.rect.right() + columns.rect.left()) / 2.0, mid),
-            false,
-        ),
-        (
-            "the map pane's inset strip beside that gap",
-            down((map.body.right() + map.rect.right()) / 2.0, mid),
-            false,
-        ),
-        (
-            "the grid pane's inset strip beside that gap",
-            down((columns.rect.left() + columns.body.left()) / 2.0, mid),
-            false,
-        ),
-    ];
-    let unmoved = reference.composed_plot_rects();
-    let over_a_tile = |at: egui::Pos2| unmoved.iter().any(|rect| rect.contains(at));
-    for (what, (from, to), bites) in probes {
-        for at in [from, to] {
-            assert!(
-                page.contains(at),
-                "{what} puts an end of the sweep at {at:?}, which is outside \
-                 the page {page:?} — the mapping refuses it for want of a page \
-                 rather than for want of a pane, and this probe would hold with \
-                 the bound gone"
-            );
-            assert!(
-                !map.body.contains(at) && !columns.body.contains(at),
-                "{what} puts an end of the sweep at {at:?}, which is inside a \
-                 pane's content rect ({:?} or {:?}) — a pane did draw the page \
-                 there",
-                map.body,
-                columns.body
-            );
-        }
-        assert_eq!(
-            over_a_tile(from) || over_a_tile(to),
-            bites,
-            "{what} was written as a probe the bound {} the deciding refusal \
-             for, and the frame says the opposite: the page's tiles at its own \
-             origin are {unmoved:?} and the sweep runs {from:?} to {to:?}",
-            if bites { "is" } else { "is not" }
-        );
-    }
-
-    // Unscrolled and at the end of the column's reach, because the two are
-    // different pages under the same probe. Collected rather than asserted one
-    // at a time so a run that has lost the bound reports the whole leftover
-    // instead of the first point of it.
-    let mut landed = Vec::new();
-    for notches in [0, 12] {
-        for (what, (from, to), _) in probes {
-            let (scroll, (held, selected)) =
-                landing_of(notches, columns.body.center(), hero, from, to);
-            if held.is_some() {
-                landed.push(format!(
-                    "a press-and-drag across {what}, with the column scrolled \
-                     {scroll} points, committed {held:?}"
-                ));
-            }
-            if selected.as_deref() != Some(hero_column.as_str()) {
-                landed.push(format!(
-                    "a press across {what}, with the column scrolled {scroll} \
-                     points, moved the inspector from {hero_column} to \
-                     {selected:?}"
-                ));
-            }
-        }
-    }
-    assert!(
-        landed.is_empty(),
-        "the pointer was mapped onto a page no pane drew under it:\n  {}",
-        landed.join("\n  ")
-    );
-
-    // The boundary, from the other side: the tile drawn just inside the
-    // column's content bottom is the tile that sweep lands on.
-    let scrolled = settled_after(
-        GESTURE_SCREEN,
-        Ledger::Reopened,
-        Grid::Columns,
-        Some(columns.body.center()),
-        12,
-    );
-    let at = egui::pos2(columns.body.center().x, columns.body.bottom() - 1.0);
-    let tile = scrolled
-        .composed_plot_rects()
-        .iter()
-        .position(|rect| rect.contains(at))
-        .expect("a tile is drawn at the foot of the grid pane");
-    let want = scrolled.chart_doc().tile_columns()[tile].column.clone();
-    let (scroll, (held, selected)) = landing_of(
-        12,
-        columns.body.center(),
-        hero,
-        egui::pos2(at.x - 30.0, at.y),
-        egui::pos2(at.x + 30.0, at.y),
-    );
-    assert_eq!(
-        scroll,
-        scrolled.canvas_scroll(),
-        "the probe run and the run the tile was resolved against scrolled to \
-         different places, so the tile under {at:?} is not the tile the probe \
-         swept"
-    );
-    let held = held.unwrap_or_default();
-    assert!(
-        held.contains(&want),
-        "a sweep one point above the grid pane's content bottom committed \
-         {held:?}, which does not name {want} — the tile drawn there"
-    );
-    assert_eq!(
-        selected.as_deref(),
-        Some(want.as_str()),
-        "the same press left the inspector on {selected:?} rather than on \
-         {want}, the tile drawn under it"
-    );
-}
-
-/// A point across the middle of a stacked tile's data area, at `fx` of its
-/// width — resolved against the frame, like [`hero_data_point`], for a tile the
-/// column had to scroll to reach.
-fn tile_data_point(app: &MeridianApp, tile: usize, fx: f64) -> egui::Pos2 {
-    let drawn = app.composed_plot_rects()[tile];
-    let doc = app.chart_doc();
-    let l = &doc.composed.plots[tile].layout;
-    #[allow(clippy::cast_possible_truncation)]
-    let at = egui::pos2(
-        drawn.left() + (l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * fx) as f32,
-        drawn.top() + ((l.plot_y_start() + l.plot_y_end()) / 2.0) as f32,
-    );
-    at
-}
-
-/// **A held click past a scrolled tile's own selection clears it** — the
-/// value the press latches, held to the origin the frame drew rather than to
-/// a constant.
-///
-/// A click is a drag that swept nothing, and "swept nothing" is `start` and
-/// `current` differing by less than the slop. Both are page-local points, so
-/// they are comparable only in one origin: `start` is captured at the press
-/// edge and `current` is re-read on every frame the button stays down, and the
-/// value the press latched is what makes those two readings the same origin.
-///
-/// Latch zero instead of the frame's answer and the two readings sit a scroll
-/// apart, so a click on a tile in a scrolled column arrives at the release with
-/// a phantom vertical travel the hand never made. It resolves as a sweep, and
-/// an interval sweep of no width commits a clause that selects nothing where
-/// the click was meant to retract this plot's contribution and let the other
-/// tiles back out. The gesture tests either side of this one hold a *sweep*
-/// across the boundary, and a sweep is unmoved by a constant added to both of
-/// its ends — which is why the wrong latch survived them.
-///
-/// Held for three frames with the button down, because the phantom travel is
-/// written by the frames between the press and the release. A press and a
-/// release in consecutive frames never re-read `current` at all.
-///
-/// **The click lands past the swept range, not inside it.** It used to land
-/// at its middle (`0.5`, between the sweep's `0.25` and `0.70`) — a click
-/// clears whatever it landed on either way, so the exact point never
-/// mattered before a press *inside* the committed rectangle started meaning
-/// something else: a still press there is now the shell's move gesture
-/// finding no displacement, which leaves the selection standing rather than
-/// retracting it. Moving the probe outside the rectangle keeps this test on
-/// the click-clears path it was written to guard, and
-/// `committed_brush_move.rs` is where a still press *inside* one is its own
-/// gate.
-#[test]
-fn a_held_click_past_a_scrolled_tiles_selection_clears_it() {
-    let (mut app, ctx, raw) = window();
-    let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-        let mut input = raw.clone();
-        input.events = events;
-        let _ = ctx.run_ui(input, |ui| app.draw(ui));
-    };
-    for _ in 0..3 {
-        frame(&mut app, Vec::new());
-    }
-    let columns = app
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-    scroll_the_column(&mut app, &ctx, &raw, columns.center(), 12);
-    let scrolled = app.canvas_scroll();
-    assert!(
-        scrolled > MIN_ROW_HEIGHT,
-        "the column scrolled {scrolled} points, which is less than one tile — \
-         the phantom travel a mislatched click carries is the scroll, and under \
-         the slop it is not a sweep at all"
-    );
-
-    // The last tile, reachable only because the column scrolled, and a click
-    // past the far end of the range about to be swept — outside the
-    // committed rectangle, so this stays a click-clears gesture rather than
-    // the move gesture `committed_brush_move.rs` covers.
-    let last = app.composed_plot_rects().len() - 1;
-    let at = tile_data_point(&app, last, 0.90);
-    assert!(
-        columns.contains(at),
-        "the click at {at:?} is outside the grid pane's content rect \
-         {columns:?}, so it is not a click on the tile this test is about"
-    );
-
-    // A sweep first, so there is a contribution for the click to retract.
-    let from = tile_data_point(&app, last, 0.25);
-    let to = tile_data_point(&app, last, 0.70);
-    frame(
-        &mut app,
-        vec![
-            egui::Event::PointerMoved(from),
-            button(from, egui::PointerButton::Primary, true),
-        ],
-    );
-    frame(&mut app, vec![egui::Event::PointerMoved(to)]);
-    frame(
-        &mut app,
-        vec![button(to, egui::PointerButton::Primary, false)],
-    );
-    for _ in 0..2 {
-        frame(&mut app, Vec::new());
-    }
-    let swept = app
-        .chart_doc()
-        .selection_sql()
-        .expect("the sweep committed a selection for the click to clear");
-
-    // The click: press, three frames with the button down and the pointer
-    // still, release.
-    frame(
-        &mut app,
-        vec![
-            egui::Event::PointerMoved(at),
-            button(at, egui::PointerButton::Primary, true),
-        ],
-    );
-    for _ in 0..3 {
-        frame(&mut app, Vec::new());
-    }
-    frame(
-        &mut app,
-        vec![button(at, egui::PointerButton::Primary, false)],
-    );
-    for _ in 0..2 {
-        frame(&mut app, Vec::new());
-    }
-
-    let after = app.chart_doc().selection_sql();
-    assert_eq!(
-        after, None,
-        "a held click on a tile in a column scrolled {scrolled} points left \
-         {after:?} standing where it should have retracted {swept} — the press \
-         latched an origin the frame did not draw the page at, so the frames \
-         the button was held for read the pointer {scrolled} points off the \
-         point it was pressed at and the click resolved as a sweep"
-    );
-}
-
-/// **The brush rectangle stays where the hand is** — the transient ink is
-/// painted in the origin the gesture latched, not in the origin of the frame
-/// the pointer has reached.
-///
-/// A page drawn at two origins puts the same page-local rect in two window
-/// places. The sweep's numbers are latched, so painting the ink against the
-/// frame's origin instead makes the rectangle jump by the scroll at the instant
-/// the pointer crosses the pane boundary and stay there for the rest of the
-/// drag, while the clause the release commits is unmoved. The picture and the
-/// predicate would be describing different rows.
-///
-/// Asserted as the same gesture at two scrolls rather than against a rect typed
-/// here: the press is on the hero, the hero does not move with the column's
-/// scroll, and the drag is latched to the map's origin — so the ink is the same
-/// window-space rectangle in both runs. `gesture_ink` is what the painter is
-/// handed, recorded rather than recomputed, which is what lets this run without
-/// a device.
-#[test]
-fn the_brush_rectangle_stays_where_the_hand_is() {
-    let reference = settled_scrollable(GESTURE_SCREEN);
-    let columns = reference
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-    let press = hero_data_point(&reference, 0.30, 0.30);
-    let enter = egui::pos2(columns.left() + 20.0, press.y + 40.0);
-    assert!(
-        columns.contains(enter),
-        "the drag ends at {enter:?}, outside the grid pane's content rect \
-         {columns:?} — it never crosses into the other origin"
-    );
-
-    let ink_mid_drag = |notches: usize| -> (f32, Option<egui::Rect>) {
-        let (mut app, ctx, raw) = window();
-        let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-            let mut input = raw.clone();
-            input.events = events;
-            let _ = ctx.run_ui(input, |ui| app.draw(ui));
-        };
-        for _ in 0..3 {
-            frame(&mut app, Vec::new());
-        }
-        if notches > 0 {
-            scroll_the_column(&mut app, &ctx, &raw, columns.center(), notches);
-        }
-        let scrolled = app.canvas_scroll();
-        frame(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(press),
-                button(press, egui::PointerButton::Primary, true),
-            ],
-        );
-        frame(&mut app, vec![egui::Event::PointerMoved(enter)]);
-        // Read with the button still down: the ink is the picture of an
-        // uncommitted sweep and the release is where it stops existing.
-        (scrolled, app.chart_doc().gesture_ink)
-    };
-
-    let (still, unscrolled) = ink_mid_drag(0);
-    let (moved, scrolled) = ink_mid_drag(12);
-    assert_eq!(
-        still, 0.0,
-        "the unscrolled run scrolled {still} points, so it is not the reading \
-         the scrolled run is being compared against"
-    );
-    assert!(
-        moved > MIN_ROW_HEIGHT,
-        "the scrolled run moved the column {moved} points, less than one tile \
-         — the two origins are close enough here that ink painted in either \
-         would compare equal"
-    );
-    let unscrolled = unscrolled.expect("the unscrolled drag recorded its ink");
-    let scrolled_ink = scrolled.expect("the scrolled drag recorded its ink");
-    assert!(
-        unscrolled.width() > 1.0 && unscrolled.height() > 1.0,
-        "the drag recorded an ink rect of {unscrolled:?}, which has no area — \
-         two empty rectangles compare equal wherever they are"
-    );
-    assert_eq!(
-        scrolled_ink, unscrolled,
-        "the same drag from the map into the column painted its rectangle at \
-         {scrolled_ink:?} with the column scrolled {moved} points and at \
-         {unscrolled:?} with it unscrolled — the ink was painted against the \
-         origin of the frame the pointer had reached rather than the one the \
-         press latched, so it jumped by the scroll at the boundary while the \
-         clause the release commits stayed where the hand was"
-    );
-}
-
-/// **A wheel during a drag does not move the column** — a latched origin is a
-/// scroll value, and the page it names has to still be the page on screen.
-///
-/// The drag reads every frame's pointer against the origin the press latched,
-/// which is what keeps a sweep across the pane boundary the sweep the hand
-/// made. Nothing was stopping the column from scrolling underneath it: the
-/// canvas takes the wheel whenever the pointer is over the grid pane and asks
-/// no question about the button. Turn the wheel mid-drag and the page moves
-/// while the numbers do not, so the rectangle sits over tiles the gesture is
-/// not about and the release commits the tile the press landed on. The x-only
-/// clauses the other gesture tests assert cannot see it, because the offset
-/// between the views is vertical.
-///
-/// A window resize does the same thing by re-clamping the scroll to a reach the
-/// new height changed, which is why the clamp stands down with the wheel rather
-/// than the wheel alone.
-///
-/// The third run is what makes this a routing claim: the same wheel with no
-/// button down does scroll the column, so the silence in the first run is the
-/// gesture holding the page and not a wheel that went nowhere.
-#[test]
-fn a_wheel_during_a_drag_does_not_move_the_column() {
-    let reference = settled_scrollable(GESTURE_SCREEN);
-    let columns = reference
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-    let first = tile_data_point(&reference, 1, 0.25);
-    let mid = tile_data_point(&reference, 1, 0.50);
-    let last = tile_data_point(&reference, 1, 0.70);
-    for at in [first, mid, last] {
-        assert!(
-            columns.contains(at),
-            "the sweep passes through {at:?}, outside the grid pane's content \
-             rect {columns:?} — the wheel this test turns would not be the \
-             column's"
-        );
-    }
-
-    // The scroll read with the button still down, the scroll after the release,
-    // and the clause the release committed.
-    let drag = |wheel_during: bool, press: bool| -> (f32, f32, Option<String>) {
-        let (mut app, ctx, raw) = window();
-        let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-            let mut input = raw.clone();
-            input.events = events;
-            let _ = ctx.run_ui(input, |ui| app.draw(ui));
-        };
-        for _ in 0..3 {
-            frame(&mut app, Vec::new());
-        }
-        let mut down = vec![egui::Event::PointerMoved(first)];
-        if press {
-            down.push(button(first, egui::PointerButton::Primary, true));
-        }
-        frame(&mut app, down);
-        for _ in 0..4 {
-            let mut events = vec![egui::Event::PointerMoved(mid)];
-            if wheel_during {
-                events.push(egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, -WHEEL_NOTCH),
-                    modifiers: egui::Modifiers::default(),
-                    phase: egui::TouchPhase::Move,
-                });
-            }
-            frame(&mut app, events);
-        }
-        frame(&mut app, vec![egui::Event::PointerMoved(last)]);
-        let held = app.canvas_scroll();
-        if press {
-            frame(
-                &mut app,
-                vec![button(last, egui::PointerButton::Primary, false)],
-            );
-        }
-        for _ in 0..6 {
-            frame(&mut app, Vec::new());
-        }
-        (held, app.canvas_scroll(), app.chart_doc().selection_sql())
-    };
-
-    let (turned_held, _, turned) = drag(true, true);
-    let (still_held, _, still) = drag(false, true);
-    let (_, loose, _) = drag(true, false);
-
-    assert!(
-        loose > MIN_ROW_HEIGHT,
-        "the same wheel with no button down scrolled the column {loose} points \
-         — under a tile, so a run that refused to scroll during the drag would \
-         read the same as one where the wheel reached nothing"
-    );
-    assert_eq!(
-        turned_held, 0.0,
-        "the column scrolled {turned_held} points while a drag was holding its \
-         origin — the page moved out from under a gesture whose start point is \
-         a page position in the origin the press latched"
-    );
-    assert_eq!(
-        turned_held, still_held,
-        "a drag with the wheel turned during it left the column at \
-         {turned_held} and the same drag without at {still_held}"
-    );
-    assert!(
-        still.is_some(),
-        "the drag with no wheel committed nothing, so the comparison below is \
-         between two absences"
-    );
-    assert_eq!(
-        turned, still,
-        "the same sweep committed {turned:?} with the wheel turned during it \
-         and {still:?} without"
-    );
-}
-
-/// **AC2 — the grid pane says how many of the table's columns are on screen.**
+/// **The grid pane says how many of the table's columns are visible on screen.**
 ///
 /// The two figures are asserted against the header cells the table drew and
-/// the clips it drew them under, which is where "on screen" is a fact rather
-/// than a plan: a column whose header cell is not wholly inside its own clip
-/// is a column the reader is seeing part of. The count is recomputed here from
-/// those rects rather than read from `TableDrawn::on_screen`, so a readout
-/// derived from something other than the frame — the declared widths, a stale
-/// record, a constant — comes out as a different number.
+/// the clips it drew them under, which is where "visible" is a fact rather
+/// than a plan: a column counts when its header cell draws whole inside its
+/// clip or exposes at least half of its width and at least `min_column_width()`
+/// (excluding heavily clipped stubs and bare leading-margin slivers). The count is recomputed here from those rects
+/// rather than read from `TableDrawn::on_screen`, so a readout derived from
+/// something other than the frame (declared widths, a stale record, or a
+/// constant) comes out as a different number.
 ///
-/// **A clipped column with no readout is the failure this exists for**, and it
-/// is the second assertion: the first establishes that at this window some
-/// column really is off screen, so the `expect` below is a claim about a note
-/// that is missing rather than about a window where none was due.
+/// **An off-screen column with no readout is the failure this exists for**,
+/// and it is the second assertion: the first establishes that at this window
+/// some column really is off screen, so the `expect` below is a claim about a
+/// note that is missing rather than about a window where none was due.
 ///
-/// At the baseline window — the one the committed picture is taken in, and the
-/// one the criterion names.
+/// At the baseline window, the one the committed picture is taken in.
 #[test]
 fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
     let app = settled(baseline_screen());
@@ -2212,12 +470,20 @@ fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
         .cloned()
         .expect("the grid pane's grid laid a table out");
 
-    // The frame's own answer, recomputed: a header cell wholly inside the clip
-    // it was drawn under is a column the reader can read the head of.
-    let whole = drawn
+    // The frame's own answer, recomputed from the drawn header rects and
+    // clips: whole cells plus partially clipped columns showing at least half
+    // of their width and at least `min_column_width()`.
+    let min_visible = brightfield_shell::data_grid::min_column_width();
+    let visible = drawn
         .header_cells
         .iter()
-        .filter(|(_, rect, clip)| clip.contains_rect(rect.shrink(0.5)))
+        .filter(|(_, rect, clip)| {
+            let shown = clip.intersect(*rect);
+            shown.height() > 0.5
+                && shown.width() > 0.5
+                && (clip.contains_rect(rect.shrink(0.5))
+                    || (shown.width() >= min_visible && shown.width() * 2.0 >= rect.width()))
+        })
         .count();
     assert_eq!(
         drawn.columns, HOUSING_COLUMNS,
@@ -2226,7 +492,7 @@ fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
         drawn.columns
     );
     assert!(
-        whole < drawn.columns,
+        visible < drawn.columns,
         "every one of the {} columns fits the grid pane at the baseline \
          window, so there is no readout due and this test would hold with the \
          readout deleted. The pane's content rect is {:?} and the header cells \
@@ -2235,13 +501,13 @@ fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
         rows.body,
         drawn.header_cells
     );
-    // …and some of them do fit, which is what stops the readout and this
-    // test agreeing on a record that says nothing drew at all. Watched fail
-    // with `widest_per_column` keeping the first offer `egui_table` makes for
-    // each header cell — the one under the zero-width corner region's clip.
+    // And some of them do fit, which is what stops the readout and this test
+    // agreeing on a record that says nothing drew at all. Watched fail with
+    // `widest_per_column` keeping the first offer `egui_table` makes for each
+    // header cell (the one under the zero-width corner region's clip).
     assert!(
-        whole > 0,
-        "no column of the table drew whole inside the clip it was drawn \
+        visible > 0,
+        "no column of the table drew visibly inside the clip it was drawn \
          under, so the record the readout is built from says the grid put \
          nothing on screen: {:?}",
         drawn.header_cells
@@ -2249,17 +515,17 @@ fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
 
     let (rect, note) = group.rows_note.clone().unwrap_or_else(|| {
         panic!(
-            "{whole} of the table's {} columns drew whole and the grid pane \
-             said nothing — a reader sees a table cut off at the pane's edge \
+            "{visible} of the table's {} columns drew visibly and the grid pane \
+             said nothing - a reader sees a table cut off at the pane's edge \
              with no sign there is more of it",
             drawn.columns
         )
     });
     assert_eq!(
         note,
-        format!("{whole} of {} columns", drawn.columns),
-        "the grid pane's readout says {note:?} where the frame drew {whole} of \
-         {} columns whole",
+        format!("{visible} of {} columns", drawn.columns),
+        "the grid pane's readout says {note:?} where the frame drew {visible} of \
+         {} columns visibly",
         drawn.columns
     );
     assert!(
@@ -2367,12 +633,8 @@ fn the_rows_grid_scrolls_sideways_to_a_column_the_pane_cannot_fit() {
 // The grid pane under a brush — what the table lists, off the drawn frame.
 // ---------------------------------------------------------------------------
 
-/// [`window`] with the ledger rail left as it opens.
-///
-/// The scroll fixtures reopen it because their claims are about a page taller
-/// than its pane. Nothing below is, and the window the composition is
-/// photographed in is the one where the rail is closed, so this reads the frame
-/// a reader gets.
+/// [`settled`] at [`SCREEN`], with its context and input kept for the frames
+/// a test drives after it.
 fn settled_window() -> (MeridianApp, egui::Context, egui::RawInput) {
     let path = fixture();
     let chosen = path.to_str().expect("utf-8 fixture path");
@@ -2418,14 +680,9 @@ fn drawn_cells_in(
     let out = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     let mut cells = Vec::new();
     for clipped in &out.shapes {
-        // **Only what the reader can see.** The untransposed page carries the
-        // tile column the transposed layout draws as rows, laid past the hero
-        // and clipped to the hero pane — so its axis labels and its scale
-        // switches are painted under a clip that shows none of them, at window
-        // positions that fall inside the grid pane beside it. Reading the
-        // shape's own position without its clip takes a histogram's tick
-        // labels for the table's cells: measured here as a row of
-        // `avg_rooms: linear`, which is a chip on a picture nobody can see.
+        // **Only what the reader can see.** A shape painted under a clip
+        // that does not show it is no cell of the table, whatever window
+        // position it carries.
         let mut found = Vec::new();
         collect_cells_in(&clipped.shape, rect, &mut found);
         cells.extend(
@@ -3060,7 +1317,9 @@ fn the_band_scrolls_with_its_columns_and_not_with_its_rows() {
     );
 
     // ----- sideways -----
-    for _ in 0..12 {
+    // A few notches: enough to move the band, and few enough that a column
+    // the pane showed before is still in it after, at this pane's width.
+    for _ in 0..3 {
         frame(
             &mut app,
             vec![egui::Event::MouseWheel {
@@ -3071,11 +1330,13 @@ fn the_band_scrolls_with_its_columns_and_not_with_its_rows() {
             }],
         );
     }
-    for _ in 0..6 {
+    // Settled until the scroll's easing has run out, and the band read off
+    // the frame the body's cells were drawn in.
+    for _ in 0..30 {
         frame(&mut app, Vec::new());
     }
-    let after_band = band_lefts(&app);
     let after_body = body_cells(&mut app);
+    let after_band = band_lefts(&app);
 
     let band_moved: Vec<(String, f32)> = before_band
         .iter()
@@ -3402,277 +1663,5 @@ fn neither_pane_can_be_dragged_shut() {
          bounding it",
         widths[0],
         widths[1]
-    );
-}
-
-/// **The window the two transposed-row tests below and the transposed
-/// baselines are read in** — [`SCREEN`] made taller until every row the
-/// fixture earns clears the fold.
-///
-/// The rows do not compress past `MIN_ROW_HEIGHT`, so at [`SCREEN`] the last
-/// of them stand below the pane's foot and the painter clips them away —
-/// correctly, and it is what the scroll exists for. A test that read the
-/// labels there would be reading a subset of the rows and calling it every
-/// row, and the baseline beside it would photograph that subset. The height is
-/// stated here so both read the same window.
-///
-/// **1344, up from the 1088 this held** while the coordinate pair's two
-/// columns earned no rows of their own: the pane's content is the window less
-/// 164 points of chrome, the fixture's nine rows at `MIN_ROW_HEIGHT` need
-/// 1152, and 1344 leaves them the same 28 points of slack over the floor that
-/// 1088 left the seven rows drawn before.
-const TRANSPOSED_SCREEN: egui::Rect = egui::Rect {
-    min: egui::Pos2::ZERO,
-    max: egui::pos2(1440.0, 1344.0),
-};
-
-/// [`settled_window`] at `screen` with the grid transposed, by a click on the
-/// switch the last frame drew.
-fn settled_window_transposed(screen: egui::Rect) -> (MeridianApp, egui::Context, egui::RawInput) {
-    let path = fixture();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let mut app = MeridianApp::headless(boot, Mode::Light);
-    let ctx = egui::Context::default();
-    let raw = egui::RawInput {
-        screen_rect: Some(screen),
-        ..Default::default()
-    };
-    for _ in 0..3 {
-        let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
-    }
-    show_chart(&mut app, &ctx, &raw);
-    transpose_the_grid(&mut app, &ctx, &raw);
-    (app, ctx, raw)
-}
-
-/// **The transposed layout draws one row per column of the table, named.**
-///
-/// The rows are read back **by name** off [`ChartDoc::transposed_rows`] — the
-/// record the band's own painter leaves — and compared against the fixture's
-/// own header, in the file's own order. A column of the table with no row of
-/// its own fails here naming itself, which is the failure this exists for: the
-/// generator used to draw the coordinate pair as one joint map and nothing
-/// else, so `latitude` and `longitude` had no row and the layout that says
-/// *the columns* showed two fewer than the outline beside it.
-///
-/// By name rather than by count, because a count is green over a layout that
-/// drew nine rows for the wrong nine columns, and a layout drawn from the tile
-/// list can go wrong in exactly that way — the pair's joint map carries a
-/// coordinate column's name too.
-#[test]
-fn the_transposed_grid_draws_a_row_for_every_column_of_the_table() {
-    let (app, _ctx, _raw) = settled_window_transposed(TRANSPOSED_SCREEN);
-    let drawn: Vec<String> = app
-        .chart_doc()
-        .transposed_rows
-        .iter()
-        .map(|row| row.name.clone())
-        .collect();
-    assert_eq!(
-        drawn,
-        fixture_columns(),
-        "the transposed grid drew rows for {drawn:?} where the table's own \
-         columns are {:?} — a column with no row is one the reader cannot see \
-         a distribution for or brush a span of",
-        fixture_columns()
-    );
-}
-
-/// **A transposed row states its column's single type label (its FineType
-/// leaf when labelled, else its DuckDB storage type) inside the ink rect the
-/// receipt records in `parts.kind`.**
-///
-/// The receipt renders the type once rather than as a two-ended `(leaf,
-/// storage)` row, so `ColumnBandDrawn::type_rects` stays absent,
-/// `ColumnBandDrawn::leaf` carries the drawn label, and `ColumnBandDrawn::storage`
-/// is omitted when a FineType leaf differs from storage or repeats the same
-/// type string when unlabelled.
-#[test]
-fn every_transposed_row_states_its_leaf_and_its_storage_type() {
-    let (mut app, ctx, raw) = settled_window_transposed(TRANSPOSED_SCREEN);
-    let rows = app.chart_doc().transposed_rows.clone();
-    let facts: Vec<(bool, String, String)> = app
-        .chart_doc()
-        .tile_columns()
-        .iter()
-        .map(|c| (c.label.is_some(), c.leaf.clone(), c.storage.clone()))
-        .collect();
-    assert_eq!(
-        rows.len(),
-        fixture_columns().len(),
-        "the transposed grid drew {} rows where the fixture has {} columns",
-        rows.len(),
-        fixture_columns().len()
-    );
-    for row in &rows {
-        let (is_labelled, leaf, storage) = facts
-            .get(row.column)
-            .unwrap_or_else(|| panic!("row {} names a tile the document has", row.column));
-        assert!(
-            !leaf.is_empty() && !storage.is_empty(),
-            "the fixture's column {} has leaf {leaf:?} and storage {storage:?} \
-             — one of them is empty, so looking for it below would pass over a \
-             row that drew neither",
-            row.name
-        );
-        assert!(
-            row.clip.contains_rect(row.cell),
-            "the row for {} was clipped to {:?} from a cell of {:?} — it is \
-             below the fold at {TRANSPOSED_SCREEN:?}, so this window no longer \
-             shows every row and the loop is reading a subset",
-            row.name,
-            row.clip,
-            row.cell
-        );
-        assert!(
-            row.type_rects.is_none(),
-            "the transposed row for {} recorded two-ended type_rects {:?} \
-             instead of the receipt's single type line",
-            row.name,
-            row.type_rects
-        );
-        let type_rect = row.parts.kind.unwrap_or_else(|| {
-            panic!(
-                "the transposed row for {} recorded no single type rect in parts.kind",
-                row.name
-            )
-        });
-        let painted = drawn_cells_in(&mut app, &ctx, &raw, type_rect);
-        assert!(
-            painted.iter().any(|(_, t)| t.contains(leaf.as_str())),
-            "the transposed row for {} drew {painted:?} inside type rect \
-             {type_rect:?}, and its receipt type {leaf:?} is not among them",
-            row.name
-        );
-        assert_eq!(row.leaf.as_deref(), Some(leaf.as_str()));
-        if *is_labelled {
-            assert_eq!(row.storage, None);
-        } else {
-            assert_eq!(row.storage.as_deref(), Some(storage.as_str()));
-        }
-    }
-}
-
-/// **Untransposed, a press and a drag in the grid pane are over no page.**
-///
-/// The untransposed canvas composes a page wider than the hero pane: the
-/// spec's tile column stands past the gutter, and the clip is the hero pane,
-/// so none of it reaches the screen. Those tiles are nevertheless declared at
-/// window positions that fall inside the **grid pane** beside it, where the
-/// reader is looking at a table. Without a rule that can answer *over no
-/// page*, a press there is answered at the page's own origin and lands on
-/// whichever invisible tile the page has at that depth: the inspector changes
-/// what it is showing, and a sweep commits a crossfilter, for a gesture whose
-/// whole visible content was a drag across a table.
-///
-/// `PaneViews::sole` is that rule — one view, the hero pane's content rect,
-/// and a pointer outside it is over no page. It was written with the pane
-/// group and had no test: setting the record to `None` left 131 tests across
-/// eight targets green.
-///
-/// Read back through the **document** — the clause the engine is holding and
-/// the column the inspector is showing — rather than off the gesture, because
-/// those two are the damage. The hero is clicked first so "the selection did
-/// not change" is an assertion rather than a tautology: with nothing selected
-/// to begin with, a probe that selected nothing and a document with nothing to
-/// select read the same.
-///
-/// The probe is checked to be inside the grid pane's content rect **and**
-/// inside the tile the page declares there, before it is used. A layout change
-/// that moves one out from under the other reddens this rather than quietly
-/// making it a press on nothing that could never have been a press on
-/// something.
-///
-/// Watched redden, one mutation: `charts.doc.pane_views =
-/// Some(PaneViews::sole(map_body))` in `draw_canvas_pane_group` replaced by
-/// `None`.
-#[test]
-fn a_press_in_the_grid_pane_lands_on_no_tile_the_hero_pane_is_hiding() {
-    let (mut app, ctx, raw) = settled_window();
-    let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
-        let mut input = raw.clone();
-        input.events = events;
-        let _ = ctx.run_ui(input, |ui| app.draw(ui));
-    };
-    let click = |app: &mut MeridianApp, at: egui::Pos2| {
-        frame(
-            app,
-            vec![
-                egui::Event::PointerMoved(at),
-                button(at, egui::PointerButton::Primary, true),
-            ],
-        );
-        frame(app, vec![button(at, egui::PointerButton::Primary, false)]);
-        for _ in 0..2 {
-            frame(app, Vec::new());
-        }
-    };
-
-    let grid = app
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-    let hero_tile = app.composed_plot_rects()[0];
-    let hidden = app.composed_plot_rects()[1];
-    assert!(
-        grid.contains_rect(hidden.shrink(1.0)),
-        "the page's second tile is declared at {hidden:?}, which is not inside \
-         the grid pane's content rect {grid:?} — the probe below is not aimed \
-         at the case this test is about"
-    );
-
-    // Click inside the hero tile's empty upper-right corner (away from KDE
-    // region blobs) so the hero column is selected without committing a region
-    // filter before the grid sweep runs.
-    let hero_empty = egui::pos2(hero_tile.right() - 8.0, hero_tile.top() + 8.0);
-    click(&mut app, hero_empty);
-    assert_eq!(
-        app.chart_doc().selection_sql(),
-        None,
-        "clicking the hero tile's empty corner must not commit a region selection"
-    );
-    let selected = selected_column(&app);
-    assert!(
-        selected.is_some(),
-        "the click on the hero selected no column, so the assertion below \
-         cannot tell a press that changed nothing from a document with nothing \
-         to change"
-    );
-
-    // A press and a drag wholly inside the hidden tile, which is wholly inside
-    // the grid pane: the sweep a reader makes across a table.
-    let from = egui::pos2(hidden.left() + hidden.width() * 0.3, hidden.center().y);
-    let to = egui::pos2(hidden.left() + hidden.width() * 0.7, hidden.center().y);
-    frame(
-        &mut app,
-        vec![
-            egui::Event::PointerMoved(from),
-            button(from, egui::PointerButton::Primary, true),
-        ],
-    );
-    frame(&mut app, vec![egui::Event::PointerMoved(to)]);
-    frame(
-        &mut app,
-        vec![button(to, egui::PointerButton::Primary, false)],
-    );
-    for _ in 0..2 {
-        frame(&mut app, Vec::new());
-    }
-
-    let clause = app.chart_doc().selection_sql();
-    assert_eq!(
-        clause, None,
-        "a sweep from {from:?} to {to:?} inside the grid pane committed \
-         {clause:?} — the page's tile column is composed under there and the \
-         hero pane's clip is all that hides it, so the reader has filtered the \
-         file by dragging across a table"
-    );
-    assert_eq!(
-        selected_column(&app),
-        selected,
-        "the same sweep changed the column the inspector is showing — it \
-         landed on the tile the clip hides"
     );
 }

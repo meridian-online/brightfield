@@ -13,7 +13,7 @@ use crate::registry::{registry, VerbEntry};
 pub enum Need {
     /// At least this many sources in the Protocol.
     Sources(u8),
-    /// A column of this kind under the Outline's cursor.
+    /// A selected column of this kind.
     Column(ColumnKind),
     /// Something of this kind selected, open or on the canvas.
     Selected(Selected),
@@ -143,6 +143,9 @@ pub enum Condition {
     /// yet, or a chart or dashboard saved in the Protocol's own folder, other
     /// than the dashboard of the table the Protocol opened as.
     ChartToRename,
+    /// The canvas holds a chart saved in the Protocol's own `charts/` folder,
+    /// which a dashboard can name.
+    ChartToPlace,
     /// Split would change the canvas: it holds a chart and the rows it reads
     /// as a pair, opened or ready to open, or a table's grid with a chart
     /// that reads it, or a live chart opened from its spec alone.
@@ -157,6 +160,17 @@ pub enum Condition {
     /// The grid's `where` field is not held read-only by an already-recorded
     /// condition alongside a pending `order by`.
     WhereEditable,
+    /// The window holds a trusted, writable Protocol (a data-file or folder
+    /// Protocol Brightfield made, or a trusted manifest-opened Protocol folder)
+    /// that a step can be recorded into or edited in.
+    EditableProtocol,
+    /// The window holds at least one uncommitted exploratory move (filter,
+    /// sort, summary/kept step, or chart tweak) that `Step back` can peel off
+    /// without touching the saved Protocol.
+    ExploratoryMove,
+    /// The open model holds at least two materialised datasets that can be
+    /// joined.
+    TwoModelTables,
 }
 
 impl Need {
@@ -167,18 +181,18 @@ impl Need {
         match self {
             Need::Sources(2) => "{command} needs two sources.",
             Need::Sources(_) => "{command} needs more sources.",
-            Need::Column(ColumnKind::Any) => "{command} needs a column under the Outline's cursor.",
+            Need::Column(ColumnKind::Any) => "{command} needs a column: open Columns in the right rail and pick one.",
             Need::Column(ColumnKind::Quantitative) => {
-                "{command} needs a quantitative column under the Outline's cursor."
+                "{command} needs a quantitative column: open Columns in the right rail and pick one."
             }
             Need::Column(ColumnKind::Categorical) => {
-                "{command} needs a categorical column under the Outline's cursor."
+                "{command} needs a categorical column: open Columns in the right rail and pick one."
             }
             Need::Column(ColumnKind::Temporal) => {
-                "{command} needs a date or time column under the Outline's cursor."
+                "{command} needs a date or time column: open Columns in the right rail and pick one."
             }
             Need::Column(ColumnKind::Boolean) => {
-                "{command} needs a true or false column under the Outline's cursor."
+                "{command} needs a true or false column: open Columns in the right rail and pick one."
             }
             Need::Selected(Selected::Protocol) => "{command} needs a Protocol open.",
             Need::Selected(Selected::Graph) => {
@@ -201,7 +215,7 @@ impl Need {
             Need::Selected(Selected::GridColumn) => {
                 "{command} needs a column: put the grid's cursor on one, or start from its header."
             }
-            Need::Grant(Grant::FullEdition) => "{command} needs the full edition of Brightfield.",
+            Need::Grant(Grant::FullEdition) => "{command} needs Brightfield Studio.",
             Need::Condition(Condition::SelectionHeld) => {
                 "{command} needs a selection on the chart."
             }
@@ -257,6 +271,9 @@ impl Need {
             Need::Condition(Condition::ChartToRename) => {
                 "{command} needs a new or saved chart on the canvas."
             }
+            Need::Condition(Condition::ChartToPlace) => {
+                "{command} needs a saved chart on the canvas."
+            }
             Need::Condition(Condition::ChartOpens) => {
                 "{command} needs a table of the Protocol's own: the model and the panels open no other chart."
             }
@@ -274,6 +291,13 @@ impl Need {
             Need::Condition(Condition::WhereEditable) => {
                 "The where condition is already recorded; record or empty order by to change it."
             }
+            Need::Condition(Condition::ExploratoryMove) => {
+                "There is no pending exploratory move to step back from."
+            }
+            Need::Condition(Condition::EditableProtocol) => {
+                "{command} needs an editable Protocol: open a data file or a trusted Protocol folder."
+            }
+            Need::Condition(Condition::TwoModelTables) => "{command} needs at least two tables.",
         }
     }
 }
@@ -343,7 +367,7 @@ pub struct Situation {
     pub sources: usize,
     /// What is selected, open or on the canvas.
     pub selected: Vec<Selected>,
-    /// The kind of the column under the Outline's cursor, if it is on one.
+    /// The kind of the selected column, if one is selected.
     pub column: Option<ColumnKind>,
     /// The grants the running edition holds.
     pub grants: Vec<Grant>,
@@ -591,7 +615,8 @@ mod tests {
         assert_eq!(
             availability(&typed, &holding(None)),
             Availability::Missing(
-                "Map needs a quantitative column under the Outline's cursor.".into()
+                "Map needs a quantitative column: open Columns in the right rail and pick one."
+                    .into()
             )
         );
         for other in [ColumnKind::Any, ColumnKind::Categorical] {
@@ -638,7 +663,7 @@ mod tests {
         let granted = needing(Need::Grant(Grant::FullEdition));
         assert_eq!(
             availability(&granted, &Situation::default()),
-            Availability::Missing("Map needs the full edition of Brightfield.".into())
+            Availability::Missing("Map needs Brightfield Studio.".into())
         );
         let full = Situation {
             grants: vec![Grant::FullEdition],
@@ -729,5 +754,29 @@ mod tests {
         };
         assert!(!differs.has_missing());
         assert!(differs.detected_type_differs());
+    }
+
+    #[test]
+    fn add_join_needs_model_and_two_model_tables() {
+        let add_join = verb("add-join");
+        let two_tables_no_selection = Situation {
+            selected: vec![Selected::Model],
+            conditions: vec![Condition::TwoModelTables],
+            ..Situation::default()
+        };
+        assert_eq!(
+            availability(&add_join, &two_tables_no_selection),
+            Availability::Available
+        );
+
+        let one_table = Situation {
+            selected: vec![Selected::Model],
+            conditions: Vec::new(),
+            ..Situation::default()
+        };
+        assert_eq!(
+            availability(&add_join, &one_table),
+            Availability::Missing("Add join needs at least two tables.".into())
+        );
     }
 }

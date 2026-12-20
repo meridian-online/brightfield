@@ -62,6 +62,25 @@ impl MeridianApp {
         Some(Renamed::File(kind, name))
     }
 
+    /// The name the chart on the canvas is kept under: a draft's name, or the
+    /// stem of the saved chart's or dashboard's file, the name Rename chart
+    /// shows and changes. `None` when the canvas holds neither.
+    pub(super) fn chart_name_on_canvas(&self) -> Option<String> {
+        match self.chart_to_rename()? {
+            Renamed::Draft(_, name) | Renamed::File(_, name) => Some(name),
+        }
+    }
+
+    /// The name of the saved chart the canvas shows from its own file in the
+    /// Protocol's `charts/` folder; `None` unless the canvas shows such a
+    /// chart.
+    pub(super) fn saved_chart_on_canvas(&self) -> Option<String> {
+        match self.chart_to_rename()? {
+            Renamed::File(DraftKind::Chart, name) => Some(name),
+            _ => None,
+        }
+    }
+
     /// Whether the canvas holds a chart Rename chart can rename.
     pub(super) fn has_chart_to_rename(&self) -> bool {
         self.chart_to_rename().is_some()

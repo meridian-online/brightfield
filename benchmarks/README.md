@@ -138,6 +138,9 @@ Per scenario × row count, the record holds:
 | `first_materialise_ms` | first full materialisation of every mark |
 | `coordinator_apply` | per-brush-step latency at the coordinator seam: predicate push-down into DuckDB + re-query of every affected mark. Recorded twice: `engine_direct` (layer off) vs `engine` (layer on) — **the before/after pair the pre-aggregation layer is measured by.** |
 | `live_apply` | `coordinator_apply` plus the re-composite into a Vello scene — the full cost the live window's frame blocks on for one committed brush step (the shell applies interactions synchronously in-frame) |
+| `live_apply_split` / `live_navigation_split` | `LiveDashboard::apply` for brush steps and settled pan/zoom on the shipped (sampled) pipeline, each split into `duckdb_query_ms` (mark queries, automatic sample estimation on zoom, unsampled facts, status row counts) and `compose_ms` (Arrow assembly, layout, Vello scene encoding, overlays) |
+| `sampled_brush_ratios` | optional top-level summary emitted when `100,000`, `1,000,000`, and `10,000,000` rows all run (omitted on `--quick`): `crossfilter-dots` sampled brush and settled zoom p50s with `10⁷ / 10⁵` and `10⁷ / 10⁶` ratios, the `10x` bound, and 10⁷ DuckDB query / compose splits |
+| `nearest_point_ms` / `nearest_point_note` | per-row uncached `Session::nearest_row` hover-read latency over distinct pointer positions on row-level scenarios (`brush-density`, `brush-binned-density`, `crossfilter-dots`, `crosswalk-confidence`); `slider-drag` omits `nearest_point_ms` and records `nearest_point_note: "no row-level mark"` |
 | `preagg` | what the layer did during the suite: enabled, cubes built, **mark re-queries** served from a cube (one per served mark per drag step — not a step count), build/serve failures — the non-vacuity evidence beside the latencies |
 | `frames.steady` | headless full-window frame time with nothing changing — the shell's floor |
 | `frames.interaction` | headless full-window frame time where every frame carries one committed brush step: re-query + re-composite + canvas re-raster + GPU wait |
@@ -220,6 +223,11 @@ Records carry a `schema` id and are **not** comparable across a bump.
   sampling policy drew, with what it drew and what it drew it from beside it.
   Those are two different pictures, so a v4 gap becoming a v5 number is not a
   regression repaired — see *How to read a sampled frame timing* below.
+- `brightfield-bench/v6` adds `live_apply_split` and `live_navigation_split`
+  (splitting `LiveDashboard::apply` into `duckdb_query_ms` and `compose_ms`),
+  optional top-level `sampled_brush_ratios` (emitted when 10⁵, 10⁶, and 10⁷
+  rows all run; omitted on `--quick`), and per-row `nearest_point_ms` (with
+  `nearest_point_note: "no row-level mark"` on `slider-drag`).
 
 **A v2 record's numbers describe code that no longer ships.** Do not quote one
 against a v3 record; re-measure instead. `results/2026-07-23-apple-m1-pro.*`

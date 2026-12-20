@@ -1027,6 +1027,156 @@ fn the_retype_picker_closes_when_another_column_is_selected() {
     );
 }
 
+/// **Closing Retype's picker puts the rail back as the reader left it**:
+/// shut, on Columns, with the Column section at the reader's setting,
+/// whether a type was chosen or another column was selected instead.
+#[test]
+fn closing_the_retype_picker_puts_the_rail_back() {
+    use brightfield_shell::inspector::Section;
+    use brightfield_shell::model_inspector::ModelPicker;
+    use brightfield_shell::window::RightRailTab;
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    for choose in [true, false] {
+        let _held = folder_lock();
+        let mut win = Window::over_retail();
+        let ctx = win.ctx.clone();
+        assert!(win
+            .app
+            .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+        win.frame(Vec::new());
+        win.app.set_right_rail_tab(RightRailTab::Columns);
+        if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+            win.toggle_inspector();
+        }
+        win.app.chart_doc_mut().select_column("name");
+        win.frame(Vec::new());
+        assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+        assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+
+        assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+        win.frame(Vec::new());
+        assert!(
+            !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+            "the rail opened"
+        );
+        assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+        assert_eq!(win.app.inspector_section_set(Section::Column), Some(true));
+
+        if choose {
+            win.app.inspector_retype().with_picker(|picker| {
+                if let ModelPicker::Retype { finetype, .. } = picker {
+                    *finetype = INTEGER.to_string();
+                }
+            });
+            for _ in 0..8 {
+                win.frame(Vec::new());
+            }
+            let drawn = win.app.inspector_retype().drawn();
+            let at = drawn
+                .picker
+                .iter()
+                .position(|label| label == "Retype")
+                .unwrap_or_else(|| panic!("no Retype button: {drawn:?}"));
+            win.click(drawn.picker_rects[at].center());
+        } else {
+            let other = win
+                .app
+                .chart_doc()
+                .tile_columns()
+                .iter()
+                .map(|c| c.column.clone())
+                .find(|c| c != "name")
+                .expect("customers has another tiled column");
+            win.app.chart_doc_mut().select_column(&other);
+        }
+        for _ in 0..4 {
+            win.frame(Vec::new());
+        }
+        assert!(
+            win.app.inspector_retype().picker().is_none(),
+            "choose {choose}: the picker closed"
+        );
+        assert!(
+            win.app.rail_is_collapsed(INSPECTOR_RAIL),
+            "choose {choose}: the rail stayed open"
+        );
+        assert_eq!(
+            win.app.right_rail_tab(),
+            RightRailTab::Columns,
+            "choose {choose}: canvas {:?}, selected {:?}",
+            win.app.canvas_holds(),
+            win.app.protocol_model().selected()
+        );
+        assert_eq!(
+            win.app.inspector_section_set(Section::Column),
+            None,
+            "choose {choose}: the Column section was left as Retype set it"
+        );
+    }
+}
+
+/// **An ask that ends while Retype's picker is open leaves the rail open** on
+/// Inspector with the Column section open; closing the picker then puts the
+/// rail back, shut, on Columns. The overlapping ask is the check form, which
+/// opens over the model's rows and leaves the picker standing.
+#[test]
+fn an_ask_ending_under_an_open_retype_leaves_the_rail_open() {
+    use brightfield_shell::inspector::Section;
+    use brightfield_shell::window::RightRailTab;
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+    win.frame(Vec::new());
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.toggle_inspector();
+    }
+    win.app.chart_doc_mut().select_column("name");
+    win.frame(Vec::new());
+    assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+    win.frame(Vec::new());
+
+    assert!(win.app.start_check_form(&ctx), "the check form opened");
+    win.frame(Vec::new());
+    assert!(win.app.making_check().is_some());
+    assert!(
+        win.app.inspector_retype().picker().is_some(),
+        "the check form closed the picker, so the asks do not overlap"
+    );
+    win.app.drop_check_form(&ctx);
+    for _ in 0..3 {
+        win.frame(Vec::new());
+    }
+    assert!(win.app.inspector_retype().picker().is_some());
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the check form's end shut the rail under the open picker"
+    );
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+    assert_eq!(win.app.inspector_section_set(Section::Column), Some(true));
+
+    let other = win
+        .app
+        .chart_doc()
+        .tile_columns()
+        .iter()
+        .map(|c| c.column.clone())
+        .find(|c| c != "name")
+        .expect("customers has another tiled column");
+    win.app.chart_doc_mut().select_column(&other);
+    for _ in 0..3 {
+        win.frame(Vec::new());
+    }
+    assert!(win.app.inspector_retype().picker().is_none());
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert_eq!(win.app.inspector_section_set(Section::Column), None);
+}
+
 /// **Retype chosen from a menu shows its picker, or opens nothing.** With the inspector rail shut
 /// and the Column section closed, it opens both, so the picker is drawn; with no column selected
 /// it opens no picker.
@@ -1049,6 +1199,8 @@ fn retype_from_a_menu_opens_the_rail_and_section_or_nothing() {
 
     win.open_inspector();
     win.app.chart_doc_mut().select_column("name");
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.frame(Vec::new());
     let column_open = |win: &Window| {
         win.app
@@ -1060,6 +1212,10 @@ fn retype_from_a_menu_opens_the_rail_and_section_or_nothing() {
     win.app.toggle_inspector_section(Section::Column);
     win.frame(Vec::new());
     assert!(!column_open(&win), "the Column section closed");
+    // Shut, and on its Columns tab, the rail draws no Column section; Retype
+    // opens the rail on its Inspector tab.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Columns);
     win.toggle_inspector();
     assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL), "the rail shut");
 
@@ -1068,6 +1224,10 @@ fn retype_from_a_menu_opens_the_rail_and_section_or_nothing() {
     assert!(
         !win.app.rail_is_collapsed(INSPECTOR_RAIL),
         "the rail opened"
+    );
+    assert_eq!(
+        win.app.right_rail_tab(),
+        brightfield_shell::window::RightRailTab::Inspector
     );
     assert!(
         column_open(&win),
@@ -1078,4 +1238,395 @@ fn retype_from_a_menu_opens_the_rail_and_section_or_nothing() {
         !win.app.inspector_retype().drawn().picker.is_empty(),
         "the picker drew"
     );
+}
+
+/// Open the Columns tab's card for `column` and put it on `log`, then frames until its
+/// picture is binned again or the card says why it cannot. Answers the card.
+fn log_card_of(
+    win: &mut Window,
+    column: &str,
+) -> brightfield_shell::column_explorer::NumericCardDrawn {
+    use brightfield_shell::column_explorer::{CardParts, Picture};
+    use brightfield_shell::grid_scale::GridScale;
+    let card = |win: &Window| {
+        win.app
+            .column_explorer_drawn()
+            .and_then(|drawn| drawn.cards.iter().find(|card| card.column == column))
+            .and_then(|card| match &card.parts {
+                CardParts::Numeric(numeric) => Some(numeric.clone()),
+                _ => None,
+            })
+    };
+    let row = win
+        .app
+        .column_explorer_drawn()
+        .and_then(|drawn| drawn.rows.iter().find(|row| row.column == column))
+        .unwrap_or_else(|| panic!("no row for {column}: {:?}", win.app.column_explorer_said()))
+        .name_rect
+        .center();
+    win.click(row);
+    let log = card(win)
+        .expect("the card opened")
+        .switch
+        .iter()
+        .find(|(scale, _)| *scale == GridScale::Log)
+        .expect("the switch offers log")
+        .1
+        .center();
+    win.click(log);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        win.frame(Vec::new());
+        let drawn = card(win).expect("the card stays open");
+        if matches!(drawn.picture, Picture::Rebinned(_))
+            || drawn.note.as_deref().is_some_and(|n| {
+                n.starts_with("Could not")
+                    || n.contains(brightfield_shell::explorer_rebin::NO_CONNECTION_HELD)
+            })
+        {
+            return drawn;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the log picture never landed: {:?}",
+            drawn.note
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// **A card on `log` reads a model table's rows again, and a join's.** Each opens in the
+/// grid from a snapshot of its rows in the Protocol's `.grid` folder, which the window's
+/// session loads, so the card is binned again over those rows and reads them from that file.
+#[test]
+fn a_log_card_reads_a_model_tables_rows_and_a_joins() {
+    use brightfield_shell::column_explorer::Picture;
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    let dir = win.app.model_pane().unwrap().protocol.dir.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("transactions".into())));
+    win.frame(Vec::new());
+    win.await_columns_tab("amount");
+    let table = log_card_of(&mut win, "amount");
+    assert_eq!(
+        table.picture,
+        Picture::Rebinned(brightfield_engine::RebinScale::Log),
+        "{:?}",
+        table.note
+    );
+    let (rows, included) = kept_rebin(&win, "amount");
+    assert_eq!(rows.data, snapshot_of(&dir, "transactions"));
+    assert_eq!(
+        win.app.protocol_model().source().map(|s| s.data.clone()),
+        Some(rows.data.clone()),
+        "the grid's rows and the card's are one file"
+    );
+    assert!(included.is_some_and(|n| n > 0), "{included:?}");
+
+    assert!(win.app.back_to_model());
+    win.frame(Vec::new());
+    let (join, tx_is_left) = join_over_transactions(&win);
+    let amount_col = if tx_is_left {
+        "amount"
+    } else {
+        "transactions_amount"
+    };
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Relationship(join.clone())));
+    win.frame(Vec::new());
+    let step_name = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == join))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("opening a relationship materialises a step in model.ossie.yaml");
+    assert!(
+        arc::spec::Manifest::load(&dir)
+            .expect("manifest loads")
+            .steps
+            .iter()
+            .any(|s| s.name == step_name),
+        "materialised join step {step_name} is recorded in arcform.yaml"
+    );
+    assert!(
+        win.app.chart_doc().views_are_steps(),
+        "materialised join opens as a first-class Spine step with views_are_steps = true"
+    );
+    win.await_columns_tab(amount_col);
+    let started = win.app.explorer_rebins().started();
+    let joined = log_card_of(&mut win, amount_col);
+    assert_eq!(
+        joined.picture,
+        Picture::Rebinned(brightfield_engine::RebinScale::Log),
+        "{:?}",
+        joined.note
+    );
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        started + 1,
+        "one read over the join's rows"
+    );
+    let (rows, included) = kept_rebin(&win, amount_col);
+    assert_eq!(rows.data, snapshot_of(&dir, &step_name));
+    assert_eq!(
+        win.app.protocol_model().source().map(|s| s.data.clone()),
+        Some(rows.data.clone()),
+        "the grid's rows and the card's are one file"
+    );
+    let positive = parquet_count(&rows.data, &format!("\"{amount_col}\" > 0"));
+    assert_eq!(
+        included,
+        Some(positive),
+        "the bins cover the join's positive amounts"
+    );
+}
+
+/// **A `where` over a model table's grid is measured over the rows it keeps**: the header
+/// band and the Columns tab count the snapshot's rows the condition keeps, not the table's.
+#[test]
+fn a_where_over_a_model_tables_grid_measures_the_rows_it_keeps() {
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    let dir = win.app.model_pane().unwrap().protocol.dir.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("transactions".into())));
+    win.frame(Vec::new());
+    win.await_columns_tab("amount");
+    let file = snapshot_of(&dir, "transactions");
+    win.assert_where_measures(&file, "quantity > 1", "amount");
+}
+
+/// **A `where` over a materialised join's grid is measured over the rows it keeps**, as a table's is.
+#[test]
+fn a_where_over_a_joins_grid_measures_the_rows_it_keeps() {
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    let dir = win.app.model_pane().unwrap().protocol.dir.clone();
+    let (join, tx_is_left) = join_over_transactions(&win);
+    let amount_col = if tx_is_left {
+        "amount"
+    } else {
+        "transactions_amount"
+    };
+    let qty_col = if tx_is_left {
+        "quantity"
+    } else {
+        "transactions_quantity"
+    };
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Relationship(join.clone())));
+    win.frame(Vec::new());
+    let step_name = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == join))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("opening a relationship materialises a step in model.ossie.yaml");
+    win.await_columns_tab(amount_col);
+    let file = snapshot_of(&dir, &step_name);
+    win.assert_where_measures(&file, &format!("\"{qty_col}\" > 1"), amount_col);
+}
+
+/// The file the grid's rows of the model table or materialised step `name` are snapshotted to.
+fn snapshot_of(dir: &Path, name: &str) -> PathBuf {
+    dir.join(".grid").join(format!("{name}.parquet"))
+}
+
+/// How many of the rows in the Parquet file at `file` meet `condition`.
+fn parquet_count(file: &Path, condition: &str) -> u64 {
+    let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+    let n: i64 = conn
+        .query_row(
+            &format!("SELECT count(*) FROM read_parquet(?) WHERE {condition}"),
+            [file.display().to_string()],
+            |row| row.get(0),
+        )
+        .expect("count the rows");
+    u64::try_from(n).expect("a count")
+}
+
+/// The rows a kept `log` answer for `column` read, and how many values it binned.
+fn kept_rebin(
+    win: &Window,
+    column: &str,
+) -> (brightfield_shell::explorer_rebin::SessionRows, Option<u64>) {
+    win.app
+        .explorer_rebins()
+        .kept()
+        .find(|(key, _)| key.column == column)
+        .map(|(key, answer)| (key.rows.clone(), answer.as_ref().map(|r| r.included).ok()))
+        .unwrap_or_else(|| panic!("no answer is kept for {column}"))
+}
+
+/// The model's join over `transactions` and another table with rows of its own,
+/// paired with whether `transactions` is the left (`from`) side of the join.
+fn join_over_transactions(win: &Window) -> (String, bool) {
+    let pane = win.app.model_pane().expect("the pane is kept");
+    let rel = pane
+        .model
+        .relationships
+        .iter()
+        .find(|r| {
+            model_inspector::materialised(&pane.model, &r.from)
+                && model_inspector::materialised(&pane.model, &r.to)
+                && (r.from == "transactions" || r.to == "transactions")
+        })
+        .expect("a join over transactions");
+    (rel.name.clone(), rel.from == "transactions")
+}
+
+impl Window {
+    /// Open the right rail on its Columns tab and frame until it lists `column`.
+    fn await_columns_tab(&mut self, column: &str) {
+        use brightfield_shell::window::RightRailTab;
+        self.open_inspector();
+        if self.app.right_rail_tab() != RightRailTab::Columns {
+            self.app.set_right_rail_tab(RightRailTab::Columns);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while self
+            .app
+            .column_explorer_drawn()
+            .is_none_or(|drawn| !drawn.rows.iter().any(|row| row.column == column))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the Columns tab never listed {column}: {:?}",
+                self.app.column_explorer_said()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.frame(Vec::new());
+        }
+    }
+
+    /// Keep `condition` as the grid's `where`, frame until the band has read the rows it
+    /// keeps, and check the band and the Columns tab count those rows of `file` in `column`.
+    fn assert_where_measures(&mut self, file: &Path, condition: &str, column: &str) {
+        let all = parquet_count(file, "true");
+        let kept = parquet_count(file, condition);
+        assert!(
+            kept > 0 && kept < all,
+            "fixture check: {kept} of {all} rows kept"
+        );
+        self.app
+            .chart_doc_mut()
+            .apply_grid_view(brightfield_engine::RowsView {
+                condition: Some(condition.to_owned()),
+                order: None,
+            });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            self.frame(Vec::new());
+            if self.app.chart_doc().grid_band_condition() == Some(condition) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the band never measured the kept rows; the tab says {:?}",
+                self.app.column_explorer_said()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        self.frame(Vec::new());
+        let band = self.app.chart_doc().grid_band_facts();
+        assert_eq!(
+            band.get(column).map(|c| c.rows),
+            Some(kept),
+            "the band counts the rows the condition keeps"
+        );
+        let profiles = self
+            .app
+            .chart_doc()
+            .grid_rows_profiles()
+            .expect("the Columns tab's profiles describe the kept rows");
+        let profile = profiles
+            .iter()
+            .find(|p| p.name == column)
+            .expect("the kept rows' profile names the column");
+        assert_eq!(profile.non_null + profile.nulls, kept);
+    }
+}
+
+/// **A tab the reader picks while Retype asks stands when the ask ends**,
+/// whether the rail was shut on Columns or open on Inspector before. Retype
+/// opens the rail on Inspector; a click on `Columns` in the strip is the
+/// reader's pick, and a click on another column's row there ends the ask and
+/// opens that column's card, with the rail left open on Columns.
+#[test]
+fn a_tab_picked_while_retype_asks_stands_when_it_ends() {
+    use brightfield_shell::window::RightRailTab;
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    for shut_on_columns in [true, false] {
+        let _held = folder_lock();
+        let mut win = Window::over_retail();
+        let ctx = win.ctx.clone();
+        assert!(win
+            .app
+            .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+        win.frame(Vec::new());
+        if shut_on_columns {
+            win.app.set_right_rail_tab(RightRailTab::Columns);
+            if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+                win.toggle_inspector();
+            }
+        } else {
+            win.open_inspector();
+            win.app.set_right_rail_tab(RightRailTab::Inspector);
+        }
+        win.app.chart_doc_mut().select_column("name");
+        win.frame(Vec::new());
+
+        assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+        win.frame(Vec::new());
+        assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+        let columns = win
+            .app
+            .named_controls()
+            .iter()
+            .find(|control| control.name.starts_with("Columns"))
+            .expect("the strip names Columns")
+            .rect
+            .center();
+        win.click(columns);
+        assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+        win.await_columns_tab("email");
+        let row = win
+            .app
+            .column_explorer_drawn()
+            .and_then(|drawn| drawn.rows.iter().find(|row| row.column == "email"))
+            .expect("the tab lists email")
+            .name_rect
+            .center();
+        win.click(row);
+        for _ in 0..4 {
+            win.frame(Vec::new());
+        }
+        assert!(
+            win.app.inspector_retype().picker().is_none(),
+            "shut {shut_on_columns}: selecting another column ended the ask"
+        );
+        assert!(
+            !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+            "shut {shut_on_columns}: the ask's end shut the rail"
+        );
+        assert_eq!(
+            win.app.right_rail_tab(),
+            RightRailTab::Columns,
+            "shut {shut_on_columns}: the ask's end took the reader's tab"
+        );
+        assert!(
+            win.app
+                .column_explorer_drawn()
+                .is_some_and(|drawn| drawn.cards.iter().any(|card| card.column == "email")),
+            "shut {shut_on_columns}: the email card opened"
+        );
+    }
 }

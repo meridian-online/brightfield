@@ -139,6 +139,21 @@ pub enum ChartTextRefusal {
         /// The plot path the edit names.
         plot: String,
     },
+    /// The edit targets a plot that comes from a `chart:` layout entry, whose
+    /// text lives in its own chart file rather than in this dashboard.
+    NamedChart {
+        /// The plot path the edit names.
+        plot: String,
+        /// The saved chart named at that entry.
+        chart: String,
+    },
+    /// Moving a colour legend on a dashboard that holds both `chart:` entries
+    /// and a standalone `legend: color` without `for:` is refused because the
+    /// file alone cannot tell whether a named chart also encodes colour.
+    AmbiguousColourLegend {
+        /// The plot path the edit names.
+        plot: String,
+    },
     /// [`apply_for_fresh_load`] refuses the edit on the parsed text.
     Refused {
         /// The reducer's reason.
@@ -183,6 +198,14 @@ impl fmt::Display for ChartTextRefusal {
             ChartTextRefusal::NoSuchPlot { plot } => {
                 write!(f, "the chart file holds no plot at {plot}")
             }
+            ChartTextRefusal::NamedChart { plot, chart } => write!(
+                f,
+                "the plot at {plot} comes from the saved chart {chart}, so it has no text of its own in this dashboard"
+            ),
+            ChartTextRefusal::AmbiguousColourLegend { plot } => write!(
+                f,
+                "the dashboard names saved charts beside a standalone colour legend without for:, so moving the colour legend of {plot} is refused"
+            ),
             ChartTextRefusal::Refused { reason } => f.write_str(reason.clone().reason()),
             ChartTextRefusal::ValueNotOneLine { key } => {
                 write!(f, "the value for {key} does not fit on one line")
@@ -227,11 +250,22 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
             })
         }
     };
-    let parsed = parse_spec(text, Format::Yaml)
-        .map_err(|e| ChartTextRefusal::Unparsed {
-            detail: e.to_string(),
-        })?
-        .spec;
+    let parsed_doc = parse_for_edit(text)?;
+    if let Some(chart) = named_chart_covering(&parsed_doc.named_charts, &plot.0) {
+        return Err(ChartTextRefusal::NamedChart {
+            plot: plot.0.clone(),
+            chart: chart.to_string(),
+        });
+    }
+    if matches!(edit, ChartEdit::PlaceColourLegend { .. })
+        && !parsed_doc.named_charts.is_empty()
+        && has_unnamed_colour_legend(&parsed_doc.spec)
+    {
+        return Err(ChartTextRefusal::AmbiguousColourLegend {
+            plot: plot.0.clone(),
+        });
+    }
+    let parsed = parsed_doc.spec;
     let mut edited = parsed.clone();
     apply_for_fresh_load(&mut edited, edit).map_err(|reason| match reason {
         RefuseReason::PlotNotFound => ChartTextRefusal::NoSuchPlot {
@@ -309,8 +343,7 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         }
         ChartEdit::PlaceColourLegend { at, .. } => {
             let written = place_colour_legend(text, &parsed, &edited, edit, route, *at)?;
-            let reads_back = parse_spec(&written, Format::Yaml).ok().map(|out| out.spec);
-            return if reads_back.as_ref() == Some(&edited) {
+            return if reads_back_as(&written, &edited, &parsed_doc.named_charts, false) {
                 Ok(written)
             } else {
                 Err(ChartTextRefusal::ReadsBackDifferently {
@@ -334,8 +367,7 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                     detail: e.to_string(),
                 }
             })?;
-            let reads_back = parse_spec(&written, Format::Yaml).ok().map(|out| out.spec);
-            return if reads_back.as_ref() == Some(&edited) {
+            return if reads_back_as(&written, &edited, &parsed_doc.named_charts, true) {
                 Ok(written)
             } else {
                 Err(ChartTextRefusal::ReadsBackDifferently {
@@ -343,10 +375,25 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                 })
             };
         }
-        ChartEdit::InsertMark { .. } => {
-            vec![vec![rewrite_plot_list(
+        ChartEdit::InsertMark { mark, .. } => {
+            let mut splices = Vec::with_capacity(2);
+            if let Some(appended) = plot_at_path(&parsed, &plot.0)
+                .zip(plot_at_path(&edited, &plot.0))
+                .filter(|(before, after)| {
+                    after.items.len() == before.items.len() + 1
+                        && after.items[..before.items.len()] == before.items[..]
+                })
+                .and_then(|_| {
+                    let item = component_text(Component::Mark((**mark).clone())).ok()?;
+                    append_legend_item(text, &parsed, &plot.0, route.clone(), &item).ok()
+                })
+            {
+                splices.push(vec![appended]);
+            }
+            splices.push(vec![rewrite_plot_list(
                 text, &parsed, &edited, &plot.0, route,
-            )?]]
+            )?]);
+            splices
         }
         ChartEdit::ChangeMarkType {
             mark_ordinal,
@@ -388,8 +435,7 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
     for splice in splices {
         match apply_keeping_headers(text, &splice) {
             Ok(written) => {
-                let reads_back = parse_spec(&written, Format::Yaml).ok().map(|out| out.spec);
-                if reads_back.as_ref() == Some(&edited) {
+                if reads_back_as(&written, &edited, &parsed_doc.named_charts, true) {
                     return Ok(written);
                 }
                 refusal = ChartTextRefusal::ReadsBackDifferently {
@@ -400,6 +446,149 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         }
     }
     Err(refusal)
+}
+
+/// Sentinel prefix written into the stand-in `hspace` value that replaces each
+/// `chart: <name>` layout entry while parsing a dashboard file for editing or
+/// version diffing. Distinguishes a named chart entry from any numeric spacer
+/// and distinguishes one chart name from another during the read-back check.
+const CHART_STANDIN_PREFIX: &str = "bf-named-chart:";
+
+/// A chart or dashboard file parsed for editing or diffing, with any
+/// `chart: <name>` layout entries replaced by stand-in components so the
+/// Mosaic parser reads every inline plot at its real component path.
+pub(crate) struct ParsedForEdit {
+    pub(crate) spec: Spec,
+    /// `(component_path, chart_name)` for each `chart: <name>` entry found
+    /// inside `hconcat:` or `vconcat:`, in document order.
+    pub(crate) named_charts: Vec<(String, String)>,
+}
+
+/// Parse `text` as a chart spec, substituting stand-in spacers for any
+/// `chart: <name>` layout entries inside `hconcat:` or `vconcat:` so inline
+/// plots beside them keep their exact component paths.
+pub(crate) fn parse_for_edit(text: &str) -> Result<ParsedForEdit, ChartTextRefusal> {
+    if let Ok(mut doc) = serde_yaml::from_str::<serde_yaml::Value>(text) {
+        if doc.is_mapping() {
+            let mut named_charts = Vec::new();
+            replace_named_charts_for_parse(&mut doc, "root", &mut named_charts);
+            if !named_charts.is_empty() {
+                // A dashboard with a bare `data:` or `params:` section relies
+                // on its named charts to populate those mappings; give the
+                // parser empty mappings so the inline plots still parse.
+                if let Some(root) = doc.as_mapping_mut() {
+                    for section in ["data", "params"] {
+                        if let Some(entry) = root.get_mut(section) {
+                            if entry.is_null() {
+                                *entry = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+                            }
+                        }
+                    }
+                }
+                let standin =
+                    serde_yaml::to_string(&doc).map_err(|e| ChartTextRefusal::Unparsed {
+                        detail: e.to_string(),
+                    })?;
+                let spec = parse_spec(&standin, Format::Yaml)
+                    .map_err(|e| ChartTextRefusal::Unparsed {
+                        detail: e.to_string(),
+                    })?
+                    .spec;
+                return Ok(ParsedForEdit { spec, named_charts });
+            }
+        }
+    }
+    let spec = parse_spec(text, Format::Yaml)
+        .map_err(|e| ChartTextRefusal::Unparsed {
+            detail: e.to_string(),
+        })?
+        .spec;
+    Ok(ParsedForEdit {
+        spec,
+        named_charts: Vec::new(),
+    })
+}
+
+fn replace_named_charts_for_parse(
+    node: &mut serde_yaml::Value,
+    path: &str,
+    named_charts: &mut Vec<(String, String)>,
+) {
+    if path != "root" {
+        if let Some(name) = node.get("chart").and_then(serde_yaml::Value::as_str) {
+            let name = name.to_string();
+            named_charts.push((path.to_string(), name.clone()));
+            let mut standin = serde_yaml::Mapping::new();
+            standin.insert(
+                serde_yaml::Value::from("hspace"),
+                serde_yaml::Value::from(format!("{CHART_STANDIN_PREFIX}{name}")),
+            );
+            *node = serde_yaml::Value::Mapping(standin);
+            return;
+        }
+    }
+    for key in ["hconcat", "vconcat"] {
+        if let Some(list) = node
+            .get_mut(key)
+            .and_then(serde_yaml::Value::as_sequence_mut)
+        {
+            for (i, child) in list.iter_mut().enumerate() {
+                replace_named_charts_for_parse(child, &format!("{path}/{key}[{i}]"), named_charts);
+            }
+        }
+    }
+}
+
+/// Whether `spec` holds a standalone `legend: color` node with no `for:`.
+fn has_unnamed_colour_legend(spec: &Spec) -> bool {
+    collect_legend_nodes(spec).into_iter().any(|(_, legend)| {
+        legend.channel == brightfield_spec::vocab::LegendChannel::Color
+            && !legend.options.contains_key("for")
+    })
+}
+
+/// The chart name if `plot_path` is at or inside any `chart:` entry recorded
+/// in `named_charts`.
+fn named_chart_covering<'a>(
+    named_charts: &'a [(String, String)],
+    plot_path: &str,
+) -> Option<&'a str> {
+    named_charts.iter().find_map(|(entry_path, chart_name)| {
+        (plot_path == entry_path
+            || plot_path
+                .strip_prefix(entry_path.as_str())
+                .is_some_and(|rest| rest.starts_with('/')))
+        .then_some(chart_name.as_str())
+    })
+}
+
+/// Whether `written` parses back to `expected` with every `chart:` entry
+/// preserved. When `check_paths` is `true`, each entry must also keep its exact
+/// component path; `PlaceColourLegend` passes `false` because deleting a
+/// sibling legend can shift a later entry's index while `after.spec == *expected`
+/// verifies its new position in the tree.
+fn reads_back_as(
+    written: &str,
+    expected: &Spec,
+    expected_charts: &[(String, String)],
+    check_paths: bool,
+) -> bool {
+    let Ok(after) = parse_for_edit(written) else {
+        return false;
+    };
+    if after.spec != *expected {
+        return false;
+    }
+    if check_paths {
+        after.named_charts == expected_charts
+    } else {
+        after.named_charts.len() == expected_charts.len()
+            && after
+                .named_charts
+                .iter()
+                .zip(expected_charts)
+                .all(|((_, a), (_, b))| a == b)
+    }
 }
 
 /// The key a plot's list of marks and other items is written under.
@@ -761,11 +950,7 @@ fn place_colour_legend(
                 (plot_path.to_string(), route)
             };
             if !unnamed_colour_legends_for(parsed, plot_path).is_empty() {
-                let post_below = parse_spec(&moved, Format::Yaml)
-                    .map_err(|e| ChartTextRefusal::Unparsed {
-                        detail: e.to_string(),
-                    })?
-                    .spec;
+                let post_below = parse_for_edit(&moved)?.spec;
                 let (steps, final_after) = plan_unnamed_colour_legend_removal(&post_below, &after);
                 if !steps.is_empty() {
                     moved = apply_standalone_removals(&moved, &steps)?;

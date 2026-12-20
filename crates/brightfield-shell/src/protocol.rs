@@ -76,7 +76,9 @@ use crate::one_step::{ColumnFacts, OneStepProtocol};
 use crate::shelf::{ColumnList, ListReport};
 
 pub(crate) use canvas_pane::graph_grammar_line;
-pub use inspector_pane::{ASKING_STEP_VALUES, CHECKS_LABEL, MEASURES_LABEL, REASON_LABEL};
+pub use inspector_pane::{
+    ASKING_STEP_VALUES, CHECKS_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL,
+};
 pub use load::{
     column_row_id, load_contract_str, load_protocol_offline, load_protocol_str,
     load_protocol_through_arc, load_protocol_through_arc_with_typed, offline_optin, outcome_word,
@@ -99,7 +101,7 @@ pub use run_state::{
     check_message, format_step_line, run_state_recorded, EditOverlay, Problem, NO_MESSAGE,
     NO_PROBLEMS, NO_RECORD, NO_RECORD_HEADING,
 };
-pub(crate) use spine::{caption, model_step_row};
+pub(crate) use spine::{caption, model_step_row, with_pending_steps};
 pub use spine::{
     ModelJoins, NodeView, PreviewedColumn, Spine, SpineMarker, SpineRole, SpineRow, MODEL_STEP,
     UNJOINED_HEADING,
@@ -261,6 +263,9 @@ pub struct ProtocolModel {
     /// Whether the Protocol's saved charts and dashboards can open from its
     /// last run though no table is held yet. See [`Self::set_offers_charts`].
     offers_charts: bool,
+    /// Whether this window shows panel tiles over the Protocol rather than
+    /// standalone saved chart pages. See [`Self::set_panel_tiles`].
+    panel_tiles: bool,
     /// The generated steps in this Protocol, when the folder holds any. See
     /// [`ProtocolInputs::generated`].
     generated: Option<crate::generated::GeneratedProtocol>,
@@ -271,6 +276,9 @@ pub struct ProtocolModel {
     reading: Option<arc::spec::ProtocolReading>,
     /// See [`ProtocolInputs::marks`].
     marks: BTreeMap<StepId, Vec<StepMark>>,
+    /// Join quality warning marks attached to committed join steps by
+    /// `JoinProfileWorker` (unmatched rows or row multiplication).
+    join_warnings: BTreeMap<StepId, String>,
     /// See [`ProtocolInputs::folder_refused`].
     folder_refused: Option<String>,
     /// See [`ProtocolInputs::reading_refused`].
@@ -283,34 +291,34 @@ pub struct ProtocolModel {
     manifest_dir: Option<PathBuf>,
     /// Which column the chart document has selected — a tile's, or a column
     /// of the table the dashboard draws no tile for — mirrored in from it each
-    /// frame so the rail's highlight and the inspector's heading cannot name
-    /// two different columns. The inspector's heading is a tile's, so a
-    /// selected column with no tile is highlighted and has no heading.
+    /// frame so the Outline's `z` and the inspector's heading cannot name two
+    /// different columns. The inspector's heading is a tile's, so a selected
+    /// column with no tile has no heading.
     selected_column: Option<String>,
     /// The columns of a step's preview while the grid shows one in place of
     /// the held table's rows ([`Self::set_previewed_columns`]).
     previewed_columns: Option<(AssetId, Vec<PreviewedColumn>)>,
-    /// A column row the reader clicked, drained by the window and handed to
-    /// the chart document. The outline cannot write the chart document itself
-    /// — an item is handed its own document and no other — so the pick is
-    /// recorded here and carried across after the frame.
+    /// A column the reader picked in the Columns tab, drained by the window
+    /// and handed to the chart document. The rail cannot write the chart
+    /// document itself, so the pick is recorded here and carried across after
+    /// the frame.
     column_pick: Option<String>,
-    /// **Whether the Outline's cursor is on a column's row** rather than on a
-    /// spine row: a click on a column's row, or a column selected on the
-    /// dashboard, puts it there, and a spine row selected by any gesture —
-    /// a click, the jump, `h j k l`, a drill or a fold — takes it off. The
+    /// **Whether the Outline's cursor is on a column** rather than on a spine
+    /// row: a column picked in the Columns tab, or selected on the dashboard,
+    /// puts it there, and a spine row selected by any gesture (a click, the
+    /// jump, `h j k l`, a drill or a fold) takes it off. The
     /// column it is on is [`Self::selected_column`]. A column is put on a
     /// channel from here ([`Self::outline_column`]), so `z c` on a spine row
     /// puts no column, with or without one selected before it —
     /// `z_c_on_a_spine_row_changes_nothing`.
     on_column_row: bool,
-    /// A column put on a channel from the Outline this frame — by `z` and the
-    /// channel, by the palette or by a chip on its row — drained by the window,
+    /// A column put on a channel from the Outline this frame, by `z` and the
+    /// channel or by the palette, drained by the window,
     /// which keeps it on the hero's shelf. Recorded here for the reason
     /// [`Self::column_pick`] is: the outline cannot write the chart document.
     column_put: Option<(ShelfChannel, String)>,
     /// The list of a channel's columns, while a shelf cell is active. The
-    /// Outline draws it in place of the plain column rows.
+    /// Outline draws it under the spine.
     column_list: Option<ColumnList>,
     /// What a click on a row of that list decided, drained by the window with
     /// what the list's keys decided.
@@ -388,10 +396,12 @@ impl ProtocolModel {
             source: inputs.source,
             offers_views: false,
             offers_charts: false,
+            panel_tiles: false,
             generated: inputs.generated,
             edits: inputs.edits,
             reading: inputs.reading,
             marks: inputs.marks,
+            join_warnings: BTreeMap::new(),
             folder_refused: inputs.folder_refused,
             reading_refused: inputs.reading_refused,
             typed: inputs.typed,
@@ -759,7 +769,8 @@ pub struct ProtocolDoc {
     /// [`crate::window::graph_takes_the_canvas`] exists to prevent one level up.
     pub canvas_holds: crate::window::CanvasHolds,
     /// The rows the Protocol pane drew in the last frame this document was
-    /// drawn in, in draw order — captions, spine rows and column rows alike.
+    /// drawn in, in draw order — captions, spine rows and, while a shelf
+    /// cell's list is open, its column rows alike.
     ///
     /// Recorded rather than re-derived, for the reason
     /// [`crate::window::MeridianApp::region_rect`] is recorded: a claim about
@@ -790,6 +801,14 @@ pub struct ProtocolDoc {
     /// Whether a reader clicked the graph chip in the spine's head this frame.
     /// Taken by the window for the same reason [`ProtocolDoc::canvas_pick`] is.
     graph_pick: bool,
+    /// What hovering the spine head's New chart chip says, when `new-chart`
+    /// can act and the chip is drawn. Written by the window before the pane
+    /// draws, from the predicate the pane header's New chart button reads.
+    pub new_chart_offer: Option<String>,
+    /// Where the spine head's New chart chip was drawn on the last frame.
+    pub new_chart_chip: Option<egui::Rect>,
+    /// Whether a reader clicked the spine head's New chart chip this frame.
+    new_chart_pick: bool,
     /// The open places, as the list above the spine names them. Written by the
     /// window before the pane draws, as [`ProtocolDoc::canvas_holds`] is.
     pub places: Vec<PlaceTab>,
@@ -804,12 +823,24 @@ pub struct ProtocolDoc {
     pub spine_override: Option<Box<SpineOverride>>,
     /// What a reader asked of the overridden spine this frame. Taken by the window.
     spine_ask: Option<SpineAsk>,
+    /// Why **Edit step** is unavailable on this Protocol (restricted, untrusted
+    /// or read-only), or `None` where a saved operator step may be edited in
+    /// place. Set by the window each frame, read by the Step section and the
+    /// spine's step menu.
+    pub edit_step_refusal: Option<String>,
+    /// The saved operator step a reader asked to edit this frame, from the
+    /// Step section's **Edit step** or a step row's menu. Taken by the window.
+    edit_step_ask: Option<String>,
     /// What the spine shows while it picks a table for an operation. Set by the
     /// window each frame, and `None` while no operation asks.
     pub spine_pick: Option<SpinePickRows>,
     /// The candidate table whose row was clicked this frame, while the spine
     /// picks. Taken by the window, which holds the pick.
     spine_pick_click: Option<String>,
+    /// Whether the spine's last click took the table under the pick's cursor.
+    /// The second press of a double click lands on the spine once the pick has
+    /// closed, and is ignored rather than opening the taken table's rows.
+    pub spine_pick_took_on_click: bool,
     /// **What the canvas returns to** when the graph gives it back — a view of
     /// a node, whose chip draws filled in the node's foot on the graph, or the
     /// dashboard, which has no chip to fill.
@@ -828,12 +859,6 @@ pub struct ProtocolDoc {
     /// again would be comparing the arithmetic with itself and would stay green
     /// through a canvas that drew none of it. Cleared per frame by the window.
     pub canvas_chips: Vec<CanvasChipDrawn>,
-    /// **The column verbs the Outline drew in the last frame** — the chips on
-    /// the column row under the pointer — with which one the pointer was on.
-    /// Read by the window, which draws the hero with that column as a preview,
-    /// and cleared per frame by it for the reason
-    /// [`ProtocolDoc::canvas_chips`] is.
-    pub outline_chips: Vec<OutlineChipDrawn>,
     /// What the Step section draws below the node's facts when the producing
     /// step is an operator step. Written by the window each frame from
     /// [`crate::operation::StepDescriptions`]; `None` for non-operator steps or
@@ -842,6 +867,10 @@ pub struct ProtocolDoc {
     /// The navigator spine's active width, mirrored here by the window before
     /// the pane draws.
     pub spine_width: crate::spine::SpineWidth,
+    /// Uncommitted exploratory draft steps (filters, sorts, chart tweaks)
+    /// mirrored from the window each frame before the navigator rail draws
+    /// (empty when clean or saved).
+    pub pending_steps: Vec<crate::spine::PendingSpineStep>,
     /// The step marks drawn in the navigator's [`crate::spine::SpineWidth::Thin`] width on
     /// the last frame, top to bottom. Cleared at the head of each frame.
     pub thin_marks: Vec<ThinMarkDrawn>,
@@ -853,26 +882,50 @@ pub struct ProtocolDoc {
     /// navigator was in [`crate::spine::SpineWidth::Graph`] width. Cleared at the head of
     /// each frame.
     pub rail_graph_rect: Option<egui::Rect>,
+    /// Drawn rect and summary text of the pending-draft strip beneath the rail
+    /// DAG in [`crate::spine::SpineWidth::Graph`] width, when one was drawn.
+    /// Cleared at the head of each frame.
+    pub graph_pending_strip: Option<(egui::Rect, String)>,
     /// The rail DAG's own raster slot and cached vertical layout, keyed apart
     /// from [`Self::canvas`] under [`RAIL_GRAPH_PANE`].
     rail_graph: RailGraphSlot,
 }
 
+/// Which visual mark variant a [`ThinMarkDrawn`] represents in
+/// [`crate::spine::SpineWidth::Thin`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThinMarkKind {
+    /// A recorded or manifest Protocol step mark.
+    Step,
+    /// A dashed hollow accent mark for an uncommitted exploratory move
+    /// (filter, sort, kept summary/step, or chart tweak).
+    Pending,
+    /// A warning-ink diamond mark for a failed-rows quarantine table (`<table>__failed`).
+    Quarantine,
+}
+
 /// One step's state mark drawn in the navigator's [`crate::spine::SpineWidth::Thin`] width.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThinMarkDrawn {
-    /// The step's name (the step row's `label`).
+    /// The step's name (the step row's `label`, or `"pending"` for a pending draft).
     pub step: String,
     /// The display label shown on hover.
     pub shown: String,
     /// The mark passed to [`meridian_egui::step_mark`].
     pub mark: meridian_egui::StepMark,
+    /// Which visual mark variant was drawn (`Step`, `Pending`, or `Quarantine`).
+    pub kind: ThinMarkKind,
+    /// Exact hover tooltip text attached to this mark.
+    pub tooltip: String,
     /// Whether this step was marked as focused.
     pub focused: bool,
     /// Where the mark's cell landed on screen.
     pub rect: egui::Rect,
     /// Whether the mark's cell intersected the scroll area's clip rect.
     pub visible: bool,
+    /// Whether the mark senses clicks (recorded steps, quarantine marks, and
+    /// unrecorded kept steps); hover-only pending draft marks are `false`.
+    pub clickable: bool,
 }
 
 /// One node drawn in the navigator's [`crate::spine::SpineWidth::Graph`] rail DAG.
@@ -1000,9 +1053,8 @@ pub struct SpineRowDrawn {
     pub label: String,
     /// What it said at its trailing end — on a spine row, what it produced
     /// (its [`SpineRow::output`]), and empty where it drew no output; empty on
-    /// a caption row, which is one string across the row, on a column row of the open list that drew a
-    /// rug there in its place ([`Self::rug`]), and on a column row that drew
-    /// the column verbs there ([`ProtocolDoc::outline_chips`]).
+    /// a caption row, which is one string across the row, and on a column row of the open list that
+    /// drew a rug there in its place ([`Self::rug`]).
     pub kind: String,
     /// How far it was indented.
     pub depth: u8,
@@ -1033,8 +1085,8 @@ pub struct SpineRowDrawn {
     /// how wide the text was, which is how a caption too long for the rail is
     /// caught rather than cropped quietly by the clip rect.
     pub name_rect: egui::Rect,
-    /// The rect the trailing text occupied: on a column row of the Outline,
-    /// its type. `None` on a row with no trailing text, and on a spine row,
+    /// The rect the trailing text occupied: on a column row of a shelf
+    /// cell's list, its type. `None` on a row with no trailing text, and on a spine row,
     /// whose output the step row places and does not report.
     pub kind_rect: Option<egui::Rect>,
     /// The rug the row drew at its trailing end in place of its type — a
@@ -1066,25 +1118,6 @@ pub struct SpineRowDrawn {
     /// Whether the row was drawn faded: while the spine picks a table for an
     /// operation, a row that is not a table and a table the pick dims.
     pub muted: bool,
-}
-
-/// One of the **column verbs** on an Outline row as it was drawn: the chip that
-/// puts the row's column on a channel of the hero's shelf, and where it is.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OutlineChipDrawn {
-    /// The column the row lists.
-    pub column: String,
-    /// The channel the chip puts it on.
-    pub channel: ShelfChannel,
-    /// The verb a click on the chip dispatches — one of [`PUT_COLUMN_VERBS`].
-    pub verb: &'static str,
-    /// The chip's box, in screen coordinates.
-    pub rect: egui::Rect,
-    /// Whether the pointer was on the chip: the hero is drawn with the column
-    /// on the chip's channel, as a preview, while it is.
-    pub hovered: bool,
-    /// Whether the chip was clicked on this frame.
-    pub clicked: bool,
 }
 
 /// The graph chip in the spine's head **as it was drawn**.
@@ -1216,6 +1249,21 @@ impl SpineTables {
             .and_then(|id| self.0.get(id))
             .map(String::as_str)
     }
+
+    /// Whether `name` matches one of the clickable tables on this spine (case-insensitively).
+    #[must_use]
+    pub fn contains_table(&self, name: &str) -> bool {
+        self.find_table(name).is_some()
+    }
+
+    /// The canonical table name recorded for `name` (case-insensitively), when present.
+    #[must_use]
+    pub fn find_table(&self, name: &str) -> Option<&str> {
+        self.0
+            .values()
+            .find(|table| table.eq_ignore_ascii_case(name))
+            .map(String::as_str)
+    }
 }
 
 /// **What the spine shows while it picks a table for an operation**
@@ -1301,6 +1349,17 @@ impl ProtocolDoc {
         self.spine_ask.take()
     }
 
+    /// Ask to edit the saved operator step `step` in place, as **Edit step**
+    /// does. Answered by the window after the panes draw.
+    pub fn ask_edit_step(&mut self, step: &str) {
+        self.edit_step_ask = Some(step.to_string());
+    }
+
+    /// Take the saved operator step a reader asked to edit this frame, if any.
+    pub fn take_edit_step_ask(&mut self) -> Option<String> {
+        self.edit_step_ask.take()
+    }
+
     /// A document over `model`, rastering through `host`.
     #[must_use]
     pub fn new(model: ProtocolModel, host: EguiCanvasHost) -> Self {
@@ -1316,21 +1375,28 @@ impl ProtocolDoc {
             shelf_list_needs_card: false,
             canvas_pick: None,
             graph_pick: false,
+            new_chart_offer: None,
+            new_chart_chip: None,
+            new_chart_pick: false,
             places: Vec::new(),
             places_drawn: Vec::new(),
             place_ask: None,
             spine_override: None,
             spine_ask: None,
+            edit_step_refusal: None,
+            edit_step_ask: None,
             spine_pick: None,
             spine_pick_click: None,
+            spine_pick_took_on_click: false,
             returns_to: None,
             canvas_chips: Vec::new(),
-            outline_chips: Vec::new(),
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
+            pending_steps: Vec::new(),
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
+            graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
         }
     }
@@ -1351,21 +1417,28 @@ impl ProtocolDoc {
             shelf_list_needs_card: false,
             canvas_pick: None,
             graph_pick: false,
+            new_chart_offer: None,
+            new_chart_chip: None,
+            new_chart_pick: false,
             places: Vec::new(),
             places_drawn: Vec::new(),
             place_ask: None,
             spine_override: None,
             spine_ask: None,
+            edit_step_refusal: None,
+            edit_step_ask: None,
             spine_pick: None,
             spine_pick_click: None,
+            spine_pick_took_on_click: false,
             returns_to: None,
             canvas_chips: Vec::new(),
-            outline_chips: Vec::new(),
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
+            pending_steps: Vec::new(),
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
+            graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
         }
     }
@@ -1410,6 +1483,12 @@ impl ProtocolDoc {
     /// way back from the graph is not a pick of anything.
     pub fn take_graph_pick(&mut self) -> bool {
         std::mem::take(&mut self.graph_pick)
+    }
+
+    /// Take the New chart chip's click, if the spine's head chip was clicked
+    /// this frame.
+    pub fn take_new_chart_pick(&mut self) -> bool {
+        std::mem::take(&mut self.new_chart_pick)
     }
 
     /// Replace the graph with a freshly built one, keeping the reading axis
@@ -1645,8 +1724,8 @@ impl ProtocolDoc {
         None
     }
 
-    /// Whether this document's spine has at least one step row for the thin
-    /// column of marks to draw.
+    /// Whether this document's spine has at least one step row (or a pending
+    /// draft step) for the thin column of marks to draw.
     #[must_use]
     pub fn has_thin_steps(&self) -> bool {
         if let Some(o) = &self.spine_override {
@@ -1656,11 +1735,13 @@ impl ProtocolDoc {
                 .iter()
                 .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model));
         }
-        self.model
-            .spine_with_joins()
-            .rows
-            .iter()
-            .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model))
+        !self.pending_steps.is_empty()
+            || self
+                .model
+                .spine_with_joins()
+                .rows
+                .iter()
+                .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model))
     }
 
     /// Draw the thin column of step marks in `ui` (dock branch: either the
@@ -1679,10 +1760,16 @@ impl ProtocolDoc {
                 (spine, focused)
             }
         };
-        let (marks, clicked_idx) = spine_thin_ui(ui, &spine, focused_step, mode);
+        let pending: &[crate::spine::PendingSpineStep] = if overridden.is_none() {
+            &self.pending_steps
+        } else {
+            &[]
+        };
+        let (marks, clicked_idx) = spine_thin_ui(ui, &spine, focused_step, pending, mode);
         self.thin_marks = marks;
         self.spine_drawn.clear();
         self.spine_curves.clear();
+        self.new_chart_chip = None;
         self.places_drawn.clear();
         let Some(idx) = clicked_idx else {
             return false;
@@ -1703,7 +1790,24 @@ impl ProtocolDoc {
             }
             return false;
         }
-        if let Some(asset_id) = step_target_asset(&spine, idx, &self.model.spine_graph()) {
+        let graph = self.model.spine_graph();
+        if let Some(asset_id) = step_target_asset(&spine, idx, &graph) {
+            let is_tabular = graph
+                .nodes
+                .get(&asset_id)
+                .is_some_and(|n| n.kind.is_tabular());
+            let is_report = self.model.is_report_node(&asset_id);
+            drop(graph);
+            if is_report {
+                self.canvas_pick = Some(crate::window::CanvasHolds::Report {
+                    node: asset_id.clone(),
+                });
+            } else if is_tabular && self.model.has_views() {
+                self.canvas_pick = Some(crate::window::CanvasHolds::View {
+                    node: asset_id.clone(),
+                    view: NodeView::Grid,
+                });
+            }
             self.model.select_id(asset_id);
             return true;
         }

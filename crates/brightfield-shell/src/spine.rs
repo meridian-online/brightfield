@@ -80,6 +80,125 @@ pub enum SpineState {
     Stale,
 }
 
+/// Which unrecorded exploratory move a [`PendingSpineStep`] stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingStepKind {
+    /// An unrecorded `where` filter in the grid footer.
+    Filter,
+    /// An unrecorded `order by` sort in the grid footer.
+    Sort,
+    /// Both an unrecorded `where` filter and an unrecorded `order by` sort.
+    FilterAndSort,
+    /// An uncommitted kept step (such as `Summarise rows` or typed SQL).
+    Step,
+    /// An uncommitted chart tweak or picked draft chart.
+    ChartTweak,
+}
+
+/// An unrecorded grid-footer transformation (`where` and/or `order by`)
+/// rendered as a dashed pending draft step on the Protocol spine until Save
+/// records it or the explorer clears it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingSpineStep {
+    /// Whether the pending draft is a filter, a sort, or both.
+    pub kind: PendingStepKind,
+    /// Short human-readable summary of the pending transformation
+    /// (for example `filter iata = '\N'` or `sort house_age DESC`).
+    pub summary: String,
+    /// Name of the table the pending transformation reads from.
+    pub parent_table: String,
+}
+
+impl PendingSpineStep {
+    /// Derive a pending draft step from unrecorded grid-footer `where` and
+    /// `order by` clauses. Returns `None` when both clauses are absent or blank.
+    #[must_use]
+    pub fn from_grid_view(
+        condition: Option<&str>,
+        order: Option<&str>,
+        parent_table: impl Into<String>,
+    ) -> Option<Self> {
+        let cond = condition.map(str::trim).filter(|s| !s.is_empty());
+        let ord = order.map(str::trim).filter(|s| !s.is_empty());
+        let (kind, summary) = match (cond, ord) {
+            (Some(c), Some(o)) => (
+                PendingStepKind::FilterAndSort,
+                format!("filter {c} \u{b7} sort {o}"),
+            ),
+            (Some(c), None) => (PendingStepKind::Filter, format!("filter {c}")),
+            (None, Some(o)) => (PendingStepKind::Sort, format!("sort {o}")),
+            (None, None) => return None,
+        };
+        Some(Self {
+            kind,
+            summary,
+            parent_table: parent_table.into(),
+        })
+    }
+
+    /// Short row label for the pending draft step in List width.
+    #[must_use]
+    pub const fn label(&self) -> &'static str {
+        match self.kind {
+            PendingStepKind::Filter => "filter",
+            PendingStepKind::Sort => "sort",
+            PendingStepKind::FilterAndSort => "filter \u{b7} sort",
+            PendingStepKind::Step => "step",
+            PendingStepKind::ChartTweak => "chart",
+        }
+    }
+
+    /// Hover tooltip naming the pending move and the Save shortcut.
+    #[must_use]
+    pub fn tooltip(&self) -> String {
+        match self.kind {
+            PendingStepKind::ChartTweak => {
+                format!("Pending: {} \u{b7} Press \u{2318}S to save", self.summary)
+            }
+            _ => format!(
+                "Pending: {} \u{b7} Press \u{2318}S to save step",
+                self.summary
+            ),
+        }
+    }
+}
+
+/// Companion FineType failed-rows quarantine table for the active table when
+/// at least one row failed casting (`failed_rows > 0`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuarantineBadgeInfo {
+    /// Name of the companion quarantine table (for example `airports__failed`).
+    pub table_name: String,
+    /// Number of quarantined rows (`> 0`).
+    pub failed_rows: u64,
+}
+
+impl QuarantineBadgeInfo {
+    /// Label rendered inside the clickable Grid pane header badge.
+    #[must_use]
+    pub fn label(&self) -> String {
+        if self.failed_rows == 1 {
+            "1 failed row".to_string()
+        } else {
+            format!(
+                "{} failed rows",
+                crate::column_header::thousands(self.failed_rows)
+            )
+        }
+    }
+
+    /// Hover tooltip for the quarantine diamond mark on the thin spine.
+    #[must_use]
+    pub fn thin_tooltip(&self) -> String {
+        let rows = if self.failed_rows == 1 {
+            "1 row".to_string()
+        } else {
+            format!("{} rows", crate::column_header::thousands(self.failed_rows))
+        };
+        format!("{} \u{b7} {rows}", self.table_name)
+    }
+}
+
 /// The state a step row shows, from the step's status in the run and the run
 /// state its record proves.
 ///
@@ -793,5 +912,60 @@ mod tests {
             assert_eq!(place.holds(), holds);
         }
         assert_eq!(Place::of(&CanvasHolds::Chart), None);
+    }
+
+    #[test]
+    fn pending_spine_step_derives_filter_sort_and_combined_summaries() {
+        assert_eq!(
+            PendingSpineStep::from_grid_view(None, None, "airports"),
+            None
+        );
+        assert_eq!(
+            PendingSpineStep::from_grid_view(Some("  "), Some(""), "airports"),
+            None
+        );
+
+        let filter = PendingSpineStep::from_grid_view(Some("iata = '\\N'"), None, "airports")
+            .expect("filter pending step");
+        assert_eq!(filter.kind, PendingStepKind::Filter);
+        assert_eq!(filter.summary, "filter iata = '\\N'");
+        assert_eq!(
+            filter.tooltip(),
+            "Pending: filter iata = '\\N' \u{b7} Press \u{2318}S to save step"
+        );
+
+        let sort = PendingSpineStep::from_grid_view(None, Some("altitude DESC"), "airports")
+            .expect("sort pending step");
+        assert_eq!(sort.kind, PendingStepKind::Sort);
+        assert_eq!(sort.summary, "sort altitude DESC");
+
+        let both = PendingSpineStep::from_grid_view(
+            Some("altitude > 0"),
+            Some("altitude DESC"),
+            "airports",
+        )
+        .expect("combined pending step");
+        assert_eq!(both.kind, PendingStepKind::FilterAndSort);
+        assert_eq!(
+            both.summary,
+            "filter altitude > 0 \u{b7} sort altitude DESC"
+        );
+    }
+
+    #[test]
+    fn quarantine_badge_info_formats_singular_and_plural_counts() {
+        let one = QuarantineBadgeInfo {
+            table_name: "airports__failed".to_string(),
+            failed_rows: 1,
+        };
+        assert_eq!(one.label(), "1 failed row");
+        assert_eq!(one.thin_tooltip(), "airports__failed \u{b7} 1 row");
+
+        let many = QuarantineBadgeInfo {
+            table_name: "airports__failed".to_string(),
+            failed_rows: 1_353,
+        };
+        assert_eq!(many.label(), "1,353 failed rows");
+        assert_eq!(many.thin_tooltip(), "airports__failed \u{b7} 1,353 rows");
     }
 }

@@ -63,6 +63,15 @@ pub fn stage_commands(stage: Stage) -> Vec<Vec<RibbonEntry>> {
             longname: form.verb,
             icon: form.icon,
         })
+        .chain(
+            crate::operator_ui::built()
+                .into_iter()
+                .filter(|op| op.stage == stage)
+                .map(|op| RibbonEntry {
+                    longname: op.verb,
+                    icon: op.icon,
+                }),
+        )
         .collect();
     with_groups(forms, stage_groups(stage))
 }
@@ -190,6 +199,7 @@ pub fn key_tips_shown(ctx: &egui::Context) -> bool {
 pub fn stage_listing(longname: &str) -> Option<Stage> {
     operation_ui::by_verb(longname)
         .map(|form| form.stage)
+        .or_else(|| crate::operator_ui::by_verb(longname).map(|op| op.stage))
         .or_else(|| brightfield_keys::ribbon::stage_of(longname))
 }
 
@@ -205,9 +215,10 @@ pub enum RibbonPick {
 /// The ribbon as the analyst left it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RibbonState {
-    /// The selected tab. It opens on Shape and moves only when the analyst
-    /// moves it: switching the canvas renames the contextual tab and leaves
-    /// this where it was.
+    /// The selected tab. It opens on Shape, and on Model when the window
+    /// opens onto the model; otherwise it moves only when the analyst moves
+    /// it: switching the canvas renames the contextual tab and leaves this
+    /// where it was.
     pub selected: RibbonPick,
     /// Whether the ribbon shows its tabs alone.
     pub collapsed: bool,
@@ -256,6 +267,15 @@ impl RibbonState {
         self.selected = pick;
     }
 
+    /// Select the stage tab `stage` for what the canvas now shows, as the
+    /// window does when it opens onto the model. Unlike [`Self::pick`], a
+    /// collapsed ribbon drops no row of commands under its tabs, since the
+    /// analyst asked for none (`showing_a_stage_selects_it_and_drops_no_row`).
+    pub fn show_stage(&mut self, stage: Stage) {
+        self.selected = RibbonPick::Stage(stage);
+        self.dropdown = false;
+    }
+
     /// Put a dropped row of commands away, leaving the ribbon collapsed.
     pub fn close_dropdown(&mut self) {
         self.dropdown = false;
@@ -276,6 +296,12 @@ mod tests {
         let verbs: Vec<_> = operation_ui::built()
             .filter(|f| f.stage == Stage::Shape)
             .map(|f| f.verb)
+            .chain(
+                crate::operator_ui::built()
+                    .into_iter()
+                    .filter(|op| op.stage == Stage::Shape)
+                    .map(|op| op.verb),
+            )
             .collect();
         assert_eq!(longnames(&stage_commands(Stage::Shape)[0]), verbs);
         assert_eq!(verbs[..2], ["filter-rows-at-cursor", "sort-rows-at-cursor"]);
@@ -371,8 +397,14 @@ mod tests {
     #[test]
     fn every_built_form_names_an_icon_the_design_system_carries() {
         let missing: Vec<_> = operation_ui::built()
-            .filter(|f| meridian_egui::Icon::by_name(f.icon).is_none())
-            .map(|f| format!("{} names {:?}", f.verb, f.icon))
+            .map(|f| (f.verb, f.icon))
+            .chain(
+                crate::operator_ui::built()
+                    .into_iter()
+                    .map(|op| (op.verb, op.icon)),
+            )
+            .filter(|&(_, icon)| meridian_egui::Icon::by_name(icon).is_none())
+            .map(|(verb, icon)| format!("{verb} names {icon:?}"))
             .collect();
         assert!(operation_ui::built().count() > 0);
         assert!(
@@ -406,6 +438,18 @@ mod tests {
         assert!(state.perform(SHOW_CONTEXT_TAB));
         assert_eq!(state.selected, RibbonPick::Context);
         assert!(!state.collapsed);
+    }
+
+    #[test]
+    fn showing_a_stage_selects_it_and_drops_no_row() {
+        let mut state = RibbonState::default();
+        state.show_stage(Stage::Model);
+        assert_eq!(state.selected, RibbonPick::Stage(Stage::Model));
+        assert!(state.collapsed && !state.dropdown);
+        state.perform(SHOW_CONNECT_TAB);
+        assert!(state.dropdown);
+        state.show_stage(Stage::Model);
+        assert!(!state.dropdown, "a dropped row is put away");
     }
 
     #[test]

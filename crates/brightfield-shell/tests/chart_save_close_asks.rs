@@ -200,8 +200,55 @@ impl Session {
         session
     }
 
-    /// A window over the housing file with one chart edit thrown, so the title
-    /// carries the mark.
+    /// A window over an already-saved Protocol whose manifest exists on disk
+    /// (so closing over unsaved edits prompts) while `dashboards/` has not been
+    /// written yet, with one chart edit thrown.
+    fn open_saved_manifest_and_marked(name: &str) -> Self {
+        let root = TempDir::new(name);
+        let folder = root.0.join("data");
+        std::fs::create_dir_all(&folder).expect("the data file's folder");
+        let data = folder.join(HOUSING_FILE);
+        std::fs::copy(housing(), &data).expect("the housing fixture copies");
+        std::fs::write(
+            folder.join("arcform.yaml"),
+            "name: california_housing_sample\ndb: local.duckdb\n",
+        )
+        .expect("seed saved Protocol manifest");
+        let boot = Boot::data_file(data.to_str().expect("utf-8 path"))
+            .unwrap_or_else(|e| panic!("open {}: {e}", data.display()));
+        let mut session = Self {
+            app: MeridianApp::headless(boot, Mode::Light).keeping_history(Some(
+                brightfield_protocol::HistoryStore::At(root.0.join("history")),
+            )),
+            ctx: egui::Context::default(),
+            screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0)),
+            folder,
+            sent: Sent::default(),
+            _root: root,
+        };
+        session.settle();
+        if session.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            session.app.open_queue().ask_verb("show-chart");
+            session.settle();
+        }
+        session.throw("population", ScaleType::Log);
+        assert!(session.carries_mark());
+        session
+    }
+
+    /// A window over an already-saved Protocol for the housing file with one
+    /// chart edit thrown, so the title carries the mark and closing prompts.
+    fn saved_and_marked(name: &str) -> Self {
+        let mut session = Self::open(name);
+        session.save_verb();
+        assert!(session.chart_file().exists() && session.arcform_file().exists());
+        session.throw("population", ScaleType::Log);
+        assert!(session.carries_mark());
+        session
+    }
+
+    /// A window over the housing file with one chart edit thrown before any
+    /// Save (casual exploration of an unsaved dropped file).
     fn marked(name: &str) -> Self {
         let mut session = Self::open(name);
         session.throw("population", ScaleType::Log);
@@ -357,7 +404,7 @@ impl Session {
 
     /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let plot = self.switch(column).plot;
+        let plot = crate::support::harness::tile_plot(self.app.chart_doc(), column);
         assert!(self.app.chart_doc_mut().set_plot_scale(
             plot,
             brightfield_spec::layout::PlotAxis::X,
@@ -369,16 +416,6 @@ impl Session {
             "setting {column}'s x scale left the title unmarked: {:?}",
             self.app.title()
         );
-    }
-
-    fn switch(&self, column: &str) -> brightfield_shell::app::ScaleSwitchDrawn {
-        self.app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone()
     }
 
     /// **Save, through the gesture a person has**: the chart palette on
@@ -436,7 +473,7 @@ fn collect_text(shape: &egui::epaint::Shape, into: &mut Vec<(egui::Rect, String)
 /// three answers.
 #[test]
 fn a_close_request_over_the_mark_leaves_the_window_open_and_asks() {
-    let mut session = Session::marked("ac1");
+    let mut session = Session::saved_and_marked("ac1");
     session.take_sent();
 
     session.request_close();
@@ -473,7 +510,7 @@ fn a_close_request_over_the_mark_leaves_the_window_open_and_asks() {
 #[test]
 fn save_writes_the_chart_as_the_save_verb_does_and_closes() {
     // The Save verb's own write, in a window of its own, is the reference.
-    let mut reference = Session::marked("ac2-verb");
+    let mut reference = Session::saved_and_marked("ac2-verb");
     reference.save_verb();
     assert!(
         reference.chart_file().exists(),
@@ -482,7 +519,7 @@ fn save_writes_the_chart_as_the_save_verb_does_and_closes() {
     let verb_chart = reference.written(&reference.chart_file());
     let verb_arcform = reference.written(&reference.arcform_file());
 
-    let mut session = Session::marked("ac2-question");
+    let mut session = Session::saved_and_marked("ac2-question");
     session.take_sent();
     session.request_close();
     session.answer("Save and close");
@@ -560,8 +597,9 @@ fn close_without_saving_closes_and_leaves_the_files_byte_identical() {
     assert_eq!(snapshot(&session.folder), after, "the close fed back wrote");
 }
 
-/// **AC3, before any Save.** With no chart file and no `arcform.yaml` yet,
-/// closing without saving leaves the folder as it was: neither is created on the way out.
+/// **AC3, before any Save.** Casual exploration of an unsaved dropped file
+/// with no chart file and no `arcform.yaml` yet closes straight to the front
+/// door without prompting and writes no file in the data folder.
 #[test]
 fn close_without_saving_before_any_save_writes_no_file() {
     let mut session = Session::marked("ac3-first");
@@ -569,8 +607,8 @@ fn close_without_saving_before_any_save_writes_no_file() {
     let before = snapshot(&session.folder);
 
     session.request_close();
-    session.answer("Close without saving");
 
+    assert_eq!(session.app.open_overlay(), None);
     assert!(session.app.front_door_is_live());
     assert_eq!(snapshot(&session.folder), before);
 }
@@ -585,7 +623,8 @@ fn close_without_saving_before_any_save_writes_no_file() {
 #[test]
 fn keep_editing_returns_to_the_window_with_the_edit_and_the_mark() {
     for how in ["button", "escape", "backdrop"] {
-        let mut session = Session::marked(&format!("ac4-{how}"));
+        let mut session = Session::saved_and_marked(&format!("ac4-{how}"));
+        let before = snapshot(&session.folder);
         let title = session.app.title();
         session.take_sent();
 
@@ -607,12 +646,13 @@ fn keep_editing_returns_to_the_window_with_the_edit_and_the_mark() {
         assert!(session.carries_mark(), "{how}: cancel cleared the mark");
         assert_eq!(session.app.title(), title, "{how}: the title changed");
         assert_eq!(
-            session.switch("population").active,
+            crate::support::harness::tile_x_scale(session.app.chart_doc(), "population"),
             ScaleType::Log,
             "{how}: the edit is no longer drawn"
         );
-        assert!(
-            !session.chart_file().exists() && !session.arcform_file().exists(),
+        assert_eq!(
+            snapshot(&session.folder),
+            before,
             "{how}: cancel wrote a file"
         );
 
@@ -671,7 +711,7 @@ fn a_close_request_without_the_mark_closes_with_no_question() {
 fn a_save_whose_chart_write_fails_keeps_the_window_open_and_says_why() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut session = Session::marked("ac7-chart");
+    let mut session = Session::open_saved_manifest_and_marked("ac7-chart");
     let dashboards = session.folder.join("dashboards");
     std::fs::create_dir_all(&dashboards).expect("dashboards/");
     let _restore = Restore(dashboards.clone());
@@ -730,7 +770,8 @@ fn a_save_whose_chart_write_fails_keeps_the_window_open_and_says_why() {
 fn a_save_whose_protocol_write_fails_keeps_the_window_open_and_says_why() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut session = Session::marked("ac7-protocol");
+    let mut session = Session::saved_and_marked("ac7-protocol");
+    std::fs::remove_file(session.arcform_file()).expect("remove arcform.yaml so Save rewrites it");
     let _restore = Restore(session.folder.clone());
     std::fs::set_permissions(&session.folder, std::fs::Permissions::from_mode(0o555))
         .expect("the folder is made read-only");

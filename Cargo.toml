@@ -54,7 +54,7 @@ brightfield-sql = { path = "crates/brightfield-sql" }
 # two moves in lockstep: this `rev` and Cargo.lock. See README §"The arcform
 # dependency". The package is named `arcform` upstream; `package =` keeps the
 # crate `arc` in this workspace's source.
-arc = { package = "arcform", git = "https://github.com/meridian-online/arcform", rev = "90b777d6a0aea7b6846db24682306e3b7e04be90", default-features = false, features = ["http-fetch"] }
+arc = { package = "arcform", git = "https://github.com/meridian-online/arcform", rev = "1df013bbca9ad54a986013d1c851aa633179bd7b", default-features = false, features = ["http-fetch"] }
 # The modelling layer, dovetail: the own-files flow's discoverer. Rev-pinned like `arc`
 # (pre-1.0, so every bump is deliberate). `default-features = false` leaves out its
 # `finetype-guided` typer, the candle ML stack, which this binary does not carry. It pins the
@@ -88,8 +88,8 @@ indexmap = "2"
 # its default features on, which Cargo unifies into this build.
 jsonschema = { version = "0.42", default-features = false }
 kurbo = "0.13"
-meridian-design = { git = "https://github.com/meridian-online/design", rev = "4302c6dd419fb508d126f8db64c074aa729c6429" }
-meridian-egui = { git = "https://github.com/meridian-online/design", rev = "4302c6dd419fb508d126f8db64c074aa729c6429" }
+meridian-design = { git = "https://github.com/meridian-online/design", rev = "5ab64926cd5d4a1130714da4cebc24ed6507c410" }
+meridian-egui = { git = "https://github.com/meridian-online/design", rev = "5ab64926cd5d4a1130714da4cebc24ed6507c410" }
 peniko = "0.6"
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }

@@ -884,3 +884,323 @@ fn the_window_raises_fitting_operations_for_the_cursors_column() {
     let (same_type_rows, _) = cast_win.palette_snapshot("");
     assert_eq!(shape_verbs_in(&same_type_rows), cast_baseline_shape);
 }
+
+fn empty_op_defaults(
+    _: &brightfield_shell::operator_ui::OperatorBegin<'_>,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    std::collections::BTreeMap::new()
+}
+
+fn op_step_name(draft: &brightfield_shell::operator_ui::OperatorDraft) -> String {
+    brightfield_shell::operator_ui::slug_step_name(&draft.op_name)
+}
+
+static TEST_PARQUET_EXPORT_SLOT: brightfield_shell::operator_ui::OperatorUi =
+    brightfield_shell::operator_ui::OperatorUi {
+        op_name: "parquet_export",
+        op_ref: "parquet_export@1",
+        verb: "op-parquet-export",
+        stage: brightfield_keys::ribbon::Stage::Publish,
+        icon: "download",
+        start: brightfield_shell::operator_ui::OperatorStart::Table { role: "input" },
+        binding_specs: &[],
+        defaults: empty_op_defaults,
+        field_widget: None,
+        name_rule: op_step_name,
+    };
+
+static TEST_HTTP_FETCH_SLOT: brightfield_shell::operator_ui::OperatorUi =
+    brightfield_shell::operator_ui::OperatorUi {
+        op_name: "http_fetch",
+        op_ref: "http_fetch@1",
+        verb: "op-http-fetch",
+        stage: brightfield_keys::ribbon::Stage::Connect,
+        icon: "download",
+        start: brightfield_shell::operator_ui::OperatorStart::Protocol,
+        binding_specs: &[],
+        defaults: empty_op_defaults,
+        field_widget: None,
+        name_rule: op_step_name,
+    };
+
+#[test]
+fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
+    use brightfield_keys::ribbon::Stage;
+    use brightfield_keys::DispatchContext;
+    use brightfield_shell::menu_bar::{menu_rows, Sheet};
+    use brightfield_shell::operator_ui::{self, OperatorUi};
+    use brightfield_shell::overlays::protocol_palette_verbs;
+    use brightfield_shell::ribbon::{ribbon_views, stage_commands, stage_listing};
+
+    // Built production slots (convert_charset, encrypt_column) are present;
+    // unbuilt slots (parquet_export, http_fetch) stay off until registered.
+    let baseline: Vec<&str> = operator_ui::built()
+        .into_iter()
+        .map(|u| u.op_name)
+        .collect();
+    assert_eq!(baseline, vec!["convert_charset", "encrypt_column"]);
+    assert!(operator_ui::by_op_name("parquet_export").is_none());
+    assert!(operator_ui::by_op_name("http_fetch").is_none());
+
+    // Production Shape operators appear under Shape and match by title, long name, and aliases.
+    let mut prod = chart_palette();
+    prod.update_query("");
+    let shape_rows = rows_under_heading(&prod, "Shape");
+    assert!(
+        shape_rows.contains(&"op-convert-charset"),
+        "convert_charset should sit under Shape: {shape_rows:?}"
+    );
+    assert!(
+        shape_rows.contains(&"op-encrypt-column"),
+        "encrypt_column should sit under Shape: {shape_rows:?}"
+    );
+    prod.update_query("iconv");
+    assert_eq!(
+        prod.candidate(0).map(|c| c.longname),
+        Some("op-convert-charset")
+    );
+    prod.update_query("AES-256-SIV");
+    assert_eq!(
+        prod.candidate(0).map(|c| c.longname),
+        Some("op-encrypt-column")
+    );
+
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET_EXPORT_SLOT, &TEST_HTTP_FETCH_SLOT];
+    operator_ui::with_test_slots(&TEST_SLOTS, || {
+        let parquet_words = arc::words::of("parquet_export").expect("parquet_export words");
+        let fetch_words = arc::words::of("http_fetch").expect("http_fetch words");
+
+        // Empty query: interleaved under Publish / Connect with no separate Operators heading.
+        let mut p = chart_palette();
+        p.update_query("");
+        let headings = stage_headings(&p);
+        assert!(
+            !headings.iter().any(|h| h.eq_ignore_ascii_case("operators")),
+            "operators must not form a separate heading: {headings:?}"
+        );
+        let publish_rows = rows_under_heading(&p, "Publish");
+        assert!(
+            publish_rows.contains(&"op-parquet-export"),
+            "parquet_export should sit under Publish: {publish_rows:?}"
+        );
+        let connect_rows = rows_under_heading(&p, "Connect");
+        assert!(
+            connect_rows.contains(&"op-http-fetch"),
+            "http_fetch should sit under Connect: {connect_rows:?}"
+        );
+
+        let pq_idx = (0..p.match_count())
+            .find(|&i| p.candidate(i).unwrap().longname == "op-parquet-export")
+            .expect("parquet_export row");
+        let pq_row = p.row(pq_idx);
+        assert_eq!(pq_row.label, parquet_words.title);
+        assert_eq!(
+            pq_row.detail.as_deref(),
+            Some(parquet_words.sentence.as_str())
+        );
+        assert!(
+            !pq_row.label.to_lowercase().contains("on run")
+                && !pq_row
+                    .detail
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains("on run"),
+            "operator row carries no 'on run' badge: {pq_row:?}"
+        );
+        assert_eq!(pq_row.keystroke, None);
+
+        // Protocol palette lists Protocol-scoped operators (http_fetch) and excludes Table-scoped ones.
+        let proto_verbs = protocol_palette_verbs();
+        assert!(proto_verbs.contains(&"op-http-fetch"));
+        assert!(!proto_verbs.contains(&"op-parquet-export"));
+
+        // Searching "export" matches parquet_export at Tier 2 via snake_case splitting.
+        p.update_query("export");
+        let export_idx = (0..p.match_count())
+            .find(|&i| p.candidate(i).unwrap().longname == "op-parquet-export")
+            .expect("export should match parquet_export");
+        assert_eq!(p.candidate(export_idx).unwrap().tier, 2);
+        assert_eq!(p.row(export_idx).label, parquet_words.title);
+
+        // Exact long_name search ("parquet_export") matches at Tier 1 with long_name detail.
+        p.update_query("parquet_export");
+        let exact = p.candidate(0).expect("parquet_export first");
+        assert_eq!(exact.longname, "op-parquet-export");
+        assert_eq!(exact.tier, 1);
+        assert_eq!(p.row(0).label, parquet_words.title);
+        assert_eq!(p.row(0).detail.as_deref(), Some("parquet_export"));
+
+        // Sourced alias ("write_parquet" in Polars) matches at Tier 3.
+        p.update_query("write_parquet");
+        let alias = p.candidate(0).expect("write_parquet first");
+        assert_eq!(alias.longname, "op-parquet-export");
+        assert_eq!(alias.tier, 3);
+        assert_eq!(p.row(0).detail.as_deref(), Some("write_parquet in Polars"));
+
+        // Unnamed alias ("Write Parquet") uses typographic quotes.
+        p.update_query("Write Parquet");
+        let unnamed = p.candidate(0).expect("Write Parquet first");
+        assert_eq!(unnamed.longname, "op-parquet-export");
+        assert_eq!(unnamed.tier, 3);
+        assert_eq!(
+            p.row(0).detail.as_deref(),
+            Some("also known as \u{201c}Write Parquet\u{201d}")
+        );
+
+        // Ribbon stage tab lists built operators under their stage with catalogue title.
+        assert_eq!(stage_listing("op-parquet-export"), Some(Stage::Publish));
+        assert_eq!(stage_listing("op-http-fetch"), Some(Stage::Connect));
+        let publish_ribbon = ribbon_views(
+            &stage_commands(Stage::Publish),
+            &Situation::default(),
+            DispatchContext::GridFocused,
+            KeyPlatform::Mac,
+        );
+        let ribbon_pq = publish_ribbon
+            .iter()
+            .flatten()
+            .find(|v| v.longname == "op-parquet-export")
+            .expect("op-parquet-export on Publish ribbon");
+        assert_eq!(ribbon_pq.label, parquet_words.title);
+        assert_eq!(ribbon_pq.keycap, None);
+        assert!(
+            ribbon_pq
+                .unavailable
+                .as_deref()
+                .is_some_and(|s| s.contains(&parquet_words.title)),
+            "unavailability sentence should name catalogue title: {:?}",
+            ribbon_pq.unavailable
+        );
+
+        // Menu bar includes built operators on Data / Protocol menus with catalogue title + ellipsis.
+        let menus = menu_rows(&Situation::default(), Sheet::None);
+        let data_pq = menus
+            .iter()
+            .find(|r| r.longname == "op-parquet-export")
+            .expect("op-parquet-export in menu bar");
+        assert_eq!(data_pq.menu, "Data");
+        assert_eq!(data_pq.title, format!("{}\u{2026}", parquet_words.title));
+        assert_eq!(data_pq.keys, None);
+
+        let proto_fetch = menus
+            .iter()
+            .find(|r| r.longname == "op-http-fetch")
+            .expect("op-http-fetch in menu bar");
+        assert_eq!(proto_fetch.menu, "Protocol");
+        assert_eq!(proto_fetch.title, format!("{}\u{2026}", fetch_words.title));
+    });
+
+    let after: Vec<&str> = operator_ui::built()
+        .into_iter()
+        .map(|u| u.op_name)
+        .collect();
+    assert_eq!(after, baseline);
+    assert!(operator_ui::by_op_name("parquet_export").is_none());
+    assert!(operator_ui::by_op_name("http_fetch").is_none());
+}
+
+#[test]
+fn describe_operator_and_record_update_helpers_round_trip_with_pinned_arc() {
+    use brightfield_shell::operation::{self, DescriptionUpdate};
+
+    let runner = Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"));
+
+    // Unified operation list separates SQL operations from explorer-facing operators.
+    let operators = operation::list_operators(&runner).expect("arc lists operators");
+    assert!(
+        operators.contains(&"parquet_export".to_string()),
+        "{operators:?}"
+    );
+    assert!(
+        operators.contains(&"http_fetch".to_string()),
+        "{operators:?}"
+    );
+    assert!(
+        !operators.contains(&"ducklake_write".to_string()),
+        "internal operators stay out of default list: {operators:?}"
+    );
+
+    // describe_operator parses with_schema, reads, writes, version, wraps, example, and words.
+    let desc = operation::describe_operator(&runner, "parquet_export@1")
+        .expect("parquet_export describes");
+    assert_eq!(desc.long_name, "parquet_export");
+    assert_eq!(desc.kind, "operator");
+    assert_eq!(desc.stage, "publish");
+    assert_eq!(desc.version, "1");
+    assert_eq!(desc.title, "Export to Parquet");
+    assert!(!desc.sentence.is_empty());
+    assert!(desc
+        .reads
+        .iter()
+        .any(|r| r.name == "input" && r.kind == "table"));
+    assert!(desc
+        .writes
+        .iter()
+        .any(|w| w.name == "dest" && w.kind == "file"));
+    assert!(desc.with_schema.pointer("/properties/input").is_some());
+    assert!(desc.with_schema.pointer("/properties/dest").is_some());
+    assert!(!desc.example.is_empty());
+
+    // Record and update an operator step via the runner, preserving surrounding comments.
+    let dir = TempDir::new("op-record-update");
+    let history = dir.0.join("history");
+    std::fs::write(
+        dir.0.join("arcform.yaml"),
+        "# keep this header comment\nname: export_probe\nsteps:\n  - name: seed\n    sql: models/01_seed.sql\n",
+    )
+    .expect("manifest writes");
+    std::fs::create_dir_all(dir.0.join("models")).expect("models dir");
+    std::fs::write(
+        dir.0.join("models/01_seed.sql"),
+        "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;\n",
+    )
+    .expect("seed model writes");
+
+    let recorded = operation::record_operator_with_history(
+        &runner,
+        &dir.0,
+        "parquet_export@1",
+        "export_orders",
+        &serde_json::json!({"input": "orders", "dest": "build/orders.parquet"}),
+        Some("Write orders snapshot"),
+        Some(&history),
+    )
+    .expect("record_operator succeeds");
+    assert!(!recorded.said.is_empty());
+    let after_record = std::fs::read_to_string(dir.0.join("arcform.yaml")).expect("manifest");
+    assert!(after_record.contains("# keep this header comment"));
+    assert!(after_record.contains("op: parquet_export@1"));
+    assert!(after_record.contains("description: Write orders snapshot"));
+
+    // Update keeping description untouched.
+    operation::update_operator_with_history(
+        &runner,
+        &dir.0,
+        "export_orders",
+        &serde_json::json!({"input": "orders", "dest": "build/orders_v2.parquet", "compression": "snappy"}),
+        DescriptionUpdate::Keep,
+        Some(&history),
+    )
+    .expect("update_operator keeping description succeeds");
+    let after_keep = std::fs::read_to_string(dir.0.join("arcform.yaml")).expect("manifest");
+    assert!(after_keep.contains("# keep this header comment"));
+    assert!(after_keep.contains("build/orders_v2.parquet"));
+    assert!(after_keep.contains("compression: snappy"));
+    assert!(after_keep.contains("description: Write orders snapshot"));
+
+    // Update clearing description.
+    operation::update_operator_with_history(
+        &runner,
+        &dir.0,
+        "export_orders",
+        &serde_json::json!({"input": "orders", "dest": "build/orders_v3.parquet"}),
+        DescriptionUpdate::Clear,
+        Some(&history),
+    )
+    .expect("update_operator clearing description succeeds");
+    let after_clear = std::fs::read_to_string(dir.0.join("arcform.yaml")).expect("manifest");
+    assert!(after_clear.contains("# keep this header comment"));
+    assert!(after_clear.contains("build/orders_v3.parquet"));
+    assert!(!after_clear.contains("Write orders snapshot"));
+}

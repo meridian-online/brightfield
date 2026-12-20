@@ -7,7 +7,7 @@ use brightfield_workbench::Activity;
 
 use super::controls::readable_clause;
 use super::{ChartDoc, ChartFault, ENGINE_REFUSED};
-use crate::pipeline::{IntervalControl, LiveDashboard};
+use crate::pipeline::{IntervalControl, LiveDashboard, MarkFault};
 
 /// The component path the data grid contributes its condition under.
 ///
@@ -36,6 +36,32 @@ pub(super) fn conjunctive_selection_names(spec: &brightfield_spec::ast::Spec) ->
             _ => None,
         })
         .collect()
+}
+
+/// **What a banner says over marks the engine did not run**: one fault, and
+/// how many more marks did not run. The one said is the first in
+/// Brightfield's own words where there is one, since that sentence says what
+/// to do and an engine's text behind it would hide it under the count; else
+/// the first, as the first line of the engine's words.
+fn mark_faults_said(faults: &[MarkFault]) -> String {
+    let Some(first) = faults.iter().find(|f| f.own).or_else(|| faults.first()) else {
+        return String::new();
+    };
+    let mut said = if first.own {
+        first.to_string()
+    } else {
+        format!(
+            "mark {} did not run: {}",
+            first.mark,
+            super::banner_error(&first.message)
+        )
+    };
+    match faults.len().saturating_sub(1) {
+        0 => {}
+        1 => said.push_str(" (1 more mark did not run)"),
+        more => said.push_str(&format!(" ({more} more marks did not run)")),
+    }
+    said
 }
 
 impl ChartDoc {
@@ -85,13 +111,29 @@ impl ChartDoc {
     /// not move — `a_hover_is_not_an_interaction`, and see
     /// [`LiveDashboard::nearest_row`].
     pub fn nearest_row(&mut self, mark: usize, probe: &NearestProbe) -> Option<NearestRead> {
-        match self.live.as_mut()?.nearest_row(mark, probe) {
+        match self.try_nearest_row(mark, probe)? {
             Ok(read) => Some(read),
             Err(e) => {
                 eprintln!("warning: hover read on mark {mark}: {e}");
                 None
             }
         }
+    }
+
+    /// As [`Self::nearest_row`], returning `Err` on a query failure so callers
+    /// can retry with a narrower projection (for example when a hand-written
+    /// `channels:` entry names a missing column).
+    pub fn try_nearest_row(
+        &mut self,
+        mark: usize,
+        probe: &NearestProbe,
+    ) -> Option<Result<NearestRead, String>> {
+        Some(
+            self.live
+                .as_mut()?
+                .nearest_row(mark, probe)
+                .map_err(|e| e.to_string()),
+        )
     }
 
     /// **The histogram bin under the pointer**, through [`LiveDashboard::bin_at`].
@@ -170,12 +212,12 @@ impl ChartDoc {
     /// The clause text is [`LiveDashboard::selection_clauses`]'s, verbatim: the
     /// same `Display` of the same [`SqlPredicate`](brightfield_engine::SqlPredicate)
     /// value that goes into the
-    /// emitted query. **Not rounded and not prettified** — a brush lands on
-    /// `8.600000000000001` because inverting a pixel through a linear scale
-    /// lands there, Mosaic's `literalToSQL` renders a number as bare
-    /// `${value}` exactly the same way, and a readout that tidied the digits
-    /// would be showing a string nothing executed. Shown *is* executed, or the
-    /// readout is a second opinion about the filter rather than a view of it.
+    /// emitted query. **Not rounded and not prettified here**: a readout that
+    /// tidied the digits would be showing a string nothing executed. Shown *is*
+    /// executed, or the readout is a second opinion about the filter rather
+    /// than a view of it. A brush's bounds read short because the brush cuts
+    /// them to a pixel's digits before the clause is stored (`axis_interval`
+    /// in `chart_item`), so the clause that runs is the short one too.
     ///
     /// The one exception is a region's cells (`readable_clause`): the SQL
     /// lists the cells one by one, hundreds for a large region, so the readout names its
@@ -249,19 +291,24 @@ impl ChartDoc {
         }
         let live = self.live.as_ref()?;
         let allowed = conjunctive_selection_names(live.spec());
-        let held: Vec<_> = live
-            .gesture_selection_clauses()
+        // The column explorer publishes one condition into every conjunctive
+        // selection, so it is read once from its own state rather than once
+        // per selection holding it.
+        let mut held: Vec<brightfield_engine::SqlPredicate> = live
+            .chart_gesture_clauses()
             .into_iter()
             .filter(|(name, _)| allowed.iter().any(|a| a == name))
+            .map(|(_, clause)| unwrap_single(&clause).clone())
             .collect();
+        if !allowed.is_empty() {
+            if let Some(own) = self.explorer_filter.combined_sql(None, None) {
+                held.push(brightfield_engine::SqlPredicate::Expr(own));
+            }
+        }
         match held.as_slice() {
             [] => None,
-            [(_, clause)] => Some(unwrap_single(clause).to_string()),
-            many => {
-                let predicates: Vec<_> =
-                    many.iter().map(|(_, c)| unwrap_single(c).clone()).collect();
-                Some(brightfield_engine::SqlPredicate::And(predicates).to_string())
-            }
+            [clause] => Some(clause.to_string()),
+            _ => Some(brightfield_engine::SqlPredicate::And(held).to_string()),
         }
     }
 
@@ -277,6 +324,8 @@ impl ChartDoc {
             .into_iter()
             .partition(|(name, c)| c.0 != GRID_CONTRIBUTOR && allowed.iter().any(|a| a == name));
         self.active_selections = keep;
+        // The explorer's condition is one of the gestures retired here.
+        self.explorer_filter.clear();
         for (name, contributor) in to_clear {
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
         }
@@ -330,11 +379,7 @@ impl ChartDoc {
                 true
             }
             Err(e) => {
-                eprintln!("warning: interaction re-composite failed: {e}");
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e.to_string()));
                 false
             }
         }
@@ -367,15 +412,17 @@ impl ChartDoc {
         if self.composed.mark_faults.is_empty() {
             return None;
         }
+        // Each fault was written to the log as the composition made it.
+        let faults = &self.composed.mark_faults;
         Some(ChartFault {
             title: ENGINE_REFUSED.to_string(),
-            detail: self
-                .composed
-                .mark_faults
+            detail: faults
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("\n"),
+            said: mark_faults_said(faults),
+            log: None,
         })
     }
 
@@ -388,6 +435,7 @@ impl ChartDoc {
             .into_iter()
             .partition(|(_, c)| c.0 == GRID_CONTRIBUTOR);
         self.active_selections = grid;
+        self.explorer_filter.clear();
         for (name, contributor) in gestures {
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
         }
@@ -436,5 +484,57 @@ impl ChartDoc {
             dispatched += 1;
         }
         dispatched
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mark_faults_said;
+    use crate::pipeline::MarkFault;
+
+    fn fault(mark: usize, message: &str, own: bool) -> MarkFault {
+        MarkFault {
+            mark,
+            message: message.to_string(),
+            own,
+        }
+    }
+
+    #[test]
+    fn brightfields_own_sentence_is_said_before_an_engine_error() {
+        let faults = [
+            fault(
+                0,
+                "Binder Error: column \"z\" not found\nLINE 1: select z",
+                false,
+            ),
+            fault(
+                2,
+                "Colour has no column to read. Pick one on the shelf.",
+                true,
+            ),
+            fault(3, "IO Error: no file", false),
+        ];
+        assert_eq!(
+            mark_faults_said(&faults),
+            "mark 2 did not run: Colour has no column to read. Pick one on the shelf. \
+             (2 more marks did not run)"
+        );
+    }
+
+    #[test]
+    fn with_no_own_sentence_the_first_engine_line_is_said() {
+        let faults = [
+            fault(
+                1,
+                "Binder Error: column \"z\" not found\nLINE 1: select z",
+                false,
+            ),
+            fault(4, "IO Error: no file", false),
+        ];
+        assert_eq!(
+            mark_faults_said(&faults),
+            "mark 1 did not run: Binder Error: column \"z\" not found (1 more mark did not run)"
+        );
     }
 }

@@ -69,6 +69,8 @@ pub enum PreferencesAction {
     OpenTelemetryLog,
     /// Open the Downloaded assets sheet.
     OpenDownloadedAssets,
+    /// Open the Credentials sheet.
+    OpenCredentials,
 }
 
 /// The button that asks macOS to make Brightfield the default app, on the first launch's question
@@ -127,6 +129,7 @@ pub struct PreferencesInputs<'a> {
     pub default_app: Option<&'a Result<(), String>>,
     pub trusted: &'a [PathBuf],
     pub telemetry: Option<TelemetryPreference>,
+    pub credentials_count: usize,
 }
 
 /// Draw the sheet's body: the Appearance selector, the Protocols folder
@@ -146,6 +149,7 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
         default_app,
         trusted,
         telemetry,
+        credentials_count,
     } = *inputs;
     let gap = ui.tokens().section_gap;
     let sem = meridian_design::semantic(ui.visuals().dark_mode);
@@ -276,6 +280,24 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
             .clicked()
         {
             action = Some(PreferencesAction::OpenDownloadedAssets);
+        }
+    });
+    ui.add_space(gap);
+    ui.label(egui::RichText::new(crate::credentials_sheet::TITLE).strong());
+    let credentials_summary = match credentials_count {
+        0 => "No saved credentials.".to_string(),
+        1 => "1 saved credential.".to_string(),
+        n => format!("{n} saved credentials."),
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(credentials_summary).color(chrome::colour(sem.text.secondary)),
+        );
+        if ui
+            .button(crate::credentials_sheet::PREFERENCES_MANAGE_LABEL)
+            .clicked()
+        {
+            action = Some(PreferencesAction::OpenCredentials);
         }
     });
     if let Some(pref) = telemetry {

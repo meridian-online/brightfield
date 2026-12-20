@@ -38,9 +38,8 @@ use std::path::{Path, PathBuf};
 use brightfield_conformance::LoadDiagnostics;
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{Engine, RowsAudience, Session};
-pub use brightfield_render::PlotAppearance;
 use brightfield_spec::analysis::{analyse_spec, BrushKind, ChannelField, ComponentPath};
-use brightfield_spec::ast::MarkData;
+use brightfield_spec::ast::{Mark, MarkData};
 use brightfield_spec::layout::Rect;
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseOutput, Spec};
@@ -56,12 +55,10 @@ use compose::{
 pub use handles::{
     units_per_pixel, AxisHit, AxisPart, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
 };
+pub(crate) use live::{hero_placements, mini_hero_placements, opening_placements};
 pub use live::{
     view_extent_of, LiveDashboard, PlotPins, PlotPlacement, UnsampledDashboard, ViewExtents,
-    WIDE_GRID_TILE_LIMIT,
 };
-pub(crate) use live::{wide_hero_placements, GridAttrTarget};
-pub(crate) use reshape::{canonical_path_for_stacked, stacked_path_for_canonical};
 
 /// **The most times composing a dashboard's first screen reads the data
 /// file** — whatever the file, and whatever the tile count.
@@ -322,6 +319,46 @@ pub struct Composed {
     /// plot with one layer, say), which is the honest answer: there is no
     /// predicate seam here to read a count off.
     pub rows: Option<RowCount>,
+    /// Internal per-tile query and compose timing breakdown from the pass that
+    /// built this dashboard. While [`LiveDashboard::present`] executes and
+    /// composes tiles synchronously before returning one scene,
+    /// `first_tile_ms` equals `all_tiles_ms`; these fields report individual
+    /// tile durations inside that pass.
+    pub timings: ComposeTimings,
+}
+
+/// Internal timing breakdown for one tile inside a single composition pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TileTiming {
+    /// Component path of the placed plot (e.g. `root/hconcat[0]/plot[0]`).
+    pub tile_id: String,
+    /// Sum of mark-query execution durations for this tile's marks, ms.
+    pub query_ms: f64,
+    /// Vello scene composition duration for this tile, ms.
+    pub compose_ms: f64,
+    /// Total internal duration (`query_ms + compose_ms`) for this tile, ms.
+    pub total_ms: f64,
+}
+
+/// Per-tile internal timing telemetry collected during one composition pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComposeTimings {
+    /// Internal time (query + compose) for tile 0 (`0.0` when there are no tiles).
+    pub tile_0_internal_ms: f64,
+    /// Slowest single tile's internal time (query + compose), ms.
+    pub worst_tile_ms: f64,
+    /// Plot component path of the slowest tile (empty when there are no tiles).
+    pub worst_tile_id: String,
+    /// Per-tile timings in placed-plot order.
+    pub per_tile: Vec<TileTiming>,
+    /// Total DuckDB query phase duration for the enclosing `present` or `apply`
+    /// call (mark queries, automatic sample estimation on settled navigation,
+    /// unsampled facts, and status row counts), ms.
+    pub duckdb_query_ms: f64,
+    /// Total scene composition duration for the enclosing `present` or `apply`
+    /// call (Arrow batch assembly, layout, scale/axis build, Vello scene
+    /// encoding, and overlays), ms.
+    pub compose_ms: f64,
 }
 
 /// The status band's row count: how many of [`Self::total`] the current
@@ -390,6 +427,9 @@ pub struct MarkFault {
     /// does not expose, DuckDB's binder names the column and lists the ones
     /// that exist, which is the whole of what an author needs.
     pub message: String,
+    /// Whether `message` is Brightfield's own sentence in place of the
+    /// engine's, which a banner says whole.
+    pub own: bool,
 }
 
 impl std::fmt::Display for MarkFault {
@@ -424,6 +464,7 @@ impl Composed {
             mark_faults: Vec::new(),
             mode: Mode::Light,
             rows: None,
+            timings: ComposeTimings::default(),
         }
     }
 
@@ -721,6 +762,7 @@ fn compose_with(
 
     // Execute every mark; assemble all its result chunks into one drawable batch.
     let results = session.execute_all();
+    let mark_query_ms = session.take_mark_query_timings(results.len());
     let facts = unsampled_facts(&mut session, results.len());
     // A one-shot compose never navigates, so nothing can have declined; read it
     // through the same helper anyway rather than hard-coding the empty answer.
@@ -732,7 +774,6 @@ fn compose_with(
         &spec,
         results,
         &ComposeInputs {
-            layout_spec: None,
             facts: &facts,
             extents: &extents,
             beyond_frame: &beyond,
@@ -744,6 +785,7 @@ fn compose_with(
             // exercised against a real session shape here, not just the live one.
             session: Some(&session),
             plot_placements: None,
+            mark_query_ms: &mark_query_ms,
         },
         &mut PlotPins::new(),
         &mut None,
@@ -820,15 +862,30 @@ pub(crate) fn ghost_subset_marks(spec: &Spec) -> Option<(usize, usize)> {
     None
 }
 
+/// Whether `mark` is the countries backdrop layer behind a map
+/// ([`crate::chart_kinds::backdrop_layer`]): a `geo` layer over
+/// [`crate::boundaries::COUNTRIES`] filled in a literal colour, or not filled.
+/// One whose fill reads a column, an aggregate or a `$param` is a map of its
+/// own and is not a backdrop.
+#[must_use]
+pub(crate) fn is_countries_backdrop(mark: &Mark) -> bool {
+    brightfield_spec::vocab::is_countries_backdrop(mark)
+}
+
 /// **The mark index a surface that is not a plot reads the presenting step's
 /// rows at** — the layer that carries `filterBy:`, resolved from the composed
 /// spec rather than written down as a literal.
 ///
 /// The subset mark of the first ghost/subset device `ghost_subset_marks`
-/// finds, and mark `0` for a spec that declares no such device. A one-mark spec
-/// therefore resolves to its only mark, and a hand-authored single layer bound
-/// `filterBy:` resolves to itself — in both cases because there is no ghost to
-/// pass over, not because `0` is a safe default.
+/// finds; otherwise the first mark that is not a countries backdrop layer
+/// (`is_countries_backdrop`), falling back to mark `0` when no non-backdrop
+/// mark is present
+/// (`presenting_rows_mark_falls_back_to_zero_when_only_a_countries_backdrop_is_present`).
+/// A one-mark spec therefore resolves to its only mark, a hand-authored
+/// single layer bound `filterBy:` resolves to itself, and a choropleth whose
+/// mark `0` is the literal-filled `countries` backdrop resolves to its data
+/// layer rather than the 176-row geometry backdrop
+/// (`presenting_rows_mark_and_reads_source_skip_the_countries_backdrop_on_a_choropleth`).
 ///
 /// # Why a literal was wrong, and why the obvious repair is also wrong
 ///
@@ -853,12 +910,20 @@ pub(crate) fn ghost_subset_marks(spec: &Spec) -> Option<(usize, usize)> {
 /// dropped*; a reader needs both and passes `Reader` for the second.
 #[must_use]
 pub fn presenting_rows_mark(spec: &Spec) -> usize {
-    ghost_subset_marks(spec).map_or(0, |(_ghost, subset)| subset)
+    if let Some((_ghost, subset)) = ghost_subset_marks(spec) {
+        return subset;
+    }
+    let marks = collect_marks(spec);
+    marks
+        .iter()
+        .position(|mark| !is_countries_backdrop(mark))
+        .unwrap_or(0)
 }
 
 /// The mark a reader names the chart's table by, and that table's `data:`
-/// name: the mark at [`presenting_rows_mark`] where it reads a source, and
-/// otherwise the first mark that does.
+/// name: the mark at [`presenting_rows_mark`] where it reads a source, then
+/// the first non-backdrop mark that does, and otherwise the first mark that
+/// does.
 ///
 /// A hand-written spec may draw its first layer from rows written on the
 /// mark itself, an annotation rule say, and its later layers from a table.
@@ -872,7 +937,13 @@ pub fn reads_source(spec: &Spec) -> Option<(usize, String)> {
         MarkData::From { source, .. } => Some((at, source.clone())),
         MarkData::Inline(_) => None,
     };
-    from(presenting_rows_mark(spec)).or_else(|| (0..marks.len()).find_map(from))
+    from(presenting_rows_mark(spec))
+        .or_else(|| {
+            (0..marks.len())
+                .filter(|&at| !is_countries_backdrop(marks[at]))
+                .find_map(from)
+        })
+        .or_else(|| (0..marks.len()).find_map(from))
 }
 
 /// The status band's row count, read off `session` under its CURRENT
@@ -1000,12 +1071,9 @@ fn interval_controls(spec: &Spec) -> Vec<IntervalControl> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use arrow::record_batch::RecordBatch;
     use brightfield_engine::SqlPredicate;
     use brightfield_spec::analysis::ComponentPath;
-    use brightfield_spec::layout::ScaleType;
 
     use super::compose::tests::DOT_SPEC;
     use super::*;
@@ -1329,145 +1397,48 @@ plot:
     }
 
     #[test]
-    fn stacked_path_helpers_preserve_nested_suffixes() {
-        for (stacked, canonical) in [
-            ("root/vconcat[0]", "root/hconcat[0]/vconcat[0]"),
-            (
-                "root/vconcat[0]/vconcat[0]",
-                "root/hconcat[0]/vconcat[0]/vconcat[0]",
-            ),
-            ("root/vconcat[1]", "root/hconcat[2]/vconcat[0]"),
-            (
-                "root/vconcat[2]/vconcat[0]",
-                "root/hconcat[2]/vconcat[1]/vconcat[0]",
-            ),
-            (
-                "root/vconcat[12]/vconcat[0]/legend[0]",
-                "root/hconcat[2]/vconcat[11]/vconcat[0]/legend[0]",
-            ),
-        ] {
-            assert_eq!(canonical_path_for_stacked(stacked), canonical);
-            assert_eq!(stacked_path_for_canonical(canonical), stacked);
-        }
-
-        for unchanged in [
-            "root",
-            "root/vconcat[0]extra",
-            "root/hconcat[0]/vconcat[0]extra",
-            "root/hconcat[2]/vconcat[1]extra",
-            "root/hconcat[1]/vconcat[0]",
-            "root/vconcat[bad]/vconcat[0]",
-        ] {
-            assert_eq!(canonical_path_for_stacked(unchanged), unchanged);
-            assert_eq!(stacked_path_for_canonical(unchanged), unchanged);
-        }
-
-        let vconcat_spec = "\
-data:
-  t:
-    - { a: 1, b: 10 }
-    - { a: 2, b: 20 }
-vconcat:
-  - plot:
-      - mark: dot
-        data: { from: t }
-        x: a
-        y: b
-  - plot:
-      - mark: dot
-        data: { from: t }
-        x: b
-        y: a
-";
-        let mut dash = LiveDashboard::load_str(vconcat_spec, None).expect("vconcat loads");
-        assert!(!dash.is_column_stacked());
-        assert!(dash.set_column_stack(false).is_none());
-        assert!(dash.set_column_stack(true).is_none());
+    fn presenting_rows_mark_and_reads_source_skip_the_countries_backdrop_on_a_choropleth() {
+        let join = crate::boundaries::CountryJoin {
+            step: "orders_filtered_countries".to_string(),
+            key: "iso_a3".to_string(),
+        };
+        let block = crate::chart_kinds::choropleth_block(&join, None);
+        let spec = parse_spec(&block, Format::Yaml).expect("parse").spec;
+        assert_eq!(
+            presenting_rows_mark(&spec),
+            1,
+            "choropleth must read its joined data layer (mark 1), not the countries backdrop (mark 0)"
+        );
+        assert_eq!(
+            reads_source(&spec),
+            Some((1, "orders_filtered_countries".to_string())),
+            "Inspector READS must resolve the choropleth's joined data layer, not countries"
+        );
     }
 
     #[test]
-    fn reload_str_resets_column_stacked_flag() {
-        let hconcat_spec = "\
-data:
-  t:
-    - { a: 1, b: 10 }
-    - { a: 2, b: 20 }
-hconcat:
-  - vconcat:
-      - plot:
-          - mark: dot
-            data: { from: t }
-            x: a
-            y: b
-        width: 500
-        height: 300
-      - vspace: 10
-  - hspace: 10
-  - vconcat:
-      - plot:
-          - mark: dot
-            data: { from: t }
-            x: b
-            y: a
-        width: 300
-        height: 180
+    fn presenting_rows_mark_keeps_a_data_filled_countries_map() {
+        let spec_src = "\
+plot:
+  - mark: geo
+    data: { from: countries }
+    fill: continent
 ";
-        let mut dash = LiveDashboard::load_str(hconcat_spec, None).expect("hconcat loads");
-        assert!(!dash.is_column_stacked());
-        assert!(dash.set_column_stack(true).is_some());
-        assert!(dash.is_column_stacked());
-
-        dash.reload_str(hconcat_spec).expect("reload succeeds");
-        assert!(!dash.is_column_stacked());
+        let spec = parse_spec(spec_src, Format::Yaml).expect("parse").spec;
+        assert_eq!(presenting_rows_mark(&spec), 0);
+        assert_eq!(reads_source(&spec), Some((0, "countries".to_string())));
     }
 
     #[test]
-    fn apply_grid_scales_skips_unchanged_repaints_and_reload_str_clears_saved() {
-        let spec = "\
-data:
-  t:
-    - { a: 1, b: 10 }
-    - { a: 100, b: 20 }
-vconcat:
-  - plot:
-      - mark: dot
-        data: { from: t }
-        x: a
-        y: b
+    fn presenting_rows_mark_falls_back_to_zero_when_only_a_countries_backdrop_is_present() {
+        let spec_src = "\
+plot:
+  - mark: geo
+    data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }
+    fill: \"#7f7a7530\"
 ";
-        let mut dash = LiveDashboard::load_str(spec, None).expect("spec loads");
-        let path = dash.present().expect("presents").plots[0].path.clone();
-
-        let mut linear = BTreeMap::new();
-        linear.insert(
-            (path.clone(), "xScale".to_owned()),
-            GridAttrTarget::Scale(ScaleType::Linear),
-        );
-        assert!(
-            !dash.apply_grid_scales(&linear),
-            "default linear scale matches un-overridden plot"
-        );
-        assert!(dash.grid_scale_saved.is_empty());
-
-        let mut log = BTreeMap::new();
-        log.insert(
-            (path.clone(), "xScale".to_owned()),
-            GridAttrTarget::Scale(ScaleType::Log),
-        );
-        assert!(dash.apply_grid_scales(&log));
-        assert_eq!(dash.grid_scale_saved.len(), 1);
-        assert!(
-            !dash.apply_grid_scales(&log),
-            "repeating the active override is a no-op"
-        );
-        assert_eq!(dash.grid_scale_saved.len(), 1);
-
-        assert!(dash.apply_grid_scales(&linear));
-        assert!(dash.grid_scale_saved.is_empty());
-
-        assert!(dash.apply_grid_scales(&log));
-        assert_eq!(dash.grid_scale_saved.len(), 1);
-        dash.reload_str(spec).expect("reload succeeds");
-        assert!(dash.grid_scale_saved.is_empty());
+        let spec = parse_spec(spec_src, Format::Yaml).expect("parse").spec;
+        assert_eq!(presenting_rows_mark(&spec), 0);
+        assert_eq!(reads_source(&spec), Some((0, "countries".to_string())));
     }
 }

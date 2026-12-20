@@ -38,6 +38,19 @@ fn free_name(folder: &Path, name: &str) -> String {
         .expect("some number is free")
 }
 
+/// Normalized set of table names a chart file on disk reads, for detecting
+/// whether a chart Save changed the Protocol graph's incoming table edges.
+pub(super) fn chart_file_read_tables(path: &Path) -> std::collections::BTreeSet<String> {
+    std::fs::read_to_string(path)
+        .map(|text| {
+            crate::protocol_panels::protocol_tables(&text)
+                .into_iter()
+                .map(|t| t.to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 impl MeridianApp {
     /// The file the chart document's saved chart or dashboard is read from,
     /// while it holds one of the Protocol's `charts/` or `dashboards/` files
@@ -64,8 +77,13 @@ impl MeridianApp {
     /// chart, and what [`Self::say_chart_saved`] made of the Save otherwise.
     pub(super) fn save_the_saved_chart(&mut self) -> Option<Result<(), String>> {
         let file = self.saved_chart_file()?;
+        let tables_before = chart_file_read_tables(&file);
         let saved = self.charts.doc.save_chart_at(&file, self.history.as_ref());
-        Some(self.say_chart_saved(saved))
+        let outcome = self.say_chart_saved(saved);
+        if outcome.is_ok() && chart_file_read_tables(&file) != tables_before {
+            self.adopt_saved_protocol();
+        }
+        Some(outcome)
     }
 
     /// **The file the picked draft's Save writes**: `<name>.yaml` in its
@@ -99,6 +117,51 @@ impl MeridianApp {
         let draft = self.charts.draft.clone().filter(|d| d.picked)?;
         let target = self.draft_target()?;
         let banner = NotificationId::new(DRAFT_SAVE_BANNER);
+        let has_countries_backdrop = self.charts.doc.live_spec().is_some_and(|spec| {
+            brightfield_sql::emit::collect_marks(spec)
+                .into_iter()
+                .any(crate::pipeline::is_countries_backdrop)
+        });
+        let mut added_countries = None;
+        let keep_countries_backdrop = match self
+            .protocol
+            .doc
+            .model
+            .source()
+            .map(|source| source.dir.clone())
+        {
+            Some(dir) if has_countries_backdrop => {
+                if crate::boundaries::has_bundled_countries(&dir) {
+                    true
+                } else if let Some(runner) = self.runner.clone() {
+                    let before = crate::boundaries::before(&dir).ok();
+                    match crate::boundaries::add_countries(&runner, &dir) {
+                        Ok(crate::boundaries::Added::Recorded) => {
+                            if let Some(before) = before {
+                                if let Ok(written) = crate::boundaries::written_since(&dir, &before)
+                                {
+                                    if !written.is_empty() {
+                                        added_countries = Some((runner, dir, written));
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        Ok(crate::boundaries::Added::AlreadyThere) => true,
+                        Err(e) => {
+                            eprintln!(
+                                "warning: {}: saving map without countries backdrop: {e}",
+                                dir.display()
+                            );
+                            false
+                        }
+                    }
+                } else {
+                    false
+                }
+            }
+            _ => true,
+        };
         let folder = target.parent().map(Path::to_path_buf).unwrap_or_default();
         let name = target
             .file_stem()
@@ -109,12 +172,19 @@ impl MeridianApp {
             .and_then(|()| {
                 self.charts
                     .doc
-                    .save_chart_at(&target, self.history.as_ref())
+                    .save_chart_at_with_backdrop(
+                        &target,
+                        self.history.as_ref(),
+                        keep_countries_backdrop,
+                    )
                     .map_err(|e| e.to_string())
             });
         let not_recorded = match written {
             Ok(not_recorded) => not_recorded,
             Err(why) => {
+                if let Some((runner, dir, added)) = added_countries {
+                    let _ = crate::boundaries::undo(&runner, &dir, &added);
+                }
                 self.notifications.raise(
                     Notification::new(banner, Severity::Error, format!("Could not save {name}"))
                         .body(why.clone()),
@@ -176,5 +246,48 @@ mod tests {
         std::fs::write(dir.path().join("a.yaml"), "").expect("a file");
         std::fs::write(dir.path().join("a_2.yaml"), "").expect("a file");
         assert_eq!(free_name(dir.path(), "a"), "a_3");
+    }
+
+    #[test]
+    fn saving_a_backdrop_draft_with_no_runner_omits_unbound_countries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let csv = dir.path().join("airports.csv");
+        std::fs::write(
+            &csv,
+            "name,city,country,longitude,latitude\n\
+             Sydney,Sydney,Australia,151.18,-33.95\n\
+             London,London,United Kingdom,-0.45,51.47\n\
+             Tokyo,Tokyo,Japan,140.39,35.77\n",
+        )
+        .expect("write csv");
+        let boot = crate::window::Boot::data_file(csv.to_str().expect("utf-8 path"))
+            .expect("open geo csv");
+        let mut app = crate::window::MeridianApp::headless(boot, crate::design::Mode::Light);
+        let ctx = egui::Context::default();
+        let table = app
+            .protocol_model()
+            .table()
+            .cloned()
+            .expect("table asset id");
+        assert!(app.open_draft(&ctx, &table), "open four-square draft");
+        let map_cell = app
+            .four_square_specs()
+            .expect("four-square specs")
+            .iter()
+            .position(|spec| {
+                spec.as_deref()
+                    .is_some_and(|s| s.contains("from: countries") && !s.contains("vconcat:"))
+            })
+            .expect("point-map cell with countries backdrop");
+        assert!(app.pick_suggestion(&ctx, map_cell), "pick point-map cell");
+        let saved_path = app
+            .save_draft(&ctx)
+            .expect("save_draft returns Some")
+            .expect("save_draft succeeds");
+        let written = std::fs::read_to_string(&saved_path).expect("read saved chart");
+        assert!(
+            !written.contains("from: countries"),
+            "without a runner to add the countries step, the saved chart must not name countries:\n{written}"
+        );
     }
 }

@@ -68,6 +68,10 @@ pub const OPERATION_STATUS_ID: &str = "operation";
 /// What an operation that removes duplicate rows says of a table that has no such rows.
 pub const NO_DUPLICATE_ROWS: &str = "The table has no duplicate rows, so no step was kept.";
 
+/// What the status band says when Enter asks to keep a draft whose read is still
+/// out: the draft is kept once the read answers.
+pub const KEEPING_ONCE_READ: &str = "Keeping the step once it is read.";
+
 /// What the status band says once an operation that asks nothing has kept its
 /// step `name`: what it did, and the key that takes it back. Hiding a column
 /// says which column it hid; any other says the step it kept.
@@ -130,14 +134,40 @@ const COPY_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 pub const PICK_AFTER_THE_RUN: &str =
     "The Protocol is being run: pick a table once the run has ended.";
 
+/// What a spine pick is choosing a table for: either a SQL catalogue operation
+/// or a `Spine`-scoped packaged operator slot.
+enum PickingTarget {
+    Operation {
+        spec: &'static OperationUi,
+        start: Start,
+    },
+    Operator {
+        slot: &'static crate::operator_ui::OperatorUi,
+    },
+}
+
+impl PickingTarget {
+    fn title(&self) -> String {
+        match self {
+            Self::Operation { spec, .. } => operation_ui::title(spec.long_name),
+            Self::Operator { slot } => crate::operator_ui::title(slot.op_name),
+        }
+    }
+
+    fn operation_spec(&self) -> Option<&'static OperationUi> {
+        match self {
+            Self::Operation { spec, .. } => Some(spec),
+            Self::Operator { .. } => None,
+        }
+    }
+}
+
 /// **The spine's ask for an operation's table, while it is open**: the
 /// operation waiting on it, the pick itself, and how the window stood before
 /// the rail took the keys, so backing out puts it back.
 pub(super) struct Picking {
-    /// The operation the table is picked for.
-    spec: &'static OperationUi,
-    /// Where it started from.
-    start: Start,
+    /// The operation or operator the table is picked for.
+    target: PickingTarget,
     /// The column it started on.
     column: Option<String>,
     /// The pick.
@@ -244,13 +274,25 @@ impl ByExampleSampleRead {
                 let chain = source.chain_reading(std::slice::from_ref(&table));
                 let (root, chain) = source.read_over(chain);
                 let bounds = brightfield_engine::PreviewBounds::new(&worker_stop);
-                let sample = match brightfield_engine::preview_first_page_stoppable(
-                    &source.data,
-                    source.reader,
-                    &root,
-                    &chain,
-                    crate::by_example::MAX_SAMPLE_ROWS as u64,
-                    bounds,
+                let required = source.extensions_for_chain(&chain, &[], None);
+                let ensure_ctx = source.ensure_context();
+                let sample = match crate::extensions_ensure::run_with_extension_ensure(
+                    &source.extensions.coordinator,
+                    &ensure_ctx,
+                    &required,
+                    &worker_stop,
+                    &mut |_| {},
+                    |preview_exts| {
+                        brightfield_engine::preview_first_page_stoppable(
+                            &source.data,
+                            source.reader,
+                            &root,
+                            &chain,
+                            crate::by_example::MAX_SAMPLE_ROWS as u64,
+                            bounds,
+                            preview_exts,
+                        )
+                    },
                 ) {
                     Ok(batches) => {
                         let page = crate::data_grid::page_of(&batches, &source.shown);
@@ -282,6 +324,18 @@ impl ByExampleSampleRead {
     }
 }
 
+/// Outcome of ensuring the model table grid copies a step reads are current.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ModelCopiesStatus {
+    /// Needed model table copies are current and ready to read.
+    Ready,
+    /// Refresh is deferred until an in-flight run finishes or a copy retry
+    /// cooldown after a previous successful copy elapses.
+    Waiting,
+    /// Refreshing a model table's grid copy failed with this error.
+    Failed(String),
+}
+
 /// What the window holds of an operation being made, beside the draft on the
 /// document: its reads, and what of them the grid has been handed.
 pub(super) struct OperationHost {
@@ -300,12 +354,18 @@ pub(super) struct OperationHost {
     answers: u64,
     /// What the canvas held when the draft began: the grid it is made over.
     began_over: Option<CanvasHolds>,
+    /// Open chart draft canvas that `begin_making` temporarily switched to Grid
+    /// when starting a non-split operation form, restored if the form is
+    /// abandoned before moving elsewhere.
+    draft_before_grid_switch: Option<CanvasHolds>,
     /// The spine's ask for the operation's table, while one is open.
     picking: Option<Picking>,
     /// When each grid copy of a model's table was last written, or tried, for
-    /// a step's preview: a preview is asked for on each frame, and a copy that
-    /// cannot be written waits [`COPY_AGAIN_AFTER`] before it is tried again.
-    copies_tried: std::cell::RefCell<BTreeMap<std::path::PathBuf, std::time::Instant>>,
+    /// a step's preview, alongside any error from that try: a preview is asked
+    /// for on each frame, and a copy that cannot be written waits
+    /// [`COPY_AGAIN_AFTER`] before it is tried again.
+    copies_tried:
+        std::cell::RefCell<BTreeMap<std::path::PathBuf, (std::time::Instant, Option<String>)>>,
     /// When a copy that is not current may next be tried: the frame after asks
     /// to be drawn again then, since a window nobody touches draws no frame.
     copy_due: std::cell::Cell<Option<std::time::Instant>>,
@@ -339,6 +399,13 @@ pub(super) struct OperationHost {
     /// `keep_making` once the read answers at that same revision, and disarms if
     /// another edit changes `revision` in the meantime.
     pub(super) pending_patch_keep: Option<u64>,
+    /// The draft as it stood when Enter asked to keep it while its read was still
+    /// out: the draft is kept once that read answers, and the ask lapses if the
+    /// draft is edited, dropped or refused first.
+    pub(super) pending_keep: Option<operation_ui::Draft>,
+    /// Whether `save_everything` (Cmd+S) armed `pending_keep` and should finish
+    /// saving the Protocol once the deferred keep is made or refused.
+    pub(super) pending_keep_save: bool,
     /// Whether `save_everything` (Cmd+S) triggered `pending_patch_keep` and
     /// should finish saving the Protocol once the deferred keep succeeds.
     pub(super) pending_patch_save: bool,
@@ -348,6 +415,15 @@ pub(super) struct OperationHost {
     /// Ordered `RowEdit::insert_id` values included in the latest `Grid`-mode
     /// `DraftReads` request, paired with `ans.rows` when that request answers.
     patch_sent_insert_ids: Vec<u64>,
+    /// Whether `join-tables` is waiting on its initial overlap-ranked default
+    /// key proposal from `DraftReads` before sending the first draft to `arc`.
+    pending_join_key_proposal: bool,
+    /// Operator slot waiting for its `arc operation describe` worker answer
+    /// before opening the operator form (with any spine-picked tables).
+    pending_operator_start: Option<(&'static crate::operator_ui::OperatorUi, Option<Vec<Taken>>)>,
+    /// Saved operator step waiting for its operator's `arc operation describe`
+    /// worker answer before **Edit step** opens its form.
+    pending_operator_edit: Option<(String, String)>,
 }
 
 impl OperationHost {
@@ -359,6 +435,7 @@ impl OperationHost {
             in_grid: None,
             answers: 0,
             began_over: None,
+            draft_before_grid_switch: None,
             picking: None,
             copies_tried: std::cell::RefCell::new(BTreeMap::new()),
             copy_due: std::cell::Cell::new(None),
@@ -373,9 +450,14 @@ impl OperationHost {
             by_example_began_over: None,
             reads_tables: Vec::new(),
             pending_patch_keep: None,
+            pending_keep: None,
+            pending_keep_save: false,
             pending_patch_save: false,
             patch_guard_sent: false,
             patch_sent_insert_ids: Vec::new(),
+            pending_join_key_proposal: false,
+            pending_operator_start: None,
+            pending_operator_edit: None,
         }
     }
 
@@ -384,13 +466,27 @@ impl OperationHost {
         self.picking.is_some()
     }
 
-    /// Clear `patch-rows` host state without touching the open making.
+    /// Take [`KEEPING_ONCE_READ`] off the status band once the keep it promised
+    /// is made, refused or withdrawn, so it neither lingers nor hides a refusal.
+    fn unsay_keeping(&mut self) {
+        if self.said.as_deref() == Some(KEEPING_ONCE_READ) {
+            self.said = None;
+            self.said_now = false;
+        }
+    }
+
+    /// Clear `patch-rows` and pending join-key proposal host state without touching the open making.
     pub(super) fn clear_patch_state(&mut self) {
         self.reads_tables.clear();
         self.pending_patch_keep = None;
+        if self.pending_keep.take().is_some() {
+            self.unsay_keeping();
+        }
+        self.pending_keep_save = false;
         self.pending_patch_save = false;
         self.patch_guard_sent = false;
         self.patch_sent_insert_ids.clear();
+        self.pending_join_key_proposal = false;
     }
 
     /// Clear check-form preview state and stop its worker without blocking.
@@ -415,6 +511,12 @@ impl OperationHost {
         self.by_example_sample = None;
         self.by_example_in_grid = None;
         self.by_example_began_over = None;
+    }
+
+    /// Clear any deferred operator-form start state.
+    pub(super) fn clear_operator_state(&mut self) {
+        self.pending_operator_start = None;
+        self.pending_operator_edit = None;
     }
 
     /// Signal every preview worker under this host to stop without waiting, so
@@ -494,8 +596,7 @@ impl MeridianApp {
                 .map(|page| page.columns.iter().map(|c| c.name.clone()).collect())
                 .unwrap_or_default()
         };
-        let drew = doc.grid_drawn().is_some();
-        let rows = drew && self.drawn_grid_layout() == crate::app::GridLayout::Rows;
+        let rows = doc.grid_drawn().is_some();
         let cursor_column = doc.grid_cursor.and_then(|at| columns.get(at.col)).cloned();
         let runnable_step = !loaded
             && self.runner.is_some()
@@ -612,7 +713,7 @@ impl MeridianApp {
     }
 
     /// Put `sentence` on the status band until the next key or pointer press.
-    fn say_operation(&mut self, ctx: &egui::Context, sentence: String) {
+    pub(super) fn say_operation(&mut self, ctx: &egui::Context, sentence: String) {
         self.operation.said = Some(sentence);
         self.operation.said_now = true;
         ctx.request_repaint();
@@ -709,11 +810,21 @@ impl MeridianApp {
             self.open_sources_browser(ctx);
             return matches!(self.overlay, Some(super::Overlay::SourcesBrowser(_)));
         }
-        // One operation, check, or derive-by-example form is made at a time;
+        if self.refuse_if_join_subgrid_readonly(ctx, "shape rows") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the operation acts on the full joined table.",
+            );
+        }
+        // One operation, check, derive-by-example, or operator form is made at a time;
         // starting another drops the first and any open spine pick.
         self.drop_making_abandoned(ctx);
         self.drop_check_form(ctx);
         self.drop_by_example_form(ctx);
+        self.drop_operator_form(ctx);
         self.end_pick(ctx);
         // A field of the foot row writes its own text and a Save records it, so it opens
         // with no description from arc, and in a window with no arc to ask: the operation
@@ -1146,6 +1257,100 @@ impl MeridianApp {
         out
     }
 
+    /// Gather column metadata (FineType labels and model primary keys) for
+    /// ranking candidate default join keys when opening `join-tables` without an
+    /// existing model relationship.
+    fn build_join_key_seed(
+        &mut self,
+        with: &BegunWith,
+    ) -> Option<operation_ui::join_tables::JoinKeySeed> {
+        let left_table = with.table.as_deref()?.to_string();
+        let (right_table, right_col_names) = with.taken.first()?;
+        let right_table = right_table.clone();
+
+        let left_cached = self.peek_column_profile(&left_table);
+        let right_cached = self.peek_column_profile(&right_table);
+
+        let model_dataset = |table: &str| {
+            with.model.as_ref().and_then(|m| {
+                m.datasets
+                    .iter()
+                    .find(|d| d.name.eq_ignore_ascii_case(table))
+            })
+        };
+        let left_ds = model_dataset(&left_table);
+        let right_ds = model_dataset(&right_table);
+
+        let left_columns = with
+            .columns
+            .iter()
+            .map(|col| {
+                let finetype = with
+                    .facts
+                    .iter()
+                    .find(|f| f.column.eq_ignore_ascii_case(col))
+                    .and_then(|f| f.label.clone())
+                    .or_else(|| {
+                        left_ds
+                            .and_then(|d| {
+                                d.fields.iter().find(|f| f.name.eq_ignore_ascii_case(col))
+                            })
+                            .and_then(|f| f.meta.finetype.clone())
+                    })
+                    .or_else(|| {
+                        left_cached
+                            .as_ref()
+                            .and_then(|facts| {
+                                facts.iter().find(|f| f.column.eq_ignore_ascii_case(col))
+                            })
+                            .and_then(|f| f.label.clone())
+                    });
+                let is_primary_key = left_ds.is_some_and(|d| {
+                    d.primary_key.len() == 1 && d.primary_key[0].eq_ignore_ascii_case(col)
+                });
+                operation_ui::join_tables::JoinColumnMeta {
+                    name: col.clone(),
+                    finetype,
+                    is_primary_key,
+                }
+            })
+            .collect();
+
+        let right_columns = right_col_names
+            .iter()
+            .map(|col| {
+                let finetype = right_ds
+                    .and_then(|d| d.fields.iter().find(|f| f.name.eq_ignore_ascii_case(col)))
+                    .and_then(|f| f.meta.finetype.clone())
+                    .or_else(|| {
+                        right_cached
+                            .as_ref()
+                            .and_then(|facts| {
+                                facts.iter().find(|f| f.column.eq_ignore_ascii_case(col))
+                            })
+                            .and_then(|f| f.label.clone())
+                    });
+                let is_primary_key = right_ds.is_some_and(|d| {
+                    d.primary_key.len() == 1 && d.primary_key[0].eq_ignore_ascii_case(col)
+                });
+                operation_ui::join_tables::JoinColumnMeta {
+                    name: col.clone(),
+                    finetype,
+                    is_primary_key,
+                }
+            })
+            .collect();
+
+        Some(operation_ui::join_tables::JoinKeySeed {
+            left_table,
+            right_table,
+            cursor_column: with.column.clone(),
+            left_columns,
+            right_columns,
+            spelled: with.spelled.clone(),
+        })
+    }
+
     /// **Begin making `making`**: start the reads of its draft over the Protocol
     /// (less the kept step it corrects), and open the rail on its form when it has
     /// one. Whether it began; when it did not, the status band says why.
@@ -1167,15 +1372,34 @@ impl MeridianApp {
         } else {
             crate::typed_sql::tables_read(&draft.request())
         };
+        let needs_join_proposal = spec.long_name == "join-tables"
+            && making.corrects.is_none()
+            && draft.value("using").is_none_or(|v| v.trim().is_empty())
+            && draft.value("condition").is_none_or(|v| v.trim().is_empty());
+        let join_seed = needs_join_proposal
+            .then(|| self.build_join_key_seed(&making.with))
+            .flatten();
         self.operation.clear_patch_state();
         self.operation.reads_tables.clone_from(&reads_tables);
         let wake = ctx.clone();
-        self.operation.reads = Some(DraftReads::start_behind(
-            source,
-            reads_tables,
-            self.charts.doc.preview_hooks().clone(),
-            move || wake.request_repaint(),
-        ));
+        self.operation.reads = Some(if let Some(seed) = join_seed {
+            self.operation.pending_join_key_proposal = true;
+            DraftReads::start_behind_with_join_proposal(
+                source,
+                reads_tables,
+                self.charts.doc.preview_hooks().clone(),
+                seed,
+                move || wake.request_repaint(),
+            )
+        } else {
+            DraftReads::start_behind(
+                source,
+                reads_tables,
+                self.charts.doc.preview_hooks().clone(),
+                move || wake.request_repaint(),
+            )
+        });
+        self.operation.draft_before_grid_switch = None;
         let needs_grid_switch = !matches!(
             self.canvas_holds(),
             CanvasHolds::View {
@@ -1184,6 +1408,8 @@ impl MeridianApp {
             }
         ) && self.split_partner().is_none();
         if needs_grid_switch {
+            let switched_from_draft = matches!(self.canvas_holds(), CanvasHolds::Draft { .. })
+                .then(|| self.canvas_holds().clone());
             // Prefer the already-held table so `follow_the_canvas` does not
             // trigger a node switch or close question when another node is
             // selected on the graph or a chart is on the canvas; fall back to
@@ -1211,6 +1437,7 @@ impl MeridianApp {
                         .find(|id| self.protocol.doc.model.is_viewable(id))
                 });
             if let Some(node) = grid_node {
+                self.operation.draft_before_grid_switch = switched_from_draft;
                 self.graph_reached_from = None;
                 self.canvas_holds = CanvasHolds::View {
                     node,
@@ -1227,8 +1454,11 @@ impl MeridianApp {
                 .and_then(|focus| draft.value(focus))
                 .is_some_and(|value| !value.is_empty())
         });
-        let form = making.form().is_some();
+        let form = making.form().is_some() && making.spec.long_name != "join-tables";
         self.charts.doc.set_making(making);
+        if self.making_uses_join_workbench() {
+            self.sync_join_draft_from_making();
+        }
         if form {
             self.open_rail_on_form();
         }
@@ -1262,36 +1492,82 @@ impl MeridianApp {
         )
     }
 
+    /// Apply a completed `join-tables` default-key proposal if one is waiting on
+    /// `self.operation.reads`, regardless of which path polled the worker.
+    fn apply_pending_join_proposal(&mut self) -> bool {
+        let Some(proposed) = self
+            .operation
+            .reads
+            .as_mut()
+            .and_then(DraftReads::take_join_proposal)
+        else {
+            return false;
+        };
+        if self.operation.pending_join_key_proposal {
+            self.operation.pending_join_key_proposal = false;
+            if let Some(making) = self.charts.doc.making_mut() {
+                let untouched = making.spec.long_name == "join-tables"
+                    && making
+                        .draft
+                        .value("using")
+                        .is_none_or(|v| v.trim().is_empty())
+                    && making
+                        .draft
+                        .value("condition")
+                        .is_none_or(|v| v.trim().is_empty())
+                    && making
+                        .draft
+                        .value("kind")
+                        .is_none_or(|v| v.trim() != "cross");
+                if untouched {
+                    operation_ui::join_tables::apply_proposed_keys(&mut making.draft, proposed);
+                }
+            }
+            self.sync_join_draft_from_making();
+        }
+        true
+    }
+
     /// Send the draft as it stands to be read. The reads take the same
     /// request twice as one.
-    fn send_draft(&mut self) {
-        let Some(making) = self.charts.doc.making() else {
+    pub(super) fn send_draft(&mut self) {
+        self.apply_pending_join_proposal();
+        if self.operation.pending_join_key_proposal {
+            return;
+        }
+        let Some(making) = self.charts.doc.making().cloned() else {
             return;
         };
-        let (name, request) = (self.draft_name(making), making.draft.request());
+        let (name, request) = (self.draft_name(&making), making.draft.request());
         let mut guard_sent = false;
         let mut sent_insert_ids = Vec::new();
-        let prelude = making
-            .patch
-            .as_ref()
-            .filter(|p| p.mode == operation_ui::patch_rows::PatchMode::Grid)
-            .map(|p| {
-                sent_insert_ids = p.insert_ids();
-                let mut sql = p.setup_sql(&making.with.columns, &making.with.facts);
-                if let Some(base_table) = making.draft.on.as_deref() {
-                    if p.needs_key_uniqueness_guard(base_table) {
-                        if let Some(guard) = p.base_key_uniqueness_sql(base_table) {
-                            sql.push_str(&guard);
-                            guard_sent = true;
+        let join_draft = self.build_join_draft_read(&name, &making);
+        let (prelude, join_read) = if let Some((join_prelude, join_read)) = join_draft {
+            (join_prelude, Some(join_read))
+        } else {
+            let patch_prelude = making
+                .patch
+                .as_ref()
+                .filter(|p| p.mode == operation_ui::patch_rows::PatchMode::Grid)
+                .map(|p| {
+                    sent_insert_ids = p.insert_ids();
+                    let mut sql = p.setup_sql(&making.with.columns, &making.with.facts);
+                    if let Some(base_table) = making.draft.on.as_deref() {
+                        if p.needs_key_uniqueness_guard(base_table) {
+                            if let Some(guard) = p.base_key_uniqueness_sql(base_table) {
+                                sql.push_str(&guard);
+                                guard_sent = true;
+                            }
                         }
                     }
-                }
-                sql
-            });
+                    sql
+                });
+            (patch_prelude, None)
+        };
         self.operation.patch_guard_sent = guard_sent;
         self.operation.patch_sent_insert_ids = sent_insert_ids;
         if let Some(reads) = &mut self.operation.reads {
-            reads.edit_with_prelude(&name, request, prelude);
+            reads.edit_with_join(&name, request, prelude, join_read);
         }
     }
 
@@ -1303,7 +1579,7 @@ impl MeridianApp {
 
     /// Stop making the operation because the explorer cancelled, pressed Esc,
     /// navigated away, or started another operation without applying it.
-    fn drop_making_abandoned(&mut self, ctx: &egui::Context) {
+    pub(super) fn drop_making_abandoned(&mut self, ctx: &egui::Context) {
         self.drop_making_inner(ctx, true);
     }
 
@@ -1318,11 +1594,30 @@ impl MeridianApp {
                 },
             );
         }
+        let restore_draft = abandoned
+            && self.operation.began_over.as_ref() == Some(self.canvas_holds())
+            && self.charts.doc.foot_asking().is_none();
+        let draft_before = self.operation.draft_before_grid_switch.take();
         self.operation.reads = None;
         self.operation.in_grid = None;
         self.operation.began_over = None;
         self.operation.clear_patch_state();
+        if making.spec.long_name == "join-tables" {
+            self.join_workbench.clear_grid_state();
+        }
         self.typed_in_grid = None;
+        if restore_draft {
+            if let Some(CanvasHolds::Draft { table }) = draft_before {
+                if self
+                    .charts
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.table == table)
+                {
+                    self.canvas_holds = CanvasHolds::Draft { table };
+                }
+            }
+        }
         self.restore_rail_after_ask();
         ctx.request_repaint();
     }
@@ -1349,8 +1644,8 @@ impl MeridianApp {
             }
         }
         self.send_draft();
-        if let Some(reads) = &mut self.operation.reads {
-            reads.poll();
+        if self.operation.reads.as_mut().is_some_and(DraftReads::poll) {
+            self.apply_polled_draft_answer();
         }
         let missing = match self.description_of(making.spec.long_name) {
             Ok(description) => making.draft.missing(&description),
@@ -1364,10 +1659,16 @@ impl MeridianApp {
             return false;
         };
         let Some(answer) = reads.current().cloned() else {
-            let why = reads.refusal().map_or_else(
-                || "Still reading the step: press Enter again once it is shown.".to_string(),
-                str::to_string,
-            );
+            // Enter while the edit before it is still being read keeps the draft once
+            // that read answers, so a value added and kept in one breath is kept
+            // (`a_value_added_and_kept_at_once_is_kept_once_read`).
+            let why = match reads.refusal() {
+                Some(why) => why.to_string(),
+                None => {
+                    self.operation.pending_keep = Some(making.draft.clone());
+                    KEEPING_ONCE_READ.to_string()
+                }
+            };
             self.say_operation(ctx, why);
             return false;
         };
@@ -1400,14 +1701,19 @@ impl MeridianApp {
                 edits: p.edits.clone(),
                 column_types: p.column_types.clone(),
             });
+        let join_config = self.active_join_draft_commit_config(&answer.name);
         // A step the window refuses to keep, as over a join's rows, leaves the draft open
         // with what was typed; the banner says why.
-        if !self.keep_draft_with_patch(
+        if !self.keep_draft_with_extras(
             ctx,
             answer.name,
             answer.request,
             answer.model.model,
-            patch_step,
+            super::typed::DraftExtras {
+                extensions: answer.model.extensions,
+                patch: patch_step,
+                join_config,
+            },
         ) {
             return false;
         }
@@ -1481,6 +1787,30 @@ impl MeridianApp {
             }
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
                 self.keep_by_example_form(ctx);
+                return;
+            }
+            return;
+        }
+        if let Some(making) = self.charts.doc.making_operator() {
+            let mode = making.mode;
+            let multiline_focused = making.has_focused_multiline(ctx);
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.drop_operator_form(ctx);
+                return;
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
+                if mode == crate::operator_form::OperatorFormMode::Create {
+                    self.keep_operator_draft(ctx);
+                }
+                return;
+            }
+            // Bare Enter keeps a Create form unless a multiline YAML textarea
+            // holds focus (in which case Enter inserts a newline there).
+            if mode == crate::operator_form::OperatorFormMode::Create
+                && !multiline_focused
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+            {
+                self.keep_operator_draft(ctx);
                 return;
             }
             return;
@@ -1635,6 +1965,7 @@ impl MeridianApp {
         self.spine_pick_frame(ctx);
         self.check_frame(ctx);
         self.by_example_frame(ctx);
+        self.operator_form_frame(ctx);
         // A grid copy that could not be written is tried again by a later frame, which is
         // asked for here: a window nobody touches draws none.
         if let Some(due) = self.operation.copy_due.take() {
@@ -1647,6 +1978,9 @@ impl MeridianApp {
                 .get_or_insert_with(|| Descriptions::with_wake(move || wake.request_repaint()));
             for spec in operation_ui::built() {
                 let _ = descriptions.get(&runner, spec.long_name);
+            }
+            for slot in crate::operator_ui::built() {
+                let _ = descriptions.get_operator(&runner, slot.op_name);
             }
         }
         // A header's menu greys a row by what the window holds, told to it each frame an
@@ -1675,6 +2009,19 @@ impl MeridianApp {
                 }
             }
             Some(operation_ui::FormEvent::Cancel) => self.drop_making_abandoned(ctx),
+            Some(operation_ui::FormEvent::Changed) if self.operation.pending_join_key_proposal => {
+                let user_set_keys = self.charts.doc.making().is_some_and(|m| {
+                    m.spec.long_name == "join-tables"
+                        && (m.draft.value("using").is_some_and(|v| !v.trim().is_empty())
+                            || m.draft
+                                .value("condition")
+                                .is_some_and(|v| !v.trim().is_empty())
+                            || m.draft.value("kind").is_some_and(|v| v.trim() == "cross"))
+                });
+                if user_set_keys {
+                    self.operation.pending_join_key_proposal = false;
+                }
+            }
             _ => {}
         }
         if let Some(making) = self.charts.doc.making_mut() {
@@ -1785,11 +2132,41 @@ impl MeridianApp {
                 }
             }
         }
+        // A keep asked for while the draft was being read, once the read answers the
+        // draft as it was then. A Cmd+S that asked for it saves once it is made, or
+        // once the draft is refused or edited, as a Cmd+S over a draft that cannot be
+        // kept saves the rest. The first draft of an operation kept at once is kept by
+        // its own handler below, which says what it did or declines a dedupe that
+        // found nothing, so the save waits for that.
+        let at_once = making.spec.keeps == Keeps::AtOnce && making.corrects.is_none();
+        let mut save_after = false;
+        if let Some(armed) = &self.operation.pending_keep {
+            let edited = *armed != making.draft;
+            if edited || current.is_some() || refusal.is_some() {
+                save_after = std::mem::take(&mut self.operation.pending_keep_save);
+                self.operation.pending_keep = None;
+                self.operation.unsay_keeping();
+                if !at_once {
+                    if !edited && current.is_some() {
+                        self.keep_making(ctx);
+                    }
+                    if std::mem::take(&mut save_after) {
+                        self.save_everything_after_making(ctx);
+                    }
+                    if self.charts.doc.making().is_none() {
+                        return;
+                    }
+                }
+            }
+        }
         // A correction of a step kept at once is kept on Enter, from its form.
-        if making.spec.keeps == Keeps::AtOnce && making.corrects.is_none() {
+        if at_once {
             if let Some(why) = refusal {
                 self.drop_making(ctx);
                 self.say_operation(ctx, why);
+                if save_after {
+                    self.save_everything_after_making(ctx);
+                }
                 return;
             }
             if let Some(answer) = current {
@@ -1805,10 +2182,22 @@ impl MeridianApp {
                     // there is no draft to leave open.
                     let done = kept_at_once_words(&making.draft, &answer.name);
                     let (name, request) = (answer.name.clone(), answer.request.clone());
-                    if self.keep_draft(ctx, answer.name, answer.request, answer.model.model) {
+                    if self.keep_draft_with_extras(
+                        ctx,
+                        answer.name,
+                        answer.request,
+                        answer.model.model,
+                        super::typed::DraftExtras {
+                            extensions: answer.model.extensions,
+                            patch: None,
+                            join_config: None,
+                        },
+                    ) {
                         // An operation with a form opens its kept step in it, to refine
-                        // it in place: a dedupe's key and order.
-                        if making.spec.form.is_some() {
+                        // it in place: a dedupe's key and order. Not when a Cmd+S waited on
+                        // it, which records the step now, as a Cmd+S over the open form
+                        // keeps and closes it.
+                        if making.spec.form.is_some() && !save_after {
                             self.begin_making(
                                 ctx,
                                 Making {
@@ -1823,6 +2212,9 @@ impl MeridianApp {
                         self.say_operation(ctx, done);
                     }
                 }
+            }
+            if save_after {
+                self.save_everything_after_making(ctx);
             }
             return;
         }
@@ -1986,8 +2378,28 @@ impl MeridianApp {
                 Tone::Neutral,
             ));
         }
+        if let Some(making) = self.charts.doc.making_operator() {
+            if let Some(fault) = making.first_fault() {
+                return Some(entry(fault, Tone::Warning));
+            }
+            let action = match making.mode {
+                crate::operator_form::OperatorFormMode::Create => "ready to keep",
+                crate::operator_form::OperatorFormMode::Edit => "ready to save",
+            };
+            return Some(entry(
+                format!(
+                    "{} \u{b7} {} \u{b7} {action}",
+                    making.title(),
+                    making.draft.op_ref
+                ),
+                Tone::Neutral,
+            ));
+        }
         let making = self.charts.doc.making()?;
         let reads = self.operation.reads.as_ref()?;
+        if let Some(status) = reads.status() {
+            return Some(entry(status.to_string(), Tone::Neutral));
+        }
         if let Some(why) = reads.refusal() {
             return Some(entry(why.to_string(), Tone::Warning));
         }
@@ -2116,14 +2528,21 @@ impl MeridianApp {
     /// [`Self::model_file_roots`], without each table whose grid copy the
     /// folder lacks or holds from before the Protocol's database last changed:
     /// what a read made off the frame, which cannot write a copy, may load.
+    /// While a run this window started is writing the database, an existing
+    /// copy on disk is kept so stored profiles and previews stay intact until
+    /// the run lands.
     pub(super) fn current_model_file_roots(&self) -> Vec<(String, std::path::PathBuf)> {
         let Some(protocol) = self.model_protocol_beside_the_grid() else {
             return Vec::new();
         };
+        let running = self.model_database_is_being_run();
         let database = crate::own_files::database_changed(protocol);
         self.model_file_roots()
             .into_iter()
-            .filter(|(table, _)| crate::own_files::grid_copy_is_current(protocol, table, database))
+            .filter(|(table, path)| {
+                crate::own_files::grid_copy_is_current(protocol, table, database)
+                    || (running && path.is_file())
+            })
             .collect()
     }
 
@@ -2178,22 +2597,79 @@ impl MeridianApp {
             let mut tried = self.operation.copies_tried.borrow_mut();
             let waiting = tried
                 .get(path)
-                .map(|at| *at + COPY_AGAIN_AFTER)
+                .map(|(at, _)| *at + COPY_AGAIN_AFTER)
                 .filter(|due| *due > std::time::Instant::now());
             if let Some(due) = waiting {
                 self.operation.copy_due.set(Some(due));
                 continue;
             }
             let now = std::time::Instant::now();
-            tried.insert(path.clone(), now);
+            tried.insert(path.clone(), (now, None));
             drop(tried);
             // A refusal leaves the copy as it was, and the preview says what it finds
             // until the copy is tried again.
-            if crate::own_files::grid_copy(protocol, table).is_err() {
+            if let Err(err) = crate::own_files::grid_copy(protocol, table) {
+                self.operation
+                    .copies_tried
+                    .borrow_mut()
+                    .insert(path.clone(), (now, Some(err)));
                 self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
             }
         }
         chain
+    }
+
+    /// Clear the retry cooldown for refreshing model table grid copies, called after a run lands
+    /// so stale copies refresh on the next frame instead of waiting out [`COPY_AGAIN_AFTER`].
+    pub(super) fn clear_model_copy_cooldown(&self) {
+        self.operation.copies_tried.borrow_mut().clear();
+        self.operation.copy_due.set(None);
+    }
+
+    /// Ensure the model tables read by `table`'s preview chain have current grid copies before a
+    /// preview-backed read (such as the inspector's column profile) runs against
+    /// [`Self::typed_source`].
+    pub(super) fn ensure_model_copies_for_table(&self, table: &str) -> ModelCopiesStatus {
+        let model = &self.protocol.doc.model;
+        let Some(generated) = model.generated() else {
+            return ModelCopiesStatus::Ready;
+        };
+        let label = table.to_lowercase();
+        let Some(step) = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
+            model.is_typed(&s.name)
+        }) else {
+            return ModelCopiesStatus::Ready;
+        };
+        let Some(chain) = crate::generated::preview_chain(generated, &step.name) else {
+            return ModelCopiesStatus::Ready;
+        };
+        let roots = self.model_file_roots();
+        if roots.is_empty() {
+            return ModelCopiesStatus::Ready;
+        }
+        let with_roots = crate::generated::with_file_roots(
+            &generated.root_table,
+            &generated.steps,
+            chain,
+            &[],
+            &roots,
+        );
+        let needed: Vec<String> = with_roots
+            .iter()
+            .filter_map(|(name, op)| {
+                let brightfield_engine::PreviewOp::ReadFile { path, .. } = op else {
+                    return None;
+                };
+                roots
+                    .iter()
+                    .any(|(root_name, copy)| root_name == name && copy == path)
+                    .then(|| name.clone())
+            })
+            .collect();
+        if needed.is_empty() {
+            return ModelCopiesStatus::Ready;
+        }
+        self.ensure_model_grid_copies_status(&needed)
     }
 
     /// Ensure model tables in `tables` beside the grid have current grid
@@ -2201,16 +2677,27 @@ impl MeridianApp {
     /// [`COPY_AGAIN_AFTER`] retry cooldown as [`Self::chain_over_model_tables`].
     /// Returns `true` when the needed model table copies are current and ready.
     fn ensure_model_grid_copies(&self, tables: &[String]) -> bool {
+        matches!(
+            self.ensure_model_grid_copies_status(tables),
+            ModelCopiesStatus::Ready
+        )
+    }
+
+    /// [`Self::ensure_model_grid_copies`], distinguishing a deferral for an
+    /// in-flight run from a copy failure so callers can surface errors rather
+    /// than staying on a reading state indefinitely.
+    fn ensure_model_grid_copies_status(&self, tables: &[String]) -> ModelCopiesStatus {
         let Some(protocol) = self.model_protocol_beside_the_grid() else {
-            return true;
+            return ModelCopiesStatus::Ready;
         };
         let roots = self.model_file_roots();
         if roots.is_empty() {
-            return true;
+            return ModelCopiesStatus::Ready;
         }
         let running = self.model_database_is_being_run();
         let mut database: Option<Option<std::time::SystemTime>> = None;
-        let mut all_ready = true;
+        let mut waiting_for_copy = false;
+        let mut first_error: Option<String> = None;
         for table in tables {
             let Some((model_name, path)) = roots
                 .iter()
@@ -2227,28 +2714,46 @@ impl MeridianApp {
                 self.operation
                     .copy_due
                     .set(Some(std::time::Instant::now() + COPY_AGAIN_AFTER));
-                all_ready = false;
+                waiting_for_copy = true;
                 continue;
             }
             let mut tried = self.operation.copies_tried.borrow_mut();
             let waiting = tried
                 .get(path)
-                .map(|at| *at + COPY_AGAIN_AFTER)
-                .filter(|due| *due > std::time::Instant::now());
-            if let Some(due) = waiting {
+                .map(|(at, err)| (*at + COPY_AGAIN_AFTER, err.clone()))
+                .filter(|(due, _)| *due > std::time::Instant::now());
+            if let Some((due, last_err)) = waiting {
                 self.operation.copy_due.set(Some(due));
-                all_ready = false;
+                if let Some(err) = last_err {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                } else {
+                    waiting_for_copy = true;
+                }
                 continue;
             }
             let now = std::time::Instant::now();
-            tried.insert(path.clone(), now);
+            tried.insert(path.clone(), (now, None));
             drop(tried);
-            if crate::own_files::grid_copy(protocol, model_name).is_err() {
+            if let Err(err) = crate::own_files::grid_copy(protocol, model_name) {
+                self.operation
+                    .copies_tried
+                    .borrow_mut()
+                    .insert(path.clone(), (now, Some(err.clone())));
                 self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
-                all_ready = false;
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
             }
         }
-        all_ready
+        if let Some(err) = first_error {
+            ModelCopiesStatus::Failed(err)
+        } else if waiting_for_copy {
+            ModelCopiesStatus::Waiting
+        } else {
+            ModelCopiesStatus::Ready
+        }
     }
 
     /// **Open the spine's pick for `spec`**: the rail takes the keys, with its
@@ -2325,9 +2830,91 @@ impl MeridianApp {
             self.set_spine_width(crate::spine::SpineWidth::List);
         }
         self.operation.picking = Some(Picking {
-            spec,
-            start,
+            target: PickingTarget::Operation { spec, start },
             column,
+            pick,
+            columns,
+            focus_before,
+            width_before,
+            began_over: self.canvas_holds().clone(),
+        });
+        ctx.request_repaint();
+        true
+    }
+
+    /// Open the spine pick for a `Spine`-scoped packaged operator slot.
+    fn open_operator_pick(
+        &mut self,
+        ctx: &egui::Context,
+        slot: &'static crate::operator_ui::OperatorUi,
+        extra_role: &'static str,
+        description: &crate::operation::OperatorDescription,
+        cx: &OperationContext,
+    ) -> bool {
+        if self.model_database_is_being_run() {
+            self.say_operation(ctx, PICK_AFTER_THE_RUN.to_string());
+            return false;
+        }
+        let front = cx.in_front.clone().unwrap_or_default();
+        let tables = self.pick_tables(cx);
+        let copies = self.model_protocol_beside_the_grid().cloned();
+        let relationships: Vec<(String, String)> = self
+            .relationship_model()
+            .map(|model| {
+                model
+                    .relationships
+                    .iter()
+                    .map(|r| (r.from.clone(), r.to.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let found = crate::spine_pick::candidates(&tables, &front.table, &relationships);
+        if found.is_empty() {
+            self.say_operation(
+                ctx,
+                format!(
+                    "{} needs a second table in this Protocol.",
+                    crate::operator_ui::title(slot.op_name)
+                ),
+            );
+            return false;
+        }
+        let list = description
+            .with_schema
+            .pointer(&format!("/properties/{extra_role}/type"))
+            .and_then(serde_json::Value::as_str)
+            == Some("array")
+            || description
+                .reads
+                .iter()
+                .find(|r| r.name == extra_role || r.name.starts_with(&format!("{extra_role}.")))
+                .is_some_and(|r| r.list);
+        let pick = SpinePick::new(
+            extra_role,
+            list,
+            &front.table,
+            front.cursor_column.as_deref(),
+            found,
+        );
+        let wake = ctx.clone();
+        let columns = crate::spine_pick::read_columns(
+            self.typed_source(None),
+            copies,
+            pick.candidates(),
+            self.charts.doc.preview_hooks().clone(),
+            move || wake.request_repaint(),
+        );
+        self.operation.said = None;
+        let rail = PaneKey::new(crate::protocol::OUTLINE);
+        let focus_before = self.focused_pane();
+        self.ws_mut().set_focus(rail);
+        let width_before = self.spine_width;
+        if self.spine_width != crate::spine::SpineWidth::List {
+            self.set_spine_width(crate::spine::SpineWidth::List);
+        }
+        self.operation.picking = Some(Picking {
+            target: PickingTarget::Operator { slot },
+            column: front.cursor_column,
             pick,
             columns,
             focus_before,
@@ -2382,9 +2969,11 @@ impl MeridianApp {
             .iter()
             .find(|table| picking.pick.candidate(table).is_some_and(|c| c.disjoint))
         {
-            let why = shares_no_column(picking.spec, dimmed, picking.pick.in_front());
-            self.say_operation(ctx, why);
-            return;
+            if let Some(spec) = picking.target.operation_spec() {
+                let why = shares_no_column(spec, dimmed, picking.pick.in_front());
+                self.say_operation(ctx, why);
+                return;
+            }
         }
         if let Some(waiting) = tables
             .iter()
@@ -2415,7 +3004,10 @@ impl MeridianApp {
                 CandidateSource::Step => None,
             })
             .collect();
-        let (spec, start, column) = (picking.spec, picking.start, picking.column.clone());
+        let op_target = match picking.target {
+            PickingTarget::Operation { spec, start } => Ok((spec, start, picking.column.clone())),
+            PickingTarget::Operator { slot } => Err(slot),
+        };
         if !from_model.is_empty() && self.model_database_is_being_run() {
             self.say_operation(ctx, PICK_AFTER_THE_RUN.to_string());
             return;
@@ -2431,7 +3023,14 @@ impl MeridianApp {
             }
         }
         self.end_pick(ctx);
-        self.start_operation_taking(ctx, spec, start, column, Some(taken));
+        match op_target {
+            Ok((spec, start, column)) => {
+                self.start_operation_taking(ctx, spec, start, column, Some(taken));
+            }
+            Err(slot) => {
+                self.start_operator_taking(slot, ctx, Some(taken));
+            }
+        }
     }
 
     /// **The spine pick's keys**, ahead of every other handler: `j` and `k`,
@@ -2476,13 +3075,16 @@ impl MeridianApp {
                     let pick = &picking.pick;
                     let why = if pick.list() {
                         // A list's add fails only on a dimmed table.
-                        pick.under_cursor()
-                            .filter(|c| c.disjoint)
-                            .map(|c| shares_no_column(picking.spec, &c.table, pick.in_front()))
+                        pick.under_cursor().filter(|c| c.disjoint).and_then(|c| {
+                            picking
+                                .target
+                                .operation_spec()
+                                .map(|spec| shares_no_column(spec, &c.table, pick.in_front()))
+                        })
                     } else {
                         Some(format!(
                             "{} reads one table: press Enter to take the one under the cursor.",
-                            operation_ui::title(picking.spec.long_name)
+                            picking.target.title()
                         ))
                     };
                     if let Some(why) = why {
@@ -2496,7 +3098,8 @@ impl MeridianApp {
     }
 
     /// **The spine pick's frame**: the columns read since the last are noted,
-    /// a click on a table's row puts the cursor on it, and the spine is told
+    /// a click on a table's row puts the cursor on it (or, on the table
+    /// already under the cursor, takes it), and the spine is told
     /// what to show. The pick closes, beginning nothing, once the grid it
     /// opened over is no longer on the canvas, another pane has taken the keys
     /// or the rail has been put away: its keys are the rail's, and the table
@@ -2514,13 +3117,24 @@ impl MeridianApp {
         // Once every table's columns are read and none matches the table in front's,
         // there is nothing to pick.
         if picking.pick.none_shares_a_column() {
-            let why = no_matching_table(picking.spec);
-            self.end_pick(ctx);
-            self.say_operation(ctx, why);
-            return;
+            if let Some(spec) = picking.target.operation_spec() {
+                let why = no_matching_table(spec);
+                self.end_pick(ctx);
+                self.say_operation(ctx, why);
+                return;
+            }
         }
+        // A click on the table already under the cursor takes it, as Enter does; a click on
+        // another puts the cursor there.
+        let mut take = false;
         if let Some(table) = clicked {
-            picking.pick.put_cursor_on(&table);
+            take = picking
+                .pick
+                .under_cursor()
+                .is_some_and(|c| c.table.eq_ignore_ascii_case(&table));
+            if !take {
+                picking.pick.put_cursor_on(&table);
+            }
         }
         let began_over = picking.began_over.clone();
         let moved = began_over != *self.canvas_holds()
@@ -2533,6 +3147,13 @@ impl MeridianApp {
         if moved {
             self.end_pick(ctx);
             return;
+        }
+        if take {
+            self.take_pick(ctx);
+            if self.operation.picking.is_none() {
+                self.protocol.doc.spine_pick_took_on_click = true;
+                return;
+            }
         }
         let Some(picking) = self.operation.picking.as_ref() else {
             return;
@@ -2562,7 +3183,7 @@ impl MeridianApp {
         let picking = self.operation.picking.as_ref()?;
         Some(format!(
             "{}: pick a table in the spine \u{b7} {} next \u{b7} {} previous \u{b7} {} add to a list \u{b7} {} take \u{b7} {} back",
-            operation_ui::title(picking.spec.long_name),
+            picking.target.title(),
             pick_keys_of("pick-next-table"),
             pick_keys_of("pick-previous-table"),
             pick_keys_of("add-table-to-pick"),
@@ -2631,6 +3252,9 @@ impl MeridianApp {
     /// start a run to materialise its table and open that field on it;
     /// otherwise raise the preview's status-band offer.
     pub(super) fn handle_preview_foot_click(&mut self, ctx: &egui::Context, field: FootField) {
+        if self.refuse_if_join_subgrid_readonly(ctx, "filter or sort rows") {
+            return;
+        }
         let runnable = self
             .operation_context()
             .in_front
@@ -2716,11 +3340,14 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
-    /// Propagate a freshly polled `DraftReads` answer or refusal onto the open
-    /// making and `patch-rows` state. Called from both `poll` and
-    /// `finish_operation_reads` so headless tests see the exact same state as a
-    /// live frame.
+    /// Propagate a freshly polled `DraftReads` answer, refusal, or initial
+    /// `join-tables` key proposal onto the open making and `patch-rows` state.
+    /// Called from both `poll` and `finish_operation_reads` so headless tests
+    /// see the exact same state as a live frame.
     fn apply_polled_draft_answer(&mut self) {
+        if self.apply_pending_join_proposal() {
+            self.send_draft();
+        }
         self.operation.answers += 1;
         let (answer, refusal) = match &self.operation.reads {
             Some(reads) => (
@@ -2729,6 +3356,10 @@ impl MeridianApp {
             ),
             None => (None, None),
         };
+        let (join_profile, join_subgrid) = answer
+            .as_ref()
+            .map(|a| (a.join_profile.clone(), a.join_subgrid.clone()))
+            .unwrap_or((None, None));
         if let Some(making) = self.charts.doc.making_mut() {
             let base_table = making.draft.on.clone();
             if let Some(patch) = making.patch.as_mut() {
@@ -2766,6 +3397,7 @@ impl MeridianApp {
             }
             making.answer = answer;
         }
+        self.apply_join_draft_answer(join_profile, join_subgrid);
     }
 
     /// Draw frames' worth of the operation's reads until the draft as it
@@ -2823,9 +3455,19 @@ impl MeridianApp {
     /// table in front in the grid. Answers whether it opened; when it could
     /// not, [`Self::operation_said`] holds the unmet-need sentence.
     pub fn start_check_form(&mut self, ctx: &egui::Context) -> bool {
+        if self.refuse_if_join_subgrid_readonly(ctx, "add a check") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the check runs on the full joined table.",
+            );
+        }
         self.drop_making_abandoned(ctx);
         self.drop_check_form(ctx);
         self.drop_by_example_form(ctx);
+        self.drop_operator_form(ctx);
         self.end_pick(ctx);
 
         let cx = self.operation_context();
@@ -3010,6 +3652,9 @@ impl MeridianApp {
             operation: None,
             check: Some(crate::typed_sql::CheckStep { risk, severity }),
             patch: None,
+            operator: None,
+            extensions: Vec::new(),
+            join_config: None,
         });
         self.drop_check_form(ctx);
         self.lay_out_typed_steps();
@@ -3355,9 +4000,19 @@ impl MeridianApp {
     /// for the table in front in the grid. Answers whether it opened; when it
     /// could not, [`Self::operation_said`] holds the unmet-need sentence.
     pub fn start_by_example_form(&mut self, ctx: &egui::Context) -> bool {
+        if self.refuse_if_join_subgrid_readonly(ctx, "derive a column") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the derivation acts on the full joined table.",
+            );
+        }
         self.drop_making_abandoned(ctx);
         self.drop_check_form(ctx);
         self.drop_by_example_form(ctx);
+        self.drop_operator_form(ctx);
         self.end_pick(ctx);
 
         let cx = self.operation_context();
@@ -3594,7 +4249,17 @@ impl MeridianApp {
             self.say_operation(ctx, why);
             return false;
         };
-        if self.keep_draft(ctx, answer.name.clone(), answer.request, answer.model.model) {
+        if self.keep_draft_with_extras(
+            ctx,
+            answer.name.clone(),
+            answer.request,
+            answer.model.model,
+            super::typed::DraftExtras {
+                extensions: answer.model.extensions,
+                patch: None,
+                join_config: None,
+            },
+        ) {
             self.drop_by_example_form(ctx);
             self.say_operation(
                 ctx,
@@ -3695,6 +4360,716 @@ impl MeridianApp {
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Packaged operator form (`op:` steps)
+    // -----------------------------------------------------------------------
+
+    /// The open `op:` operator step form, if any.
+    #[must_use]
+    pub fn making_operator(&self) -> Option<&crate::operator_form::MakingOperator> {
+        self.charts.doc.making_operator()
+    }
+
+    /// Mutable access to the open `op:` operator step form, if any.
+    pub fn making_operator_mut(&mut self) -> Option<&mut crate::operator_form::MakingOperator> {
+        self.charts.doc.making_operator_mut()
+    }
+
+    /// Fetch or poll `arc operation describe <op_ref>` for a packaged operator.
+    /// Returns `Ok(Some(desc))` when ready, `Ok(None)` while the worker is in
+    /// flight, or `Err(sentence)` when arc refused or no runner is configured.
+    pub(super) fn operator_description_state(
+        &mut self,
+        ctx: &egui::Context,
+        op_ref: &str,
+    ) -> Result<Option<crate::operation::OperatorDescription>, String> {
+        let Some(runner) = self.runner.clone() else {
+            return Err(format!(
+                "{} records through arc, and this window was started without it.",
+                crate::operator_ui::title(op_ref)
+            ));
+        };
+        let wake = ctx.clone();
+        let descriptions = self
+            .descriptions
+            .get_or_insert_with(|| Descriptions::with_wake(move || wake.request_repaint()));
+        match descriptions.get_operator(&runner, op_ref) {
+            DescriptionState::Ready(desc) => Ok(Some(desc.clone())),
+            DescriptionState::Pending => Ok(None),
+            DescriptionState::Failed(why) => {
+                let bare = op_ref.split('@').next().unwrap_or(op_ref);
+                Err(format!("No description of {bare}: {why}"))
+            }
+        }
+    }
+
+    /// Start a built packaged operator slot by its registry `verb` (for example
+    /// `"op-parquet-export"`).
+    ///
+    /// Evaluates availability against the window's current situation, opens
+    /// `SpinePick` first for [`crate::operator_ui::OperatorStart::Spine`],
+    /// fetches `arc operation describe`, seeds defaults (or reopens an existing
+    /// kept step of the same operator for correction), and opens
+    /// [`crate::operator_form::MakingOperator`] in the Inspector's Operation
+    /// section. Returns whether the operator started (or queued for its
+    /// description worker / spine pick); otherwise [`Self::operation_said`]
+    /// holds the refusal sentence.
+    pub fn start_operator(&mut self, verb: &str, ctx: &egui::Context) -> bool {
+        let Some(slot) = crate::operator_ui::by_verb(verb) else {
+            return false;
+        };
+        self.start_operator_taking(slot, ctx, None)
+    }
+
+    fn start_operator_taking(
+        &mut self,
+        slot: &'static crate::operator_ui::OperatorUi,
+        ctx: &egui::Context,
+        taken: Option<Vec<Taken>>,
+    ) -> bool {
+        self.drop_making_abandoned(ctx);
+        self.drop_check_form(ctx);
+        self.drop_by_example_form(ctx);
+        self.drop_operator_form(ctx);
+        self.end_pick(ctx);
+
+        let cx = self.operation_context();
+        let situation = self.situation_of(&cx, None);
+        let entry = crate::operator_ui::verb_entry(slot);
+        if let Availability::Missing(why) = operation_ui::verb_availability(&entry, &situation) {
+            self.say_operation(ctx, why);
+            return false;
+        }
+
+        let description = match self.operator_description_state(ctx, slot.op_ref) {
+            Ok(Some(desc)) => desc,
+            Ok(None) => {
+                self.operation.pending_operator_start = Some((slot, taken));
+                self.say_operation(
+                    ctx,
+                    format!("Reading arc's description of {}\u{2026}", slot.op_name),
+                );
+                return true;
+            }
+            Err(why) => {
+                self.say_operation(ctx, why);
+                return false;
+            }
+        };
+
+        // Reopen a kept step of the same operator when selected or in front.
+        let corrects = self.kept_operator_to_correct(slot.op_name);
+
+        if let (crate::operator_ui::OperatorStart::Spine { extra_role, .. }, None, None) =
+            (slot.start, &taken, &corrects)
+        {
+            return self.open_operator_pick(ctx, slot, extra_role, &description, &cx);
+        }
+
+        let front = cx.in_front.clone().unwrap_or_default();
+        let protocol_dir = self.editable_protocol_dir();
+        let protocol_name = (!self.protocol.doc.model.protocol.is_empty())
+            .then(|| self.protocol.doc.model.protocol.clone());
+        let taken_tables = taken.unwrap_or_default();
+
+        let existing_step_names: Vec<String> = self.taken_step_names().into_iter().collect();
+
+        let (draft, corrects_name, restored_picks) = if let Some(kept) = corrects {
+            let op = kept.operator.as_ref().expect("filtered on operator");
+            let with: BTreeMap<String, serde_json::Value> = op
+                .with
+                .as_object()
+                .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            (
+                crate::operator_ui::OperatorDraft {
+                    op_name: slot.op_name.to_string(),
+                    op_ref: op.op_ref.clone(),
+                    with,
+                    step_name: kept.name.clone(),
+                    description: op.description.clone().unwrap_or_default(),
+                },
+                Some(kept.name),
+                op.secret_picks.clone(),
+            )
+        } else {
+            let begin = crate::operator_ui::OperatorBegin {
+                table: (!front.table.is_empty()).then_some(front.table.as_str()),
+                column: front.cursor_column.as_deref(),
+                columns: &front.columns,
+                taken: &taken_tables,
+                protocol_name: protocol_name.as_deref(),
+                protocol_dir: protocol_dir.as_deref(),
+                description: &description,
+            };
+            let mut with = (slot.defaults)(&begin);
+            match slot.start {
+                crate::operator_ui::OperatorStart::Table { role } => {
+                    if !front.table.is_empty() {
+                        with.entry(role.to_string())
+                            .or_insert_with(|| serde_json::Value::String(front.table.clone()));
+                    }
+                }
+                crate::operator_ui::OperatorStart::Spine {
+                    primary_role,
+                    extra_role,
+                } => {
+                    if !front.table.is_empty() && !with.contains_key(primary_role) {
+                        let primary_type = description
+                            .with_schema
+                            .pointer(&format!("/properties/{primary_role}/type"))
+                            .and_then(serde_json::Value::as_str);
+                        if primary_type == Some("string") {
+                            with.insert(
+                                primary_role.to_string(),
+                                serde_json::Value::String(front.table.clone()),
+                            );
+                        }
+                    }
+                    if !taken_tables.is_empty() && !with.contains_key(extra_role) {
+                        let role_type = description
+                            .with_schema
+                            .pointer(&format!("/properties/{extra_role}/type"))
+                            .and_then(serde_json::Value::as_str);
+                        if role_type == Some("string") {
+                            with.insert(
+                                extra_role.to_string(),
+                                serde_json::Value::String(taken_tables[0].0.clone()),
+                            );
+                        }
+                    }
+                }
+                crate::operator_ui::OperatorStart::Protocol => {}
+            }
+            let mut draft = crate::operator_ui::OperatorDraft {
+                op_name: slot.op_name.to_string(),
+                op_ref: slot.op_ref.to_string(),
+                with,
+                step_name: String::new(),
+                description: String::new(),
+            };
+            let base = (slot.name_rule)(&draft);
+            draft.step_name = crate::operator_ui::unique_step_name(&base, &existing_step_names);
+            (draft, None, BTreeMap::new())
+        };
+
+        let tables = self.available_operator_tables(&cx);
+        let assets = self.protocol.doc.model.file_assets();
+        let mut making =
+            crate::operator_form::MakingOperator::new(crate::operator_form::OperatorFormInit {
+                mode: crate::operator_form::OperatorFormMode::Create,
+                slot: Some(slot),
+                description,
+                draft,
+                corrects: corrects_name,
+                original_description: None,
+                protocol_dir: protocol_dir.clone(),
+                tables,
+                columns: front.columns,
+                assets,
+                existing_step_names,
+            });
+        making.secret_picks = restored_picks;
+        making.sync_vault(&self.credentials_vault, protocol_dir.as_deref());
+        self.operation.said = None;
+        self.charts.doc.set_making_operator(making);
+        self.open_rail_on_form();
+        ctx.request_repaint();
+        true
+    }
+
+    /// Find an already-kept unsaved operator step matching `op_name` when it is
+    /// selected on the spine or held in front on the canvas.
+    fn kept_operator_to_correct(&self, op_name: &str) -> Option<crate::typed_sql::TypedStep> {
+        let matches_op = |step: &crate::typed_sql::TypedStep| {
+            step.operator.as_ref().is_some_and(|op| {
+                let bare = op.op_ref.split('@').next().unwrap_or(op.op_ref.as_str());
+                bare == op_name
+            })
+        };
+        if let Some(step) = self.typed_step_in_front().filter(|s| matches_op(s)) {
+            return Some(step.clone());
+        }
+        let selected_step = self.protocol.doc.model.removable_step()?;
+        self.charts
+            .doc
+            .typed_steps()
+            .iter()
+            .find(|s| s.name == *selected_step && matches_op(s))
+            .cloned()
+    }
+
+    /// Table names available in the open Protocol (combining `OperationContext`
+    /// tables and the Protocol graph's tabular nodes, deduplicated in order).
+    fn available_operator_tables(&self, cx: &OperationContext) -> Vec<String> {
+        let mut out: Vec<String> = cx.tables.iter().map(|(t, _)| t.clone()).collect();
+        for (_, label, _) in self.protocol.doc.model.tables() {
+            if !out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&label))
+            {
+                out.push(label);
+            }
+        }
+        out
+    }
+
+    /// Close the open operator step form without keeping or saving and restore
+    /// the Inspector rail.
+    pub fn drop_operator_form(&mut self, ctx: &egui::Context) {
+        self.operation.clear_operator_state();
+        if self.charts.doc.take_making_operator().is_none() {
+            return;
+        }
+        self.restore_rail_after_ask();
+        ctx.request_repaint();
+    }
+
+    /// Validate and keep the open `Create`-mode operator form as an unsaved
+    /// [`crate::typed_sql::OperatorStep`]. Returns `true` when kept; otherwise
+    /// leaves the form open with the first refusal on the status band.
+    pub fn keep_operator_draft(&mut self, ctx: &egui::Context) -> bool {
+        let Some(making) = self.charts.doc.making_operator().cloned() else {
+            return false;
+        };
+        if making.mode != crate::operator_form::OperatorFormMode::Create {
+            return false;
+        }
+        if self.editable_protocol_dir().is_none() {
+            self.say_operation(
+                ctx,
+                format!(
+                    "{} needs an editable Protocol: open a data file or a trusted Protocol folder.",
+                    making.title()
+                ),
+            );
+            return false;
+        }
+        let op_step = match making.to_operator_step() {
+            Ok(step) => step,
+            Err(why) => {
+                self.say_operation(ctx, why);
+                return false;
+            }
+        };
+        let target_name = making
+            .corrects
+            .clone()
+            .unwrap_or_else(|| making.draft.step_name.trim().to_string());
+        if making.corrects.is_none() {
+            let taken = self.taken_step_names();
+            if taken.iter().any(|t| t.eq_ignore_ascii_case(&target_name)) {
+                self.say_operation(
+                    ctx,
+                    format!("The Protocol already has a step named {target_name}."),
+                );
+                return false;
+            }
+        }
+        if !self.keep_operator_step(target_name.clone(), op_step, ctx) {
+            return false;
+        }
+        self.drop_operator_form(ctx);
+        self.say_operation(
+            ctx,
+            format!("Kept {target_name} \u{b7} Save (\u{2318}S) to record"),
+        );
+        true
+    }
+
+    /// Why **Edit step** is unavailable on the Protocol this window holds, or
+    /// `None` where a saved operator step may be rewritten in place: the
+    /// sentence the Step section and a step row's menu draw it disabled with.
+    #[must_use]
+    pub fn edit_step_refusal(&self) -> Option<String> {
+        if self.editable_protocol_dir().is_some() {
+            return None;
+        }
+        if let Some(beyond) = self.restricted.as_ref().and_then(|r| r.beyond.as_ref()) {
+            return Some(format!(
+                "{} This window holds the Protocol read-only, so its steps cannot be edited here.",
+                crate::beyond_edition::sentence(beyond)
+            ));
+        }
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            return Some(
+                "Trust this Protocol from the band over its canvas to edit its steps.".to_string(),
+            );
+        }
+        Some("This Protocol is open read-only, so its steps cannot be edited here.".to_string())
+    }
+
+    /// **Edit step**: open the saved operator step `step_name` in the
+    /// Inspector's Operation section, its `with:` and `description:` read from
+    /// the manifest, in [`crate::operator_form::OperatorFormMode::Edit`].
+    ///
+    /// Works on any `op:` step arc can describe, with or without a built
+    /// [`crate::operator_ui::OperatorUi`] slot: the form is drawn from arc's
+    /// schema, and a slot adds its own widgets to it. The manifest is written
+    /// by [`Self::save_operator_edit`] (`edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place`
+    /// in `tests/operator_step_edit.rs`). An edit already open on the same
+    /// step is kept as it is, and a refusal leaves any open form alone. Returns whether the form opened (or waits
+    /// on arc's description of the operator); otherwise
+    /// [`Self::operation_said`] holds why not: the Protocol is restricted,
+    /// untrusted or read-only, the step is not a saved `op:` step, or arc does
+    /// not know its operator.
+    pub fn start_edit_operator_step(&mut self, step_name: &str, ctx: &egui::Context) -> bool {
+        if self.charts.doc.making_operator().is_some_and(|m| {
+            m.mode == crate::operator_form::OperatorFormMode::Edit && m.draft.step_name == step_name
+        }) {
+            self.open_rail_on_form();
+            ctx.request_repaint();
+            return true;
+        }
+        if let Some(refusal) = self.edit_step_refusal() {
+            self.say_operation(ctx, refusal);
+            return false;
+        }
+        let Some(dir) = self.editable_protocol_dir() else {
+            return false;
+        };
+        if self.protocol.doc.model.is_typed(step_name) {
+            self.say_operation(
+                ctx,
+                format!("{step_name} is not saved yet: Save (\u{2318}S) records it first."),
+            );
+            return false;
+        }
+        let manifest = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                brightfield_protocol::parse_manifest_str(&text).map_err(|e| e.to_string())
+            });
+        let manifest = match manifest {
+            Ok(manifest) => manifest,
+            Err(why) => {
+                self.say_operation(
+                    ctx,
+                    format!("Could not read this Protocol's manifest: {why}"),
+                );
+                return false;
+            }
+        };
+        let Some((op_ref, with, description_line)) = manifest
+            .steps
+            .iter()
+            .find(|step| step.name == step_name)
+            .and_then(|step| {
+                Some((
+                    step.op.clone()?,
+                    step.with.clone(),
+                    step.description.clone(),
+                ))
+            })
+        else {
+            self.say_operation(
+                ctx,
+                format!("{step_name} is not an operator step in this Protocol's manifest."),
+            );
+            return false;
+        };
+
+        let description = match self.operator_description_state(ctx, &op_ref) {
+            Ok(Some(desc)) => desc,
+            Ok(None) => {
+                // Open forms stay until the description arrives and the Edit
+                // form is built, so a refusal then leaves them alone.
+                self.say_operation(
+                    ctx,
+                    format!("Reading arc's description of {op_ref}\u{2026}"),
+                );
+                // The latest press wins: an operator start still waiting on its
+                // description would open its own form and drop this edit.
+                self.operation.pending_operator_start = None;
+                self.operation.pending_operator_edit = Some((step_name.to_string(), op_ref));
+                return true;
+            }
+            Err(why) => {
+                self.say_operation(ctx, why);
+                return false;
+            }
+        };
+
+        self.close_forms_for_edit(ctx);
+        let with: BTreeMap<String, serde_json::Value> = with
+            .and_then(|yaml| serde_json::to_value(yaml).ok())
+            .and_then(|value| match value {
+                serde_json::Value::Object(obj) => Some(obj.into_iter().collect()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let op_name = op_ref.split('@').next().unwrap_or(&op_ref).to_string();
+        let draft = crate::operator_ui::OperatorDraft {
+            op_name: op_name.clone(),
+            op_ref,
+            with,
+            step_name: step_name.to_string(),
+            description: description_line.clone().unwrap_or_default(),
+        };
+        let cx = self.operation_context();
+        let tables = self.available_operator_tables(&cx);
+        let input_table = draft.with.get("input").and_then(serde_json::Value::as_str);
+        let columns = input_table
+            .and_then(|name| {
+                cx.tables
+                    .iter()
+                    .find(|(t, _)| t.eq_ignore_ascii_case(name))
+                    .and_then(|(_, cols)| cols.clone())
+            })
+            .or_else(|| cx.in_front.as_ref().map(|f| f.columns.clone()))
+            .unwrap_or_default();
+        let assets = self.protocol.doc.model.file_assets();
+        let existing_step_names: Vec<String> = self.taken_step_names().into_iter().collect();
+        let mut making =
+            crate::operator_form::MakingOperator::new(crate::operator_form::OperatorFormInit {
+                mode: crate::operator_form::OperatorFormMode::Edit,
+                slot: crate::operator_ui::by_op_name(&op_name),
+                description,
+                draft,
+                corrects: None,
+                original_description: description_line,
+                protocol_dir: Some(dir.clone()),
+                tables,
+                columns,
+                assets,
+                existing_step_names,
+            });
+        making.sync_vault(&self.credentials_vault, Some(&dir));
+        self.operation.said = None;
+        self.charts.doc.set_making_operator(making);
+        self.open_rail_on_form();
+        ctx.request_repaint();
+        true
+    }
+
+    /// Close every form and pick open in the Operation section, once **Edit
+    /// step** knows it opens, so a refused Edit step leaves the reader's form.
+    fn close_forms_for_edit(&mut self, ctx: &egui::Context) {
+        self.drop_making_abandoned(ctx);
+        self.drop_check_form(ctx);
+        self.drop_by_example_form(ctx);
+        self.drop_operator_form(ctx);
+        self.end_pick(ctx);
+    }
+
+    /// Write the open [`crate::operator_form::OperatorFormMode::Edit`] form
+    /// into its step in place through `arc operator update`, which keeps the
+    /// manifest's comments and other steps and records a version, then lay
+    /// the Protocol out again from the folder so the Step section reads the
+    /// step's new values. A `description:` left as it was is kept untouched,
+    /// and one emptied is cleared. Returns `true` when saved (or when no Edit
+    /// form is open); otherwise leaves the form open with the first fault or
+    /// arc's refusal on the status band.
+    pub fn save_operator_edit(&mut self, ctx: &egui::Context) -> bool {
+        let Some(making) = self.charts.doc.making_operator().cloned() else {
+            return true;
+        };
+        if making.mode != crate::operator_form::OperatorFormMode::Edit {
+            return true;
+        }
+        let Some(dir) = self.editable_protocol_dir() else {
+            let refusal = self.edit_step_refusal().unwrap_or_default();
+            self.say_operation(ctx, refusal);
+            return false;
+        };
+        let op_step = match making.to_operator_step() {
+            Ok(step) => step,
+            Err(why) => {
+                self.say_operation(ctx, why);
+                return false;
+            }
+        };
+        let Some(runner) = self.runner.clone() else {
+            self.say_operation(
+                ctx,
+                format!(
+                    "{} saves through arc, and this window was started without it.",
+                    making.title()
+                ),
+            );
+            return false;
+        };
+        let now = making.draft.description.trim();
+        let was = making.original_description.as_deref().map_or("", str::trim);
+        let description = if now == was {
+            crate::operation::DescriptionUpdate::Keep
+        } else if now.is_empty() {
+            crate::operation::DescriptionUpdate::Clear
+        } else {
+            crate::operation::DescriptionUpdate::Set(now)
+        };
+        let step = making.draft.step_name.clone();
+        if let Err(why) =
+            crate::operation::update_operator(&runner, &dir, &step, &op_step.with, description)
+        {
+            self.say_operation(ctx, format!("Could not save {step}: {why}"));
+            return false;
+        }
+        self.apply_operator_secret_picks(&dir, &op_step.secret_picks);
+        self.drop_operator_form(ctx);
+        // Laying the Protocol out again selects its newest step's table; the
+        // selection goes back to what was selected (the edited step's output
+        // when Edit step came from the Step section), so its new values show
+        // (`edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place`).
+        let held = self.protocol.doc.model.selected().cloned();
+        self.adopt_saved_protocol();
+        if let Some(id) = held.filter(|id| {
+            self.protocol
+                .doc
+                .model
+                .displayed_graph()
+                .nodes
+                .contains_key(id)
+        }) {
+            self.protocol.doc.model.select_id(id);
+        }
+        self.say_operation(
+            ctx,
+            format!("Saved {step} \u{b7} Run to see its new results"),
+        );
+        true
+    }
+
+    /// Drive the open operator form each frame: complete any pending
+    /// description fetch, handle button events, and drop if a foot field took
+    /// focus.
+    fn operator_form_frame(&mut self, ctx: &egui::Context) {
+        if let Some((slot, taken)) = self.operation.pending_operator_start.clone() {
+            match self.operator_description_state(ctx, slot.op_ref) {
+                Ok(Some(_)) => {
+                    self.operation.pending_operator_start = None;
+                    self.start_operator_taking(slot, ctx, taken);
+                }
+                Ok(None) => {
+                    ctx.request_repaint();
+                }
+                Err(why) => {
+                    self.operation.pending_operator_start = None;
+                    self.say_operation(ctx, why);
+                }
+            }
+        }
+        if let Some((step, op_ref)) = self.operation.pending_operator_edit.clone() {
+            match self.operator_description_state(ctx, &op_ref) {
+                Ok(Some(_)) => {
+                    self.operation.pending_operator_edit = None;
+                    self.start_edit_operator_step(&step, ctx);
+                }
+                Ok(None) => {
+                    ctx.request_repaint();
+                }
+                Err(why) => {
+                    self.operation.pending_operator_edit = None;
+                    self.say_operation(ctx, why);
+                }
+            }
+        }
+        let picker_action = self
+            .charts
+            .doc
+            .making_operator_mut()
+            .and_then(|making| making.picker_action.take());
+        if let Some(action) = picker_action {
+            match action {
+                crate::secrets_picker::PickerAction::NewSecret { env_var } => {
+                    let suggested = (!env_var.is_empty()
+                        && crate::secrets::is_valid_env_var_name(&env_var))
+                    .then_some(env_var);
+                    self.open_credentials_adding_single_unbound(ctx, suggested);
+                }
+                crate::secrets_picker::PickerAction::ManageCredentials
+                | crate::secrets_picker::PickerAction::NewSet { .. } => {
+                    self.open_credentials(ctx);
+                }
+                crate::secrets_picker::PickerAction::Picked(_) => {}
+            }
+        }
+        let asked = self.charts.doc.making_operator_mut().map(|making| {
+            std::mem::replace(
+                &mut making.event,
+                crate::operator_form::OperatorFormEvent::None,
+            )
+        });
+        match asked {
+            Some(crate::operator_form::OperatorFormEvent::Keep) => {
+                self.keep_operator_draft(ctx);
+                return;
+            }
+            Some(crate::operator_form::OperatorFormEvent::Save) => {
+                self.save_operator_edit(ctx);
+                return;
+            }
+            Some(crate::operator_form::OperatorFormEvent::Cancel) => {
+                self.drop_operator_form(ctx);
+                return;
+            }
+            _ => {}
+        }
+        if self.charts.doc.making_operator().is_some() && self.charts.doc.foot_asking().is_some() {
+            self.drop_operator_form(ctx);
+        }
+    }
+
+    /// Persist explicit local-secrets bindings chosen in an operator form into
+    /// `credentials.json` after `arc operator record` or `arc operator update`
+    /// has written `arcform.yaml`. Surfaces any vault write error as a warning
+    /// banner rather than failing silently.
+    pub(super) fn apply_operator_secret_picks(
+        &mut self,
+        dir: &std::path::Path,
+        picks: &BTreeMap<String, crate::secrets_picker::SecretPick>,
+    ) {
+        if picks.is_empty() {
+            return;
+        }
+        if let Some(load_err) = self.credentials_load_error.clone() {
+            self.notifications.raise(
+                meridian_egui::Notification::new(
+                    meridian_egui::NotificationId::new("operator-secret-bind"),
+                    meridian_egui::Severity::Warning,
+                    "Saved step without binding secret",
+                )
+                .body(format!(
+                    "The step was written to arcform.yaml, but local credential bindings could not be saved: {load_err}"
+                )),
+            );
+            return;
+        }
+        let mut errors = Vec::new();
+        for pick in picks.values() {
+            if !crate::secrets::is_valid_env_var_name(&pick.env_var) {
+                errors.push(format!(
+                    "'{}' is not a valid environment variable name",
+                    pick.env_var
+                ));
+                continue;
+            }
+            if let Err(err) = self.credentials_vault.bind_protocol_var(
+                dir,
+                &pick.env_var,
+                &pick.entry_id,
+                pick.slot.clone(),
+            ) {
+                errors.push(format!("{}: {err}", pick.env_var));
+            }
+        }
+        self.refresh_credentials_protocol_context();
+        self.check_secrets_on_open();
+        if !errors.is_empty() {
+            self.notifications.raise(
+                meridian_egui::Notification::new(
+                    meridian_egui::NotificationId::new("operator-secret-bind"),
+                    meridian_egui::Severity::Warning,
+                    "Saved step without binding secret",
+                )
+                .body(format!(
+                    "The step was written to arcform.yaml, but binding failed: {}",
+                    errors.join("; ")
+                )),
+            );
         }
     }
 }

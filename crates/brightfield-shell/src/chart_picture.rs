@@ -45,8 +45,19 @@ pub fn plot_extent(composed: &Composed, plot: usize) -> Option<Rect> {
     Some(extent)
 }
 
+/// The empty space a map's picture keeps between its rows of ink, in logical
+/// points, where the box it was drawn in left more.
+pub const MAP_PICTURE_GAP: f32 = 12.0;
+
 /// Draw plot `plot` of `composed` as a picture at `scale` device pixels per
 /// logical point: the export of the whole page, cut to [`plot_extent`].
+///
+/// A map keeps its shape, so in a box taller than it needs, such as a portrait
+/// pane beside the grid, it is drawn centred with empty space above and below
+/// it. Its picture closes that space up to [`MAP_PICTURE_GAP`]
+/// ([`close_up_blank_rows`]), leaving the rows the map itself spans
+/// ([`crate::legend::map_span`]) whole, so what is handed over is the title,
+/// the map and its legend rather than a tall strip that is mostly empty.
 ///
 /// # Errors
 /// Returns a message when the composition has no such plot, or on GPU failure.
@@ -67,7 +78,58 @@ pub fn render_plot(
     if x1 <= x0 || y1 <= y0 {
         return Err("the chart has no area to draw".to_owned());
     }
-    Ok(image::imageops::crop_imm(&page, x0, y0, x1 - x0, y1 - y0).to_image())
+    let picture = image::imageops::crop_imm(&page, x0, y0, x1 - x0, y1 - y0).to_image();
+    let handle = &composed.plots[plot];
+    let Some((top, bottom)) = crate::legend::map_span(&handle.scales) else {
+        return Ok(picture);
+    };
+    let row = |y: f64| (((handle.rect.y + y) * s).round() - f64::from(y0)).max(0.0) as u32;
+    let gap = (MAP_PICTURE_GAP * scale).round() as u32;
+    Ok(close_up_blank_rows(&picture, row(top)..row(bottom), gap))
+}
+
+/// `picture` with each run of empty rows outside `keep` taller than `gap`
+/// closed up to `gap`: a row is empty when every pixel in it is the colour of
+/// the picture's top-left corner, the page's background. The rows in `keep`
+/// are left as they are, empty or not, so the space inside a map, such as the
+/// sea between two coasts, is never closed.
+#[must_use]
+pub fn close_up_blank_rows(
+    picture: &image::RgbaImage,
+    keep: std::ops::Range<u32>,
+    gap: u32,
+) -> image::RgbaImage {
+    let (w, h) = picture.dimensions();
+    if w == 0 || h == 0 {
+        return picture.clone();
+    }
+    let ground = *picture.get_pixel(0, 0);
+    let near = |p: &image::Rgba<u8>| {
+        p.0.iter()
+            .zip(ground.0.iter())
+            .all(|(a, b)| a.abs_diff(*b) <= 2)
+    };
+    let blank = |y: u32| (0..w).all(|x| near(picture.get_pixel(x, y)));
+    let mut rows: Vec<u32> = Vec::with_capacity(h as usize);
+    let mut run = 0;
+    for y in 0..h {
+        if keep.contains(&y) || !blank(y) {
+            run = 0;
+            rows.push(y);
+        } else {
+            run += 1;
+            if run <= gap {
+                rows.push(y);
+            }
+        }
+    }
+    let mut out = image::RgbaImage::new(w, rows.len() as u32);
+    for (to, &from) in rows.iter().enumerate() {
+        for x in 0..w {
+            out.put_pixel(x, to as u32, *picture.get_pixel(x, from));
+        }
+    }
+    out
 }
 
 /// The picture as egui hands it to the clipboard.
@@ -150,6 +212,37 @@ pub fn ask_save_path(dir: Option<&Path>, name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture `rows` tall whose row `y` is ink where `inked(y)`, on white.
+    fn striped(rows: u32, inked: impl Fn(u32) -> bool) -> image::RgbaImage {
+        image::RgbaImage::from_fn(4, rows, |x, y| {
+            if x == 1 && inked(y) {
+                image::Rgba([20, 40, 200, 255])
+            } else {
+                image::Rgba([255, 255, 255, 255])
+            }
+        })
+    }
+
+    #[test]
+    fn empty_rows_outside_the_map_close_up_and_rows_inside_it_stay() {
+        // Row 2 is a title; rows 20 to 29 are the map, with empty sea at 24
+        // to 26; everything else is empty.
+        let picture = striped(60, |y| {
+            y == 2 || ((20..30).contains(&y) && !(24..27).contains(&y))
+        });
+        let closed = close_up_blank_rows(&picture, 20..30, 3);
+        // 2 empty rows above the title, its row, 3 of the 17 empty below it,
+        // the map's 10 whole, and 3 of the 30 empty under it.
+        assert_eq!(closed.height(), 2 + 1 + 3 + 10 + 3);
+        let inked: Vec<u32> = (0..closed.height())
+            .filter(|&y| closed.get_pixel(1, y).0[2] == 200)
+            .collect();
+        assert_eq!(inked, [2, 6, 7, 8, 9, 13, 14, 15]);
+        // A picture with no long empty runs is left as it was.
+        let dense = striped(10, |y| y % 2 == 0);
+        assert_eq!(close_up_blank_rows(&dense, 0..0, 3), dense);
+    }
 
     #[test]
     fn a_file_stem_is_the_name_made_safe_and_numbered_on_a_page_of_several() {

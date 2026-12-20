@@ -524,15 +524,30 @@ fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
 
 /// If `v` is a lift-shaped form, return the lifted ParamRef.
 /// Accepts: bare `"$name"`; `{param: name}`; `{selection: name}`.
-/// Whether a mark option value is written in a shape the renderer actually
-/// reads, for keys whose consumption depends on value shape (`dx`, `dy`,
-/// `inset`, `fontSize`, `opacity`, and `r` on `dot`). Shapes the renderer
-/// drops still emit `ParseWarning::UnconsumedMarkOption`.
+/// Whether a mark option value is written in a shape the renderer or hover
+/// readout actually reads, for keys whose consumption depends on value shape
+/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, and `channels` on `dot`).
+/// Shapes the pipeline drops still emit `ParseWarning::UnconsumedMarkOption`.
 pub(super) fn consumed_option_shape_is_readable(
     mark_name: &str,
     key: &str,
     val: &serde_yaml::Value,
 ) -> bool {
+    if (mark_name, key) == ("dot", "channels") {
+        if maybe_lift(val).is_some() {
+            return false;
+        }
+        return matches!(
+            val,
+            serde_yaml::Value::Mapping(m)
+                if !m.is_empty()
+                    && m.iter().all(|(k, v)| {
+                        k.as_str().is_some_and(|s| !s.is_empty())
+                            && v.as_str()
+                                .is_some_and(|s| !s.is_empty() && dollar_ident(s).is_none())
+                    })
+        );
+    }
     if maybe_lift(val).is_some() {
         return true;
     }

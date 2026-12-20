@@ -4,17 +4,39 @@
 
 use brightfield_workbench::channel::{ShelfChannel, BAND_HEIGHT};
 use brightfield_workbench::PaneKey;
+use meridian_egui::{ModalChrome, ModalLayer};
 
 use crate::app::{ChartDoc, CHART};
 use crate::design::Mode;
 use crate::pipeline::Composed;
 use crate::protocol::OUTLINE;
 use crate::shelf::{
-    BandDrawn, Binding, CardDrawn, ChannelSettings, ListReport, ListTab, RowEdit, ShelfBand,
-    ShelfChannels,
+    draw_layer_strip, BandDrawn, Binding, CardDrawn, ChannelSettings, LayerStripDrawn, ListColumn,
+    ListReport, ListTab, RowEdit, ShelfBand, ShelfChannels, ShelfLayer, LAYER_STRIP_HEIGHT,
+};
+use crate::shelf_edit::shelf_layers;
+
+use super::{
+    chrome, is_bare_tab, node_move, shelf_entry_key, AssetId, ChartView, MeridianApp, Severity,
+    Toast,
 };
 
-use super::{is_bare_tab, node_move, shelf_entry_key, ChartView, MeridianApp};
+/// One table offered in the shelf's Add layer sheet.
+#[derive(Debug, Clone)]
+pub(super) struct AddLayerChoice {
+    pub(super) id: AssetId,
+    pub(super) label: String,
+    pub(super) detail: String,
+}
+
+/// The sheet opened by `+ Add layer` on the shelf: pick a table from the
+/// Protocol to layer marks onto the chart.
+#[derive(Debug)]
+pub(super) struct AddLayerSheet {
+    pub(super) choices: Vec<AddLayerChoice>,
+    pub(super) selected: usize,
+    pub(super) rows: Vec<egui::Rect>,
+}
 
 /// Whether the shelf takes `event` out of the frame's input when it holds the
 /// keys: a bare key press, and the text a keystroke makes. With the query or a
@@ -60,16 +82,19 @@ pub(super) struct ShelfHold {
     /// cleared with the frame's other records and written by
     /// [`carve_shelf_band`].
     pub(super) drawn: Option<BandDrawn>,
+    /// Index of the editable layer in [`shelf_layers`] currently targeted by
+    /// the shelf band. Reset to `0` on document swap and clamped when layers
+    /// are removed.
+    pub(super) active_layer: usize,
+    /// Whether `+ Add layer` is available on the shelf this frame, derived from
+    /// [`MeridianApp::can_add_layer`] at the head of each frame.
+    pub(super) can_add_layer: bool,
+    /// What the shelf's layer strip drew on the last frame, when drawn.
+    pub(super) layer_strip: Option<LayerStripDrawn>,
     /// Whether the window draws the band at all. A capture clears it: the band
     /// is authoring chrome, and a picture of the dashboard derives from the spec
     /// alone.
     pub(super) enabled: bool,
-    /// The column and channel of the Outline chip the pointer is on, while the
-    /// hero is drawn with it as a preview. The preview is the chart document's
-    /// one record; this says it is the chip's, so the band's list does not
-    /// back out of it as its own and the chip's does not back out of the
-    /// list's.
-    chip_preview: Option<(ShelfChannel, String)>,
     /// The card the list was drawn as on the last frame, with the navigator rail
     /// shut. `None` on a frame that drew the list in the Outline, or had no list
     /// open: cleared with the frame's other records and written by
@@ -80,7 +105,7 @@ pub(super) struct ShelfHold {
     /// the model's and the carving is not handed the model.
     pub(super) list_state: Option<crate::app::ShelfListState>,
     /// Whether the shelf list was opened on this frame from outside the card
-    /// (for instance, by clicking an Inspector Encoding row), so a floating
+    /// (for instance, by clicking a chart's axis title), so a floating
     /// card drawn at the end of the same frame does not mistake that click for
     /// an outside-click dismiss. Cleared at the head of every frame.
     pub(super) opened_this_frame: bool,
@@ -111,19 +136,48 @@ impl ShelfHold {
 /// window whose shelf is switched off: both hand `body` back whole.
 pub(super) fn carve_shelf_band(
     ui: &mut egui::Ui,
-    body: egui::Rect,
+    mut body: egui::Rect,
     charts: &mut ChartView,
     table: &[brightfield_engine::ColumnProfile],
     title: &str,
     mode: Mode,
 ) -> egui::Rect {
     charts.shelf.drawn = None;
+    charts.shelf.layer_strip = None;
     if !charts.shelf.enabled {
         return body;
     }
-    let Some(channels) = hero_shelf_channels(&charts.doc) else {
+    let layers = hero_shelf_layers(&charts.doc);
+    if layers.is_empty() {
+        return body;
+    }
+    let active_layer = charts.shelf.active_layer.min(layers.len() - 1);
+    charts.shelf.active_layer = active_layer;
+    let Some(channels) = hero_shelf_channels_for_layer(&charts.doc, active_layer) else {
         return body;
     };
+    if layers.len() > 1 || charts.shelf.can_add_layer {
+        let strip_h = LAYER_STRIP_HEIGHT.min(body.height());
+        let strip_rect = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), strip_h));
+        let mut strip_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(strip_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let strip = draw_layer_strip(
+            &mut strip_ui,
+            &layers,
+            active_layer,
+            charts.shelf.can_add_layer,
+            mode,
+        );
+        if strip.clicked_layer.is_some() || strip.remove_layer.is_some() || strip.add_layer_clicked
+        {
+            ui.ctx().request_repaint();
+        }
+        charts.shelf.layer_strip = Some(strip);
+        body = egui::Rect::from_min_max(egui::pos2(body.left(), body.top() + strip_h), body.max);
+    }
     let height = BAND_HEIGHT.min(body.height());
     let band_rect = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), height));
     let mut child = ui.new_child(
@@ -138,7 +192,12 @@ pub(super) fn carve_shelf_band(
     band.set_channels(channels.clone());
     // A cell marks what is set on its channel: the dot, and a scale that is not
     // linear. A hero with no spec to read from has nothing set to mark.
-    let settings = hero_axis_settings(&charts.doc, &channels, table).unwrap_or_default();
+    let layer_profiles = layers
+        .get(active_layer)
+        .and_then(|l| l.table.as_deref())
+        .and_then(|name| charts.doc.layer_profiles.get(&name.to_lowercase()))
+        .map_or(table, Vec::as_slice);
+    let settings = hero_axis_settings(&charts.doc, &channels, layer_profiles).unwrap_or_default();
     charts.doc.axis_row_values = crate::app::AxisRowValues::from_settings(&settings);
     band.set_settings(settings);
     // The cell says *preview* while the chart document draws a column it has
@@ -176,23 +235,47 @@ pub(super) fn carve_shelf_band(
 pub(crate) const HERO_PLOT: usize = 0;
 
 pub(crate) fn hero_shelf_channels(doc: &ChartDoc) -> Option<ShelfChannels> {
-    page_shelf_channels(doc.live_dashboard()?, &doc.composed)
+    hero_shelf_channels_for_layer(doc, 0)
 }
 
-/// [`hero_shelf_channels`], read from the page `live` and `composed` draw: the
-/// page drawn, or the kept page a shelf preview replaced.
-fn page_shelf_channels(
+pub(super) fn hero_shelf_channels_for_layer(doc: &ChartDoc, layer: usize) -> Option<ShelfChannels> {
+    page_shelf_channels_for_layer(doc.live_dashboard()?, &doc.composed, layer)
+}
+
+/// The editable layers of the hero plot, or empty when the hero has no
+/// editable live plot (e.g. a plot from a named chart or a still chart).
+pub(super) fn hero_shelf_layers(doc: &ChartDoc) -> Vec<ShelfLayer> {
+    let Some(live) = doc.live_dashboard() else {
+        return Vec::new();
+    };
+    let Some(path) = doc.composed.plots.get(HERO_PLOT).map(|p| &p.path) else {
+        return Vec::new();
+    };
+    if live.is_named_chart_path(path) {
+        return Vec::new();
+    }
+    let Some(plot) = brightfield_spec::edit::plot_at_path(live.spec(), path) else {
+        return Vec::new();
+    };
+    shelf_layers(plot)
+}
+
+/// [`hero_shelf_channels_for_layer`], read from the page `live` and `composed`
+/// draw: the page drawn, or the kept page a shelf preview replaced.
+fn page_shelf_channels_for_layer(
     live: &crate::pipeline::LiveDashboard,
     composed: &Composed,
+    layer: usize,
 ) -> Option<ShelfChannels> {
     let path = &composed.plots.get(HERO_PLOT)?.path;
-    // A dashboard that names charts takes no edits, so it offers no shelf.
-    if live.names_charts() {
+    // A plot that comes from a named chart takes no edits here, so it offers no
+    // shelf; an inline hero beside named charts still does.
+    if live.is_named_chart_path(path) {
         return None;
     }
     let spec = live.spec();
     let plot = brightfield_spec::edit::plot_at_path(spec, path)?;
-    ShelfChannels::of_plot(plot)
+    ShelfChannels::of_plot_layer(plot, layer)
 }
 
 /// What the hero's axes and colour read on their settings lists, from the live
@@ -249,25 +332,81 @@ fn page_axis_settings(
     )
 }
 
-/// Every Mosaic mark judged against the hero plot's current channels, column
-/// types and projection, for the mark cell's list.
-fn hero_offered_marks(
+/// Every Mosaic mark judged against the hero plot's active layer's channels,
+/// column types and projection, for the mark cell's list.
+fn hero_offered_marks_for_layer(
     doc: &ChartDoc,
+    layer: usize,
     table: &[brightfield_engine::ColumnProfile],
 ) -> Option<Vec<crate::shelf::ListMark>> {
-    page_offered_marks(doc.live_dashboard()?, &doc.composed, table)
+    page_offered_marks_for_layer(doc.live_dashboard()?, &doc.composed, layer, table)
 }
 
-/// [`hero_offered_marks`], read from the page `live` and `composed` draw.
-fn page_offered_marks(
+/// [`hero_offered_marks_for_layer`], read from the page `live` and `composed`
+/// draw.
+fn page_offered_marks_for_layer(
     live: &crate::pipeline::LiveDashboard,
     composed: &Composed,
+    layer: usize,
     table: &[brightfield_engine::ColumnProfile],
 ) -> Option<Vec<crate::shelf::ListMark>> {
     let hero = composed.plots.get(HERO_PLOT)?;
     let spec = live.spec();
     let plot = brightfield_spec::edit::plot_at_path(spec, &hero.path)?;
-    Some(crate::shelf::offer_marks(plot, table))
+    Some(crate::shelf::offer_marks_for_layer(plot, layer, table))
+}
+
+/// Profile a single Parquet, CSV, or JSON table file through DuckDB so the
+/// shelf can seed a new layer's initial mark and list its columns with types
+/// and numeric rugs.
+fn profile_layer_file(
+    table_name: &str,
+    path: &std::path::Path,
+) -> Result<Vec<brightfield_engine::ColumnProfile>, String> {
+    let mut spec = brightfield_spec::ast::Spec {
+        meta: None,
+        config: brightfield_spec::ast::Config::default(),
+        data: Default::default(),
+        params: Default::default(),
+        plot_defaults: brightfield_spec::ast::PlotDefaults::default(),
+        root: None,
+    };
+    spec.data.insert(
+        table_name.to_string(),
+        brightfield_spec::ast::DataSource {
+            kind: brightfield_spec::ast::DataSourceKind::File(path.to_string_lossy().into_owned()),
+            extras: Default::default(),
+        },
+    );
+    let analysis = brightfield_spec::analysis::analyse_spec(&spec).map_err(|e| e.to_string())?;
+    let loaded = brightfield_engine::Engine::new()
+        .load_spec(spec, analysis, path.parent())
+        .map_err(|e| e.to_string())?;
+    match loaded.session.profile_source(table_name) {
+        brightfield_engine::ProfileOutcome::Profiled { columns, .. } => Ok(columns),
+        brightfield_engine::ProfileOutcome::Failed(reason) => Err(reason),
+        brightfield_engine::ProfileOutcome::Unsupported => {
+            Err(format!("{table_name} cannot be profiled as a table"))
+        }
+    }
+}
+
+/// Convert a layer table's column profiles into shelf [`ListColumn`] entries,
+/// excluding internal staging lineage metadata columns.
+fn list_columns_from_profiles(profiles: &[brightfield_engine::ColumnProfile]) -> Vec<ListColumn> {
+    profiles
+        .iter()
+        .filter(|p| {
+            !brightfield_ossie::LINEAGE
+                .iter()
+                .any(|lineage| lineage.eq_ignore_ascii_case(&p.name))
+        })
+        .map(|p| ListColumn {
+            name: p.name.clone(),
+            kind: p.type_name.clone(),
+            moments: p.moments.clone(),
+        })
+        .collect()
 }
 
 impl MeridianApp {
@@ -308,25 +447,122 @@ impl MeridianApp {
         true
     }
 
+    /// Whether the shelf can offer `+ Add layer`: an editable live hero plot is
+    /// on the canvas (not the unpicked four-square) and the open Protocol holds
+    /// at least one tabular node not already layered on the plot.
+    pub(super) fn can_add_layer(&self) -> bool {
+        if self.front_door_is_live()
+            || self.model.is_some()
+            || self.tiles.is_some()
+            || self.four_square_shown().is_some()
+        {
+            return false;
+        }
+        if hero_shelf_channels(&self.charts.doc).is_none() {
+            return false;
+        }
+        let has_dir = self.protocol.doc.model.source().is_some()
+            || self.protocol.doc.model.manifest_dir().is_some();
+        if !has_dir {
+            return false;
+        }
+        let existing = self.layered_table_names();
+        self.protocol
+            .doc
+            .model
+            .tables()
+            .iter()
+            .any(|(_, label, _)| !existing.iter().any(|t| t.eq_ignore_ascii_case(label)))
+    }
+
+    /// The table names already layered on the hero plot, mapping the internal
+    /// `opened` / `<table_label>_derived` alias onto the held table's name so
+    /// the held table is recognised as already present.
+    fn layered_table_names(&self) -> Vec<String> {
+        let held_label = self
+            .protocol
+            .doc
+            .model
+            .table()
+            .and_then(|id| self.protocol.doc.model.label_of(id));
+        let mut names = Vec::new();
+        for layer in hero_shelf_layers(&self.charts.doc) {
+            if let Some(table) = layer.table {
+                if let Some(held) = held_label {
+                    if table == crate::data_file::SOURCE
+                        || crate::chart_kinds::is_derived_source_of(&table, held)
+                    {
+                        names.push(held.to_string());
+                        continue;
+                    }
+                }
+                names.push(table);
+            }
+        }
+        names
+    }
+
+    /// The column profiles for the shelf's currently active layer: the held
+    /// table's profiles when the active layer reads the held table (or has no
+    /// named `from:` table), and the cached/lazily-profiled table profiles when
+    /// the active layer reads another table.
+    fn active_layer_profiles(&mut self) -> (Vec<brightfield_engine::ColumnProfile>, bool) {
+        let layers = hero_shelf_layers(&self.charts.doc);
+        let active = self
+            .charts
+            .shelf
+            .active_layer
+            .min(layers.len().saturating_sub(1));
+        let layer_table = layers.get(active).and_then(|l| l.table.as_deref());
+        let held_label = self
+            .protocol
+            .doc
+            .model
+            .table()
+            .and_then(|id| self.protocol.doc.model.label_of(id));
+        let is_held = layer_table.is_none()
+            || held_label.is_some_and(|h| {
+                layer_table.is_some_and(|t| {
+                    t.eq_ignore_ascii_case(h)
+                        || t == crate::data_file::SOURCE
+                        || crate::chart_kinds::is_derived_source_of(t, h)
+                })
+            });
+        if is_held {
+            let held = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
+            return (held.to_vec(), true);
+        }
+        if let Some(table_name) = layer_table.map(str::to_owned) {
+            if let Some(profiles) = self.charts.doc.layer_table_profiles(&table_name) {
+                return (profiles.to_vec(), false);
+            }
+            if let Some(source) = self.protocol.doc.model.source() {
+                if source.name.eq_ignore_ascii_case(&table_name) {
+                    return (source.profiles.clone(), false);
+                }
+            }
+        }
+        let held = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
+        (held.to_vec(), true)
+    }
+
     /// Rebind the shelf to a keep that landed after its page loaded on a
     /// worker. The band and an open list take the channels, settings and marks
     /// of the page kept, which a preview asked for over the keep may have
     /// replaced on screen. The list's cursor goes to the column kept if it
     /// rested on the column held before; one the reader moved stays.
     pub(super) fn rebind_shelf_after_keep(&mut self) {
+        let (table_profiles, _) = self.active_layer_profiles();
+        let layer = self.charts.shelf.active_layer;
         let Some((live, composed)) = self.charts.doc.shelf_kept_page() else {
             return;
         };
-        let Some(channels) = page_shelf_channels(live, composed) else {
+        let Some(channels) = page_shelf_channels_for_layer(live, composed, layer) else {
             return;
         };
-        let (settings, marks) = {
-            let table = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-            (
-                page_axis_settings(&self.charts.doc, live, composed, &channels, table),
-                page_offered_marks(live, composed, table),
-            )
-        };
+        let settings =
+            page_axis_settings(&self.charts.doc, live, composed, &channels, &table_profiles);
+        let marks = page_offered_marks_for_layer(live, composed, layer, &table_profiles);
         if let Some(band) = self.charts.shelf.band.as_mut() {
             band.set_channels(channels.clone());
         }
@@ -342,17 +578,20 @@ impl MeridianApp {
     pub(super) fn rebind_shelf(&mut self) {
         // This rebinds to any keep that landed too, so the next frame need not.
         self.charts.doc.take_shelf_keep_landed();
-        if let Some(channels) = hero_shelf_channels(&self.charts.doc) {
+        let layers = hero_shelf_layers(&self.charts.doc);
+        if !layers.is_empty() {
+            self.charts.shelf.active_layer = self.charts.shelf.active_layer.min(layers.len() - 1);
+        } else {
+            self.charts.shelf.active_layer = 0;
+        }
+        let layer = self.charts.shelf.active_layer;
+        let (table_profiles, _) = self.active_layer_profiles();
+        if let Some(channels) = hero_shelf_channels_for_layer(&self.charts.doc, layer) {
             if let Some(band) = self.charts.shelf.band.as_mut() {
                 band.set_channels(channels.clone());
             }
-            let (settings, marks) = {
-                let table = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-                (
-                    hero_axis_settings(&self.charts.doc, &channels, table),
-                    hero_offered_marks(&self.charts.doc, table),
-                )
-            };
+            let settings = hero_axis_settings(&self.charts.doc, &channels, &table_profiles);
+            let marks = hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
             if let Some(settings) = settings {
                 self.protocol.doc.model.set_column_list_settings(settings);
             }
@@ -397,6 +636,21 @@ impl MeridianApp {
     /// [`Self::shelf_apply`].
     pub(super) fn shelf_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         let last = self.charts.shelf.drawn.take();
+        let strip = self.charts.shelf.layer_strip.take();
+        if let Some(strip) = strip {
+            if strip.add_layer_clicked {
+                self.open_add_layer_sheet(ctx);
+                return;
+            }
+            if let Some(index) = strip.remove_layer {
+                self.remove_shelf_layer(ctx, index);
+                return;
+            }
+            if let Some(index) = strip.clicked_layer {
+                self.select_shelf_layer(index);
+                ctx.request_repaint();
+            }
+        }
         // A click on a cell opened it on the band, which is the same way in as
         // the key: the pane is focused, the band holds the keys, the list opens.
         if last.as_ref().is_some_and(|d| d.clicked.is_some()) {
@@ -584,7 +838,8 @@ impl MeridianApp {
                 let open = self.protocol.doc.model.column_list().map(|l| l.channel());
                 if open != Some(channel) {
                     self.charts.doc.drop_shelf_preview();
-                    if let Some(channels) = hero_shelf_channels(&self.charts.doc) {
+                    let layer = self.charts.shelf.active_layer;
+                    if let Some(channels) = hero_shelf_channels_for_layer(&self.charts.doc, layer) {
                         if let Some(band) = self.charts.shelf.band.as_mut() {
                             band.set_channels(channels);
                         }
@@ -597,19 +852,31 @@ impl MeridianApp {
                         .expect("band checked above")
                         .channels()
                         .clone();
-                    self.protocol.doc.model.open_column_list(
-                        &self.charts.shelf.tile,
-                        channel,
-                        channels.clone(),
-                    );
-                    let (settings, marks) = {
-                        let table =
-                            node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-                        (
-                            hero_axis_settings(&self.charts.doc, &channels, table),
-                            hero_offered_marks(&self.charts.doc, table),
-                        )
-                    };
+                    let (table_profiles, is_held) = self.active_layer_profiles();
+                    if is_held {
+                        self.protocol.doc.model.open_column_list(
+                            &self.charts.shelf.tile,
+                            channel,
+                            channels.clone(),
+                        );
+                    } else {
+                        let list_cols = list_columns_from_profiles(&table_profiles);
+                        let layers = hero_shelf_layers(&self.charts.doc);
+                        let heading = layers
+                            .get(layer)
+                            .and_then(|l| l.table.as_deref())
+                            .unwrap_or(&self.charts.shelf.tile)
+                            .to_string();
+                        self.protocol.doc.model.open_column_list_with_columns(
+                            &heading,
+                            channel,
+                            channels.clone(),
+                            list_cols,
+                        );
+                    }
+                    let settings = hero_axis_settings(&self.charts.doc, &channels, &table_profiles);
+                    let marks =
+                        hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
                     if let Some(settings) = settings {
                         self.protocol.doc.model.set_column_list_settings(settings);
                     }
@@ -649,11 +916,14 @@ impl MeridianApp {
     ///   last is the one drawn; the field emptied, refused or dropped by `Esc`
     ///   backs the preview out, and `Enter` keeps the value as a step is kept.
     fn shelf_apply(&mut self, reports: Vec<ListReport>) {
+        if self.charts.shelf.band.is_none() {
+            return;
+        }
+        let layer = self.charts.shelf.active_layer;
+        let (table, _) = self.active_layer_profiles();
         let Some(band) = self.charts.shelf.band.as_mut() else {
             return;
         };
-        let table: &[brightfield_engine::ColumnProfile] =
-            node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
         let mut moved: Option<(ShelfChannel, String)> = None;
         // Whether the batch leaves the list closed — the last report that
         // decides it wins. Closed once the batch is read, because the profile
@@ -681,12 +951,14 @@ impl MeridianApp {
                             if let Some(kind) =
                                 brightfield_spec::vocab::MarkKind::from_wire(&column)
                             {
-                                self.charts.doc.keep_shelf_mark(HERO_PLOT, kind);
+                                self.charts
+                                    .doc
+                                    .keep_shelf_mark_layer(HERO_PLOT, layer, kind);
                             }
                         } else {
-                            self.charts
-                                .doc
-                                .keep_shelf_column(HERO_PLOT, channel, &column, table);
+                            self.charts.doc.keep_shelf_column_layer(
+                                HERO_PLOT, layer, channel, &column, &table,
+                            );
                         }
                     }
                     band.leave();
@@ -752,12 +1024,14 @@ impl MeridianApp {
         if let Some((channel, column)) = moved {
             if channel == ShelfChannel::Mark {
                 if let Some(kind) = brightfield_spec::vocab::MarkKind::from_wire(&column) {
-                    self.charts.doc.preview_shelf_mark(HERO_PLOT, kind);
+                    self.charts
+                        .doc
+                        .preview_shelf_mark_layer(HERO_PLOT, layer, kind);
                 }
             } else {
                 self.charts
                     .doc
-                    .preview_shelf_column(HERO_PLOT, channel, &column, table);
+                    .preview_shelf_column_layer(HERO_PLOT, layer, channel, &column, &table);
             }
         }
         if undo {
@@ -777,9 +1051,13 @@ impl MeridianApp {
         if let Some(band) = self.charts.shelf.band.as_mut() {
             band.leave();
         }
-        // A column the list drew and nobody kept goes with the list. A column
-        // an Outline chip is drawing is the chip's, and goes with the pointer.
-        if !self.chip_preview_is_up() {
+        // A column the list drew and nobody kept goes with the list, unless
+        // a benchmark installed it and is waiting for its worker to settle.
+        #[cfg(feature = "bench-hooks")]
+        let pinned_by_bench = self.charts.doc.bench_preview_pinned();
+        #[cfg(not(feature = "bench-hooks"))]
+        let pinned_by_bench = false;
+        if !pinned_by_bench {
             self.charts.doc.drop_shelf_preview();
         }
         if self.charts.shelf.holds {
@@ -886,19 +1164,8 @@ impl MeridianApp {
         }
     }
 
-    /// Whether the chart document's preview is the one an Outline chip put up.
-    fn chip_preview_is_up(&self) -> bool {
-        match (
-            &self.charts.shelf.chip_preview,
-            self.charts.doc.shelf_preview_asked(),
-        ) {
-            (Some((channel, column)), Some((up, shown))) => *channel == up && column == shown,
-            _ => false,
-        }
-    }
-
-    /// **Keep a column put on a channel from the Outline** — by `z` and the
-    /// channel, by a chip on its row, or by the palette — on the hero, as the
+    /// **Keep a column put on a channel from the Outline**, by `z` and the
+    /// channel or by the palette, on the hero, as the
     /// band's list keeps one: [`ChartDoc::keep_shelf_column`] on the hero's
     /// plot, which draws it, joins its edits to the edits Save writes and marks
     /// the window unsaved. One route for the list's keep and this one, so the
@@ -917,53 +1184,9 @@ impl MeridianApp {
         }
         let table: &[brightfield_engine::ColumnProfile] =
             node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-        self.charts.shelf.chip_preview = None;
         self.charts
             .doc
             .keep_shelf_column(HERO_PLOT, channel, &column, table);
-    }
-
-    /// **Draw the hero with the column of the Outline chip the pointer is on**,
-    /// on the chip's channel, as a preview: [`ChartDoc::preview_shelf_column`],
-    /// the route the band's list previews by, so the band's cell for that
-    /// channel says *preview* and names the column, and Save's edits are left
-    /// as they were. The pointer leaving the chip backs out of it
-    /// ([`ChartDoc::drop_shelf_preview`]) and the kept chart is drawn again.
-    pub(super) fn outline_chip_preview(&mut self, graph_on_canvas: bool) {
-        let on = self
-            .protocol
-            .doc
-            .outline_chips
-            .iter()
-            .find(|c| c.hovered)
-            .map(|c| (c.channel, c.column.clone()))
-            .filter(|_| !graph_on_canvas && self.charts.shelf.drawn.is_some());
-        match on {
-            Some((channel, column)) => {
-                if self.charts.shelf.chip_preview.as_ref() == Some(&(channel, column.clone())) {
-                    return;
-                }
-                let table: &[brightfield_engine::ColumnProfile] =
-                    node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-                self.charts
-                    .doc
-                    .preview_shelf_column(HERO_PLOT, channel, &column, table);
-                self.charts.shelf.chip_preview = Some((channel, column));
-            }
-            None => {
-                if self.chip_preview_is_up() {
-                    self.charts.doc.drop_shelf_preview();
-                }
-                self.charts.shelf.chip_preview = None;
-            }
-        }
-    }
-
-    /// The column verbs the Outline drew on the last frame — the chips on the
-    /// column row under the pointer, and which the pointer was on.
-    #[must_use]
-    pub fn outline_chips(&self) -> &[crate::protocol::OutlineChipDrawn] {
-        &self.protocol.doc.outline_chips
     }
 
     /// The band under the hero's header, as the last frame drew it. `None` on a
@@ -972,6 +1195,275 @@ impl MeridianApp {
     #[must_use]
     pub fn shelf_drawn(&self) -> Option<&BandDrawn> {
         self.charts.shelf.drawn.as_ref()
+    }
+
+    /// The shelf's layer strip as the last frame drew it, when drawn.
+    #[must_use]
+    pub fn shelf_layer_strip_drawn(&self) -> Option<&LayerStripDrawn> {
+        self.charts.shelf.layer_strip.as_ref()
+    }
+
+    /// The editable layers on the hero plot, as `(table, mark_kind)` pairs.
+    #[must_use]
+    pub fn shelf_layers(&self) -> Vec<(Option<String>, String)> {
+        hero_shelf_layers(&self.charts.doc)
+            .into_iter()
+            .map(|l| (l.table, l.kind.wire_name().to_string()))
+            .collect()
+    }
+
+    /// The active layer index currently selected on the shelf.
+    #[must_use]
+    pub const fn shelf_active_layer(&self) -> usize {
+        self.charts.shelf.active_layer
+    }
+
+    /// Switch the shelf to edit `layer` (clamped to the hero plot's layers),
+    /// dropping any standing preview and closing an open column list.
+    pub fn select_shelf_layer(&mut self, layer: usize) {
+        let layers = hero_shelf_layers(&self.charts.doc);
+        if layers.is_empty() {
+            self.charts.shelf.active_layer = 0;
+            return;
+        }
+        let target = layer.min(layers.len() - 1);
+        if self.charts.shelf.active_layer != target {
+            self.charts.shelf.active_layer = target;
+            self.charts.doc.drop_shelf_preview();
+            if let Some(band) = self.charts.shelf.band.as_mut() {
+                band.leave();
+            }
+            self.protocol.doc.model.close_column_list();
+            self.rebind_shelf();
+        }
+    }
+
+    /// Open the shelf's Add layer table picker modal when `+ Add layer` is
+    /// available.
+    pub fn open_add_layer_sheet(&mut self, ctx: &egui::Context) -> bool {
+        if !self.can_add_layer() {
+            return false;
+        }
+        let existing_tables = self.layered_table_names();
+        let model = &self.protocol.doc.model;
+        let held_table = model.table();
+        let mut choices = Vec::new();
+        for (id, label, _) in model.tables() {
+            if existing_tables
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(&label))
+            {
+                continue;
+            }
+            let is_held = held_table == Some(&id);
+            let mut parts = Vec::new();
+            if let Some(rows) = model.node_row_count(&id) {
+                parts.push(format!("{rows} rows"));
+            } else if !is_held && !model.node_has_run(&id) {
+                parts.push("not run yet".to_string());
+            }
+            choices.push(AddLayerChoice {
+                id,
+                label,
+                detail: parts.join(" \u{b7} "),
+            });
+        }
+        if choices.is_empty() {
+            return false;
+        }
+        self.shelf_release();
+        self.overlay = Some(super::Overlay::AddLayer(AddLayerSheet {
+            choices,
+            selected: 0,
+            rows: Vec::new(),
+        }));
+        ctx.request_repaint();
+        true
+    }
+
+    /// The table labels offered in the Add layer sheet while it is open.
+    #[must_use]
+    pub fn add_layer_choices(&self) -> Option<Vec<String>> {
+        match &self.overlay {
+            Some(super::Overlay::AddLayer(sheet)) => Some(
+                sheet
+                    .choices
+                    .iter()
+                    .map(|c| {
+                        if c.detail.is_empty() {
+                            c.label.clone()
+                        } else {
+                            format!("{} \u{b7} {}", c.label, c.detail)
+                        }
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Draw the Add layer table picker modal. Returns `(closes, chosen_table)`.
+    pub(super) fn add_layer_ui(
+        &self,
+        ctx: &egui::Context,
+        sheet: &mut AddLayerSheet,
+    ) -> (bool, Option<AssetId>) {
+        let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let (down, up) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::J),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::K),
+            )
+        });
+        let last = sheet.choices.len().saturating_sub(1);
+        if down {
+            sheet.selected = (sheet.selected + 1).min(last);
+        }
+        if up {
+            sheet.selected = sheet.selected.saturating_sub(1);
+        }
+        let chrome = ModalChrome::new()
+            .title("Add layer")
+            .enter_hint("add")
+            .esc_hint("cancel");
+        let shown = ModalLayer::show(ctx, "bf-overlay-add-layer", &chrome, |ui| {
+            add_layer_body(ui, sheet)
+        });
+        if enter || shown.inner {
+            let chosen = sheet.choices.get(sheet.selected).map(|c| c.id.clone());
+            (true, chosen)
+        } else {
+            (shown.dismissed, None)
+        }
+    }
+
+    /// **Add a mark layer reading `table` to the hero plot on the canvas.**
+    ///
+    /// Resolves `table`'s rows from the held table, the Protocol's opening
+    /// source, or the Protocol's last run (`rows_of_other_tables`), profiles
+    /// its columns, appends the mark layer, selects it on the shelf, and
+    /// returns whether the layer was added.
+    pub fn add_layer_from_table(&mut self, ctx: &egui::Context, table: &AssetId) -> bool {
+        if !self.can_add_layer() {
+            return false;
+        }
+        let model = &self.protocol.doc.model;
+        let Some(label) = model
+            .tabular_label_of(table)
+            .or_else(|| model.label_of(table))
+            .map(str::to_owned)
+        else {
+            return false;
+        };
+        if self
+            .layered_table_names()
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(&label))
+        {
+            return false;
+        }
+        let resolved: Result<(std::path::PathBuf, Vec<brightfield_engine::ColumnProfile>), String> =
+            if model.table() == Some(table) {
+                self.held_rows()
+                    .ok_or_else(|| format!("the rows of {label} are not held"))
+            } else if self.moved.is_some()
+                && model
+                    .source()
+                    .is_some_and(|s| s.name.eq_ignore_ascii_case(&label))
+            {
+                let source = model.source().expect("checked above");
+                let file =
+                    std::path::absolute(&source.data).unwrap_or_else(|_| source.data.clone());
+                Ok((file, source.profiles.clone()))
+            } else {
+                let dir = model
+                    .source()
+                    .map(|s| s.dir.clone())
+                    .or_else(|| model.manifest_dir().map(std::path::Path::to_path_buf));
+                match dir {
+                    Some(dir) => {
+                        match self.rows_of_other_tables(&dir, std::slice::from_ref(&label)) {
+                            Ok(rows) => match rows.into_iter().next() {
+                                Some((_, path)) => profile_layer_file(&label, &path)
+                                    .map(|profiles| (path, profiles)),
+                                None => Err(format!(
+                                    "no run of the Protocol has made {label} yet: run it first"
+                                )),
+                            },
+                            Err(e)
+                                if label.eq_ignore_ascii_case(crate::boundaries::COUNTRIES)
+                                    && crate::boundaries::has_bundled_countries(&dir) =>
+                            {
+                                match crate::boundaries::bundled_backdrop_copy() {
+                                    Some(path) => profile_layer_file(&label, &path)
+                                        .map(|profiles| (path, profiles)),
+                                    None => Err(e),
+                                }
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    None => Err("the Protocol has no folder to read tables from".to_string()),
+                }
+            };
+        let (data_path, profiles) = match resolved {
+            Ok(pair) => pair,
+            Err(why) => {
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    format!("Could not add layer from {label}: {why}"),
+                ));
+                ctx.request_repaint();
+                return false;
+            }
+        };
+        match self
+            .charts
+            .doc
+            .add_shelf_layer(HERO_PLOT, &label, &data_path, &profiles)
+        {
+            Ok(new_layer) => {
+                self.charts.shelf.active_layer = new_layer;
+                if let Some(band) = self.charts.shelf.band.as_mut() {
+                    band.leave();
+                }
+                self.protocol.doc.model.close_column_list();
+                self.rebind_shelf();
+                ctx.request_repaint();
+                true
+            }
+            Err(why) => {
+                self.toasts.push(Toast::new(
+                    Severity::Error,
+                    format!("Could not add layer from {label}: {why}"),
+                ));
+                ctx.request_repaint();
+                false
+            }
+        }
+    }
+
+    /// **Remove `layer` from the hero plot on the canvas** when more than one
+    /// editable layer exists. Returns whether the layer was removed.
+    pub fn remove_shelf_layer(&mut self, ctx: &egui::Context, layer: usize) -> bool {
+        if !self.charts.doc.remove_shelf_layer(HERO_PLOT, layer) {
+            return false;
+        }
+        let remaining = hero_shelf_layers(&self.charts.doc).len();
+        self.charts.shelf.active_layer = self
+            .charts
+            .shelf
+            .active_layer
+            .min(remaining.saturating_sub(1));
+        if let Some(band) = self.charts.shelf.band.as_mut() {
+            band.leave();
+        }
+        self.protocol.doc.model.close_column_list();
+        self.rebind_shelf();
+        ctx.request_repaint();
+        true
     }
 
     /// The shelf band's state, once a frame has drawn it.
@@ -1010,6 +1502,49 @@ impl MeridianApp {
         if !drawn {
             self.shelf_release();
             self.charts.shelf.drawn = None;
+            self.charts.shelf.layer_strip = None;
         }
     }
+}
+
+/// Draw the Add layer modal body: instructions, a bounded scrollable list of
+/// Protocol tables, and the confirm button. Double-clicking a row or clicking
+/// Add layer confirms immediately.
+fn add_layer_body(ui: &mut egui::Ui, sheet: &mut AddLayerSheet) -> bool {
+    use meridian_egui::MeridianUi as _;
+    let gap = ui.tokens().section_gap;
+    let sem = meridian_design::semantic(ui.visuals().dark_mode);
+    ui.label(
+        egui::RichText::new("Pick a table from this Protocol to layer marks onto this chart.")
+            .color(chrome::colour(sem.text.secondary)),
+    );
+    ui.add_space(gap);
+    sheet.rows.clear();
+    let mut confirmed = false;
+    egui::ScrollArea::vertical()
+        .id_salt("bf-add-layer-tables")
+        .max_height(260.0)
+        .show(ui, |ui| {
+            for (at, choice) in sheet.choices.iter().enumerate() {
+                let text = if choice.detail.is_empty() {
+                    choice.label.clone()
+                } else {
+                    format!("{} \u{b7} {}", choice.label, choice.detail)
+                };
+                let row = chrome::selectable_row(ui, sheet.selected == at, &text);
+                sheet.rows.push(row.rect);
+                if row.clicked() {
+                    sheet.selected = at;
+                }
+                if row.double_clicked() {
+                    sheet.selected = at;
+                    confirmed = true;
+                }
+            }
+        });
+    ui.add_space(gap);
+    if ui.button("Add layer").clicked() {
+        confirmed = true;
+    }
+    confirmed
 }

@@ -278,3 +278,430 @@ fn without_a_bundle_no_column_carries_a_claim() {
     // The type name still arrives — the semantic pass is additive.
     assert_eq!(column(&cols, "email").type_name, "VARCHAR");
 }
+
+/// Repeated cold opens of the same multi-vector airports CSV produce identical
+/// semantic labels per column (both materialised and view-backed), stay within
+/// `SCANS_PER_SOURCE`, and do not misclassify airport or facility names as
+/// street addresses.
+#[test]
+#[ignore = "needs a FineType bundle: set BRIGHTFIELD_FINETYPE_BUNDLE"]
+fn repeated_cold_opens_of_an_airports_csv_produce_identical_semantic_labels() {
+    let Some(dir) = bundle() else {
+        panic!("BRIGHTFIELD_FINETYPE_BUNDLE is not set");
+    };
+
+    struct AirportSeed {
+        name: &'static str,
+        city: &'static str,
+        country: &'static str,
+        iata: &'static str,
+        icao: &'static str,
+        lat: f64,
+        lon: f64,
+        alt: i32,
+        utc: &'static str,
+        dst: &'static str,
+        tz: &'static str,
+    }
+
+    // 8,000 rows spans multiple DuckDB vectors (2,048 rows/vector) so a
+    // parallel scan exercises multi-threaded partitioning and state combines.
+    const BASES: &[AirportSeed] = &[
+        AirportSeed {
+            name: "Goroka Airport",
+            city: "Goroka",
+            country: "Papua New Guinea",
+            iata: "GKA",
+            icao: "AYGA",
+            lat: -6.0817,
+            lon: 145.3920,
+            alt: 5282,
+            utc: "10",
+            dst: "U",
+            tz: "Pacific/Port_Moresby",
+        },
+        AirportSeed {
+            name: "Madang Airport",
+            city: "Madang",
+            country: "Papua New Guinea",
+            iata: "MAG",
+            icao: "AYMD",
+            lat: -5.2071,
+            lon: 145.7890,
+            alt: 20,
+            utc: "10",
+            dst: "U",
+            tz: "Pacific/Port_Moresby",
+        },
+        AirportSeed {
+            name: "Mount Hagen Kagamuga Airport",
+            city: "Mount Hagen",
+            country: "Papua New Guinea",
+            iata: "HGU",
+            icao: "AYMH",
+            lat: -5.8268,
+            lon: 144.2960,
+            alt: 5388,
+            utc: "10",
+            dst: "U",
+            tz: "Pacific/Port_Moresby",
+        },
+        AirportSeed {
+            name: "Port Moresby Jacksons International Airport",
+            city: "Port Moresby",
+            country: "Papua New Guinea",
+            iata: "POM",
+            icao: "AYPY",
+            lat: -9.4434,
+            lon: 147.2200,
+            alt: 146,
+            utc: "10",
+            dst: "U",
+            tz: "Pacific/Port_Moresby",
+        },
+        AirportSeed {
+            name: "Keflavik International Airport",
+            city: "Keflavik",
+            country: "Iceland",
+            iata: "KEF",
+            icao: "BIKF",
+            lat: 63.9850,
+            lon: -22.6056,
+            alt: 171,
+            utc: "0",
+            dst: "N",
+            tz: "Atlantic/Reykjavik",
+        },
+        AirportSeed {
+            name: "Akureyri Airport",
+            city: "Akureyri",
+            country: "Iceland",
+            iata: "AEY",
+            icao: "BIAR",
+            lat: 65.6600,
+            lon: -18.0727,
+            alt: 6,
+            utc: "0",
+            dst: "N",
+            tz: "Atlantic/Reykjavik",
+        },
+        AirportSeed {
+            name: "Reykjavik Airport",
+            city: "Reykjavik",
+            country: "Iceland",
+            iata: "RKV",
+            icao: "BIRK",
+            lat: 64.1300,
+            lon: -21.9406,
+            alt: 48,
+            utc: "0",
+            dst: "N",
+            tz: "Atlantic/Reykjavik",
+        },
+        AirportSeed {
+            name: "Sydney Kingsford Smith International Airport",
+            city: "Sydney",
+            country: "Australia",
+            iata: "SYD",
+            icao: "YSSY",
+            lat: -33.9461,
+            lon: 151.1772,
+            alt: 21,
+            utc: "10",
+            dst: "O",
+            tz: "Australia/Sydney",
+        },
+        AirportSeed {
+            name: "Melbourne Tullamarine Airport",
+            city: "Melbourne",
+            country: "Australia",
+            iata: "MEL",
+            icao: "YMML",
+            lat: -37.6733,
+            lon: 144.8433,
+            alt: 434,
+            utc: "10",
+            dst: "O",
+            tz: "Australia/Melbourne",
+        },
+        AirportSeed {
+            name: "Brisbane International Airport",
+            city: "Brisbane",
+            country: "Australia",
+            iata: "BNE",
+            icao: "YBBN",
+            lat: -27.3842,
+            lon: 153.1175,
+            alt: 13,
+            utc: "10",
+            dst: "N",
+            tz: "Australia/Brisbane",
+        },
+        AirportSeed {
+            name: "London Heathrow Airport",
+            city: "London",
+            country: "United Kingdom",
+            iata: "LHR",
+            icao: "EGLL",
+            lat: 51.4706,
+            lon: -0.4619,
+            alt: 83,
+            utc: "0",
+            dst: "E",
+            tz: "Europe/London",
+        },
+        AirportSeed {
+            name: "Edinburgh Airport",
+            city: "Edinburgh",
+            country: "United Kingdom",
+            iata: "EDI",
+            icao: "EGPH",
+            lat: 55.9500,
+            lon: -3.3725,
+            alt: 135,
+            utc: "0",
+            dst: "E",
+            tz: "Europe/London",
+        },
+        AirportSeed {
+            name: "Ottawa Macdonald-Cartier International Airport",
+            city: "Ottawa",
+            country: "Canada",
+            iata: "YOW",
+            icao: "CYOW",
+            lat: 45.3225,
+            lon: -75.6692,
+            alt: 374,
+            utc: "-5",
+            dst: "A",
+            tz: "America/Toronto",
+        },
+        AirportSeed {
+            name: "Toronto Pearson International Airport",
+            city: "Toronto",
+            country: "Canada",
+            iata: "YYZ",
+            icao: "CYYZ",
+            lat: 43.6772,
+            lon: -79.6306,
+            alt: 569,
+            utc: "-5",
+            dst: "A",
+            tz: "America/Toronto",
+        },
+        AirportSeed {
+            name: "Vancouver International Airport",
+            city: "Vancouver",
+            country: "Canada",
+            iata: "YVR",
+            icao: "CYVR",
+            lat: 49.1939,
+            lon: -123.1844,
+            alt: 14,
+            utc: "-8",
+            dst: "A",
+            tz: "America/Vancouver",
+        },
+        AirportSeed {
+            name: "Halifax Stanfield International Airport",
+            city: "Halifax",
+            country: "Canada",
+            iata: "YHZ",
+            icao: "CYHZ",
+            lat: 44.8808,
+            lon: -63.5086,
+            alt: 477,
+            utc: "-4",
+            dst: "A",
+            tz: "America/Halifax",
+        },
+        AirportSeed {
+            name: "Tokyo Haneda International Airport",
+            city: "Tokyo",
+            country: "Japan",
+            iata: "HND",
+            icao: "RJTT",
+            lat: 35.5523,
+            lon: 139.7797,
+            alt: 35,
+            utc: "9",
+            dst: "U",
+            tz: "Asia/Tokyo",
+        },
+        AirportSeed {
+            name: "Singapore Changi International Airport",
+            city: "Singapore",
+            country: "Singapore",
+            iata: "SIN",
+            icao: "WSSS",
+            lat: 1.3502,
+            lon: 103.9944,
+            alt: 22,
+            utc: "8",
+            dst: "N",
+            tz: "Asia/Singapore",
+        },
+        AirportSeed {
+            name: "Frankfurt am Main Airport",
+            city: "Frankfurt",
+            country: "Germany",
+            iata: "FRA",
+            icao: "EDDF",
+            lat: 50.0333,
+            lon: 8.5706,
+            alt: 364,
+            utc: "1",
+            dst: "E",
+            tz: "Europe/Berlin",
+        },
+        AirportSeed {
+            name: "Zurich Kloten Airport",
+            city: "Zurich",
+            country: "Switzerland",
+            iata: "ZRH",
+            icao: "LSZH",
+            lat: 47.4647,
+            lon: 8.5492,
+            alt: 1416,
+            utc: "1",
+            dst: "E",
+            tz: "Europe/Zurich",
+        },
+    ];
+    const QUALIFIERS: &[&str] = &[
+        "North", "South", "East", "West", "Central", "Greater", "Upper", "Lower", "New", "Old",
+        "Harbour", "Valley", "Bay", "Highland", "Coastal", "Metro", "Lake", "River", "Mountain",
+        "Port",
+    ];
+    const SUFFIXES: &[&str] = &[
+        "International Airport",
+        "Regional Airport",
+        "Municipal Airport",
+        "County Airport",
+        "Airfield",
+        "Aerodrome",
+        "Air Base",
+        "Heliport",
+        "Seaplane Base",
+        "Field",
+    ];
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let csv_path = tmp.path().join("airports.csv");
+    let mut csv = String::from(
+        "id,name,city,country,iata,icao,latitude,longitude,altitude,utc_offset,dst,timezone,type,source\n",
+    );
+    for i in 0..8_000usize {
+        let base = &BASES[i % BASES.len()];
+        let name = if i < BASES.len() {
+            base.name.to_string()
+        } else {
+            let q = QUALIFIERS[(i / BASES.len()) % QUALIFIERS.len()];
+            let suffix = SUFFIXES[(i / (BASES.len() * QUALIFIERS.len())) % SUFFIXES.len()];
+            format!("{q} {} {suffix}", base.city)
+        };
+        let lat_v = base.lat + ((i % 17) as f64 - 8.0) * 0.001;
+        let lon_v = base.lon + ((i % 19) as f64 - 9.0) * 0.001;
+        let alt_v = base.alt + (i % 50) as i32;
+        csv.push_str(&format!(
+            "{},\"{name}\",\"{}\",\"{}\",\"{}\",\"{}\",{lat_v:.6},{lon_v:.6},{alt_v},{},\"{}\",\"{}\",\"airport\",\"OurAirports\"\n",
+            i + 1,
+            base.city,
+            base.country,
+            base.iata,
+            base.icao,
+            base.utc,
+            base.dst,
+            base.tz
+        ));
+    }
+    std::fs::write(&csv_path, csv).expect("write airports.csv");
+
+    let yaml = format!(
+        "data:\n  airports:\n    file: '{}'\n",
+        csv_path.to_string_lossy().replace('\'', "''")
+    );
+
+    let open_and_profile = |materialise: bool| -> Vec<(String, SemanticType)> {
+        let parsed = parse_spec(&yaml, Format::Yaml).expect("parse");
+        let analysis = analyse_spec(&parsed.spec).expect("analyse");
+        let options = LoadOptions {
+            network: NetworkPolicy::Disabled,
+            type_source: Some(TypeSourceSpec::Bundle(dir.clone())),
+            ..LoadOptions::default()
+        };
+        let mut load = Engine::new()
+            .load_spec_with(parsed.spec, analysis, None, &options)
+            .expect("load");
+        assert_eq!(load.session.type_source_error(), None);
+        if materialise {
+            load.session
+                .materialise_source("airports", 256 * 1024 * 1024)
+                .expect("materialise");
+        }
+        let (profiles, tally) = load.session.profile_sources_counting_scans();
+        assert!(
+            tally
+                .scans()
+                .is_some_and(|n| n <= brightfield_engine::profile::SCANS_PER_SOURCE),
+            "profiling with FineType exceeded SCANS_PER_SOURCE: {:#?}",
+            tally.statements
+        );
+        let ProfileOutcome::Profiled { columns, .. } = profiles
+            .into_iter()
+            .find(|p| p.name == "airports")
+            .expect("airports source")
+            .outcome
+        else {
+            panic!("expected profiled airports source");
+        };
+        columns.into_iter().map(|c| (c.name, c.semantic)).collect()
+    };
+
+    let first = open_and_profile(true);
+    let second = open_and_profile(true);
+    let third = open_and_profile(false);
+    let fourth = open_and_profile(false);
+
+    assert_eq!(
+        second, first,
+        "repeated materialised cold opens produced different semantic classifications"
+    );
+    assert_eq!(
+        fourth, third,
+        "repeated view-backed cold opens produced different semantic classifications"
+    );
+
+    for (mode, cols) in [("materialised", &first), ("view-backed", &third)] {
+        for (col, sem) in cols {
+            assert!(
+                !matches!(
+                    sem,
+                    SemanticType::NotAsked | SemanticType::Unanswered { .. }
+                ),
+                "{mode}: column {col} failed to classify: {sem:?}"
+            );
+        }
+
+        let label_of = |name: &str| {
+            cols.iter()
+                .find(|(col, _)| col == name)
+                .unwrap_or_else(|| panic!("{mode}: missing column {name}"))
+                .1
+                .label()
+        };
+        assert_eq!(label_of("icao"), Some("geography.transportation.icao_code"));
+        assert_eq!(label_of("latitude"), Some("geography.coordinate.latitude"));
+        assert_eq!(
+            label_of("longitude"),
+            Some("geography.coordinate.longitude")
+        );
+        assert_eq!(label_of("country"), Some("geography.location.country"));
+        if let Some(label) = label_of("name") {
+            assert!(
+                !label.starts_with("geography.address."),
+                "{mode}: airport/facility name column must not be misclassified as an address, got {label}"
+            );
+        }
+    }
+}

@@ -9,7 +9,7 @@
 use crate::support::scenes;
 
 use brightfield_keys::ribbon::{context_groups, stage_groups, Context, Stage};
-use brightfield_keys::{registry, Availability, BindingContext, VerbStatus};
+use brightfield_keys::{registry, Availability, BindingContext, Need, Selected, VerbStatus};
 use brightfield_shell::ribbon::RibbonPick;
 use brightfield_shell::window::RUN_PROTOCOL;
 use brightfield_workbench::arrangement::{CANVAS, RIBBON_BAND, RIBBON_BAND_HEIGHT, TITLE_BAND};
@@ -568,10 +568,15 @@ fn would_say(win: &Window, longname: &str) -> Option<String> {
 #[test]
 fn every_model_key_with_nothing_picked_says_its_sentence() {
     let mut swept = 0;
-    for verb in registry()
-        .iter()
-        .filter(|v| brightfield_shell::model_pane::RESHAPE_VERBS.contains(&v.longname))
-    {
+    for verb in registry().iter().filter(|v| {
+        brightfield_shell::model_pane::RESHAPE_VERBS.contains(&v.longname)
+            && v.needs.iter().any(|r| {
+                matches!(
+                    r.need,
+                    Need::Selected(Selected::ModelTable | Selected::ModelJoin)
+                )
+            })
+    }) {
         for binding in verb
             .binding_specs
             .iter()
@@ -604,6 +609,39 @@ fn every_model_key_with_nothing_picked_says_its_sentence() {
         }
     }
     assert!(swept > 0, "no model key was pressed");
+
+    // `add-join` stays available with nothing picked when two materialised tables exist,
+    // and says its sentence when fewer than two materialised tables remain.
+    let mut win = scenes::scene_for("add-join", BindingContext::Workspace);
+    {
+        let pane = win.app.model_pane_mut().expect("the model pane is open");
+        pane.focus.selected = None;
+    }
+    win.settle();
+    assert_eq!(
+        win.app.availability_of("add-join"),
+        Some(Availability::Available)
+    );
+    {
+        let pane = win.app.model_pane_mut().expect("the model pane is open");
+        for dataset in pane.model.datasets.iter_mut().skip(1) {
+            dataset.meta.excluded = true;
+        }
+    }
+    win.settle();
+    let sentence = missing(&win, "add-join");
+    assert_eq!(sentence, "Add join needs at least two tables.");
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "add-join");
+    win.press("shift-a");
+    assert!(
+        !win.answered.contains(&"add-join"),
+        "shift-a performed add-join with only one table"
+    );
+    assert!(
+        on_screen(&win, &sentence),
+        "shift-a for add-join left {sentence:?} off the screen: {}",
+        win.said()
+    );
 }
 
 #[test]

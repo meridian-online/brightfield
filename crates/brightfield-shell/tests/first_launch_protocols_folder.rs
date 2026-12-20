@@ -1,7 +1,8 @@
-//! The first launch asks for the Protocols folder: the managed edition reads only folders the
-//! analyst granted, so its first launch asks one thing, where the Protocols folder is, in a panel
-//! opened on Documents with a folder named Protocols proposed. A cancel leaves the door as it is,
-//! and New Protocol asks again. The full edition always has its Protocols folder and never asks.
+//! Cold launch defers the Protocols-folder grant until first Save or New Protocol: the managed
+//! edition keeps cold launch modal-free, stages opened raw data files inside its app container,
+//! and asks where the Protocols folder is (opened on Documents with Protocols proposed) on first
+//! Save or New Protocol. A previously chosen folder that is out of reach is reported on launch and
+//! re-granted on demand. The full edition always has its Protocols folder and never asks.
 //!
 //! The panel is replaced by a stand-in that records where it was opened and the name it proposed,
 //! and answers as the test says. Every test runs in either edition's build and checks the half
@@ -63,6 +64,7 @@ fn first_launch() -> MutexGuard<'static, ()> {
         .join("config")
         .join(protocols_dir::PREFERENCES_FILE);
     let _ = std::fs::remove_file(preferences);
+    let _ = std::fs::remove_dir_all(protocols_dir::staging_root());
     guard
 }
 
@@ -126,7 +128,7 @@ fn asked_on_documents(times: usize) -> Vec<(PathBuf, String)> {
 }
 
 #[test]
-fn the_first_managed_launch_asks_once_with_protocols_proposed() {
+fn the_first_managed_launch_keeps_cold_launch_silent_until_new_protocol() {
     let _first = first_launch();
     let chosen = scratch().join("chosen").join("first").join("Protocols");
     let panel = Panel::default();
@@ -137,14 +139,23 @@ fn the_first_managed_launch_asks_once_with_protocols_proposed() {
     for _ in 0..3 {
         frame(&mut app, &ctx);
     }
+    assert!(
+        panel.asked().is_empty(),
+        "cold launch never asks for the Protocols folder"
+    );
+    assert!(app.front_door_is_live(), "the door stays");
     if !managed() {
-        assert!(panel.asked().is_empty(), "the full edition asked");
         return;
     }
+    assert_eq!(protocols_dir::granted_root(), None);
+
+    // First New Protocol asks once on Documents, proposing Protocols.
+    app.ask_new_protocol();
+    frame(&mut app, &ctx);
     assert_eq!(
         panel.asked(),
         asked_on_documents(1),
-        "the first launch asks once, on Documents, proposing Protocols"
+        "first New Protocol asks once, on Documents, proposing Protocols"
     );
     assert!(chosen.is_dir(), "the folder named is made");
     assert_eq!(
@@ -158,13 +169,15 @@ fn the_first_managed_launch_asks_once_with_protocols_proposed() {
             .is_some(),
         "its grant covers the Protocols made in it"
     );
-    assert!(app.front_door_is_live(), "the door stays");
+    assert_eq!(app.open_overlay(), Some("new-protocol"));
 
     let again = Panel::default();
     let mut second = launch(&again);
     for _ in 0..3 {
         frame(&mut second, &ctx);
     }
+    second.ask_new_protocol();
+    frame(&mut second, &ctx);
     assert!(
         again.asked().is_empty(),
         "a launch with the folder granted asks nothing"
@@ -190,6 +203,15 @@ fn cancelling_leaves_the_door_open_and_asks_again_on_new_protocol() {
         assert!(panel.asked().is_empty(), "the full edition asked");
         return;
     }
+    // Cold launch asks nothing.
+    assert!(panel.asked().is_empty());
+    assert!(app.front_door_is_live());
+    assert!(!raised(&app, NO_PROTOCOLS_FOLDER_BANNER));
+    assert_eq!(protocols_dir::granted_root(), None);
+
+    // New Protocol asks once, and cancelled, leaves the door open with the banner.
+    app.ask_new_protocol();
+    frame(&mut app, &ctx);
     assert_eq!(panel.asked(), asked_on_documents(1));
     assert!(app.front_door_is_live(), "a cancel leaves the door");
     assert_eq!(app.open_overlay(), None, "and opens nothing over it");
@@ -199,7 +221,7 @@ fn cancelling_leaves_the_door_open_and_asks_again_on_new_protocol() {
     );
     assert_eq!(protocols_dir::granted_root(), None);
 
-    // The door does not ask a second time this launch.
+    // The door does not ask again on its own.
     for _ in 0..3 {
         frame(&mut app, &ctx);
     }
@@ -364,7 +386,7 @@ fn a_containers_home_is_the_home_it_sits_in() {
 }
 
 #[test]
-fn an_open_that_makes_a_protocol_asks_for_the_folder_first() {
+fn opening_raw_data_stages_in_container_and_defers_folder_grant_until_save() {
     let _first = first_launch();
     // A lone CSV, in a folder of its own that no Protocol reads.
     let input = scratch().join("input").join("lone");
@@ -402,18 +424,34 @@ fn an_open_that_makes_a_protocol_asks_for_the_folder_first() {
         );
         return;
     }
-    // The first launch asked, and was cancelled.
-    assert_eq!(panel.asked(), asked_on_documents(1));
+    // Cold launch asked for nothing.
+    assert!(panel.asked().is_empty());
     assert_eq!(
         protocols_dir::shown_now(),
         None,
         "Preferences says no folder is chosen yet, not the container's default"
     );
 
-    // The open asks once, and cancelled, makes nothing and says why.
+    // Opening the raw CSV stages it in the container with no Protocols-folder prompt.
     open(&mut app);
-    assert_eq!(panel.asked(), asked_on_documents(2), "the open asks once");
-    assert_eq!(app.held_protocol_dir(), None, "nothing is made");
+    assert!(
+        panel.asked().is_empty(),
+        "opening raw data stages without asking for the Protocols folder"
+    );
+    let staged = app
+        .staged_protocol_dir()
+        .expect("the Protocol is staged in the container");
+    assert!(protocols_dir::is_staged(&staged));
+    assert!(
+        !protocols_dir::root().join("lone").exists(),
+        "nothing is made in the default Documents/Protocols folder"
+    );
+
+    // First Save asks once; cancelled, the Protocol stays staged and says why.
+    app.save_protocol(&ctx);
+    frame(&mut app, &ctx);
+    assert_eq!(panel.asked(), asked_on_documents(1), "Save asks once");
+    assert_eq!(app.staged_protocol_dir(), Some(staged.clone()));
     let said = app
         .notifications()
         .iter()
@@ -422,36 +460,36 @@ fn an_open_that_makes_a_protocol_asks_for_the_folder_first() {
         .unwrap_or_default()
         .to_string();
     assert!(
-        said.contains("lone.csv was not opened"),
-        "the banner says the open waits on the folder: {said}"
-    );
-    assert!(
-        !protocols_dir::root().join("lone").exists(),
-        "nothing is made in the container's default folder"
+        said.contains("save this Protocol"),
+        "the banner says Save waits on the folder: {said}"
     );
 
-    // Answered, the folder is kept and the Protocol is made in it.
+    // Answered on Save, the folder is kept and the staged Protocol moves into it.
     let chosen = scratch().join("chosen").join("opened").join("Protocols");
     panel.answer(Some(chosen.clone()));
-    open(&mut app);
-    assert_eq!(panel.asked(), asked_on_documents(3), "the open asks once");
+    app.save_protocol(&ctx);
+    for _ in 0..3 {
+        frame(&mut app, &ctx);
+    }
+    assert_eq!(panel.asked(), asked_on_documents(2), "Save asks once");
     assert_eq!(protocols_dir::granted_root(), Some(chosen.clone()));
     assert_eq!(protocols_dir::shown_now(), Some(chosen.clone()));
-    let made = app.held_protocol_dir().expect("the Protocol is made");
+    assert_eq!(app.staged_protocol_dir(), None);
+    let made = app.held_protocol_dir().expect("the Protocol is persisted");
     assert_eq!(
         made.parent(),
         Some(chosen.as_path()),
-        "the Protocol is made in the folder chosen"
+        "the Protocol moved into the folder chosen"
     );
     assert!(!raised(&app, NO_PROTOCOLS_FOLDER_BANNER));
 
     // A second open asks nothing.
     open(&mut app);
-    assert_eq!(panel.asked(), asked_on_documents(3));
+    assert_eq!(panel.asked(), asked_on_documents(2));
 }
 
 #[test]
-fn an_open_at_first_launch_asks_once_and_goes_ahead() {
+fn an_open_at_first_launch_stages_without_asking_for_the_protocols_folder() {
     let _first = first_launch();
     // The file the app was launched to open, on the queue before the first frame.
     let input = scratch().join("input").join("launched");
@@ -474,19 +512,16 @@ fn an_open_at_first_launch_asks_once_and_goes_ahead() {
         frame(&mut app, &ctx);
     }
     let made = app.held_protocol_dir().expect("the file opens");
+    assert!(
+        panel.asked().is_empty(),
+        "opening a raw file at launch does not ask for the Protocols folder"
+    );
     if !managed() {
-        assert!(panel.asked().is_empty(), "the full edition asked");
         return;
     }
-    assert_eq!(
-        panel.asked(),
-        asked_on_documents(1),
-        "the panel is asked once"
-    );
-    assert_eq!(
-        made.parent(),
-        Some(chosen.as_path()),
-        "the Protocol is made in the folder chosen"
+    assert!(
+        protocols_dir::is_staged(&made),
+        "managed edition stages the Protocol in the app container until first Save"
     );
 }
 

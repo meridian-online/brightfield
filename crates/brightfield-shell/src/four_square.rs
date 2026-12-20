@@ -19,7 +19,7 @@ use std::time::Instant;
 use brightfield_engine::ColumnProfile;
 use brightfield_keys::BindingContext;
 use brightfield_render::canvas_host::{Color, PixelSize};
-use brightfield_workbench::registry::{ChartKind, ChartKindId, Field, FieldType};
+use brightfield_workbench::registry::ChartKindId;
 use brightfield_workbench::subject::Icon;
 use brightfield_workbench::{chrome, ItemId, PaneKey, Subject};
 use meridian_design::{semantic, spacing};
@@ -71,33 +71,6 @@ pub const PREVIEW_COLUMN_TILES: usize = 3;
 const MIN_DASHBOARD_PREVIEW_WIDTH: f32 = 480.0;
 const MIN_DASHBOARD_PREVIEW_HEIGHT: f32 = 380.0;
 
-/// The fields a kind binds over these columns, or why it does not apply.
-///
-/// The point map applies only where a longitude and latitude pair is found,
-/// and binds to it, so two plain measures never make a map.
-fn fields_for(
-    kind: &ChartKind<String>,
-    columns: &[ColumnProfile],
-    fields: &[Field],
-) -> Result<Vec<Field>, String> {
-    if kind.id != chart_kinds::POINT_MAP {
-        return kind.bind(fields).map(|_| fields.to_vec());
-    }
-    match coordinate_pair(columns) {
-        Some((lon, lat, _)) => Ok(vec![
-            Field::new(&columns[lon].name, FieldType::Quantitative),
-            Field::new(&columns[lat].name, FieldType::Quantitative),
-        ]),
-        None => Err(match kind.bind(fields) {
-            Err(why) => why,
-            Ok(_) => format!(
-                "{}: no longitude and latitude pair among the columns",
-                kind.id
-            ),
-        }),
-    }
-}
-
 /// The four cells for a node: the first three chart kinds that fit its
 /// columns, in registry order, then the generated dashboard.
 ///
@@ -117,6 +90,7 @@ pub fn suggestions(
     protocol: Option<&Path>,
 ) -> [Cell; 4] {
     let fields = chart_kinds::fields_of(columns);
+    let allow_backdrop = crate::boundaries::backdrop_allowed(protocol, table);
     let mut cells: Vec<Cell> = Vec::new();
     let mut misses: Vec<String> = Vec::new();
 
@@ -129,11 +103,45 @@ pub fn suggestions(
                 continue;
             }
         }
-        match fields_for(kind, columns, &fields) {
-            Ok(bound) if cells.len() < CHART_CELLS => {
+        if kind.id == chart_kinds::POINT_MAP {
+            match coordinate_pair(columns) {
+                Some((lon_i, lat_i, _)) if cells.len() < CHART_CELLS => {
+                    let lon = &columns[lon_i].name;
+                    let lat = &columns[lat_i].name;
+                    let backdrop = allow_backdrop
+                        .then(|| crate::dashboard::reaches_below_60s(&columns[lat_i]));
+                    let tooltip = crate::dashboard::point_map_tooltip_columns(columns, lon, lat);
+                    let built = rebind_source(
+                        &chart_kinds::point_map_block(lon, lat, backdrop, &tooltip),
+                        table,
+                    );
+                    match built {
+                        Ok(spec) => cells.push(Cell::Chart {
+                            kind: kind.id,
+                            title: kind.description.to_string(),
+                            spec,
+                        }),
+                        Err(why) => misses.push(format!("{}: {why}", kind.description)),
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let why = match kind.bind(&fields) {
+                        Err(why) => why,
+                        Ok(_) => format!(
+                            "{}: no longitude and latitude pair among the columns",
+                            kind.id
+                        ),
+                    };
+                    misses.push(format!("{}: {why}", kind.description));
+                }
+            }
+            continue;
+        }
+        match kind.bind(&fields) {
+            Ok(binding) if cells.len() < CHART_CELLS => {
                 let built = kind
-                    .bind(&bound)
-                    .and_then(|binding| kind.spec(&binding, &kind.options()))
+                    .spec(&binding, &kind.options())
                     .and_then(|spec| rebind_source(&spec, table));
                 match built {
                     Ok(spec) => cells.push(Cell::Chart {
@@ -157,7 +165,10 @@ pub fn suggestions(
         cells.push(Cell::Reason { line });
     }
 
-    let dashboard = Dashboard::of(path, columns);
+    let mut dashboard = Dashboard::of(path, columns);
+    if allow_backdrop {
+        dashboard = dashboard.with_countries_backdrop();
+    }
     let full = dashboard.to_spec();
     let preview = dashboard.to_preview_spec(PREVIEW_COLUMN_TILES);
     cells.push(
@@ -477,6 +488,23 @@ pub struct FourSquare {
     drawn: [egui::Rect; 4],
 }
 
+/// Bind `spec`'s `table` rows to `file`, and bind `countries` to the bundled
+/// backdrop Parquet when `spec` carries a countries backdrop layer.
+fn bind_cell_rows(spec: &str, table: &str, file: &Path) -> Option<String> {
+    let mut bound = crate::draft::with_node_rows(spec, table, file).ok()?;
+    let needs_countries = !table.eq_ignore_ascii_case(crate::boundaries::COUNTRIES)
+        && crate::protocol_panels::protocol_tables(&bound)
+            .iter()
+            .any(|name| name == crate::boundaries::COUNTRIES);
+    if needs_countries {
+        if let Some(countries) = crate::boundaries::bundled_backdrop_copy() {
+            bound = crate::draft::with_node_rows(&bound, crate::boundaries::COUNTRIES, &countries)
+                .ok()?;
+        }
+    }
+    Some(bound)
+}
+
 impl FourSquare {
     /// The four-square over `node`, whose table the cells read as `table`
     /// from the rows in `file`.
@@ -485,12 +513,12 @@ impl FourSquare {
         let sources = std::array::from_fn(|i| {
             cells[i]
                 .spec()
-                .and_then(|spec| crate::draft::with_node_rows(spec, table, file).ok())
+                .and_then(|spec| bind_cell_rows(spec, table, file))
         });
         let preview_sources = std::array::from_fn(|i| {
             cells[i]
                 .preview_spec()
-                .and_then(|spec| crate::draft::with_node_rows(spec, table, file).ok())
+                .and_then(|spec| bind_cell_rows(spec, table, file))
         });
         Self {
             node: node.to_string(),
@@ -1314,6 +1342,128 @@ mod tests {
             dash_vp.height >= f64::from(MIN_DASHBOARD_PREVIEW_HEIGHT) - 1.0,
             "dashboard preview height {} below floor {MIN_DASHBOARD_PREVIEW_HEIGHT}",
             dash_vp.height
+        );
+    }
+
+    #[test]
+    fn suggestions_and_dashboard_never_plot_internal_lineage_columns() {
+        // Simulate a filtered table whose profiles still carry leading internal
+        // staging columns, including a gapped `__source_row` that would escape
+        // `numbers_the_rows` and take the first quantitative slot if not filtered.
+        let mut source_row = ranged("__source_row", "2", "97");
+        source_row.type_name = "BIGINT".to_string();
+        source_row.distinct = 18;
+        source_row.non_null = 18;
+
+        let mut source_part = column("__source_part", "VARCHAR", 0);
+        source_part.non_null = 0;
+        source_part.nulls = 18;
+
+        let columns = vec![
+            column("__source_file", "VARCHAR", 2),
+            source_part,
+            source_row,
+            column("amount", "DOUBLE", 18),
+            column("quantity", "BIGINT", 6),
+            column("status", "VARCHAR", 3),
+        ];
+
+        let fields = chart_kinds::fields_of(&columns);
+        assert!(
+            fields
+                .iter()
+                .all(|f| !crate::protocol_panels::is_lineage_column(&f.name)),
+            "fields_of leaked internal lineage columns: {fields:?}"
+        );
+
+        let cells = suggestions(&columns, "orders_filtered_by_status", path(), None);
+        for (i, cell) in cells.iter().enumerate() {
+            if let Some(spec) = cell.spec() {
+                for lineage in brightfield_ossie::LINEAGE {
+                    assert!(
+                        !spec.contains(lineage),
+                        "four-square cell {i} spec referenced {lineage}:\n{spec}"
+                    );
+                }
+            }
+            if let Some(preview) = cell.preview_spec() {
+                for lineage in brightfield_ossie::LINEAGE {
+                    assert!(
+                        !preview.contains(lineage),
+                        "four-square cell {i} preview referenced {lineage}:\n{preview}"
+                    );
+                }
+            }
+        }
+        assert!(
+            cells[0].spec().is_some_and(|s| s.contains("amount")),
+            "binned-histogram should bind the first business measure, got {:?}",
+            cells[0].spec()
+        );
+    }
+
+    #[test]
+    fn point_map_four_square_backdrop_respects_protocol_countries_step() {
+        let columns = vec![
+            ranged("longitude", "-122.4", "151.2"),
+            ranged("latitude", "-33.9", "51.5"),
+            column("name", "VARCHAR", 50),
+        ];
+
+        // Protocol with no `countries` step omits `from: countries` so saving
+        // never produces a chart referencing an unknown table.
+        let without = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            without.path().join("arcform.yaml"),
+            "name: demo\nsteps:\n  - name: airports\n    sql: models/airports.sql\n",
+        )
+        .expect("manifest");
+        let cells = suggestions(&columns, "airports", path(), Some(without.path()));
+        for cell in &cells {
+            if let Some(spec) = cell.spec() {
+                assert!(
+                    !spec.contains("from: countries"),
+                    "protocol without countries must not emit countries backdrop:\n{spec}"
+                );
+            }
+        }
+
+        // Protocol with an analyst's own `countries` step omits it too.
+        let custom = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(custom.path().join("models")).expect("models");
+        std::fs::write(
+            custom.path().join("arcform.yaml"),
+            "name: demo\nsteps:\n  - name: countries\n    sql: models/countries.sql\n  - name: airports\n    sql: models/airports.sql\n",
+        )
+        .expect("manifest");
+        std::fs::write(
+            custom.path().join("models/countries.sql"),
+            "CREATE OR REPLACE TABLE \"countries\" AS\nSELECT 'AU' AS code\n",
+        )
+        .expect("custom countries");
+        let cells = suggestions(&columns, "airports", path(), Some(custom.path()));
+        for cell in &cells {
+            if let Some(spec) = cell.spec() {
+                assert!(
+                    !spec.contains("from: countries"),
+                    "protocol with analyst's own countries table must not emit backdrop:\n{spec}"
+                );
+            }
+        }
+
+        // Standalone / unsaved file (no arcform.yaml) keeps the backdrop.
+        let unsaved = tempfile::tempdir().expect("tempdir");
+        let cells = suggestions(&columns, "airports", path(), Some(unsaved.path()));
+        let map_spec = cells
+            .iter()
+            .find_map(|c| match c {
+                Cell::Chart { kind, spec, .. } if *kind == chart_kinds::POINT_MAP => Some(spec),
+                _ => None,
+            })
+            .expect("point-map cell offered");
+        assert!(
+            map_spec.contains("from: countries"),
+            "standalone point-map cell keeps countries backdrop:\n{map_spec}"
         );
     }
 }

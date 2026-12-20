@@ -739,7 +739,9 @@ impl Engine {
             scan_tally: RefCell::new(None),
             copy_budget_baseline,
             hidden_columns: BTreeSet::new(),
+            materialised_plain: BTreeSet::new(),
             geometry_keys: indexmap::IndexMap::new(),
+            last_mark_query_ms: Vec::new(),
         };
 
         Ok(LoadResult {

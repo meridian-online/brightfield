@@ -467,3 +467,30 @@ fn a_kept_typed_filter_narrows_the_header_band_and_the_status_count() {
     );
     assert_eq!(win.band("house_age").0, 8_831);
 }
+
+/// **The Columns tab describes a typed statement's own rows**, as the band
+/// does: the statement's columns, read from its rows.
+#[test]
+fn a_typed_statement_feeds_the_column_explorer_its_own_rows() {
+    use brightfield_shell::window::RightRailTab;
+    let (mut win, _f) = Window::housing(&TempDir::new("explorer-step"));
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    win.key(egui::Key::Space);
+    win.type_text(BY_AGE);
+    assert!(win.app.finish_typed_reads(Duration::from_secs(60)));
+    win.settle();
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    let columns: Vec<String> = win
+        .app
+        .column_explorer_drawn()
+        .expect("the explorer drew")
+        .rows
+        .iter()
+        .map(|row| row.column.clone())
+        .collect();
+    assert_eq!(columns, ["house_age", "n"]);
+    assert_eq!(
+        win.app.right_rail_labels().first().map(String::as_str),
+        Some("Columns (2)")
+    );
+}

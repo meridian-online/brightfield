@@ -10,7 +10,6 @@
 
 use crate::support::harness::button;
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::startup::{default_layout, opening_boot};
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -316,9 +315,7 @@ fn a_layout_that_kept_the_grid_in_the_ledger_opens_with_it_on_the_canvas() {
         id: spelled.clone(),
         name: "Housing".to_string(),
         run: RunState::NeverRun,
-        grid_layout: GridLayout::Rows,
         grid_sort: Default::default(),
-        grid_scale: Default::default(),
         opened_at: 1_000,
     });
     let mut value: serde_json::Value =
@@ -507,6 +504,35 @@ fn a_live_standalone_chart_opens_as_one_pane_and_splits_on_demand() {
     assert!(
         win.app.chart_doc().grid_drawn().is_none(),
         "the grid stops drawing once the split closes"
+    );
+}
+
+#[test]
+fn a_standalone_split_leaves_the_right_rail_on_inspector_and_columns_says_why_it_is_empty() {
+    use brightfield_shell::window::{RightRailTab, NOT_PROFILED_TITLE};
+
+    let mut win = Window::live_chart("scatter.yaml");
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+    win.press_split();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+    assert_eq!(
+        win.app.right_rail_tab(),
+        RightRailTab::Inspector,
+        "a chart file's rows have no profiles for the Columns tab to list"
+    );
+
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    win.settle();
+    assert_eq!(
+        win.app.column_explorer_said(),
+        Some(NOT_PROFILED_TITLE),
+        "the grid is on the canvas, so the tab may not say no table is"
+    );
+    win.press_split();
+    assert_eq!(
+        win.app.right_rail_tab(),
+        RightRailTab::Columns,
+        "closing the split leaves the tab the reader picked"
     );
 }
 

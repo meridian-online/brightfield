@@ -188,8 +188,13 @@ impl MeridianApp {
             // until the spec is edited.
             Some(fault) if self.last_chart_fault.as_ref() != Some(&fault) => {
                 self.last_chart_fault = Some(fault.clone());
+                // The engine's whole words go to the log once, as the banner
+                // that says their first line is raised.
+                if let Some(log) = &fault.log {
+                    eprintln!("warning: {}: {log}", fault.title);
+                }
                 self.notifications
-                    .raise(Notification::new(id, Severity::Error, fault.title).body(fault.detail));
+                    .raise(Notification::new(id, Severity::Error, fault.title).body(fault.said));
             }
             Some(_) => {}
             None => {

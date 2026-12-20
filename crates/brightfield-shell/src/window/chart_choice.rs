@@ -10,8 +10,8 @@
 //! folder, or a dashboard in its `dashboards/`, is read from its file, its
 //! `chart:` entries replaced by the charts they name, and drawn over the rows
 //! of each table it reads: the held table's from the rows the window holds,
-//! and any other's from the Protocol's last run. It draws in the chart pane
-//! with the node's rows beside it, as a draft does. The window moves to the
+//! and any other's from the Protocol's last run. It draws full-width by
+//! default with its node's rows one Split (`⌘\`) away. The window moves to the
 //! table first when it holds another node.
 
 use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
@@ -71,23 +71,90 @@ pub(super) fn compose_chart_file(
     let charts_dir = dir.join(CHARTS_DIR);
     let resolved = crate::dashboard_file::resolve(&text, &charts_dir)?;
     let reads = crate::protocol_panels::protocol_tables(&resolved.text);
-    let (mine, mut others): (Vec<String>, Vec<String>) = reads
+    let lower_spec = resolved.text.to_ascii_lowercase();
+    let needs_lineage = brightfield_ossie::LINEAGE
+        .iter()
+        .any(|col| lower_spec.contains(col));
+    let (mut mine, mut others): (Vec<String>, Vec<String>) = reads
         .into_iter()
         .partition(|name| name.eq_ignore_ascii_case(held_label));
+    // A saved chart or dashboard that names an internal lineage column
+    // (`__source_file`, `__source_part`, `__source_row`) needs a verbatim
+    // snapshot of the held table too, because the grid's snapshot omits those
+    // columns.
+    if needs_lineage {
+        let mut remaining_mine = Vec::new();
+        for name in mine {
+            if known_tables
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&name))
+            {
+                others.push(name);
+            } else {
+                remaining_mine.push(name);
+            }
+        }
+        mine = remaining_mine;
+    }
     // A name a query reads that no table or view of the graph has is the
-    // query's own business, not a table to copy rows of.
+    // query's own business, not a table to copy rows of. The one exception is
+    // an automatic countries backdrop layer in a Protocol whose manifest
+    // already holds the bundled `countries` step (`has_bundled_countries`),
+    // before the first Run has materialised `countries` into DuckDB.
+    let uses_countries_only_as_backdrop =
+        brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
+            .ok()
+            .is_some_and(|parsed| {
+                let marks = brightfield_sql::emit::collect_marks(&parsed.spec);
+                let mut saw_backdrop = false;
+                for mark in marks {
+                    let reads_countries = matches!(
+                        &mark.data,
+                        Some(brightfield_spec::ast::MarkData::From { source, .. })
+                            if source.eq_ignore_ascii_case(crate::boundaries::COUNTRIES)
+                    );
+                    if reads_countries {
+                        if crate::pipeline::is_countries_backdrop(mark) {
+                            saw_backdrop = true;
+                        } else {
+                            return false;
+                        }
+                    }
+                }
+                saw_backdrop
+            });
+    let wants_bundled_countries = (uses_countries_only_as_backdrop
+        && crate::boundaries::has_bundled_countries(dir))
+    .then(|| {
+        others
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(crate::boundaries::COUNTRIES))
+            .filter(|name| {
+                !known_tables
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(name))
+            })
+            .cloned()
+    })
+    .flatten();
     others.retain(|name| {
         known_tables
             .iter()
             .any(|known| known.eq_ignore_ascii_case(name))
     });
+    let mut bound_rows: Vec<(String, std::path::PathBuf)> = mine
+        .into_iter()
+        .map(|name| (name, rows.to_path_buf()))
+        .chain(fetch_others(&others)?)
+        .collect();
+    if let Some(countries_name) = wants_bundled_countries {
+        if let Some(backdrop) = crate::boundaries::bundled_backdrop_copy() {
+            bound_rows.push((countries_name, backdrop));
+        }
+    }
     let drawn = crate::dashboard_file::DrawnOver {
         charts_dir,
-        rows: mine
-            .into_iter()
-            .map(|name| (name, rows.to_path_buf()))
-            .chain(fetch_others(&others)?)
-            .collect(),
+        rows: bound_rows,
     };
     let resolved = drawn.bind(&text)?;
     let spec = resolved.text.clone();
@@ -96,7 +163,7 @@ pub(super) fn compose_chart_file(
     parsed.base_dir = file.parent().map(std::path::Path::to_path_buf);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
     let mut live = crate::pipeline::LiveDashboard::load_parsed(parsed, name, Some(dir))?;
-    live.set_names_charts(resolved.names_charts);
+    live.set_named_chart_paths(resolved.named_chart_paths);
     let dashboard = crate::dashboard::Dashboard::of(rows, profiles);
     live.set_region_columns(
         profiles
@@ -168,13 +235,37 @@ impl MeridianApp {
     /// chart that reads it, a draft when none does, and the Which chart sheet
     /// when several do. Answers whether it was taken.
     ///
-    /// While the model or a Protocol's panel tiles hold the window, the one
-    /// chart Chart shows is the one held over the held table, put back on the
-    /// canvas as it is; `ChartOpens` greys Chart there with its sentence
-    /// otherwise
+    /// While a Protocol's panel tiles are open on a standalone table Grid or
+    /// on the workflow Graph with a table selected, Chart returns to the panel
+    /// that was open (or the All Panels gallery); on the panel gallery or an
+    /// open panel itself, `ChartOpens` greys Chart with its sentence (and on a
+    /// Report or an unselected Graph, Chart is greyed for lacking a table in
+    /// focus; use Back or Esc from a Report). While the model holds the window,
+    /// the one chart Chart shows is the one held over the held table, put back
+    /// on the canvas as it is; `ChartOpens` greys Chart there with its
+    /// sentence otherwise
     /// (`chart_over_a_models_table_in_the_grid_is_greyed_and_its_key_says_why`).
     pub(super) fn show_chart_over(&mut self, ctx: &egui::Context, focus: &FocusedNode) -> bool {
+        if self.refuse_if_join_subgrid_readonly(ctx, "create a chart") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the chart uses the full joined table.",
+            );
+        }
+        self.auto_collapse_committed_join_for_chart_or_split();
         if !self.holds_protocol_tables() {
+            if !matches!(self.canvas_holds, CanvasHolds::Chart)
+                && self
+                    .tiles
+                    .as_ref()
+                    .and_then(crate::panel_tiles::PanelTiles::panels)
+                    .is_some()
+            {
+                return self.return_to_panel_from_grid(Some(ctx));
+            }
             let Some((node, table)) = self.chart_held_over(focus) else {
                 return false;
             };
@@ -211,6 +302,16 @@ impl MeridianApp {
     /// suggestion four-square, whatever charts already read it. Answers
     /// whether the canvas holds it.
     pub(super) fn new_chart(&mut self, ctx: &egui::Context) -> bool {
+        if self.refuse_if_join_subgrid_readonly(ctx, "create a chart") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the chart uses the full joined table.",
+            );
+        }
+        self.auto_collapse_committed_join_for_chart_or_split();
         use brightfield_keys::activity::NEW_CHART;
         if !matches!(
             self.availability_of(NEW_CHART),
@@ -265,9 +366,11 @@ impl MeridianApp {
     /// document holds, brings the table's own page back, or reads the chart's
     /// file. Answers whether the canvas holds it.
     ///
-    /// An open that would replace work no file holds, a draft's included, is
-    /// a way out of it: the close question asks first ([`Leaving::OpenChart`]),
-    /// and the chart opens once it is answered.
+    /// An open that replaces work no file holds, a draft's included, goes
+    /// through [`Self::leave`] as [`Leaving::OpenChart`], which preserves
+    /// unsaved edits in Versions history and opens the chart at once without a
+    /// blocking Save modal (refusing with a warning banner if Versions cannot
+    /// record them).
     pub(super) fn open_chart_node(
         &mut self,
         ctx: &egui::Context,
@@ -293,7 +396,9 @@ impl MeridianApp {
                 },
             );
             ctx.request_repaint();
-            return false;
+            return self.charts.draft.is_none()
+                && self.protocol.doc.model.held_chart() == Some(chart)
+                && self.protocol.doc.model.table() == Some(table);
         }
         self.open_chart_now(ctx, chart, table)
     }
@@ -354,10 +459,19 @@ impl MeridianApp {
                     && !(through_arc && has_authored_file)
             });
             let opened = if page == Some(chart) {
-                self.open_the_page_again()
-                    .map(|()| self.wire_chart_columns())
+                let opened = self
+                    .open_the_page_again()
+                    .map(|()| self.wire_chart_columns());
+                if opened.is_ok() && self.split_user_choice.is_none() {
+                    self.split_open = self.default_split_open();
+                }
+                opened
             } else {
-                self.open_chart_file(chart, table)
+                let opened = self.open_chart_file(chart, table);
+                if opened.is_ok() && self.split_user_choice != Some(true) {
+                    self.split_open = false;
+                }
+                opened
             };
             if let Err(e) = opened {
                 self.toasts.push(Toast::new(
@@ -504,8 +618,9 @@ impl MeridianApp {
         self.charts.doc.spec_path = Some(built.spec_path);
         self.charts.doc.drawn_over = Some(built.drawn_over);
         self.charts.doc.wire_watch();
-        // A saved chart draws in the chart pane with its table's rows beside
-        // it, as a draft does; its plots are no tiles of the table's dashboard.
+        // A saved chart or authored dashboard uses the chart pane group with
+        // no stacked tile column (full-width by default, with Split (`⌘\`)
+        // opening its table's rows beside it on demand).
         self.charts.doc.set_stacked_tiles(Some(0));
         self.wire_chart_columns();
         self.charts.doc.set_tile_columns(Vec::new());
@@ -524,9 +639,13 @@ impl MeridianApp {
         if tables.is_empty() {
             return Ok(Vec::new());
         }
+        // Write verbatim snapshots for saved charts in a subfolder so they never
+        // overwrite the lineage-stripped grid snapshot in `.grid/`.
         let into = match &self.run_table_copy {
-            Some(copy) => copy.path().to_path_buf(),
-            None => dir.join(crate::model_inspector::GRID_DIR),
+            Some(copy) => copy.path().join("chart-rows"),
+            None => dir
+                .join(crate::model_inspector::GRID_DIR)
+                .join("chart-rows"),
         };
         std::fs::create_dir_all(&into)
             .map_err(|e| format!("could not make {}: {e}", into.display()))?;
@@ -537,7 +656,7 @@ impl MeridianApp {
             );
         }
         let confined = self.restricted.is_some() || self.held_untrusted().is_some();
-        match crate::node_rows::rows_from_run(dir, tables, &into, confined)? {
+        match crate::node_rows::rows_from_run_verbatim(dir, tables, &into, confined)? {
             crate::node_rows::NodeRows::Ready { tables, .. } => Ok(tables),
             crate::node_rows::NodeRows::NotReached { tables, reasons } => {
                 Err(reasons.into_values().next().unwrap_or_else(|| {
@@ -666,4 +785,78 @@ fn which_chart_body(
     }
     ui.add_space(gap);
     ui.button("Open").clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compose_chart_file;
+
+    #[test]
+    fn compose_chart_file_binds_bundled_backdrop_only_for_backdrop_layers_in_bundled_protocol() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("models")).expect("models dir");
+        std::fs::create_dir_all(dir.path().join("charts")).expect("charts dir");
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            "name: demo\nsteps:\n  - name: countries\n    sql: models/countries.sql\n  - name: airports\n    sql: models/airports.sql\n",
+        )
+        .expect("manifest");
+        std::fs::write(
+            dir.path().join("models/countries.sql"),
+            "CREATE OR REPLACE TABLE \"countries\" AS\nSELECT * REPLACE (geom::VARCHAR AS geom) FROM read_parquet('data/boundaries/countries_110m.parquet')\n",
+        )
+        .expect("bundled countries model");
+        let csv = dir.path().join("airports.csv");
+        std::fs::write(
+            &csv,
+            "name,longitude,latitude\nSydney,151.18,-33.95\nLondon,-0.45,51.47\n",
+        )
+        .expect("csv");
+        let map_chart = dir.path().join("charts/map.yaml");
+        std::fs::write(
+            &map_chart,
+            "plot:\n  - mark: geo\n    data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }\n    fill: \"#7f7a7530\"\n    stroke: \"var(--plot-background)\"\n    strokeWidth: 0.5\n  - mark: dot\n    data: { from: airports }\n    x: longitude\n    y: latitude\nprojectionType: equirectangular\nwidth: 480\nheight: 300\n",
+        )
+        .expect("map chart");
+
+        // Case 1: Protocol manifest holds bundled `countries`, but `countries`
+        // is not yet in `known_tables` (before the first Run). The backdrop
+        // binds the offline bundled copy and composes with MarkKind::Geo.
+        let known = vec!["airports".to_string()];
+        let composed =
+            compose_chart_file(dir.path(), map_chart, "airports", &csv, &[], &known, |_| {
+                Ok(Vec::new())
+            })
+            .expect("backdrop map composes before first Run");
+        assert!(
+            composed.composed.plots[0]
+                .marks
+                .contains(&brightfield_spec::MarkKind::Geo),
+            "expected Geo backdrop mark, got {:?}",
+            composed.composed.plots[0].marks
+        );
+
+        // Case 2: A non-backdrop mark reading `countries` (data-filled geo)
+        // must NOT silently bind the bundled copy when `countries` is absent
+        // from `known_tables`.
+        let data_geo_chart = dir.path().join("charts/data_geo.yaml");
+        std::fs::write(
+            &data_geo_chart,
+            "plot:\n  - mark: geo\n    data: { from: countries }\n    fill: name\nprojectionType: equirectangular\nwidth: 480\nheight: 300\n",
+        )
+        .expect("data geo chart");
+        let err = compose_chart_file(
+            dir.path(),
+            data_geo_chart,
+            "airports",
+            &csv,
+            &[],
+            &known,
+            |_| Ok(Vec::new()),
+        );
+        assert!(
+            err.is_err(),
+            "non-backdrop geo reading missing countries must not bind bundled fallback"
+        );
+    }
 }

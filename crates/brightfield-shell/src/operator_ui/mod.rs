@@ -1,0 +1,455 @@
+//! Brightfield's side of arc's packaged operators (`op:` steps): one declarative
+//! slot per built operator.
+//!
+//! arc owns each operator's `with:` JSON Schema, catalogue title, aliases, and
+//! validation (`arc::words`, `arc::spec::check_operator_with`, `arc operation
+//! describe`, `arc operator record|update`). Each built operator joins
+//! Brightfield's palette, ribbon stage tabs, and menus when its reviewed
+//! [`OperatorUi`] slot is registered in [`OPERATORS`]. End-to-end tests may
+//! also register scoped slots on the current thread via [`with_test_slots`].
+
+pub mod convert_charset;
+pub mod encrypt_column;
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+pub use brightfield_keys::ribbon::Stage;
+use brightfield_keys::{Altitude, BindingContext, BindingSpec, Scores, VerbEntry};
+
+use crate::operation::OperatorDescription;
+
+/// How an operator starts in the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorStart {
+    /// Requires a table in front; pre-fills `role` with the table's name.
+    Table {
+        /// The `with:` role key filled from the table in front (e.g. `"input"`).
+        role: &'static str,
+    },
+    /// Fills `primary_role` from the table in front and picks `extra_role` via
+    /// the navigator spine (`SpinePick`).
+    Spine {
+        /// The `with:` role key filled from the table in front.
+        primary_role: &'static str,
+        /// The `with:` role key filled from the table picked on the spine.
+        extra_role: &'static str,
+    },
+    /// Reads no table in front (such as fetchers); available on any editable
+    /// trusted Protocol on the graph or a grid.
+    Protocol,
+}
+
+/// Context handed to an operator slot's [`OperatorUi::defaults`] function when
+/// opening a fresh operator draft.
+pub struct OperatorBegin<'a> {
+    /// The active table in front, when starting from a table or spine.
+    pub table: Option<&'a str>,
+    /// The active column on the grid cursor, when one is selected.
+    pub column: Option<&'a str>,
+    /// The active table's columns, in order (empty for Protocol-scoped starts).
+    pub columns: &'a [String],
+    /// Tables picked from the spine for [`OperatorStart::Spine`], each with
+    /// its known columns.
+    pub taken: &'a [(String, Vec<String>)],
+    /// The open Protocol's name, when known.
+    pub protocol_name: Option<&'a str>,
+    /// The open Protocol's directory on disk, when known.
+    pub protocol_dir: Option<&'a Path>,
+    /// arc's description of the operator.
+    pub description: &'a OperatorDescription,
+}
+
+/// An operator step being configured or edited in the window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OperatorDraft {
+    /// Bare operator name matching `arc::words::of` (e.g. `"parquet_export"`).
+    pub op_name: String,
+    /// Versioned operator reference written to `op:` (e.g. `"parquet_export@1"`).
+    pub op_ref: String,
+    /// Candidate top-level `with:` values, keyed by schema property name.
+    pub with: BTreeMap<String, serde_json::Value>,
+    /// Proposed or existing step name.
+    pub step_name: String,
+    /// Optional one-line step `description:`.
+    pub description: String,
+}
+
+impl OperatorDraft {
+    /// An empty draft for `op_name` / `op_ref`.
+    #[must_use]
+    pub fn empty(op_name: impl Into<String>, op_ref: impl Into<String>) -> Self {
+        Self {
+            op_name: op_name.into(),
+            op_ref: op_ref.into(),
+            with: BTreeMap::new(),
+            step_name: String::new(),
+            description: String::new(),
+        }
+    }
+
+    /// Candidate `with:` block as a JSON object.
+    #[must_use]
+    pub fn with_object(&self) -> serde_json::Value {
+        let map: serde_json::Map<String, serde_json::Value> = self
+            .with
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        serde_json::Value::Object(map)
+    }
+}
+
+/// Non-secret metadata for a saved single credential offered by an operator
+/// form's secret picker (never carries a Keychain secret value).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretCandidate {
+    /// Opaque credential entry id in `credentials.json`.
+    pub id: String,
+    /// Human-readable credential label.
+    pub label: String,
+    /// Optional suggested logical environment-variable name.
+    pub suggested_env: Option<String>,
+}
+
+/// Context handed to an operator slot's optional [`OperatorUi::field_widget`]
+/// override hook.
+pub struct OperatorFieldCx<'a> {
+    /// The draft being edited; the custom widget updates `draft.with` in place.
+    pub draft: &'a mut OperatorDraft,
+    /// The JSON Schema property object for this field.
+    pub schema: &'a serde_json::Value,
+    /// Whether this field is required by the operator's schema.
+    pub required: bool,
+    /// Current live validation fault for this field, if any.
+    pub fault: Option<&'a str>,
+    /// The editable Protocol directory, when known (for folder-bounded pickers).
+    pub protocol_dir: Option<&'a Path>,
+    /// Available table names in the Protocol.
+    pub tables: &'a [String],
+    /// Available column names of the active or input table.
+    pub columns: &'a [String],
+    /// Available file/directory asset names in the Protocol.
+    pub assets: &'a [String],
+    /// Saved single credentials from the local Credentials vault (metadata only).
+    pub secret_candidates: &'a [SecretCandidate],
+    /// Existing explicit bindings for the open Protocol (`env_var -> (entry_id, label)`).
+    pub protocol_bindings: &'a BTreeMap<String, (String, String)>,
+    /// Pending explicit secret bindings staged by this form (keyed by field name).
+    pub secret_picks: &'a mut BTreeMap<String, crate::secrets_picker::SecretPick>,
+    /// Credentials sheet action raised this frame (`New secret…`, `Manage credentials…`).
+    pub picker_action: &'a mut Option<crate::secrets_picker::PickerAction>,
+    /// Set to `true` by the widget when it mutates `draft.with`.
+    pub changed: bool,
+    /// Active theme mode.
+    pub mode: crate::design::Mode,
+}
+
+/// Declarative slot for one packaged operator built in Brightfield's window.
+pub struct OperatorUi {
+    /// Bare operator name matching `arc::words::of` (e.g. `"parquet_export"`).
+    pub op_name: &'static str,
+    /// Default versioned reference written on record (e.g. `"parquet_export@1"`).
+    pub op_ref: &'static str,
+    /// Key-registry verb (e.g. `"op-parquet-export"`), unique across all commands.
+    pub verb: &'static str,
+    /// Ribbon and palette stage (`Connect`, `Shape`, `Model`, or `Publish`).
+    pub stage: Stage,
+    /// Tabler icon name for the ribbon.
+    pub icon: &'static str,
+    /// Where this operator starts (`Table`, `Spine`, or `Protocol`).
+    pub start: OperatorStart,
+    /// Optional keystroke bindings; empty by default (palette/ribbon/menu-first).
+    pub binding_specs: &'static [(&'static str, BindingContext)],
+    /// Seeds sensible initial `with:` values from the active table/column/Protocol.
+    pub defaults: fn(&OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value>,
+    /// Optional per-key custom widget hook; returns `true` when the slot drew a
+    /// bespoke widget and `false` to fall through to the shared schema renderer.
+    pub field_widget: Option<fn(&str, &mut OperatorFieldCx<'_>, &mut egui::Ui) -> bool>,
+    /// Default slugged lower-case step name derived from the draft.
+    pub name_rule: fn(&OperatorDraft) -> String,
+}
+
+impl std::fmt::Debug for OperatorUi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OperatorUi")
+            .field("op_name", &self.op_name)
+            .field("op_ref", &self.op_ref)
+            .field("verb", &self.verb)
+            .field("stage", &self.stage)
+            .field("start", &self.start)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A slot's reader: the operator's [`OperatorUi`], or `None` until built.
+pub type Slot = fn() -> Option<&'static OperatorUi>;
+
+/// Production operator slots registered in Brightfield's window.
+pub const OPERATORS: &[(&str, Slot)] = &[
+    ("convert_charset", convert_charset::slot),
+    ("encrypt_column", encrypt_column::slot),
+];
+
+thread_local! {
+    static TEST_SLOTS: RefCell<Vec<&'static OperatorUi>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Build the [`VerbEntry`] for `ui`, reusing the pre-declared entry's static
+/// label and help text from `brightfield_keys::operations::all_operator_entries`
+/// when present and deriving availability needs and altitudes from `ui.start`.
+#[must_use]
+pub fn verb_entry(ui: &'static OperatorUi) -> VerbEntry {
+    let declared = brightfield_keys::operations::all_operator_entries()
+        .into_iter()
+        .find(|(_, _, entry)| entry.longname == ui.verb)
+        .map(|(_, _, entry)| entry);
+    let label = declared.as_ref().map_or(ui.op_name, |entry| entry.label);
+    let help = declared
+        .as_ref()
+        .map_or("Configure and record an operator step", |entry| entry.help);
+    let (needs, scope_applicability) = match ui.start {
+        OperatorStart::Protocol => (
+            brightfield_keys::operations::OPERATOR_NEEDS_PROTOCOL,
+            vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
+        ),
+        OperatorStart::Table { .. } => (
+            brightfield_keys::operations::OPERATOR_NEEDS_TABLE,
+            vec![Altitude::View],
+        ),
+        OperatorStart::Spine { .. } => (
+            brightfield_keys::operations::OPERATOR_NEEDS_SPINE,
+            vec![Altitude::View],
+        ),
+    };
+    let binding_specs: Vec<BindingSpec> = ui
+        .binding_specs
+        .iter()
+        .map(|&(keystrokes, context)| BindingSpec {
+            keystrokes,
+            context,
+        })
+        .collect();
+    let scores = (!binding_specs.is_empty()).then_some(Scores {
+        frequency: 2,
+        mnemonic: 3,
+        convention: 2,
+        motor_note: "operator slot binding",
+    });
+    brightfield_keys::operations::operator_entry(
+        ui.verb,
+        label,
+        needs,
+        binding_specs,
+        scope_applicability,
+        help,
+        scores,
+    )
+}
+
+/// Run `f` with `slots` temporarily registered on the current thread in both
+/// [`operator_ui`] and `brightfield_keys`, restoring the previous state when
+/// `f` returns or unwinds.
+#[doc(hidden)]
+pub fn with_test_slots<R>(slots: &'static [&'static OperatorUi], f: impl FnOnce() -> R) -> R {
+    struct Restore(Vec<&'static OperatorUi>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_SLOTS.with(|cell| {
+                *cell.borrow_mut() = std::mem::take(&mut self.0);
+            });
+        }
+    }
+    let previous = TEST_SLOTS.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let prev = guard.clone();
+        guard.extend(slots.iter().copied());
+        prev
+    });
+    let _restore = Restore(previous);
+    let key_verbs: Vec<(Stage, VerbEntry)> =
+        slots.iter().map(|ui| (ui.stage, verb_entry(ui))).collect();
+    brightfield_keys::operations::with_test_operator_verbs(key_verbs, f)
+}
+
+/// Whether temporary test operator slots are active on the current thread.
+#[doc(hidden)]
+#[must_use]
+pub fn has_test_slots() -> bool {
+    TEST_SLOTS.with(|cell| !cell.borrow().is_empty())
+}
+
+/// Every built operator slot, in registration order (production slots followed
+/// by any thread-local test slots).
+#[must_use]
+pub fn built() -> Vec<&'static OperatorUi> {
+    let mut out: Vec<&'static OperatorUi> =
+        OPERATORS.iter().filter_map(|(_, slot)| slot()).collect();
+    TEST_SLOTS.with(|cell| {
+        for &ui in cell.borrow().iter() {
+            if !out.iter().any(|existing| existing.verb == ui.verb) {
+                out.push(ui);
+            }
+        }
+    });
+    out
+}
+
+/// The built operator slot the registry verb `verb` starts.
+#[must_use]
+pub fn by_verb(verb: &str) -> Option<&'static OperatorUi> {
+    built().into_iter().find(|ui| ui.verb == verb)
+}
+
+/// The built operator slot for bare operator name `op_name` (or `op_name@ver`).
+#[must_use]
+pub fn by_op_name(op_name: &str) -> Option<&'static OperatorUi> {
+    let bare = op_name.split('@').next().unwrap_or(op_name);
+    built().into_iter().find(|ui| ui.op_name == bare)
+}
+
+/// An operator's title from the catalogue (`arc::words::of`), or its bare name
+/// in words when the catalogue has no entry (such as internal operators).
+#[must_use]
+pub fn title(op_name: &str) -> String {
+    let bare = op_name.split('@').next().unwrap_or(op_name);
+    if let Some(words) = arc::words::of(bare) {
+        return words.title.clone();
+    }
+    let words = bare.replace(['_', '-'], " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => words,
+    }
+}
+
+/// Slug `raw` into a lower-case identifier safe for a Protocol step name.
+#[must_use]
+pub fn slug_step_name(raw: &str) -> String {
+    let mut slug = String::with_capacity(raw.len());
+    let mut prev_underscore = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !prev_underscore && !slug.is_empty() {
+            slug.push('_');
+            prev_underscore = true;
+        }
+    }
+    let trimmed = slug.trim_end_matches('_');
+    if trimmed.is_empty() {
+        "step".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Deduplicate `base` against `existing` step names using `_2`, `_3`, ...
+/// suffixes (compared case-insensitively).
+#[must_use]
+pub fn unique_step_name(base: &str, existing: &[String]) -> String {
+    let slug = slug_step_name(base);
+    let taken = |candidate: &str| {
+        existing
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(candidate))
+    };
+    if !taken(&slug) {
+        return slug;
+    }
+    for n in 2u32.. {
+        let candidate = format!("{slug}_{n}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    slug
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_defaults(_: &OperatorBegin<'_>) -> BTreeMap<String, serde_json::Value> {
+        BTreeMap::new()
+    }
+
+    fn export_name(draft: &OperatorDraft) -> String {
+        let table = draft
+            .with
+            .get("input")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("table");
+        slug_step_name(&format!("export_{table}"))
+    }
+
+    static PARQUET_SLOT: OperatorUi = OperatorUi {
+        op_name: "parquet_export",
+        op_ref: "parquet_export@1",
+        verb: "op-parquet-export",
+        stage: Stage::Publish,
+        icon: "download",
+        start: OperatorStart::Table { role: "input" },
+        binding_specs: &[],
+        defaults: empty_defaults,
+        field_widget: None,
+        name_rule: export_name,
+    };
+
+    #[test]
+    fn default_production_built_slots_match_registered_operators() {
+        let names: Vec<&str> = built().into_iter().map(|u| u.op_name).collect();
+        assert_eq!(names, vec!["convert_charset", "encrypt_column"]);
+        assert_eq!(
+            by_verb("op-convert-charset").map(|u| u.op_name),
+            Some("convert_charset")
+        );
+        assert_eq!(
+            by_verb("op-encrypt-column").map(|u| u.op_name),
+            Some("encrypt_column")
+        );
+        assert!(by_verb("op-parquet-export").is_none());
+        assert!(by_op_name("parquet_export").is_none());
+    }
+
+    #[test]
+    fn with_test_slots_exposes_slot_and_restores_on_exit() {
+        let baseline_len = built().len();
+        static SLOTS: [&OperatorUi; 1] = [&PARQUET_SLOT];
+        with_test_slots(&SLOTS, || {
+            assert_eq!(built().len(), baseline_len + 1);
+            assert_eq!(
+                by_verb("op-parquet-export").map(|u| u.op_name),
+                Some("parquet_export")
+            );
+            assert_eq!(
+                by_op_name("parquet_export").map(|u| u.verb),
+                Some("op-parquet-export")
+            );
+            assert_eq!(
+                by_op_name("parquet_export@1").map(|u| u.verb),
+                Some("op-parquet-export")
+            );
+            assert_eq!(title("parquet_export"), "Export to Parquet");
+            assert_eq!(title("parquet_export@1"), "Export to Parquet");
+            assert_eq!(title("ducklake_write"), "Ducklake write");
+        });
+        assert_eq!(built().len(), baseline_len);
+        assert!(by_verb("op-parquet-export").is_none());
+    }
+
+    #[test]
+    fn step_name_slug_and_deduplication() {
+        assert_eq!(slug_step_name("Export Orders!"), "export_orders");
+        assert_eq!(slug_step_name("   "), "step");
+        let existing = vec!["export_orders".to_string(), "export_orders_2".to_string()];
+        assert_eq!(
+            unique_step_name("Export Orders", &existing),
+            "export_orders_3"
+        );
+        assert_eq!(unique_step_name("fresh", &existing), "fresh");
+    }
+}

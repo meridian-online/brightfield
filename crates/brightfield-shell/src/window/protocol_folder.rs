@@ -41,7 +41,7 @@ pub const OPEN_WRITING: &str =
 
 /// The banner that names what is left of a Protocol's old folder after a move to another volume
 /// could not remove all of it.
-const LEFT_BEHIND_BANNER: &str = "move-protocol-left-behind";
+pub(super) const LEFT_BEHIND_BANNER: &str = "move-protocol-left-behind";
 
 /// The banner that says what did not follow a renamed or moved Protocol: its sources, its
 /// recorded place, or its working database.
@@ -264,9 +264,14 @@ impl MeridianApp {
                 }
                 let layout = self.layout.live_mut();
                 layout.repoint(&dir, &new);
-                if let Some(canonical) = canonical.filter(|c| *c != dir) {
-                    layout.repoint(&canonical, &new);
+                if let Some(canonical) = canonical.as_ref().filter(|c| **c != dir) {
+                    layout.repoint(canonical, &new);
                 }
+                let mut from_dirs: Vec<&std::path::Path> = vec![dir.as_path()];
+                if let Some(canonical) = canonical.as_deref().filter(|c| *c != dir.as_path()) {
+                    from_dirs.push(canonical);
+                }
+                self.repoint_protocol_secret_bindings(&from_dirs, &new);
                 self.reopen_moved(ctx, &new);
                 let said = match to {
                     Move::Rename(_) => format!("Renamed to {}", display_name(&new)),

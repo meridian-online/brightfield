@@ -602,7 +602,9 @@ fn write_global_airports_csv(name: &str, include_places: bool) -> PathBuf {
 /// and return `(region_count, placed_labels)`.
 fn settled_point_map_labels(csv: &std::path::Path) -> (usize, Vec<String>) {
     let options = OpenOptions {
-        countries: Some(bundled_countries_parquet()),
+        countries: brightfield_shell::data_file::CountriesBackdrop::File(
+            bundled_countries_parquet(),
+        ),
         ..OpenOptions::default()
     };
     let boot = Boot::data_file_with(csv.to_str().expect("utf-8 csv path"), &options)

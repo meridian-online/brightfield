@@ -10,8 +10,10 @@
 //!
 //! A pick ([`MeridianApp::pick_suggestion`]) loads the cell's spec as the
 //! draft and names the draft for it. A picked draft, or one a column was put
-//! on, is unsaved work, and every way out of it asks the close question
-//! first, so no edit is dropped without being asked about.
+//! on, is unsaved work. A way out of it inside the window keeps that work in
+//! Versions first, as switching views does, and so does opening a draft over
+//! a chart that holds edits; a way out of the Protocol asks the close
+//! question. No edit is dropped unkept.
 
 use crate::draft::{
     draft_name, empty_draft, with_node_rows, ChartDraft, DraftKind, DASHBOARD_SUFFIX,
@@ -24,27 +26,11 @@ use super::{
     wire_columns, AssetId, CanvasHolds, Leaving, MeridianApp, PaneKey, Severity, Toast, CHART,
 };
 
-/// What a refused draft says, when the chart document holds edits.
-fn draft_refused_sentence() -> String {
-    "Save or discard your changes before starting a new chart.".to_string()
-}
-
 /// What is said when an unsaved map's countries could not all be taken back.
 pub(super) fn choropleth_kept_sentence(why: &str) -> String {
     format!(
         "The countries the unsaved map added to the Protocol could not all be taken back: {why}"
     )
-}
-
-/// What leaving an edited draft says, while there is no question to ask.
-fn leave_refused_sentence(name: &str) -> String {
-    format!("{name} has edits no file holds, so it stays open.")
-}
-
-/// What leaving an untouched draft says while the document holds other work
-/// no file does: a grid view, a kept statement, a step being removed.
-fn work_refused_sentence(name: &str) -> String {
-    format!("Save or discard your changes before leaving {name}.")
 }
 
 impl MeridianApp {
@@ -62,6 +48,16 @@ impl MeridianApp {
         let square = self.four_square_shown()?;
         Some(std::array::from_fn(|i| {
             square.cells()[i].says().to_string()
+        }))
+    }
+
+    /// **Each cell's Mosaic YAML spec in the four-square**, when the cell carries
+    /// one (`Chart` or `Dashboard`), while the four-square shows. A test hook.
+    #[must_use]
+    pub fn four_square_specs(&self) -> Option<[Option<String>; 4]> {
+        let square = self.four_square_shown()?;
+        Some(std::array::from_fn(|i| {
+            square.cells()[i].spec().map(str::to_owned)
         }))
     }
 
@@ -124,9 +120,22 @@ impl MeridianApp {
     /// The window moves to `table` first when it holds another node, so a
     /// draft works over a moved-to node as over the table the file opened as.
     /// A draft already open over the table is the one shown. The chart
-    /// document's own chart is kept aside, and a document holding edits is
-    /// not replaced: a toast says so.
+    /// document's own chart is kept aside. Work the document or the YAML
+    /// editor holds and no file does is kept in Versions first, as switching
+    /// views keeps it, and the draft is refused when Versions cannot record
+    /// it (`keep_work_a_draft_replaces`,
+    /// `new_chart_over_an_edit_versions_cannot_keep_stays_on_the_chart_and_says_why`).
     pub fn open_draft(&mut self, ctx: &egui::Context, table: &AssetId) -> bool {
+        if self.refuse_if_join_subgrid_readonly(ctx, "create a chart") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the chart uses the full joined table.",
+            );
+        }
+        self.auto_collapse_committed_join_for_chart_or_split();
         if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
             return false;
         }
@@ -145,12 +154,6 @@ impl MeridianApp {
             ctx.request_repaint();
             return true;
         }
-        if self.charts.doc.has_unsaved_work() {
-            self.toasts
-                .push(Toast::new(Severity::Warning, draft_refused_sentence()));
-            ctx.request_repaint();
-            return false;
-        }
         let Some((file, profiles)) = self.held_rows() else {
             return false;
         };
@@ -166,6 +169,14 @@ impl MeridianApp {
                 return false;
             }
         };
+        // The draft's inputs are worked out before the work it replaces is
+        // kept, and the YAML editor's buffer goes only once the draft opens,
+        // so a New chart that cannot open leaves the editor as it was.
+        let editor_work = self.editor_unsaved();
+        if !self.keep_work_a_draft_replaces() {
+            ctx.request_repaint();
+            return false;
+        }
         let stash = match self.charts.draft_stash.take() {
             Some(stash) => stash,
             None => self.charts.doc.stash(),
@@ -175,6 +186,9 @@ impl MeridianApp {
             self.put_back_the_stashed_chart();
             self.say_draft_unopened(&e);
             return false;
+        }
+        if editor_work {
+            self.drop_editor_buffer();
         }
         self.charts.draft = Some(ChartDraft {
             kind: DraftKind::Chart,
@@ -480,20 +494,29 @@ impl MeridianApp {
     /// four-square gives way to the chart, and the draft is unsaved.
     fn mark_draft_edited(&mut self) {
         let newly_made = self.charts.draft.as_ref().is_some_and(|d| !d.picked);
+        let draft_name = self.charts.draft.as_ref().map(|d| d.name.clone());
         if let Some(draft) = self.charts.draft.as_mut() {
             draft.picked = true;
         }
         self.charts.four_square = None;
         self.charts.four_square_worker.withdraw();
         self.charts.doc.mark_draft_edited();
+        if newly_made && !self.charts.doc.has_unsaved_edit() {
+            if let Some(name) = draft_name {
+                self.charts
+                    .doc
+                    .push_draft_picked_move(format!("draft \u{b7} {name}"));
+            }
+        }
         if newly_made {
             self.record_telemetry_chart_made_current();
         }
     }
 
-    /// **Load `text` as the draft's page**, drawn as one plot for a chart and
-    /// as a hero beside its tiles for a dashboard, keeping the draft, the
-    /// four-square and the chart kept aside across the document's swap.
+    /// **Load `text` as the draft's page**, drawn in the chart pane as its
+    /// saved file is when opened, one plot for a chart and the whole page for
+    /// a dashboard, keeping the draft, the four-square and the chart kept
+    /// aside across the document's swap.
     ///
     /// `picked` is `None` for the empty draft, a chart whose one mark has no
     /// column to draw until one lands: the load's notes, which say so, are
@@ -529,20 +552,26 @@ impl MeridianApp {
         if picked.is_none() {
             composed.diagnostics.diagnostics.clear();
         }
-        let kind = picked.unwrap_or(DraftKind::Chart);
         let draft = self.charts.draft.take();
         let square = self.charts.four_square.take();
         let stash = self.charts.draft_stash.take();
+        // The draft is over the same table, so the table's work stays live
+        // under it rather than going with the replaced chart.
+        let work = self.charts.doc.take_protocol_work();
         self.open_chart(composed);
         self.charts.draft = draft;
         self.charts.four_square = square;
         self.charts.draft_stash = stash;
+        let has_countries_backdrop = brightfield_sql::emit::collect_marks(live.spec())
+            .into_iter()
+            .any(crate::pipeline::is_countries_backdrop);
         self.charts.doc.attach_live(live);
+        self.charts.doc.put_protocol_work(work);
         // A Save writes the text the draft was loaded from, without the entry
         // that gave it the node's rows: the file reads the table by name.
         self.charts.doc.draft_text = Some(text.to_string());
         let model = &self.protocol.doc.model;
-        self.charts.doc.protocol_tables = model
+        let mut protocol_tables: Vec<String> = model
             .table()
             .map(|table| model.label_of(table).unwrap_or(table).to_string())
             .into_iter()
@@ -552,25 +581,29 @@ impl MeridianApp {
                     .flat_map(|(_, reads)| reads.iter().cloned()),
             )
             .collect();
-        // A chart draws in the chart pane with the node's rows beside it; a
-        // dashboard draws as the page its generator lays out.
-        let stacked = match kind {
-            DraftKind::Chart => Some(0),
-            DraftKind::Dashboard => dashboard
-                .hero_index()
-                .map(|_| dashboard.column_tiles().len()),
-        };
-        self.charts.doc.set_stacked_tiles(stacked);
+        if has_countries_backdrop
+            && !protocol_tables
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(crate::boundaries::COUNTRIES))
+        {
+            protocol_tables.push(crate::boundaries::COUNTRIES.to_string());
+        }
+        self.charts.doc.protocol_tables = protocol_tables;
+        // A draft draws as its saved file does when opened: in the chart pane
+        // with the node's rows beside it, a dashboard's whole page in it.
+        self.charts.doc.set_stacked_tiles(Some(0));
         self.charts.doc.wire_watch();
         wire_columns(
             &mut self.charts.doc,
             &self.protocol.doc.model,
             &self.charts.inspector_table,
         );
-        // A chart's one plot is no tile of the table's dashboard.
-        if kind == DraftKind::Chart {
-            self.charts.doc.set_tile_columns(Vec::new());
-        }
+        // A draft's plots are no tiles of the table's dashboard: with no tile
+        // column the page is no generated tile grid
+        // (`ChartDoc::supports_plot_placements`), so it composes its whole
+        // page as the saved file does
+        // (`a_dashboard_draft_keeps_its_whole_page_and_closing_it_puts_back_the_hero_alone`).
+        self.charts.doc.set_tile_columns(Vec::new());
         Ok(())
     }
 
@@ -583,60 +616,80 @@ impl MeridianApp {
         self.charts.four_square = None;
         self.charts.four_square_worker.withdraw();
         if let Some(stash) = self.charts.draft_stash.take() {
+            let work = self.charts.doc.take_protocol_work();
             self.charts.doc.unstash(stash);
+            self.charts.doc.put_protocol_work(work);
             self.wire_chart_columns();
         }
     }
 
     /// **Hand the chart document the held table's columns**, as each document
-    /// swap and each fresh layout of the Protocol does, keeping a chart draft's
-    /// one plot clear of the table's dashboard tiles: a chart draft has no tile
-    /// column, so its grid is never drawn as the transposed rows of one.
+    /// swap and each fresh layout of the Protocol does, keeping a draft's plots
+    /// clear of the table's dashboard tiles: a draft has no tile column, so a
+    /// dashboard draft composes its whole page.
     pub(super) fn wire_chart_columns(&mut self) {
         wire_columns(
             &mut self.charts.doc,
             &self.protocol.doc.model,
             &self.charts.inspector_table,
         );
-        if self
-            .charts
-            .draft
-            .as_ref()
-            .is_some_and(|d| d.kind == DraftKind::Chart)
-        {
+        if self.charts.draft.is_some() || self.charts.doc.drawn_over.is_some() {
             self.charts.doc.set_tile_columns(Vec::new());
         }
     }
 
-    /// **Close the draft**, as its place is closed: a draft nothing was done
-    /// to goes, and the chart it took the place of comes back. An edited draft
-    /// stays, and a toast says why; so does an untouched one while the document
-    /// holds other work no file does, which putting the chart back would drop.
-    /// Answers whether it went.
+    /// **Close the draft**, as its place is closed: the chart it took the
+    /// place of comes back. The draft's own work (a picked cell, a column put
+    /// on the shelf) and an edited YAML buffer, which putting the chart back
+    /// drops, are kept in Versions first; the table's own work (a grid view, a
+    /// kept statement, a step being removed) stays live on the chart put back.
+    /// The draft stays only when Versions cannot record what would be dropped,
+    /// and a banner says why. Answers whether it went.
     pub(super) fn close_draft(&mut self) -> bool {
-        let Some(draft) = self.charts.draft.as_ref() else {
+        if self.charts.draft.is_none() {
             return true;
-        };
-        let refused = if draft.picked {
-            Some(leave_refused_sentence(&draft.name))
-        } else if self.charts.doc.has_unsaved_work() {
-            Some(work_refused_sentence(&draft.name))
-        } else {
-            None
-        };
-        if let Some(sentence) = refused {
-            self.toasts.push(Toast::new(Severity::Warning, sentence));
+        }
+        let editor_work = self.editor_unsaved();
+        if !self.keep_work_a_draft_replaces() {
             return false;
+        }
+        if editor_work {
+            self.drop_editor_buffer();
         }
         self.put_back_the_stashed_chart();
         true
     }
 
-    /// Whether the draft holds work no file does, or stands over work that
-    /// leaving it would drop: a cell was picked or a column put on it, or the
-    /// window holds other unsaved work. Leaving such a draft asks first.
+    /// **Keep the work a draft is about to replace in Versions**, as switching
+    /// views does: the chart's edits, a picked draft, and the YAML editor's
+    /// buffer, which the swap drops, are recorded as an unsaved version. The
+    /// table's own work (a grid view, kept statements, steps being removed)
+    /// stays live across the swap ([`crate::app::ChartDoc::take_protocol_work`])
+    /// and is not what this keeps. The caller drops the editor's buffer once the
+    /// swap has gone through. Nothing is kept when nothing would be dropped.
+    /// When Versions cannot record it, the banner switching views raises says
+    /// why, the work stays held, and the answer is false.
+    fn keep_work_a_draft_replaces(&mut self) -> bool {
+        if self.charts.doc.has_unsaved_chart_edit() || self.editor_unsaved() {
+            if let Err(why) = self.keep_unsaved_chart_and_editor() {
+                self.say_unsaved_not_kept(&why);
+                return false;
+            }
+        }
+        self.unsaved_kept();
+        true
+    }
+
+    /// Whether leaving the draft would drop work no file holds: a cell was
+    /// picked or a column put on it, or the YAML editor holds unsaved edits.
+    /// The table's own work (a grid view, kept statements, steps being
+    /// removed) is not counted, since it stays live on the chart put back
+    /// (`the_tables_own_work_stays_live_under_the_draft_and_after_it`).
+    /// Leaving such a draft routes through [`MeridianApp::leave`] so the work
+    /// is kept in Versions before the draft is dropped.
     pub(super) fn draft_holds_work(&self) -> bool {
-        self.charts.draft.is_some() && self.has_unsaved_work()
+        self.charts.draft.is_some()
+            && (self.charts.doc.has_unsaved_chart_edit() || self.editor_unsaved())
     }
 
     /// **Drop the draft**, as a way out of it goes once the close question is
@@ -649,18 +702,47 @@ impl MeridianApp {
         }
     }
 
+    /// Whether the open draft's live presenting mark reads `table` itself
+    /// (directly, via [`crate::data_file::SOURCE`], or via `<table>_derived`),
+    /// so showing `table`'s Grid over the draft shows `table`'s rows rather
+    /// than a joined table such as a choropleth's `<table>_countries`.
+    fn draft_reads_table(&self, table: &AssetId) -> bool {
+        let Some(source) = self.charts.doc.presenting_source_name() else {
+            return true;
+        };
+        let Some(label) = self
+            .protocol
+            .doc
+            .model
+            .tabular_label_of(table)
+            .or_else(|| self.protocol.doc.model.label_of(table))
+        else {
+            return true;
+        };
+        source == crate::data_file::SOURCE
+            || source.eq_ignore_ascii_case(label)
+            || crate::chart_kinds::is_derived_source_of(&source, label)
+    }
+
     /// **Keep the draft in line with the canvas**, at the head of each frame,
     /// before a move is made.
     ///
     /// A column kept on the draft's shelf edits it. A cell the last frame's
     /// four-square picked is picked. A canvas that has gone to another chart or
     /// another node leaves the draft: one that holds no work goes at once, and
-    /// otherwise the way out asks first. A chart or dashboard on the canvas,
-    /// over the draft's table or another one, is opened through
-    /// [`Leaving::OpenChart`], with the canvas kept on the draft until the
-    /// question is answered; a grid of another node is left to the move, which
-    /// asks ([`Leaving::Focus`]). The graph, and the grid of the draft's own
-    /// table, keep the draft: they show the same rows.
+    /// otherwise the way out routes through [`MeridianApp::leave`] to keep
+    /// evicted edits in Versions (raising a warning banner and putting the
+    /// canvas back if Versions cannot record them). A chart or dashboard on the
+    /// canvas, over the draft's table or another one, is opened through
+    /// [`Leaving::OpenChart`]; a report goes through [`Leaving::OpenReport`];
+    /// and a grid of another node is left to the move, which goes through
+    /// [`Leaving::Focus`]. The graph keeps the draft; the grid of the draft's
+    /// own table keeps it while the grid is drawing its own operation form or
+    /// preview (`grid_draws_own_rows`), or while the draft reads that table
+    /// (`draft_reads_table`: directly, through [`crate::data_file::SOURCE`], or
+    /// through `<table>_derived`). A draft whose presenting mark reads another
+    /// table (such as a choropleth reading `<table>_countries`) routes through
+    /// [`Leaving::Focus`] before showing its table's grid.
     pub(super) fn follow_the_draft(&mut self, ctx: &egui::Context) {
         if let Some(cell) = self.charts.cell_picked.take() {
             self.pick_suggestion(ctx, cell);
@@ -675,8 +757,10 @@ impl MeridianApp {
             return;
         };
         let keeps = match &self.canvas_holds {
-            CanvasHolds::Draft { table } | CanvasHolds::View { node: table, .. } => {
+            CanvasHolds::Draft { table } => *table == draft.table,
+            CanvasHolds::View { node: table, .. } => {
                 *table == draft.table
+                    && (self.grid_draws_own_rows() || self.draft_reads_table(table))
             }
             CanvasHolds::Graph => true,
             CanvasHolds::Dashboard { .. } | CanvasHolds::Report { .. } | CanvasHolds::Chart => {
@@ -709,21 +793,33 @@ impl MeridianApp {
                 ctx.request_repaint();
             }
             CanvasHolds::Chart => {
-                // A chart of no node is nothing the close question can open
-                // once answered, so the draft stays and says why.
-                // As closing it says: the draft's own edits, or the other
-                // work an untouched one stands over.
-                let sentence = self.charts.draft.as_ref().map(|d| {
-                    if d.picked {
-                        leave_refused_sentence(&d.name)
-                    } else {
-                        work_refused_sentence(&d.name)
+                // A chart of no node is nothing the close question can open,
+                // so the draft's work is kept in Versions here and the draft
+                // goes, putting back the chart it took the place of. It stays,
+                // under the banner, only when Versions cannot keep the work.
+                let editor_work = self.editor_unsaved();
+                if self.keep_work_a_draft_replaces() {
+                    if editor_work {
+                        self.drop_editor_buffer();
                     }
-                });
-                self.canvas_holds = CanvasHolds::Draft { table };
-                if let Some(sentence) = sentence {
-                    self.toasts.push(Toast::new(Severity::Warning, sentence));
+                    self.drop_the_draft();
+                } else {
+                    self.canvas_holds = CanvasHolds::Draft { table };
                 }
+                ctx.request_repaint();
+            }
+            CanvasHolds::View {
+                node,
+                view: crate::protocol::NodeView::Grid,
+            } if node == table => {
+                self.canvas_holds = CanvasHolds::Draft { table };
+                self.leave(
+                    ctx,
+                    Leaving::Focus {
+                        node,
+                        then: NodeActivity::Grid,
+                    },
+                );
                 ctx.request_repaint();
             }
             // Another node: the move asks, and the draft goes with it.

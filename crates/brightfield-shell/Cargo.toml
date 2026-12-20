@@ -1,6 +1,6 @@
 [package]
 name = "brightfield-shell"
-version = "0.1.9"
+version = "0.1.10"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -62,6 +62,11 @@ arrow = { workspace = true }
 # --script ndjson parsing for the headless shot's scripted RawInput.
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Validates individual visible grid cells against a column's FineType JSON
+# schema when the profile reports failed values (`crate::grid_shading`).
+# Already in the workspace and Cargo.lock through `brightfield-ossie` and
+# `dovetail -> finetype-core`; MIT, adds no new crate to the graph.
+jsonschema = { workspace = true }
 # The tables a map takes its outlines through a key from, keyed by table, as the SQL lowering reads them.
 indexmap = { workspace = true }
 # arc's manifest `Step`, built for a typed SQL step that no file holds yet;
@@ -251,6 +256,9 @@ managed-edition = []
 # place of the bundled one. The Store build turns this on; it needs that script
 # to have run.
 managed-duckdb = ["managed-edition", "brightfield-engine/managed-duckdb", "dep:libduckdb-sys"]
+# Minimal harness hooks exposing async shelf-preview installation and tile
+# focus/return helpers for `brightfield-bench`. Disabled in shipped builds.
+bench-hooks = []
 
 [[bin]]
 name = "brightfield-shell"

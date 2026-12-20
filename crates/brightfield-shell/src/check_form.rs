@@ -224,6 +224,7 @@ enum Warm {
     Refused {
         why: String,
         tables: BTreeSet<String>,
+        transient: bool,
     },
 }
 
@@ -271,13 +272,7 @@ impl CheckReads {
         let dropped = over.clone();
         let worker_hooks = hooks.clone();
         let worker = std::thread::spawn(move || {
-            let Some(initial) = worker_hooks.read_inside_until(
-                || dropped.is_stopped(),
-                || open_warm(&source, &initial_tables, &dropped),
-            ) else {
-                return;
-            };
-            let mut warm = match initial {
+            let mut warm = match open_warm(&source, &initial_tables, &dropped, &worker_hooks) {
                 OpenOutcome::Ready(warm) => warm,
                 OpenOutcome::Superseded => return,
             };
@@ -295,12 +290,7 @@ impl CheckReads {
                 if dropped.is_stopped() {
                     return;
                 }
-                let answer = worker_hooks
-                    .read_inside_until(
-                        || dropped.is_stopped() || ask.stop.is_stopped(),
-                        || evaluate_check(&source, &mut warm, &ask),
-                    )
-                    .flatten();
+                let answer = evaluate_check(&source, &mut warm, &ask, &worker_hooks);
                 if let Some(answer) = answer {
                     if tell.send((ask.number, answer)).is_err() {
                         return;
@@ -418,17 +408,38 @@ impl Drop for CheckReads {
     }
 }
 
-fn open_warm(source: &TypedSource, tables: &[String], stop: &PreviewStop) -> OpenOutcome {
+fn open_warm(
+    source: &TypedSource,
+    tables: &[String],
+    stop: &PreviewStop,
+    hooks: &PreviewHooks,
+) -> OpenOutcome {
     let loaded: BTreeSet<String> = tables.iter().map(|t| t.to_lowercase()).collect();
     let (root, upstream) = source.read_over(source.chain_reading(tables));
-    match WarmPreview::open_stoppable(
-        &source.data,
-        source.reader,
-        &root,
-        &upstream,
-        PREVIEW_FILE_LIMIT_BYTES,
+    let required = source.extensions_for_chain(&upstream, &[], None);
+    let ctx = source.ensure_context();
+    let Some(result) = crate::extensions_ensure::run_inside_gate_with_ensure(
+        hooks,
+        &source.extensions.coordinator,
+        &ctx,
+        &required,
         stop,
-    ) {
+        &mut |_| {},
+        |preview_exts| {
+            WarmPreview::open_stoppable(
+                &source.data,
+                source.reader,
+                &root,
+                &upstream,
+                PREVIEW_FILE_LIMIT_BYTES,
+                stop,
+                preview_exts,
+            )
+        },
+    ) else {
+        return OpenOutcome::Superseded;
+    };
+    match result {
         Ok(preview) => OpenOutcome::Ready(Warm::Open {
             preview: Box::new(preview),
             tables: loaded,
@@ -440,9 +451,17 @@ fn open_warm(source: &TypedSource, tables: &[String], stop: &PreviewStop) -> Ope
                 tables: loaded,
             })
         }
+        Err(why @ (PreviewRefusal::ExtensionsMissing(_) | PreviewRefusal::ExtensionRefused(_))) => {
+            OpenOutcome::Ready(Warm::Refused {
+                why: why.to_string(),
+                tables: loaded,
+                transient: true,
+            })
+        }
         Err(why) => OpenOutcome::Ready(Warm::Refused {
             why: why.to_string(),
             tables: loaded,
+            transient: false,
         }),
     }
 }
@@ -451,15 +470,17 @@ fn evaluate_check(
     source: &TypedSource,
     warm: &mut Warm,
     ask: &Ask,
+    hooks: &PreviewHooks,
 ) -> Option<Result<Box<CheckPreviewAnswer>, String>> {
-    evaluate_check_with(source, warm, ask, open_warm)
+    evaluate_check_with(source, warm, ask, hooks, open_warm)
 }
 
 fn evaluate_check_with(
     source: &TypedSource,
     warm: &mut Warm,
     ask: &Ask,
-    reopen: impl FnOnce(&TypedSource, &[String], &PreviewStop) -> OpenOutcome,
+    hooks: &PreviewHooks,
+    reopen: impl FnOnce(&TypedSource, &[String], &PreviewStop, &PreviewHooks) -> OpenOutcome,
 ) -> Option<Result<Box<CheckPreviewAnswer>, String>> {
     let sql = ask.sql.trim();
     if sql.is_empty() {
@@ -489,7 +510,10 @@ fn evaluate_check_with(
     // queries still run.
     let needs_reopen = match warm {
         Warm::Open { tables, .. } => reads.iter().any(|t| !tables.contains(&t.to_lowercase())),
-        Warm::Unread { tables, .. } | Warm::Refused { tables, .. } => combined_set != *tables,
+        Warm::Unread { tables, .. } => combined_set != *tables,
+        Warm::Refused {
+            tables, transient, ..
+        } => *transient || combined_set != *tables,
     };
     let empty = || GridPage {
         window: 0..0,
@@ -497,7 +521,7 @@ fn evaluate_check_with(
         rows: Vec::new(),
     };
     if needs_reopen {
-        let reopened = match reopen(source, &combined, &ask.stop) {
+        let reopened = match reopen(source, &combined, &ask.stop, hooks) {
             OpenOutcome::Ready(warm) => warm,
             OpenOutcome::Superseded => return None,
         };
@@ -522,11 +546,16 @@ fn evaluate_check_with(
                     unread: Some(why),
                 })));
             }
-            Warm::Refused { why, tables } => {
+            Warm::Refused {
+                why,
+                tables,
+                transient,
+            } => {
                 if !matches!(warm, Warm::Open { .. }) {
                     *warm = Warm::Refused {
                         why: why.clone(),
                         tables,
+                        transient,
                     };
                 }
                 return Some(Err(why));
@@ -550,13 +579,19 @@ fn evaluate_check_with(
     };
 
     let op = PreviewOp::Statement(sql.to_string());
-    match preview.read(
-        PREVIEW_TABLE_NAME,
-        Some(&ask.table),
-        &op,
-        PREVIEW_ROWS,
-        &ask.stop,
-    ) {
+    let read_result = hooks.read_inside_until(
+        || ask.stop.is_stopped(),
+        || {
+            preview.read(
+                PREVIEW_TABLE_NAME,
+                Some(&ask.table),
+                &op,
+                PREVIEW_ROWS,
+                &ask.stop,
+            )
+        },
+    )?;
+    match read_result {
         Ok(page) => {
             let hidden = source.raw_columns();
             let missing = page
@@ -905,26 +940,33 @@ mod tests {
                 on: "orders".to_string(),
                 reads: vec!["orders".to_string()],
                 argument: "SELECT missing_col FROM orders".to_string(),
+                extensions: Vec::new(),
             }],
             order: None,
             runner: None,
             shown: crate::data_grid::Shown::default(),
             casts: Vec::new(),
             file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
 
         // 1. A stopped open returns OpenOutcome::Superseded rather than Warm::Refused.
+        let hooks = PreviewHooks::isolated();
         let stopped = PreviewStop::default();
         stopped.stop();
         assert!(matches!(
-            open_warm(&source, &["orders".to_string()], &stopped),
+            open_warm(&source, &["orders".to_string()], &stopped, &hooks),
             OpenOutcome::Superseded
         ));
 
         // 2. Open a working single-table warm connection on `orders`.
-        let OpenOutcome::Ready(mut warm) =
-            open_warm(&source, &["orders".to_string()], &PreviewStop::default())
-        else {
+        let OpenOutcome::Ready(mut warm) = open_warm(
+            &source,
+            &["orders".to_string()],
+            &PreviewStop::default(),
+            &hooks,
+        ) else {
             panic!("initial warm open should succeed");
         };
         assert!(matches!(warm, Warm::Open { .. }));
@@ -938,46 +980,57 @@ mod tests {
 
         // 3. Cross-table edit stopped mid-reopen returns None and leaves `warm` open.
         let cross_sql = "SELECT * FROM orders JOIN broken_peer ON true";
-        let superseded = evaluate_check_with(&source, &mut warm, &ask(cross_sql), |_, _, stop| {
-            stop.stop();
-            OpenOutcome::Superseded
-        });
+        let superseded = evaluate_check_with(
+            &source,
+            &mut warm,
+            &ask(cross_sql),
+            &hooks,
+            |_, _, stop, _| {
+                stop.stop();
+                OpenOutcome::Superseded
+            },
+        );
         assert!(superseded.is_none());
         assert!(matches!(warm, Warm::Open { .. }));
 
         // A valid single-table query immediately after gets a real answer.
         let valid = ask("SELECT * FROM orders WHERE amount < 0");
-        let ans = evaluate_check(&source, &mut warm, &valid)
+        let ans = evaluate_check(&source, &mut warm, &valid, &hooks)
             .expect("answered")
             .expect("single-table check should succeed after stopped reopen");
         assert_eq!(ans.failing_rows, 1);
 
         // 4. Cross-table edit whose reopen is refused answers with Err but keeps `warm` open.
-        let refused = evaluate_check(&source, &mut warm, &ask(cross_sql))
+        let refused = evaluate_check(&source, &mut warm, &ask(cross_sql), &hooks)
             .expect("answered")
             .expect_err("broken peer should refuse reopen");
         assert!(!refused.is_empty());
         assert!(matches!(warm, Warm::Open { .. }));
 
-        let ans = evaluate_check(&source, &mut warm, &valid)
+        let ans = evaluate_check(&source, &mut warm, &valid, &hooks)
             .expect("answered")
             .expect("single-table check should still succeed after refused reopen");
         assert_eq!(ans.failing_rows, 1);
 
         // 5. Cross-table edit whose reopen is Unread answers unread but keeps `warm` open.
-        let unread_ans =
-            evaluate_check_with(&source, &mut warm, &ask(cross_sql), |_, tables, _| {
+        let unread_ans = evaluate_check_with(
+            &source,
+            &mut warm,
+            &ask(cross_sql),
+            &hooks,
+            |_, tables, _, _| {
                 OpenOutcome::Ready(Warm::Unread {
                     why: "file too large".to_string(),
                     tables: tables.iter().map(|t| t.to_lowercase()).collect(),
                 })
-            })
-            .expect("answered")
-            .expect("unread returns an answer");
+            },
+        )
+        .expect("answered")
+        .expect("unread returns an answer");
         assert_eq!(unread_ans.unread.as_deref(), Some("file too large"));
         assert!(matches!(warm, Warm::Open { .. }));
 
-        let ans = evaluate_check(&source, &mut warm, &valid)
+        let ans = evaluate_check(&source, &mut warm, &valid, &hooks)
             .expect("answered")
             .expect("single-table check should still succeed after unread reopen");
         assert_eq!(ans.failing_rows, 1);
@@ -986,11 +1039,24 @@ mod tests {
         let mut stuck = Warm::Refused {
             why: "prior failure".to_string(),
             tables: ["broken_peer".to_string()].into_iter().collect(),
+            transient: false,
         };
-        let recovered = evaluate_check(&source, &mut stuck, &valid)
+        let recovered = evaluate_check(&source, &mut stuck, &valid, &hooks)
             .expect("answered")
             .expect("different table set should retry and recover");
         assert_eq!(recovered.failing_rows, 1);
         assert!(matches!(stuck, Warm::Open { .. }));
+
+        // 7. A transient extension refusal retries even for the same table set.
+        let mut transient_refused = Warm::Refused {
+            why: "DuckDB extension fts offline".to_string(),
+            tables: ["orders".to_string()].into_iter().collect(),
+            transient: true,
+        };
+        let retried = evaluate_check(&source, &mut transient_refused, &valid, &hooks)
+            .expect("answered")
+            .expect("transient extension refusal should retry on the same table set");
+        assert_eq!(retried.failing_rows, 1);
+        assert!(matches!(transient_refused, Warm::Open { .. }));
     }
 }

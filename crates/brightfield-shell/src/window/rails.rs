@@ -16,6 +16,20 @@ use crate::protocol::{INSPECTOR as PROTOCOL_INSPECTOR, OUTLINE};
 use super::canvas_panes::{PaneChromeContext, PaneContext};
 use super::{panel_id, ChartView, MeridianApp, ProtocolView, INSPECTOR_TOGGLE, TOGGLE_CONSOLE};
 
+/// How [`MeridianApp::apply_rail_defaults_inner`] updates rails and spine width.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RailDefaultsMode {
+    /// Fresh document open: reset spine width and apply all rail defaults.
+    FreshDocument,
+    /// Protocol gained a step (Save or kept typed SQL): keep the reader's
+    /// spine width, and open the ledger only when the user did not close it.
+    ProtocolGrowth,
+    /// View switch within the same document (such as panel gallery <-> tile or
+    /// panel <-> Grid): keep the reader's spine width and never auto-reopen a
+    /// collapsed console.
+    WithinDocument,
+}
+
 /// Last observed stat of the open Protocol's `arcform.yaml`, used to notice
 /// external edits on disk and bump `step_values_revision`.
 #[derive(PartialEq, Eq)]
@@ -36,15 +50,34 @@ impl ManifestMark {
     }
 }
 
-/// How the Inspector rail stood before a key opened its Operation section.
-#[derive(Clone, Copy, Debug)]
+/// How the right rail stood before an ask opened it: an operation's field or
+/// form on the Operation section, or Retype's picker on the Column section.
+/// Written by the first ask alone, so an ask begun during another puts the
+/// rail back as the reader left it, not as the first ask did.
+#[derive(Clone, Debug)]
 pub(super) struct RailBeforeAsk {
     /// Whether it was collapsed.
     collapsed: bool,
-    /// Whether the reader had set the Operation section open or closed, or
-    /// left it at its default.
-    operation_open: Option<bool>,
+    /// Which of its tabs it showed.
+    tab: super::RightRailTab,
+    /// Each section an ask opened, and whether the reader had set it open or
+    /// closed, or left it at its default.
+    sections: Vec<(crate::inspector::Section, Option<bool>)>,
+    /// The document the ask was made on, by [`MeridianApp::ask_document`]:
+    /// another document drops the record.
+    document: AskDocument,
 }
+
+/// Which document an ask was made on: the folder its Protocol was read
+/// from, the data file it loads, and the Protocol's name, each where it has
+/// one. Two copies of a Protocol differ by their folders, and two Protocols
+/// of one name with no data file do too. The same document adopted again, as
+/// rows opened again after a retype are, keeps the key.
+pub(super) type AskDocument = (
+    Option<std::path::PathBuf>,
+    Option<std::path::PathBuf>,
+    String,
+);
 
 /// The pane of the console a tab's verb opens it on, for each of the console's
 /// tabs that has a verb. The Editor has none: it is the chart's, opened where
@@ -207,9 +240,9 @@ pub(super) struct InspectorDocs<'a> {
 /// it. Returns the section whose header was clicked, for the caller to flip.
 ///
 /// A section's body is the pane that drew it when the rail held three panes,
-/// drawn without its frame: Operation is the operation panel, Column,
-/// Encoding, Reads, Fields and Parameters the chart's inspector, told which
-/// it draws through [`crate::inspector::SectionHandle`], and Step the operator's facts. Each open
+/// drawn without its frame: Operation is the operation panel, Column, Reads
+/// and Parameters the chart's inspector, told which it draws through
+/// [`crate::inspector::SectionHandle`], and Step the operator's facts. Each open
 /// body scrolls within the room the headers below it leave, so those headers
 /// stay in the rail where a click can reach them.
 pub(super) fn draw_inspector_sections(
@@ -260,12 +293,7 @@ pub(super) fn draw_inspector_sections(
             .iter()
             .map(|(_, open)| header_step + if *open { body_inset } else { 0.0 })
             .sum();
-        let mut header = meridian_egui::Section::new(section.title(), *open);
-        if *section == Section::Fields {
-            let count = charts.doc.column_facts().len();
-            charts.inspector_sections.counted(*section, count);
-            header = header.count(count);
-        }
+        let header = meridian_egui::Section::new(section.title(), *open);
         charts.inspector_sections.drawing(Some(*section));
         let drawn = meridian_egui::section(&mut column, header, |ui| {
             // The body scrolls within the room the headers below leave
@@ -399,20 +427,44 @@ impl MeridianApp {
                 .is_some_and(|tiles| tiles.selected().is_some())
     }
 
+    /// Whether the document this window holds opens with the canvas split open
+    /// by default.
+    ///
+    /// Standalone charts, bundled gallery starts, open panel tiles, authored
+    /// dashboards (`dashboards/*.yaml`), and saved charts (`charts/*.yaml`)
+    /// open full-width (`false`) so visual artefacts claim the full centre
+    /// canvas until Split (`⌘\`) is asked for. Raw single-file drops keep
+    /// `true` so switching to the generated auto-chart pairs it with rows.
+    pub(super) fn default_split_open(&self) -> bool {
+        !self.is_standalone_chart() && !self.opens_as_authored_dashboard()
+    }
+
     /// Put the navigator, ledger, and inspector rails at the defaults for the
     /// document this window is now holding, and reset the inspector's sections.
     pub(super) fn apply_rail_defaults(&mut self) {
-        self.apply_rail_defaults_inner(true);
+        self.apply_rail_defaults_inner(RailDefaultsMode::FreshDocument);
     }
 
     /// Re-apply ledger and inspector rail defaults after the current Protocol
     /// gains a step (Save or kept typed SQL), leaving the navigator spine at
-    /// whatever width the reader currently has open.
+    /// whatever width the reader currently has open and never reopening a
+    /// `Run log` drawer the user explicitly closed.
     pub(super) fn apply_rail_defaults_for_growth(&mut self) {
-        self.apply_rail_defaults_inner(false);
+        self.apply_rail_defaults_inner(RailDefaultsMode::ProtocolGrowth);
     }
 
-    fn apply_rail_defaults_inner(&mut self, reset_spine: bool) {
+    /// Re-apply inspector defaults for a view switch within the already-open
+    /// document (such as panel gallery <-> tile or panel <-> Grid), keeping
+    /// the navigator spine width and never auto-reopening a collapsed
+    /// `Run log` drawer.
+    pub(super) fn apply_rail_defaults_within(&mut self) {
+        self.apply_rail_defaults_inner(RailDefaultsMode::WithinDocument);
+    }
+
+    fn apply_rail_defaults_inner(&mut self, mode: RailDefaultsMode) {
+        let reset_spine = mode == RailDefaultsMode::FreshDocument;
+        let within_doc = mode == RailDefaultsMode::WithinDocument;
+        let never_reopen_ledger = within_doc || self.ledger_closed_by_user;
         self.inspector_open.clear();
         // **A Protocol's panel tiles overview takes the window's width.** The
         // ledger and inspector have nothing to say about the tile gallery, and
@@ -434,7 +486,9 @@ impl MeridianApp {
         // **Raw single-file drop:** calm two-surface Screen 1 with thin spine,
         // collapsed console, and open right rail beside the compact Data Grid.
         if self.opens_as_raw_single_file() {
-            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            if !within_doc {
+                self.collapsed.insert(arrangement::LEDGER_RAIL);
+            }
             self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
             if reset_spine {
                 self.set_spine_width(crate::spine::SpineWidth::Thin);
@@ -446,7 +500,9 @@ impl MeridianApp {
         // workflow visible in the List spine with calm chrome (collapsed
         // console, and collapsed right rail on pure dashboards).
         if self.opens_as_authored_dashboard() {
-            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            if !within_doc {
+                self.collapsed.insert(arrangement::LEDGER_RAIL);
+            }
             if matches!(
                 self.canvas_holds,
                 super::CanvasHolds::View {
@@ -465,10 +521,14 @@ impl MeridianApp {
             return;
         }
         if self.ledger_opens_collapsed() {
-            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            if !within_doc {
+                self.collapsed.insert(arrangement::LEDGER_RAIL);
+            }
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
         } else {
-            self.collapsed.remove(&arrangement::LEDGER_RAIL);
+            if !never_reopen_ledger {
+                self.collapsed.remove(&arrangement::LEDGER_RAIL);
+            }
             self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
         }
         if reset_spine && self.rails_shut_for_tiles {
@@ -521,6 +581,13 @@ impl MeridianApp {
         self.protocol.doc.rail_graph_rect
     }
 
+    /// Drawn rect and summary text of the pending-draft strip beneath the rail
+    /// DAG in Graph width on the last frame, if any.
+    #[must_use]
+    pub fn graph_pending_strip(&self) -> Option<&(egui::Rect, String)> {
+        self.protocol.doc.graph_pending_strip.as_ref()
+    }
+
     /// The texture id presented into the rail DAG's canvas slot, if any.
     #[must_use]
     pub fn rail_graph_texture(&self) -> Option<egui::TextureId> {
@@ -559,6 +626,11 @@ impl MeridianApp {
             }
         } else if !self.collapsed.remove(&id) {
             self.collapsed.insert(id);
+            if id == arrangement::LEDGER_RAIL {
+                self.ledger_closed_by_user = true;
+            }
+        } else if id == arrangement::LEDGER_RAIL {
+            self.ledger_closed_by_user = false;
         }
     }
 
@@ -652,6 +724,9 @@ impl MeridianApp {
         let Occupant::Panes(items) = region.occupant else {
             return None;
         };
+        if id == arrangement::INSPECTOR_RAIL && self.explorer.tab == super::RightRailTab::Columns {
+            return Some(super::COLUMNS_TAB.to_owned());
+        }
         let index = match id {
             arrangement::LEDGER_RAIL => self.ledger_panel,
             _ => 0,
@@ -695,20 +770,72 @@ impl MeridianApp {
         {
             self.ledger_panel = index;
             self.collapsed.remove(&arrangement::LEDGER_RAIL);
+            self.ledger_closed_by_user = false;
         }
     }
 
     /// **Open the Inspector rail on its Operation section**, remembering how
     /// the rail stood so Esc, or keeping or dropping the operation, can put it
-    /// back. The section is drawn at the top of the rail while an operation is
-    /// in hand.
+    /// back. The section is drawn at the top of the rail's Inspector tab while
+    /// an operation is in hand.
     pub(super) fn open_operation_section(&mut self) {
-        self.rail_before_ask = Some(RailBeforeAsk {
-            collapsed: self.collapsed.remove(&arrangement::INSPECTOR_RAIL),
-            operation_open: self
-                .inspector_open
-                .insert(crate::inspector::Section::Operation, true),
+        self.open_rail_for_ask(crate::inspector::Section::Operation);
+    }
+
+    /// Open the rail on its Inspector tab with `section` open, for an ask,
+    /// remembering how it stood unless an earlier ask already has.
+    pub(super) fn open_rail_for_ask(&mut self, section: crate::inspector::Section) {
+        let collapsed = self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
+        let tab = std::mem::replace(&mut self.explorer.tab, super::RightRailTab::Inspector);
+        let was = self.inspector_open.insert(section, true);
+        let document = self.ask_document();
+        let held = self.rail_before_ask.get_or_insert_with(|| RailBeforeAsk {
+            collapsed,
+            tab,
+            sections: Vec::new(),
+            document,
         });
+        if !held.sections.iter().any(|(s, _)| *s == section) {
+            held.sections.push((section, was));
+        }
+    }
+
+    /// The document an ask is made on now, as [`RailBeforeAsk`] keys it.
+    pub(super) fn ask_document(&self) -> AskDocument {
+        let model = &self.protocol.doc.model;
+        (
+            model.manifest_dir().map(std::path::Path::to_path_buf),
+            model.source().map(|source| source.data.clone()),
+            model.protocol.clone(),
+        )
+    }
+
+    /// Drop the record of how the rail stood before an ask when the window
+    /// now holds another document, so that document's first frame does not
+    /// put back a rail its reader never set.
+    pub(super) fn forget_ask_of_another_document(&mut self) {
+        let now = self.ask_document();
+        if self
+            .rail_before_ask
+            .as_ref()
+            .is_some_and(|before| before.document != now)
+        {
+            self.rail_before_ask = None;
+        }
+    }
+
+    /// Whether anything still holds the rail an ask opened: a field asking at
+    /// the grid's foot, an operation's form, the check form, the by-example
+    /// form, or Retype's picker.
+    fn rail_still_asked(&self) -> bool {
+        self.charts.doc.foot_asking().is_some()
+            || self.charts.doc.making().is_some_and(|making| {
+                making.form().is_some() && making.spec.long_name != "join-tables"
+            })
+            || self.charts.doc.making_check().is_some()
+            || self.charts.doc.making_by_example().is_some()
+            || self.charts.doc.making_operator().is_some()
+            || self.charts.inspector_retype.picker().is_some()
     }
 
     /// **Open the Inspector rail on its Operation section**, for a key that
@@ -724,26 +851,52 @@ impl MeridianApp {
         self.open_operation_section();
     }
 
+    /// The reader picked `tab` in the rail's strip: if an ask holds the rail,
+    /// its record takes that tab and the rail as open, so the ask's end
+    /// leaves the rail where the reader put it.
+    pub(super) fn reader_picked_tab_during_ask(&mut self, tab: super::RightRailTab) {
+        if let Some(before) = self.rail_before_ask.as_mut() {
+            before.tab = tab;
+            before.collapsed = false;
+        }
+    }
+
     /// **Close the Operation section and put the Inspector rail back** as it
     /// stood before the key opened it, for Esc from the field: the section at
-    /// whatever the reader had set, and the rail collapsed, if it was.
+    /// whatever the reader had set, the tab it showed, and the rail collapsed,
+    /// if it was.
+    ///
+    /// Every way an ask ends comes here, and the rail goes back only once
+    /// nothing still asks: an ask that ends under another leaves the record
+    /// for the last one's end.
     pub(super) fn restore_rail_after_ask(&mut self) {
+        if self.rail_still_asked() {
+            return;
+        }
         let Some(before) = self.rail_before_ask.take() else {
             return;
         };
-        match before.operation_open {
-            Some(open) => {
-                self.inspector_open
-                    .insert(crate::inspector::Section::Operation, open);
-            }
-            None => {
-                self.inspector_open
-                    .remove(&crate::inspector::Section::Operation);
+        self.explorer.tab = before.tab;
+        for (section, was) in before.sections {
+            match was {
+                Some(open) => {
+                    self.inspector_open.insert(section, open);
+                }
+                None => {
+                    self.inspector_open.remove(&section);
+                }
             }
         }
         if before.collapsed {
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
         }
+    }
+
+    /// Whether the reader, or an ask, has set `section` open or closed:
+    /// `None` while it is at its default.
+    #[must_use]
+    pub fn inspector_section_set(&self, section: crate::inspector::Section) -> Option<bool> {
+        self.inspector_open.get(&section).copied()
     }
 
     /// Open or close one of the inspector's sections, as a click or Enter on
@@ -766,29 +919,10 @@ impl MeridianApp {
         &self.inspector_drawn
     }
 
-    /// The rows the inspector's Encoding section drew on the last frame.
-    #[must_use]
-    pub fn inspector_encoding(&self) -> Vec<crate::inspector::EncodingRow> {
-        self.charts.inspector_sections.encoding()
-    }
-
-    /// The columns the inspector's Fields section listed on the last frame.
-    #[must_use]
-    pub fn inspector_fields(&self) -> Vec<String> {
-        self.charts.inspector_sections.fields()
-    }
-
     /// The line the inspector's Reads section drew on the last frame.
     #[must_use]
     pub fn inspector_reads(&self) -> Option<String> {
         self.charts.inspector_sections.reads()
-    }
-
-    /// The count `section`'s header carried on the last frame, for a section
-    /// whose header carries one.
-    #[must_use]
-    pub fn inspector_section_count(&self, section: crate::inspector::Section) -> Option<usize> {
-        self.charts.inspector_sections.count(section)
     }
 
     /// Hand the operation panel the state of arc's description of the
@@ -797,21 +931,20 @@ impl MeridianApp {
     pub(super) fn sync_operation(&mut self, ctx: &egui::Context) {
         use crate::operation::{DescriptionState, Descriptions};
         use crate::operation_panel::Described;
+        // Keep any open operator form's non-secret credential metadata aligned
+        // with the Credentials vault before the Inspector draws (zero Keychain
+        // value reads).
+        let vault = &self.credentials_vault;
+        if let Some(making) = self.charts.doc.making_operator_mut() {
+            let dir = making.protocol_dir.clone();
+            making.sync_vault(vault, dir.as_deref());
+        }
         let Some(hand) = self.charts.doc.operation_in_hand() else {
-            // Nothing is asked, however the asking ended, so a later Esc from
-            // a field opened some other way moves no rail. An operation being
-            // made with a form holds the rail it opened until it is kept or
-            // dropped.
-            if self
-                .charts
-                .doc
-                .making()
-                .is_none_or(|making| making.form().is_none())
-                && self.charts.doc.making_check().is_none()
-                && self.charts.doc.making_by_example().is_none()
-            {
-                self.rail_before_ask = None;
-            }
+            // No operation is in hand, however the asking ended (Esc, Enter
+            // applying a field, Keep or Cancel), so the rail goes back as it
+            // stood once nothing else still asks; a later Esc from a field
+            // opened some other way moves no rail.
+            self.restore_rail_after_ask();
             self.charts.doc.set_described(Described::Nothing);
             return;
         };
@@ -927,6 +1060,9 @@ impl MeridianApp {
         }
         if !self.collapsed.remove(&arrangement::LEDGER_RAIL) {
             self.collapsed.insert(arrangement::LEDGER_RAIL);
+            self.ledger_closed_by_user = true;
+        } else {
+            self.ledger_closed_by_user = false;
         }
         ctx.request_repaint();
         true

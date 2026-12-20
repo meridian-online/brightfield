@@ -37,8 +37,7 @@ impl Item<ProtocolDoc> for InspectorPane {
                 // one table (dashboard or grid), which has no node on it at
                 // all — an "or" rather than a "click both" leaves the second
                 // reader with one fewer option rather than a false one.
-                // Neither names "the outline": that word is the column list
-                // under the spine now, not this whole rail, whose own strip
+                // Neither names "the outline", since this rail's own strip
                 // reads "Protocol".
                 "Click a node in the canvas, or an asset row in the rail, to \
                  see its facts here.",
@@ -76,6 +75,19 @@ impl Item<ProtocolDoc> for InspectorPane {
         let step_values = doc.step_values.as_ref();
         let stale = doc.model.node_stale_state(&facts.address).is_some();
         inspector_body(ui, &facts, step_values, mode, key_grammar_fed, stale);
+        // A saved operator step is edited in place from under its values, the
+        // same schema form that made it opening over what the manifest holds.
+        let editable = doc
+            .model
+            .inspected_operator_step(doc.canvas_holds.node())
+            .filter(|step| doc.model.is_saved_operator_step(step))
+            .map(str::to_owned);
+        if let Some(step) = editable {
+            if edit_step_ui(ui, doc.edit_step_refusal.as_deref(), mode) {
+                doc.ask_edit_step(&step);
+                cx.request_repaint();
+            }
+        }
         if facts.present {
             let checks = doc.model.checks_on(&facts.address);
             let measures = doc.model.measures_on(&facts.address);
@@ -180,6 +192,30 @@ pub(super) fn check_rows_ui(ui: &mut egui::Ui, check: &CheckSection, mode: Mode)
 
 /// The heading the Step section draws over a picked step's reason.
 pub const REASON_LABEL: &str = "Why";
+
+/// The Step section's button that opens a saved operator step's form to
+/// change its `with:` and description in place.
+pub const EDIT_STEP: &str = "Edit step";
+
+/// **Edit step**, under a saved operator step's values: enabled where the
+/// Protocol may be written, and otherwise drawn disabled with `refusal`, the
+/// reason, under it. Answers whether it was clicked.
+fn edit_step_ui(ui: &mut egui::Ui, refusal: Option<&str>, mode: Mode) -> bool {
+    let sem = semantic(mode.is_dark());
+    ui.add_space(spacing::SPACE_4);
+    let clicked = ui
+        .add_enabled(refusal.is_none(), egui::Button::new(EDIT_STEP))
+        .on_hover_text("Change this step's settings and save them to the Protocol in place.")
+        .clicked();
+    if let Some(refusal) = refusal {
+        ui.label(
+            egui::RichText::new(refusal)
+                .font(ui_font())
+                .color(chrome::colour(sem.text.muted)),
+        );
+    }
+    clicked
+}
 
 /// Muted line drawn in the Step section while `arc step describe` is in flight.
 pub const ASKING_STEP_VALUES: &str = "Asking arc for this step's values";

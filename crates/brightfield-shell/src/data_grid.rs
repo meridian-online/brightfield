@@ -146,16 +146,24 @@ use brightfield_workbench::{
 };
 
 use meridian_design::typography::{self, FontFeature};
-use meridian_design::{control, semantic, spacing};
+use meridian_design::{control, radius, semantic, spacing};
 
 use crate::app::ChartDoc;
 use crate::chart_item::run_state_pill;
 use crate::column_header::{
-    band_content_width, column_header_frame, draw_column_band, format_value, ColumnBandDrawn,
-    ColumnBandFacts, ColumnHeaderFrame, GridDensity,
+    band_content_width, column_header_frame, draw_column_band_with_role, format_value,
+    ColumnBandDrawn, ColumnBandFacts, ColumnHeaderFrame, GridDensity,
 };
 use crate::design::Mode;
 use crate::grid_foot::{foot_band, FOOT_BAND_HEIGHT};
+use crate::grid_shading::{
+    derive_column_roles, invalid_cell_wash, resolve_column_wash_for_row, sentinel_pill_fill,
+    CellValidatorCache,
+};
+pub use crate::grid_shading::{
+    is_known_sentinel, resolve_cell_ink, resolve_column_wash, resolve_header_bar, CellShadingDrawn,
+    ColumnRoleWash, ColumnRoles, ColumnShadingDrawn, ColumnTypeFamily,
+};
 use crate::pipeline::LiveDashboard;
 use crate::representation::{format_cell, Representation};
 
@@ -221,7 +229,7 @@ fn stored_id() -> egui::Id {
 
 /// Whether the grid shows each cell's stored value in place of the text its
 /// column's type formats it as. One choice for the window, shared by every
-/// grid, held for the session and never saved, as the column lists' example
+/// grid, held for the session and never saved, as the Columns tab's example
 /// values are.
 #[must_use]
 pub fn showing_stored(ctx: &egui::Context) -> bool {
@@ -238,16 +246,27 @@ pub fn set_showing_stored(ctx: &egui::Context, on: bool) {
 pub type Shown = std::collections::BTreeMap<String, Representation>;
 
 /// Which ink a cell's text takes, resolved against the mode's semantic set at
-/// draw time — data in primary, supporting columns in secondary, absence
-/// (NULL, live-state placeholders) in muted.
+/// draw time — neutral primary/secondary for untyped or supporting columns,
+/// storage-type inks (`Numeric`, `Text`, `Temporal`) from `ColumnShading`,
+/// amber pill styling (`Sentinel`) for literal missing-value tokens, and
+/// muted (italic for SQL `NULL`) for absence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellInk {
-    /// The data itself.
+    /// Neutral data ink (fallback for `Other` storage types and synthetic tables).
     Primary,
     /// Supporting detail beside it.
     Secondary,
-    /// Absence or metadata — a NULL, a not-yet state.
+    /// Absence or metadata — a SQL `NULL` (rendered italic) or a not-yet state.
     Muted,
+    /// Numeric storage column value (`column_shading.numeric_ink`).
+    Numeric,
+    /// Text or categorical storage column value (`column_shading.text_ink`).
+    Text,
+    /// Temporal storage column value (`column_shading.temporal_ink`).
+    Temporal,
+    /// Known literal sentinel token (`\N`, `NA`, `N/A`, `NULL`, `null`,
+    /// `None`, `NaN`), rendered in `sentinel_ink` over a `sentinel_fill` pill.
+    Sentinel,
 }
 
 /// One cell's content.
@@ -261,6 +280,9 @@ pub struct CellText {
     /// double the grid shows at two places. `None` where the text is already
     /// the whole value.
     pub exact: Option<String>,
+    /// Whether this cell fails its column's FineType semantic constraint and
+    /// should wear `column_shading.invalid_wash`.
+    pub invalid: bool,
 }
 
 impl CellText {
@@ -271,6 +293,7 @@ impl CellText {
             text: text.into(),
             ink: CellInk::Primary,
             exact: None,
+            invalid: false,
         }
     }
 
@@ -281,6 +304,7 @@ impl CellText {
             text: text.into(),
             ink: CellInk::Secondary,
             exact: None,
+            invalid: false,
         }
     }
 
@@ -291,7 +315,59 @@ impl CellText {
             text: text.into(),
             ink: CellInk::Muted,
             exact: None,
+            invalid: false,
         }
+    }
+
+    /// Numeric storage-type ink.
+    #[must_use]
+    pub fn numeric(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ink: CellInk::Numeric,
+            exact: None,
+            invalid: false,
+        }
+    }
+
+    /// Text / categorical storage-type ink.
+    #[must_use]
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ink: CellInk::Text,
+            exact: None,
+            invalid: false,
+        }
+    }
+
+    /// Temporal storage-type ink.
+    #[must_use]
+    pub fn temporal(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ink: CellInk::Temporal,
+            exact: None,
+            invalid: false,
+        }
+    }
+
+    /// Literal sentinel token ink and pill treatment.
+    #[must_use]
+    pub fn sentinel(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ink: CellInk::Sentinel,
+            exact: None,
+            invalid: false,
+        }
+    }
+
+    /// Mark whether this cell fails its semantic type constraint.
+    #[must_use]
+    pub const fn with_invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
     }
 
     /// The value in full: [`CellText::exact`] where the shown text rounds
@@ -359,13 +435,15 @@ pub enum ColumnWidths {
     /// Each column as wide as its content: the wider of its header and its
     /// widest value among the rows [`RowSource::held_rows`] reports, plus the
     /// cell padding, held between [`min_column_width`] and
-    /// [`MAX_COLUMN_WIDTH`].
+    /// [`NATURAL_MAX_COLUMN_WIDTH`]. A reader can still drag any column edge
+    /// wider up to [`MAX_COLUMN_WIDTH`].
     ///
-    /// The measured set contains the rows on screen, so a value the grid draws
-    /// is cut short where its column hit the ceiling and not otherwise —
-    /// `no_value_the_grid_draws_is_cut_off_by_its_columns_width`. What does
-    /// not fit across is reached by scrolling sideways rather than by
-    /// squeezing the columns until they stop reading.
+    /// Capping auto-sized columns at [`NATURAL_MAX_COLUMN_WIDTH`] keeps a
+    /// single long text column from consuming a widened pane instead of
+    /// revealing adjacent columns, while shorter columns stay wide enough for
+    /// their held values (`a_columns_width_covers_its_widest_value_not_just_its_header`).
+    /// What does not fit across is reached by scrolling sideways rather than
+    /// by squeezing the columns until they stop reading.
     Natural,
 }
 
@@ -430,9 +508,16 @@ pub fn row_height() -> f32 {
     control::binding(spacing::ROW_DENSE).row
 }
 
-/// A column's ceiling in logical points. A free-text column has no natural
-/// width worth honouring; past this it is one column wide enough to push the
-/// others off screen.
+/// Maximum auto-sized column width in logical points under
+/// [`ColumnWidths::Natural`]. Keeps one long free-text column (such as an
+/// airport or model name) from absorbing an entire widened pane instead of
+/// exposing adjacent columns, while staying wide enough for normal labels and
+/// header range rows. A reader can still drag any column wider up to
+/// [`MAX_COLUMN_WIDTH`].
+pub const NATURAL_MAX_COLUMN_WIDTH: f32 = 240.0;
+
+/// Maximum column width in logical points, including manual drag-resizing and
+/// [`ColumnWidths::Declared`] tables.
 pub const MAX_COLUMN_WIDTH: f32 = 480.0;
 
 /// What one frame of [`show_table`] laid out, for a caller that has to say how
@@ -493,17 +578,68 @@ pub struct TableDrawn {
     pub pressed: Option<GridCursor>,
     /// The cell a double-click landed on this frame, when one occurred.
     pub double_clicked: Option<GridCursor>,
+    /// Per-column shading drawn this frame (storage family, active role,
+    /// effective wash and top header bar), deduplicated in column order.
+    pub column_shading: Vec<ColumnShadingDrawn>,
+    /// Per-cell shading drawn this frame for visible viewport cells.
+    pub cell_shading: Vec<CellShadingDrawn>,
 }
 
 impl TableDrawn {
-    /// How many columns drew **whole**: the header cell entirely inside the
-    /// clip the table gave it.
+    /// The shading record drawn for column `name`, if any.
+    #[must_use]
+    pub fn column_shading_named(&self, name: &str) -> Option<&ColumnShadingDrawn> {
+        self.column_shading.iter().find(|s| s.name == name)
+    }
+
+    /// The shading record drawn for the cell at `(row, col)`, if visible this frame.
+    #[must_use]
+    pub fn cell_shading_at(&self, row: u64, col: usize) -> Option<&CellShadingDrawn> {
+        self.cell_shading
+            .iter()
+            .find(|s| s.row == row && s.col == col)
+    }
+
+    /// Whether a header cell `(rect, clip)` shows enough of its column inside
+    /// `clip` to count as visible on screen rather than as a heavily clipped
+    /// stub or bare padding sliver at the viewport edge.
+    ///
+    /// A column drawn wholly inside `clip` (within [`CLIP_SLACK`]) counts, and
+    /// a partially clipped column counts once at least half of its width and
+    /// at least [`min_column_width`] are visible
+    /// (`on_screen_counts_partially_clipped_columns_and_ignores_bare_slivers`).
+    #[must_use]
+    pub fn header_cell_visible(rect: egui::Rect, clip: egui::Rect) -> bool {
+        let shown = clip.intersect(rect);
+        if shown.height() <= CLIP_SLACK || shown.width() <= CLIP_SLACK {
+            return false;
+        }
+        clip.contains_rect(rect.shrink(CLIP_SLACK))
+            || (shown.width() >= min_column_width() && shown.width() * 2.0 >= rect.width())
+    }
+
+    /// How many columns are visible on screen: columns whose header cell drew
+    /// whole inside its clip or exposes at least half of its width and at least
+    /// [`min_column_width`]
+    /// (`on_screen_counts_partially_clipped_columns_and_ignores_bare_slivers`).
+    /// When the viewport is too narrow to show half of any column yet still
+    /// paints part of a column, returns `1` rather than reporting zero visible
+    /// columns.
     #[must_use]
     pub fn on_screen(&self) -> usize {
-        self.header_cells
+        let count = self
+            .header_cells
             .iter()
-            .filter(|(_, rect, clip)| clip.contains_rect(rect.shrink(CLIP_SLACK)))
-            .count()
+            .filter(|(_, rect, clip)| Self::header_cell_visible(*rect, *clip))
+            .count();
+        if count > 0 {
+            return count;
+        }
+        let any_drawn = self.header_cells.iter().any(|(_, rect, clip)| {
+            let shown = clip.intersect(*rect);
+            shown.width() > CLIP_SLACK && shown.height() > CLIP_SLACK
+        });
+        usize::from(any_drawn)
     }
 
     /// How many data rows drew **whole** inside `within`: the row's rect
@@ -535,8 +671,8 @@ impl TableDrawn {
         self.band.iter().find(|cell| cell.name == name)
     }
 
-    /// Whether some column of the table is off screen or cut off by the edge
-    /// of the view — whether a reader has to scroll sideways to see the table.
+    /// Whether some column of the table is off screen, so the header notes how
+    /// many of the table's columns are currently visible.
     #[must_use]
     pub fn some_column_is_off_screen(&self) -> bool {
         self.on_screen() < self.columns
@@ -732,6 +868,7 @@ pub fn show_table(
             header,
             set: &SetWidths::new(),
             cursor: None,
+            column_roles: None,
         },
     )
 }
@@ -740,8 +877,8 @@ pub fn show_table(
 /// is drawn at in place of its natural width. See [`DataGridItem`].
 pub type SetWidths = std::collections::BTreeMap<String, f32>;
 
-/// Column-width, header-style, reader-width, and cell-cursor options for
-/// [`show_table_sized`].
+/// Column-width, header-style, reader-width, cell-cursor, and role-wash options
+/// for [`show_table_sized`].
 pub struct TableOptions<'a> {
     /// How column widths are chosen (`Declared` or `Natural`).
     pub widths: ColumnWidths,
@@ -751,6 +888,9 @@ pub struct TableOptions<'a> {
     pub set: &'a SetWidths,
     /// Optional cell cursor state; `None` draws a non-pointable table.
     pub cursor: Option<TableCursor>,
+    /// Optional per-column active role washes (`Source`, `Filtered`, `Preview`),
+    /// overriding resting storage-type shading.
+    pub column_roles: Option<&'a ColumnRoles>,
 }
 
 /// [`show_table`], with the widths a reader has set standing in for the natural
@@ -770,11 +910,23 @@ pub fn show_table_sized(
     source: &mut dyn RowSource,
     options: TableOptions<'_>,
 ) -> TableDrawn {
+    show_table_inner(ui, salt, mode, source, options, None)
+}
+
+fn show_table_inner(
+    ui: &mut egui::Ui,
+    salt: &str,
+    mode: Mode,
+    source: &mut dyn RowSource,
+    options: TableOptions<'_>,
+    validators: Option<&CellValidatorCache>,
+) -> TableDrawn {
     let TableOptions {
         widths,
         header,
         set,
         cursor,
+        column_roles,
     } = options;
     let binding = control::binding(spacing::ROW_DENSE);
     let stored = showing_stored(ui.ctx());
@@ -847,6 +999,8 @@ pub fn show_table_sized(
         header,
         frame,
         pointable: cursor.is_some(),
+        column_roles,
+        validators,
         ground_shown: std::collections::BTreeMap::new(),
         drawn: TableDrawn {
             header_cells: Vec::new(),
@@ -869,6 +1023,8 @@ pub fn show_table_sized(
             controls: Vec::new(),
             pressed: None,
             double_clicked: None,
+            column_shading: Vec::new(),
+            cell_shading: Vec::new(),
         },
     };
     let mut table = egui_table::Table::new()
@@ -888,6 +1044,8 @@ pub fn show_table_sized(
     delegate.drawn.header_cells = widest_per_column(&delegate.drawn.header_cells);
     delegate.drawn.band = widest_band_per_column(&delegate.drawn.band);
     delegate.drawn.row_cells = most_visible_per_row(&delegate.drawn.row_cells);
+    delegate.drawn.column_shading = unique_column_shading(&delegate.drawn.column_shading);
+    delegate.drawn.cell_shading = unique_cell_shading(&delegate.drawn.cell_shading);
     // The cursor's column and value, read off the source rather than off the
     // cell the table drew: a cursor scrolled out of view still has an
     // address, and the source answers for the rows it holds either way.
@@ -955,6 +1113,27 @@ fn widest_band_per_column(cells: &[ColumnBandDrawn]) -> Vec<ColumnBandDrawn> {
     best.into_values().collect()
 }
 
+/// One entry per column out of the several offers `egui_table` makes for
+/// header cells, keeping the latest in column order.
+fn unique_column_shading(entries: &[ColumnShadingDrawn]) -> Vec<ColumnShadingDrawn> {
+    let mut by_col: std::collections::BTreeMap<usize, ColumnShadingDrawn> =
+        std::collections::BTreeMap::new();
+    for entry in entries {
+        by_col.insert(entry.column, entry.clone());
+    }
+    by_col.into_values().collect()
+}
+
+/// One entry per visible `(row, col)` cell drawn this frame, in row-major order.
+fn unique_cell_shading(entries: &[CellShadingDrawn]) -> Vec<CellShadingDrawn> {
+    let mut by_cell: std::collections::BTreeMap<(u64, usize), CellShadingDrawn> =
+        std::collections::BTreeMap::new();
+    for entry in entries {
+        by_cell.insert((entry.row, entry.col), *entry);
+    }
+    by_cell.into_values().collect()
+}
+
 /// One entry per column out of the several `egui_table` draws each header cell
 /// under, keeping the one that shows most of it.
 ///
@@ -1015,14 +1194,18 @@ fn natural_widths(
     for row in held {
         for (col, width) in widths.iter_mut().enumerate() {
             if let Some(cell) = source.cell_text(row, col) {
-                *width = width.max(width_of(cell.drawn(stored)));
+                let mut w = width_of(cell.drawn(stored));
+                if cell.ink == CellInk::Sentinel {
+                    w += 2.0 * spacing::SPACE_2;
+                }
+                *width = width.max(w);
             }
         }
     }
     for width in &mut widths {
         *width = 2.0f32
             .mul_add(binding.pad_x, *width)
-            .clamp(min_column_width(), MAX_COLUMN_WIDTH);
+            .clamp(min_column_width(), NATURAL_MAX_COLUMN_WIDTH);
     }
     // The band's own claim on the width, and the density's floor. A band cell
     // stacks more than a name, so a column narrow enough for its values can
@@ -1033,7 +1216,7 @@ fn natural_widths(
             if let Some(column_facts) = facts.get(&column.name) {
                 *width = width.max(band_content_width(ui.painter(), column_facts, frame));
             }
-            *width = width.max(frame.floor()).min(MAX_COLUMN_WIDTH);
+            *width = width.max(frame.floor()).min(NATURAL_MAX_COLUMN_WIDTH);
         }
     }
     widths
@@ -1057,6 +1240,10 @@ struct MeridianTableDelegate<'a> {
     /// Whether a press on a cell is taken as the cursor's — true for a table
     /// drawn with a [`TableCursor`].
     pointable: bool,
+    /// Optional per-column active role washes (`Source`, `Filtered`, `Preview`).
+    column_roles: Option<&'a ColumnRoles>,
+    /// Optional compiled FineType cell validators for columns with `invalid > 0`.
+    validators: Option<&'a CellValidatorCache>,
     /// How much of each row the offer its ground was recorded from showed —
     /// see `row_ui`.
     ground_shown: std::collections::BTreeMap<u64, f32>,
@@ -1193,6 +1380,61 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
                 ));
         }
         let at = self.cursor_at();
+        let col_shading = self.source.columns().get(cell.col_nr).map(|c| {
+            let storage = c
+                .storage
+                .as_deref()
+                .or_else(|| {
+                    self.header
+                        .facts()
+                        .and_then(|f| f.get(&c.name))
+                        .map(|f| f.storage.as_str())
+                })
+                .map(str::to_owned);
+            let family = ColumnTypeFamily::from_storage(storage.as_deref());
+            let role = self
+                .column_roles
+                .and_then(|r| r.get(&c.name).copied())
+                .unwrap_or(ColumnRoleWash::None);
+            (c.name.clone(), storage, family, role)
+        });
+        let row_ground = self
+            .drawn
+            .row_grounds
+            .get(&cell.row_nr)
+            .copied()
+            .unwrap_or(RowGround::Plain);
+        // Resting storage-type wash or active Source/Filtered/Preview role
+        // wash, painted over plain and striped rows (with a subtle striped
+        // tint on odd rows so zebra striping stays visible) while preserving
+        // row selection, hover, and cursor row highlights.
+        let mut painted_wash = None;
+        if let Some((_, _, family, role)) = &col_shading {
+            if matches!(row_ground, RowGround::Plain | RowGround::Stripe) {
+                let striped = row_ground == RowGround::Stripe;
+                if let Some(wash) = resolve_column_wash_for_row(*family, *role, striped, self.mode)
+                {
+                    ui.painter().rect_filled(rect, 0.0, wash);
+                    painted_wash = Some(wash);
+                }
+            }
+        }
+        // Per-cell FineType invalid wash overrides resting column wash while
+        // keeping row selection intact.
+        let mut painted_invalid = None;
+        if let (Some(val), Some((col_name, col_storage, _, _))) = (&value, &col_shading) {
+            let is_null = val.ink == CellInk::Muted && val.text == "NULL";
+            let is_invalid = val.invalid
+                || (!is_null
+                    && self.validators.is_some_and(|v| {
+                        v.is_invalid(col_name, col_storage.as_deref(), val.full())
+                    }));
+            if is_invalid && row_ground != RowGround::Selection {
+                let wash = invalid_cell_wash(self.mode);
+                ui.painter().rect_filled(rect, 0.0, wash);
+                painted_invalid = Some(wash);
+            }
+        }
         // The column's half of the cross: the cursor column's cell on the quiet
         // ground, in every row but the cursor's own, which its row's ground
         // already covers, and a selected row, which keeps its wash.
@@ -1209,7 +1451,19 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
             }
         }
         if let Some(value) = value {
-            self.cell_content(ui, cell.col_nr, value);
+            let (ink_colour, italic, sentinel_pill) = self.cell_content(ui, cell.col_nr, &value);
+            if ui.clip_rect().intersect(rect).area() > 0.0 {
+                self.drawn.cell_shading.push(CellShadingDrawn {
+                    row: cell.row_nr,
+                    col: cell.col_nr,
+                    ink: value.ink,
+                    ink_colour,
+                    italic,
+                    wash: painted_wash,
+                    sentinel_pill,
+                    invalid_wash: painted_invalid,
+                });
+            }
         }
         // The ring, last, so it is drawn over the cell's ground, the selection
         // wash and the value alike.
@@ -1240,25 +1494,59 @@ impl MeridianTableDelegate<'_> {
         let Some(column) = self.source.columns().get(cell.col_range.start) else {
             return;
         };
-        let (name, numeric) = (column.name.clone(), column.numeric);
+        let (name, numeric, col_storage) =
+            (column.name.clone(), column.numeric, column.storage.clone());
         let text = column.header_text_shown(self.stored);
+        let role = self
+            .column_roles
+            .and_then(|r| r.get(&name).copied())
+            .unwrap_or(ColumnRoleWash::None);
+        let storage_for_family = col_storage.as_deref().or_else(|| {
+            self.header
+                .facts()
+                .and_then(|f| f.get(&name))
+                .map(|f| f.storage.as_str())
+        });
+        let family = ColumnTypeFamily::from_storage(storage_for_family);
+        let header_wash = resolve_column_wash(family, role, self.mode);
+        let header_bar = resolve_header_bar(family, role, self.mode);
+        self.drawn.column_shading.push(ColumnShadingDrawn {
+            column: cell.col_range.start,
+            name: name.clone(),
+            family,
+            role,
+            wash: header_wash,
+            header_bar,
+        });
         // The band, where this table has one and the table's column is one the
         // profile knows. Painted against the cell's own box rather than laid
         // out, because `egui_table` gives a header cell a centred
         // left-to-right layout and the band is a stack of rows.
         if let (Some(frame), Some(facts)) = (self.frame.as_ref(), self.header.facts()) {
             if let Some(column_facts) = facts.get(&name) {
-                let drawn = draw_column_band(
+                let drawn = draw_column_band_with_role(
                     ui.painter(),
                     ui.max_rect(),
                     cell.col_range.start,
                     column_facts,
                     facts.tint_index(column_facts),
+                    role,
                     frame,
                 );
                 self.drawn.band.push(drawn);
                 return;
             }
+        }
+        let rect = ui.max_rect();
+        if let Some(wash) = header_wash {
+            ui.painter().rect_filled(rect, 0.0, wash);
+        }
+        if let Some(bar) = header_bar {
+            let top_bar = egui::Rect::from_min_size(
+                rect.left_top(),
+                egui::vec2(rect.width(), spacing::SPACE_1),
+            );
+            ui.painter().rect_filled(top_bar, 0.0, bar);
         }
         let sem = semantic(self.mode.is_dark());
         self.cell_layout(ui, numeric, |ui| {
@@ -1270,33 +1558,88 @@ impl MeridianTableDelegate<'_> {
         });
     }
 
-    /// A data cell's content: its value, in the ink the source gives it.
-    fn cell_content(&self, ui: &mut egui::Ui, col: usize, value: CellText) {
+    /// A data cell's content: its value, in the ink the source gives it,
+    /// drawing muted italics for SQL `NULL` and an amber pill for literal
+    /// sentinel tokens. Returns `(ink_colour, italic, sentinel_pill)`.
+    fn cell_content(
+        &self,
+        ui: &mut egui::Ui,
+        col: usize,
+        value: &CellText,
+    ) -> (egui::Color32, bool, Option<(egui::Rect, egui::Color32)>) {
+        let ink_colour = resolve_cell_ink(value.ink, self.mode);
+        let italic = value.ink == CellInk::Muted && value.text == "NULL";
         let Some(column) = self.source.columns().get(col) else {
-            return;
+            return (ink_colour, italic, None);
         };
         let numeric = column.numeric;
-        let sem = semantic(self.mode.is_dark());
-        let ink = match value.ink {
-            CellInk::Primary => sem.text.primary,
-            CellInk::Secondary => sem.text.secondary,
-            CellInk::Muted => sem.text.muted,
-        };
+        let mut sentinel_pill = None;
+        if value.ink == CellInk::Sentinel {
+            let pill_fill = sentinel_pill_fill(self.mode);
+            #[allow(clippy::cast_possible_truncation)]
+            let pad_x = spacing::SPACE_2 as i8;
+            #[allow(clippy::cast_possible_truncation)]
+            let pad_y = spacing::SPACE_1 as i8;
+            self.cell_layout(ui, numeric, |ui| {
+                let frame_resp = egui::Frame::NONE
+                    .fill(pill_fill)
+                    .corner_radius(radius::CHIP)
+                    .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
+                    .show(ui, |ui| {
+                        let label = egui::Label::new(
+                            egui::RichText::new(value.drawn(self.stored))
+                                .font(egui::FontId::monospace(typography::LABEL_SIZE))
+                                .color(ink_colour),
+                        );
+                        ui.add(if self.pointable {
+                            label.selectable(false)
+                        } else {
+                            label
+                        });
+                    });
+                sentinel_pill = Some((frame_resp.response.rect, pill_fill));
+            });
+            return (ink_colour, false, sentinel_pill);
+        }
         self.cell_layout(ui, numeric, |ui| {
-            let label = egui::Label::new(
-                egui::RichText::new(value.drawn(self.stored))
-                    .font(cell_font())
-                    .color(chrome::colour(ink)),
-            );
+            let mut rich = egui::RichText::new(value.drawn(self.stored))
+                .font(cell_font())
+                .color(ink_colour);
+            if italic {
+                rich = rich.italics();
+            }
+            let mut label = egui::Label::new(rich);
             // When the cell itself is a click/double-click target, keep the
             // text non-selectable so clicks on the words reach `"cell-press"`
             // instead of starting label text selection.
-            ui.add(if self.pointable {
-                label.selectable(false)
+            if self.pointable {
+                label = label.selectable(false);
+            }
+            if numeric {
+                ui.add(label);
             } else {
-                label
-            });
+                // Scope truncation to a child rect starting at the post-pad
+                // cursor so the left `pad_x` inset from `cell_layout` is kept
+                // and trailing `pad_x` stays clear before the next column.
+                let avail = ui.available_rect_before_wrap();
+                let inner = egui::Rect::from_min_max(
+                    avail.min,
+                    egui::pos2(
+                        (avail.max.x - self.binding.pad_x).max(avail.min.x),
+                        avail.max.y,
+                    ),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(inner)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.add(label.truncate());
+                    },
+                );
+            }
         });
+        (ink_colour, italic, None)
     }
 }
 
@@ -1468,6 +1811,10 @@ fn tabulate(
             Look::of(field.data_type(), shown.get(field.name()))
         })
         .collect();
+    let families: Vec<ColumnTypeFamily> = kept
+        .iter()
+        .map(|&at| ColumnTypeFamily::from_data_type(schema.field(at).data_type()))
+        .collect();
     // A unit is named only over cells printed by the representation: a column read as text
     // (a preview of the file as it was written) shows its cells as the file wrote them.
     let columns: Vec<GridColumn> = kept
@@ -1502,9 +1849,10 @@ fn tabulate(
             let cells: Vec<CellText> = as_text
                 .iter()
                 .zip(&looks)
-                .map(|(col, look)| match col {
+                .zip(&families)
+                .map(|((col, look), family)| match col {
                     Some(col) if col.is_null(row) => CellText::muted("NULL"),
-                    Some(col) => look.cell(col.value(row)),
+                    Some(col) => look.cell(col.value(row), *family),
                     // A column whose type would not cast to text — display
                     // its absence honestly rather than guessing at bytes.
                     None => CellText::muted("?"),
@@ -1553,8 +1901,8 @@ impl<'a> Look<'a> {
         }
     }
 
-    fn cell(&self, cast: &str) -> CellText {
-        match self {
+    fn cell(&self, cast: &str, family: ColumnTypeFamily) -> CellText {
+        let mut cell = match self {
             Self::Fractional => number_cell(cast),
             Self::Number(rep) => represented_cell(cast, |v| {
                 match rep.cell_format.as_deref().and_then(|f| widened(f, cast)) {
@@ -1573,7 +1921,13 @@ impl<'a> Look<'a> {
                 None => CellText::primary(cast),
             },
             Self::Plain => CellText::primary(cast),
-        }
+        };
+        cell.ink = if is_known_sentinel(cast) {
+            CellInk::Sentinel
+        } else {
+            family.cell_ink()
+        };
+        cell
     }
 }
 
@@ -2145,7 +2499,7 @@ impl PreviewStatistics {
             // Not a failure, and not a read under way either.
             TypedProfile::Stopped => Self::Stopped,
             TypedProfile::Failed(why) => Self::Failed(why.clone()),
-            TypedProfile::Read(columns) => {
+            TypedProfile::Read(columns, _) => {
                 let columns: Vec<_> = columns
                     .iter()
                     .map(|preview| match loaded.get(&preview.column) {
@@ -2163,6 +2517,10 @@ impl PreviewStatistics {
                                 min: preview.min.clone(),
                                 max: preview.max.clone(),
                                 moments: preview.moments.clone(),
+                                distinct: preview.distinct,
+                                distinct_approximate: preview.distinct_approximate,
+                                top_values: preview.top_values.clone(),
+                                temporal: preview.temporal.clone(),
                                 ..known.clone()
                             }
                         }
@@ -2237,6 +2595,14 @@ pub struct PreviewRequest {
     pub run_key: Option<String>,
     /// How the applied grid shows each column, so the preview's cells and header agree with it.
     pub shown: Shown,
+    /// DuckDB extensions to verify and load before locking the preview connection.
+    pub extensions: Vec<brightfield_engine::PreviewExtensionRequest>,
+    /// Protocol folder passed as `--dir` when Studio auto-installs missing extensions.
+    pub protocol_dir: Option<std::path::PathBuf>,
+    /// Program `arc` runs as, for Studio auto-install.
+    pub runner: Option<crate::run::Runner>,
+    /// Trust, edition, and coordinator policy governing extension auto-install.
+    pub extension_config: crate::extensions_ensure::PreviewExtensionConfig,
 }
 
 impl PreviewRequest {
@@ -2264,8 +2630,10 @@ type PreviewRead = std::sync::Arc<Result<GridPage, brightfield_engine::PreviewRe
 /// Where a preview stands.
 #[derive(Clone, Debug)]
 enum PreviewShown {
-    /// The read is under way on a worker.
-    Reading,
+    /// The read is under way on a worker, with an optional calm progress line
+    /// (for example `"Installing webbed…"` while Studio installs a missing
+    /// DuckDB extension).
+    Reading(Option<String>),
     /// The read finished.
     Read(PreviewRead),
 }
@@ -2273,8 +2641,8 @@ enum PreviewShown {
 /// What a read is kept under: the rows asked for, the data file as it stood
 /// when it was read (so a file changed on disk is read again), each further
 /// file a step of the chain loads as it stood then, for the same reason
-/// (`a_second_file_changed_on_disk_is_read_again`), and the size limit it was
-/// read under.
+/// (`a_second_file_changed_on_disk_is_read_again`), the size limit it was
+/// read under, and its extension / trust / edition inputs.
 #[derive(Clone, Debug, PartialEq)]
 struct PreviewKey {
     step: String,
@@ -2283,14 +2651,18 @@ struct PreviewKey {
     chain: Vec<(String, brightfield_engine::PreviewOp)>,
     modified: Option<std::time::SystemTime>,
     len: Option<u64>,
-    /// The modified time and length (or directory digest) of each file or glob
-    /// a [`brightfield_engine::PreviewOp::ReadFile`],
-    /// [`brightfield_engine::PreviewOp::ReadDelimited`], or
-    /// [`brightfield_engine::PreviewOp::ListFiles`] step of the chain reads, in
-    /// the chain's order; `None` for one that is not there.
+    /// The modified time and length (or directory digest) of each file, folder,
+    /// or glob a [`brightfield_engine::PreviewOp::ReadFile`],
+    /// [`brightfield_engine::PreviewOp::ReadDelimited`],
+    /// [`brightfield_engine::PreviewOp::ListFiles`], or
+    /// [`brightfield_engine::PreviewOp::ReadColumnar`] step of the chain reads,
+    /// in the chain's order; `None` for one that is not there.
     further: Vec<Option<(Option<std::time::SystemTime>, u64)>>,
     limit: u64,
     shown: Shown,
+    extensions: Vec<brightfield_engine::PreviewExtensionRequest>,
+    protocol_trusted: bool,
+    edition: crate::edition::Edition,
 }
 
 impl PreviewKey {
@@ -2311,12 +2683,23 @@ impl PreviewKey {
             further,
             limit,
             shown: request.shown.clone(),
+            extensions: request.extensions.clone(),
+            protocol_trusted: request.extension_config.protocol_trusted,
+            edition: request.extension_config.edition,
         }
     }
 }
 
 /// The answer a preview worker sends back.
 type PreviewAnswer = Result<GridPage, brightfield_engine::PreviewRefusal>;
+
+/// Messages sent from a preview worker back to [`PreviewReads`].
+enum PreviewWorkerMsg {
+    Status(String),
+    Done(PreviewAnswer),
+    /// Install finished while detached; post-install DuckDB read was skipped cleanly.
+    Detached,
+}
 
 /// How long dropping a preview reader waits for its stopped workers to finish
 /// before leaving them. A stopped read ends at its next check of the stop, so
@@ -2361,20 +2744,55 @@ pub(crate) fn join_preview_workers(workers: impl IntoIterator<Item = std::thread
 #[derive(Default)]
 pub(crate) struct PreviewReads {
     kept: Vec<(PreviewKey, PreviewRead)>,
-    in_flight: Option<(
-        PreviewKey,
-        brightfield_engine::PreviewStop,
-        std::sync::mpsc::Receiver<PreviewAnswer>,
-    )>,
+    in_flight: Option<InFlightPreview>,
+    /// Reads moved aside while waiting outside the preview gate in
+    /// `arc extensions ensure` so visiting another step previews immediately
+    /// without killing the in-flight extension download.
+    background: Vec<InFlightPreview>,
     queued: Option<(PreviewKey, PreviewRequest)>,
     /// A read the worker under way ended without an answer for, handed to the
     /// visit that asked for it once and then forgotten.
     lost: Option<PreviewKey>,
+    /// A transient extension refusal handed to the visit that asked for it once
+    /// and not kept in `kept`, so a fresh visit retries after the analyst goes
+    /// online or installs the extension.
+    passing: Option<(PreviewKey, PreviewRead)>,
     started: usize,
     hooks: PreviewHooks,
     /// Each worker started and not yet seen to finish, so dropping the preview
     /// reads can wait for them after stopping the active read.
     workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// An in-flight preview worker tracked by [`PreviewReads`].
+struct InFlightPreview {
+    key: PreviewKey,
+    stop: brightfield_engine::PreviewStop,
+    answer: std::sync::mpsc::Receiver<PreviewWorkerMsg>,
+    status: Option<String>,
+    /// True while the worker is blocked outside the preview gate inside
+    /// `arc extensions ensure` (even before the child emits its first status line).
+    ensuring: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// True after this read was moved to [`PreviewReads::background`] because
+    /// the analyst navigated away during an install. If still `true` when
+    /// `ensure_extensions` finishes, the worker skips the post-install DuckDB
+    /// read so unvisited steps do not compete for the preview gate.
+    detached: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl InFlightPreview {
+    fn is_ensuring(&self) -> bool {
+        self.ensuring.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn active_status(&self) -> Option<String> {
+        self.is_ensuring().then(|| self.status.clone()).flatten()
+    }
+
+    fn set_detached(&self, value: bool) {
+        self.detached
+            .store(value, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// **The one preview read that runs at a time.** A worker holds `read` from
@@ -2528,27 +2946,113 @@ impl PreviewHooks {
 }
 
 impl PreviewReads {
+    fn finish_worker(
+        &mut self,
+        key: PreviewKey,
+        outcome: Option<PreviewAnswer>,
+        visited: Option<&PreviewKey>,
+    ) {
+        match outcome {
+            Some(read) => {
+                let is_passing = matches!(
+                    &read,
+                    Err(brightfield_engine::PreviewRefusal::ExtensionsMissing(_)
+                        | brightfield_engine::PreviewRefusal::ExtensionRefused(_))
+                );
+                let read = std::sync::Arc::new(read);
+                if is_passing {
+                    if visited == Some(&key) {
+                        self.passing = Some((key, read));
+                    }
+                } else {
+                    self.keep(key, read);
+                }
+            }
+            None => {
+                if visited == Some(&key) {
+                    self.lost = Some(key);
+                }
+            }
+        }
+    }
+
     /// Take a finished read off the worker, if one has finished: keep its
     /// page, or forget a worker that ended without an answer, noting it as
     /// lost only when `visited` is the step it was reading; then start the
     /// request waiting behind it.
     fn poll(&mut self, ctx: &egui::Context, visited: Option<&PreviewKey>) {
-        if let Some((key, _, answer)) = &self.in_flight {
-            match answer.try_recv() {
-                Ok(read) => {
-                    let key = key.clone();
-                    self.in_flight = None;
-                    self.keep(key, std::sync::Arc::new(read));
+        // Drain background reads moved aside during extension installs.
+        enum BgDone {
+            Answer(PreviewAnswer),
+            Detached,
+            Lost,
+        }
+        let mut idx = 0;
+        while idx < self.background.len() {
+            let mut completed: Option<BgDone> = None;
+            loop {
+                match self.background[idx].answer.try_recv() {
+                    Ok(PreviewWorkerMsg::Status(msg)) => {
+                        self.background[idx].status = Some(msg);
+                    }
+                    Ok(PreviewWorkerMsg::Done(read)) => {
+                        completed = Some(BgDone::Answer(read));
+                        break;
+                    }
+                    Ok(PreviewWorkerMsg::Detached) => {
+                        completed = Some(BgDone::Detached);
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        completed = Some(BgDone::Lost);
+                        break;
+                    }
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.lost = (visited == Some(key)).then(|| key.clone());
-                    self.in_flight = None;
+            }
+            match completed {
+                Some(BgDone::Answer(read)) => {
+                    let bg = self.background.remove(idx);
+                    self.finish_worker(bg.key, Some(read), visited);
+                }
+                Some(BgDone::Detached) => {
+                    let _ = self.background.remove(idx);
+                }
+                Some(BgDone::Lost) => {
+                    let bg = self.background.remove(idx);
+                    self.finish_worker(bg.key, None, visited);
+                }
+                None => {
+                    idx += 1;
                 }
             }
         }
+        // Keep detached state in sync with `visited` (including `None` when no
+        // step preview is shown) so returning to a background step and then
+        // navigating away re-detaches it cleanly.
+        for bg in &self.background {
+            bg.set_detached(Some(&bg.key) != visited);
+        }
+
+        if let Some(in_flight) = &mut self.in_flight {
+            let outcome = loop {
+                match in_flight.answer.try_recv() {
+                    Ok(PreviewWorkerMsg::Status(msg)) => {
+                        in_flight.status = Some(msg);
+                    }
+                    Ok(PreviewWorkerMsg::Done(read)) => break Some(Some(read)),
+                    Ok(PreviewWorkerMsg::Detached) => break None,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break Some(None),
+                }
+            };
+            let done = self.in_flight.take().expect("in_flight present");
+            if let Some(outcome) = outcome {
+                self.finish_worker(done.key, outcome, visited);
+            }
+        }
         if let Some((key, request)) = self.queued.take() {
-            if !self.is_kept(&key) {
+            if !self.is_kept(&key) && !self.background.iter().any(|bg| bg.key == key) {
                 self.start(key, &request, ctx);
             }
         }
@@ -2556,8 +3060,11 @@ impl PreviewReads {
 
     /// Signal any in-flight preview read to stop without waiting for it.
     pub(crate) fn stop(&mut self) {
-        if let Some((_, stop, _)) = self.in_flight.take() {
-            stop.stop();
+        if let Some(in_flight) = self.in_flight.take() {
+            in_flight.stop.stop();
+        }
+        for bg in self.background.drain(..) {
+            bg.stop.stop();
         }
         self.queued = None;
     }
@@ -2582,38 +3089,70 @@ impl PreviewReads {
         let limit = key.limit;
         let wake = ctx.clone();
         let hooks = self.hooks.clone();
+        let ensuring = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_ensuring = std::sync::Arc::clone(&ensuring);
+        let detached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_detached = std::sync::Arc::clone(&detached);
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            let read = hooks
-                .read_inside_until(
-                    || stopped.is_stopped(),
-                    || {
-                        if hooks
-                            .panic_next
-                            .swap(false, std::sync::atomic::Ordering::SeqCst)
-                        {
-                            None
-                        } else {
-                            Some(read_preview(&asked, limit, &stopped))
-                        }
-                    },
+            let mut on_status = |msg: &str| {
+                let _ = send.send(PreviewWorkerMsg::Status(msg.to_owned()));
+                wake.request_repaint();
+            };
+            let read = if hooks
+                .panic_next
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                match hooks
+                    .read_inside_until(|| stopped.is_stopped(), || None::<PreviewAnswer>)
+                    .flatten()
+                {
+                    Some(answer) => crate::extensions_ensure::GatedEnsure::Done(answer),
+                    None => crate::extensions_ensure::GatedEnsure::Stopped,
+                }
+            } else {
+                read_preview(
+                    &asked,
+                    limit,
+                    &stopped,
+                    &hooks,
+                    &worker_ensuring,
+                    &worker_detached,
+                    &mut on_status,
                 )
-                .flatten();
+            };
             // A worker told to fail drops its sender unsent, which is what a
             // panic leaves the receiver with.
-            if let Some(read) = read {
-                let _ = send.send(read);
+            match read {
+                crate::extensions_ensure::GatedEnsure::Done(read) => {
+                    let _ = send.send(PreviewWorkerMsg::Done(read));
+                }
+                crate::extensions_ensure::GatedEnsure::Detached => {
+                    let _ = send.send(PreviewWorkerMsg::Detached);
+                }
+                crate::extensions_ensure::GatedEnsure::Stopped => {}
             }
             wake.request_repaint();
         });
         self.workers.push(worker);
-        self.in_flight = Some((key, stop, answer));
+        self.in_flight = Some(InFlightPreview {
+            key,
+            stop,
+            answer,
+            status: None,
+            ensuring,
+            detached,
+        });
         self.started += 1;
     }
 
     /// Where the read of `request` under `key` stands: kept, being read, or
-    /// waiting behind the read under way. Only when no read is under way is
-    /// one started for it.
+    /// waiting behind the read under way. When the read under way is waiting on
+    /// `arc extensions ensure` for a different step, visiting a new step moves
+    /// that read to the background (keeping its download running uninterrupted)
+    /// and starts the new step immediately so other steps do not stall behind a
+    /// slow download
+    /// (`visiting_another_step_while_extension_install_blocks_previews_immediately`).
     fn shown(
         &mut self,
         key: &PreviewKey,
@@ -2630,17 +3169,65 @@ impl PreviewReads {
                 ),
             )));
         }
+        // A transient extension refusal is likewise handed to the current visit
+        // once (held by `DataGridItem::show_preview` for the rest of that visit)
+        // and not kept in `kept`, so the next visit retries cleanly.
+        if let Some((passing_key, read)) = self.passing.take() {
+            if passing_key == *key {
+                return PreviewShown::Read(read);
+            }
+        }
         if let Some((_, read)) = self.kept.iter().find(|(k, _)| k == key) {
             return PreviewShown::Read(read.clone());
         }
-        match &self.in_flight {
+        // Returning to a step whose install was moved to the background
+        // reattaches to its live progress without restarting the download.
+        if let Some(bg) = self.background.iter().find(|bg| bg.key == *key) {
+            self.queued = None;
+            return PreviewShown::Reading(bg.active_status());
+        }
+        let status = match &self.in_flight {
             // The step on screen is the one being read: a request queued
             // before the visit came back to it is no longer wanted.
-            Some((reading, _, _)) if reading == key => self.queued = None,
-            Some(_) => self.queued = Some((key.clone(), request.clone())),
-            None => self.start(key.clone(), request, ctx),
-        }
-        PreviewShown::Reading
+            Some(in_flight) if in_flight.key == *key => {
+                let s = in_flight.active_status();
+                self.queued = None;
+                s
+            }
+            // Do not let an unbounded extension install for another step stall
+            // the step the analyst just navigated to: detach the installing
+            // read into `background` (keeping at most one background holder per
+            // extension list so its download carries on without competing for
+            // the preview gate once it finishes), and start the newly visited
+            // step at once.
+            Some(in_flight) if in_flight.is_ensuring() => {
+                if let Some(old) = self.in_flight.take() {
+                    old.set_detached(true);
+                    let mut i = 0;
+                    while i < self.background.len() {
+                        if self.background[i].key.extensions == old.key.extensions {
+                            let duplicate = self.background.remove(i);
+                            duplicate.stop.stop();
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    self.background.push(old);
+                }
+                self.queued = None;
+                self.start(key.clone(), request, ctx);
+                None
+            }
+            Some(_) => {
+                self.queued = Some((key.clone(), request.clone()));
+                None
+            }
+            None => {
+                self.start(key.clone(), request, ctx);
+                None
+            }
+        };
+        PreviewShown::Reading(status)
     }
 }
 
@@ -2718,6 +3305,10 @@ impl GridPreview {
             recorded: false,
             run_key: None,
             shown: Shown::new(),
+            extensions: Vec::new(),
+            protocol_dir: None,
+            runner: None,
+            extension_config: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
         let key = PreviewKey {
             step: request.step.clone(),
@@ -2729,6 +3320,9 @@ impl GridPreview {
             further: Vec::new(),
             limit: 0,
             shown: Shown::new(),
+            extensions: Vec::new(),
+            protocol_trusted: false,
+            edition: crate::edition::current(),
         };
         Self {
             request,
@@ -2827,7 +3421,7 @@ impl GridPreview {
     pub fn page(&self) -> Option<&GridPage> {
         match &self.shown {
             PreviewShown::Read(read) => read.as_ref().as_ref().ok(),
-            PreviewShown::Reading => None,
+            PreviewShown::Reading(_) => None,
         }
     }
 
@@ -2836,14 +3430,24 @@ impl GridPreview {
     pub fn refusal(&self) -> Option<&brightfield_engine::PreviewRefusal> {
         match &self.shown {
             PreviewShown::Read(read) => read.as_ref().as_ref().err(),
-            PreviewShown::Reading => None,
+            PreviewShown::Reading(_) => None,
         }
     }
 
     /// Whether the page is still being read.
     #[must_use]
     pub const fn is_reading(&self) -> bool {
-        matches!(self.shown, PreviewShown::Reading)
+        matches!(self.shown, PreviewShown::Reading(_))
+    }
+
+    /// Calm status text while reading (for example `"Installing webbed…"`),
+    /// when a step is installing a missing DuckDB extension.
+    #[must_use]
+    pub fn reading_label(&self) -> Option<&str> {
+        match &self.shown {
+            PreviewShown::Reading(Some(label)) => Some(label.as_str()),
+            _ => None,
+        }
     }
 
     /// Whether the run record says the step ran.
@@ -2928,36 +3532,83 @@ impl GridPreview {
                 "The preview was stopped",
                 format!("{refusal}. {way_on}"),
             ),
+            brightfield_engine::PreviewRefusal::ExtensionsMissing(names) => EmptyState::new(
+                ICON_DATA,
+                "This step needs a DuckDB extension",
+                format!("Install {} to preview it. {way_on}", names.join(", ")),
+            ),
+            brightfield_engine::PreviewRefusal::ExtensionRefused(msg) => EmptyState::new(
+                ICON_DATA,
+                "This step cannot be previewed",
+                format!("{}. {way_on}", msg.trim_end_matches('.')),
+            ),
         }
     }
 }
 
 /// Read the preview `request` asks for, under a file-size limit of `limit`,
-/// stopping when `stop` is signalled.
+/// stopping when `stop` is signalled and auto-installing missing extensions on
+/// trusted Studio Protocols outside the preview gate.
 fn read_preview(
     request: &PreviewRequest,
     limit: u64,
     stop: &brightfield_engine::PreviewStop,
-) -> Result<GridPage, brightfield_engine::PreviewRefusal> {
-    let reader = brightfield_engine::FileReader::for_path(&request.data).ok_or_else(|| {
-        brightfield_engine::PreviewRefusal::Engine(format!(
-            "{} is not a file brightfield previews",
-            request.data.display()
-        ))
-    })?;
-    let batches = brightfield_engine::preview_first_page_stoppable(
-        &request.data,
-        reader,
-        &request.root_table,
-        &request.chain,
-        PREVIEW_ROWS,
-        brightfield_engine::PreviewBounds {
-            file_limit_bytes: limit,
-            deadline: brightfield_engine::PREVIEW_DEADLINE,
-            stop,
+    hooks: &PreviewHooks,
+    ensuring: &std::sync::atomic::AtomicBool,
+    detached: &std::sync::atomic::AtomicBool,
+    on_status: &mut dyn FnMut(&str),
+) -> crate::extensions_ensure::GatedEnsure<GridPage> {
+    let Some(reader) = brightfield_engine::FileReader::for_path(&request.data) else {
+        return crate::extensions_ensure::GatedEnsure::Done(Err(
+            brightfield_engine::PreviewRefusal::Engine(format!(
+                "{} is not a file brightfield previews",
+                request.data.display()
+            )),
+        ));
+    };
+    let ctx = crate::extensions_ensure::EnsureContext {
+        runner: request.runner.as_ref(),
+        protocol_dir: request.protocol_dir.as_deref(),
+        protocol_trusted: request.extension_config.protocol_trusted,
+        edition: request.extension_config.edition,
+    };
+    match crate::extensions_ensure::run_inside_gate_with_ensure_flag(
+        hooks,
+        &request.extension_config.coordinator,
+        &ctx,
+        &request.extensions,
+        stop,
+        Some(ensuring),
+        Some(detached),
+        on_status,
+        |preview_exts| {
+            brightfield_engine::preview_first_page_stoppable(
+                &request.data,
+                reader,
+                &request.root_table,
+                &request.chain,
+                PREVIEW_ROWS,
+                brightfield_engine::PreviewBounds {
+                    file_limit_bytes: limit,
+                    deadline: brightfield_engine::PREVIEW_DEADLINE,
+                    stop,
+                },
+                preview_exts,
+            )
         },
-    )?;
-    Ok(page_of(&batches, &request.shown))
+    ) {
+        crate::extensions_ensure::GatedEnsure::Done(batches) => {
+            crate::extensions_ensure::GatedEnsure::Done(
+                batches.map(|batches| page_of(&batches, &request.shown)),
+            )
+        }
+        crate::extensions_ensure::GatedEnsure::Stopped => {
+            crate::extensions_ensure::GatedEnsure::Stopped
+        }
+        crate::extensions_ensure::GatedEnsure::Detached => {
+            crate::extensions_ensure::GatedEnsure::Detached
+        }
+    }
 }
 
 /// The first page of a preview, tabulated from the batches its read returned.
@@ -3196,14 +3847,14 @@ impl ChartDoc {
 /// whole of its page, so the table has no row past it to scroll to; a typed
 /// filter's is its first page of the `total` rows the condition keeps, which
 /// were counted off the frame, and the rows past the page draw blank.
-struct PreviewRows<'a> {
+pub(crate) struct PreviewRows<'a> {
     page: &'a GridPage,
     total: u64,
 }
 
 impl<'a> PreviewRows<'a> {
     /// The page as the whole table.
-    fn whole(page: &'a GridPage) -> Self {
+    pub(crate) fn whole(page: &'a GridPage) -> Self {
         Self {
             page,
             total: page.rows.len() as u64,
@@ -3466,6 +4117,8 @@ pub struct DataGridItem {
     /// is another table, and a width set on a column of the last one does not
     /// carry to a column that happens to share its name.
     widths_over: Vec<String>,
+    /// Compiled FineType JSON Schema validators for columns reporting `invalid > 0`.
+    validators: CellValidatorCache,
 }
 
 impl DataGridItem {
@@ -3476,6 +4129,7 @@ impl DataGridItem {
             cache: GridCache::default(),
             set_widths: SetWidths::new(),
             widths_over: Vec::new(),
+            validators: CellValidatorCache::default(),
         }
     }
 
@@ -3559,6 +4213,20 @@ impl DataGridItem {
                 let header = preview
                     .statistics()
                     .map_or(HeaderStyle::Plain, |s| s.header(doc.grid_density));
+                let preview_names: Vec<String> =
+                    page.columns.iter().map(|c| c.name.clone()).collect();
+                let column_roles = derive_column_roles(
+                    &preview_names,
+                    doc.grid_read_view().condition.as_deref(),
+                    doc.making(),
+                    preview.draft.is_some().then_some(preview_names.as_slice()),
+                );
+                if let Some(band_facts) = header.facts() {
+                    self.validators.sync(band_facts, doc.catalogue());
+                } else {
+                    self.validators.clear();
+                }
+                let validators = &self.validators;
                 drawn = Some(
                     ui.scope_builder(
                         egui::UiBuilder::new()
@@ -3568,7 +4236,7 @@ impl DataGridItem {
                             if faded {
                                 ui.multiply_opacity(FADED_PREVIEW_OPACITY);
                             }
-                            show_table_sized(
+                            show_table_inner(
                                 ui,
                                 DATA.as_str(),
                                 mode,
@@ -3578,7 +4246,9 @@ impl DataGridItem {
                                     header,
                                     set,
                                     cursor: Some(cursor),
+                                    column_roles: Some(&column_roles),
                                 },
+                                Some(validators),
                             )
                         },
                     )
@@ -3600,8 +4270,9 @@ impl DataGridItem {
                         .layout(egui::Layout::top_down(egui::Align::Center)),
                 );
                 inside.add_space(spacing::SPACE_2);
+                let label = preview.reading_label().unwrap_or(PREVIEW_READING);
                 inside.label(
-                    egui::RichText::new(PREVIEW_READING)
+                    egui::RichText::new(label)
                         .font(cell_font())
                         .color(chrome::colour(sem.text.muted)),
                 );
@@ -4070,8 +4741,28 @@ impl Item<ChartDoc> for DataGridItem {
             reveal: std::mem::take(&mut doc.grid_cursor_reveal),
         };
         // The view the rows are read through: the one applied, or while a
-        // field is edited, the last text of it that parsed.
-        let view = doc.grid_read_view().clone();
+        // field is edited, the last text of it that parsed, combined with any
+        // ephemeral diagnostic join slice kept outside `grid_view` and
+        // `grid_foot`.
+        let mut view = doc.grid_read_view().clone();
+        if let Some(ephemeral) = doc
+            .ephemeral_grid_condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            view.condition = Some(
+                match view
+                    .condition
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(existing) => format!("({existing}) AND ({ephemeral})"),
+                    None => ephemeral.to_string(),
+                },
+            );
+        }
         // **The row at the foot**, carved off the bottom of the pane as the
         // shelf band is carved off the head of the hero's: the table is drawn
         // in what is left.
@@ -4089,16 +4780,22 @@ impl Item<ChartDoc> for DataGridItem {
             egui::Rect::from_min_max(room.min, egui::pos2(room.right() - gutter, foot_rect.top()));
         let mut drawn = None;
         let mut names = Vec::new();
+        if let Some(band_facts) = header.facts() {
+            self.validators.sync(band_facts, doc.catalogue());
+        } else {
+            self.validators.clear();
+        }
         // Under the grid's own id rather than the spot's, so the scroll and
         // the widths are the grid's wherever it is — see `grid_state_id`.
         let set = &self.set_widths;
-        let draw = |ui: &mut egui::Ui, source: &mut dyn RowSource| {
+        let validators = &self.validators;
+        let draw = |ui: &mut egui::Ui, source: &mut dyn RowSource, column_roles: &ColumnRoles| {
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .id(grid_state_id())
                     .max_rect(table_rect),
                 |ui| {
-                    show_table_sized(
+                    show_table_inner(
                         ui,
                         DATA.as_str(),
                         mode,
@@ -4108,7 +4805,9 @@ impl Item<ChartDoc> for DataGridItem {
                             header,
                             set,
                             cursor: Some(cursor),
+                            column_roles: Some(column_roles),
                         },
+                        Some(validators),
                     )
                 },
             )
@@ -4125,8 +4824,10 @@ impl Item<ChartDoc> for DataGridItem {
                 },
                 None => PreviewRows::whole(&typed.page),
             };
-            drawn = Some(draw(ui, &mut source));
             names = source.columns().iter().map(|c| c.name.clone()).collect();
+            let column_roles =
+                derive_column_roles(&names, view.condition.as_deref(), doc.making(), None);
+            drawn = Some(draw(ui, &mut source, &column_roles));
             typed_empty = Some(source.total_rows() == 0);
             if doc.making().is_some_and(|m| m.patch.is_some()) {
                 let cursor = drawn
@@ -4147,6 +4848,15 @@ impl Item<ChartDoc> for DataGridItem {
             }
             let has_patch = doc.making().is_some_and(|m| m.patch.is_some());
             let saved_cursor = doc.grid_cursor;
+            let making_snapshot = doc.making().cloned();
+            // The columns the column explorer filters carry the same wash as
+            // those the grid's `where` names.
+            let explorer_filtered: Vec<String> = doc
+                .explorer_filter()
+                .columns()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
             if let Some(coordinator) = doc.live_coordinator() {
                 let generation = coordinator.generation();
                 let instance = coordinator.serial();
@@ -4160,8 +4870,21 @@ impl Item<ChartDoc> for DataGridItem {
                     facts.shown(),
                     &mut self.cache,
                 );
-                drawn = Some(draw(ui, &mut source));
                 names = source.columns().iter().map(|c| c.name.clone()).collect();
+                let mut column_roles = derive_column_roles(
+                    &names,
+                    view.condition.as_deref(),
+                    making_snapshot.as_ref(),
+                    None,
+                );
+                for column in &explorer_filtered {
+                    if names.contains(column) {
+                        column_roles
+                            .entry(column.clone())
+                            .or_insert(ColumnRoleWash::Filtered);
+                    }
+                }
+                drawn = Some(draw(ui, &mut source, &column_roles));
                 if has_patch {
                     let cursor = drawn
                         .as_ref()
@@ -4189,6 +4912,23 @@ impl Item<ChartDoc> for DataGridItem {
         }
         let outcome = foot_band(ui, foot_rect, doc, &mut foot, counts, None, mode);
         doc.grid_foot = foot;
+        if let Some(clear) = doc
+            .grid_foot
+            .drawn
+            .as_ref()
+            .map(|d| d.clear_rect)
+            .filter(|r| r.is_positive())
+        {
+            doc.controls.push(chrome::NamedControl::labelled(
+                clear,
+                crate::grid_foot::CLEAR_SELECTION_WORDS,
+            ));
+        }
+        if outcome.clear_selection {
+            cx.request_by_pointer(brightfield_workbench::subject::Verb::new(
+                crate::window::CLEAR_SELECTION,
+            ));
+        }
         if outcome.take_focus {
             cx.take_focus();
         }
@@ -4299,6 +5039,10 @@ mod tests {
             recorded: false,
             run_key: None,
             shown: Shown::new(),
+            extensions: Vec::new(),
+            protocol_dir: None,
+            runner: None,
+            extension_config: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
         let mut labelled = request.clone();
         labelled
@@ -4330,7 +5074,9 @@ mod tests {
                 cell_format: Some(spec.to_string()),
                 ..Representation::default()
             };
-            Look::Number(&rep).cell(stored).text
+            Look::Number(&rep)
+                .cell(stored, ColumnTypeFamily::Numeric)
+                .text
         };
         assert_eq!(printed(".1%", "0.011000000000000001"), "1.1%");
         assert_eq!(printed(",.2f", "1481.3999999999999"), "1,481.40");
@@ -4503,8 +5249,8 @@ mod tests {
         assert_eq!(income[2].text, "1,160");
         assert_eq!(income[3], &CellText::muted("NULL"));
 
-        assert_eq!(rows[0][1], CellText::primary("2026-10-16"));
-        assert_eq!(rows[0][2], CellText::primary("2024"), "an integer is exact");
+        assert_eq!(rows[0][1], CellText::temporal("2026-10-16"));
+        assert_eq!(rows[0][2], CellText::numeric("2024"), "an integer is exact");
     }
 
     /// With stored values showing, a rounded cell draws its stored value and a
@@ -4601,6 +5347,10 @@ mod tests {
             min: None,
             max: None,
             moments: None,
+            distinct: 0,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
             title: None,
             icon: None,
             representation: crate::representation::Representation::default(),
@@ -4628,6 +5378,7 @@ mod tests {
                 column("n", "BIGINT", 12, 0),
             ]
             .into(),
+            Vec::new().into(),
         );
         let statistics = PreviewStatistics::of(&profile, &loaded);
         let facts = statistics.facts().expect("read");
@@ -4705,6 +5456,10 @@ mod tests {
             recorded: true,
             run_key: None,
             shown: Shown::new(),
+            extensions: Vec::new(),
+            protocol_dir: None,
+            runner: None,
+            extension_config: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
         let key = PreviewKey::of(&request, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
         let ctx = egui::Context::default();
@@ -4728,5 +5483,639 @@ mod tests {
             0,
             "worker still live after PreviewReads dropped"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_reads_streams_ensure_status_and_clears_on_completion() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct HomeGuard(Option<std::ffi::OsString>);
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(prev) => std::env::set_var("HOME", prev),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&fake_home).expect("create fake home");
+        let _home_guard = HomeGuard(std::env::var_os("HOME"));
+        std::env::set_var("HOME", &fake_home);
+
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "v\n1\n2\n").expect("write csv");
+        let release = dir.path().join("release.flag");
+        let count_file = dir.path().join("count.txt");
+        let stub_path = dir.path().join("stub-arc");
+        let script = format!(
+            "#!/usr/bin/env python3\n\
+             import json, os, sys, time\n\
+             n = 1\n\
+             if os.path.exists({count:?}):\n\
+             \x20   n = int(open({count:?}).read().strip()) + 1\n\
+             open({count:?}, 'w').write(str(n))\n\
+             print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
+             deadline = time.time() + 10\n\
+             while not os.path.exists({gate:?}) and time.time() < deadline:\n\
+             \x20   time.sleep(0.01)\n\
+             msg = f'DuckDB extension fts attempt {{n}} offline.'\n\
+             print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':msg}}), flush=True)\n\
+             print(json.dumps({{'event':'done','ok':False}}), flush=True)\n\
+             sys.exit(1)\n",
+            count = count_file.to_string_lossy(),
+            gate = release.to_string_lossy(),
+        );
+        std::fs::write(&stub_path, script).expect("write stub");
+        let mut perms = std::fs::metadata(&stub_path)
+            .expect("stub metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub_path, perms).expect("chmod stub");
+
+        let hooks = PreviewHooks::isolated();
+        let mut reads = PreviewReads::default();
+        reads.hooks = hooks.clone();
+        let request = PreviewRequest {
+            step: "stemmed".to_owned(),
+            data: csv,
+            root_table: "items".to_owned(),
+            chain: vec![(
+                "stemmed".to_owned(),
+                brightfield_engine::PreviewOp::Statement(
+                    "SELECT stem('running', 'english') AS s FROM items".to_owned(),
+                ),
+            )],
+            fields: [String::new(), String::new()],
+            ran: false,
+            recorded: true,
+            run_key: None,
+            shown: Shown::new(),
+            extensions: vec![brightfield_engine::PreviewExtensionRequest {
+                name: "fts".to_owned(),
+                pin_sha256: None,
+            }],
+            protocol_dir: Some(dir.path().to_path_buf()),
+            runner: Some(crate::run::Runner::at(&stub_path)),
+            extension_config: crate::extensions_ensure::PreviewExtensionConfig {
+                protocol_trusted: true,
+                edition: crate::edition::Edition::Full,
+                coordinator: crate::extensions_ensure::ExtensionEnsureCoordinator::new(),
+                ..Default::default()
+            },
+        };
+        let key = PreviewKey::of(&request, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let ctx = egui::Context::default();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut saw_installing = false;
+        while std::time::Instant::now() < deadline {
+            let shown = reads.shown(&key, &request, &ctx);
+            let preview = GridPreview {
+                request: request.clone(),
+                key: key.clone(),
+                shown,
+                said: false,
+                typed: false,
+                draft: None,
+                statistics: None,
+            };
+            if preview.reading_label() == Some("Installing fts\u{2026}") {
+                assert_eq!(
+                    hooks.gate_live_count(),
+                    0,
+                    "grid preview worker must release preview gate while installing"
+                );
+                saw_installing = true;
+                break;
+            }
+            if preview.refusal().is_some() || preview.page().is_some() {
+                panic!(
+                    "preview settled before streaming install status: refusal={:?}",
+                    preview.refusal()
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(saw_installing, "never observed Installing fts status");
+
+        std::fs::write(&release, "go").expect("release stub");
+        let mut final_preview = None;
+        while std::time::Instant::now() < deadline {
+            let shown = reads.shown(&key, &request, &ctx);
+            let preview = GridPreview {
+                request: request.clone(),
+                key: key.clone(),
+                shown,
+                said: false,
+                typed: false,
+                draft: None,
+                statistics: None,
+            };
+            if !preview.is_reading() {
+                final_preview = Some(preview);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let preview = final_preview.expect("preview never settled after releasing stub");
+        assert_eq!(preview.reading_label(), None);
+        assert_eq!(
+            preview.refusal(),
+            Some(&brightfield_engine::PreviewRefusal::ExtensionRefused(
+                "DuckDB extension fts attempt 1 offline.".to_owned()
+            ))
+        );
+
+        // A fresh visit to the same key must retry instead of returning a
+        // permanently cached refusal.
+        let mut second_preview = None;
+        while std::time::Instant::now() < deadline {
+            let shown = reads.shown(&key, &request, &ctx);
+            let preview = GridPreview {
+                request: request.clone(),
+                key: key.clone(),
+                shown,
+                said: false,
+                typed: false,
+                draft: None,
+                statistics: None,
+            };
+            if !preview.is_reading() {
+                second_preview = Some(preview);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let second = second_preview.expect("second visit never settled");
+        assert_eq!(
+            second.refusal(),
+            Some(&brightfield_engine::PreviewRefusal::ExtensionRefused(
+                "DuckDB extension fts attempt 2 offline.".to_owned()
+            ))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn visiting_another_step_while_extension_install_blocks_previews_immediately() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct HomeGuard(Option<std::ffi::OsString>);
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(prev) => std::env::set_var("HOME", prev),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&fake_home).expect("create fake home");
+        let _home_guard = HomeGuard(std::env::var_os("HOME"));
+        std::env::set_var("HOME", &fake_home);
+
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "v\n1\n2\n").expect("write csv");
+        let started = dir.path().join("started.flag");
+        let release = dir.path().join("release.flag");
+        let invocations = dir.path().join("invocations.log");
+        let stub_path = dir.path().join("stub-arc");
+        // Intentionally blocks without printing a status line until `release`
+        // exists, verifying `in_flight.ensuring` unblocks step B immediately
+        // while keeping step A's child alive in the background past CANCEL_GRACE.
+        let script = format!(
+            "#!/usr/bin/env python3\n\
+             import json, os, sys, time\n\
+             with open({inv:?}, 'a') as f:\n\
+             \x20   f.write('1\\n')\n\
+             open({started:?}, 'w').close()\n\
+             deadline = time.time() + 15\n\
+             while not os.path.exists({gate:?}) and time.time() < deadline:\n\
+             \x20   time.sleep(0.02)\n\
+             print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':'step A finished after background install'}}), flush=True)\n\
+             print(json.dumps({{'event':'done','ok':False}}), flush=True)\n\
+             sys.exit(1)\n",
+            inv = invocations.to_string_lossy(),
+            started = started.to_string_lossy(),
+            gate = release.to_string_lossy(),
+        );
+        std::fs::write(&stub_path, script).expect("write stub");
+        let mut perms = std::fs::metadata(&stub_path)
+            .expect("stub metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub_path, perms).expect("chmod stub");
+
+        let hooks = PreviewHooks::isolated();
+        let mut reads = PreviewReads::default();
+        reads.hooks = hooks.clone();
+
+        let ext_config = crate::extensions_ensure::PreviewExtensionConfig {
+            protocol_trusted: true,
+            edition: crate::edition::Edition::Full,
+            coordinator: crate::extensions_ensure::ExtensionEnsureCoordinator::new(),
+            ..Default::default()
+        };
+        let req_a = PreviewRequest {
+            step: "needs_fts".to_owned(),
+            data: csv.clone(),
+            root_table: "items".to_owned(),
+            chain: vec![(
+                "needs_fts".to_owned(),
+                brightfield_engine::PreviewOp::Statement(
+                    "SELECT stem('running', 'english') AS s FROM items".to_owned(),
+                ),
+            )],
+            fields: [String::new(), String::new()],
+            ran: false,
+            recorded: true,
+            run_key: None,
+            shown: Shown::new(),
+            extensions: vec![brightfield_engine::PreviewExtensionRequest {
+                name: "fts".to_owned(),
+                pin_sha256: None,
+            }],
+            protocol_dir: Some(dir.path().to_path_buf()),
+            runner: Some(crate::run::Runner::at(&stub_path)),
+            extension_config: ext_config.clone(),
+        };
+        let req_b = PreviewRequest {
+            step: "plain_step".to_owned(),
+            data: csv,
+            root_table: "items".to_owned(),
+            chain: vec![(
+                "plain_step".to_owned(),
+                brightfield_engine::PreviewOp::Statement(
+                    "SELECT count(*) AS n FROM items".to_owned(),
+                ),
+            )],
+            fields: [String::new(), String::new()],
+            ran: false,
+            recorded: true,
+            run_key: None,
+            shown: Shown::new(),
+            extensions: Vec::new(),
+            protocol_dir: Some(dir.path().to_path_buf()),
+            runner: Some(crate::run::Runner::at(&stub_path)),
+            extension_config: ext_config,
+        };
+        let key_a = PreviewKey::of(&req_a, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let key_b = PreviewKey::of(&req_b, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let ctx = egui::Context::default();
+
+        // Start step A and wait until the stub `arc` is actively blocked.
+        let _ = reads.shown(&key_a, &req_a, &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !started.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "step A stub never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // Now visit step B without releasing step A's stub: step B must finish
+        // and return its rows immediately.
+        let mut page_b = None;
+        while std::time::Instant::now() < deadline {
+            if let PreviewShown::Read(read) = reads.shown(&key_b, &req_b, &ctx) {
+                page_b = Some(
+                    read.as_ref()
+                        .as_ref()
+                        .expect("step B preview must succeed")
+                        .clone(),
+                );
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let page = page_b.expect("step B stalled behind step A's extension install");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0][0].full(), "2");
+
+        // Wait past `CANCEL_GRACE` (500 ms) while on step B, then return to
+        // step A and release the stub: step A's download stayed alive in the
+        // background and lands without spawning a second `arc` child.
+        std::thread::sleep(std::time::Duration::from_millis(650));
+        assert!(matches!(
+            reads.shown(&key_a, &req_a, &ctx),
+            PreviewShown::Reading(_)
+        ));
+        std::fs::write(&release, "go").expect("release stub");
+        let mut landed_a = None;
+        while std::time::Instant::now() < deadline {
+            if let PreviewShown::Read(read) = reads.shown(&key_a, &req_a, &ctx) {
+                landed_a = Some(read);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let landed_a = landed_a.expect("step A never settled after returning");
+        assert_eq!(
+            landed_a.as_ref().as_ref().err(),
+            Some(&brightfield_engine::PreviewRefusal::ExtensionRefused(
+                "step A finished after background install".to_owned()
+            ))
+        );
+        let invocation_count = std::fs::read_to_string(&invocations)
+            .expect("read invocations")
+            .lines()
+            .count();
+        assert_eq!(
+            invocation_count, 1,
+            "returning to step A must reuse its background install instead of restarting"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_background_install_skips_post_install_read_and_deduplicates_holders() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct HomeGuard(Option<std::ffi::OsString>);
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(prev) => std::env::set_var("HOME", prev),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&fake_home).expect("create fake home");
+        let _home_guard = HomeGuard(std::env::var_os("HOME"));
+        std::env::set_var("HOME", &fake_home);
+
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "v\n1\n2\n").expect("write csv");
+        let started = dir.path().join("started.flag");
+        let release = dir.path().join("release.flag");
+        let invocations = dir.path().join("invocations.log");
+        let stub_path = dir.path().join("stub-arc");
+        let script = format!(
+            "#!/usr/bin/env python3\n\
+             import json, os, time\n\
+             with open({inv:?}, 'a') as f:\n\
+             \x20   f.write('1\\n')\n\
+             print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
+             open({started:?}, 'w').close()\n\
+             deadline = time.time() + 15\n\
+             while not os.path.exists({gate:?}) and time.time() < deadline:\n\
+             \x20   time.sleep(0.01)\n\
+             print(json.dumps({{'event':'ready','extension':'fts','source':'core','status':'installed','pinned':False}}), flush=True)\n\
+             print(json.dumps({{'event':'done','ok':True}}), flush=True)\n",
+            inv = invocations.to_string_lossy(),
+            started = started.to_string_lossy(),
+            gate = release.to_string_lossy(),
+        );
+        std::fs::write(&stub_path, script).expect("write stub");
+        let mut perms = std::fs::metadata(&stub_path)
+            .expect("stub metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub_path, perms).expect("chmod stub");
+
+        let hooks = PreviewHooks::isolated();
+        let mut reads = PreviewReads::default();
+        reads.hooks = hooks.clone();
+        let ext_config = crate::extensions_ensure::PreviewExtensionConfig {
+            protocol_trusted: true,
+            edition: crate::edition::Edition::Full,
+            coordinator: crate::extensions_ensure::ExtensionEnsureCoordinator::new(),
+            ..Default::default()
+        };
+        let make_req = |step: &str, sql: &str, exts: Vec<&str>| PreviewRequest {
+            step: step.to_owned(),
+            data: csv.clone(),
+            root_table: "items".to_owned(),
+            chain: vec![(
+                step.to_owned(),
+                brightfield_engine::PreviewOp::Statement(sql.to_owned()),
+            )],
+            fields: [String::new(), String::new()],
+            ran: false,
+            recorded: true,
+            run_key: None,
+            shown: Shown::new(),
+            extensions: exts
+                .into_iter()
+                .map(|name| brightfield_engine::PreviewExtensionRequest {
+                    name: name.to_owned(),
+                    pin_sha256: None,
+                })
+                .collect(),
+            protocol_dir: Some(dir.path().to_path_buf()),
+            runner: Some(crate::run::Runner::at(&stub_path)),
+            extension_config: ext_config.clone(),
+        };
+
+        let req_a1 = make_req(
+            "fts_a1",
+            "SELECT stem('running', 'english') AS s FROM items",
+            vec!["fts"],
+        );
+        let req_a2 = make_req(
+            "fts_a2",
+            "SELECT stem('walking', 'english') AS s FROM items",
+            vec!["fts"],
+        );
+        let req_b = make_req("plain_b", "SELECT count(*) AS n FROM items", vec![]);
+        let req_c = make_req("plain_c", "SELECT sum(v) AS total FROM items", vec![]);
+
+        let key_a1 = PreviewKey::of(&req_a1, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let key_a2 = PreviewKey::of(&req_a2, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let key_b = PreviewKey::of(&req_b, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let key_c = PreviewKey::of(&req_c, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+
+        // 1. Start A1 and wait until it is actively inside `ensure`.
+        let _ = reads.shown(&key_a1, &req_a1, &ctx);
+        while !started.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "A1 stub never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // 2. Visit A2 (same extension list) -> A1 moves to background; wait until
+        //    A2 attaches to the shared ensure job.
+        let _ = reads.shown(&key_a2, &req_a2, &ctx);
+        while !reads
+            .in_flight
+            .as_ref()
+            .is_some_and(InFlightPreview::is_ensuring)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "A2 never entered ensure"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // 3. Visit plain step B -> A2 replaces A1 as the sole background holder
+        //    for `["fts"]` and B returns rows immediately.
+        let mut got_b = false;
+        while std::time::Instant::now() < deadline {
+            if let PreviewShown::Read(read) = reads.shown(&key_b, &req_b, &ctx) {
+                assert!(read.is_ok(), "B must succeed");
+                got_b = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(got_b, "B never settled");
+        assert_eq!(
+            reads.background.len(),
+            1,
+            "duplicate background holders for the same extension list must be deduplicated"
+        );
+        assert_eq!(reads.background[0].key, key_a2);
+
+        // 4. Return to A2 (clears detached), then navigate to plain step C
+        //    (re-detaches A2 before install completes).
+        assert!(matches!(
+            reads.shown(&key_a2, &req_a2, &ctx),
+            PreviewShown::Reading(_)
+        ));
+        let mut got_c = false;
+        while std::time::Instant::now() < deadline {
+            if let PreviewShown::Read(read) = reads.shown(&key_c, &req_c, &ctx) {
+                assert!(read.is_ok(), "C must succeed");
+                got_c = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(got_c, "C never settled");
+
+        // 5. Hold the preview gate before releasing the stub with `done: ok: true`.
+        //    If A2 were still attached and attempted its post-install DuckDB
+        //    retry, it would block behind `hooks.held` until timeout; because A2
+        //    was re-detached when visiting C, it skips the gate, sends
+        //    `PreviewWorkerMsg::Detached`, and drains cleanly with `lost == None`.
+        hooks.held.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::fs::write(&release, "go").expect("release stub");
+        while !reads.background.is_empty() {
+            reads.poll(&ctx, Some(&key_c));
+            assert!(
+                std::time::Instant::now() < deadline,
+                "detached background worker entered the held preview gate instead of skipping retry"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        hooks.held.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(reads.lost.is_none(), "detached exit must not mark lost");
+        assert!(!reads.is_kept(&key_a1));
+        assert!(!reads.is_kept(&key_a2));
+        assert!(reads.is_kept(&key_b));
+        assert!(reads.is_kept(&key_c));
+        assert_eq!(
+            std::fs::read_to_string(&invocations)
+                .expect("read invocations")
+                .lines()
+                .count(),
+            1,
+            "shared arc child must run only once"
+        );
+    }
+
+    #[test]
+    fn on_screen_counts_partially_clipped_columns_and_ignores_bare_slivers() {
+        let cell = |left: f32, width: f32| {
+            egui::Rect::from_min_size(egui::pos2(left, 0.0), egui::vec2(width, 40.0))
+        };
+        let make = |columns: usize, viewport_w: f32, widths: &[f32]| {
+            let viewport =
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(viewport_w, 40.0));
+            let mut x = 0.0;
+            let header_cells = widths
+                .iter()
+                .enumerate()
+                .map(|(idx, &w)| {
+                    let rect = cell(x, w);
+                    x += w;
+                    (idx, rect, viewport.intersect(rect))
+                })
+                .collect();
+            TableDrawn {
+                header_cells,
+                columns,
+                ..TableDrawn::default()
+            }
+        };
+
+        // Empty table reports zero visible columns and nothing off screen.
+        let empty = TableDrawn::default();
+        assert_eq!(empty.on_screen(), 0);
+        assert!(!empty.some_column_is_off_screen());
+
+        // One wide column overflowing a narrower viewport still counts as 1 of 10, never 0 of 10.
+        let one_overflowing = make(10, 200.0, &[240.0, 120.0, 120.0]);
+        assert_eq!(one_overflowing.on_screen(), 1);
+        assert!(one_overflowing.some_column_is_off_screen());
+
+        // Two drawn columns (one whole, second partially clipped) report 2 of 14, not 1 of 14.
+        let two_drawn = make(14, 300.0, &[96.0, 240.0, 120.0, 120.0]);
+        assert_eq!(two_drawn.on_screen(), 2);
+        assert!(two_drawn.some_column_is_off_screen());
+
+        // Four-column grid where all 4 columns are visible with 8 pt of the 4th column's right
+        // padding clipped reports 4 of 4 (nothing off screen).
+        let four_visible = make(4, 680.0, &[180.0, 180.0, 200.0, 128.0]);
+        assert_eq!(four_visible.on_screen(), 4);
+        assert!(!four_visible.some_column_is_off_screen());
+
+        // A bare 6 pt sliver of leading padding at the right edge does not count as visible.
+        let bare_sliver = make(4, 566.0, &[180.0, 180.0, 200.0, 128.0]);
+        assert_eq!(bare_sliver.on_screen(), 3);
+        assert!(bare_sliver.some_column_is_off_screen());
+
+        // A 4-column table whose last 240 pt column exposes only 40 pt (200 pt clipped) keeps
+        // the off-screen readout active so the reader knows sideways scrolling is needed.
+        let mostly_clipped = make(4, 400.0, &[120.0, 120.0, 120.0, 240.0]);
+        assert_eq!(mostly_clipped.on_screen(), 3);
+        assert!(mostly_clipped.some_column_is_off_screen());
+
+        // A column scrolled mostly off the left edge (40 of 240 pt left) is not counted either.
+        let viewport = egui::Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(400.0, 40.0));
+        let scrolled_left = TableDrawn {
+            header_cells: vec![
+                (0, cell(0.0, 240.0), viewport.intersect(cell(0.0, 240.0))),
+                (
+                    1,
+                    cell(240.0, 120.0),
+                    viewport.intersect(cell(240.0, 120.0)),
+                ),
+                (
+                    2,
+                    cell(360.0, 120.0),
+                    viewport.intersect(cell(360.0, 120.0)),
+                ),
+                (
+                    3,
+                    cell(480.0, 120.0),
+                    viewport.intersect(cell(480.0, 120.0)),
+                ),
+            ],
+            columns: 4,
+            ..TableDrawn::default()
+        };
+        assert_eq!(scrolled_left.on_screen(), 3);
+        assert!(scrolled_left.some_column_is_off_screen());
+
+        // Even in a tiny viewport narrower than min_column_width(), a painted column reports 1.
+        let tiny_viewport = make(10, 12.0, &[120.0, 120.0]);
+        assert_eq!(tiny_viewport.on_screen(), 1);
+        assert!(tiny_viewport.some_column_is_off_screen());
     }
 }

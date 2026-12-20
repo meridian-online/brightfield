@@ -7,8 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use brightfield_engine::{
-    FileReader, PreviewOp, PreviewRefusal, PreviewStop, RecordBatch, WarmPreview,
-    PREVIEW_FILE_LIMIT_BYTES,
+    FileReader, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop, RecordBatch,
+    WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 /// The file with a missing `house_age`, and columns whose names need quotes.
@@ -286,6 +286,7 @@ fn an_open_that_is_stopped_ends_as_superseded() {
         &[],
         PREVIEW_FILE_LIMIT_BYTES,
         &stop,
+        PreviewExtensions::none(),
     )
     .expect_err("the open was stopped before it began");
     assert_eq!(refused, PreviewRefusal::Superseded);
@@ -432,6 +433,7 @@ fn a_chain_page_is_the_page_a_cold_read_gives() {
             "t",
             chain,
             brightfield_engine::PreviewBounds::new(&stop),
+            PreviewExtensions::none(),
         )
         .expect("the cold count");
         assert_eq!(

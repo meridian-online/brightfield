@@ -30,7 +30,7 @@ use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_workbench::{GridLayout, RunState, SavedLayout};
+use brightfield_workbench::{GridSort, RunState, SavedLayout, SortField};
 
 /// Held for the whole of any test that changes the working directory.
 static CWD: Mutex<()> = Mutex::new(());
@@ -91,6 +91,13 @@ impl Drop for TempDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// The column order a test saves a document in: not the source order a fresh
+/// open starts in.
+const SORTED: GridSort = GridSort {
+    field: SortField::Name,
+    descending: true,
+};
 
 /// The file the Protocol names: three columns, one of them a category.
 const READINGS_CSV: &str = "station,reading,depth\n\
@@ -272,29 +279,12 @@ impl Window {
         self.settle();
     }
 
-    /// Press the grid pane's layout switch onto its columns state and read
-    /// the state back — `tests/data_file.rs`'s `transpose_the_grid`, aimed at
-    /// the rect the frame recorded so a miss cannot read as a saved layout of
-    /// rows.
-    fn transpose_the_grid(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Charts)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        assert_eq!(
-            self.app.grid_layout(),
-            GridLayout::Charts,
-            "the click at {at:?} did not throw the grid's layout switch"
-        );
+    /// Put the columns in [`SORTED`] order and read the order back, so a
+    /// document saved in source order cannot read as a saved order.
+    fn sort_the_columns(&mut self) {
+        self.app.set_grid_sort(SORTED);
+        self.settle();
+        assert_eq!(self.app.grid_sort(), SORTED, "the order did not take");
     }
 
     /// **Save, through the gesture a person has**: the chart palette on
@@ -450,7 +440,7 @@ fn a_protocol_saved_over_a_relative_path_reopens_from_a_third_directory() {
 // ---------------------------------------------------------------------------
 
 /// **The housing screen opened over `../data/…` from `launch`, read the way a
-/// person leaves it — the grid transposed and sent to the ledger — and saved.**
+/// person leaves it, its columns sorted, and saved.**
 /// Returns the layout that Save wrote its row into.
 ///
 /// ```text
@@ -459,9 +449,9 @@ fn a_protocol_saved_over_a_relative_path_reopens_from_a_third_directory() {
 /// <root>/data/arcform.yaml             where Save writes, beside the file
 /// ```
 ///
-/// The grid's state is what a later launch has to find under the row, so it
-/// is set to the value a fresh open does not start in: rows is what an open
-/// that found nothing would draw, and this is columns.
+/// The column order is what a later launch has to find under the row, so it
+/// is set to an order a fresh open does not start in: source order is what an
+/// open that found nothing would list.
 fn save_the_housing_screen_from(cwd: &Cwd, launch: &Path, data: &Path) -> SavedLayout {
     std::fs::copy(housing(), data.join(HOUSING_FILE)).expect("the housing fixture copies");
     cwd.enter(launch);
@@ -469,7 +459,7 @@ fn save_the_housing_screen_from(cwd: &Cwd, launch: &Path, data: &Path) -> SavedL
     let boot = Boot::open_sampled(&chosen, Flow::Vertical, None, None)
         .unwrap_or_else(|e| panic!("open {chosen}: {e}"));
     let mut first = Window::with_layout(boot, default_layout());
-    first.transpose_the_grid();
+    first.sort_the_columns();
     first.save_through_the_palette();
     assert!(
         data.join("arcform.yaml").is_file(),
@@ -489,7 +479,7 @@ fn housing_rows(app: &MeridianApp) -> Vec<String> {
 }
 
 /// **A Protocol saved over `../data/…` from a directory that is then removed
-/// is still on the front door, and reopens with the grid where it was left.**
+/// is still on the front door, and reopens with its columns in the order they were left.**
 ///
 /// ```text
 /// <root>/launch/       working directory 1: Save is made from here, then it is removed
@@ -549,9 +539,9 @@ fn a_protocol_saved_from_a_directory_that_is_removed_still_reopens_with_its_layo
         "the reopened window read another file"
     );
     assert_eq!(
-        next.app.grid_layout(),
-        GridLayout::Charts,
-        "the reopened Protocol lost the grid layout it was saved with"
+        next.app.grid_sort(),
+        SORTED,
+        "the reopened Protocol lost the column order it was saved with"
     );
 }
 
@@ -565,7 +555,7 @@ fn a_protocol_saved_from_a_directory_that_is_removed_still_reopens_with_its_layo
 /// ```
 ///
 /// The second launch is the command line: it opens the manifest, and the
-/// window it builds has to find the grid layout the first launch
+/// window it builds has to find the column order the first launch
 /// saved under the same document. It saves again, so the second spelling
 /// reaches the layout's rows, and the door of a third launch is read for what
 /// it holds.
@@ -586,7 +576,7 @@ fn one_protocol_named_two_ways_is_one_row_and_the_command_line_reopen_finds_its_
     let boot = Boot::open_sampled(spec, Flow::Vertical, None, None)
         .unwrap_or_else(|e| panic!("open {spec} from {}: {e}", other.display()));
     let mut second = Window::with_layout(boot, layout);
-    let found = second.app.grid_layout();
+    let found = second.app.grid_sort();
     second.save_through_the_palette();
     let layout = second.app.layout().clone();
     drop(second);
@@ -605,8 +595,8 @@ fn one_protocol_named_two_ways_is_one_row_and_the_command_line_reopen_finds_its_
     // still saves a row, and the count is what says whether it saved a second.
     assert_eq!(
         found,
-        GridLayout::Charts,
-        "opened by {spec} from {}, the window did not find the grid layout the \
+        SORTED,
+        "opened by {spec} from {}, the window did not find the column order the \
          Protocol was saved with — the layout keys its row by the path Save wrote",
         other.display()
     );
@@ -619,9 +609,9 @@ fn one_protocol_named_two_ways_is_one_row_and_the_command_line_reopen_finds_its_
         .clone();
     door.click(row.rect.center());
     assert_eq!(
-        door.app.grid_layout(),
-        GridLayout::Charts,
-        "the reopen from the door lost the grid layout"
+        door.app.grid_sort(),
+        SORTED,
+        "the reopen from the door lost the column order"
     );
 }
 
@@ -634,7 +624,7 @@ fn one_protocol_named_two_ways_is_one_row_and_the_command_line_reopen_finds_its_
 /// id the window looks its layout up under. The layout here is seeded under
 /// the absolute name, as a Save or a door click leaves it, and the file is
 /// named `../…` from `launch/`; a route that keeps the spelling looks the
-/// layout up under a name nothing wrote and opens on rows in the canvas.
+/// layout up under a name nothing wrote and opens in source order.
 ///
 /// The fourth route, a Protocol manifest with a run behind it, opens only
 /// under an environment variable that is process-wide; no test in this binary
@@ -669,9 +659,7 @@ fn the_command_line_finds_the_layout_remembered_under_the_absolute_name() {
             id: base.join("data").join(file).to_string_lossy().into_owned(),
             name: "remembered".to_string(),
             run: RunState::NeverRun,
-            grid_layout: GridLayout::Charts,
-            grid_sort: Default::default(),
-            grid_scale: Default::default(),
+            grid_sort: SORTED,
             opened_at: 1_000,
         });
         cwd.enter(&launch);
@@ -680,8 +668,8 @@ fn the_command_line_finds_the_layout_remembered_under_the_absolute_name() {
             .unwrap_or_else(|e| panic!("open {spec}: {e}"));
         let app = MeridianApp::headless_with_layout(boot, layout, Mode::Light);
         assert_eq!(
-            app.grid_layout(),
-            GridLayout::Charts,
+            app.grid_sort(),
+            SORTED,
             "{route}, opened by {spec} from {}, did not find the layout remembered under {}",
             launch.display(),
             base.join("data").join(file).display()
