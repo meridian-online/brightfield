@@ -1759,7 +1759,7 @@ mod tests {
             row.detail
                 .as_deref()
                 .unwrap_or("")
-                .contains("Requires an open workspace"),
+                .contains("Needs window layout commands, which are not built yet"),
             "the reserved flag names its bucket: {:?}",
             row.detail
         );

@@ -181,11 +181,19 @@ impl ReservedReason {
     #[must_use]
     pub fn reason(self) -> &'static str {
         match self {
-            ReservedReason::NeedsCommandLog => "Requires command history",
-            ReservedReason::NeedsKeyboardTarget => "Requires an active focus target",
-            ReservedReason::NeedsWorkspaceShell => "Requires an open workspace",
-            ReservedReason::NeedsChartEditing => "Requires keyboard chart editing",
-            ReservedReason::NeedsPlotFocus => "Requires multi-chart focus",
+            ReservedReason::NeedsCommandLog => "Needs command history, which is not built yet",
+            ReservedReason::NeedsKeyboardTarget => {
+                "Needs keyboard selection of data, which is not built yet"
+            }
+            ReservedReason::NeedsWorkspaceShell => {
+                "Needs window layout commands, which are not built yet"
+            }
+            ReservedReason::NeedsChartEditing => {
+                "Needs chart editing from the keyboard, which is not built yet"
+            }
+            ReservedReason::NeedsPlotFocus => {
+                "Needs moving between charts from the keyboard, which is not built yet"
+            }
         }
     }
 }
@@ -2957,11 +2965,11 @@ mod tests {
         );
         assert_eq!(
             ReservedReason::NeedsChartEditing.reason(),
-            "Requires keyboard chart editing"
+            "Needs chart editing from the keyboard, which is not built yet"
         );
         assert_eq!(
             ReservedReason::NeedsPlotFocus.reason(),
-            "Requires multi-chart focus"
+            "Needs moving between charts from the keyboard, which is not built yet"
         );
         // Every reserved verb is unbound and unscored; every bound verb is scored.
         for v in &reg {

@@ -768,8 +768,8 @@ impl MeridianApp {
         // A restricted Protocol runs nothing until it is trusted.
         if let Some(restricted) = &self.restricted {
             let body = format!(
-                "{} came from {}, and its steps run once it is trusted. Trust it from the band \
-                 over its canvas.",
+                "{} came from {}, and its steps run once it is trusted. Trust this Protocol in \
+                 the banner over the canvas.",
                 display_name(&restricted.dir),
                 restricted.origin
             );
