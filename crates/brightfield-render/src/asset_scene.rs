@@ -957,17 +957,6 @@ pub fn render_asset_graph(scene: &mut Scene, layout: &Layout, graph: &AssetGraph
     render_asset_graph_with_status(scene, layout, graph, &BTreeMap::new(), None, dark);
 }
 
-/// Draw the laid-out asset graph into `scene`, tinting each seam chevron by its
-/// per-step execution status. `status` is keyed by step name
-/// (matching a route's `via`); a seam with no entry falls back to
-/// [`SeamStatus::NotRun`] — the quiet edge ink, never green. Feed it
-/// [`ContractView::seam_statuses`](brightfield_protocol::contract_graph::ContractView::seam_statuses).
-///
-/// `showing` names the node and the word of the **view chip the canvas returns
-/// to**, which draws filled while its siblings draw as hairlines. It is a
-/// parameter rather than a field of the [`Layout`] because it moves on a
-/// click, and the layout is recomputed on a fold, a drill or a flow change
-/// rather than on one.
 fn picked_part_nodes<'a>(
     layout: &'a Layout,
     graph: &'a AssetGraph,
@@ -997,6 +986,17 @@ fn picked_part_nodes<'a>(
     parts
 }
 
+/// Draw the laid-out asset graph into `scene`, tinting each seam chevron by its
+/// per-step execution status. `status` is keyed by step name
+/// (matching a route's `via`); a seam with no entry falls back to
+/// [`SeamStatus::NotRun`] — the quiet edge ink, never green. Feed it
+/// [`ContractView::seam_statuses`](brightfield_protocol::contract_graph::ContractView::seam_statuses).
+///
+/// `showing` names the node and the word of the **view chip the canvas returns
+/// to**, which draws filled while its siblings draw as hairlines. It is a
+/// parameter rather than a field of the [`Layout`] because it moves on a
+/// click, and the layout is recomputed on a fold, a drill or a flow change
+/// rather than on one.
 pub fn render_asset_graph_with_status(
     scene: &mut Scene,
     layout: &Layout,
@@ -1025,8 +1025,9 @@ pub fn render_asset_graph_with_status(
 ///
 /// A step-produced node whose step has no entry in `marks.marks` falls back to
 /// [`StepMark::NotRun`]. Source nodes and unproduced input files carry no step
-/// mark. When `marks.picked_step` is `None`, all lanes paint in a single rest
-/// pass and every node keeps its resting fill and border.
+/// mark. When `marks.picked_step` is `None`, lanes paint in a single rest pass
+/// and nodes keep their resting fill and border
+/// (`picked_step_highlights_parallel_vias_in_second_pass_without_re_layout`).
 pub fn render_asset_graph_with_marks(
     scene: &mut Scene,
     layout: &Layout,
