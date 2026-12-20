@@ -1583,13 +1583,17 @@ impl ProtocolDoc {
         let base = Color::from_token(semantic(mode.is_dark()).surfaces.raised);
         let scene = {
             let mut s = vello::Scene::new();
+            let graph_marks = brightfield_render::asset_scene::GraphMarks {
+                status: input.statuses,
+                marks: input.marks,
+                showing: None,
+                picked_step: None,
+            };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,
                 &layout,
                 input.graph,
-                input.statuses,
-                input.marks,
-                None,
+                &graph_marks,
                 mode.is_dark(),
             );
             let mut scaled = vello::Scene::new();
@@ -1877,13 +1881,17 @@ impl ProtocolDoc {
                 Some(crate::window::CanvasHolds::View { node, view }) => Some((node, view.label())),
                 _ => None,
             };
+            let graph_marks = brightfield_render::asset_scene::GraphMarks {
+                status: &self.model.statuses,
+                marks: &marks,
+                showing,
+                picked_step: None,
+            };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,
                 self.model.layout(),
                 self.model.displayed_graph(),
-                &self.model.statuses,
-                &marks,
-                showing,
+                &graph_marks,
                 mode.is_dark(),
             );
             let mut scaled = vello::Scene::new();

@@ -22,7 +22,7 @@ use kurbo::{Affine, BezPath, Circle, Rect, RoundedRect, Stroke};
 use peniko::{Color, Fill};
 use vello::Scene;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
@@ -171,6 +171,51 @@ impl AssetInk {
             SeamStatus::NotRun => self.edge,
         }
     }
+
+    /// Border ink for a node belonging to the picked step's part (`borders.focus`).
+    #[must_use]
+    pub fn part_border(self) -> Color {
+        self.accent
+    }
+
+    /// Surface fill for a node belonging to the picked step's part: `base`
+    /// mixed 10% toward `self.accent`, preserving `base`'s alpha.
+    #[must_use]
+    pub fn part_plane(self, base: Color) -> Color {
+        const PART_PLANE_MIX: f32 = 0.10;
+        let [br, bg, bb, ba] = base.components;
+        let [ar, ag, ab, _] = self.accent.components;
+        let mix = |b: f32, a: f32| b + (a - b) * PART_PLANE_MIX;
+        Color::new([mix(br, ar), mix(bg, ag), mix(bb, ab), ba])
+    }
+
+    /// Stroke and chevron ink for an edge belonging to the picked step (`borders.focus`).
+    #[must_use]
+    pub fn pick_edge(self) -> Color {
+        self.accent
+    }
+}
+
+/// Per-step status, node marks, active view chip, and optional picked step
+/// supplied to [`render_asset_graph_with_marks`].
+#[derive(Clone, Copy, Debug)]
+pub struct GraphMarks<'a> {
+    /// Execution status per step id, used to tint unpicked seam chevrons.
+    pub status: &'a BTreeMap<StepId, SeamStatus>,
+    /// Step marks per step id, drawn inside step-produced nodes.
+    pub marks: &'a BTreeMap<StepId, StepMark>,
+    /// Node id and label of the view chip the canvas is currently showing.
+    pub showing: Option<(&'a AssetId, &'a str)>,
+    /// Step whose lanes and participating nodes are highlighted in a second
+    /// edge pass without changing layout coordinates.
+    pub picked_step: Option<&'a StepId>,
+}
+
+struct NodeVisual<'a> {
+    chips: &'a [ViewChip],
+    showing: Option<&'a str>,
+    mark: Option<meridian_design::marks::MarkGlyph>,
+    in_part: bool,
 }
 /// Vertical offset from a card's centre to the label baseline (the
 /// `WIDGET_BASELINE_NUDGE` convention from `scene.rs`).
@@ -303,13 +348,19 @@ fn draw_edge(
     route: &EdgeRoute,
     flow: Flow,
     seam_status: SeamStatus,
+    picked: bool,
     palette: AssetInk,
 ) {
     let path = orthogonal_path(&route.points, flow);
+    let (edge_colour, stroke_w) = if picked {
+        (palette.pick_edge(), 2.0)
+    } else {
+        (palette.edge, 1.0)
+    };
     scene.stroke(
-        &Stroke::new(1.0),
+        &Stroke::new(stroke_w),
         Affine::IDENTITY,
-        palette.edge,
+        edge_colour,
         None,
         &path,
     );
@@ -329,16 +380,21 @@ fn draw_edge(
             }
         }
         scene.stroke(
-            &Stroke::new(1.0),
+            &Stroke::new(stroke_w),
             Affine::IDENTITY,
-            palette.edge,
+            edge_colour,
             None,
             &head,
         );
     }
     if route.via.is_some() {
         let (cx, cy) = route_midpoint(&route.points, flow);
-        draw_chevron(scene, cx, cy, flow, palette.status(seam_status));
+        let chevron_colour = if picked {
+            palette.pick_edge()
+        } else {
+            palette.status(seam_status)
+        };
+        draw_chevron(scene, cx, cy, flow, chevron_colour);
     }
     if route.shield {
         // Shield sits just before the target so the guard reads as "what
@@ -451,11 +507,29 @@ fn draw_node(
     scene: &mut Scene,
     node: &AssetNode,
     rect: &brightfield_protocol::layout::Rect,
-    chips: &[ViewChip],
-    showing: Option<&str>,
-    mark: Option<meridian_design::marks::MarkGlyph>,
+    visual: NodeVisual<'_>,
     palette: AssetInk,
 ) {
+    let NodeVisual {
+        chips,
+        showing,
+        mark,
+        in_part,
+    } = visual;
+    let fill_for = |base: Color| {
+        if in_part {
+            palette.part_plane(base)
+        } else {
+            base
+        }
+    };
+    let border_for = |base_colour: Color, base_width: f64| {
+        if in_part {
+            (palette.part_border(), 1.5)
+        } else {
+            (base_colour, base_width)
+        }
+    };
     let (x, y, w, h) = (rect.x, rect.y, rect.width, rect.height);
     // **The label is centred in what the chip row leaves, not in the card.**
     // `layout::node_height` grew this card by `VIEW_CHIP_BAND` so the chips
@@ -473,17 +547,18 @@ fn draw_node(
     match node.kind {
         AssetKind::Source => {
             let pill = RoundedRect::new(x, y, x + w, y + h, h / 2.0);
+            let (border_colour, border_width) = border_for(palette.node_border, 1.0);
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
-                palette.node_fill,
+                fill_for(palette.node_fill),
                 None,
                 &pill,
             );
             scene.stroke(
-                &Stroke::new(1.0),
+                &Stroke::new(border_width),
                 Affine::IDENTITY,
-                palette.node_border,
+                border_colour,
                 None,
                 &pill,
             );
@@ -492,6 +567,7 @@ fn draw_node(
         AssetKind::File => {
             // Document silhouette: a rect with a folded top-right corner.
             let fold = 8.0;
+            let (border_colour, border_width) = border_for(palette.node_border, 1.0);
             let mut doc = BezPath::new();
             doc.move_to((x, y));
             doc.line_to((x + w - fold, y));
@@ -502,14 +578,14 @@ fn draw_node(
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
-                palette.node_fill,
+                fill_for(palette.node_fill),
                 None,
                 &doc,
             );
             scene.stroke(
-                &Stroke::new(1.0),
+                &Stroke::new(border_width),
                 Affine::IDENTITY,
-                palette.node_border,
+                border_colour,
                 None,
                 &doc,
             );
@@ -518,43 +594,45 @@ fn draw_node(
             crease.line_to((x + w - fold, y + fold));
             crease.line_to((x + w, y + fold));
             scene.stroke(
-                &Stroke::new(1.0),
+                &Stroke::new(border_width),
                 Affine::IDENTITY,
-                palette.node_border,
+                border_colour,
                 None,
                 &crease,
             );
         }
         AssetKind::Table => {
             let card = RoundedRect::new(x, y, x + w, y + h, 4.0);
+            let (border_colour, border_width) = border_for(palette.table_border, 1.2);
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
-                palette.node_fill,
+                fill_for(palette.node_fill),
                 None,
                 &card,
             );
             scene.stroke(
-                &Stroke::new(1.2),
+                &Stroke::new(border_width),
                 Affine::IDENTITY,
-                palette.table_border,
+                border_colour,
                 None,
                 &card,
             );
         }
         AssetKind::Internal => {
             let card = RoundedRect::new(x, y, x + w, y + h, 3.0);
+            let (border_colour, border_width) = border_for(palette.node_border, 0.8);
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
-                palette.internal_fill,
+                fill_for(palette.internal_fill),
                 None,
                 &card,
             );
             scene.stroke(
-                &Stroke::new(0.8),
+                &Stroke::new(border_width),
                 Affine::IDENTITY,
-                palette.node_border,
+                border_colour,
                 None,
                 &card,
             );
@@ -564,17 +642,18 @@ fn draw_node(
             // Double ring: the sink is THE artefact.
             let outer = RoundedRect::new(x, y, x + w, y + h, 6.0);
             let inner = RoundedRect::new(x + 3.0, y + 3.0, x + w - 3.0, y + h - 3.0, 4.0);
+            let (border_colour, border_width) = border_for(palette.accent, 1.4);
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
-                palette.node_fill,
+                fill_for(palette.node_fill),
                 None,
                 &outer,
             );
             scene.stroke(
-                &Stroke::new(1.4),
+                &Stroke::new(border_width),
                 Affine::IDENTITY,
-                palette.accent,
+                border_colour,
                 None,
                 &outer,
             );
@@ -588,18 +667,19 @@ fn draw_node(
         }
         AssetKind::Family => {
             // A stacked back card hints at the collapsed instances.
+            let (border_colour, border_width) = border_for(palette.node_border, 1.0);
             let back = RoundedRect::new(x + 4.0, y + 4.0, x + w, y + h, 5.0);
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
-                palette.internal_fill,
+                fill_for(palette.internal_fill),
                 None,
                 &back,
             );
             scene.stroke(
-                &Stroke::new(1.0),
+                &Stroke::new(border_width),
                 Affine::IDENTITY,
-                palette.node_border,
+                border_colour,
                 None,
                 &back,
             );
@@ -607,14 +687,14 @@ fn draw_node(
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
-                palette.node_fill,
+                fill_for(palette.node_fill),
                 None,
                 &front,
             );
             scene.stroke(
-                &Stroke::new(1.0),
+                &Stroke::new(border_width),
                 Affine::IDENTITY,
-                palette.node_border,
+                border_colour,
                 None,
                 &front,
             );
@@ -661,15 +741,16 @@ fn draw_node(
         AssetKind::Opaque => {
             // Issue-badged chip: dashed outline, amber badge.
             let chip = RoundedRect::new(x, y, x + w, y + h, 3.0);
+            let (border_colour, border_width) = border_for(palette.node_border, 1.0);
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
-                palette.chip_fill,
+                fill_for(palette.chip_fill),
                 None,
                 &chip,
             );
-            let dashed = Stroke::new(1.0).with_dashes(0.0, [3.0, 2.0]);
-            scene.stroke(&dashed, Affine::IDENTITY, palette.node_border, None, &chip);
+            let dashed = Stroke::new(border_width).with_dashes(0.0, [3.0, 2.0]);
+            scene.stroke(&dashed, Affine::IDENTITY, border_colour, None, &chip);
             let badge = Circle::new((x + w - 2.0, y + 2.0), 5.0);
             scene.fill(Fill::NonZero, Affine::IDENTITY, palette.issue, None, &badge);
             draw_text(
@@ -690,17 +771,18 @@ fn draw_node(
             // weight, because it is a thing made from the table, not a
             // relation other steps read.
             let card = RoundedRect::new(x, y, x + w, y + h, 4.0);
+            let (border_colour, border_width) = border_for(palette.node_border, 1.0);
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
-                palette.node_fill,
+                fill_for(palette.node_fill),
                 None,
                 &card,
             );
             scene.stroke(
-                &Stroke::new(1.0),
+                &Stroke::new(border_width),
                 Affine::IDENTITY,
-                palette.node_border,
+                border_colour,
                 None,
                 &card,
             );
@@ -712,9 +794,9 @@ fn draw_node(
                 rule.move_to((x, y + head));
                 rule.line_to((x + w, y + head));
                 scene.stroke(
-                    &Stroke::new(1.0),
+                    &Stroke::new(border_width),
                     Affine::IDENTITY,
-                    palette.node_border,
+                    border_colour,
                     None,
                     &rule,
                 );
@@ -724,17 +806,18 @@ fn draw_node(
             // Bound document silhouette: rounded card with the stronger border
             // and a vertical spine rule along the left margin.
             let card = RoundedRect::new(x, y, x + w, y + h, 4.0);
+            let (border_colour, border_width) = border_for(palette.table_border, 1.2);
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
-                palette.node_fill,
+                fill_for(palette.node_fill),
                 None,
                 &card,
             );
             scene.stroke(
-                &Stroke::new(1.2),
+                &Stroke::new(border_width),
                 Affine::IDENTITY,
-                palette.table_border,
+                border_colour,
                 None,
                 &card,
             );
@@ -885,6 +968,35 @@ pub fn render_asset_graph(scene: &mut Scene, layout: &Layout, graph: &AssetGraph
 /// parameter rather than a field of the [`Layout`] because it moves on a
 /// click, and the layout is recomputed on a fold, a drill or a flow change
 /// rather than on one.
+fn picked_part_nodes<'a>(
+    layout: &'a Layout,
+    graph: &'a AssetGraph,
+    picked_step: Option<&StepId>,
+) -> BTreeSet<&'a AssetId> {
+    let mut parts = BTreeSet::new();
+    let Some(step) = picked_step else {
+        return parts;
+    };
+    for route in &layout.lanes {
+        if route.vias.iter().any(|s| s == step) {
+            parts.insert(&route.from);
+            parts.insert(&route.to);
+        }
+    }
+    for node in graph.nodes.values() {
+        if node.step.as_deref() == Some(step.as_str()) {
+            parts.insert(&node.id);
+        }
+    }
+    for edge in &graph.edges {
+        if edge.via.as_deref() == Some(step.as_str()) {
+            parts.insert(&edge.from);
+            parts.insert(&edge.to);
+        }
+    }
+    parts
+}
+
 pub fn render_asset_graph_with_status(
     scene: &mut Scene,
     layout: &Layout,
@@ -893,27 +1005,33 @@ pub fn render_asset_graph_with_status(
     showing: Option<(&AssetId, &str)>,
     dark: bool,
 ) {
-    let marks: BTreeMap<StepId, StepMark> = status
+    let step_marks: BTreeMap<StepId, StepMark> = status
         .iter()
         .map(|(step, s)| (step.clone(), seam_status_mark(*s)))
         .collect();
-    render_asset_graph_with_marks(scene, layout, graph, status, &marks, showing, dark);
+    let graph_marks = GraphMarks {
+        status,
+        marks: &step_marks,
+        showing,
+        picked_step: None,
+    };
+    render_asset_graph_with_marks(scene, layout, graph, &graph_marks, dark);
 }
 
 /// Draw the laid-out asset graph into `scene`, tinting each seam chevron by
-/// `status` and drawing each step-produced node's state mark from `marks` via
-/// [`meridian_design::marks::glyph`].
+/// `marks.status`, drawing each step-produced node's state mark from
+/// `marks.marks` via [`meridian_design::marks::glyph`], and highlighting any
+/// `marks.picked_step` lanes in a second pass along with their part nodes.
 ///
-/// A step-produced node whose step has no entry in `marks` falls back to
+/// A step-produced node whose step has no entry in `marks.marks` falls back to
 /// [`StepMark::NotRun`]. Source nodes and unproduced input files carry no step
-/// mark.
+/// mark. When `marks.picked_step` is `None`, all lanes paint in a single rest
+/// pass and every node keeps its resting fill and border.
 pub fn render_asset_graph_with_marks(
     scene: &mut Scene,
     layout: &Layout,
     graph: &AssetGraph,
-    status: &BTreeMap<StepId, SeamStatus>,
-    marks: &BTreeMap<StepId, StepMark>,
-    showing: Option<(&AssetId, &str)>,
+    marks: &GraphMarks<'_>,
     dark: bool,
 ) {
     let palette = AssetInk::for_mode(dark);
@@ -925,29 +1043,56 @@ pub fn render_asset_graph_with_marks(
         None,
         &canvas,
     );
-    for route in &layout.lanes {
+    let is_picked_lane = |route: &EdgeRoute| {
+        marks
+            .picked_step
+            .is_some_and(|step| route.vias.iter().any(|s| s == step))
+    };
+    let part_nodes = picked_part_nodes(layout, graph, marks.picked_step);
+    for route in layout.lanes.iter().filter(|r| !is_picked_lane(r)) {
         let seam_status = route
             .via
             .as_ref()
-            .and_then(|v| status.get(v))
+            .and_then(|v| marks.status.get(v))
             .copied()
             .unwrap_or(SeamStatus::NotRun);
-        draw_edge(scene, route, layout.flow, seam_status, palette);
+        draw_edge(scene, route, layout.flow, seam_status, false, palette);
+    }
+    for route in layout.lanes.iter().filter(|r| is_picked_lane(r)) {
+        let seam_status = route
+            .via
+            .as_ref()
+            .and_then(|v| marks.status.get(v))
+            .copied()
+            .unwrap_or(SeamStatus::NotRun);
+        draw_edge(scene, route, layout.flow, seam_status, true, palette);
     }
     for (id, rect) in &layout.positions {
         if let Some(node) = graph.nodes.get(id) {
             let chips = layout.view_chips.get(id).map_or(&[][..], Vec::as_slice);
-            let on = showing
+            let on = marks
+                .showing
                 .filter(|(node, _)| *node == id)
                 .map(|(_, label)| label);
             let mark = (node.kind != AssetKind::Source)
                 .then_some(node.step.as_ref())
                 .flatten()
                 .map(|step| {
-                    let m = marks.get(step).copied().unwrap_or(StepMark::NotRun);
+                    let m = marks.marks.get(step).copied().unwrap_or(StepMark::NotRun);
                     meridian_design::marks::glyph(m, dark)
                 });
-            draw_node(scene, node, rect, chips, on, mark, palette);
+            draw_node(
+                scene,
+                node,
+                rect,
+                NodeVisual {
+                    chips,
+                    showing: on,
+                    mark,
+                    in_part: part_nodes.contains(id),
+                },
+                palette,
+            );
         }
     }
 }
@@ -1737,15 +1882,14 @@ steps:
                 let mut marks = BTreeMap::new();
                 marks.insert("load".to_string(), mark);
                 let mut scene = Scene::new();
-                render_asset_graph_with_marks(
-                    &mut scene,
-                    &l,
-                    &graph,
-                    &BTreeMap::new(),
-                    &marks,
-                    None,
-                    dark,
-                );
+                let empty_status = BTreeMap::new();
+                let graph_marks = GraphMarks {
+                    status: &empty_status,
+                    marks: &marks,
+                    showing: None,
+                    picked_step: None,
+                };
+                render_asset_graph_with_marks(&mut scene, &l, &graph, &graph_marks, dark);
                 let enc = scene.encoding();
                 encodings.push((enc.path_data.clone(), enc.draw_data.clone()));
             }
@@ -1836,6 +1980,254 @@ steps:
             badged.encoding().resources.glyph_runs.len()
                 > report_light.encoding().resources.glyph_runs.len(),
             "degraded Report node draws the '!' glyph inside the badge"
+        );
+    }
+
+    fn packed(colour: Color) -> u32 {
+        colour.premultiply().to_rgba8().to_u32()
+    }
+
+    #[test]
+    fn asset_ink_part_and_pick_states_resolve_in_light_and_dark() {
+        for dark in [false, true] {
+            let p = AssetInk::for_mode(dark);
+            assert_eq!(p.part_border(), p.accent, "part_border dark={dark}");
+            assert_eq!(p.pick_edge(), p.accent, "pick_edge dark={dark}");
+            let plane = p.part_plane(p.node_fill);
+            assert_ne!(
+                plane, p.node_fill,
+                "part_plane must tint node_fill toward accent (dark={dark})"
+            );
+            for c in 0..3 {
+                let expected = p.node_fill.components[c]
+                    + (p.accent.components[c] - p.node_fill.components[c]) * 0.10;
+                assert!(
+                    (plane.components[c] - expected).abs() < 1e-6,
+                    "part_plane channel {c} mismatch (dark={dark}): got {}, expected {expected}",
+                    plane.components[c]
+                );
+            }
+            assert!(
+                (plane.components[3] - p.node_fill.components[3]).abs() < 1e-6,
+                "part_plane must preserve base alpha (dark={dark})"
+            );
+        }
+    }
+
+    #[test]
+    fn picked_step_highlights_parallel_vias_in_second_pass_without_re_layout() {
+        use brightfield_protocol::graph::Edge;
+        let node = |id: &str, kind: AssetKind, label: &str, step: Option<&str>| AssetNode {
+            id: id.to_string(),
+            kind,
+            label: label.to_string(),
+            step: step.map(str::to_string),
+            family_count: None,
+            issue: None,
+        };
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "file.a".to_string(),
+            node("file.a", AssetKind::File, "a.csv", None),
+        );
+        nodes.insert(
+            "table.shared".to_string(),
+            node("table.shared", AssetKind::Table, "shared", Some("step_a")),
+        );
+        nodes.insert(
+            "file.u".to_string(),
+            node("file.u", AssetKind::File, "u.csv", None),
+        );
+        nodes.insert(
+            "table.other".to_string(),
+            node("table.other", AssetKind::Table, "other", Some("step_u")),
+        );
+        let graph = AssetGraph {
+            protocol: "pick_demo".to_string(),
+            nodes,
+            seams: BTreeMap::new(),
+            edges: vec![
+                Edge {
+                    from: "file.a".to_string(),
+                    to: "table.shared".to_string(),
+                    via: Some("step_a".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "file.a".to_string(),
+                    to: "table.shared".to_string(),
+                    via: Some("step_b".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "file.u".to_string(),
+                    to: "table.other".to_string(),
+                    via: Some("step_u".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "table.other".to_string(),
+                    to: "table.other".to_string(),
+                    via: Some("check_only".to_string()),
+                    shield: false,
+                },
+            ],
+        };
+        let layout = compute_layout(&graph, &LayoutConfig::default());
+        let layout_before = layout.clone();
+        assert_eq!(layout.lanes.len(), 2, "two routed lanes");
+        let shared_idx = layout
+            .lanes
+            .iter()
+            .position(|r| r.from == "file.a" && r.to == "table.shared")
+            .expect("shared lane");
+        let other_idx = layout
+            .lanes
+            .iter()
+            .position(|r| r.from == "file.u" && r.to == "table.other")
+            .expect("other lane");
+        assert!(
+            shared_idx < other_idx,
+            "shared lane precedes other lane in rest order"
+        );
+        let shared_lane = &layout.lanes[shared_idx];
+        let other_lane = &layout.lanes[other_idx];
+        assert_eq!(shared_lane.via.as_deref(), Some("step_a"));
+        assert_eq!(shared_lane.vias, vec!["step_a", "step_b"]);
+
+        let empty_status = BTreeMap::new();
+        let empty_marks = BTreeMap::new();
+        let mut legacy_scene = Scene::new();
+        render_asset_graph(&mut legacy_scene, &layout, &graph, false);
+
+        let mut rest_scene = Scene::new();
+        let rest_marks = GraphMarks {
+            status: &empty_status,
+            marks: &empty_marks,
+            showing: None,
+            picked_step: None,
+        };
+        render_asset_graph_with_marks(&mut rest_scene, &layout, &graph, &rest_marks, false);
+        assert_eq!(
+            rest_scene.encoding().path_data,
+            legacy_scene.encoding().path_data,
+            "picked_step=None must preserve path_data byte-for-byte"
+        );
+        assert_eq!(
+            rest_scene.encoding().draw_data,
+            legacy_scene.encoding().draw_data,
+            "picked_step=None must preserve draw_data byte-for-byte"
+        );
+        assert!(
+            rest_scene.encoding().draw_tags == legacy_scene.encoding().draw_tags,
+            "picked_step=None must preserve draw_tags byte-for-byte"
+        );
+
+        let picked = "step_b".to_string();
+        let mut picked_scene = Scene::new();
+        let picked_marks = GraphMarks {
+            status: &empty_status,
+            marks: &empty_marks,
+            showing: None,
+            picked_step: Some(&picked),
+        };
+        render_asset_graph_with_marks(&mut picked_scene, &layout, &graph, &picked_marks, false);
+        assert_eq!(layout, layout_before, "picking must not alter layout");
+
+        let palette = AssetInk::for_mode(false);
+        let rest_data = &rest_scene.encoding().draw_data;
+        let picked_data = &picked_scene.encoding().draw_data;
+        let count_u32 = |data: &[u32], val: u32| data.iter().filter(|&&w| w == val).count();
+
+        let part_plane_px = packed(palette.part_plane(palette.node_fill));
+        let node_fill_px = packed(palette.node_fill);
+        let pick_edge_px = packed(palette.pick_edge());
+        let edge_px = packed(palette.edge);
+
+        assert_eq!(count_u32(rest_data, part_plane_px), 0);
+        assert_eq!(
+            count_u32(picked_data, part_plane_px),
+            2,
+            "file.a and table.shared get part_plane fill"
+        );
+        assert_eq!(count_u32(rest_data, node_fill_px), 4);
+        assert_eq!(
+            count_u32(picked_data, node_fill_px),
+            2,
+            "file.u and table.other stay at rest fill"
+        );
+        assert_eq!(count_u32(rest_data, pick_edge_px), 0);
+        assert_eq!(
+            count_u32(picked_data, pick_edge_px),
+            7,
+            "picked lane (line, arrowhead, two chevron strokes) + doc/crease + table border use pick/part ink"
+        );
+        assert_eq!(count_u32(rest_data, edge_px), 8);
+        assert_eq!(
+            count_u32(picked_data, edge_px),
+            4,
+            "only the unpicked lane (line, arrowhead, two chevron strokes) stays at resting edge ink"
+        );
+
+        let count_stroke_width = |scene: &Scene, width: f32| {
+            scene
+                .encoding()
+                .styles
+                .iter()
+                .filter(|s| {
+                    // Style::FLAGS_STYLE_BIT (bit 31) marks strokes as opposed to fills.
+                    s.flags_and_miter_limit & 0x8000_0000 != 0
+                        && (s.line_width - width).abs() < 1e-4
+                })
+                .count()
+        };
+        assert_eq!(count_stroke_width(&rest_scene, 2.0), 0);
+        assert!(
+            count_stroke_width(&picked_scene, 2.0) >= 1,
+            "picked lane emits stroke width 2.0 (vello deduplicates consecutive identical styles)"
+        );
+        let rest_w15 = count_stroke_width(&rest_scene, 1.5);
+        assert!(
+            count_stroke_width(&picked_scene, 1.5) > rest_w15,
+            "part nodes emit border stroke width 1.5 beyond the {rest_w15} rest step-mark strokes"
+        );
+
+        let first_pos = |scene: &Scene, target: (f64, f64)| {
+            points(scene)
+                .into_iter()
+                .position(|(x, y)| (x - target.0).abs() < 0.01 && (y - target.1).abs() < 0.01)
+                .expect("lane start point in scene")
+        };
+        assert!(
+            first_pos(&rest_scene, shared_lane.points[0])
+                < first_pos(&rest_scene, other_lane.points[0]),
+            "rest pass draws shared lane before other lane"
+        );
+        assert!(
+            first_pos(&picked_scene, other_lane.points[0])
+                < first_pos(&picked_scene, shared_lane.points[0]),
+            "second pass draws picked lane after non-picked lane"
+        );
+
+        // Step-only edge (no routed lane carries `check_only` in `vias`) still highlights its endpoint.
+        let check_step = "check_only".to_string();
+        let mut check_scene = Scene::new();
+        let check_marks = GraphMarks {
+            status: &empty_status,
+            marks: &empty_marks,
+            showing: None,
+            picked_step: Some(&check_step),
+        };
+        render_asset_graph_with_marks(&mut check_scene, &layout, &graph, &check_marks, false);
+        assert_eq!(
+            count_u32(&check_scene.encoding().draw_data, part_plane_px),
+            1,
+            "table.other gets part_plane from check_only graph edge"
+        );
+        assert_eq!(
+            count_u32(&check_scene.encoding().draw_data, node_fill_px),
+            3,
+            "the other three nodes stay at rest"
         );
     }
 }
