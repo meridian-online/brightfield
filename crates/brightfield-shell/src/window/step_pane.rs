@@ -501,7 +501,9 @@ fn handle_worker_request(
     if !can_reuse {
         let db_gate = ProtocolDbGate::for_db(db_path);
         // Non-blocking lock discipline: never wait on `protocol_database_lock`
-        // while a run holds it; report `RunInProgress` immediately instead.
+        // while a run holds it; report `RunInProgress` immediately instead
+        // (`run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock`
+        // in `tests/step_pane.rs`).
         if db_gate.is_run_active() {
             return WorkerReply {
                 seq: req.seq,
@@ -986,7 +988,9 @@ impl MeridianApp {
     }
 
     /// Clear all `StepPane` buffers, worker preview connection, prefix cache,
-    /// and `Pick::Step` when switching to a different Protocol or the front door.
+    /// and `Pick::Step` when switching to a different Protocol or the front door
+    /// (`cmd_w_keeps_dirty_sql_across_in_place_reload_and_document_swap_clears`
+    /// in `tests/step_pane.rs`).
     pub(super) fn reset_step_pane_state(&mut self, incoming_dir: Option<PathBuf>) {
         self.step_pane.buffers.clear();
         self.step_pane.editor.clear();
@@ -1031,7 +1035,9 @@ impl MeridianApp {
     ///
     /// Whenever the incoming Protocol directory differs from `last_protocol_dir`
     /// (including `back_to_the_door` transitioning to `None`), reset all buffers,
-    /// warm preview connections, prefix caches, and `Pick::Step`. Only when
+    /// warm preview connections, prefix caches, and `Pick::Step`
+    /// (`cmd_w_keeps_dirty_sql_across_in_place_reload_and_document_swap_clears`
+    /// in `tests/step_pane.rs`). Only when
     /// reopening the exact same Protocol directory preserve dirty buffers and
     /// refresh clean buffers' disk text and `writable` flag.
     pub(super) fn sync_step_pane_on_documents_changed(&mut self) {
@@ -1402,7 +1408,10 @@ impl MeridianApp {
 
     /// Save all dirty step SQL buffers via `arc sql rewrite` (recorded steps)
     /// or `arc sql record` (pending `TypedStep`s), enforcing the two-writer
-    /// conflict guard on disk bytes. Returns `true` when clean or saved.
+    /// conflict guard on disk bytes
+    /// (`cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict`
+    /// and `typed_step_opens_editable_in_step_pane_and_records_on_save` in
+    /// `tests/step_pane.rs`). Returns `true` when clean or saved.
     pub(super) fn save_dirty_step_sql_buffers(&mut self, ctx: &egui::Context) -> bool {
         let dirty_steps: Vec<String> = self
             .step_pane
