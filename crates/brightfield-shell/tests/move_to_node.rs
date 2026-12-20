@@ -482,10 +482,13 @@ fn a_draft_over_a_moved_node_takes_the_nodes_own_columns() {
     win.click(cell.center());
     let row = win
         .app
-        .spine_rows()
+        .shelf_card_drawn()
+        .expect("the open cell hung its list as a card")
+        .list
+        .rows
         .iter()
-        .find(|r| r.role == SpineRole::Column && r.label == "total")
-        .unwrap_or_else(|| panic!("the list under the spine drew no row for total"))
+        .find(|r| r.column == "total")
+        .unwrap_or_else(|| panic!("the card drew no row for total"))
         .rect;
     win.click(row.center());
     assert_eq!(

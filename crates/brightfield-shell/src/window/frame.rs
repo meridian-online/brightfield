@@ -431,8 +431,6 @@ impl MeridianApp {
         self.protocol.doc.spine_curves.clear();
         self.protocol.doc.new_chart_chip = None;
         self.protocol.doc.spine_body = None;
-        self.protocol.doc.shelf_list_viewport = None;
-        self.protocol.doc.shelf_list_needs_card = false;
         self.charts.shelf.opened_this_frame = false;
         self.charts.shelf.can_add_layer = self.can_add_layer();
         self.protocol.doc.thin_marks.clear();

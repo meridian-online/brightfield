@@ -91,8 +91,8 @@ pub use nav::{
 pub(crate) use outline_pane::{caption_font, spine_list_ui, step_target_table};
 pub use outline_pane::{
     places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineCurveDrawn,
-    SpineListDrawn, SpineListStyle, GRAPH_CHIP_HINT, PLACES_MAX_SHARE, SHELF_LIST_FALLBACK_FLOOR,
-    SHELF_LIST_MIN_HEIGHT, SPINE_GUTTER_MAX, SPINE_LANE,
+    SpineListDrawn, SpineListStyle, GRAPH_CHIP_HINT, PLACES_MAX_SHARE, SPINE_GUTTER_MAX,
+    SPINE_LANE,
 };
 pub use queries::readers_in;
 pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
@@ -318,7 +318,7 @@ pub struct ProtocolModel {
     /// [`Self::column_pick`] is: the outline cannot write the chart document.
     column_put: Option<(ShelfChannel, String)>,
     /// The list of a channel's columns, while a shelf cell is active. The
-    /// Outline draws it under the spine.
+    /// window draws it as a card hung from that cell.
     column_list: Option<ColumnList>,
     /// What a click on a row of that list decided, drained by the window with
     /// what the list's keys decided.
@@ -785,15 +785,6 @@ pub struct ProtocolDoc {
     /// caption row's `SPACE_1` of clearance is measured from. `None` until a
     /// frame has laid the pane out.
     pub spine_body: Option<egui::Rect>,
-    /// The visible clipped viewport rect the Outline rail gave the active shelf
-    /// picker on the last frame, or `None` when the rail did not draw a shelf
-    /// picker.
-    pub shelf_list_viewport: Option<egui::Rect>,
-    /// Whether the active shelf picker could not fit at least
-    /// [`SHELF_LIST_FALLBACK_FLOOR`] inside the navigator rail body beneath the
-    /// spine, signalling `MeridianApp::shelf_card` to draw the floating card
-    /// under the shelf cell instead.
-    pub shelf_list_needs_card: bool,
     /// What a reader asked the canvas to hold this frame — a view row, the
     /// dashboard's row or a view chip on the graph — if one was clicked.
     /// Taken by the window, which owns what the canvas holds.
@@ -1371,8 +1362,6 @@ impl ProtocolDoc {
             spine_drawn: Vec::new(),
             spine_curves: Vec::new(),
             spine_body: None,
-            shelf_list_viewport: None,
-            shelf_list_needs_card: false,
             canvas_pick: None,
             graph_pick: false,
             new_chart_offer: None,
@@ -1413,8 +1402,6 @@ impl ProtocolDoc {
             spine_drawn: Vec::new(),
             spine_curves: Vec::new(),
             spine_body: None,
-            shelf_list_viewport: None,
-            shelf_list_needs_card: false,
             canvas_pick: None,
             graph_pick: false,
             new_chart_offer: None,

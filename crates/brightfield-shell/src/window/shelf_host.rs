@@ -60,7 +60,7 @@ fn shelf_owns(event: &egui::Event, typing: bool) -> bool {
 ///
 /// The band's own state — which cell is open, which column is a preview — is
 /// [`ShelfBand`]'s. What this adds is what only the window knows: whether the
-/// band has the keys, the title the Outline's list is headed with, and what the
+/// band has the keys, the title the cell's list is headed with, and what the
 /// band drew on the last frame, so a click on a cell and a key that opens one
 /// reach the same list.
 ///
@@ -76,7 +76,7 @@ pub(super) struct ShelfHold {
     /// Whether the band has the keys: the first level, and the second while no
     /// list is open.
     pub(super) holds: bool,
-    /// The title the Outline's list is headed with: the hero pane's own.
+    /// The title a cell's list is headed with: the hero pane's own.
     tile: String,
     /// What the band drew on the last frame. `None` on a frame that drew no band:
     /// cleared with the frame's other records and written by
@@ -95,9 +95,8 @@ pub(super) struct ShelfHold {
     /// is authoring chrome, and a picture of the dashboard derives from the spec
     /// alone.
     pub(super) enabled: bool,
-    /// The card the list was drawn as on the last frame, with the navigator rail
-    /// shut. `None` on a frame that drew the list in the Outline, or had no list
-    /// open: cleared with the frame's other records and written by
+    /// The card the list was drawn as on the last frame. `None` on a frame that
+    /// had no list open: cleared with the frame's other records and written by
     /// [`MeridianApp::shelf_card`].
     card: Option<CardDrawn>,
     /// The channel, tab and typing state of the Outline's open list as the
@@ -613,8 +612,8 @@ impl MeridianApp {
     ///
     /// Three levels, one a press. With the hero's pane focused, `e` — the
     /// registry's key for `set-channel` — hands the keys to the band; the band's
-    /// own keys then open a cell, and a cell opens the Outline's list of that
-    /// channel's columns, which takes the keys from there. `Esc` steps back the
+    /// own keys then open a cell, and a cell opens the list of that channel's
+    /// columns as a card hung from it, which takes the keys from there. `Esc` steps back the
     /// same way: the list's query, the list, the band's cell, the band, then the
     /// pane. While the shelf holds them its bare keys are its own and no other
     /// handler sees them, so `x` opens the x cell and does not cycle the axis
@@ -625,11 +624,11 @@ impl MeridianApp {
     /// text and not a palette or a help sheet.
     ///
     /// The shelf lets go where the pane does: another pane takes focus, the
-    /// graph takes the canvas, or the frame before drew no band. **A press in
-    /// the Outline while it draws the shelf's list is not another pane taking
-    /// focus**: the list is the shelf's, so the press is the shelf's and the
-    /// hero's pane keeps the focus, which is how a click on a row reaches the
-    /// list and keeps its column.
+    /// graph takes the canvas, or the frame before drew no band. **A press on
+    /// the list's card is not another pane taking focus**, though the card may
+    /// hang over one: the list is the shelf's, so the press is the shelf's and
+    /// the hero's pane keeps the focus, which is how a click on a row reaches
+    /// the list and keeps its column.
     ///
     /// What the list reported — a key's, or the pointer's on the frame before —
     /// is acted on here, on a frame with a key in it and on one without:
@@ -666,9 +665,14 @@ impl MeridianApp {
                 self.shelf_open_axis(hit);
             }
         }
-        if self.ws().focus() == Some(PaneKey::new(OUTLINE))
-            && self.protocol.doc.model.column_list().is_some()
-        {
+        let on_card = self.charts.shelf.card.as_ref().is_some_and(|card| {
+            ctx.input(|i| {
+                i.pointer
+                    .interact_pos()
+                    .is_some_and(|at| card.rect.contains(at))
+            })
+        });
+        if on_card && self.protocol.doc.model.column_list().is_some() {
             self.ws_mut().set_focus(PaneKey::new(CHART));
         }
         if graph_on_canvas || last.is_none() || !self.hero_has_focus() {
@@ -771,8 +775,8 @@ impl MeridianApp {
     /// row would go: the pane is focused, the band holds the keys and has the
     /// channel's cell open, and the list is turned to the settings with its
     /// cursor on the row. A preview of a column belongs to the columns, so it is
-    /// backed out of, as `Tab` backs it out. With the navigator rail shut the
-    /// list is the card hung from the cell, which draws the same list.
+    /// backed out of, as `Tab` backs it out. The list is the card hung from the
+    /// cell.
     fn shelf_open_axis(&mut self, hit: crate::pipeline::AxisHit) {
         use brightfield_render::channel::Channel;
         let channel = match hit.channel {
@@ -825,7 +829,7 @@ impl MeridianApp {
         self.shelf_sync_list();
     }
 
-    /// Open the Outline's list on the band's open cell, or close it where no
+    /// Open the list of the band's open cell, or close it where no
     /// cell is open. Switching onto a different cell drops any standing shelf
     /// preview first so settings and mark availability are always judged
     /// against the kept plot rather than another cell's preview.
@@ -1067,44 +1071,44 @@ impl MeridianApp {
         self.charts.doc.set_shelf_refusal(None);
     }
 
-    /// **Hang the shelf's list from its cell as a card, while the navigator rail
-    /// is shut or too short to host the picker.**
+    /// **Hang the shelf's list from its open cell as a card.**
     ///
-    /// The list is the Outline's, and the Outline lives in the navigator rail:
-    /// when the rail is shut (or too short beneath open places and a multi-step
-    /// spine to give the picker its minimum visible height), the Outline skips
-    /// drawing it and the list is drawn as a card, [`crate::shelf::CARD_WIDTH`]
-    /// wide, from the open cell down over the plot
-    /// ([`crate::protocol::ProtocolModel::show_column_list_card`]). When the
-    /// Outline draws the list in the rail this returns early, so the list is on
-    /// screen once whichever way the rail is set.
+    /// The list is drawn in one place however the rails are set: a card,
+    /// [`crate::shelf::CARD_WIDTH`] wide, hung from the open cell over the plot
+    /// ([`crate::protocol::ProtocolModel::show_column_list_card`]). It is kept
+    /// inside the window above the status band, and
+    /// [`crate::shelf::card_placement`] gives its list at least
+    /// [`crate::shelf::CARD_MIN_LIST_HEIGHT`] where the window has it, so a
+    /// long spine or a cell low in the window cannot leave the list with no
+    /// row to click. No rail takes the focus: the hero's pane keeps it.
     ///
     /// Drawn after the panes, over them, with the band's cells as this frame
     /// drew them. What the card decides is acted on with the keys', on the
     /// next frame: [`Self::shelf_apply`].
     pub(super) fn shelf_card(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         self.charts.shelf.card = None;
-        if graph_on_canvas
-            || (self.spine_width == crate::spine::SpineWidth::List
-                && !self.protocol.doc.shelf_list_needs_card)
-        {
+        if graph_on_canvas {
             return;
         }
         let Some(band) = self.charts.shelf.drawn.as_ref() else {
             return;
         };
+        let mut bounds = ctx.content_rect();
+        if let Some(status) = self.region_rect(brightfield_workbench::arrangement::STATUS_BAND) {
+            bounds.max.y = bounds.max.y.min(status.top());
+        }
         let allow_outside_close = !self.charts.shelf.opened_this_frame;
-        self.charts.shelf.card = self.protocol.doc.model.show_column_list_card_with_dismiss(
+        self.charts.shelf.card = self.protocol.doc.model.show_column_list_card(
             ctx,
             &band.cells,
+            bounds,
             self.mode,
             allow_outside_close,
         );
     }
 
-    /// The card the shelf's list was drawn as on the last frame, with the
-    /// navigator rail shut. `None` with the rail open, where the Outline draws
-    /// the list, and on a frame with no list open.
+    /// The card the shelf's list was drawn as on the last frame. `None` on a
+    /// frame with no list open.
     #[must_use]
     pub fn shelf_card_drawn(&self) -> Option<&CardDrawn> {
         self.charts.shelf.card.as_ref()

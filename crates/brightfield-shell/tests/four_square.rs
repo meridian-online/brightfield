@@ -17,7 +17,6 @@ use std::path::Path;
 
 use brightfield_shell::draft::{draft_name, DraftKind};
 use brightfield_shell::four_square::{self, Cell};
-use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::shelf::{ShelfChannels, ADD_A_COLUMN};
 use brightfield_shell::window::{CanvasHolds, UNSAVED_MARK};
 use brightfield_workbench::channel::ShelfChannel;
@@ -86,10 +85,13 @@ fn put(win: &mut scenes::Window, column: &str, channel: ShelfChannel) {
     win.click(cell.center());
     let row = win
         .app
-        .spine_rows()
+        .shelf_card_drawn()
+        .expect("the open cell hung its list as a card")
+        .list
+        .rows
         .iter()
-        .find(|r| r.role == SpineRole::Column && r.label == column)
-        .unwrap_or_else(|| panic!("the list under the spine drew no row for {column}"))
+        .find(|r| r.column == column)
+        .unwrap_or_else(|| panic!("the card drew no row for {column}"))
         .rect;
     win.click(row.center());
 }

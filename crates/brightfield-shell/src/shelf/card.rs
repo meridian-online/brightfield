@@ -1,4 +1,4 @@
-//! Floating shelf list card drawn when the navigator rail is shut.
+//! The shelf's list as a card hung from the open cell of the band.
 
 use brightfield_workbench::chrome;
 use meridian_design::{radius, semantic, spacing, Elevation};
@@ -8,7 +8,7 @@ use super::list_ui::ListDrawn;
 use crate::design::Mode;
 
 // ---------------------------------------------------------------------------
-// The list as a card, for a window whose navigator rail is shut
+// The list as a card hung from its cell
 // ---------------------------------------------------------------------------
 
 /// How wide the card is, rule to rule.
@@ -20,6 +20,60 @@ const CARD_RULE: f32 = 1.0;
 /// How far the card's foot, its rule included, stands from the window's when the
 /// list is longer than the room under the cell: the design system's `SPACE_4`.
 const CARD_MARGIN: f32 = spacing::SPACE_4;
+
+/// The least height the card gives its list when the window has that much:
+/// enough for the heading, the tabs, the query line and a few rows, so a cell
+/// low in the window never opens a list with no row to click.
+pub const CARD_MIN_LIST_HEIGHT: f32 = 180.0;
+
+/// Where a card hangs against its cell, and how tall its list may grow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CardPlacement {
+    /// The corner of the card that is pinned.
+    pub pivot: egui::Align2,
+    /// Where that corner is pinned.
+    pub at: egui::Pos2,
+    /// The most height the list takes before its rows scroll.
+    pub room: f32,
+}
+
+/// **Place a card for `cell` inside `bounds`.**
+///
+/// The card hangs under the cell when the room there is at least
+/// [`CARD_MIN_LIST_HEIGHT`]. Where it is not, the card stands on the cell's
+/// top edge if the room above reaches that height. Where neither side does,
+/// the card is pinned to the foot of `bounds` and covers the cell, with as
+/// much of [`CARD_MIN_LIST_HEIGHT`] as `bounds` holds. The list is never given
+/// more height than `bounds` has, whichever way it hangs.
+#[must_use]
+pub fn card_placement(cell: egui::Rect, bounds: egui::Rect) -> CardPlacement {
+    let spare = CARD_MARGIN + 2.0 * CARD_RULE;
+    let below = (bounds.bottom() - cell.bottom() - spare).max(0.0);
+    let above = (cell.top() - bounds.top() - spare).max(0.0);
+    let left = cell.left().clamp(
+        bounds.left(),
+        (bounds.right() - CARD_WIDTH).max(bounds.left()),
+    );
+    if below >= CARD_MIN_LIST_HEIGHT {
+        CardPlacement {
+            pivot: egui::Align2::LEFT_TOP,
+            at: egui::pos2(left, cell.bottom()),
+            room: below,
+        }
+    } else if above >= CARD_MIN_LIST_HEIGHT {
+        CardPlacement {
+            pivot: egui::Align2::LEFT_BOTTOM,
+            at: egui::pos2(left, cell.top()),
+            room: above,
+        }
+    } else {
+        CardPlacement {
+            pivot: egui::Align2::LEFT_BOTTOM,
+            at: egui::pos2(left, bounds.bottom() - CARD_MARGIN),
+            room: (bounds.height() - 2.0 * spare).clamp(0.0, CARD_MIN_LIST_HEIGHT.max(below)),
+        }
+    }
+}
 
 /// The frame of a floating card: the workbench's overlay fill, a one-pixel rule
 /// in the default border ink, the corner the control radius names, and the
@@ -55,30 +109,34 @@ pub struct CardDrawn {
     pub rect: egui::Rect,
     /// The cell the card hangs from, as the band drew it.
     pub cell: egui::Rect,
-    /// The list inside it, as the Outline would have drawn it. Its
-    /// [`ListDrawn::reports`] are empty: the card hands them on, as the Outline
-    /// does, to be acted on with the keys' on the next frame.
+    /// The list inside it. Its [`ListDrawn::reports`] are empty: the card
+    /// hands them on, to be acted on with the keys' on the next frame.
     pub list: ListDrawn,
 }
 
 impl ColumnList {
     /// **Draw the list as a card hung from `cell`**, the band's cell for the
-    /// list's channel: the list the Outline draws, with its heading, query line,
-    /// rows and keys, in [`CARD_WIDTH`], over whatever is under it. It takes no
-    /// layout space, and its height is the list's up to the room the window has
-    /// under the cell, where the rows scroll.
+    /// list's channel: its heading, query line, rows and keys, in
+    /// [`CARD_WIDTH`], over whatever is under it. It takes no layout space. It
+    /// is placed inside `bounds` by [`card_placement`], and its rows scroll
+    /// past the height that gives.
     ///
-    /// This is for a window whose navigator rail is shut, where the Outline that
-    /// would draw the list is not drawn. The keys are the list's own either way
-    /// ([`Self::feed_events`]); what the card adds is the place they act on.
+    /// The keys are the list's own ([`Self::feed_events`]); what the card adds
+    /// is the place they act on.
     ///
     /// **A press and release outside the card back out of the list**, as `Esc`
     /// does with the query empty: [`ListReport::BackedOut`] is among the
     /// reports. That is a press anywhere but on the card, the cell it hangs
     /// from included; a click on another cell is the band's, which opens that
     /// cell's list in its place.
-    pub fn show_card(&mut self, ctx: &egui::Context, cell: egui::Rect, mode: Mode) -> CardDrawn {
-        self.show_card_with_dismiss(ctx, cell, mode, true)
+    pub fn show_card(
+        &mut self,
+        ctx: &egui::Context,
+        cell: egui::Rect,
+        bounds: egui::Rect,
+        mode: Mode,
+    ) -> CardDrawn {
+        self.show_card_with_dismiss(ctx, cell, bounds, mode, true)
     }
 
     /// [`Self::show_card`], with control over whether a primary click outside
@@ -89,18 +147,18 @@ impl ColumnList {
         &mut self,
         ctx: &egui::Context,
         cell: egui::Rect,
+        bounds: egui::Rect,
         mode: Mode,
         allow_outside_close: bool,
     ) -> CardDrawn {
         let frame = floating_card_frame(mode);
-        // The frame draws its rule on the card's top and foot outside the list's
-        // height, so the list is given that much less.
-        let room =
-            (ctx.content_rect().bottom() - cell.bottom() - CARD_MARGIN - 2.0 * CARD_RULE).max(0.0);
+        let placed = card_placement(cell, bounds);
+        let room = placed.room;
         let shown = egui::Area::new(egui::Id::new("shelf-column-card"))
             .order(egui::Order::Foreground)
-            .fixed_pos(cell.left_bottom())
-            .constrain(true)
+            .pivot(placed.pivot)
+            .fixed_pos(placed.at)
+            .constrain_to(bounds)
             .fade_in(false)
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {

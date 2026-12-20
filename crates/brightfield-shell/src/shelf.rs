@@ -128,7 +128,9 @@ pub use crate::shelf_edit::{
     UNIMPLEMENTED_MARK_REASON,
 };
 use crate::text_ink;
-pub use card::{floating_card_frame, CardDrawn, CARD_WIDTH};
+pub use card::{
+    card_placement, floating_card_frame, CardDrawn, CardPlacement, CARD_MIN_LIST_HEIGHT, CARD_WIDTH,
+};
 pub use list::{
     ColumnList, ColumnListRequest, End, EndFields, ListColumn, ListReport, ListTab, RowField,
 };

@@ -98,6 +98,7 @@ A band of its own under the title band, for the selected tab, the only band that
 - **The open places sit above the spine** as vertical tabs (`docs/open-places.md`).
 - **Quick open, ⌘P,** lists every table and view of the Protocol by its DuckDB name, with the step that makes it. Choosing one puts it in focus in the activity the canvas already shows: a grid stays a grid, and a chart stays a chart when a chart the window can draw reads the table, or becomes the table's grid otherwise. Over a panel-tile Protocol's gallery or open panel, choosing a table opens that table's standalone grid directly (and `View -> Chart` or `Esc` returns to the panel). Over the graph or the model pane it moves the selection alone.
 - ⌘B moves the keys to the spine and back.
+- **The rail holds the places and the spine, and no picker.** A chart shelf cell's list of columns, marks or settings is a card hung from the cell (`docs/charts-and-dashboards.md`), never a section of this rail, so a long spine cannot crowd it and opening one does not move the focus here.
 
 ### The canvas and its pane header
 
@@ -195,6 +196,27 @@ He agreed these looked right, and each can be changed without undoing the rest.
 - **The teaching message lasts four seconds,** the toast's length, so the window has one meaning of "a few seconds".
 - **Only the ribbon's collapsed state is kept between sessions.** The design asked only for that. The spine's width, the open places and whether the split is open are not saved. The split's divider is saved as before.
 - **What the canvas shows before a node is focused did not change:** the graph, when the Protocol has no chart.
+
+### The first screen on a dropped file
+
+A single data file opens onto two surfaces: its rows in the grid, and its columns in the right rail's Columns tab. The spine is thin, and the ribbon and the console are collapsed. These are the choices behind that screen, with what each was chosen over.
+
+Hugh's:
+
+- **The grid and the Columns tab are what a dropped file shows first.** The screen has failed if a 14-column file at 1440 by 900 leaves fewer than four grid columns readable, or opens the Inspector tab, the full spine, the open ribbon or the open console by default.
+- **The generated chart is a collapsible card at the top of the Columns tab.** A card floating over the grid's bottom corner showed every column and the map at once but covered cells until dismissed, and no shipped region floats over content. A thumbnail chip in the pane header covered nothing but was too small to show an outlier, such as one point at the North Pole, which is what the picture is for.
+- **The grid's header band is the compact one, about 70 points,** with its valid share, small histogram or top-value bar and range. A two-line header about 36 points tall showed more rows and columns but took the distributions off the rows they describe. The full 127-point band took too much of a first screen.
+- **A kept filter or sort shows on the thin spine at once as a pending mark, and Save makes it a step.** Writing the step to the Protocol the moment the filter is kept would give the same feedback, but would take away the one place where the analyst decides what the Protocol records.
+- **Columns are shaded in layers:** text ink by storage type, a faint resting wash by type family, and a stronger wash for a column an operation reads, a filter names or a preview adds. Ink alone left a wide table hard to scan by column; washes alone left a number stored as text looking like its neighbours; and without resting washes the role washes had nothing to stand out from.
+- **A table's failed rows are never hidden by a thin spine.** They show as a mark on it and as a count beside the activity switcher.
+- **An encoding is edited on the chart's own shelf cell,** in a card hung from it (`docs/charts-and-dashboards.md`). The screen has failed if a click on `mark`, `x`, `y` or `colour` moves the focus across the window or opens a list with no visible row.
+
+Made on Hugh's behalf, each of which can be changed without undoing the rest:
+
+- **The Columns tab is painted from the column profile,** not by moving the dashboard's tiles into the rail. One painter serves every table (the opened file, a ran step, a failed-rows table, an unrun step's preview and a filtered profile), and the rail does not compete with the canvas for the frame's one hero plot in the split.
+- **The card hides while the chart itself is on the canvas,** in the split or the Chart activity, so one picture is never drawn twice.
+- **A saved or authored Protocol still opens on its authored picture, with the spine as a list,** so a reader following a curated workflow sees its steps. It takes the same collapsed ribbon and console.
+- **A filter over a source too large to profile on the preview connection keeps the whole table's figures and says so,** since figures that silently described other rows would be wrong (`docs/column-explorer.md`).
 
 ## Left out on purpose
 

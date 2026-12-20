@@ -57,7 +57,7 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/open-places.md` says what a place above the spine is, when one is added or closed, and its keys; read it before changing the navigator's place list.
 
-`docs/charts-and-dashboards.md` says what a chart and a dashboard node are, the `charts/` and `dashboards/` folders, what Chart and New chart do over a table or view, the preview run and sample, the suggestion four-square, drafts, their Save and leave question, Rename chart, Add to dashboard and where it puts the chart, and why the shelf loads a changed column's page on a worker; read it before changing any of these.
+`docs/charts-and-dashboards.md` says what a chart and a dashboard node are, the `charts/` and `dashboards/` folders, what Chart and New chart do over a table or view, the preview run and sample, the suggestion four-square, drafts, their Save and leave question, Rename chart, Add to dashboard and where it puts the chart, why the shelf loads a changed column's page on a worker, and where a shelf cell's list is drawn and how its card is placed; read it before changing any of these.
 
 `docs/chart-checks.md` says how the shelf restricts scale choices on zero-baseline value axes, what the two composition-time chart quality checks test (`ZeroBaseline` and `RedGreenPalette`), which defaults are exempt, and how live check banners refresh without re-raising dismissed advisories; read it before changing `zero_baseline_channel_for`, the scale picker's bar restriction, `CheckRule`, or check banner behaviour.
 

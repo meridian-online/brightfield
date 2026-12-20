@@ -548,9 +548,21 @@ impl ChartItem {
                 || doc.regions_switches.iter().any(|s| s.rect.contains(at))
         });
 
+        // **A press on something drawn over the canvas is not the canvas's**,
+        // for the reason a press on a tile's control is not: the gesture
+        // machine reads the pointer out of the context, so egui's paint order
+        // does not keep it from a press that landed on a layer above. The
+        // shelf's list is such a layer, a card hung from its cell over the
+        // plot, and without this a click that kept a column there also
+        // selected the tile under the row and started a brush.
+        let covered = at.is_some_and(|p| {
+            ctx.layer_id_at(p)
+                .is_some_and(|layer| layer.order > ui_layer.order)
+        });
+
         // The drag state machine: press starts a brush in the plot under
         // the pointer, release commits it. Edge-triggered on the button.
-        if down && !self.was_down && !on_chrome {
+        if down && !self.was_down && !on_chrome && !covered {
             // `frame_by` is `Some` wherever `pointer` is — the pointer is
             // page-local against the box that offset named — and taken
             // together rather than unwrapped so the press cannot latch an

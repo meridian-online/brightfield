@@ -903,7 +903,7 @@ impl ProtocolModel {
         self.key_table.get(&format!("z {letter}")).copied()
     }
 
-    /// Open the Outline's list of `channel`'s columns, headed with `tile`, the
+    /// Open the list of `channel`'s columns, headed with `tile`, the
     /// cursor on the column `channels` binds to the channel.
     pub fn open_column_list(&mut self, tile: &str, channel: ShelfChannel, channels: ShelfChannels) {
         let columns = self
@@ -1008,34 +1008,24 @@ impl ProtocolModel {
     }
 
     /// Draw the open list as a card hung from the band's cell for its channel,
-    /// where the Outline that would draw it is not drawn. `cells` are the
-    /// band's, as it drew them. Nothing when no list is open.
+    /// inside `bounds`. `cells` are the band's, as it drew them. Nothing when
+    /// no list is open.
     ///
-    /// What the card decides — the pointer over a row, a click on one, a click
-    /// outside it — is held for the next [`Self::feed_column_list`] exactly as
-    /// what the Outline's drawing of the list decides is, so the two places the
-    /// list can be drawn end on the same reports.
+    /// What the card decides (the pointer over a row, a click on one, a click
+    /// outside it) is held for the next [`Self::feed_column_list`], where it
+    /// joins what the list's keys decide. `allow_outside_close` is passed
+    /// through to [`ColumnList::show_card_with_dismiss`].
     pub fn show_column_list_card(
         &mut self,
         ctx: &egui::Context,
         cells: &[egui::Rect; 4],
-        mode: Mode,
-    ) -> Option<CardDrawn> {
-        self.show_column_list_card_with_dismiss(ctx, cells, mode, true)
-    }
-
-    /// [`Self::show_column_list_card`], passing `allow_outside_close` through
-    /// to [`ColumnList::show_card_with_dismiss`].
-    pub fn show_column_list_card_with_dismiss(
-        &mut self,
-        ctx: &egui::Context,
-        cells: &[egui::Rect; 4],
+        bounds: egui::Rect,
         mode: Mode,
         allow_outside_close: bool,
     ) -> Option<CardDrawn> {
         let list = self.column_list.as_mut()?;
         let cell = cells[list.channel().index()];
-        let mut card = list.show_card_with_dismiss(ctx, cell, mode, allow_outside_close);
+        let mut card = list.show_card_with_dismiss(ctx, cell, bounds, mode, allow_outside_close);
         if !card.list.reports.is_empty() {
             ctx.request_repaint();
         }

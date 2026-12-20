@@ -199,7 +199,7 @@ In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resour
 | `inspector_pane.rs` | `InspectorPane`, `checks_and_measures_ui`, `inspector_body`, `field`, `kind_gloss`, `run_state_field`, and inspector drawing tests. |
 | `load.rs` | `ProtocolInputs`, offline/arc/contract loading (`load_protocol_offline`, `load_protocol_through_arc`, `load_protocol_through_arc_with_typed`, `load_protocol_str`, `load_manifest`, `load_contract_str`), run adoption, stale-edit marking, and stale-edit loading tests. |
 | `nav.rs` | Protocol key dispatch (`protocol_key_table`, verb constants, `PUT_COLUMN_VERBS`, `chord_letter`, `key_token`), keyboard navigation, drilling, folding (families, SQL CTEs, chain contraction), yanking, `ProtocolModel::perform`, and navigation/fold tests. |
-| `outline_pane.rs` | `OutlinePane`, `places_ui` and open-place types (`PlaceTab`, `PlaceDrawn`, `PlaceAsk`), `spine_list_ui`, `spine_thin_ui`, the shelf's column picker under the spine, join curves, and `caption_font`. |
+| `outline_pane.rs` | `OutlinePane`, `places_ui` and open-place types (`PlaceTab`, `PlaceDrawn`, `PlaceAsk`), `spine_list_ui`, `spine_thin_ui`, join curves, and `caption_font`. |
 | `queries.rs` | `readers_in`, graph/table/chart/column/step-removal/inspector-fact/breadcrumb queries on `ProtocolModel`, outline column chords, and the shelf column list (`show_column_list_card`). |
 | `run_state.rs` | `Problem`, `check_message`, `run_header`, `format_step_line`, `EditOverlay`, `run_state_recorded`, status/gloss wording, `human_bytes`, `ProtocolModel` run/log/problem/status methods, and run-state tests. |
 | `spine.rs` | `PreviewedColumn`, `NodeView`, `SpineMarker`, `SpineRole`, `ModelJoins`, `Spine`, `SpineRow` (with private `PlainSpineRow`), lane geometry, model-first join ordering, `ProtocolModel` spine/outline builders, and file-row label tests. |
@@ -236,7 +236,7 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 
 | Module | Holds |
 | --- | --- |
-| `card.rs` | `CARD_WIDTH`, `floating_card_frame`, `CardDrawn`, and `ColumnList::show_card` / `show_card_with_dismiss` (the floating card drawn when the navigator rail is shut or too short to give the picker `SHELF_LIST_FALLBACK_FLOOR` alongside the spine). |
+| `card.rs` | `CARD_WIDTH`, `CARD_MIN_LIST_HEIGHT`, `CardPlacement` and `card_placement`, `floating_card_frame`, `CardDrawn`, and `ColumnList::show_card` / `show_card_with_dismiss` (the card every shelf cell's list is drawn as, hung from its cell). |
 | `list.rs` | `ListColumn`, `ColumnListRequest`, `ListReport`, `ListTab`, `RowField`, `End`, `EndFields`, `ColumnList`, and its state, filtering, field-editing, and keyboard-handling methods. |
 | `list_ui.rs` | Drawn list/tab/setting/scheme records, colour ramp strip layout and painting, hint constants, warning/past-ends painters, and `ColumnList`'s egui rendering (`show`, `show_marks`, `show_tabs`, `show_settings_or_set`, `show_foot`, `foot_sentence`). |
 | `settings.rs` | `Ends`, `Number`, `ColourScaleWrite`, `RangeFacts`, `SettingKind`, `SettingValue`, `RowEdit`, `RowStep`, `SettingRow`, `ColourScaleFacts`, `FormatFacts`, `ChannelSettings`, format presets and parsers, and axis/colour row builders. |
