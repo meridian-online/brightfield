@@ -317,8 +317,9 @@ pub fn chart_label_at(spec: &crate::ast::Spec, path: &str) -> Option<String> {
 }
 
 /// What a sentence about one chart opens with: `Revenue: ` for a chart
-/// [`chart_label`] names, and nothing for the one it does not, so the sentence
-/// keeps its own capital either way.
+/// [`chart_label`] names, and an empty string for the one it does not
+/// (`chart_prefix_is_empty_for_an_unnamed_chart`), so the sentence keeps its
+/// own capital either way.
 #[must_use]
 pub fn chart_prefix(plot: Option<&str>) -> String {
     plot.map(|label| format!("{label}: ")).unwrap_or_default()
