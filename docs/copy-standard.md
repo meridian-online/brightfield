@@ -46,7 +46,7 @@ A diagnostic names a chart by the first of these it has: its `title`, its `name`
 - **Sentence case** for every title, body, refusal and inline validation message. No sentence starts in lowercase.
 - **Banner titles stay under about 52 characters**, so a title sits on one line beside the dismiss button. A banner's text column is about 398 px wide and a banner does not scroll, so its body is a sentence or two.
 - **A spec diagnostic fits two narrow lines.** A gallery tile gives each note a two-line band and shows up to three notes. With more than three it shows two and a line counting the rest, and fewer on a short tile.
-- **A long log never goes in a banner.** A failed run's banner quotes the line that says what went wrong and points to the Run log only where the Run log can be opened.
+- **A long log never goes in a banner.** A failed run's banner quotes at most two lines of the log, the failed step's line when the log names one and the line that says what went wrong, and points to the Run log only where the Run log can be opened.
 - **Machine-read text is not copy.** The headless capture's `refused access: <path>` line on stderr is parsed by its exit-3 path and stays as it is. Type names, notification ids, CLI flags and YAML syntax are not reworded either.
 
 ## Examples
@@ -64,9 +64,9 @@ A diagnostic names a chart by the first of these it has: its `title`, its `name`
 
 - `Choose where to keep your Protocols. Click Save to create the folder and let Brightfield use it.`
 
-**A failed run.** The title is `The run did not finish`. The body is the line of the log that says what went wrong, then the way to the rest, with the key the platform uses:
+**A failed run.** The title is `The run did not finish`. The body is the failed step's line and the line that says what went wrong, then the way to the rest, with the key the platform uses:
 
-- `Binder Error: column "rev" not found` then `Open the Run log (⌘J) for full details.`
+- `Error: step 'build_sales' failed (exit code 1)`, then `Binder Error: Referenced column "rev" not found in FROM clause!`, then `Open the Run log (⌘J) for full details.`
 
 ## A heading must stay true
 
