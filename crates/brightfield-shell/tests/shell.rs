@@ -95,6 +95,7 @@ mod editor_item;
 mod empty_extent_navigation;
 mod equal_aspect_resize;
 mod examples_exercise;
+mod explorer_crossfilter;
 mod export_cli;
 mod export_pdf;
 mod finetype_helper;

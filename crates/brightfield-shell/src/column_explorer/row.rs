@@ -96,6 +96,8 @@ pub struct RowDrawn {
     pub hover: Option<String>,
     /// Whether the row's card was open this frame.
     pub open: bool,
+    /// Whether the column holds a filter, marked at the row's leading edge.
+    pub filtered: bool,
 }
 
 /// Which of three hue families a column's fills take.
@@ -365,7 +367,7 @@ pub(super) fn draw_list(
         let column = &input.columns[i];
         let open = state.open.contains(column.name());
         let card_h = if open {
-            card::height(column, width)
+            card::height(column, width, &input.filter)
         } else {
             0.0
         };
@@ -452,7 +454,13 @@ pub(super) fn draw_list(
                     egui::vec2(row_w, ROW_HEIGHT),
                 );
                 if top + ROW_HEIGHT >= viewport.top() {
-                    let row = draw_row(ui, rect, column, open, examples, palette, drawn);
+                    let filtered = input.filter.filters(column.name());
+                    let stands = RowState {
+                        open,
+                        examples,
+                        filtered,
+                    };
+                    let row = draw_row(ui, rect, column, stands, palette, drawn);
                     if let Some(row) = row {
                         drawn.rows.push(row);
                     }
@@ -589,14 +597,27 @@ fn temporal_summary(
     span_words(i128::from(distribution.max_us) - i128::from(distribution.min_us))
 }
 
+/// How a closed row stands: whether its card is open, whether it shows an
+/// example in place of its picture, and whether the explorer filters its
+/// column.
+#[derive(Clone, Copy)]
+struct RowState {
+    open: bool,
+    examples: bool,
+    filtered: bool,
+}
+
 /// Draw one closed row into `rect`, or nothing where the scroll clips it
 /// whole.
 fn draw_row(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     column: &ExplorerColumn<'_>,
-    open: bool,
-    examples: bool,
+    RowState {
+        open,
+        examples,
+        filtered,
+    }: RowState,
     palette: &Palette,
     drawn: &mut ColumnExplorerDrawn,
 ) -> Option<RowDrawn> {
@@ -651,6 +672,10 @@ fn draw_row(
     });
     if response.hovered() || response.has_focus() {
         painter.rect_filled(rect, 0.0, paint(palette.hover));
+    }
+    if filtered {
+        let mark = egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height()));
+        painter.rect_filled(mark, 0.0, paint(palette.filter_bar));
     }
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
@@ -813,6 +838,7 @@ fn draw_row(
         example,
         hover,
         open,
+        filtered,
     })
 }
 

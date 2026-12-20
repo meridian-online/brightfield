@@ -4849,6 +4849,14 @@ impl Item<ChartDoc> for DataGridItem {
             let has_patch = doc.making().is_some_and(|m| m.patch.is_some());
             let saved_cursor = doc.grid_cursor;
             let making_snapshot = doc.making().cloned();
+            // The columns the column explorer filters carry the same wash as
+            // those the grid's `where` names.
+            let explorer_filtered: Vec<String> = doc
+                .explorer_filter()
+                .columns()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
             if let Some(coordinator) = doc.live_coordinator() {
                 let generation = coordinator.generation();
                 let instance = coordinator.serial();
@@ -4863,12 +4871,19 @@ impl Item<ChartDoc> for DataGridItem {
                     &mut self.cache,
                 );
                 names = source.columns().iter().map(|c| c.name.clone()).collect();
-                let column_roles = derive_column_roles(
+                let mut column_roles = derive_column_roles(
                     &names,
                     view.condition.as_deref(),
                     making_snapshot.as_ref(),
                     None,
                 );
+                for column in &explorer_filtered {
+                    if names.contains(column) {
+                        column_roles
+                            .entry(column.clone())
+                            .or_insert(ColumnRoleWash::Filtered);
+                    }
+                }
                 drawn = Some(draw(ui, &mut source, &column_roles));
                 if has_patch {
                     let cursor = drawn

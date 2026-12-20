@@ -62,7 +62,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
-| `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, and the re-binning reads its cards ask for. |
+| `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, the re-binning reads its cards ask for, and the filter its cards edit (`ShownRows`, `FilterFeed`). |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |
 | `frame.rs` | One frame of the window: `MeridianApp::draw`, with the tab strip set before it renders and read back after. |
 | `front_door.rs` | The front door: what the window draws while nothing is open, its Datasets cards, its Protocols section and its navigator body. |
@@ -106,7 +106,7 @@ Code for a region goes in that region's module. What a verb does once its key or
 
 ## The column explorer's modules
 
-`crates/brightfield-shell/src/column_explorer.rs` holds the explorer's module doc comment, `mod` declarations and `pub use` re-exports, `ExplorerColumn` and `explorer_columns`, `ColumnExplorerState`, `ExplorerInput`, `RebinState`, `ExplorerAction`, `ColumnExplorerDrawn`, the header strip (filter, sort words and the `Examples` switch), `listed` and `draw_column_explorer`. It paints over profiles and reads no database. The window's side is `window/explorer_rail.rs`, and the worker reads of a card's `log` or `symlog` bins are `explorer_rebin.rs` (`ExplorerRebins`, `RebinKey`, `RebinFrom`). `docs/column-explorer.md` says what each draws.
+`crates/brightfield-shell/src/column_explorer.rs` holds the explorer's module doc comment, `mod` declarations and `pub use` re-exports, `ExplorerColumn` and `explorer_columns`, `ColumnExplorerState`, `ExplorerInput`, `RebinState`, `ExplorerAction`, `ColumnExplorerDrawn`, the header strip (filter, sort words and the `Examples` switch), `listed` and `draw_column_explorer`. It paints over profiles and reads no database. The window's side is `window/explorer_rail.rs`, and the worker reads of a card's `log` or `symlog` bins are `explorer_rebin.rs` (`ExplorerRebins`, `RebinKey`, `RebinFrom`). What the cards filter by is `explorer_filter.rs` (`ExplorerFilterState`, `RangeFilter`, the quoting of a name and a value, and the condition a filter becomes), which reads no database either; the document's side of it is `app/explorer_filter.rs`, and the worker reads of the rows a filter keeps are `filter_profiles.rs` (`FilterProfiles`, `FilterAsk`, `FilterAnswer`). `docs/column-explorer.md` says what each draws.
 
 | Module | Holds |
 | --- | --- |
@@ -208,12 +208,13 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 
 ## The shell's app, pipeline and shelf modules
 
-`crates/brightfield-shell/src/app.rs` holds the chart view's module doc comment, `mod` declarations and `pub use` re-exports, `ChartFault`, `Authored`, `ChartStash`, `ChartDoc`, `CanvasKey`, `ChartDoc` construction, lifecycle, layout, column facts, raster presentation, `ModuleHost`, and cross-module tests. Its seven child modules under `crates/brightfield-shell/src/app/` hold:
+`crates/brightfield-shell/src/app.rs` holds the chart view's module doc comment, `mod` declarations and `pub use` re-exports, `ChartFault`, `Authored`, `ChartStash`, `ChartDoc`, `CanvasKey`, `ChartDoc` construction, lifecycle, layout, column facts, raster presentation, `ModuleHost`, and cross-module tests. Its eight child modules under `crates/brightfield-shell/src/app/` hold:
 
 | Module | Holds |
 | --- | --- |
 | `controls.rs` | `CHART`, `CONTROLS`, `publish_item_ids`, `CHART_PANE`, `CONTROLS_SHARE`, `chart_registry`, `chart_registry_with`, `ControlsPane`, and `readable_clause`. |
 | `editor.rs` | `Making`, `EditorDrawn`, `PendingWork`, step SQL, editor buffer/save bridges, typed SQL steps, step removal toggles, grid view recording, and grid cursor state. |
+| `explorer_filter.rs` | The Columns tab's filter on the document: choosing a value or a range, publishing the filter as a contributor to the crossfilter selections, `rows_condition` and each filtered column's condition without its own filter. |
 | `interact.rs` | `GRID_CONTRIBUTOR`, `conjunctive_selection_names`, live coordinator access, nearest/bin probing, crossfilter selection clauses, interaction dispatch, and interval drags. |
 | `navigation.rs` | Continuous pan/zoom navigation, axis lock, dense-region polling, and parameter value updates. |
 | `panes.rs` | `MIN_CHART_EXTENT`, `page_offset`, `plot_window_rect`, `HoverReadout`, `AxisRowValues`, `ShelfListState`, and per-frame drawn switch/chrome records (plus `GridSort` and `SortField` re-exports). |
@@ -247,6 +248,7 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 - In `crates/brightfield-workbench/src/persist.rs`, `SavedLayout::remember` takes `Recent` directly in place of seven positional fields.
 - In `crates/brightfield-sql/src/lower.rs`, private `HexbinInputs` groups the borrowed table, axis columns, bin width, plot dimensions, aggregate, and filter passed to `build_hexbin_plan`.
 - In `crates/brightfield-bench/src/frames.rs`, `InteractionDrag` groups the drag gesture, brushed column, domain, selection, and contributor passed to `frames_interaction`.
+- In `crates/brightfield-shell/src/filter_profiles.rs`, `FilterRequest` groups the source and its key, the ask, the file limit, the preview gate, whether to read at once, the moment of the ask and the window to wake, passed to `FilterProfiles::read`. In `crates/brightfield-shell/src/column_explorer/`, private `RowState` groups a closed row's open, examples and filtered flags passed to `draw_row`, and private `BodyArea` groups a card body's rect and clip passed to `draw_temporal`.
 
 ## What is left to split
 

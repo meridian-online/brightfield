@@ -1233,7 +1233,6 @@ impl MeridianApp {
             let asked = self.charts.inspector_inspected.take_asked();
             let inspected = self.inspected_table(asked);
             self.charts.inspector_inspected.set(inspected);
-            self.follow_grid_condition(ui.ctx());
             let verbs = self.column_verb_commands();
             self.charts.inspector_commands.set(verbs);
             self.close_stale_retype();
@@ -1298,9 +1297,16 @@ impl MeridianApp {
             // The right rail's tab, chosen against what the canvas holds now,
             // before anything below reads which tab is shown.
             let tab_seen = self.tab_seen_now();
+            let grid_drawn = tab_seen.grid;
             self.explorer
                 .follow(tab_seen, self.rail_before_ask.is_some());
             let rail_tab = self.explorer.tab;
+            // The rows a condition keeps are profiled for the grid's header
+            // band and the Columns tab, so only while one of them is drawn,
+            // by the tab this frame shows.
+            let figures_drawn =
+                grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
+            self.follow_grid_condition(ui.ctx(), figures_drawn);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
             let inspector_sections = {

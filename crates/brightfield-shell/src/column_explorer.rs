@@ -39,6 +39,8 @@ use meridian_design::{control, radius, semantic, spacing, typography};
 
 use crate::column_header::ColumnBandFacts;
 use crate::design::Mode;
+use crate::explorer_filter::{ExplorerFilterState, RangeFilter};
+use crate::filter_profiles::FilterProfileStatus;
 use crate::grid_scale::GridScale;
 use crate::representation::Representation;
 use crate::text_ink;
@@ -73,6 +75,18 @@ pub const NO_MATCH: &str = "No columns match";
 /// The word of the switch that puts example values in the closed rows.
 pub const EXAMPLES_LABEL: &str = "Examples";
 
+/// The word of the control that keeps the active filter as the grid's `where`.
+pub const KEEP_FILTER_LABEL: &str = "Keep as filter";
+
+/// The word of the control that lets go of the active filter.
+pub const CLEAR_FILTER_LABEL: &str = "Clear filter";
+
+/// What the filter bar says while the rows the filter keeps are being read.
+pub const FILTER_BAR_READING: &str = "Reading the filtered rows\u{2026}";
+
+/// What the filter bar says over a selection made on a chart alone.
+pub const CHART_SELECTION: &str = "Chart selection";
+
 /// The fields the sort control offers, in its order.
 pub const SORT_FIELDS: [SortField; 4] = [
     SortField::Index,
@@ -86,6 +100,10 @@ const INSET_X: f32 = spacing::SPACE_4;
 
 /// The gap between two words of the sort control.
 const SORT_GAP: f32 = spacing::SPACE_4;
+
+/// The height the filter bar adds to the header strip while a filter holds:
+/// its row and the inset under it.
+const FILTER_BAR_HEIGHT: f32 = control::HEIGHT_SM + spacing::SPACE_2;
 
 /// The header strip's height: the filter row and the sort row with their
 /// insets.
@@ -267,6 +285,69 @@ pub enum RebinState<'a> {
     Failed(&'a str),
 }
 
+/// **The filter the explorer draws and edits**: what the reader has chosen,
+/// whether a click may change it, and how the figures stand against it.
+///
+/// A column that holds a filter is given to the explorer profiled over the
+/// rows every other condition keeps, so its card still lists the values
+/// beside the chosen ones; the explorer marks the chosen ones and quietens
+/// the rest.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExplorerFilter<'a> {
+    /// The values and ranges chosen, when the rows can hold a filter.
+    pub state: Option<&'a ExplorerFilterState>,
+    /// Why a value or a histogram takes no click, when it takes none.
+    pub refusal: Option<&'static str>,
+    /// Whether a selection made on a chart narrows the rows too, which the
+    /// filter bar's two controls also keep and clear.
+    pub chart_selection: bool,
+    /// How the figures stand against the filter.
+    pub status: FilterProfileStatus,
+    /// Why `Keep as filter` cannot take what is held, when it cannot.
+    pub keep_refusal: Option<&'static str>,
+}
+
+impl ExplorerFilter<'_> {
+    /// Whether `column` holds a filter.
+    #[must_use]
+    pub fn filters(&self, column: &str) -> bool {
+        self.state.is_some_and(|state| state.filters(column))
+    }
+
+    /// Whether `value` (`None` for SQL NULL) is chosen in `column`.
+    #[must_use]
+    pub fn holds(&self, column: &str, value: Option<&str>) -> bool {
+        self.state.is_some_and(|state| state.holds(column, value))
+    }
+
+    /// The range brushed on `column`.
+    #[must_use]
+    pub fn range_of(&self, column: &str) -> Option<&RangeFilter> {
+        self.state.and_then(|state| state.range_of(column))
+    }
+
+    /// Whether anything the bar's controls keep or clear is held.
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.chart_selection || self.state.is_some_and(|state| !state.is_empty())
+    }
+
+    /// What the filter bar says is held: the filtered columns by name, or
+    /// that a chart's selection is.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let columns = self
+            .state
+            .map(ExplorerFilterState::columns)
+            .unwrap_or_default();
+        if columns.is_empty() {
+            CHART_SELECTION.to_owned()
+        } else {
+            format!("Filtered by {}", columns.join(", "))
+        }
+    }
+}
+
 /// What one frame of the explorer draws from.
 pub struct ExplorerInput<'a, 'r> {
     /// The table's columns, in table order.
@@ -275,6 +356,8 @@ pub struct ExplorerInput<'a, 'r> {
     pub mode: Mode,
     /// Which re-binned pictures are held, by column name and scale.
     pub rebin_of: &'a dyn Fn(&str, RebinScale) -> RebinState<'r>,
+    /// The filter the cards draw and edit.
+    pub filter: ExplorerFilter<'a>,
     /// Whether the explorer may read keyboard navigation keys this frame:
     /// `false` while an overlay owns the keyboard over the window.
     pub takes_keys: bool,
@@ -316,7 +399,7 @@ impl ColumnExplorerState {
 }
 
 /// What the reader asked of the window through the explorer this frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ExplorerAction {
     /// A row was clicked, or toggled from the keyboard: the column it names
     /// becomes the window's selected column.
@@ -325,6 +408,42 @@ pub enum ExplorerAction {
     ExpandMiniMap,
     /// The pinned auto-chart mini-map card's collapse chevron was clicked.
     ToggleMiniMapCollapsed,
+    /// A value row of a categorical card was clicked: the value joins the
+    /// column's filter, or leaves it when it was already chosen.
+    ToggleValue {
+        /// The column the card is of.
+        column: String,
+        /// The value clicked; `None` for the SQL NULL row.
+        value: Option<String>,
+    },
+    /// A range was brushed on a numeric or temporal card's histogram.
+    BrushRange {
+        /// The column the card is of.
+        column: String,
+        /// The range and its condition.
+        range: RangeFilter,
+    },
+    /// A brushed histogram was clicked: the column's filter is let go.
+    ClearColumnFilter(String),
+    /// The filter bar's `Keep as filter` was clicked.
+    KeepFilter,
+    /// The filter bar's `Clear filter` was clicked.
+    ClearFilter,
+}
+
+/// The filter bar as a frame drew it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilterBarDrawn {
+    /// The bar's row.
+    pub rect: egui::Rect,
+    /// What it said was held, or that the filtered rows are being read.
+    pub said: String,
+    /// The `Keep as filter` control.
+    pub keep: egui::Rect,
+    /// Whether `Keep as filter` takes a click.
+    pub keep_enabled: bool,
+    /// The `Clear filter` control.
+    pub clear: egui::Rect,
 }
 
 /// Everything one frame of the explorer drew, in window space.
@@ -340,6 +459,8 @@ pub struct ColumnExplorerDrawn {
     pub examples_switch: Option<egui::Rect>,
     /// Whether the closed rows showed example values.
     pub examples: bool,
+    /// The filter bar, on a frame a filter or a chart's selection held.
+    pub filter_bar: Option<FilterBarDrawn>,
     /// Where the rows are listed.
     pub list_rect: egui::Rect,
     /// Where [`NO_MATCH`] was drawn, when the filter left no column.
@@ -401,6 +522,10 @@ pub(crate) struct Palette {
     pub numeric_wash: Rgba,
     pub text_wash: Rgba,
     pub temporal_wash: Rgba,
+    /// The wash of a brushed range and of a chosen value's row.
+    pub filter_wash: Rgba,
+    /// The edge of a brushed range and the mark beside a chosen value.
+    pub filter_bar: Rgba,
 }
 
 impl Palette {
@@ -434,6 +559,8 @@ impl Palette {
             numeric_wash: shade.numeric_wash,
             text_wash: shade.text_wash,
             temporal_wash: shade.temporal_wash,
+            filter_wash: shade.source_wash,
+            filter_bar: shade.source_bar,
         }
     }
 }
@@ -493,6 +620,7 @@ pub fn draw_column_explorer(
         sort_words: Vec::new(),
         examples_switch: None,
         examples: showing_examples(ui.ctx()),
+        filter_bar: None,
         list_rect: egui::Rect::NOTHING,
         no_match: None,
         matched: 0,
@@ -514,8 +642,21 @@ pub fn draw_column_explorer(
     ui.painter()
         .with_clip_rect(area.intersect(ui.clip_rect()))
         .rect_filled(area, 0.0, paint(palette.ground));
-    let header = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), HEADER_HEIGHT));
+    let bar_h = if input.filter.active() {
+        FILTER_BAR_HEIGHT
+    } else {
+        0.0
+    };
+    let header =
+        egui::Rect::from_min_size(area.min, egui::vec2(area.width(), HEADER_HEIGHT + bar_h));
     let reset = draw_header(ui, header, state, &palette, &mut drawn);
+    if input.filter.active() {
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(header.left() + INSET_X, header.bottom() - FILTER_BAR_HEIGHT),
+            egui::vec2(header.width() - 2.0 * INSET_X, control::HEIGHT_SM),
+        );
+        draw_filter_bar(ui, bar, &input.filter, &palette, &mut drawn);
+    }
     if reset {
         state.scroll = 0.0;
     }
@@ -752,6 +893,166 @@ fn draw_sort(
     true
 }
 
+/// One word of the filter bar as a button: its click, its ink and its name.
+fn bar_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    label: &'static str,
+    hover: &str,
+    enabled: bool,
+    palette: &Palette,
+    drawn: &mut ColumnExplorerDrawn,
+) -> bool {
+    let hit = rect.intersect(ui.clip_rect());
+    if hit.width() <= 0.0 || hit.height() <= 0.0 {
+        return false;
+    }
+    // A control that cannot act takes no click and says why on hover.
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let ink = if enabled {
+        palette.primary
+    } else {
+        palette.secondary
+    };
+    let response = ui
+        .interact(
+            hit,
+            egui::Id::new(("column-explorer-filter-bar", label)),
+            sense,
+        )
+        .on_hover_text(hover);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let painter = ui.painter().with_clip_rect(hit);
+    if enabled && (response.hovered() || response.has_focus()) {
+        painter.rect_filled(rect, radius::CONTROL, paint(palette.hover));
+    }
+    painter.rect_stroke(
+        rect,
+        radius::CONTROL,
+        egui::Stroke::new(control::HAIRLINE, paint(palette.control_border)),
+        egui::StrokeKind::Inside,
+    );
+    let galley = text_ink::fit(&painter, label, figure_font(), rect.width(), paint(ink));
+    painter.galley(rect.center() - galley.size() * 0.5, galley, paint(ink));
+    meridian_egui::widgets::focus_ring_for(ui, &response);
+    if enabled {
+        drawn
+            .controls
+            .push(chrome::NamedControl::labelled(hit, label));
+    }
+    enabled && response.clicked()
+}
+
+/// **The filter bar**, drawn under the sort words while a filter or a chart's
+/// selection holds: what is held, or that the rows it keeps are being read,
+/// then `Keep as filter` and `Clear filter` at the row's end. The words give
+/// way to the two controls, which are never clipped to nothing while the bar
+/// is at least the rail's narrowest.
+fn draw_filter_bar(
+    ui: &mut egui::Ui,
+    bar: egui::Rect,
+    filter: &ExplorerFilter<'_>,
+    palette: &Palette,
+    drawn: &mut ColumnExplorerDrawn,
+) {
+    if bar.width() <= 0.0 || bar.height() <= 0.0 {
+        return;
+    }
+    let measure = |ui: &egui::Ui, text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), figure_font(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+            + 2.0 * spacing::SPACE_2
+    };
+    let clear_w = measure(ui, CLEAR_FILTER_LABEL).min(bar.width() / 2.0);
+    let keep_w = measure(ui, KEEP_FILTER_LABEL).min(bar.width() / 2.0);
+    let clear = egui::Rect::from_min_max(egui::pos2(bar.right() - clear_w, bar.top()), bar.max);
+    let keep = egui::Rect::from_min_max(
+        egui::pos2(
+            (clear.left() - spacing::SPACE_2 - keep_w).max(bar.left()),
+            bar.top(),
+        ),
+        egui::pos2(
+            (clear.left() - spacing::SPACE_2).max(bar.left()),
+            bar.bottom(),
+        ),
+    );
+    let said = if filter.status == FilterProfileStatus::Loading {
+        FILTER_BAR_READING.to_owned()
+    } else {
+        filter.summary()
+    };
+    let words = egui::Rect::from_min_max(
+        bar.min,
+        egui::pos2(
+            (keep.left() - spacing::SPACE_3).max(bar.left()),
+            bar.bottom(),
+        ),
+    );
+    if words.width() > 1.0 {
+        let painter = ui.painter().with_clip_rect(words.intersect(ui.clip_rect()));
+        let galley = text_ink::fit(
+            &painter,
+            &said,
+            figure_font(),
+            words.width(),
+            paint(palette.secondary),
+        );
+        let cut = galley.elided;
+        painter.galley(
+            egui::pos2(words.left(), words.center().y - galley.size().y / 2.0),
+            galley,
+            paint(palette.secondary),
+        );
+        // Words cut short are whole on hover, as a row's name is.
+        let hit = words.intersect(ui.clip_rect());
+        if cut && hit.width() > 0.0 && hit.height() > 0.0 {
+            ui.interact(
+                hit,
+                egui::Id::new("column-explorer-filter-bar-said"),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(&said);
+        }
+    }
+    if bar_button(
+        ui,
+        keep,
+        KEEP_FILTER_LABEL,
+        filter
+            .keep_refusal
+            .unwrap_or("Keep the filter as the grid's where (\u{21e7}W)"),
+        filter.keep_refusal.is_none(),
+        palette,
+        drawn,
+    ) {
+        drawn.action = Some(ExplorerAction::KeepFilter);
+    }
+    if bar_button(
+        ui,
+        clear,
+        CLEAR_FILTER_LABEL,
+        "Show every row again",
+        true,
+        palette,
+        drawn,
+    ) {
+        drawn.action = Some(ExplorerAction::ClearFilter);
+    }
+    drawn.filter_bar = Some(FilterBarDrawn {
+        rect: bar,
+        said,
+        keep,
+        keep_enabled: filter.keep_refusal.is_none(),
+        clear,
+    });
+}
+
 /// The scale a numeric card is drawn on, resolved from the reader's choice
 /// and the column's moments as the grid's columns resolve it.
 fn resolved_scale(column: &ExplorerColumn<'_>, chosen: GridScale) -> crate::grid_scale::Resolved {
@@ -917,6 +1218,11 @@ mod tests {
         area: egui::Rect,
         /// The texts the last frame painted, read inside that frame.
         texts: std::cell::RefCell<Vec<text_ink::DrawnText>>,
+        /// The filter the frames draw, and why clicks are refused, if they are.
+        filter: std::cell::RefCell<ExplorerFilterState>,
+        refusal: std::cell::Cell<Option<&'static str>>,
+        /// Why `Keep as filter` takes no click, if it takes none.
+        keep_refusal: std::cell::Cell<Option<&'static str>>,
     }
 
     impl Bench {
@@ -927,6 +1233,9 @@ mod tests {
                 ctx,
                 area: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height)),
                 texts: std::cell::RefCell::new(Vec::new()),
+                filter: std::cell::RefCell::default(),
+                refusal: std::cell::Cell::new(None),
+                keep_refusal: std::cell::Cell::new(None),
             }
         }
 
@@ -937,10 +1246,17 @@ mod tests {
             rebin_of: &dyn Fn(&str, RebinScale) -> RebinState<'r>,
             events: Vec<egui::Event>,
         ) -> ColumnExplorerDrawn {
+            let filter = self.filter.borrow();
             let input = ExplorerInput {
                 columns: cols,
                 mode: Mode::Light,
                 rebin_of,
+                filter: ExplorerFilter {
+                    state: Some(&filter),
+                    refusal: self.refusal.get(),
+                    keep_refusal: self.keep_refusal.get(),
+                    ..ExplorerFilter::default()
+                },
                 takes_keys: true,
             };
             let mut out = None;
@@ -1306,6 +1622,139 @@ mod tests {
         assert!(drawn.rebins_wanted.is_empty(), "linear needs no re-binning");
     }
 
+    /// **A filtered column whose card is only words keeps a way to let its own
+    /// filter go**: the other conditions leave it no values to click off, so
+    /// the line under the words clears that column's filter alone.
+    #[test]
+    fn a_card_of_words_lets_its_columns_filter_go() {
+        let profiles = vec![
+            bare("gone", "VARCHAR", 0, 100, 0),
+            numeric("price", 1.0, 9.0),
+        ];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("gone".to_owned());
+        let plain = bench.settle(&cols, &mut state, Vec::new());
+        assert_eq!(card(&plain, "gone").filter_note, None);
+        let plain_height = card(&plain, "gone").rect.height();
+
+        bench
+            .filter
+            .borrow_mut()
+            .toggle_value("gone", Some("a".to_owned()));
+        let held = bench.settle(&cols, &mut state, Vec::new());
+        let noted = card(&held, "gone");
+        assert_eq!(
+            noted.filter_note.as_deref(),
+            Some(crate::explorer_filter::CLEAR_COLUMN_FILTER)
+        );
+        assert!(
+            noted.rect.height() > plain_height,
+            "the line has its own row"
+        );
+        let at = held
+            .controls
+            .iter()
+            .find(|control| control.name == "Stop filtering by gone")
+            .expect("the line is a control")
+            .rect
+            .center();
+        let clicked = bench.frame(&cols, &mut state, click(at));
+        assert_eq!(
+            clicked.action,
+            Some(ExplorerAction::ClearColumnFilter("gone".to_owned()))
+        );
+    }
+
+    /// **A held range the picture does not reach paints no brush**, and one
+    /// it does reach is painted inside the plot.
+    #[test]
+    fn a_range_outside_the_picture_paints_no_brush() {
+        let profiles = vec![numeric("price", 0.0, 1000.0)];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("price".to_owned());
+        state.scale.insert("price".to_owned(), GridScale::Linear);
+        let brush_of = |lo: f64, hi: f64, state: &mut ColumnExplorerState| {
+            bench.filter.borrow_mut().set_range(
+                "price",
+                crate::explorer_filter::numeric_range("price", lo, hi, false),
+            );
+            let drawn = bench.settle(&cols, state, Vec::new());
+            let CardParts::Numeric(n) = &card(&drawn, "price").parts else {
+                panic!("numeric");
+            };
+            (n.brush, n.histogram)
+        };
+        assert_eq!(brush_of(5000.0, 6000.0, &mut state).0, None);
+        assert_eq!(brush_of(-90.0, -10.0, &mut state).0, None);
+        let (inside, plot) = brush_of(250.0, 500.0, &mut state);
+        let inside = inside.expect("a brush");
+        assert!(inside.left() >= plot.left() && inside.right() <= plot.right());
+        assert!((inside.width() - plot.width() / 4.0).abs() < 1.5);
+        // A range that ends at the picture's right edge stays inside it.
+        let (edge, plot) = brush_of(1000.0, 2000.0, &mut state);
+        let edge = edge.expect("a brush at the edge");
+        assert!(edge.right() <= plot.right() + 0.01 && edge.width() >= 1.0);
+    }
+
+    /// **A picture of one value offers no brush**: its plot names no control
+    /// to drag across, where a picture with a range names one.
+    #[test]
+    fn a_picture_of_one_value_offers_no_brush() {
+        let profiles = vec![numeric("price", 1.0, 1000.0)];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("price".to_owned());
+        state.scale.insert("price".to_owned(), GridScale::Log);
+        let brushes = |drawn: &ColumnExplorerDrawn| {
+            drawn
+                .controls
+                .iter()
+                .any(|control| control.name == "Brush a range of price")
+        };
+        let mut edges = [0.0; DISPLAY_BINS + 1];
+        for (i, e) in edges.iter_mut().enumerate() {
+            *e = 10f64.powf(3.0 * i as f64 / DISPLAY_BINS as f64);
+        }
+        let ranged = NumericRebin {
+            scale: RebinScale::Log,
+            edges,
+            bins: [4; DISPLAY_BINS],
+            included: 96,
+            excluded_non_positive: 0,
+            t_min: 0.0,
+            t_max: 1000f64.ln(),
+        };
+        let ready = |_: &str, _: RebinScale| RebinState::Ready(&ranged);
+        assert!(brushes(&bench.frame_with(
+            &cols,
+            &mut state,
+            &ready,
+            Vec::new()
+        )));
+
+        let mut one_bin = [0; DISPLAY_BINS];
+        one_bin[0] = 96;
+        let one_value = NumericRebin {
+            edges: [7.0; DISPLAY_BINS + 1],
+            bins: one_bin,
+            t_min: 7f64.ln(),
+            t_max: 7f64.ln(),
+            ..ranged.clone()
+        };
+        let ready = |_: &str, _: RebinScale| RebinState::Ready(&one_value);
+        assert!(!brushes(&bench.frame_with(
+            &cols,
+            &mut state,
+            &ready,
+            Vec::new()
+        )));
+    }
+
     #[test]
     fn a_log_card_asks_for_its_rebin_draws_linear_meanwhile_and_the_rebin_once_held() {
         let profiles = vec![numeric("price", 1.0, 1000.0)];
@@ -1539,6 +1988,106 @@ mod tests {
         assert_eq!(cols[order[0]].name(), "name");
     }
 
+    /// **`Keep as filter` takes a click only while the filter can be kept**:
+    /// refused, it names no control, draws dimmed and answers a click with
+    /// nothing, while `Clear filter` beside it still clears.
+    #[test]
+    fn keep_as_filter_takes_no_click_while_it_is_refused() {
+        let profiles = many(4);
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 400.0);
+        let mut state = ColumnExplorerState::default();
+        bench
+            .filter
+            .borrow_mut()
+            .toggle_value(cols[0].name(), Some("a".to_owned()));
+
+        let offered = bench.settle(&cols, &mut state, Vec::new());
+        let bar = offered.filter_bar.clone().expect("the filter bar");
+        assert!(bar.keep_enabled);
+        let named = |drawn: &ColumnExplorerDrawn, label: &str| {
+            drawn.controls.iter().any(|control| control.name == label)
+        };
+        assert!(named(&offered, KEEP_FILTER_LABEL));
+        let kept = bench.frame(&cols, &mut state, click(bar.keep.center()));
+        assert_eq!(kept.action, Some(ExplorerAction::KeepFilter));
+
+        bench
+            .keep_refusal
+            .set(Some(crate::explorer_filter::WHERE_ALREADY_RECORDED));
+        let refused = bench.settle(&cols, &mut state, Vec::new());
+        let bar = refused.filter_bar.clone().expect("the filter bar");
+        assert!(!bar.keep_enabled);
+        assert!(!named(&refused, KEEP_FILTER_LABEL));
+        assert!(named(&refused, CLEAR_FILTER_LABEL));
+        let clicked = bench.frame(&cols, &mut state, click(bar.keep.center()));
+        assert_eq!(clicked.action, None);
+        let cleared = bench.frame(&cols, &mut state, click(bar.clear.center()));
+        assert_eq!(cleared.action, Some(ExplorerAction::ClearFilter));
+    }
+
+    /// **A brush over a re-binned picture's outer bins keeps the column's own
+    /// extremes**, whose edges come back through the scale a rounding away; a
+    /// `log` picture of a column with rows at or below zero starts above
+    /// zero and under its first edge; and a picture of one value has no
+    /// range.
+    #[test]
+    fn a_rebinned_brush_keeps_the_columns_extremes() {
+        let profile = numeric("price", 3.0, 14472.0);
+        let moments = profile.moments.as_ref().expect("moments");
+        let mut edges = [0.0; DISPLAY_BINS + 1];
+        let (t_min, t_max) = (3f64.ln(), 14472f64.ln());
+        for (i, e) in edges.iter_mut().enumerate() {
+            *e = (t_min + (t_max - t_min) * i as f64 / DISPLAY_BINS as f64).exp();
+        }
+        // The rounding the fix is for: the outer edges miss the extremes.
+        edges[0] = 3.000_000_000_000_000_4;
+        edges[DISPLAY_BINS] = 14_471.999_999;
+        let rebin = NumericRebin {
+            scale: RebinScale::Log,
+            edges,
+            bins: [4; DISPLAY_BINS],
+            included: 96,
+            excluded_non_positive: 0,
+            t_min,
+            t_max,
+        };
+        let range = |rebin: &NumericRebin, moments, first, last| {
+            card::numeric_bins_range("price", moments, Some(rebin), first, last)
+        };
+        let whole = range(&rebin, moments, 0, DISPLAY_BINS - 1).expect("a range");
+        assert_eq!((whole.lo, whole.hi), (3.0, 14472.0));
+        assert_eq!(
+            whole.sql, "\"price\" >= 3 AND \"price\" <= 14472",
+            "the last bin is closed"
+        );
+        let inner = range(&rebin, moments, 2, 5).expect("a range");
+        assert_eq!((inner.lo, inner.hi), (edges[2], edges[6]));
+
+        let with_zeros = numeric("price", -5.0, 14472.0);
+        let below = with_zeros.moments.as_ref().expect("moments");
+        let from_first = range(&rebin, below, 0, 3).expect("a range");
+        assert!(from_first.lo > 0.0 && from_first.lo < edges[0]);
+        assert_eq!(from_first.hi, edges[4]);
+
+        // Moments of an older read, over fewer rows than the picture: the
+        // picture's own edges are the wider, and they stand.
+        let narrower = numeric("price", 50.0, 9000.0);
+        let stale = narrower.moments.as_ref().expect("moments");
+        let over_stale = range(&rebin, stale, 0, DISPLAY_BINS - 1).expect("a range");
+        assert_eq!(
+            (over_stale.lo, over_stale.hi),
+            (edges[0], edges[DISPLAY_BINS])
+        );
+
+        let one_value = NumericRebin {
+            t_max: t_min,
+            edges: [3.0; DISPLAY_BINS + 1],
+            ..rebin
+        };
+        assert_eq!(range(&one_value, moments, 0, 0), None);
+    }
+
     #[test]
     fn typing_in_the_filter_narrows_the_list_and_puts_the_scroll_at_the_top() {
         let profiles = many(60);
@@ -1602,14 +2151,24 @@ mod tests {
         for p in &profiles {
             state.open.insert(p.name.clone());
         }
+        // With several columns filtered the filter bar is drawn too, its
+        // words giving way to its two controls.
+        for column in ["country", "balance", "price"] {
+            bench
+                .filter
+                .borrow_mut()
+                .toggle_value(column, Some("a".to_owned()));
+        }
         let drawn = bench.settle(&cols, &mut state, Vec::new());
 
         let mut header: Vec<egui::Rect> = drawn.sort_words.iter().map(|(_, r)| *r).collect();
         header.extend(drawn.filter_rect);
         header.extend(drawn.examples_switch);
+        let bar = drawn.filter_bar.as_ref().expect("the filter bar");
+        header.extend([bar.keep, bar.clear]);
         assert_eq!(
             header.len(),
-            SORT_FIELDS.len() + 2,
+            SORT_FIELDS.len() + 4,
             "every header control drew"
         );
         for (i, a) in header.iter().enumerate() {
@@ -1758,6 +2317,7 @@ mod tests {
                 ("categorical bar", p.categorical_fill),
                 ("sentinel fill", p.sentinel_fill),
                 ("other hatch", p.other_hatch),
+                ("filter wash", p.filter_wash),
             ];
             for (ink_name, ink) in [
                 ("primary", p.primary),
@@ -2364,6 +2924,7 @@ mod tests {
             columns: &cols,
             mode: Mode::Light,
             rebin_of: &no_rebins,
+            filter: ExplorerFilter::default(),
             takes_keys: false,
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
