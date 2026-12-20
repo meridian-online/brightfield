@@ -5,7 +5,9 @@
 //!
 //! `export-pdf` resolves the bound report with `arc::spec::resolve_report` and
 //! renders its referenced charts via [`crate::protocol_panels::load_report_charts`].
-//! `export-png` reads the Parquet snapshot [`crate::protocol_panels::load`] makes.
+//! `export-png` draws a chart, dashboard or panel: a panel from the Parquet
+//! snapshot [`crate::protocol_panels::load`] makes, a chart or dashboard
+//! through [`crate::protocol_panels::load_report_charts`], as `export-pdf` does.
 //! `export-data` and [`export_table`] attach the Protocol's database read-only,
 //! copy the requested table out, and detach before returning so the handle is
 //! released after each export.
@@ -20,7 +22,7 @@ use arc::spec::{
     report_path, resolve_report, Error as ArcError, GuardStatus, Manifest, ResolvedBlock,
     ResolvedChart, RunSummary, TableSource, DEFAULT_REPORT_FILENAME, MANIFEST_FILENAME,
 };
-use brightfield_model::panel_capture::CHARTS_DIR;
+use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
 use brightfield_report::{
     compile_pdf, BoundTable, ChartImage, GuardNotice, Provenance, ProvenanceAsset, ProvenanceStep,
     ReportInput, ReportSegment,
@@ -31,8 +33,8 @@ use sha2::{Digest, Sha256};
 use crate::capture::{headless_device, render_export, DEFAULT_SCALE};
 use crate::design::Mode;
 use crate::protocol_panels::{
-    load, load_report_charts, panel_paths, parquet_name, protocol_tables, sql_string, OpenProblem,
-    PanelProblem, ProtocolPanels, ReportChartSource,
+    load, load_report_charts, panel_paths, parquet_name, protocol_tables, sql_string, yaml_paths,
+    OpenProblem, PanelProblem, ProtocolPanels, ReportChartSource, PANELS_DIR,
 };
 use crate::sql_ident::quote;
 
@@ -54,9 +56,10 @@ pub enum Export {
     Png {
         /// The Protocol folder, or its `arcform.yaml`.
         dir: PathBuf,
-        /// The panel, as `x`, `x.yaml` or `panels/x.yaml`.
+        /// The chart, dashboard or panel, as `x`, `x.yaml`, or either with
+        /// its folder (`charts/`, `dashboards/` or `panels/`) in front.
         panel: String,
-        /// Where to write; `<dir>/exports/<panel>.png` when none.
+        /// Where to write; `<dir>/exports/<name>.png` when none.
         out: Option<PathBuf>,
         /// Device pixels to a logical pixel.
         scale: f32,
@@ -288,6 +291,68 @@ pub fn resolve_panel(dir: &Path, panel: &str) -> Result<PathBuf, String> {
     })
 }
 
+/// The folders `export-png` draws from.
+const PICTURE_DIRS: [&str; 3] = [CHARTS_DIR, DASHBOARDS_DIR, PANELS_DIR];
+
+/// The chart, dashboard or panel file `name` names in the Protocol at `dir`,
+/// as `charts/x.yaml`, `dashboards/x.yaml` or `panels/x.yaml`. `name` is `x`
+/// or `x.yaml`, looked for in all three folders, or either with its folder in
+/// front, looked for in that folder only.
+///
+/// # Errors
+///
+/// No such file, with the message naming the files there are; or a bare name
+/// more than one folder holds, with the message naming each.
+pub fn resolve_picture(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let dir = protocol_dir(dir);
+    let (folders, wanted): (Vec<&str>, &str) = match name.split_once('/') {
+        Some((folder, rest)) if PICTURE_DIRS.contains(&folder) => (vec![folder], rest),
+        _ => (PICTURE_DIRS.to_vec(), name),
+    };
+    let wanted = wanted.strip_suffix(".yaml").unwrap_or(wanted);
+    let file = format!("{wanted}.yaml");
+    let mut existing: Vec<(&str, String)> = Vec::new();
+    for folder in PICTURE_DIRS {
+        for path in yaml_paths(&dir, folder) {
+            if let Some(n) = path.file_name() {
+                existing.push((folder, n.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    let found: Vec<PathBuf> = existing
+        .iter()
+        .filter(|(folder, n)| folders.contains(folder) && *n == file)
+        .map(|(folder, n)| Path::new(folder).join(n))
+        .collect();
+    match found.as_slice() {
+        [one] => return Ok(one.clone()),
+        [] => {}
+        several => {
+            let named: Vec<String> = several.iter().map(|p| p.display().to_string()).collect();
+            return Err(format!(
+                "{name} names more than one file: {}; put its folder in front, as {}",
+                named.join(", "),
+                several[0].with_extension("").display()
+            ));
+        }
+    }
+    let names: Vec<String> = existing
+        .iter()
+        .map(|(folder, n)| format!("{folder}/{}", n.strip_suffix(".yaml").unwrap_or(n)))
+        .collect();
+    Err(if names.is_empty() {
+        format!(
+            "no chart, dashboard or panel named {name}: {} has none",
+            dir.display()
+        )
+    } else {
+        format!(
+            "no chart, dashboard or panel named {name}; there are {}",
+            names.join(", ")
+        )
+    })
+}
+
 /// The Protocol folder `dir` names: itself, or the folder of its `arcform.yaml`.
 fn protocol_dir(dir: &Path) -> PathBuf {
     if dir.is_file() && dir.file_name().is_some_and(|n| n == MANIFEST_FILENAME) {
@@ -393,6 +458,37 @@ fn make_parent(path: &Path) -> Result<(), Vec<String>> {
     }
 }
 
+/// Compose the chart or dashboard at `file` (`charts/x.yaml` or
+/// `dashboards/x.yaml`) from the Protocol's database, as `export-pdf` composes
+/// the charts a report names: arc's check of that one file first, then the
+/// tables it reads, with a dashboard's `chart:` entries read from `charts/`.
+fn compose_chart(dir: &Path, file: &Path) -> Result<crate::pipeline::Composed, Vec<String>> {
+    if !dir.join(MANIFEST_FILENAME).is_file() {
+        return Err(vec![OpenProblem::NotAProtocol(dir.to_path_buf()).message()]);
+    }
+    let db = arc::spec::protocol_db_path(dir).map_err(|e| vec![e.to_string()])?;
+    if !db.is_file() {
+        return Err(vec![OpenProblem::NotRun {
+            dir: dir.to_path_buf(),
+        }
+        .message()]);
+    }
+    // `load_report_charts` takes a `/`-separated path on every platform.
+    let rel: Vec<String> = file
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let mut tiles = load_report_charts(
+        dir,
+        &[rel.join("/")],
+        ReportChartSource::Database(&db),
+        Rect::zero(),
+        Mode::Light,
+        false,
+    )?;
+    Ok(tiles.remove(0).composed)
+}
+
 fn export_png(
     dir: &Path,
     panel: &str,
@@ -400,9 +496,15 @@ fn export_png(
     scale: f32,
 ) -> Result<Vec<PathBuf>, Vec<String>> {
     let dir = protocol_dir(dir);
-    let (mut panels, index, file) = open_tile(&dir, panel)?;
-    let Ok(composed) = panels.tiles.remove(index).outcome else {
-        unreachable!("open_tile answers a tile that drew");
+    let file = resolve_picture(&dir, panel).map_err(|m| vec![m])?;
+    let composed = if file.starts_with(PANELS_DIR) {
+        let (mut panels, index, _) = open_tile(&dir, &panel_stem(&file))?;
+        let Ok(composed) = panels.tiles.remove(index).outcome else {
+            unreachable!("open_tile answers a tile that drew");
+        };
+        composed
+    } else {
+        compose_chart(&dir, &file)?
     };
     require_gpu()?;
     let path = out.map_or_else(

@@ -245,6 +245,112 @@ fn png_takes_a_scale_and_an_out_path() {
     );
 }
 
+/// Copy the fixture's panel `name` into `charts/<to>.yaml`.
+fn panel_as_chart(dir: &Path, name: &str, to: &str) {
+    std::fs::create_dir_all(dir.join("charts")).expect("a charts folder");
+    std::fs::copy(
+        dir.join("panels").join(format!("{name}.yaml")),
+        dir.join("charts").join(format!("{to}.yaml")),
+    )
+    .expect("the panel copies");
+}
+
+#[test]
+fn png_of_a_chart_draws_as_the_same_spec_does_as_a_panel() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, "change");
+
+    let out = export(&["export-png", path_arg(&ran.dir), "change"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let chart_png = ran.dir.join("exports").join("change.png");
+    assert_eq!(stdout(&out).trim(), chart_png.display().to_string());
+
+    let panel_png = ran.dir.join("exports").join(format!("{CHANGE}.png"));
+    let out = export(&["export-png", path_arg(&ran.dir), CHANGE]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+
+    let chart = image::open(&chart_png).expect("a PNG").to_rgba8();
+    let panel = image::open(&panel_png).expect("a PNG").to_rgba8();
+    assert_eq!(chart.dimensions(), panel.dimensions());
+    assert!(chart.as_raw() == panel.as_raw(), "the pixels differ");
+}
+
+#[test]
+fn png_of_a_dashboard_draws_the_charts_it_names() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, "change");
+    panel_as_chart(&ran.dir, LINE, "line");
+    std::fs::create_dir_all(ran.dir.join("dashboards")).expect("a dashboards folder");
+    std::fs::write(
+        ran.dir.join("dashboards/overview.yaml"),
+        "title: Overview\nhconcat:\n  - chart: change\n  - chart: line\n",
+    )
+    .expect("the dashboard");
+
+    let to = ran.dir.join("overview.png");
+    let out = export(&[
+        "export-png",
+        path_arg(&ran.dir),
+        "dashboards/overview.yaml",
+        "--scale",
+        "1",
+        "--out",
+        path_arg(&to),
+    ]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let dashboard = image::open(&to).expect("a PNG");
+
+    let line = export(&[
+        "export-png",
+        path_arg(&ran.dir),
+        "charts/line",
+        "--scale",
+        "1",
+    ]);
+    assert_eq!(code(&line), 0, "{}", stderr(&line));
+    let line = image::open(ran.dir.join("exports/line.png")).expect("a PNG");
+    assert!(
+        dashboard.width() > line.width(),
+        "the dashboard sets two charts side by side: {} wide, one chart {}",
+        dashboard.width(),
+        line.width()
+    );
+}
+
+#[test]
+fn png_of_a_name_two_folders_hold_asks_for_its_folder() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, CHANGE);
+
+    let out = export(&["export-png", path_arg(&ran.dir), CHANGE]);
+    assert_eq!(code(&out), 1);
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("charts/{CHANGE}.yaml"))
+            && err.contains(&format!("panels/{CHANGE}.yaml")),
+        "{err}"
+    );
+
+    for named in [format!("charts/{CHANGE}"), format!("panels/{CHANGE}.yaml")] {
+        let out = export(&["export-png", path_arg(&ran.dir), &named]);
+        assert_eq!(code(&out), 0, "{named}: {}", stderr(&out));
+    }
+}
+
+#[test]
+fn png_of_an_unknown_name_lists_charts_and_panels() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, "change");
+    let out = export(&["export-png", path_arg(&ran.dir), "charts/no_such_chart"]);
+    assert_eq!(code(&out), 1);
+    let err = stderr(&out);
+    assert!(
+        err.contains("charts/no_such_chart") && err.contains("charts/change"),
+        "{err}"
+    );
+    assert!(err.contains(&format!("panels/{LINE}")), "{err}");
+}
+
 #[test]
 fn data_of_a_panel() {
     let ran = ran_fixture("co2-per-capita");
