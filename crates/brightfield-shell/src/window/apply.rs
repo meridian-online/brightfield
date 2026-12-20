@@ -566,6 +566,9 @@ impl MeridianApp {
         if let Some(step) = self.protocol.doc.take_step_pick() {
             if self.deselect_panel_tile_cleanly() {
                 self.protocol.doc.model.select_step(step);
+                if matches!(self.canvas_holds, CanvasHolds::Graph) {
+                    self.protocol.doc.model.request_frame();
+                }
                 ctx.request_repaint();
             }
         }

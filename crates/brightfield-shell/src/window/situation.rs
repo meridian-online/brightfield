@@ -231,7 +231,8 @@ impl MeridianApp {
         );
         hold(self.charts.doc.grid_cursor_on_cell(), Selected::GridCell);
         hold(
-            protocol.selected().is_some() || self.canvas_holds.node().is_some(),
+            protocol.picked_step().is_none()
+                && (protocol.selected().is_some() || self.canvas_holds.node().is_some()),
             Selected::Asset,
         );
         hold(

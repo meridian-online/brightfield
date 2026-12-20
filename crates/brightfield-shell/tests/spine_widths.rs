@@ -839,3 +839,281 @@ fn s_key_on_graph_picks_step_drills_part_and_syncs_steps_sheet() {
         );
     }
 }
+
+#[test]
+fn nested_step_drill_then_asset_drill_and_esc_leaves_no_stranded_breadcrumb() {
+    let mut win = Live::over(crosswalk_boot());
+    let press_key = |win: &mut Live, key: egui::Key| {
+        win.frame(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        win.settle();
+    };
+    let nav_rect = win
+        .app
+        .region_rect(arrangement::NAVIGATOR_RAIL)
+        .expect("navigator rail");
+    let produced = win
+        .app
+        .protocol_model()
+        .displayed_graph()
+        .nodes
+        .values()
+        .find(|n| {
+            n.kind != brightfield_protocol::graph::AssetKind::Source
+                && n.step.is_some()
+                && win.app.spine_rows().iter().any(|r| {
+                    r.role == SpineRole::Asset
+                        && r.label == n.label
+                        && nav_rect.contains(r.rect.center())
+                })
+        })
+        .map(|n| (n.label.clone(), n.step.clone().unwrap()))
+        .expect("crosswalk has a visible produced node");
+    let prod_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == produced.0)
+        .cloned()
+        .expect("produced asset row");
+    win.click(prod_row.rect.center());
+    win.settle();
+
+    // Pick step with `s`, confirm `y` is a no-op under Pick::Step.
+    press_key(&mut win, egui::Key::S);
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some(produced.1.as_str())
+    );
+    press_key(&mut win, egui::Key::Y);
+    assert_eq!(
+        win.app.protocol_model().yank_flash(),
+        None,
+        "y must be a no-op under Pick::Step"
+    );
+
+    // Enter drills into the step's part, `l` returns to Pick::Asset, Enter
+    // replaces the step drill with an asset lineage drill, and Esc pops that
+    // breadcrumb cleanly with nothing stranded.
+    press_key(&mut win, egui::Key::Enter);
+    assert!(win.app.protocol_model().is_drilled());
+    assert!(win.app.protocol_model().breadcrumb().is_empty());
+
+    press_key(&mut win, egui::Key::L);
+    assert!(
+        win.app.protocol_model().picked_step().is_none(),
+        "l must leave Pick::Step for Pick::Asset"
+    );
+    let drilled_node = win
+        .app
+        .protocol_model()
+        .selected()
+        .cloned()
+        .expect("l selected a neighbour asset");
+
+    press_key(&mut win, egui::Key::Enter);
+    assert!(win.app.protocol_model().is_drilled());
+    assert_eq!(win.app.protocol_model().breadcrumb().len(), 1);
+    assert_eq!(
+        win.app.protocol_model().selected(),
+        Some(&drilled_node),
+        "nested Enter drilled into the selected asset"
+    );
+
+    press_key(&mut win, egui::Key::Escape);
+    assert!(
+        !win.app.protocol_model().is_drilled(),
+        "Esc must exit the nested asset drill back to the full graph"
+    );
+    assert!(
+        win.app.protocol_model().breadcrumb().is_empty(),
+        "Esc must not strand the nested node on nav.breadcrumb(): {:?}",
+        win.app.protocol_model().breadcrumb()
+    );
+}
+
+#[test]
+fn step_pick_suppresses_asset_availability_and_inspector_fallback_over_grid() {
+    use crate::support::scenes;
+    use brightfield_keys::Availability;
+
+    let mut win = scenes::two_tables("step-pick-availability", &[]);
+    win.expand_spine();
+    let canvas_node = win
+        .app
+        .canvas_holds()
+        .node()
+        .cloned()
+        .expect("canvas holds a table node");
+    assert_eq!(
+        win.app.availability_of("pick-step"),
+        Some(Availability::Available)
+    );
+    assert_eq!(
+        win.app.availability_of("yank-address"),
+        Some(Availability::Available)
+    );
+
+    let bands_step = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .cloned()
+        .expect("bands step row");
+    win.click(bands_step.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("bands")
+    );
+    assert!(
+        win.app.canvas_holds().node().is_some(),
+        "canvas still holds the table while the step is picked"
+    );
+    assert!(
+        matches!(
+            win.app.availability_of("pick-step"),
+            Some(Availability::Missing(_))
+        ),
+        "pick-step must be unavailable under Pick::Step, got {:?}",
+        win.app.availability_of("pick-step")
+    );
+    assert!(
+        matches!(
+            win.app.availability_of("yank-address"),
+            Some(Availability::Missing(_))
+        ),
+        "yank-address must be unavailable under Pick::Step, got {:?}",
+        win.app.availability_of("yank-address")
+    );
+    assert!(
+        !win.app
+            .protocol_model()
+            .inspector(Some(&canvas_node))
+            .present,
+        "inspector() must not fall back to canvas_node under Pick::Step"
+    );
+}
+
+#[test]
+fn dashboard_click_in_list_and_graph_rail_opens_dashboard_and_clears_picked_step() {
+    use crate::support::scenes;
+    use brightfield_shell::window::CanvasHolds;
+
+    let mut win = scenes::two_tables("dashboard-clears-step", &[]);
+    win.expand_spine();
+
+    // 1. List width: pick a step, then click the dashboard asset row.
+    let bands_step = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .cloned()
+        .expect("bands step row");
+    win.click(bands_step.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("bands")
+    );
+
+    let dashboard_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "dashboard")
+        .cloned()
+        .expect("dashboard asset row");
+    win.click(dashboard_row.rect.center());
+    win.settle();
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "List dashboard click must open CanvasHolds::Dashboard, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert_eq!(
+        win.app.protocol_model().picked_step(),
+        None,
+        "List dashboard click must clear prior Pick::Step"
+    );
+    assert!(win.app.protocol_model().selected().is_some());
+
+    // 2. Graph rail width: switch canvas to price_bands grid, pick `bands`
+    // step, cycle List -> Graph, and click the dashboard node in the rail DAG.
+    // (Generated dashboards have no producing step, so Thin width has no dot
+    // for them; Thin's row_pages() arm mirrors List and Graph in
+    // ProtocolDoc::draw_thin_spine.)
+    let bands_step = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .cloned()
+        .expect("bands step row");
+    win.click(bands_step.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("bands")
+    );
+    win.press("cmd-shift-b");
+    assert_eq!(win.app.spine_width(), SpineWidth::Graph);
+
+    // Move canvas away from Dashboard first so the Graph rail click proves it
+    // routes back to CanvasHolds::Dashboard.
+    let bands_node = win
+        .app
+        .protocol_doc()
+        .rail_graph_nodes
+        .iter()
+        .find(|n| n.label == "price_bands")
+        .cloned()
+        .expect("price_bands node in rail graph");
+    win.click(bands_node.rect.center());
+    win.settle();
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::View { .. }),
+        "clicking price_bands in Graph rail opens its Grid, got {:?}",
+        win.app.canvas_holds()
+    );
+
+    // Pick `bands` step via `s` on the selected price_bands node while focused
+    // on the Outline pane.
+    win.app
+        .focus_pane(PaneKey::new(brightfield_shell::protocol::OUTLINE));
+    win.settle();
+    win.press("s");
+    assert_eq!(
+        win.app.protocol_model().picked_step().map(String::as_str),
+        Some("bands")
+    );
+
+    let dashboard_node = win
+        .app
+        .protocol_doc()
+        .rail_graph_nodes
+        .iter()
+        .find(|n| n.label == "dashboard")
+        .cloned()
+        .expect("dashboard node in rail graph");
+    win.click(dashboard_node.rect.center());
+    win.settle();
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "Graph rail dashboard click must open CanvasHolds::Dashboard, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert_eq!(
+        win.app.protocol_model().picked_step(),
+        None,
+        "Graph rail dashboard click must clear prior Pick::Step"
+    );
+    assert!(win.app.protocol_model().selected().is_some());
+}

@@ -1093,6 +1093,9 @@ impl ProtocolModel {
     /// reads both off one frame.
     #[must_use]
     pub fn inspector(&self, canvas_node: Option<&AssetId>) -> InspectorFacts {
+        if self.picked_step().is_some() {
+            return InspectorFacts::empty();
+        }
         inspector_for(
             &self.graph_collapsed,
             &self.assets,

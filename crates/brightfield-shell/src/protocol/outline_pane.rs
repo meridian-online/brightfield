@@ -156,7 +156,11 @@ impl Item<ProtocolDoc> for OutlinePane {
                     doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode)
                 };
                 if let Some(id) = clicked {
-                    if doc.model.is_report_node(&id) {
+                    let page = doc.model.row_pages().into_iter().find(|(d, _)| d == &id);
+                    if let Some((node, table)) = page {
+                        doc.canvas_pick =
+                            Some(crate::window::CanvasHolds::Dashboard { node, table });
+                    } else if doc.model.is_report_node(&id) {
                         doc.canvas_pick =
                             Some(crate::window::CanvasHolds::Report { node: id.clone() });
                     } else if doc.model.has_views() && doc.model.is_tabular_node(&id) {
@@ -424,6 +428,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                     // did: the page is what a reader clicks it to see.
                     (SpineRole::Asset, Some(id), _) if pages.iter().any(|(d, _)| d == id) => {
                         if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {
+                            clicked = Some(node.clone());
                             pick = Some(crate::window::CanvasHolds::Dashboard {
                                 node: node.clone(),
                                 table: table.clone(),

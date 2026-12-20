@@ -750,7 +750,17 @@ impl ProtocolModel {
     }
 
     /// Select `step` exclusively, clearing any asset or column-row cursor.
+    /// When replacing a step-drill target with a different step, clear
+    /// `step_drill` and restore `scope_graph` from `nav.breadcrumb()`.
     pub fn select_step(&mut self, step: StepId) {
+        if self.step_drill.is_some() && self.step_drill.as_deref() != Some(step.as_str()) {
+            self.step_drill = None;
+            self.scope_graph = self.nav.breadcrumb().last().map(|parent| {
+                let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, parent);
+                brightfield_protocol::graph::induced_subgraph(&self.graph_collapsed, &keep)
+            });
+            self.recompute_layout();
+        }
         self.pick = Some(Pick::Step(step));
         self.on_column_row = false;
         self.yank_flash = None;
@@ -1915,6 +1925,7 @@ impl ProtocolDoc {
                 .find(|(d, _)| *d == asset_id);
             if let Some((node, table)) = page {
                 self.canvas_pick = Some(crate::window::CanvasHolds::Dashboard { node, table });
+                self.model.select_id(asset_id);
             } else if is_report {
                 self.canvas_pick = Some(crate::window::CanvasHolds::Report {
                     node: asset_id.clone(),

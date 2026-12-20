@@ -179,8 +179,23 @@ impl ProtocolModel {
     }
 
     /// Point the selection (and nav cursor) at `id` — the shared entry a canvas
-    /// click and an outline-row click both route through.
+    /// click and an outline-row click both route through. When selecting an
+    /// asset outside an active step drill, clear `step_drill` and restore
+    /// `scope_graph` from `nav.breadcrumb()`.
     pub fn select_id(&mut self, id: AssetId) {
+        if self.step_drill.is_some()
+            && !self
+                .scope_graph
+                .as_ref()
+                .is_some_and(|g| g.nodes.contains_key(&id))
+        {
+            self.step_drill = None;
+            self.scope_graph = self.nav.breadcrumb().last().map(|parent| {
+                let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, parent);
+                brightfield_protocol::graph::induced_subgraph(&self.graph_collapsed, &keep)
+            });
+            self.recompute_layout();
+        }
         self.nav.focus(&id);
         self.select_on_spine(Some(id));
         self.yank_flash = None;
@@ -573,7 +588,7 @@ impl ProtocolModel {
     /// Signal that the selection moved under keyboard control, so the canvas
     /// should bring the newly-selected node back into frame if it has scrolled
     /// out of (or near the edge of) the visible viewport.
-    pub(super) fn request_frame(&mut self) {
+    pub(crate) fn request_frame(&mut self) {
         self.frame_gen = self.frame_gen.wrapping_add(1);
     }
 
@@ -623,6 +638,9 @@ impl ProtocolModel {
         if !self.nav.drill_in() {
             return false;
         }
+        // Replacing a step drill with an asset lineage drill clears step_drill
+        // so Esc pops nav.breadcrumb() cleanly instead of stranding the node.
+        self.step_drill = None;
         self.cte_expanded = false;
         self.chain_contracted = false;
         if let Some(focus) = self.nav.cursor().cloned() {
@@ -648,11 +666,19 @@ impl ProtocolModel {
             return true;
         }
         if let Some(step) = self.step_drill.take() {
+            let inside_step_scope = self.picked_step().map(String::as_str) == Some(step.as_str())
+                || self.selected().is_some_and(|id| {
+                    self.scope_graph
+                        .as_ref()
+                        .is_some_and(|g| g.nodes.contains_key(id))
+                });
             self.scope_graph = self.nav.breadcrumb().last().map(|parent| {
                 let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, parent);
                 brightfield_protocol::graph::induced_subgraph(&self.graph_collapsed, &keep)
             });
-            self.select_step(step);
+            if inside_step_scope {
+                self.select_step(step);
+            }
             self.request_frame();
             self.recompute_layout();
             return true;
