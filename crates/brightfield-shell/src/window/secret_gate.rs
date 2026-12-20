@@ -326,7 +326,11 @@ impl MeridianApp {
 
     /// Open Secrets for this run over `dir` asking for `missing`, without a run behind it: a test
     /// hook, for a harness that draws the sheet and has no Protocol to run.
-    pub fn show_secrets_run_sheet(&mut self, dir: PathBuf, missing: &[&crate::secret_check::CheckEntry]) {
+    pub fn show_secrets_run_sheet(
+        &mut self,
+        dir: PathBuf,
+        missing: &[&crate::secret_check::CheckEntry],
+    ) {
         self.overlay = Some(Overlay::SecretsForRun(Box::new(SecretsRunSheet::new(
             dir, missing,
         ))));
