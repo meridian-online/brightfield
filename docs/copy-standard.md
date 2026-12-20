@@ -13,7 +13,7 @@ A notice the reader has to decode gets dismissed without action. So the window s
 1. **Say what happened, then what it changed, then what to do.** A notice answers three questions in order: what happened or what to watch for, what changed on screen (only when that is not obvious), and one concrete next step. A routine success stays one short phrase: `Saved sales.yaml`, `Ran orders`.
 2. **Say each idea once.** When the heading states the condition, the body adds what the heading lacks: which chart or file, why, and the next step. It does not repeat the heading or name a setting twice.
 3. **Name what is visible.** Use the chart's title, the horizontal or vertical axis, the chart shelf, the sidebar, a folder's name, a button's label. Leave out component paths (`root/vconcat[0]`), perceptual scores (`ΔE`) and the operating system's sandbox terms.
-4. **Give a YAML key its plain name first.** A notice about something done in the window (a chart check, a folder prompt, a modal, an operational banner, a ribbon refusal, a toast) shows no YAML key. A diagnostic about a hand-written Mosaic spec leads with the plain phrase and puts the exact key in parentheses, so the explorer understands it and the YAML author can search for it: ``The horizontal axis tick count (`xTicks`) ...``.
+4. **Give a YAML key its plain name first.** A notice about something done in the window (a chart check, a folder prompt, a modal, an operational banner, a ribbon refusal, a toast) shows no YAML key. A diagnostic about a hand-written Mosaic spec leads with the plain phrase and puts the exact key in parentheses, so the explorer understands it and the YAML author can search for it: ``The horizontal axis tick count (`xTicks`) ...``. One exception: when no control in the window can fix what a chart check found, its line may point to the chart's file and give the key the same way, as the red-green check does for custom colours on a column of names.
 5. **Advise calmly.** No blame and no jokes. Be matter-of-fact on an advisory, and direct on blocked access, a failed run or unsaved changes. Never swap a known cause for "Something went wrong": state the real cause and a next step that is true in the current view.
 
 ## Glossary
@@ -51,9 +51,10 @@ A diagnostic names a chart by the first of these it has: its `title`, its `name`
 
 ## Examples
 
-**A chart check.** One neutral banner per rule, with no YAML key, component path or colour-difference score, and a remedy in the chart shelf:
+**A chart check.** One neutral banner per rule, with no component path or colour-difference score, and a remedy the reader can carry out: in the chart shelf where it has a control for it, and in the chart's file, with the key, where it does not:
 
 - `This chart's vertical axis starts at 100 instead of 0, which can exaggerate differences in bar height. Clear the axis range in the chart shelf to include zero.`
+- ``Colours 1 (#d62728) and 2 (#2ca02c) look too similar with red-green colour blindness. Change one of them, or remove the custom colours (`colorRange`) from the chart's file to use Brightfield's default colours.``
 
 **A hand-written spec warning.** The plain phrase comes first and the key stays searchable. A sentence that opens with the bare key and a rule about its type (``plot attribute `xTicks` is not ...``) is what this replaces:
 
