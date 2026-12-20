@@ -175,6 +175,10 @@ struct ParsedStatement {
 /// Candidate AST spans updated while walking DuckDB's serialized parse tree.
 struct SpanSearch {
     cursor: usize,
+    /// When the cursor lies inside a top-level CTE, restrict `SELECT_NODE`
+    /// candidates to spans contained within that CTE's body so the enclosing
+    /// query cannot leak into the CTE's scope.
+    cte_body_bounds: Option<Range<usize>>,
     best_select: Option<Range<usize>>,
     active_select_node_idx: Option<usize>,
     select_nodes: Vec<(Range<usize>, Value)>,
@@ -1315,7 +1319,7 @@ fn align_spans_from_ast(
     inner_sql: &str,
     header_end: usize,
     cursor: usize,
-    cte_body_fallback: Option<Range<usize>>,
+    cte_body_bounds: Option<Range<usize>>,
     inner_range: Range<usize>,
 ) -> (Option<Range<usize>>, Option<Range<usize>>, Option<Value>) {
     let Some(root) = tree
@@ -1329,6 +1333,7 @@ fn align_spans_from_ast(
 
     let mut search = SpanSearch {
         cursor,
+        cte_body_bounds: cte_body_bounds.clone(),
         best_select: None,
         active_select_node_idx: None,
         select_nodes: Vec::new(),
@@ -1338,14 +1343,16 @@ fn align_spans_from_ast(
 
     let active_select_span = search
         .best_select
-        .or(cte_body_fallback)
+        .or_else(|| cte_body_bounds.clone())
         .or(Some(inner_range));
     let active_select_node = search
         .active_select_node_idx
         .and_then(|idx| search.select_nodes.get(idx))
         .map(|(_, node)| node.clone())
         .or_else(|| {
-            (root.get("type").and_then(Value::as_str) == Some("SELECT_NODE")).then(|| root.clone())
+            (cte_body_bounds.is_none()
+                && root.get("type").and_then(Value::as_str) == Some("SELECT_NODE"))
+            .then(|| root.clone())
         });
 
     let mut best_expr: Option<Range<usize>> = None;
@@ -1375,16 +1382,22 @@ fn walk_ast_spans(node: &Value, inner_sql: &str, header_end: usize, search: &mut
         Value::Object(map) => {
             if map.get("type").and_then(Value::as_str) == Some("SELECT_NODE") {
                 if let Some(span) = node_span(node, inner_sql, header_end) {
-                    let idx = search.select_nodes.len();
-                    search.select_nodes.push((span.clone(), node.clone()));
-                    if contains_inclusive(&span, search.cursor) {
-                        let replace = match search.best_select.as_ref() {
-                            None => true,
-                            Some(prev) => span_len(&span) <= span_len(prev),
-                        };
-                        if replace {
-                            search.best_select = Some(span);
-                            search.active_select_node_idx = Some(idx);
+                    let within_bounds = search
+                        .cte_body_bounds
+                        .as_ref()
+                        .is_none_or(|bounds| span.start >= bounds.start && span.end <= bounds.end);
+                    if within_bounds {
+                        let idx = search.select_nodes.len();
+                        search.select_nodes.push((span.clone(), node.clone()));
+                        if contains_inclusive(&span, search.cursor) {
+                            let replace = match search.best_select.as_ref() {
+                                None => true,
+                                Some(prev) => span_len(&span) <= span_len(prev),
+                            };
+                            if replace {
+                                search.best_select = Some(span);
+                                search.active_select_node_idx = Some(idx);
+                            }
                         }
                     }
                 }
@@ -1734,26 +1747,32 @@ fn infer_completion_scope(
 }
 
 fn inside_from_clause_at(sql: &str, tokens: &[SqlToken], up_to: usize) -> bool {
-    let mut depth = 0usize;
-    let mut in_from = false;
+    let mut stack = vec![false];
     for tok in &tokens[..up_to] {
         if is_punct(sql, tok, "(") {
-            depth += 1;
+            stack.push(false);
             continue;
         }
         if is_punct(sql, tok, ")") {
-            depth = depth.saturating_sub(1);
+            if stack.len() > 1 {
+                stack.pop();
+            } else {
+                stack[0] = false;
+            }
             continue;
         }
-        if depth == 0 {
+        if let Some(in_from) = stack.last_mut() {
             if is_word(sql, tok, "FROM") || is_word(sql, tok, "JOIN") {
-                in_from = true;
-            } else if is_from_clause_terminator(sql, tok) {
-                in_from = false;
+                *in_from = true;
+            } else if is_from_clause_terminator(sql, tok)
+                || is_word(sql, tok, "ON")
+                || is_word(sql, tok, "USING")
+            {
+                *in_from = false;
             }
         }
     }
-    in_from
+    *stack.last().unwrap_or(&false)
 }
 
 #[cfg(test)]
@@ -2123,5 +2142,86 @@ mod tests {
         assert_eq!(cursor_items.len(), 1);
         assert_eq!(cursor_items[0].label, "amount");
         assert_eq!(cursor_items[0].detail.as_deref(), Some("DOUBLE"));
+    }
+
+    #[test]
+    fn analyse_cursor_distinguishes_expression_commas_from_from_clause_commas() {
+        let conn = test_conn();
+
+        // Comma inside a parenthesised FROM subquery's SELECT list is an expression, not TableRef.
+        let subq = "SELECT * FROM (SELECT a, b FROM orders)";
+        let subq_pos = subq.find("a, ").expect("subquery comma") + 2;
+        let subq_analysis = analyse_cursor(&conn, subq, subq_pos);
+        assert!(
+            matches!(
+                subq_analysis.completion_scope,
+                CompletionScope::Expression { .. }
+            ),
+            "expected Expression inside subquery SELECT list, got {:?}",
+            subq_analysis.completion_scope
+        );
+
+        // Comma inside JOIN ... ON coalesce(o.a, o.b) is an expression, not TableRef.
+        let join_on = "SELECT * FROM orders o JOIN customers c ON coalesce(o.a, o.b)";
+        let join_pos = join_on.find("o.a, ").expect("coalesce comma") + 4;
+        let join_analysis = analyse_cursor(&conn, join_on, join_pos);
+        assert!(
+            matches!(
+                join_analysis.completion_scope,
+                CompletionScope::Expression { .. }
+            ),
+            "expected Expression inside JOIN ON function call, got {:?}",
+            join_analysis.completion_scope
+        );
+
+        // Comma inside a table function call argument list is an expression, not TableRef.
+        let tbl_fn = "SELECT * FROM orders, read_csv(a, b)";
+        let tbl_fn_pos = tbl_fn.find("a, ").expect("read_csv comma") + 2;
+        let tbl_fn_analysis = analyse_cursor(&conn, tbl_fn, tbl_fn_pos);
+        assert!(
+            matches!(
+                tbl_fn_analysis.completion_scope,
+                CompletionScope::Expression { .. }
+            ),
+            "expected Expression inside table function args, got {:?}",
+            tbl_fn_analysis.completion_scope
+        );
+
+        // Top-level comma in a FROM clause remains TableRef.
+        let from_comma = "SELECT * FROM orders, ";
+        let from_analysis = analyse_cursor(&conn, from_comma, from_comma.len());
+        assert_eq!(from_analysis.completion_scope, CompletionScope::TableRef);
+    }
+
+    #[test]
+    fn analyse_cursor_does_not_leak_outer_query_tables_into_cte_header_or_union_body() {
+        let conn = test_conn();
+
+        // Cursor on the CTE header (`a AS (`) must not inherit outer query FROM `a`.
+        let header_sql = "WITH a AS (SELECT id FROM orders) SELECT * FROM a";
+        let header_pos = header_sql.find("AS (").expect("CTE header");
+        let header_analysis = analyse_cursor(&conn, header_sql, header_pos);
+        assert_eq!(header_analysis.active_cte.as_deref(), Some("a"));
+        assert_eq!(
+            header_analysis.completion_scope,
+            CompletionScope::Expression {
+                tables_in_scope: vec!["orders".to_string()],
+                ctes_in_scope: Vec::new(),
+            }
+        );
+
+        // Cursor on `UNION ALL` inside a SET_OPERATION_NODE CTE body must not inherit outer `a`.
+        let union_sql =
+            "WITH a AS (SELECT id FROM orders UNION ALL SELECT id FROM items) SELECT * FROM a";
+        let union_pos = union_sql.find("UNION ALL").expect("UNION ALL in CTE") + 3;
+        let union_analysis = analyse_cursor(&conn, union_sql, union_pos);
+        assert_eq!(union_analysis.active_cte.as_deref(), Some("a"));
+        assert_eq!(
+            union_analysis.completion_scope,
+            CompletionScope::Expression {
+                tables_in_scope: vec!["orders".to_string(), "items".to_string()],
+                ctes_in_scope: Vec::new(),
+            }
+        );
     }
 }
