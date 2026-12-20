@@ -109,8 +109,8 @@ pub(super) fn fetch_urls_in(dir: &std::path::Path) -> Vec<String> {
 /// (`the_error_line_is_the_last_that_says_error_as_a_word`). A log with no such line gives its
 /// first line with anything on it, and an empty one gives words saying the run printed nothing.
 ///
-/// Every sentence that quotes a failed run reads this one rule, the banner
-/// [`summarise_run_failure`] writes included, so one run is not quoted as two different errors.
+/// The banner [`summarise_run_failure`] writes reads this rule too, so one run is not quoted as
+/// two different errors.
 pub(crate) fn first_error_line(log: &str) -> &str {
     let mut lines = log.lines().map(str::trim).filter(|l| !l.is_empty());
     error_line_index(log)
@@ -1364,7 +1364,7 @@ mod tests {
 
     #[test]
     fn the_error_line_is_the_last_that_says_error_as_a_word() {
-        // The log arc wrote: the step named `error_rates` is on four lines, none of them quoted.
+        // The log arc wrote, where the step named `error_rates` is on four lines.
         assert_eq!(
             first_error_line(SQL_STEP_FAILED),
             "Binder Error: Referenced column \"rev\" not found in FROM clause!"
