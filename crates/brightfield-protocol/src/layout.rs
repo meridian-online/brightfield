@@ -40,6 +40,8 @@ pub struct EdgeRoute {
     pub to: AssetId,
     /// The seam the flow passes through (chevron site), if any.
     pub via: Option<StepId>,
+    /// Every distinct non-empty seam folded into this lane, in deterministic order.
+    pub vias: Vec<StepId>,
     /// Gate shield on this edge.
     pub shield: bool,
     /// Waypoints, whole pixels.
@@ -323,11 +325,12 @@ pub fn view_chip_rects(rect: &Rect, labels: &[String]) -> Vec<ViewChip> {
 #[must_use]
 pub fn layout(graph: &AssetGraph, config: &LayoutConfig) -> Layout {
     // Unique (from, to) pairs drive layering + routing; parallel edges merge
-    // into one lane that keeps the FIRST seam via and ORs any shield. A None
-    // via never shadows a Some (collapse re-targeting can emit a via-less edge
-    // alongside a seam-bearing one), so the merged lane always draws its
-    // chevron when any parallel edge carries a seam.
-    let mut unique: BTreeMap<(AssetId, AssetId), (Option<StepId>, bool)> = BTreeMap::new();
+    // into one lane that collects every distinct non-empty seam via in
+    // deterministic order, sets `via` to `vias.first().cloned()`, and ORs any
+    // shield. A None via never shadows a Some (collapse re-targeting can emit a
+    // via-less edge alongside a seam-bearing one), so the merged lane always
+    // draws its chevron when any parallel edge carries a seam.
+    let mut unique: BTreeMap<(AssetId, AssetId), (BTreeSet<StepId>, bool)> = BTreeMap::new();
     for edge in &graph.edges {
         if edge.from == edge.to
             || !graph.nodes.contains_key(&edge.from)
@@ -337,9 +340,9 @@ pub fn layout(graph: &AssetGraph, config: &LayoutConfig) -> Layout {
         }
         let entry = unique
             .entry((edge.from.clone(), edge.to.clone()))
-            .or_insert((edge.via.clone(), edge.shield));
-        if entry.0.is_none() {
-            entry.0 = edge.via.clone();
+            .or_insert_with(|| (BTreeSet::new(), false));
+        if let Some(via) = edge.via.as_deref().filter(|v| !v.is_empty()) {
+            entry.0.insert(via.to_string());
         }
         entry.1 = entry.1 || edge.shield;
     }
@@ -602,7 +605,7 @@ pub fn layout(graph: &AssetGraph, config: &LayoutConfig) -> Layout {
     // left; Vertical exits the bottom / enters the top (downstream sits below).
     let lanes: Vec<EdgeRoute> = unique
         .iter()
-        .map(|((from, to), (via, shield))| {
+        .map(|((from, to), (via_set, shield))| {
             let f = &positions[from];
             let t = &positions[to];
             let start = if vertical {
@@ -620,10 +623,13 @@ pub fn layout(graph: &AssetGraph, config: &LayoutConfig) -> Layout {
                 points.push(lane_points[&slot_id(d)]);
             }
             points.push(end);
+            let vias: Vec<StepId> = via_set.iter().cloned().collect();
+            let via = vias.first().cloned();
             EdgeRoute {
                 from: from.clone(),
                 to: to.clone(),
-                via: via.clone(),
+                via,
+                vias,
                 shield: *shield,
                 points,
             }
@@ -684,6 +690,7 @@ mod tests {
             .collect(),
             seams: BTreeMap::new(),
             edges: vec![edge(via_first), edge(via_second)],
+            first_producers: BTreeMap::new(),
         }
     }
 
@@ -699,6 +706,15 @@ mod tests {
             Some("transform"),
             "the seam via survives the merge"
         );
+    }
+
+    #[test]
+    fn parallel_edges_between_two_assets_collect_all_vias_in_lane() {
+        let g = parallel_edges(Some("step_a"), Some("step_b"));
+        let l = layout(&g, &LayoutConfig::default());
+        assert_eq!(l.lanes.len(), 1);
+        assert_eq!(l.lanes[0].vias, vec!["step_a", "step_b"]);
+        assert_eq!(l.lanes[0].via.as_deref(), Some("step_a"));
     }
 
     fn diamond() -> AssetGraph {

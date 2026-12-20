@@ -119,7 +119,18 @@ impl Item<ProtocolDoc> for CanvasPane {
                     if let Some(node) = doc.model.layout().positions.get(&sel).cloned() {
                         let r = node_rect(rect.min, &node);
                         meridian_egui::widgets::focus_ring(ui, r, meridian_design::radius::CONTROL);
-                        frame_selection(ui, doc, cx, r);
+                        frame_selection(ui, doc, cx, r, None);
+                    }
+                } else if let Some(step) = doc.model.picked_step() {
+                    let part_rect = doc
+                        .model
+                        .step_part_nodes(step)
+                        .into_iter()
+                        .filter_map(|id| doc.model.layout().positions.get(&id))
+                        .map(|nr| node_rect(rect.min, nr))
+                        .reduce(|acc, r| acc.union(r));
+                    if let Some(r) = part_rect {
+                        frame_selection(ui, doc, cx, r, Some(egui::Align::Center));
                     }
                 }
 
@@ -174,7 +185,13 @@ impl Item<ProtocolDoc> for CanvasPane {
 /// scrolled out of the viewport (or is within a small margin of an edge), pan it
 /// back into frame. A node that is already comfortably visible is left alone, so
 /// manual scrolling is never fought.
-fn frame_selection(ui: &mut egui::Ui, doc: &ProtocolDoc, cx: &ItemCtx<'_>, node: egui::Rect) {
+fn frame_selection(
+    ui: &mut egui::Ui,
+    doc: &ProtocolDoc,
+    cx: &ItemCtx<'_>,
+    node: egui::Rect,
+    align: Option<egui::Align>,
+) {
     let frame_gen = doc.model.frame_gen();
     let framed_id = egui::Id::new(("proto-canvas-framed-gen", cx.tile));
     let last_framed = ui.ctx().data(|d| d.get_temp::<u64>(framed_id)).unwrap_or(0);
@@ -188,7 +205,7 @@ fn frame_selection(ui: &mut egui::Ui, doc: &ProtocolDoc, cx: &ItemCtx<'_>, node:
         || node.min.y < vis.min.y + margin
         || node.max.y > vis.max.y - margin;
     if out_of_frame {
-        ui.scroll_to_rect(node.expand(margin), None);
+        ui.scroll_to_rect(node.expand(margin), align);
     }
     ui.ctx().data_mut(|d| d.insert_temp(framed_id, frame_gen));
 }
@@ -258,10 +275,10 @@ pub(crate) fn graph_grammar_line(model: &ProtocolModel) -> &'static str {
     } else {
         match model.flow() {
             Flow::Vertical => {
-                "k/j producer·consumer   h/l siblings   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
+                "k/j producer·consumer   h/l siblings   s step   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
             }
             Flow::Horizontal => {
-                "h/l producer·consumer   j/k siblings   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
+                "h/l producer·consumer   j/k siblings   s step   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
             }
         }
     }

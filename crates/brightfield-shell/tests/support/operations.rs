@@ -586,19 +586,15 @@ impl OpWindow {
     }
 
     /// Put the grid of the table the step `step` makes on the canvas, by a
-    /// click on the `grid` row under its asset row, and wait for its preview.
+    /// click on its asset row, and wait for its preview.
     pub fn show_grid_of(&mut self, step: &str) {
         self.expand_spine();
         let rows = self.rows();
-        let at = rows
+        let asset = rows
             .iter()
-            .position(|row| row.role == SpineRole::Asset && row.label == step)
+            .find(|row| row.role == SpineRole::Asset && row.label == step)
             .unwrap_or_else(|| panic!("no asset row {step}: {:?}", self.spine_labels()));
-        let grid = rows
-            .get(at + 1)
-            .filter(|row| row.role == SpineRole::View && row.label == "grid")
-            .unwrap_or_else(|| panic!("no grid row under {step}: {:?}", self.spine_labels()));
-        self.click(grid.rect.center());
+        self.click(asset.rect.center());
         self.wait_for_preview();
     }
 

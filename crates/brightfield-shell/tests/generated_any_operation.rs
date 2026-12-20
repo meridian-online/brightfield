@@ -277,19 +277,15 @@ impl Window {
         }
     }
 
-    /// Click the `grid` row under the asset row labelled `node`, and wait for
+    /// Click the asset row labelled `node` to open its grid, and wait for
     /// the preview it shows.
     fn click_grid_under(&mut self, node: &str) {
         let rows = self.app.spine_rows().to_vec();
-        let at = rows
+        let asset = rows
             .iter()
-            .position(|row| row.role == SpineRole::Asset && row.label == node)
+            .find(|row| row.role == SpineRole::Asset && row.label == node)
             .unwrap_or_else(|| panic!("the rail drew no asset row labelled {node:?}"));
-        let grid = rows
-            .get(at + 1)
-            .filter(|row| row.role == SpineRole::View && row.label == "grid")
-            .unwrap_or_else(|| panic!("no grid row stands under {node:?}"));
-        let centre = grid.rect.center();
+        let centre = asset.rect.center();
         self.run(vec![egui::Event::PointerMoved(centre)]);
         self.run(vec![button(centre, true), button(centre, false)]);
         self.settle();

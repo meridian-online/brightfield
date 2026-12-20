@@ -1,10 +1,10 @@
 //! Keyboard grammar, cursor movement, drilling, folding (families, SQL CTEs,
 //! and chain contraction), yanking, and verb dispatch on [`ProtocolModel`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_keys::BindingContext;
-use brightfield_protocol::graph::{AssetId, AssetKind, SeamKind};
+use brightfield_protocol::graph::{AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::layout::Flow;
 use brightfield_protocol::{Dir, FoldOutcome};
 use brightfield_workbench::channel::ShelfChannel;
@@ -39,6 +39,9 @@ pub const OPEN_SOURCES_BROWSER: &str = "open-sources-browser";
 
 /// The `organise-joins` verb's longname: the registry's, spelled once here.
 pub const ORGANISE_JOINS: &str = "organise-joins";
+
+/// The `pick-step` verb's longname: the registry's, spelled once here.
+pub const PICK_STEP: &str = "pick-step";
 
 /// The keystrokes the registry binds `remove-step` to in the Protocol context,
 /// which [`ProtocolModel::feed_events`] reads as a chord of two `d`s.
@@ -91,6 +94,7 @@ fn key_token(key: egui::Key, mods: egui::Modifiers) -> Option<&'static str> {
         Key::Enter => "enter",
         Key::Escape => "escape",
         Key::S if mods.shift => "shift-s",
+        Key::S if mods.is_none() => "s",
         Key::A if mods.shift_only() => "shift-a",
         Key::O if mods.is_none() => "o",
         _ => return None,
@@ -144,7 +148,7 @@ impl ProtocolModel {
     /// that decides whether the fold is navigable.
     #[must_use]
     pub fn selection_site(&self) -> Option<AssetId> {
-        let sel = self.selected.clone()?;
+        let sel = self.selected()?.clone();
         if !self.chain_contracted || self.layout.positions.contains_key(&sel) {
             return Some(sel);
         }
@@ -175,33 +179,39 @@ impl ProtocolModel {
     }
 
     /// Point the selection (and nav cursor) at `id` — the shared entry a canvas
-    /// click and an outline-row click both route through.
+    /// click and an outline-row click both route through. When selecting an
+    /// asset outside an active step drill, clear `step_drill` and restore
+    /// `scope_graph` from `nav.breadcrumb()`.
     pub fn select_id(&mut self, id: AssetId) {
+        if self.step_drill.is_some()
+            && !self
+                .scope_graph
+                .as_ref()
+                .is_some_and(|g| g.nodes.contains_key(&id))
+        {
+            self.step_drill = None;
+            self.scope_graph = self.nav.breadcrumb().last().map(|parent| {
+                let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, parent);
+                brightfield_protocol::graph::induced_subgraph(&self.graph_collapsed, &keep)
+            });
+            self.recompute_layout();
+        }
         self.nav.focus(&id);
         self.select_on_spine(Some(id));
         self.yank_flash = None;
     }
 
-    /// **Put the Steps sheet's cursor on row `at` and select what its step
-    /// makes**, as a click on the row does: the first node the step makes that
-    /// is not a source, as a click on the step's row in the spine finds it.
-    /// Answers that node, for the canvas to show, or `None` for a row past the
-    /// last or a step that makes no node, such as a check, whose row the cursor
-    /// still moves to.
-    pub fn select_sheet_row(&mut self, at: usize) -> Option<AssetId> {
+    /// Put the Steps sheet's cursor on row `at` and pick that row's step
+    /// exclusively (`Pick::Step`), matching `j`/`k` navigation on the sheet.
+    /// Returns the picked step id, or `None` when `at` is out of range.
+    pub fn select_sheet_row(&mut self, at: usize) -> Option<StepId> {
         if at >= self.sheet.len() {
             return None;
         }
         self.sheet.set_cursor(at);
         let step = self.sheet.rows().get(at)?.name.clone();
-        let id = self
-            .spine_graph()
-            .nodes
-            .iter()
-            .find(|(_, n)| n.kind != AssetKind::Source && n.step.as_deref() == Some(step.as_str()))
-            .map(|(id, _)| id.clone())?;
-        self.select_id(id.clone());
-        Some(id)
+        self.select_step(step.clone());
+        Some(step)
     }
 
     /// Flip the reading axis and re-lay-out. The nav's spatial geometry is
@@ -352,14 +362,28 @@ impl ProtocolModel {
             "protocol-consumer" => self.move_dir(Dir::Right), // l
             "protocol-sibling-next" => {
                 if self.show_sheet {
-                    self.sheet.cursor_down()
+                    let moved = self.sheet.cursor_down();
+                    if moved {
+                        if let Some(name) = self.sheet.selected().map(|r| r.name.clone()) {
+                            self.select_step(name);
+                            self.request_frame();
+                        }
+                    }
+                    moved
                 } else {
                     self.move_dir(Dir::Down) // j
                 }
             }
             "protocol-sibling-prev" => {
                 if self.show_sheet {
-                    self.sheet.cursor_up()
+                    let moved = self.sheet.cursor_up();
+                    if moved {
+                        if let Some(name) = self.sheet.selected().map(|r| r.name.clone()) {
+                            self.select_step(name);
+                            self.request_frame();
+                        }
+                    }
+                    moved
                 } else {
                     self.move_dir(Dir::Up) // k
                 }
@@ -372,8 +396,16 @@ impl ProtocolModel {
                 // again is the obvious way back to the canvas (Esc/Backspace also
                 // close it via drill_out).
                 self.show_sheet = !self.show_sheet;
+                if self.show_sheet {
+                    if let Some(step) = self.picked_step().cloned() {
+                        if let Some(pos) = self.sheet.rows().iter().position(|r| r.name == step) {
+                            self.sheet.set_cursor(pos);
+                        }
+                    }
+                }
                 true
             }
+            PICK_STEP => self.pick_step(canvas_node),
             "yank-address" => self.yank(canvas_node),
             REMOVE_STEP => self.ask_remove(),
             OPEN_SOURCES_BROWSER => {
@@ -388,10 +420,99 @@ impl ProtocolModel {
         })
     }
 
+    /// `s`: pick the selected asset's producing step, or the earliest-indexed
+    /// step reading an external input.
+    fn pick_step(&mut self, canvas_node: Option<&AssetId>) -> bool {
+        let target = match self.pick.as_ref() {
+            Some(super::Pick::Asset(id)) => Some(id.clone()),
+            Some(super::Pick::Step(_)) => return false,
+            None => canvas_node.cloned(),
+        };
+        let Some(id) = target else {
+            return false;
+        };
+        let Some(step) = self.step_for_asset(&id) else {
+            return false;
+        };
+        self.select_step(step);
+        self.request_frame();
+        true
+    }
+
+    /// Resolve an asset node to its producing step, or the earliest-indexed
+    /// step that reads it when the asset is an external input.
+    fn step_for_asset(&self, id: &AssetId) -> Option<StepId> {
+        let graph = if self.graph_collapsed.nodes.contains_key(id) {
+            &self.graph_collapsed
+        } else {
+            self.displayed_graph()
+        };
+        let node = graph.nodes.get(id)?;
+        if node.kind != AssetKind::Source {
+            if let Some(step) = &node.step {
+                return Some(step.clone());
+            }
+        }
+        let first_reader = graph
+            .edges
+            .iter()
+            .filter(|e| e.from == *id)
+            .filter_map(|e| {
+                e.via
+                    .as_ref()
+                    .or_else(|| graph.nodes.get(&e.to).and_then(|n| n.step.as_ref()))
+            })
+            .min_by_key(|step| {
+                (
+                    graph.seams.get(*step).map_or(usize::MAX, |s| s.index),
+                    step.as_str(),
+                )
+            })
+            .cloned();
+        first_reader.or_else(|| node.step.clone())
+    }
+
+    /// Return the assets participating in `step` within `self.graph_collapsed`
+    /// (nodes produced by `step` and endpoints of edges with `via == step`).
+    fn collapsed_step_part(&self, step: &str) -> BTreeSet<AssetId> {
+        let mut keep = BTreeSet::new();
+        for node in self.graph_collapsed.nodes.values() {
+            if node.step.as_deref() == Some(step) {
+                keep.insert(node.id.clone());
+            }
+        }
+        for edge in &self.graph_collapsed.edges {
+            if edge.via.as_deref() == Some(step) {
+                keep.insert(edge.from.clone());
+                keep.insert(edge.to.clone());
+            }
+        }
+        keep
+    }
+
     /// Move the cursor one node in the pressed vim direction (resolved to the
     /// on-screen producer/consumer/sibling by the flow); on a real move, re-sync
-    /// the selection from the cursor.
+    /// the selection from the cursor. Under `Pick::Step`, pick the nearest
+    /// participating or layout neighbour in `dir` and return to `Pick::Asset`.
     fn move_dir(&mut self, dir: Dir) -> bool {
+        if let Some(step) = self.picked_step().cloned() {
+            let parts = self.step_part_nodes(&step);
+            let target = self.nearest_asset_from_step(&parts, dir);
+            if let Some(next) = target {
+                self.nav.focus(&next);
+                self.select_on_spine(Some(next));
+                self.yank_flash = None;
+                self.request_frame();
+                return true;
+            }
+            if let Some(cursor) = self.nav.cursor().cloned() {
+                self.select_on_spine(Some(cursor));
+                self.yank_flash = None;
+                self.request_frame();
+                return true;
+            }
+            return false;
+        }
         if self.nav.move_dir(dir) {
             self.select_on_spine(self.nav.cursor().cloned());
             self.yank_flash = None;
@@ -402,10 +523,63 @@ impl ProtocolModel {
         }
     }
 
+    /// Pick the nearest asset node to `parts` in direction `dir`, preferring
+    /// nodes inside `parts` that sit in `dir`, then any layout node in `dir`,
+    /// then the nearest node inside `parts`.
+    fn nearest_asset_from_step(&self, parts: &BTreeSet<AssetId>, dir: Dir) -> Option<AssetId> {
+        let mut sum_x = 0.0;
+        let mut sum_y = 0.0;
+        let mut count = 0.0;
+        for id in parts {
+            if let Some(r) = self.layout.positions.get(id) {
+                sum_x += r.x + r.width * 0.5;
+                sum_y += r.y + r.height * 0.5;
+                count += 1.0;
+            }
+        }
+        if count == 0.0 {
+            return parts
+                .iter()
+                .find(|id| self.graph_collapsed.nodes.contains_key(*id))
+                .cloned();
+        }
+        let (cx, cy) = (sum_x / count, sum_y / count);
+        let in_dir = |dx: f64, dy: f64| match dir {
+            Dir::Left => dx < -1e-3,
+            Dir::Right => dx > 1e-3,
+            Dir::Up => dy < -1e-3,
+            Dir::Down => dy > 1e-3,
+        };
+        let pick_best = |in_parts_only: bool, require_dir: bool| -> Option<AssetId> {
+            self.layout
+                .positions
+                .iter()
+                .filter(|(id, _)| {
+                    self.graph_collapsed.nodes.contains_key(*id)
+                        && (!in_parts_only || parts.contains(*id))
+                })
+                .filter_map(|(id, r)| {
+                    let dx = (r.x + r.width * 0.5) - cx;
+                    let dy = (r.y + r.height * 0.5) - cy;
+                    if require_dir && !in_dir(dx, dy) {
+                        return None;
+                    }
+                    let dist = dx * dx + dy * dy;
+                    Some((dist, id))
+                })
+                .min_by(|(da, a), (db, b)| da.total_cmp(db).then_with(|| a.cmp(b)))
+                .map(|(_, id)| id.clone())
+        };
+        pick_best(true, true)
+            .or_else(|| pick_best(false, true))
+            .or_else(|| pick_best(true, false))
+            .or_else(|| pick_best(false, false))
+    }
+
     /// Signal that the selection moved under keyboard control, so the canvas
     /// should bring the newly-selected node back into frame if it has scrolled
     /// out of (or near the edge of) the visible viewport.
-    fn request_frame(&mut self) {
+    pub(crate) fn request_frame(&mut self) {
         self.frame_gen = self.frame_gen.wrapping_add(1);
     }
 
@@ -432,9 +606,32 @@ impl ProtocolModel {
     /// [`ProtocolModel::displayed_graph`] for why `display_expanded` is not
     /// treated the same way.
     fn drill_in(&mut self) -> bool {
+        if let Some(step) = self.picked_step().cloned() {
+            if self.step_drill.as_deref() == Some(step.as_str()) {
+                return false;
+            }
+            let keep = self.collapsed_step_part(&step);
+            if keep.is_empty() {
+                return false;
+            }
+            self.cte_expanded = false;
+            self.chain_contracted = false;
+            self.scope_graph = Some(brightfield_protocol::graph::induced_subgraph(
+                &self.graph_collapsed,
+                &keep,
+            ));
+            self.step_drill = Some(step);
+            self.yank_flash = None;
+            self.request_frame();
+            self.recompute_layout();
+            return true;
+        }
         if !self.nav.drill_in() {
             return false;
         }
+        // Replacing a step drill with an asset lineage drill clears step_drill
+        // so Esc pops nav.breadcrumb() cleanly instead of stranding the node.
+        self.step_drill = None;
         self.cte_expanded = false;
         self.chain_contracted = false;
         if let Some(focus) = self.nav.cursor().cloned() {
@@ -457,6 +654,24 @@ impl ProtocolModel {
     fn drill_out(&mut self) -> bool {
         if self.show_sheet {
             self.show_sheet = false;
+            return true;
+        }
+        if let Some(step) = self.step_drill.take() {
+            let inside_step_scope = self.picked_step().map(String::as_str) == Some(step.as_str())
+                || self.selected().is_some_and(|id| {
+                    self.scope_graph
+                        .as_ref()
+                        .is_some_and(|g| g.nodes.contains_key(id))
+                });
+            self.scope_graph = self.nav.breadcrumb().last().map(|parent| {
+                let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, parent);
+                brightfield_protocol::graph::induced_subgraph(&self.graph_collapsed, &keep)
+            });
+            if inside_step_scope {
+                self.select_step(step);
+            }
+            self.request_frame();
+            self.recompute_layout();
             return true;
         }
         if !self.nav.drill_out() {
@@ -623,7 +838,12 @@ impl ProtocolModel {
     /// that does reach this method rather than promising that every window's `y`
     /// does.
     fn yank(&mut self, canvas_node: Option<&AssetId>) -> bool {
-        if let Some(id) = self.selected.clone().or_else(|| canvas_node.cloned()) {
+        let target = match self.pick.as_ref() {
+            Some(super::Pick::Step(_)) => return false,
+            Some(super::Pick::Asset(id)) => Some(id.clone()),
+            None => canvas_node.cloned(),
+        };
+        if let Some(id) = target {
             self.yank_request = Some(id.clone());
             self.yank_flash = Some(id);
             true

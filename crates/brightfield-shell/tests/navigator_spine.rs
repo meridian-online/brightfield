@@ -494,10 +494,6 @@ fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
             0,
             Some(StepMark::NotRun),
         ),
-        // The table's one view: a grid is a way of looking at any tabular
-        // node, and this is the tabular node here. It is no node of the
-        // graph, so it draws no mark.
-        (SpineRole::View, "grid", "", 1, None),
         // The dashboard is a node, not a view: it carries a mosaic spec of its
         // own, so it is listed at the asset depth after the table it reads.
         // Brightfield composed it when the file opened and no step of the
@@ -822,15 +818,23 @@ fn the_focused_nodes_row_is_marked_apart_from_the_cursor() {
         .filter(|row| row.on_canvas.is_some())
         .map(|row| row.label)
         .collect();
-    assert_eq!(focused, ["grid"], "the canvas opens on the table's grid");
+    assert_eq!(
+        focused,
+        ["california_housing_sample"],
+        "the canvas opens on the table's grid, marked on its asset row"
+    );
 
-    win.click_row("california_housing_sample");
+    win.click_row("./california_housing_sample.csv");
+    let file = win.row("./california_housing_sample.csv");
     let table = win.row("california_housing_sample");
-    let grid = win.row("grid");
-    assert!(table.washed, "the cursor moved to the table");
-    assert_eq!(table.on_canvas, None, "the cursor is not the focus");
-    assert!(!grid.washed);
-    assert_eq!(grid.on_canvas, Some(grid.rect), "the grid keeps the focus");
+    assert!(file.washed, "the cursor moved to the file");
+    assert_eq!(file.on_canvas, None, "the cursor is not the focus");
+    assert!(!table.washed);
+    assert_eq!(
+        table.on_canvas,
+        Some(table.rect),
+        "the table keeps the focus"
+    );
 }
 
 /// **Clicking a row's fold control unfolds its family**, and a second click
@@ -992,12 +996,12 @@ fn a_fresh_open_holds_the_dashboard_and_marks_the_row_that_says_so() {
         "a raw data file opens holding its table's grid"
     );
 
-    let grid = win.row("grid");
-    let bar = grid
+    let table = win.row("california_housing_sample");
+    let bar = table
         .on_canvas
-        .expect("the grid row carries the on-canvas bar");
+        .expect("the table asset row carries the on-canvas bar");
     assert!(
-        (bar.left() - grid.rect.left()).abs() < 0.01,
+        (bar.left() - table.rect.left()).abs() < 0.01,
         "the bar is at the row's leading edge"
     );
 
@@ -1214,20 +1218,20 @@ fn clicking_a_view_row_moves_the_canvas_and_the_bar_with_it() {
         .reduce(|a, b| a.union(b))
         .expect("the pane group drew");
 
-    win.click_row("grid");
+    win.click_row("california_housing_sample");
 
     assert_eq!(
         win.app.canvas_holds().view(),
         Some(NodeView::Grid),
-        "clicking the grid row puts the grid on the canvas"
+        "clicking the table row puts the grid on the canvas"
     );
     assert!(
         win.row("dashboard").on_canvas.is_none(),
         "the bar moved off the dashboard row"
     );
     assert!(
-        win.row("grid").on_canvas.is_some(),
-        "the bar moved onto the grid row"
+        win.row("california_housing_sample").on_canvas.is_some(),
+        "the bar moved onto the table asset row"
     );
 
     let panes = win.app.canvas_panes().panes.clone();
@@ -1323,7 +1327,7 @@ fn opening_a_second_file_over_a_grid_resets_the_latch_to_the_new_tables_dashboar
     let mut win = Live::open(housing_boot());
     win.settle();
     win.expand_spine();
-    win.click_row("grid");
+    win.click_row("california_housing_sample");
     let first_grid = the_grid(&win.app);
     assert_eq!(
         win.app.canvas_holds(),
@@ -1359,8 +1363,8 @@ fn opening_a_second_file_over_a_grid_resets_the_latch_to_the_new_tables_dashboar
         .collect();
     assert_eq!(
         bar_row,
-        vec!["grid".to_string()],
-        "the on-canvas bar does not sit on the new table's grid row: \
+        vec!["point_map_baseline".to_string()],
+        "the on-canvas bar does not sit on the new table's asset row: \
          {bar_row:?}"
     );
 }
@@ -1476,7 +1480,7 @@ fn the_spines_measurements_hold_at_both_windows() {
         win.show_dashboard();
         let rows = win.rows();
         assert!(
-            rows.len() >= 6,
+            rows.len() >= 5,
             "at {size:?} the rail drew {} rows",
             rows.len()
         );
@@ -1555,19 +1559,11 @@ fn the_spines_measurements_hold_at_both_windows() {
             );
         }
 
-        // A view hangs under its node by the gutter: no mark of its own, and
-        // its name in the same column as the node's.
-        let table = win.row("california_housing_sample");
-        for view in NodeView::ALL {
-            let row = win.row(view.label());
-            assert_eq!(row.mark, None, "the {} row drew a mark", view.label());
-            assert!(
-                (row.name_rect.left() - table.name_rect.left()).abs() < 0.01,
-                "at {size:?} the {} row's name starts {} past the node's",
-                view.label(),
-                row.name_rect.left() - table.name_rect.left()
-            );
-        }
+        // No redundant `SpineRole::View` sub-rows hang under tabular nodes.
+        assert!(
+            rows.iter().all(|row| row.role != SpineRole::View),
+            "at {size:?} the rail must not draw redundant view sub-rows"
+        );
 
         let dashboard = win.row("dashboard");
         assert_eq!(
@@ -1979,13 +1975,10 @@ fn clicking_the_graph_chip_puts_the_graph_on_the_canvas_and_a_second_click_bring
         win.rows().first().and_then(|row| row.on_canvas).is_some(),
         "the spine's head carries the on-canvas bar while the graph is on it"
     );
-    for view in NodeView::ALL {
-        assert!(
-            win.row(view.label()).on_canvas.is_none(),
-            "the {} row still carries the bar with the graph on the canvas",
-            view.label()
-        );
-    }
+    assert!(
+        win.row("california_housing_sample").on_canvas.is_none(),
+        "the table asset row still carries the bar with the graph on the canvas"
+    );
 
     let shapes = win.shapes();
     let painted = texts(&shapes);
@@ -2053,7 +2046,7 @@ fn the_graph_chip_comes_back_to_the_view_it_left_and_not_to_the_dashboard() {
     let mut win = Live::open(housing_boot());
     win.settle();
     win.expand_spine();
-    win.click_row("grid");
+    win.click_row("california_housing_sample");
     assert_eq!(win.app.canvas_holds().view(), Some(NodeView::Grid));
 
     win.click_chip();
@@ -2067,8 +2060,8 @@ fn the_graph_chip_comes_back_to_the_view_it_left_and_not_to_the_dashboard() {
          the grid"
     );
     assert!(
-        win.row("grid").on_canvas.is_some(),
-        "…and the bar is back on the grid row"
+        win.row("california_housing_sample").on_canvas.is_some(),
+        "…and the bar is back on the table asset row"
     );
 }
 
@@ -2152,8 +2145,8 @@ fn clicking_a_view_chip_on_the_graph_puts_that_view_on_the_canvas() {
         "the chip in the node's foot did not put the grid on the canvas"
     );
     assert!(
-        win.row("grid").on_canvas.is_some(),
-        "…and the bar did not follow it to the grid row"
+        win.row("california_housing_sample").on_canvas.is_some(),
+        "…and the bar did not follow it to the table asset row"
     );
     assert!(
         !win.chip().filled,
@@ -2287,8 +2280,8 @@ fn opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard()
          grid"
     );
     assert!(
-        win.row("grid").on_canvas.is_some(),
-        "…and the bar is not on the new table's grid row"
+        win.row("point_map_baseline").on_canvas.is_some(),
+        "…and the bar is not on the new table's asset row"
     );
 }
 
@@ -2521,7 +2514,7 @@ fn the_pane_header_reads_the_step_and_the_node() {
     );
     assert_painted_as_crumbs(&mut win, &crumbs);
 
-    win.click_row("grid");
+    win.click_row("california_housing_sample");
     assert_eq!(
         win.app.header_crumbs(),
         vec!["load".to_string(), "california_housing_sample".to_string()],
@@ -2840,18 +2833,14 @@ fn housing_with_a_second_table() -> Boot {
 }
 
 impl Live {
-    /// Click the `grid` row listed under the asset row labelled `node`.
+    /// Click the asset row labelled `node` to open its grid.
     fn click_grid_under(&mut self, node: &str) {
         let rows = self.rows();
-        let at = rows
+        let asset = rows
             .iter()
-            .position(|row| row.role == SpineRole::Asset && row.label == node)
+            .find(|row| row.role == SpineRole::Asset && row.label == node)
             .unwrap_or_else(|| panic!("the rail drew no asset row labelled {node:?}"));
-        let grid = rows
-            .get(at + 1)
-            .filter(|row| row.role == SpineRole::View && row.label == "grid")
-            .unwrap_or_else(|| panic!("no grid row stands under {node:?}"));
-        let centre = grid.rect.center();
+        let centre = asset.rect.center();
         self.run(vec![click_at(centre), Vec::new(), Vec::new()]);
     }
 }
@@ -2904,10 +2893,8 @@ fn each_table_carries_a_grid_row_and_its_click_lands_on_that_nodes_grid() {
             ),
             row(SpineRole::Step, "load", "sql \u{b7} not run", 0),
             row(SpineRole::Asset, "california_housing_sample", "table", 0),
-            row(SpineRole::View, "grid", "view", 1),
             row(SpineRole::Step, "by_age", "sql \u{b7} not run", 0),
             row(SpineRole::Asset, "rooms_by_age", "table", 0),
-            row(SpineRole::View, "grid", "view", 1),
             // After the table it reads, in the outline's topological order —
             // the one the rail, the canvas and the render proof share — which
             // puts the table's two consumers in the order that sorts them.

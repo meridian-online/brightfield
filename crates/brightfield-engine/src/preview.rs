@@ -82,7 +82,7 @@ pub const PREVIEW_FILE_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// The memory a preview's connection may use, with spilling shut off beside
 /// it so the limit refuses rather than writes to disk.
-const PREVIEW_MEMORY_LIMIT: &str = "2GB";
+pub(crate) const PREVIEW_MEMORY_LIMIT: &str = "2GB";
 
 /// The longest a preview read may take, load and steps together, before its
 /// connection is interrupted: 30 seconds.
@@ -337,6 +337,14 @@ pub enum PreviewRefusal {
     /// An extension was refused: invalid name, unvetted extension, manifest
     /// SHA-256 pin mismatch, or outside the managed edition's built-in set.
     ExtensionRefused(String),
+    /// The step reads or mutates an existing Protocol table in place without
+    /// first creating a fresh copy earlier in the script.
+    InPlaceMutation {
+        /// Name of the table mutated in place.
+        table: String,
+    },
+    /// A Protocol run currently holds or is acquiring the Protocol database.
+    RunInProgress,
 }
 
 impl std::fmt::Display for PreviewRefusal {
@@ -358,6 +366,10 @@ impl std::fmt::Display for PreviewRefusal {
                 names.join(", ")
             ),
             Self::ExtensionRefused(msg) => f.write_str(msg),
+            Self::InPlaceMutation { table } => {
+                write!(f, "This step modifies `{table}` in place; Run to preview.")
+            }
+            Self::RunInProgress => f.write_str("Run in progress."),
         }
     }
 }
@@ -566,7 +578,7 @@ fn count_rows(
 
 /// The profile of `table` on `conn`, the profile pass's failure read through
 /// `refused_in`.
-fn profile_of_table(
+pub(crate) fn profile_of_table(
     conn: &Connection,
     table: &str,
     refused_in: &dyn Fn(&str) -> PreviewRefusal,
@@ -691,13 +703,13 @@ struct ChainInput<'a> {
 
 /// Extensions verified and loaded pre-lock on a preview connection.
 #[derive(Debug, Default)]
-struct LoadedPreviewExtensions {
+pub(crate) struct LoadedPreviewExtensions {
     /// Every requested extension loaded pre-lock (lowercased).
-    all: BTreeSet<String>,
+    pub(crate) all: BTreeSet<String>,
     /// Subset loaded via `LOAD <ext> FROM query_farm;` (lowercased), so
     /// post-lock step SQL can strip `FROM query_farm` on those statements
     /// without re-reading the repository file on disk.
-    query_farm: BTreeSet<String>,
+    pub(crate) query_farm: BTreeSet<String>,
 }
 
 /// Loads extensions and `input.data`, shuts and locks the connection, makes
@@ -875,7 +887,7 @@ fn load_and_shut(
 
 /// Shut external access, automatic extension install/load, and lock
 /// configuration on `conn`.
-fn lock_preview_connection(
+pub(crate) fn lock_preview_connection(
     conn: &Connection,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<(), PreviewRefusal> {
@@ -1236,7 +1248,7 @@ fn classify_extension_name(
 
 /// Classify, verify, and load every extension requested in `extensions` on
 /// `conn` before any data file is read and before configuration is locked.
-fn load_preview_extensions(
+pub(crate) fn load_preview_extensions(
     conn: &Connection,
     extensions: PreviewExtensions<'_>,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
@@ -1380,7 +1392,7 @@ fn load_preview_extensions(
 /// Makes the step `name` as a table: `op` over `previous`, the table made just
 /// before it. A [`PreviewOp::ReadFile`] was loaded by [`load_and_shut`] and is
 /// left as it is.
-fn make_step(
+pub(crate) fn make_step(
     conn: &Connection,
     previous: &str,
     name: &str,
@@ -1477,31 +1489,34 @@ pub struct WarmPage {
 /// (`the_table_is_loaded_once_and_each_read_runs_only_the_draft` in
 /// `tests/warm_preview.rs`).
 pub struct WarmPreview {
-    conn: Connection,
-    root_table: String,
+    pub(crate) conn: Connection,
+    pub(crate) root_table: String,
     /// The tables the open made, case folded: the root and each step of the
     /// upstream chain. A draft may read them and may not be named for one.
-    made: Vec<String>,
-    bytes: u64,
+    pub(crate) made: Vec<String>,
+    pub(crate) bytes: u64,
     /// The table the last read made, dropped before the next.
-    drafted: Option<String>,
+    pub(crate) drafted: Option<String>,
     /// The last table the open made, which a chain read's first step reads,
     /// with the step that made it (`None` for the root table).
-    top: (String, Option<PreviewOp>),
+    pub(crate) top: (String, Option<PreviewOp>),
     /// The tables chain reads have made after the open and not dropped, in
     /// the order they were made: a later chain read that asks for one of
     /// them, made the same way over the same table, reads it as it is.
-    extras: Vec<Extra>,
+    pub(crate) extras: Vec<Extra>,
     /// The names of the steps each of the last [`KEPT_READS`] chain reads
     /// asked for, the newest last. A table none of them asked for is
     /// dropped.
-    asked: std::collections::VecDeque<Vec<String>>,
+    pub(crate) asked: std::collections::VecDeque<Vec<String>>,
     /// The DuckDB extensions verified and loaded before this connection was
     /// locked (lowercased).
-    loaded_extensions: BTreeSet<String>,
+    pub(crate) loaded_extensions: BTreeSet<String>,
     /// Subset of `loaded_extensions` loaded from `query_farm` (lowercased), so
     /// post-lock draft SQL can strip `FROM query_farm` on those statements.
-    loaded_query_farm: BTreeSet<String>,
+    pub(crate) loaded_query_farm: BTreeSet<String>,
+    /// Multi-step Protocol database preview state, populated by
+    /// `WarmPreview::open_from_protocol_db`.
+    pub(crate) protocol: Option<crate::step_preview::ProtocolPreviewState>,
 }
 
 /// How many of the last chain reads are looked at for the tables they asked
@@ -1514,7 +1529,7 @@ const KEPT_READS: usize = 4;
 /// A table a chain read made after the open: its name, the step that made it,
 /// and the table that step read.
 #[derive(Debug)]
-struct Extra {
+pub(crate) struct Extra {
     name: String,
     op: PreviewOp,
     previous: String,
@@ -1671,6 +1686,7 @@ impl WarmPreview {
             asked: std::collections::VecDeque::new(),
             loaded_extensions: loaded.all,
             loaded_query_farm: loaded.query_farm,
+            protocol: None,
         })
     }
 
@@ -2892,7 +2908,7 @@ pub fn preview_ddl_stoppable(params: DdlPreview<'_>) -> Result<Option<WarmPage>,
 
 /// Read the preview page, total row count, optional input row count, and
 /// per-column missing counts of `table` on `conn`.
-fn warm_page_of(
+pub(crate) fn warm_page_of(
     conn: &Connection,
     table: &str,
     on: Option<&str>,
@@ -3162,7 +3178,9 @@ fn ast_references_content(node: &serde_json::Value) -> bool {
 
 /// Non-internal tables and views currently present in `conn`'s active schema,
 /// lowercased for case-insensitive lookup.
-fn live_relations(conn: &Connection) -> Result<std::collections::BTreeSet<String>, duckdb::Error> {
+pub(crate) fn live_relations(
+    conn: &Connection,
+) -> Result<std::collections::BTreeSet<String>, duckdb::Error> {
     let mut stmt = conn.prepare(
         "SELECT table_name FROM duckdb_tables() \
          WHERE NOT internal AND schema_name = current_schema() \
@@ -3376,14 +3394,14 @@ const FIRED_BY_STOP: u8 = 2;
 /// read gives up, because an interrupt that lands between two statements
 /// stops neither. Dropping the watch tells the thread the read is over and
 /// waits for it to go.
-struct Watchdog {
+pub(crate) struct Watchdog {
     fired: Arc<AtomicU8>,
     done: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Watchdog {
-    fn start(conn: &Connection, deadline: Duration, stop: PreviewStop) -> Self {
+    pub(crate) fn start(conn: &Connection, deadline: Duration, stop: PreviewStop) -> Self {
         let handle = conn.interrupt_handle();
         let fired = Arc::new(AtomicU8::new(NOT_FIRED));
         let (done, over) = std::sync::mpsc::channel::<()>();
@@ -3423,7 +3441,7 @@ impl Watchdog {
 
     /// The refusal the watch's firing stands for, or `None` while it has not
     /// fired.
-    fn refusal(&self, deadline: Duration) -> Option<PreviewRefusal> {
+    pub(crate) fn refusal(&self, deadline: Duration) -> Option<PreviewRefusal> {
         match self.fired.load(Ordering::SeqCst) {
             FIRED_AT_DEADLINE => Some(PreviewRefusal::TookTooLong { deadline }),
             FIRED_BY_STOP => Some(PreviewRefusal::Superseded),
@@ -3465,7 +3483,7 @@ fn made_its_table(conn: &Connection, step: &str) -> Result<(), Option<duckdb::Er
 }
 
 /// `name` as a double-quoted identifier, an embedded quote doubled.
-fn quote(name: &str) -> String {
+pub(crate) fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
@@ -3484,7 +3502,7 @@ fn one_statement(count: Result<usize, String>) -> Result<(), PreviewRefusal> {
 /// DuckDB's message `msg` as a refusal: running out of memory is the file
 /// being too large to preview, and a statement refused for reaching outside
 /// the database says that external access is off, beside DuckDB's own words.
-fn refusal(msg: &str, bytes: u64) -> PreviewRefusal {
+pub(crate) fn refusal(msg: &str, bytes: u64) -> PreviewRefusal {
     if msg.contains("Out of Memory") {
         return PreviewRefusal::TooLarge { bytes };
     }

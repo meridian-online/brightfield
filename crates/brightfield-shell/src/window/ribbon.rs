@@ -202,6 +202,9 @@ impl MeridianApp {
                 let label = model.node_label(node).to_owned();
                 return Some((Context::Graph, label));
             }
+            CanvasHolds::Step { step } => {
+                return Some((Context::Step, step.clone()));
+            }
             CanvasHolds::View { .. } => Context::Grid,
             // A draft is a chart, named by the draft's own name.
             CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } | CanvasHolds::Chart => {

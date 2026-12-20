@@ -689,6 +689,7 @@ impl MeridianApp {
                         .is_some_and(|d| &d.table == table)
             }
             CanvasHolds::Graph => self.graph_reached_from.is_some() || model.table().is_none(),
+            CanvasHolds::Step { step } => model.knows_step(step),
             CanvasHolds::Chart | CanvasHolds::Report { .. } => true,
         }
     }

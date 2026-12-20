@@ -1133,6 +1133,9 @@ impl MeridianApp {
             return;
         }
         let events = ctx.input(|i| i.events.clone());
+        let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
+        let before_pick = self.protocol.doc.model.pick().cloned();
+        let before_step = self.protocol.doc.model.picked_step().cloned();
         let taken: Vec<bool> = events
             .iter()
             .map(|event| match event {
@@ -1141,11 +1144,31 @@ impl MeridianApp {
                     pressed: true,
                     modifiers,
                     ..
-                } => self.protocol.doc.model.feed_column_chord(*key, *modifiers),
+                } => self.protocol.doc.model.feed_column_chord_on(
+                    *key,
+                    *modifiers,
+                    canvas_node.as_ref(),
+                ),
                 _ => false,
             })
             .collect();
         if taken.contains(&true) {
+            // Focused-Spine `s` outside the Graph canvas opens `CanvasHolds::Step`.
+            if let Some(step) = self
+                .protocol
+                .doc
+                .model
+                .picked_step()
+                .cloned()
+                .filter(|s| before_step.as_ref() != Some(s))
+            {
+                if self.deselect_panel_tile_cleanly() {
+                    self.graph_reached_from = None;
+                    self.canvas_holds = super::CanvasHolds::Step { step };
+                } else {
+                    self.protocol.doc.model.restore_pick(before_pick);
+                }
+            }
             let mut at = 0;
             ctx.input_mut(|i| {
                 i.events.retain(|_| {

@@ -37,6 +37,7 @@ pub mod transition;
 pub mod vello_renderer;
 
 // Re-exports for downstream consumers.
+pub use asset_scene::GraphMarks;
 pub use canvas_host::{CanvasHost, ChartSurface, OverlayPainter};
 pub use channel::ChannelMap;
 pub use frame_ink::FrameInk;

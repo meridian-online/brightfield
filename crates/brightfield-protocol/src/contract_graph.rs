@@ -308,8 +308,15 @@ fn seam_kind(step: &Step) -> SeamKind {
                 .and_then(|b| b.model_path.clone())
                 .unwrap_or_else(|| step.name.clone()),
         },
+        StepKind::Measure => SeamKind::Measure {
+            model: step
+                .sql
+                .as_ref()
+                .and_then(|b| b.model_path.clone())
+                .unwrap_or_else(|| step.name.clone()),
+        },
         StepKind::Command => SeamKind::Command,
-        StepKind::Hook | StepKind::Measure | StepKind::Unknown => SeamKind::Opaque,
+        StepKind::Hook | StepKind::Unknown => SeamKind::Opaque,
     }
 }
 
@@ -713,6 +720,7 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         nodes,
         seams,
         edges,
+        first_producers: BTreeMap::new(),
     };
 
     let run = RunView {
