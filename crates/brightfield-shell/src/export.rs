@@ -463,9 +463,6 @@ fn make_parent(path: &Path) -> Result<(), Vec<String>> {
 /// the charts a report names: arc's check of that one file first, then the
 /// tables it reads, with a dashboard's `chart:` entries read from `charts/`.
 fn compose_chart(dir: &Path, file: &Path) -> Result<crate::pipeline::Composed, Vec<String>> {
-    if !dir.join(MANIFEST_FILENAME).is_file() {
-        return Err(vec![OpenProblem::NotAProtocol(dir.to_path_buf()).message()]);
-    }
     let db = arc::spec::protocol_db_path(dir).map_err(|e| vec![e.to_string()])?;
     if !db.is_file() {
         return Err(vec![OpenProblem::NotRun {
@@ -496,6 +493,9 @@ fn export_png(
     scale: f32,
 ) -> Result<Vec<PathBuf>, Vec<String>> {
     let dir = protocol_dir(dir);
+    if !dir.join(MANIFEST_FILENAME).is_file() {
+        return Err(vec![OpenProblem::NotAProtocol(dir).message()]);
+    }
     let file = resolve_picture(&dir, panel).map_err(|m| vec![m])?;
     let composed = if file.starts_with(PANELS_DIR) {
         let (mut panels, index, _) = open_tile(&dir, &panel_stem(&file))?;

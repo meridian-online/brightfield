@@ -352,6 +352,15 @@ fn png_of_an_unknown_name_lists_charts_and_panels() {
 }
 
 #[test]
+fn png_of_a_folder_that_is_not_a_protocol_says_so() {
+    let tmp = tempfile::tempdir().expect("a temp directory");
+    let out = export(&["export-png", path_arg(tmp.path()), LINE]);
+    assert_eq!(code(&out), 1);
+    let err = stderr(&out);
+    assert!(err.contains("is not a Protocol"), "{err}");
+}
+
+#[test]
 fn data_of_a_panel() {
     let ran = ran_fixture("co2-per-capita");
     let out = export(&["export-data", path_arg(&ran.dir), CHANGE]);
