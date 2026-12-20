@@ -151,15 +151,22 @@ impl PendingSpineStep {
     /// Hover tooltip naming the pending move and the Save shortcut.
     #[must_use]
     pub fn tooltip(&self) -> String {
-        match self.kind {
-            PendingStepKind::ChartTweak => {
-                format!("Pending: {} \u{b7} Press \u{2318}S to save", self.summary)
-            }
-            _ => format!(
-                "Pending: {} \u{b7} Press \u{2318}S to save step",
-                self.summary
-            ),
-        }
+        pending_tooltip(
+            &self.summary,
+            !matches!(self.kind, PendingStepKind::ChartTweak),
+        )
+    }
+}
+
+/// What a pending row says on hover: `summary`, and the key the registry binds to Save as this
+/// host draws it, which saves the step when `step` and the chart's change otherwise. With no key
+/// bound to Save it names the command alone.
+#[must_use]
+pub fn pending_tooltip(summary: &str, step: bool) -> String {
+    let what = if step { " step" } else { "" };
+    match crate::inspector::command_key("save-protocol") {
+        Some(key) => format!("Pending: {summary} \u{b7} Press {key} to save{what}"),
+        None => format!("Pending: {summary} \u{b7} Choose Save to save{what}"),
     }
 }
 
@@ -931,7 +938,10 @@ mod tests {
         assert_eq!(filter.summary, "filter iata = '\\N'");
         assert_eq!(
             filter.tooltip(),
-            "Pending: filter iata = '\\N' \u{b7} Press \u{2318}S to save step"
+            format!(
+                "Pending: filter iata = '\\N' \u{b7} Press {} to save step",
+                crate::inspector::key_label("cmd-s")
+            )
         );
 
         let sort = PendingSpineStep::from_grid_view(None, Some("altitude DESC"), "airports")

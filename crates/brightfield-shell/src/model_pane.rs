@@ -710,7 +710,7 @@ impl ModelPane {
         // could not be written answers the write's own error.
         match self.read_file_draft() {
             Err(e) if self.draft_refused => Err(format!(
-                "The file has an edit that doesn't read — fix or discard it first. {}",
+                "The file has an edit that cannot be read. Fix or discard it first. {}",
                 e.lines().next().unwrap_or_default()
             )),
             read => read,
@@ -1121,7 +1121,9 @@ impl ModelPane {
                             brightfield_keys::Condition::TwoModelTables,
                         ),
                     )
-                    .unwrap_or_else(|| "Add join needs at least two tables.".to_string());
+                    .unwrap_or_else(|| {
+                        "Add join needs at least two loaded tables in the model.".to_string()
+                    });
                     return Dispatched::Failed(sentence);
                 }
                 let start = from
@@ -1811,7 +1813,9 @@ impl ModelPane {
                     "add-join",
                     brightfield_keys::Need::Condition(brightfield_keys::Condition::TwoModelTables),
                 )
-                .unwrap_or_else(|| "Add join needs at least two tables.".to_string());
+                .unwrap_or_else(|| {
+                    "Add join needs at least two loaded tables in the model.".to_string()
+                });
                 let btn = egui::Button::new(
                     egui::RichText::new("+ Add join").color(chrome::colour(sem.text.disabled)),
                 )
@@ -2494,7 +2498,10 @@ impl ModelPane {
                                     brightfield_keys::Condition::TwoModelTables,
                                 ),
                             )
-                            .unwrap_or_else(|| "Add join needs at least two tables.".to_string());
+                            .unwrap_or_else(|| {
+                                "Add join needs at least two loaded tables in the model."
+                                    .to_string()
+                            });
                             let btn =
                                 egui::Button::new(egui::RichText::new("+ Join").color(dimmed))
                                     .small()
@@ -3183,7 +3190,9 @@ mod tests {
         pane.focus.selected = None;
         assert_eq!(
             pane.reshape_action("add-join"),
-            Some(Err("Add join needs at least two tables.".into()))
+            Some(Err(
+                "Add join needs at least two loaded tables in the model.".into()
+            ))
         );
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -550,7 +550,7 @@ impl PickerDelegate for CommandPalette {
         // A row missing an input is drawn greyed, with its sentence in place of
         // its help; a reserved row still reads by its detail.
         row = match (c.reserved_reason, &c.missing) {
-            (Some(reason), _) => row.detail(format!("{detail} — {}", reason.reason())),
+            (Some(reason), _) => row.detail(format!("{detail}. {}.", reason.reason())),
             (None, Some(sentence)) => row.detail(detail).unavailable(sentence.as_str()),
             (None, None) => row.detail(detail),
         };
@@ -587,8 +587,8 @@ impl PickerDelegate for CommandPalette {
                 .reserved_reason
                 .map_or("reserved", brightfield_keys::ReservedReason::reason);
             self.hint = Some(PickerHint::Error(format!(
-                "{} is not available yet — {reason}",
-                c.longname
+                "{} is not available yet. {reason}.",
+                c.title.as_deref().unwrap_or(c.longname)
             )));
             return PickerOutcome::KeepOpen;
         }
@@ -693,7 +693,7 @@ impl PickerDelegate for HelpSheet {
         let line = &self.lines[self.matches[index]];
         let mut row = PickerRow::new(line.row.longname);
         row = match line.row.reserved_reason {
-            Some(reason) => row.detail(format!("{} — {}", line.row.help, reason.reason())),
+            Some(reason) => row.detail(format!("{}. {}.", line.row.help, reason.reason())),
             None => row.detail(line.row.help),
         };
         if let Some(key) = line.row.keys.first() {
@@ -1769,7 +1769,7 @@ mod tests {
             row.detail
                 .as_deref()
                 .unwrap_or("")
-                .contains("workspace shell"),
+                .contains("Requires an open workspace"),
             "the reserved flag names its bucket: {:?}",
             row.detail
         );
@@ -1847,7 +1847,7 @@ mod tests {
                 greyed
                     .missing
                     .as_deref()
-                    .is_some_and(|sentence| sentence.contains("needs a Protocol to ")),
+                    .is_some_and(|sentence| sentence.contains("needs a Protocol")),
                 "{verb} says {:?}",
                 greyed.missing
             );
@@ -1882,7 +1882,7 @@ mod tests {
         let i = (0..p.match_count())
             .find(|&i| p.candidate(i).unwrap().longname == "zoom-in")
             .expect("zoom-in is listed with its input missing");
-        let sentence = "Zoom in needs a chart on the canvas.";
+        let sentence = "Zoom in needs a chart. Open a chart first.";
         assert_eq!(p.row(i).unavailable.as_deref(), Some(sentence));
         assert!(
             p.row(i)

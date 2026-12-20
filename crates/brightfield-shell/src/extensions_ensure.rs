@@ -463,7 +463,7 @@ impl ExtensionEnsureCoordinator {
             return Err(EnsureError::Refused {
                 code: Some("edition_restricted".to_string()),
                 message: format!(
-                    "This edition can't install the DuckDB extension {names}: it runs only the \
+                    "This edition cannot install the DuckDB extension {names}: it runs only the \
                      DuckDB extensions built into it."
                 ),
             });

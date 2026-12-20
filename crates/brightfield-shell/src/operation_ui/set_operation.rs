@@ -66,7 +66,7 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
         .ok_or_else(|| format!("{} needs a table in front.", super::title("set-operation")))?;
     let (other, theirs) = b.taken.first().ok_or_else(|| {
         format!(
-            "{} needs a second table, picked in the spine.",
+            "{} needs a second table, picked in the sidebar.",
             super::title("set-operation")
         )
     })?;

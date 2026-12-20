@@ -638,7 +638,7 @@ fn draw_inspect_detail(
             );
         }
         let policy = match pack.policy {
-            PackPolicy::Rolling => "Rolling (uses latest installed)",
+            PackPolicy::Rolling => "Latest (uses the newest installed version)",
             PackPolicy::Pinned => "Pinned (set in the Protocol file)",
         };
         ui.label(
@@ -683,7 +683,7 @@ fn draw_inspect_detail(
         let busy = sheet.busy_action.is_some();
         for rev in &pack.installed_revisions {
             let via = match rev.installed_via {
-                InstalledVia::Rolling => "rolling",
+                InstalledVia::Rolling => "latest",
                 InstalledVia::Pinned => "pinned",
             };
             let inspect_rev =

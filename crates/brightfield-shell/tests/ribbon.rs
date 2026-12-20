@@ -630,7 +630,10 @@ fn every_model_key_with_nothing_picked_says_its_sentence() {
     }
     win.settle();
     let sentence = missing(&win, "add-join");
-    assert_eq!(sentence, "Add join needs at least two tables.");
+    assert_eq!(
+        sentence,
+        "Add join needs at least two loaded tables in the model."
+    );
     scenes::hold_keys(&mut win, BindingContext::Workspace, "add-join");
     win.press("shift-a");
     assert!(

@@ -150,7 +150,7 @@ impl SharePlan {
     #[must_use]
     pub fn blocker(&self) -> Option<String> {
         if let Some(entry) = self.sources.iter().find(|s| s.fate == Fate::TooLarge) {
-            return Some(format!("{} can't travel.", entry.label));
+            return Some(format!("{} cannot travel.", entry.label));
         }
         if let Some(dotenv) = self.credentials.iter().find_map(|c| match c {
             Credential::Refused(path) => Some(path),
@@ -622,7 +622,7 @@ pub fn bring_in(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
         }
         let (bytes, dir_escapes) = measure_local_path(&resolved, &canonical_dir);
         let Some(bytes) = bytes else {
-            return Err(format!("{} can't be found.", file.display()));
+            return Err(format!("{} cannot be found.", file.display()));
         };
         if bytes > SEED_LIMIT {
             let label = format_local_label(
@@ -631,7 +631,7 @@ pub fn bring_in(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
                 false,
                 &file.display().to_string(),
             );
-            return Err(format!("{label} can't travel."));
+            return Err(format!("{label} cannot travel."));
         }
         if let Some(existing_rel) = replacements.get(&resolved) {
             let dest = canonical_dir.join(existing_rel);
@@ -2650,7 +2650,7 @@ fn classify_source(
         if !inside {
             builder.push_refused(format!("{label} is outside the Protocol's folder."));
         } else {
-            builder.push_refused(format!("{label} can't be found."));
+            builder.push_refused(format!("{label} cannot be found."));
         }
         return;
     };
@@ -4226,7 +4226,7 @@ mod tests {
         assert_eq!(result.sources[0].fate, Fate::TooLarge);
         assert_eq!(
             result.blocker(),
-            Some("ledger.parquet can't travel.".to_string())
+            Some("ledger.parquet cannot travel.".to_string())
         );
     }
 
@@ -4482,7 +4482,7 @@ mod tests {
         assert_eq!(result.sources[1].fate, Fate::TooLarge);
         assert_eq!(
             result.blocker(),
-            Some("data/part_b.parquet can't travel.".to_string())
+            Some("data/part_b.parquet cannot travel.".to_string())
         );
 
         let missing_dir = temp.path().join("missing_proto");
@@ -4499,7 +4499,7 @@ mod tests {
         assert!(missing.sources.is_empty());
         assert_eq!(
             missing.blocker(),
-            Some("data/absent.csv can't be found.".to_string())
+            Some("data/absent.csv cannot be found.".to_string())
         );
     }
 
@@ -4565,7 +4565,7 @@ mod tests {
         let ro_plan = plan(&ro_dir).expect("plan succeeds");
         assert_eq!(
             ro_plan.blocker(),
-            Some("data/missing.duckdb can't be found.".to_string())
+            Some("data/missing.duckdb cannot be found.".to_string())
         );
     }
 
@@ -4736,7 +4736,7 @@ mod tests {
         let read_plan = plan(&read_dir).expect("plan succeeds");
         assert_eq!(
             read_plan.blocker(),
-            Some("data/seed.duckdb can't travel.".to_string())
+            Some("data/seed.duckdb cannot travel.".to_string())
         );
     }
 
@@ -4784,7 +4784,7 @@ mod tests {
         let big_plan = plan(&big_dir).expect("plan succeeds");
         assert_eq!(
             big_plan.blocker(),
-            Some("metadata.ducklake.files can't travel.".to_string())
+            Some("metadata.ducklake.files cannot travel.".to_string())
         );
     }
 
@@ -4826,7 +4826,7 @@ mod tests {
         let result = plan(&dir).expect("plan succeeds");
         assert_eq!(
             result.blocker(),
-            Some("data/big.parquet can't travel.".to_string())
+            Some("data/big.parquet cannot travel.".to_string())
         );
     }
 
@@ -4855,7 +4855,7 @@ mod tests {
         let result = plan(&dir).expect("plan succeeds");
         assert_eq!(
             result.blocker(),
-            Some("data/seed.parquet can't travel.".to_string())
+            Some("data/seed.parquet cannot travel.".to_string())
         );
 
         // Top-level glob `data/*.parquet` also sees the sibling seed file (not a `y=.../` partition).
@@ -4879,7 +4879,7 @@ mod tests {
         let glob_result = plan(&glob_dir).expect("plan succeeds");
         assert_eq!(
             glob_result.blocker(),
-            Some("data/seed.parquet can't travel.".to_string())
+            Some("data/seed.parquet cannot travel.".to_string())
         );
     }
 
@@ -4941,7 +4941,7 @@ mod tests {
         let extract_plan = plan(&extract_dir).expect("plan succeeds");
         assert_eq!(
             extract_plan.blocker(),
-            Some("data/seed.parquet can't travel.".to_string())
+            Some("data/seed.parquet cannot travel.".to_string())
         );
 
         // `EXPORT DATABASE src TO 'build/dump'` followed by `IMPORT DATABASE 'build/dump'`.
@@ -5005,7 +5005,7 @@ mod tests {
         let embed_plan = plan(&embed_dir).expect("plan succeeds");
         assert_eq!(
             embed_plan.blocker(),
-            Some("subtoken.duckdb_extension can't travel.".to_string())
+            Some("subtoken.duckdb_extension cannot travel.".to_string())
         );
 
         // `COPY ... TO 'build/out' (FILE_SIZE_BYTES '50MB')` read back as a glob does not block.

@@ -922,7 +922,7 @@ fn going_back_is_refused_while_the_open_tile_has_unsaved_edits() {
             .any(|n| n.title == "Could not keep unsaved edits in Versions"),
         "expected Versions refusal banner"
     );
-    assert!(win.drew("All panels"), "the way back is still drawn");
+    assert!(win.drew("\u{2190} Gallery"), "the way back is still drawn");
 
     // Once a Versions store is configured, going back succeeds without blocking
     // and records an unsaved entry for the panel file.
@@ -1127,7 +1127,7 @@ fn the_all_panels_control_goes_back_to_the_tiles() {
     let ran = ran_fixture(CO2);
     let mut win = Window::over(open(&ran.dir));
     win.open_bar_tile();
-    let control = win.text_at("\u{2190} All panels");
+    let control = win.text_at("\u{2190} Gallery");
     win.click(control.center());
     assert_eq!(win.selected(), None);
     assert_eq!(win.app.panel_tiles().unwrap().drawn().len(), 2);
@@ -1254,7 +1254,7 @@ fn every_way_back_is_refused_over_an_unsaved_edit() {
         Some(at),
         "the crumb went back over the edit"
     );
-    let control = win.text_at("\u{2190} All panels");
+    let control = win.text_at("\u{2190} Gallery");
     win.click(control.center());
     assert_eq!(
         win.selected(),

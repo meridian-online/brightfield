@@ -326,7 +326,7 @@ fn refused_fold_explains() {
     };
     assert_eq!(
         why,
-        "promo_codes can't fold into customers: no relationship joins them"
+        "promo_codes cannot fold into customers: no relationship joins them"
     );
     assert_eq!(pane.model, before, "the model is unchanged");
     assert_eq!(pane.file_text(), text, "the file is unchanged");

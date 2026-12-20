@@ -437,12 +437,11 @@ fn a_chart_start_greys_save_and_run_with_their_sentences() {
     for (verb, sentence) in [
         (
             "save-spec",
-            "Save the spec needs a Protocol to save: open a data file or a folder, or open a panel \
-             from its tile.",
+            "Save the spec needs a Protocol to save. Open a data file or a folder, or open a chart from the Protocol gallery.",
         ),
         (
             "run-protocol",
-            "Run needs a Protocol to act on: open one, or open a data file or a folder.",
+            "Run needs a Protocol. Open one, or open a data file or a folder.",
         ),
     ] {
         assert!(
@@ -496,7 +495,7 @@ fn confirming_a_greyed_row_says_its_sentence_and_runs_nothing() {
     assert!(
         win.app.open_palette_missing().iter().any(|(v, s)| {
             *v == "run-protocol"
-                && s == "Run needs a Protocol to act on: open one, or open a data file or a folder."
+                && s == "Run needs a Protocol. Open one, or open a data file or a folder."
         }),
         "the greyed Run lost its sentence: {:?}",
         win.app.open_palette_missing()
@@ -519,7 +518,7 @@ fn a_greyed_row_is_drawn_disabled_and_says_its_sentence() {
     win.type_text("run-protocol");
     win.settle();
 
-    let sentence = "Run needs a Protocol to act on: open one, or open a data file or a folder.";
+    let sentence = "Run needs a Protocol. Open one, or open a data file or a folder.";
     let described: Vec<_> = win
         .accesskit
         .iter()

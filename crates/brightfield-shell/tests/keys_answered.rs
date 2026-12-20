@@ -133,6 +133,6 @@ fn cmd_alt_n_is_new_chart_and_answers() {
     assert!(door.answered.is_empty(), "a refused key is not answered");
     assert_eq!(
         door.app.menu_said(),
-        Some("New chart needs a table or view in focus.")
+        Some("New chart needs a table or view. Select one in the sidebar first.")
     );
 }

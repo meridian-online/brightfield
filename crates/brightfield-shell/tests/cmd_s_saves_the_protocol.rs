@@ -458,8 +458,8 @@ fn cmd_s_with_nothing_to_save_says_what_stands() {
     };
     assert_eq!(
         preview,
-        "Nothing to save: the where in the grid's foot row is a preview. Enter keeps it, and \
-         Save then records it as a step."
+        "Nothing to save: the filter under the grid is a preview. Press Enter to keep it, then \
+         Save to record it as a step."
     );
 }
 

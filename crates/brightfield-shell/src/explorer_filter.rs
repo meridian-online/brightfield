@@ -39,7 +39,7 @@ pub const CLEAR_COLUMN_FILTER: &str = "Clear this column's filter";
 
 /// What `Keep as filter` says on hover while the grid's `where` is a recorded
 /// step and so takes no more.
-pub const WHERE_ALREADY_RECORDED: &str = "The grid's where is already recorded as a step";
+pub const WHERE_ALREADY_RECORDED: &str = "This filter is already saved as a step";
 
 /// What `Keep as filter` says on hover over a selection it cannot keep.
 pub const SELECTION_NOT_KEPT: &str = "This selection cannot be kept as a filter";

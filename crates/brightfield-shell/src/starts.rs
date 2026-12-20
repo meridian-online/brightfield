@@ -754,8 +754,8 @@ pub const STARTS: &[Start] = &[
     Start {
         id: CROSSWALK_CHART,
         label: "Open the EDGAR ↔ GLEIF crosswalk chart (over the network)",
-        summary: "The whole published crosswalk, binned and grouped in-engine \
-                  — read live over https.",
+        summary: "The whole published crosswalk, binned and grouped in-engine, \
+                  read live over https.",
         fills: crate::app::CHART,
         thumbnail: include_bytes!("../assets/starts/edgar-gleif-crosswalk-chart.png"),
         thumbnail_dark: include_bytes!("../assets/starts/edgar-gleif-crosswalk-chart-dark.png"),

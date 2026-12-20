@@ -525,6 +525,33 @@ fn the_menu_quit_banner_says_quit_will_not_ask() {
         .notifications()
         .iter()
         .any(|n| n.title == MENU_QUIT_UNROUTED_TITLE));
+    // The shortcut skips the question as the menu item does, so the banner names it, with the
+    // key the registry binds to Quit as this host draws it, and Save's the same way.
+    let key_of = |longname: &str| {
+        brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == longname)
+            .and_then(brightfield_keys::VerbEntry::primary_key)
+            .map(|keys| brightfield_keys::keys_label(keys, brightfield_keys::KeyPlatform::host()))
+            .unwrap_or_else(|| panic!("the registry binds a key to {longname}"))
+    };
+    let body = app
+        .notifications()
+        .iter()
+        .find(|n| n.title == MENU_QUIT_UNROUTED_TITLE)
+        .and_then(|n| n.body.clone())
+        .expect("the banner has a body");
+    assert_eq!(
+        body,
+        format!(
+            "Quit from the menu or with {} may close Brightfield without asking about unsaved \
+             work. Save ({}) before you quit.",
+            key_of("quit"),
+            key_of("save-protocol")
+        )
+    );
+    #[cfg(target_os = "macos")]
+    assert!(body.contains("with \u{2318}Q may"), "{body}");
     app.say_menu_quit_unrouted(false);
     frame(&mut app, &ctx, egui::RawInput::default());
     assert!(!shown(&app), "routed late, it comes down");

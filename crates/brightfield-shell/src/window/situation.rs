@@ -33,7 +33,8 @@ pub const RETYPE_NEEDS_A_TABLE: &str =
 
 /// What an operation over a Protocol held for an operator this Brightfield does not know needs.
 const NEEDS_NEWER_BRIGHTFIELD: &str =
-    "{command} needs a newer Brightfield, one that knows every operator this Protocol uses.";
+    "{command} needs a newer version of Brightfield, one that knows every operator this Protocol \
+     uses.";
 
 /// Whether `dir` is an existing writable Protocol folder on disk: verifies
 /// `dir` is a directory whose permissions are not read-only (since arc writes
@@ -397,9 +398,9 @@ impl MeridianApp {
             instead.push((
                 brightfield_keys::Need::Condition(Condition::UnsavedWork),
                 format!(
-                    "Nothing to save: the {} in the grid's foot row is a preview. Enter keeps \
-                     it, and Save then records it as a step.",
-                    field.word()
+                    "Nothing to save: the {} under the grid is a preview. Press Enter to keep \
+                     it, then Save to record it as a step.",
+                    field.noun()
                 ),
             ));
         }

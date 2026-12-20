@@ -853,7 +853,7 @@ fn built_in_mode_refuses_non_built_in_and_loads_built_in_without_file_pin() {
                 assert_eq!(
                     err,
                     PreviewRefusal::ExtensionRefused(format!(
-                        "This edition can't load the DuckDB extension {ext}: it runs only the \
+                        "This edition cannot load the DuckDB extension {ext}: it runs only the \
                          DuckDB extensions built into it."
                     ))
                 );

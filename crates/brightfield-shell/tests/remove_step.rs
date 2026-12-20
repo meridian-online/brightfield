@@ -389,10 +389,7 @@ impl Window {
             .filter(|r| !missing.iter().any(|(greyed, _)| greyed == r))
             .collect();
         if let Some((_, sentence)) = missing.iter().find(|(greyed, _)| *greyed == "remove-step") {
-            assert_eq!(
-                sentence,
-                "Remove step needs a step selected on the spine that can be removed."
-            );
+            assert_eq!(sentence, "Select a removable step in the sidebar first.");
         }
         self.key(egui::Key::Escape, egui::Modifiers::NONE);
         assert_eq!(

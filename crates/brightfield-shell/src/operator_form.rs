@@ -30,13 +30,25 @@ use crate::typed_sql::{OperatorStep, TypedAsset};
 /// behind *"Optional settings (N)"*.
 pub const OPTIONAL_VISIBLE_LIMIT: usize = 4;
 
-/// Calm notice shown while creating a new operator step.
-pub const CREATE_NOTICE: &str =
-    "No live preview. Keep with Enter, Save (\u{2318}S), then click Run to execute.";
+/// Calm notice shown while creating a new operator step, naming Save with the key the registry
+/// binds to it on this host.
+#[must_use]
+pub fn create_notice() -> String {
+    format!(
+        "No live preview. Keep with Enter, {}, then click Run to execute.",
+        crate::inspector::save_words()
+    )
+}
 
-/// Calm notice shown while editing an existing saved operator step in place.
-pub const EDIT_NOTICE: &str =
-    "Editing saved step. Save changes (\u{2318}S) to write, then click Run to re-execute.";
+/// Calm notice shown while editing an existing saved operator step in place, naming Save with
+/// the key the registry binds to it on this host.
+#[must_use]
+pub fn edit_notice() -> String {
+    format!(
+        "Editing saved step. {} to write your changes, then click Run to re-execute.",
+        crate::inspector::save_words()
+    )
+}
 
 /// Maximum height of a bounded YAML textarea scroll box inside the form.
 const YAML_AREA_MAX_HEIGHT: f32 = 160.0;
@@ -1201,8 +1213,8 @@ pub fn draw_operator_form(
         );
     });
     let notice = match making.mode {
-        OperatorFormMode::Create => CREATE_NOTICE,
-        OperatorFormMode::Edit => EDIT_NOTICE,
+        OperatorFormMode::Create => create_notice(),
+        OperatorFormMode::Edit => edit_notice(),
     };
     ui.label(
         egui::RichText::new(notice)
@@ -1420,8 +1432,13 @@ pub fn draw_operator_form(
     });
 
     let keys_hint = match making.mode {
-        OperatorFormMode::Create => "\u{21b5} / \u{2318}\u{21b5} keep \u{b7} Esc cancel",
-        OperatorFormMode::Edit => "\u{2318}S save \u{b7} Esc cancel",
+        OperatorFormMode::Create => {
+            "\u{21b5} / \u{2318}\u{21b5} keep \u{b7} Esc cancel".to_string()
+        }
+        OperatorFormMode::Edit => match crate::inspector::command_key("save-protocol") {
+            Some(key) => format!("{key} save \u{b7} Esc cancel"),
+            None => "Esc cancel".to_string(),
+        },
     };
     ui.label(
         egui::RichText::new(keys_hint)

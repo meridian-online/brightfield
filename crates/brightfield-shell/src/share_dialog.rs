@@ -173,8 +173,8 @@ pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> Share
                 Fate::TooLarge => {
                     let size = source.bytes.map(human_bytes);
                     let line = size.map_or_else(
-                        || "over 10 MB \u{00b7} can't travel".to_string(),
-                        |s| format!("{s} \u{00b7} over 10 MB, can't travel"),
+                        || "over 10 MB \u{00b7} cannot travel".to_string(),
+                        |s| format!("{s} \u{00b7} over 10 MB, cannot travel"),
                     );
                     (line, warning_ink)
                 }
@@ -197,7 +197,7 @@ pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> Share
                     list_entry_row(
                         ui,
                         path,
-                        "outside the folder, can't travel",
+                        "outside the folder, cannot travel",
                         primary_ink,
                         warning_ink,
                     );
@@ -436,7 +436,7 @@ mod tests {
         let blocked_plan = plan(blocked_dir.path()).expect("blocked plan");
         assert_eq!(
             save_unavailable_reason(&blocked_plan, RunState::NeverRun, false).as_deref(),
-            Some("huge.csv can't travel.")
+            Some("huge.csv cannot travel.")
         );
     }
 }

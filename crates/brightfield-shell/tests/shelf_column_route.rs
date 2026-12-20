@@ -723,7 +723,7 @@ fn the_protocol_palette_greys_the_put_rows_over_the_graph_with_their_sentence() 
             rows.iter().any(|r| r == verb),
             "the Protocol palette does not list {verb}: {rows:?}"
         );
-        let sentence = format!("{label} needs a chart on the canvas.");
+        let sentence = format!("{label} needs a chart. Open a chart first.");
         assert!(
             missing.iter().any(|(v, s)| v == verb && *s == sentence),
             "the Protocol palette lists {verb} live over the graph, where it puts nothing, \
@@ -765,7 +765,8 @@ fn a_kept_column_is_a_condition() {
     assert_eq!(
         win.app.availability_of("undo"),
         Some(Availability::Missing(
-            "Undo needs a column kept from the shelf since the last Save.".to_owned()
+            "Nothing to undo: no column has been changed in the chart shelf since the last save."
+                .to_owned()
         ))
     );
 
@@ -821,7 +822,8 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
         missing
             .iter()
             .any(|(greyed, sentence)| *greyed == "organise-joins"
-                && sentence == "Organising joins needs a Protocol of two sources or more."),
+                && sentence
+                    == "Organise joins needs two or more sources. Add another source first."),
         "organise-joins is live over one source: {missing:?}"
     );
     assert!(

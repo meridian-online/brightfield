@@ -1269,7 +1269,7 @@ fn label_because_paired(
                 .find(|o| o.column == profile.name)
                 .map_or_else(
                     || "no tile".to_string(),
-                    |o| format!("no tile — {}", o.because),
+                    |o| format!("no tile: {}", o.because),
                 ),
             None,
         ),
@@ -1329,7 +1329,7 @@ pub fn facts_of_column(profile: &ColumnProfile) -> ColumnFacts {
         leaf,
         storage: profile.type_name.clone(),
         tile: None,
-        because: "no tile — the dashboard draws the table the file opened as".to_string(),
+        because: "no tile: the dashboard draws the table the file opened as".to_string(),
         paired: None,
         coordinate: false,
         rows: profile.non_null.saturating_add(profile.nulls),

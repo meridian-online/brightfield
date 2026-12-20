@@ -65,7 +65,9 @@ mod tests {
         assert_eq!(verb.label, "New chart");
         assert_eq!(
             crate::availability(verb, &crate::Situation::default()),
-            crate::Availability::Missing("New chart needs a table or view in focus.".to_string())
+            crate::Availability::Missing(
+                "New chart needs a table or view. Select one in the sidebar first.".to_string()
+            )
         );
     }
 
@@ -79,7 +81,9 @@ mod tests {
         };
         assert_eq!(
             crate::availability(relate, &one),
-            crate::Availability::Missing("Relate needs two sources.".to_string())
+            crate::Availability::Missing(
+                "Relate needs two sources. Add another source first.".to_string()
+            )
         );
         let two = crate::Situation {
             sources: 2,

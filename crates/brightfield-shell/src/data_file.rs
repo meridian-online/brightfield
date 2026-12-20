@@ -425,7 +425,7 @@ pub fn accept(chosen: &str) -> Result<PathBuf, String> {
     if let Some(found) = chosen.chars().find(|c| PATTERN_CHARACTERS.contains(c)) {
         return Err(format!(
             "{chosen}: Brightfield cannot open this path, because `{found}` is \
-             pattern syntax to the reader underneath — it would match the name \
+             pattern syntax to the reader underneath: it would match the name \
              rather than read it, and could open a different file. Rename the \
              file without it, or move it to a folder whose name has none."
         ));
@@ -433,7 +433,7 @@ pub fn accept(chosen: &str) -> Result<PathBuf, String> {
     if chosen.chars().any(char::is_control) {
         return Err(format!(
             "{}: Brightfield cannot open this path, because it contains a \
-             control character — a line break or a similar invisible one — and \
+             control character (a line break or a similar invisible one), and \
              there is no way to write that into a spec without it naming a \
              different file. Rename the file without it.",
             chosen.escape_debug()
@@ -1001,7 +1001,7 @@ pub(crate) fn dashboard_for(path: &Path, columns: &[ColumnProfile]) -> Result<Da
             .map(|o| format!("{}: {}", o.column, o.because))
             .collect();
         return Err(format!(
-            "{}: opened, but there is nothing here to draw — no column in it \
+            "{}: opened, but there is nothing here to draw: no column in it \
              admits a picture this build can make. {}",
             path.display(),
             if left.is_empty() {

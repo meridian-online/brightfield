@@ -333,14 +333,14 @@ fn a_restricted_protocol_refuses_to_save_rows_until_trusted() {
     assert_eq!(
         win.app.availability_of(SAVE_ROWS_CSV),
         Some(Availability::Missing(
-            "Save as CSV needs the Protocol trusted: trust it from the band over its canvas."
+            "Save as CSV needs a trusted Protocol. Trust this Protocol in the banner over the canvas."
                 .to_owned()
         ))
     );
     assert_eq!(
         win.app.availability_of(SAVE_ROWS_EXCEL),
         Some(Availability::Missing(
-            "Save as Excel needs the Protocol trusted: trust it from the band over its canvas."
+            "Save as Excel needs a trusted Protocol. Trust this Protocol in the banner over the canvas."
                 .to_owned()
         ))
     );

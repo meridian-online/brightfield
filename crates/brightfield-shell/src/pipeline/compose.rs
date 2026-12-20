@@ -1277,7 +1277,7 @@ pub(super) fn compose_from_results(
             "no marks rendered successfully".to_string()
         } else {
             format!(
-                "no marks rendered successfully — {}",
+                "no marks rendered successfully: {}",
                 mark_faults
                     .iter()
                     .map(ToString::to_string)

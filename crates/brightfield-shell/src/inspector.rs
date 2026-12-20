@@ -565,6 +565,42 @@ pub fn key_label(keystrokes: &'static str) -> String {
     brightfield_keys::keys_label(keystrokes, brightfield_keys::KeyPlatform::host())
 }
 
+/// The first keystroke the registry binds to the command `longname`, as a keycap draws it on this
+/// host. `None` when the registry has no such command or binds no key to it. The registry is
+/// read once and its first keys kept, since a notice may ask on every frame.
+#[must_use]
+pub fn command_key(longname: &str) -> Option<String> {
+    static FIRST_KEYS: std::sync::OnceLock<Vec<(&'static str, &'static str)>> =
+        std::sync::OnceLock::new();
+    FIRST_KEYS
+        .get_or_init(|| {
+            brightfield_keys::registry()
+                .iter()
+                .filter_map(|verb| Some((verb.longname, verb.primary_key()?)))
+                .collect()
+        })
+        .iter()
+        .find(|(name, _)| *name == longname)
+        .map(|(_, keys)| key_label(keys))
+}
+
+/// A command as a notice names it: `word` and, in brackets, the key the registry binds to
+/// `longname` as this host draws it (`Save (⌘S)` on a Mac), or `word` alone when it binds none.
+#[must_use]
+pub fn command_words(word: &str, longname: &str) -> String {
+    match command_key(longname) {
+        Some(key) => format!("{word} ({key})"),
+        None => word.to_string(),
+    }
+}
+
+/// The Save command as a notice names it: `Save (⌘S)` on a Mac, from the registry's
+/// `save-protocol` key.
+#[must_use]
+pub fn save_words() -> String {
+    command_words("Save", "save-protocol")
+}
+
 /// [`COLUMN_VERBS`] as rows, each greyed with the sentence `availability`
 /// gives for it. A verb the registry lacks is left out.
 pub fn verb_commands(

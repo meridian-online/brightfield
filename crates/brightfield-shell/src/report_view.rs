@@ -772,7 +772,7 @@ pub enum ReportViewAction {
     RevealFile(PathBuf),
     /// User clicked *Run Protocol* in the status panel.
     RunProtocol,
-    /// User clicked *All panels* when this Protocol also carries panel tiles.
+    /// User clicked *Gallery* when this Protocol also carries panel tiles.
     BackToPanels,
 }
 
@@ -943,13 +943,13 @@ fn draw_report_header(
     if has_panels {
         let back_btn = button(
             &mut left_ui,
-            Button::new("All panels").dense().weight(Weight::Quiet),
+            Button::new("Gallery").dense().weight(Weight::Quiet),
         );
         record_control(
             &left_ui,
             &mut state.controls,
             back_btn.response.rect,
-            "All panels",
+            "Gallery",
         );
         if back_btn.clicked {
             action = ReportViewAction::BackToPanels;

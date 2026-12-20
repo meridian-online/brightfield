@@ -15,7 +15,7 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::operator_form::OperatorFormMode;
 use brightfield_shell::protocol::{SpineRole, StepValuesView, EDIT_STEP, OFFLINE_VAR};
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{Boot, MeridianApp, EDIT_WAITS_FOR_RUN};
+use brightfield_shell::window::{edit_waits_for_run, Boot, MeridianApp};
 use brightfield_shell::{operator_ui, protocols_dir, startup, trust};
 
 use crate::support::agent_protocol;
@@ -514,7 +514,10 @@ fn run_saves_a_valid_edit_first_and_refuses_an_invalid_one() {
     assert!(win.app.run_protocol(&ctx), "the press is the run under way");
     assert!(win.app.run_in_full(&ctx), "Run in full is the same press");
     assert!(win.app.making_operator().is_some(), "the edit stays open");
-    assert_eq!(win.app.operation_said(), Some(EDIT_WAITS_FOR_RUN));
+    assert_eq!(
+        win.app.operation_said(),
+        Some(edit_waits_for_run().as_str())
+    );
     assert_eq!(
         manifest_text(&dir),
         during,

@@ -1516,7 +1516,8 @@ impl MeridianApp {
                     let label = model.label_of(&node).unwrap_or(&node).to_string();
                     (label, activity, says)
                 });
-            self.unheld_grid_said = unheld.as_ref().map(|(_, _, says)| says.body().to_string());
+            let unheld_body = unheld.as_ref().map(|(_, _, says)| says.body().into_owned());
+            self.unheld_grid_said.clone_from(&unheld_body);
             // The held node's column profiles, which the shelf's settings read.
             let held_table: std::sync::Arc<[brightfield_engine::ColumnProfile]> =
                 node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model).into();
@@ -1603,9 +1604,9 @@ impl MeridianApp {
             let report_run_unavailable_reason = if let Some(restricted) = &self.restricted {
                 Some(restricted.run_refused())
             } else if self.held_untrusted().is_some() {
-                Some("This Protocol is untrusted; trust it again to run.".to_string())
+                Some("This Protocol is not trusted. Trust it again to run it.".to_string())
             } else if self.run_in_progress() {
-                Some("The Protocol is running.".to_string())
+                Some("The Protocol is running. Wait for the run to finish.".to_string())
             } else {
                 None
             };
@@ -1638,7 +1639,8 @@ impl MeridianApp {
                         .map(|step| (step, preview_source.as_ref())),
                     unheld: unheld
                         .as_ref()
-                        .map(|(label, _, says)| (says.headline(label), says.body())),
+                        .zip(unheld_body.as_deref())
+                        .map(|((label, _, says), body)| (says.headline(label), body)),
                     held: &held_table,
                     draws: !inspector_collapsed && rail_tab == RightRailTab::Columns,
                 },
@@ -2245,7 +2247,7 @@ impl MeridianApp {
                                     tile_back = crate::panel_tiles::back_band(
                                         ui,
                                         band,
-                                        "\u{2190} All panels",
+                                        "\u{2190} Gallery",
                                         "Back to the gallery (Esc)",
                                         &crate::panel_tiles::panel_name(file),
                                         Some(&crate::panel_tiles::panel_about(file)),

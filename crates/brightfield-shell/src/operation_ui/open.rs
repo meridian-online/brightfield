@@ -153,7 +153,7 @@ pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&st
     if let Some(step) = where_held {
         situation.instead.push((
             Need::Condition(Condition::WhereEditable),
-            format!("where is already recorded as {step}; record or empty order by to change it"),
+            crate::grid_foot::where_held_said(step),
         ));
     }
     if let (Some(front), Some(name)) = (front.filter(|f| f.rows), column) {

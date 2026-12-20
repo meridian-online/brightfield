@@ -514,7 +514,7 @@ impl Composed {
     #[must_use]
     pub fn run_state_line(&self) -> Option<String> {
         self.run_state
-            .map(|s| format!("data {} — {}", s.label(), s.gloss()))
+            .map(|s| format!("data {}: {}", s.label(), s.gloss()))
     }
 }
 

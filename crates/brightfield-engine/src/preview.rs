@@ -1255,7 +1255,7 @@ fn load_preview_extensions(
             let lower = req.name.to_ascii_lowercase();
             if !is_plain_extension_name(&lower) || !crate::extensions::is_built_in(&lower) {
                 return Err(PreviewRefusal::ExtensionRefused(format!(
-                    "This edition can't load the DuckDB extension {}: it runs only the DuckDB \
+                    "This edition cannot load the DuckDB extension {}: it runs only the DuckDB \
                      extensions built into it.",
                     req.name
                 )));

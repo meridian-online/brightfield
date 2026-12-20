@@ -96,7 +96,7 @@ impl MeridianApp {
     ///
     /// Why the name was refused, or why nothing on the canvas can be renamed.
     pub fn rename_chart(&mut self, ctx: &egui::Context, to: &str) -> Result<String, String> {
-        let refuse = || "Rename chart needs a new or saved chart on the canvas.".to_string();
+        let refuse = || "Rename chart needs a new or saved chart. Open one first.".to_string();
         let renamed = self.chart_to_rename().ok_or_else(refuse)?;
         let model = &self.protocol.doc.model;
         let dir = model.source().map(|s| s.dir.clone()).ok_or_else(refuse)?;

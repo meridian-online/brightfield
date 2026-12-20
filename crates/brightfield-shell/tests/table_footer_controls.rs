@@ -412,7 +412,9 @@ fn a_held_where_stays_non_interactive_while_order_by_stays_clickable() {
     assert_eq!(
         harness.state().availability_of("filter-rows-at-cursor"),
         Some(Availability::Missing(
-            "where is already recorded as filtered_by_house_age; record or empty order by to change it".to_owned()
+            "This filter is already saved as filtered_by_house_age. Save or clear the sort before \
+             changing it."
+                .to_owned()
         )),
         "Filter rows must be greyed with the held-condition reason while where is held read-only"
     );

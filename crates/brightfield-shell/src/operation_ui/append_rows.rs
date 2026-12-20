@@ -36,7 +36,7 @@ pub const LACKED: &str = "null";
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     if b.taken.is_empty() {
         return Err(format!(
-            "{} needs a second table with matching columns.",
+            "{} needs a second table that shares a column name with this one.",
             super::title("append-rows")
         ));
     }

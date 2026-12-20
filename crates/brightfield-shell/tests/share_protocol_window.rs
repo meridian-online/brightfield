@@ -254,7 +254,7 @@ fn a_too_large_file_shows_the_callout_and_save_names_it() {
 
     let text = drawn_text(&win);
     assert!(
-        text.contains("ledger.csv can't travel."),
+        text.contains("ledger.csv cannot travel."),
         "expected warning callout naming ledger.csv in:\n{text}"
     );
     assert!(
@@ -277,7 +277,7 @@ fn a_too_large_file_shows_the_callout_and_save_names_it() {
         .clone();
     assert_eq!(
         drawn.save_unavailable.as_deref(),
-        Some("ledger.csv can't travel."),
+        Some("ledger.csv cannot travel."),
         "Save should name the refused file"
     );
     let save_rect = drawn.save_rect.expect("Save button drew");

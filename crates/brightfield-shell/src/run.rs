@@ -693,8 +693,8 @@ impl Run {
                 beyond.runs_it()
             )),
             None if crate::trust::revoked_and_untrusted(dir) => Some(format!(
-                "{} is not trusted, so it was not run; trust it from the band over its canvas \
-                 once it is opened again",
+                "{} is not trusted, so it was not run. Open it again and trust it in the banner \
+                 over the canvas.",
                 dir.display()
             )),
             None => None,

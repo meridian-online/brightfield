@@ -145,7 +145,7 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     })?;
     let (train, train_cols) = b.taken.first().ok_or_else(|| {
         format!(
-            "{} needs a training table, picked in the spine.",
+            "{} needs a training table, picked in the sidebar.",
             super::title("classify-neighbours")
         )
     })?;

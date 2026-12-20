@@ -960,7 +960,7 @@ pub fn panel_about(file: &Path) -> String {
 /// way back, as a control at its left reading `back_label` (hovered, it says
 /// `back_hover`), and the name of what is `showing` (hovered, `about`, when
 /// given). Answers whether the way back was taken. A tile open as the chart
-/// draws it with "All panels" and the panel's name; rows opened in the grid
+/// draws it with "Gallery" and the panel's name; rows opened in the grid
 /// from the model pane draw it with "Model" and what the rows are.
 pub fn back_band(
     ui: &mut egui::Ui,

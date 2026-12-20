@@ -170,17 +170,17 @@ fn over_the_graph_with_nothing_selected_grid_and_chart_are_greyed_and_do_nothing
     assert!(offers(&win.app).is_empty());
     assert_eq!(
         menu_missing(&win, SHOW_GRID).as_deref(),
-        Some("Grid needs a table or view in focus.")
+        Some("Grid needs a table or view. Select one in the sidebar first.")
     );
     assert_eq!(
         menu_missing(&win, SHOW_CHART).as_deref(),
-        Some("Chart needs a table or view in focus.")
+        Some("Chart needs a table or view. Select one in the sidebar first.")
     );
     win.press("cmd-alt-g");
     assert!(win.answered.is_empty(), "a refused key is not answered");
     assert_eq!(
         win.app.menu_said(),
-        Some("Grid needs a table or view in focus.")
+        Some("Grid needs a table or view. Select one in the sidebar first.")
     );
     assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
 }
@@ -225,7 +225,7 @@ fn chart_over_a_node_nothing_reads_opens_a_draft_on_the_four_square() {
 #[test]
 fn relate_needs_two_sources() {
     let mut win = scenes::data_file();
-    let sentence = "Relate needs two sources.";
+    let sentence = "Relate needs two sources. Add another source first.";
     assert_eq!(
         win.app.availability_of(RELATE),
         Some(Availability::Missing(sentence.to_string()))
@@ -450,11 +450,11 @@ fn an_activity_the_node_cannot_take_is_greyed_with_its_reason() {
         win.app.node_in_focus(),
         Some(FocusedNode::Table(other.clone()))
     );
-    let sentence = "Save the Protocol to chart this node.";
+    let sentence = "Save the Protocol to chart this step.";
     assert_eq!(menu_missing(&win, SHOW_CHART).as_deref(), Some(sentence));
     assert_eq!(
         menu_missing(&win, SHOW_GRID).as_deref(),
-        Some("Save the Protocol to see the rows of this node.")
+        Some("Save the Protocol to view rows for this step.")
     );
     assert_eq!(menu_missing(&win, NEW_CHART).as_deref(), Some(sentence));
     let (choices, _) = win

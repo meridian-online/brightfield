@@ -1091,7 +1091,7 @@ fn an_untrusted_hand_written_protocol_records_nothing() {
         None,
         "a restricted Protocol holds no table to add a step to"
     );
-    let trust_it = "needs the Protocol trusted: trust it from the band over its canvas.";
+    let trust_it = "needs a trusted Protocol. Trust this Protocol in the banner over the canvas.";
     for verb in [
         "filter-rows-at-cursor",
         "sort-rows-at-cursor",
@@ -1109,7 +1109,7 @@ fn an_untrusted_hand_written_protocol_records_nothing() {
             .availability_of("run-protocol")
             .as_ref()
             .and_then(brightfield_keys::Availability::missing),
-        Some("Run needs the Protocol trusted: trust it from the band over its canvas."),
+        Some("Run needs a trusted Protocol. Trust this Protocol in the banner over the canvas."),
         "a greyed Run asks for trust, not for a Protocol to be opened"
     );
     assert_eq!(
@@ -1484,7 +1484,7 @@ fn untrust_and_folder_gone_see_a_trusted_hand_written_protocol_with_no_table_hel
             .availability_of("run-protocol")
             .as_ref()
             .and_then(brightfield_keys::Availability::missing),
-        Some("Run needs the Protocol trusted: trust it from the band over its canvas.")
+        Some("Run needs a trusted Protocol. Trust this Protocol in the banner over the canvas.")
     );
 
     // Folder-gone check sees the folder and refuses Run without recreating it.

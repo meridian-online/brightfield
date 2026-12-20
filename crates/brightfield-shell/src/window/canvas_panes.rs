@@ -256,7 +256,8 @@ impl CanvasHeader<'_> {
 /// split pairs a chart with the rows it reads, and neither is on the canvas.
 /// It is the sentence Split's declared need says, greyed on the palette and
 /// the menus and said by a refused key.
-pub const SPLIT_NEEDS: &str = "Split needs a table and the chart that reads it on the canvas.";
+pub const SPLIT_NEEDS: &str =
+    "Split needs a chart and the table it reads. Open a chart of a table first.";
 
 /// One pane of the canvas's pane group, as it was drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]

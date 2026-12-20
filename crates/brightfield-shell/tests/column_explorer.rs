@@ -2285,7 +2285,7 @@ fn with_the_rail_shut_the_rails_key_opens_the_columns_tab_the_sentence_names() {
         other => panic!("with no column picked the command reads {other:?}"),
     };
     assert!(
-        sentence.contains("open Columns in the right rail"),
+        sentence.contains("Open Columns in the inspector on the right"),
         "the greyed sentence reads {sentence:?}"
     );
     assert!(
@@ -2337,7 +2337,7 @@ fn with_the_dashboard_alone_the_greyed_sentence_says_how_to_reach_columns() {
         other => panic!("with no column picked the command reads {other:?}"),
     };
     assert!(
-        sentence.contains("open Columns in the right rail"),
+        sentence.contains("Open Columns in the inspector on the right"),
         "the greyed sentence does not say how to reach the Columns tab: {sentence:?}"
     );
 
@@ -2420,7 +2420,7 @@ fn a_column_picked_in_the_columns_tab_is_put_on_colour_from_the_ribbon() {
         other => panic!("with no column picked the command reads {other:?}"),
     };
     assert!(
-        sentence.contains("open Columns in the right rail"),
+        sentence.contains("Open Columns in the inspector on the right"),
         "the greyed sentence reads {sentence:?}"
     );
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);

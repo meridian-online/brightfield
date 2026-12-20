@@ -173,7 +173,7 @@ fn rename_chart_is_greyed_over_the_tables_own_dashboard() {
     };
     assert_eq!(
         sentence,
-        "Rename chart needs a new or saved chart on the canvas."
+        "Rename chart needs a new or saved chart. Open one first."
     );
     let toasts = win.app.toasts().len();
     win.press("shift-f2");

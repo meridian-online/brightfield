@@ -723,13 +723,13 @@ fn model_header_draws_add_join_and_rediscover_and_dims_add_join_below_two_tables
     assert!(add.dimmed, "+ Add join is dimmed with < 2 tables");
     assert_eq!(
         add.tooltip.as_deref(),
-        Some("Add join needs at least two tables.")
+        Some("Add join needs at least two loaded tables in the model.")
     );
     // Clicking the dimmed button still delivers the refusal message instead of swallowing clicks.
     win.click(add.rect.center());
     assert_eq!(
         win.pane().status(),
-        Some("Add join needs at least two tables.")
+        Some("Add join needs at least two loaded tables in the model.")
     );
 }
 

@@ -289,14 +289,26 @@ pub(super) fn classify_protocol_run_outcome(
 
 /// What the status band says when Run is pressed with a step's edit open
 /// while a run of the Protocol is under way: the edit stays open and unsaved.
-pub const EDIT_WAITS_FOR_RUN: &str = "A run is under way with this step as it was saved. Save the \
-     edit (\u{2318}S) or press Run again once it finishes.";
+#[must_use]
+pub fn edit_waits_for_run() -> String {
+    format!(
+        "A run is under way with this step as it was saved. {} to keep the edit, or press Run \
+         again once it finishes.",
+        crate::inspector::save_words()
+    )
+}
 
 impl MeridianApp {
-    /// The `toggle-console` keystroke as a keycap draws it on this host, which a run-failure
-    /// banner gives as the way to the Run log; `None` when the registry binds no key to it.
+    /// The `open-run-log` keystroke as a keycap draws it on this host, which a run-failure
+    /// banner gives as the way to the Run log; `None` when the registry binds no key to it. It
+    /// is that command's key and not the console's own, which puts an open console away and
+    /// opens a closed one on whichever tab it last showed
+    /// (`the_key_a_failed_run_names_opens_the_run_log_over_another_tab`).
     fn run_log_key(&self) -> Option<String> {
-        self.console_binding.map(crate::inspector::key_label)
+        self.console_tab_bindings
+            .iter()
+            .find(|(_, verb)| *verb == "open-run-log")
+            .map(|(keys, _)| crate::inspector::key_label(keys))
     }
 
     /// The run state **this window** was last seen in — what a Protocols row
@@ -655,7 +667,7 @@ impl MeridianApp {
                 .editable_protocol_dir()
                 .is_some_and(|dir| self.runs_folder(&dir));
         if busy {
-            self.say_operation(ctx, EDIT_WAITS_FOR_RUN.to_string());
+            self.say_operation(ctx, edit_waits_for_run());
             return Some(true);
         }
         if self.save_operator_edit(ctx) {
@@ -737,7 +749,7 @@ impl MeridianApp {
         if let Some(dir) = self.held_untrusted() {
             let body = format!(
                 "You stopped trusting {}, and its steps run once it is trusted again. Open it \
-                 again and trust it from the band over its canvas.",
+                 again and trust it in the banner over the canvas.",
                 display_name(&dir)
             );
             eprintln!("could not run the Protocol: {body}");
