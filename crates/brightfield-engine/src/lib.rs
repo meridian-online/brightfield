@@ -87,8 +87,8 @@ pub use sql_gate::{
     statement_reading, PlainSelect, StatementReading,
 };
 pub use step_preview::{
-    PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen, ProtocolRunGuard, StepPreviewResult,
-    WarmSchema,
+    local_reader_file_stamps, PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen,
+    ProtocolRunGuard, StepPreviewResult, WarmSchema,
 };
 
 use crate::error::EngineError;

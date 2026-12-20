@@ -1331,6 +1331,23 @@ impl ProtocolModel {
         self.assets.get(node).and_then(|meta| meta.row_count)
     }
 
+    /// Resolve an asset id from the full graph to the node representing it in
+    /// the collapsed graph: the asset itself when visible, its folded family
+    /// tile when its owning step belongs to a collapsed family, or `None` when
+    /// neither exists in the collapsed graph.
+    #[must_use]
+    pub fn collapsed_target_for_asset(&self, id: &AssetId) -> Option<AssetId> {
+        if self.graph_collapsed.nodes.contains_key(id) {
+            return Some(id.clone());
+        }
+        let owner_step = self.graph_full.nodes.get(id)?.step.as_deref()?;
+        brightfield_protocol::families(&self.graph_full)
+            .into_iter()
+            .find(|family| family.members.iter().any(|m| m == owner_step))
+            .map(|family| family.id)
+            .filter(|tile_id| self.graph_collapsed.nodes.contains_key(tile_id))
+    }
+
     /// Whether `node` in the collapsed graph is a tabular asset (table or view).
     #[must_use]
     pub fn is_tabular_node(&self, node: &AssetId) -> bool {
@@ -1661,6 +1678,74 @@ steps:
         assert_eq!(
             model.step_upstream_tables("rewrite"),
             vec![("orders".to_owned(), "seed".to_owned())]
+        );
+    }
+
+    #[test]
+    fn collapsed_target_for_asset_resolves_visible_family_and_absent_nodes() {
+        let yaml = "\
+name: fam
+steps:
+  - name: fetch_x_q1
+    op: http_fetch@1
+    with: { url: 'https://h.example/q1.zip', out: build/z/q1.zip }
+  - name: extract_x_q1
+    op: archive_extract@1
+    with: { archive: build/z/q1.zip, dest: build/x/q1, members: [p.tsv] }
+  - name: fetch_x_q2
+    op: http_fetch@1
+    with: { url: 'https://h.example/q2.zip', out: build/z/q2.zip }
+  - name: extract_x_q2
+    op: archive_extract@1
+    with: { archive: build/z/q2.zip, dest: build/x/q2, members: [p.tsv] }
+  - name: load
+    sql: models/load.sql
+    depends_on: [build/x/q1/p.tsv, build/x/q2/p.tsv]
+";
+        let manifest = parse_manifest_str(yaml).expect("manifest parses");
+        let sources = BTreeMap::from([(
+            "load".to_owned(),
+            Ok("CREATE TABLE loaded AS SELECT * FROM read_csv('build/x/*/p.tsv');".to_owned()),
+        )]);
+        let full = build_graph(&manifest, &sources);
+        let collapsed = brightfield_protocol::collapse_families(&full);
+        let family_tile_id = collapsed
+            .nodes
+            .iter()
+            .find_map(|(id, n)| {
+                (n.kind == brightfield_protocol::graph::AssetKind::Family).then(|| id.clone())
+            })
+            .expect("collapsed graph has family tile");
+        let member_asset = full
+            .nodes
+            .iter()
+            .find_map(|(id, n)| {
+                (n.step.as_deref() == Some("extract_x_q1") && !collapsed.nodes.contains_key(id))
+                    .then(|| id.clone())
+            })
+            .expect("member asset is hidden in collapsed graph");
+        let visible_asset = collapsed
+            .nodes
+            .iter()
+            .find_map(|(id, n)| (n.step.as_deref() == Some("load")).then(|| id.clone()))
+            .expect("load asset is visible in collapsed graph");
+
+        let mut inputs = ProtocolInputs::empty();
+        inputs.graph_full = full;
+        inputs.graph_collapsed = collapsed;
+        let model = ProtocolModel::new(inputs, Flow::Horizontal);
+
+        assert_eq!(
+            model.collapsed_target_for_asset(&visible_asset),
+            Some(visible_asset)
+        );
+        assert_eq!(
+            model.collapsed_target_for_asset(&member_asset),
+            Some(family_tile_id)
+        );
+        assert_eq!(
+            model.collapsed_target_for_asset(&"does-not-exist".to_owned()),
+            None
         );
     }
 }

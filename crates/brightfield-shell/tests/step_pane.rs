@@ -1392,6 +1392,279 @@ fn missing_upstream_fires_when_db_exists_without_table_and_when_db_deleted() {
     );
 }
 
+#[test]
+fn parameterised_step_substitutes_manifest_param_default() {
+    let (_g, dir) = isolate("param_default");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: param_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         params:\n  \
+           greeting:\n    \
+             default: hello-preview\n\
+         steps:\n  \
+         - name: greet\n    \
+           sql: models/greet.sql\n    \
+           produces:\n      \
+           - greeted\n",
+    );
+    write_file(
+        &dir,
+        "models/greet.sql",
+        "CREATE OR REPLACE TABLE greeted AS SELECT getenv('ARC_PARAM_greeting') AS msg;\n",
+    );
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("greet");
+    let ready = win.wait_until(Duration::from_secs(10), |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(
+        ready,
+        "parameterised step did not preview Ready: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    let snap = win.app.step_pane_snapshot();
+    assert_eq!(snap.preview_rows, 1);
+    assert_eq!(
+        snap.preview_cell_sample,
+        vec![vec!["hello-preview".to_owned()]]
+    );
+}
+
+#[test]
+fn external_db_and_local_csv_updates_invalidate_warm_preview() {
+    let (_g, dir) = isolate("external_invalidation");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: ext_inval_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: seed\n    \
+           sql: models/seed.sql\n    \
+           produces:\n      \
+           - seed_tbl\n  \
+         - name: read_both\n    \
+           sql: models/read_both.sql\n    \
+           depends_on:\n      \
+           - seed\n    \
+           produces:\n      \
+           - combined\n",
+    );
+    write_file(&dir, "items.csv", "label\nalpha\n");
+    write_file(
+        &dir,
+        "models/seed.sql",
+        "CREATE OR REPLACE TABLE seed_tbl AS SELECT 1 AS id;\n",
+    );
+    write_file(
+        &dir,
+        "models/read_both.sql",
+        "CREATE OR REPLACE TABLE combined AS \
+         SELECT s.id, c.label FROM seed_tbl s, read_csv('./items.csv') c;\n",
+    );
+    let db_path = dir.join("local.duckdb");
+    seed_duckdb(&db_path, "CREATE TABLE seed_tbl AS SELECT 10 AS id;");
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("read_both");
+    let first_ready = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_cell_sample == vec![vec!["10".to_owned(), "alpha".to_owned()]]
+    });
+    assert!(
+        first_ready,
+        "initial preview did not match seeded DB + CSV: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
+    // Update the referenced local CSV on disk and re-ask without reopening the Protocol.
+    std::thread::sleep(Duration::from_millis(20));
+    write_file(&dir, "items.csv", "label\nbeta-updated\n");
+    win.app.step_pane_trigger_preview_now(&win.ctx, "read_both");
+    let csv_updated = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_cell_sample == vec![vec!["10".to_owned(), "beta-updated".to_owned()]]
+    });
+    assert!(
+        csv_updated,
+        "local CSV update did not invalidate WarmPreview: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
+    // Update local.duckdb externally and re-ask without bumping snap_revision.
+    std::thread::sleep(Duration::from_millis(20));
+    {
+        let conn = duckdb::Connection::open(&db_path).expect("open external duckdb");
+        conn.execute_batch("CREATE OR REPLACE TABLE seed_tbl AS SELECT 2025 AS id; CHECKPOINT;")
+            .expect("external update");
+    }
+    win.app.step_pane_trigger_preview_now(&win.ctx, "read_both");
+    let db_updated = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_cell_sample == vec![vec!["2025".to_owned(), "beta-updated".to_owned()]]
+    });
+    assert!(
+        db_updated,
+        "external DB update did not invalidate WarmPreview: {:?}",
+        win.app.step_pane_snapshot()
+    );
+}
+
+#[test]
+fn run_in_progress_transitions_to_ready_automatically_when_run_lands() {
+    let (_g, dir) = isolate("run_auto_reask");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: auto_reask_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - items\n  \
+         - name: doubled\n    \
+           sql: models/doubled.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - items_doubled\n",
+    );
+    write_file(&dir, "items.csv", "val\n10\n");
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE items AS SELECT val FROM read_csv('./items.csv');\n",
+    );
+    write_file(
+        &dir,
+        "models/doubled.sql",
+        "CREATE OR REPLACE TABLE items_doubled AS SELECT val * 2 AS out_val FROM items;\n",
+    );
+    let db_path = dir.join("local.duckdb");
+    seed_duckdb(&db_path, "CREATE TABLE items AS SELECT 10 AS val;");
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("doubled");
+    let first_ready = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_cell_sample == vec![vec!["20".to_owned()]]
+    });
+    assert!(
+        first_ready,
+        "initial preview did not show 20: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
+    // Update source CSV, start a run, trigger an immediate preview while the run
+    // holds the DB gate so StepPane enters RunInProgress, then pump frames with
+    // no further user input until the landing run re-asks automatically.
+    write_file(&dir, "items.csv", "val\n50\n");
+    assert!(win.app.run_protocol(&win.ctx));
+    win.app.step_pane_trigger_preview_now(&win.ctx, "doubled");
+    let saw_busy = win.wait_until(Duration::from_secs(5), |w| {
+        matches!(
+            w.app.step_pane_snapshot().status,
+            StepPreviewStatus::RunInProgress
+        )
+    });
+    assert!(
+        saw_busy
+            || matches!(
+                win.app.step_pane_snapshot().status,
+                StepPreviewStatus::Ready
+            ),
+        "unexpected status during run: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
+    let auto_ready = win.wait_until(Duration::from_secs(20), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_cell_sample == vec![vec!["100".to_owned()]]
+    });
+    assert!(
+        auto_ready,
+        "StepPane did not automatically transition to Ready with new rows after run landed: {:?}",
+        win.app.step_pane_snapshot()
+    );
+}
+
+#[test]
+fn upstream_create_view_step_previews_ready_without_missing_upstream() {
+    let (_g, dir) = isolate("upstream_view_ready");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: view_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - base_items\n  \
+         - name: make_view\n    \
+           sql: models/make_view.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - big_items\n  \
+         - name: summarise\n    \
+           sql: models/summarise.sql\n    \
+           depends_on:\n      \
+           - make_view\n    \
+           produces:\n      \
+           - summary\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE base_items AS SELECT 1 AS id, 30 AS amount;\n",
+    );
+    write_file(
+        &dir,
+        "models/make_view.sql",
+        "CREATE OR REPLACE VIEW big_items AS SELECT id, amount FROM base_items WHERE amount >= 10;\n",
+    );
+    write_file(
+        &dir,
+        "models/summarise.sql",
+        "CREATE OR REPLACE TABLE summary AS SELECT amount * 3 AS tripled FROM big_items;\n",
+    );
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    assert!(win.app.run_protocol(&win.ctx));
+    let ran = win.wait_until(Duration::from_secs(20), |w| !w.app.run_outstanding());
+    assert!(ran, "view_proto run did not finish");
+
+    win.click_step_row("summarise");
+    let ready = win.wait_until(Duration::from_secs(10), |w| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_cell_sample == vec![vec!["90".to_owned()]]
+    });
+    assert!(
+        ready,
+        "downstream step reading upstream CREATE VIEW did not preview Ready: {:?}",
+        win.app.step_pane_snapshot()
+    );
+}
+
 fn step_sql_path_in_manifest(manifest: &str, step_name: &str) -> Option<String> {
     let mut in_step = false;
     for line in manifest.lines() {

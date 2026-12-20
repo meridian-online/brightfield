@@ -396,6 +396,7 @@ impl MeridianApp {
         // A run wrote a record, so the door reads its rows' run states again.
         self.door_runs.clear();
         self.bump_step_values_revision();
+        self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
         let holds_folder = self
             .protocol
             .doc
@@ -404,6 +405,11 @@ impl MeridianApp {
             .is_some_and(|source| source.dir == job.dir);
         if job.sample.is_none() && holds_folder {
             self.protocol.doc.model.adopt_newest_run(&job.dir);
+        }
+        if holds_folder {
+            if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
+                self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
+            }
         }
         let wanted = self
             .node_the_canvas_wants()

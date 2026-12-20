@@ -174,16 +174,70 @@ struct PendingPreviewAsk {
     force_cursor_byte: Option<usize>,
 }
 
+/// File metadata fingerprint `(mtime_nanos, byte_len)` for cache invalidation.
+type FileStamp = (Option<u128>, u64);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    Some((mtime, meta.len()))
+}
+
+fn wal_path_for(db_path: &Path) -> PathBuf {
+    let mut wal = db_path.as_os_str().to_os_string();
+    wal.push(".wal");
+    PathBuf::from(wal)
+}
+
+fn load_step_preview_params(
+    dir: &Path,
+    last_run_params: &[(String, String)],
+) -> BTreeMap<String, String> {
+    let mut params = BTreeMap::new();
+    if let Ok(manifest) = crate::unknown_operator::load_manifest(dir) {
+        for (key, param) in manifest.params {
+            if let Some(default) = param.default {
+                params.insert(key, default);
+            }
+        }
+    }
+    for (key, raw_json) in last_run_params {
+        match serde_json::from_str::<serde_json::Value>(raw_json) {
+            Ok(serde_json::Value::String(s)) => {
+                params.insert(key.clone(), s);
+            }
+            Ok(serde_json::Value::Null) => {}
+            Ok(other) => {
+                params.insert(key.clone(), other.to_string());
+            }
+            Err(_) => {
+                params.insert(key.clone(), raw_json.clone());
+            }
+        }
+    }
+    params
+}
+
 /// Key deciding whether a live `WarmPreview` connection can be reused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WarmConnectionKey {
     db_path: Option<PathBuf>,
+    db_stamp: Option<FileStamp>,
+    wal_stamp: Option<FileStamp>,
     snapshot_revision: u64,
     required_tables: Vec<String>,
     later_in_place_tables: BTreeSet<String>,
     granted_paths: Vec<PathBuf>,
     params: BTreeMap<String, String>,
     local_file_signature: String,
+    local_file_stamps: Vec<(PathBuf, Option<u128>, u64)>,
 }
 
 /// One request handed to the background `WarmPreview` worker thread.
@@ -459,24 +513,51 @@ fn handle_worker_request(
     }
 
     let local_sig = extract_local_file_signature(&req.sql);
+    let local_file_stamps = brightfield_engine::local_reader_file_stamps(
+        parse_conn,
+        &req.sql,
+        Some(&req.protocol_dir),
+        &req.granted_paths,
+    );
     let desired_key = WarmConnectionKey {
         db_path: db_path.cloned(),
+        db_stamp: db_path.map(PathBuf::as_path).and_then(file_stamp),
+        wal_stamp: db_path
+            .map(PathBuf::as_path)
+            .map(wal_path_for)
+            .and_then(|p| file_stamp(&p)),
         snapshot_revision: req.snapshot_revision,
         required_tables: required_tables.clone(),
         later_in_place_tables: req.later_in_place_tables.clone(),
         granted_paths: req.granted_paths.clone(),
         params: req.params.clone(),
         local_file_signature: local_sig,
+        local_file_stamps,
     };
 
     let warm_covers = warm
         .as_ref()
-        .is_some_and(|w| warm_covers_reads(&analysis, w.loaded_tables()));
+        .is_some_and(|w| warm_covers_reads(&analysis, w.loaded_tables(), w.unpreviewable_views()));
 
     let can_reuse = warm.is_some() && warm_key.as_ref() == Some(&desired_key) && warm_covers;
 
     if can_reuse {
         if let Some(existing) = warm.as_ref() {
+            if let Some(msg) = unpreviewable_view_error(
+                &req.upstream_tables,
+                &analysis,
+                existing.unpreviewable_views(),
+            ) {
+                return WorkerReply {
+                    seq: req.seq,
+                    step: req.step.clone(),
+                    sql: req.sql.clone(),
+                    cursor_byte: req.cursor_byte,
+                    analysis,
+                    schema: last_schema.clone(),
+                    outcome: WorkerOutcome::Error(msg),
+                };
+            }
             let missing =
                 missing_upstream_producers(&req.upstream_tables, existing.loaded_tables());
             if !missing.is_empty() {
@@ -556,6 +637,25 @@ fn handle_worker_request(
 
         match open_res {
             Ok(opened) => {
+                if let Some(msg) = unpreviewable_view_error(
+                    &req.upstream_tables,
+                    &analysis,
+                    opened.unpreviewable_views(),
+                ) {
+                    *last_schema = Some(opened.introspect_schema());
+                    *warm = Some(opened);
+                    *warm_key = Some(desired_key);
+                    has_warm.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return WorkerReply {
+                        seq: req.seq,
+                        step: req.step.clone(),
+                        sql: req.sql.clone(),
+                        cursor_byte: req.cursor_byte,
+                        analysis,
+                        schema: last_schema.clone(),
+                        outcome: WorkerOutcome::Error(msg),
+                    };
+                }
                 let missing =
                     missing_upstream_producers(&req.upstream_tables, opened.loaded_tables());
                 if !missing.is_empty() {
@@ -691,10 +791,36 @@ fn script_db_reads(analysis: &CursorAnalysis) -> Vec<String> {
     reads
 }
 
-fn warm_covers_reads(analysis: &CursorAnalysis, loaded: &BTreeSet<String>) -> bool {
-    script_db_reads(analysis)
-        .iter()
-        .all(|t| loaded.contains(&t.to_lowercase()))
+fn unpreviewable_view_error(
+    upstream_tables: &[(String, String)],
+    analysis: &CursorAnalysis,
+    unpreviewable: &BTreeSet<String>,
+) -> Option<String> {
+    if unpreviewable.is_empty() {
+        return None;
+    }
+    for (tbl, _) in upstream_tables {
+        if unpreviewable.contains(&tbl.to_lowercase()) {
+            return Some(format!("Reads view {tbl}; live preview is not available"));
+        }
+    }
+    for tbl in script_db_reads(analysis) {
+        if unpreviewable.contains(&tbl.to_lowercase()) {
+            return Some(format!("Reads view {tbl}; live preview is not available"));
+        }
+    }
+    None
+}
+
+fn warm_covers_reads(
+    analysis: &CursorAnalysis,
+    loaded: &BTreeSet<String>,
+    unpreviewable: &BTreeSet<String>,
+) -> bool {
+    script_db_reads(analysis).iter().all(|t| {
+        let lower = t.to_lowercase();
+        loaded.contains(&lower) || unpreviewable.contains(&lower)
+    })
 }
 
 fn convert_preview_result(res: &StepPreviewResult) -> WorkerOutcome {
@@ -1157,6 +1283,7 @@ impl MeridianApp {
         self.step_pane.last_protocol_dir = incoming.clone();
         self.restore_step_pick_after_open();
         self.refresh_clean_step_buffers();
+        self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
 
         if let Some((pending_dir, step)) = self.step_pane.pending_trust_restore.clone() {
             let matches_dir = incoming
@@ -1167,7 +1294,6 @@ impl MeridianApp {
                 if self.protocol.doc.model.knows_step(&step) {
                     self.canvas_holds = CanvasHolds::Step { step: step.clone() };
                     self.protocol.doc.model.select_step(step.clone());
-                    self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
                     self.step_pane.status = StepPreviewStatus::Idle;
                     self.step_pane.error_line = None;
                     self.step_pane.debounce = Some(PendingPreviewAsk {
@@ -1304,7 +1430,7 @@ impl MeridianApp {
         self.poll_step_preview(ctx);
     }
 
-    fn schedule_preview_ask(
+    pub(super) fn schedule_preview_ask(
         &mut self,
         ctx: &egui::Context,
         step: &str,
@@ -1494,6 +1620,13 @@ impl MeridianApp {
             self.step_pane.status = StepPreviewStatus::Pending;
         }
 
+        let last_run_params = self
+            .protocol
+            .doc
+            .model
+            .run()
+            .map_or(&[][..], |r| r.params.as_slice());
+        let params = load_step_preview_params(&dir, last_run_params);
         let req = WorkerRequest {
             seq: 0,
             step: step.to_owned(),
@@ -1504,7 +1637,7 @@ impl MeridianApp {
             upstream_tables,
             later_in_place_tables,
             granted_paths: crate::grants::store().folders(),
-            params: BTreeMap::new(),
+            params,
             snapshot_revision: self.step_pane.snap_revision,
             can_execute,
             stop: PreviewStop::default(),
@@ -2657,15 +2790,22 @@ mod tests {
         let analysis = analyse_cursor(&conn, sql, cursor);
 
         let empty_loaded = BTreeSet::new();
+        let empty_unpreviewable = BTreeSet::new();
         assert!(
-            !warm_covers_reads(&analysis, &empty_loaded),
+            !warm_covers_reads(&analysis, &empty_loaded, &empty_unpreviewable),
             "prefix read of extra_tbl must force warm connection reopen"
         );
 
         let loaded_with_extra = BTreeSet::from(["extra_tbl".to_owned()]);
         assert!(
-            warm_covers_reads(&analysis, &loaded_with_extra),
+            warm_covers_reads(&analysis, &loaded_with_extra, &empty_unpreviewable),
             "stage created by prefix statement must not require preloading"
+        );
+
+        let unpreviewable_extra = BTreeSet::from(["extra_tbl".to_owned()]);
+        assert!(
+            warm_covers_reads(&analysis, &empty_loaded, &unpreviewable_extra),
+            "unpreviewable view must not force repeated warm connection reopens"
         );
     }
 

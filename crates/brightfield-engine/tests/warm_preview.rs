@@ -2066,3 +2066,93 @@ fn create_temp_table_does_not_bypass_in_place_guard_for_main_read() {
         }
     );
 }
+
+#[test]
+fn upstream_create_view_recreates_post_lock_and_external_view_is_unpreviewable() {
+    let dir = TempDir::new("proto-upstream-view");
+    let db_path = dir.path().join("protocol.duckdb");
+    let outside = dir.file("secret.csv", "k\n99\n");
+    let outside_escaped = outside.to_string_lossy().replace('\'', "''");
+    create_duckdb_with_sql(
+        &db_path,
+        &format!(
+            "CREATE TABLE base_orders (id INTEGER, amount INTEGER); \
+             INSERT INTO base_orders VALUES (1, 10), (2, 25); \
+             CREATE VIEW v_inner AS SELECT id, amount FROM base_orders WHERE amount > 15; \
+             CREATE VIEW v_outer AS SELECT id, amount * 2 AS doubled FROM v_inner; \
+             CREATE VIEW v_external AS SELECT k FROM read_csv('{outside_escaped}');"
+        ),
+    );
+
+    let gate = ProtocolDbGate::new();
+    let empty_set = BTreeSet::new();
+    let empty_params = BTreeMap::new();
+    let stop = PreviewStop::default();
+
+    // Request only the outer view: transitive inner view and base table must be
+    // resolved without executing any view pre-lock, then recreated post-lock.
+    let mut warm_ok = open_protocol(
+        Some(&db_path),
+        &["v_outer".to_owned()],
+        &empty_set,
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("protocol preview opens for upstream view");
+    assert!(
+        warm_ok.loaded_tables().contains("v_outer"),
+        "expected v_outer in loaded_tables: {:?}",
+        warm_ok.loaded_tables()
+    );
+    assert!(warm_ok.unpreviewable_views().is_empty());
+    assert!(
+        !warm_ok.attached_databases().iter().any(|d| d == "__bf_src"),
+        "source DB must be detached: {:?}",
+        warm_ok.attached_databases()
+    );
+
+    let res = warm_ok
+        .preview_step_script(
+            &[],
+            "SELECT doubled FROM v_outer",
+            &BTreeSet::from(["v_outer".to_owned()]),
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect("downstream query over recreated view succeeds");
+    assert_eq!(res.total_rows, 1);
+    assert_eq!(scalar_i64(&res.page.batches, "doubled"), 50);
+
+    // An external-file view must never materialise pre-lock and must be recorded
+    // in `unpreviewable_views` rather than appearing missing.
+    let warm_ext = open_protocol(
+        Some(&db_path),
+        &["v_external".to_owned()],
+        &empty_set,
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("protocol preview opens safely when view is unpreviewable");
+    assert!(
+        warm_ext.unpreviewable_views().contains("v_external"),
+        "expected v_external in unpreviewable_views: {:?}",
+        warm_ext.unpreviewable_views()
+    );
+    assert!(
+        !warm_ext.loaded_tables().contains("v_external"),
+        "unpreviewable view must not be in loaded_tables"
+    );
+    assert!(
+        !warm_ext
+            .attached_databases()
+            .iter()
+            .any(|d| d == "__bf_src"),
+        "source DB must be detached: {:?}",
+        warm_ext.attached_databases()
+    );
+}

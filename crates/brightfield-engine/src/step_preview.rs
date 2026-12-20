@@ -430,8 +430,12 @@ struct FileCallKey {
 pub(crate) struct ProtocolPreviewState {
     snapshot_revision: u64,
     later_in_place_tables: BTreeSet<String>,
-    /// Non-internal tables loaded from `db_path` and `upstream` (lowercased).
+    /// Non-internal tables and successfully recreated views loaded from
+    /// `db_path` and `upstream` (lowercased).
     loaded_tables: BTreeSet<String>,
+    /// Requested views from `db_path` that failed to recreate inside the locked
+    /// preview sandbox (lowercased).
+    unpreviewable_views: BTreeSet<String>,
     /// Pristine base tables that must be shadowed before a prefix statement
     /// replaces or overwrites them (lowercased).
     base_tables: BTreeSet<String>,
@@ -996,6 +1000,143 @@ fn match_file_call(sql: &str, tokens: &[Tok], i: usize) -> Option<(FoundFileCall
     ))
 }
 
+/// Canonicalise `protocol_dir` and `granted_paths` into allowed reader roots.
+fn canonical_reader_roots(protocol_dir: Option<&Path>, granted_paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut canon_roots: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = protocol_dir {
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            canon_roots.push(canon);
+        }
+    }
+    for granted in granted_paths {
+        if let Ok(canon) = std::fs::canonicalize(granted) {
+            canon_roots.push(canon);
+        }
+    }
+    canon_roots
+}
+
+/// Split a glob path into its non-glob directory prefix and wildcard suffix.
+/// Returns `None` if a `..` component appears after the first wildcard.
+fn split_glob_prefix(resolved: &Path) -> Option<(PathBuf, Vec<Component<'_>>)> {
+    let mut prefix = PathBuf::new();
+    let mut suffix_parts = Vec::new();
+    let mut hit_glob = false;
+    for comp in resolved.components() {
+        if !hit_glob {
+            let text = comp.as_os_str().to_string_lossy();
+            if text.contains(['*', '?', '[']) {
+                hit_glob = true;
+                suffix_parts.push(comp);
+            } else {
+                prefix.push(comp);
+            }
+        } else {
+            if matches!(comp, Component::ParentDir) {
+                return None;
+            }
+            suffix_parts.push(comp);
+        }
+    }
+    Some((prefix, suffix_parts))
+}
+
+/// Resolve literal local file-reader calls (`read_csv`, `read_parquet`,
+/// `read_json_auto`) inside `protocol_dir` or `granted_paths` and return
+/// sorted, deduplicated `(canonical_path, mtime_nanos, len)` stamps for every
+/// matched file. Globs are expanded via `conn` when provided.
+#[must_use]
+pub fn local_reader_file_stamps(
+    conn: Option<&Connection>,
+    sql: &str,
+    protocol_dir: Option<&Path>,
+    granted_paths: &[PathBuf],
+) -> Vec<(PathBuf, Option<u128>, u64)> {
+    if sql.is_empty() {
+        return Vec::new();
+    }
+    let canon_roots = canonical_reader_roots(protocol_dir, granted_paths);
+    if canon_roots.is_empty() {
+        return Vec::new();
+    }
+    let tokens = lex_sql(sql);
+    let mut stamps: BTreeMap<PathBuf, (Option<u128>, u64)> = BTreeMap::new();
+    let record_file = |path: &Path, out: &mut BTreeMap<PathBuf, (Option<u128>, u64)>| {
+        let Ok(canon) = std::fs::canonicalize(path) else {
+            return;
+        };
+        if !canon_roots.iter().any(|root| canon.starts_with(root)) {
+            return;
+        }
+        let Ok(meta) = std::fs::metadata(&canon) else {
+            return;
+        };
+        if !meta.is_file() {
+            return;
+        }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        out.insert(canon, (mtime, meta.len()));
+    };
+
+    let mut i = 0;
+    while i < tokens.len() {
+        let Some((call, _, call_end)) = match_file_call(sql, &tokens, i) else {
+            i += 1;
+            continue;
+        };
+        let literal = call.key.literal;
+        if literal.is_empty() || literal.contains("://") {
+            i += 1;
+            continue;
+        }
+        let raw_path = Path::new(&literal);
+        let resolved = if raw_path.is_absolute() {
+            raw_path.to_path_buf()
+        } else if let Some(base) = protocol_dir {
+            base.join(raw_path)
+        } else {
+            i += 1;
+            continue;
+        };
+        let is_glob = literal.contains(['*', '?', '[']);
+        if !is_glob {
+            record_file(&resolved, &mut stamps);
+        } else if let (Some(c), Some((prefix, suffix_parts))) = (conn, split_glob_prefix(&resolved))
+        {
+            if let Ok(canon_prefix) = std::fs::canonicalize(&prefix) {
+                if canon_roots
+                    .iter()
+                    .any(|root| canon_prefix.starts_with(root))
+                {
+                    let canon_glob = suffix_parts
+                        .into_iter()
+                        .fold(canon_prefix, |p, comp| p.join(comp));
+                    let glob_str = canon_glob.to_string_lossy().into_owned();
+                    if let Ok(mut stmt) = c.prepare("SELECT file FROM glob(?)") {
+                        if let Ok(rows) = stmt.query_map([&glob_str], |r| r.get::<_, String>(0)) {
+                            for matched in rows.flatten() {
+                                record_file(Path::new(&matched), &mut stamps);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        while i < tokens.len() && tokens[i].start < call_end {
+            i += 1;
+        }
+    }
+
+    stamps
+        .into_iter()
+        .map(|(path, (mtime, len))| (path, mtime, len))
+        .collect()
+}
+
 /// Resolve and containment-check a literal file path or glob against
 /// canonicalised `roots` (`protocol_dir` and `granted_paths`).
 ///
@@ -1044,26 +1185,9 @@ fn check_local_reader_target(
         return Ok(Some((canon.to_string_lossy().into_owned(), meta.len())));
     }
 
-    // Separate the non-glob prefix directory from the wildcard suffix.
-    let mut prefix = PathBuf::new();
-    let mut suffix_parts = Vec::new();
-    let mut hit_glob = false;
-    for comp in resolved.components() {
-        if !hit_glob {
-            let text = comp.as_os_str().to_string_lossy();
-            if text.contains(['*', '?', '[']) {
-                hit_glob = true;
-                suffix_parts.push(comp);
-            } else {
-                prefix.push(comp);
-            }
-        } else {
-            if matches!(comp, Component::ParentDir) {
-                return Ok(None);
-            }
-            suffix_parts.push(comp);
-        }
-    }
+    let Some((prefix, suffix_parts)) = split_glob_prefix(&resolved) else {
+        return Ok(None);
+    };
     let Ok(canon_prefix) = std::fs::canonicalize(&prefix) else {
         return Ok(None);
     };
@@ -1127,17 +1251,7 @@ fn preload_step_files(
     if step_sql.is_empty() {
         return Ok(Vec::new());
     }
-    let mut canon_roots: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = protocol_dir {
-        if let Ok(canon) = std::fs::canonicalize(dir) {
-            canon_roots.push(canon);
-        }
-    }
-    for granted in granted_paths {
-        if let Ok(canon) = std::fs::canonicalize(granted) {
-            canon_roots.push(canon);
-        }
-    }
+    let canon_roots = canonical_reader_roots(protocol_dir, granted_paths);
     if canon_roots.is_empty() {
         return Ok(Vec::new());
     }
@@ -1538,15 +1652,24 @@ fn teardown_prefix_objects(
     Ok(())
 }
 
-/// Copy requested tables from `db_path` (attached read-only as `__bf_src`),
-/// unconditionally detaching before returning and before releasing `attach_mu`.
+/// Base tables copied from `__bf_src` and view DDLs deferred until post-lock.
+struct CopiedProtocolDb {
+    copied_tables: Vec<String>,
+    views_to_create: Vec<(String, String)>,
+}
+
+/// Copy requested base tables from `db_path` (attached read-only as `__bf_src`)
+/// and collect metadata definitions of any requested views (plus their
+/// transitive view and base-table dependencies parsed without executing the
+/// views), unconditionally detaching before returning and before releasing
+/// `attach_mu`.
 fn copy_protocol_db_tables(
     conn: &Connection,
     db_path: &Path,
     tables: &[String],
     stop: &PreviewStop,
     db_gate: &ProtocolDbGate,
-) -> Result<Vec<String>, PreviewRefusal> {
+) -> Result<CopiedProtocolDb, PreviewRefusal> {
     let attach_guard = db_gate.lock_attach();
     if db_gate.is_run_active() {
         return Err(PreviewRefusal::RunInProgress);
@@ -1563,7 +1686,7 @@ fn copy_protocol_db_tables(
                 .refusal(PREVIEW_DEADLINE)
                 .unwrap_or_else(|| refusal(&e.to_string(), 0))
         };
-        let res = (|| -> Result<Vec<String>, PreviewRefusal> {
+        let res = (|| -> Result<CopiedProtocolDb, PreviewRefusal> {
             let escaped = db_path.to_string_lossy().replace('\'', "''");
             conn.execute_batch(&format!(
                 "ATTACH '{escaped}' AS {SRC_DB_ALIAS} (READ_ONLY);"
@@ -1571,34 +1694,57 @@ fn copy_protocol_db_tables(
             .map_err(refused)?;
             attached = true;
 
-            let available = list_src_relations(conn).map_err(refused)?;
+            let available_tables = list_src_relations(conn).map_err(refused)?;
+            let available_views = list_src_views(conn).map_err(refused)?;
+            let mut worklist: std::collections::VecDeque<String> = tables
+                .iter()
+                .filter(|name| !name.starts_with(INTERNAL_PREFIX))
+                .cloned()
+                .collect();
+            let mut visited_tables = BTreeSet::new();
+            let mut visited_views = BTreeSet::new();
             let mut copied = Vec::new();
-            let mut seen_lower = BTreeSet::new();
-            for requested in tables {
+            let mut views_to_create = Vec::new();
+
+            while let Some(requested) = worklist.pop_front() {
                 if requested.starts_with(INTERNAL_PREFIX) {
                     continue;
                 }
                 let lower = requested.to_lowercase();
-                if seen_lower.contains(&lower) {
+                if let Some((schema, actual)) = available_tables.get(&lower) {
+                    if visited_tables.insert(lower) {
+                        let src_ref = if schema.eq_ignore_ascii_case("main") {
+                            format!("{SRC_DB_ALIAS}.{}", quote(actual))
+                        } else {
+                            format!("{SRC_DB_ALIAS}.{}.{}", quote(schema), quote(actual))
+                        };
+                        conn.execute_batch(&format!(
+                            "CREATE TABLE {} AS SELECT * FROM {src_ref};",
+                            quote(actual)
+                        ))
+                        .map_err(refused)?;
+                        copied.push(actual.clone());
+                    }
                     continue;
                 }
-                let Some((schema, actual)) = available.get(&lower) else {
-                    continue;
-                };
-                let src_ref = if schema.eq_ignore_ascii_case("main") {
-                    format!("{SRC_DB_ALIAS}.{}", quote(actual))
-                } else {
-                    format!("{SRC_DB_ALIAS}.{}.{}", quote(schema), quote(actual))
-                };
-                conn.execute_batch(&format!(
-                    "CREATE TABLE {} AS SELECT * FROM {src_ref};",
-                    quote(actual)
-                ))
-                .map_err(refused)?;
-                seen_lower.insert(lower);
-                copied.push(actual.clone());
+                if let Some((actual, view_sql)) = available_views.get(&lower) {
+                    if visited_views.insert(lower) {
+                        for dep in crate::sql_ast::read_tables_in_sql(conn, view_sql) {
+                            let dep_lower = dep.to_lowercase();
+                            if !visited_tables.contains(&dep_lower)
+                                && !visited_views.contains(&dep_lower)
+                            {
+                                worklist.push_back(dep);
+                            }
+                        }
+                        views_to_create.push((actual.clone(), view_sql.clone()));
+                    }
+                }
             }
-            Ok(copied)
+            Ok(CopiedProtocolDb {
+                copied_tables: copied,
+                views_to_create,
+            })
         })();
         (res, watch.refusal(PREVIEW_DEADLINE))
     };
@@ -1622,6 +1768,67 @@ fn copy_protocol_db_tables(
         return Err(refusal(&err.to_string(), 0));
     }
     copy_res
+}
+
+/// Map lowercased view name -> `(view_name, sql)` for non-internal views in
+/// `__bf_src.main`. Metadata lookup only: does not execute any view.
+fn list_src_views(conn: &Connection) -> Result<HashMap<String, (String, String)>, duckdb::Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT view_name, sql FROM duckdb_views() \
+         WHERE database_name = '{SRC_DB_ALIAS}' AND NOT internal AND schema_name = 'main'"
+    ))?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut map = HashMap::new();
+    for row in rows {
+        let (name, sql) = row?;
+        map.insert(name.to_lowercase(), (name, sql));
+    }
+    Ok(map)
+}
+
+/// Recreate requested views strictly after `DETACH` and
+/// [`lock_preview_connection`], retrying passes to resolve view-on-view order.
+/// Returns `(created_views_lower, unpreviewable_views_lower)`.
+fn recreate_views_post_lock(
+    conn: &Connection,
+    views: Vec<(String, String)>,
+    watch: &Watchdog,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), PreviewRefusal> {
+    let mut remaining = views;
+    let mut created = BTreeSet::new();
+    let mut unpreviewable = BTreeSet::new();
+
+    while !remaining.is_empty() {
+        let mut next_round = Vec::new();
+        let mut made_progress = false;
+        for (name, sql) in remaining {
+            if crate::sql_gate::probe_statement_count(&sql, "view") != Ok(1) {
+                unpreviewable.insert(name.to_lowercase());
+                continue;
+            }
+            match conn.execute_batch(&sql) {
+                Ok(()) => {
+                    created.insert(name.to_lowercase());
+                    made_progress = true;
+                }
+                Err(_) => {
+                    if let Some(why) = watch.refusal(PREVIEW_DEADLINE) {
+                        return Err(why);
+                    }
+                    next_round.push((name, sql));
+                }
+            }
+        }
+        if !made_progress {
+            for (name, _) in next_round {
+                unpreviewable.insert(name.to_lowercase());
+            }
+            break;
+        }
+        remaining = next_round;
+    }
+
+    Ok((created, unpreviewable))
 }
 
 /// Map lowercased base-table name -> `(schema_name, table_name)` inside
@@ -1760,14 +1967,17 @@ impl crate::WarmPreview {
         };
 
         let mut copied_tables = Vec::new();
+        let mut views_to_create = Vec::new();
         if let Some(db_path) = open.db_path {
             if db_path.exists() {
-                copied_tables =
+                let copied =
                     copy_protocol_db_tables(&conn, db_path, open.tables, open.stop, open.db_gate)?;
+                copied_tables = copied.copied_tables;
+                views_to_create = copied.views_to_create;
             }
         }
 
-        let (preloaded_files, top) = {
+        let (preloaded_files, created_views, unpreviewable_views, top) = {
             let watch = Watchdog::start(&conn, PREVIEW_DEADLINE, open.stop.clone());
             let refused = |e: duckdb::Error| {
                 watch
@@ -1783,6 +1993,8 @@ impl crate::WarmPreview {
                 &refused,
             )?;
             lock_preview_connection(&conn, &refused)?;
+            let (created_views, unpreviewable_views) =
+                recreate_views_post_lock(&conn, views_to_create, &watch)?;
             let mut previous = copied_tables.last().cloned().unwrap_or_default();
             for (name, op) in open.upstream {
                 make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
@@ -1800,19 +2012,26 @@ impl crate::WarmPreview {
             }
             (
                 preloaded,
+                created_views,
+                unpreviewable_views,
                 (previous, open.upstream.last().map(|(_, op)| op.clone())),
             )
         };
 
-        let mut base_tables: BTreeSet<String> = live_relations(&conn)
+        let mut loaded_tables: BTreeSet<String> = live_relations(&conn)
             .unwrap_or_default()
             .into_iter()
             .filter(|name| !name.starts_with(INTERNAL_PREFIX))
             .collect();
         for name in &copied_tables {
-            base_tables.insert(name.to_lowercase());
+            loaded_tables.insert(name.to_lowercase());
         }
-        let loaded_tables = base_tables.clone();
+        loaded_tables.extend(created_views.iter().cloned());
+        let base_tables: BTreeSet<String> = loaded_tables
+            .iter()
+            .filter(|name| !created_views.contains(*name))
+            .cloned()
+            .collect();
         let baseline_variables = capture_variables(&conn).unwrap_or_default();
         let root_table = copied_tables.first().cloned().unwrap_or_default();
 
@@ -1831,6 +2050,7 @@ impl crate::WarmPreview {
                 snapshot_revision: open.snapshot_revision,
                 later_in_place_tables: open.later_in_place_tables.clone(),
                 loaded_tables,
+                unpreviewable_views,
                 base_tables,
                 baseline_variables,
                 preloaded_files,
@@ -2149,13 +2369,22 @@ impl crate::WarmPreview {
         self.protocol.as_ref().map_or(0, |p| p.snapshot_revision)
     }
 
-    /// Non-internal tables loaded into this warm connection from the Protocol DB
-    /// and upstream steps (lowercased).
+    /// Non-internal tables and successfully recreated views loaded into this
+    /// warm connection from the Protocol DB and upstream steps (lowercased).
     #[must_use]
     pub fn loaded_tables(&self) -> &BTreeSet<String> {
         self.protocol
             .as_ref()
             .map_or(&EMPTY_TABLES, |p| &p.loaded_tables)
+    }
+
+    /// Requested views from the Protocol DB that failed to recreate inside the
+    /// locked preview sandbox (lowercased).
+    #[must_use]
+    pub fn unpreviewable_views(&self) -> &BTreeSet<String> {
+        self.protocol
+            .as_ref()
+            .map_or(&EMPTY_TABLES, |p| &p.unpreviewable_views)
     }
 
     /// Names of all databases currently attached to this warm connection.

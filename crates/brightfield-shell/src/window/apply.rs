@@ -594,20 +594,23 @@ impl MeridianApp {
             }
         }
         // …and a Reads/Writes pill clicked in the Step Inspector: open Grid for
-        // viewable tabular assets or select non-tabular assets.
+        // viewable tabular assets, select non-tabular assets or folded family
+        // tiles, and skip assets absent from the collapsed graph.
         if let Some(node) = self.protocol.doc.take_asset_jump_ask() {
-            if self.deselect_panel_tile_cleanly() {
-                if self.protocol.doc.model.is_tabular_node(&node)
-                    && self.protocol.doc.model.has_views()
-                {
-                    self.graph_reached_from = None;
-                    self.canvas_holds = CanvasHolds::View {
-                        node: node.clone(),
-                        view: NodeView::Grid,
-                    };
+            if let Some(target) = self.protocol.doc.model.collapsed_target_for_asset(&node) {
+                if self.deselect_panel_tile_cleanly() {
+                    if self.protocol.doc.model.is_tabular_node(&target)
+                        && self.protocol.doc.model.has_views()
+                    {
+                        self.graph_reached_from = None;
+                        self.canvas_holds = CanvasHolds::View {
+                            node: target.clone(),
+                            view: NodeView::Grid,
+                        };
+                    }
+                    self.protocol.doc.model.select_id(target);
+                    ctx.request_repaint();
                 }
-                self.protocol.doc.model.select_id(node);
-                ctx.request_repaint();
             }
         }
         // …and a click on an open place, or on its close control: the rail

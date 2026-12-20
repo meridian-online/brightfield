@@ -930,6 +930,7 @@ impl MeridianApp {
         self.door_runs.clear();
         // A run may have written or updated inputs that operator bounds count.
         self.bump_step_values_revision();
+        self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
         // A run may have updated tables, checks, measures, or run outcome backing a bound report.
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         // A step's SQL file is read again for the Editor after a run.
@@ -961,6 +962,9 @@ impl MeridianApp {
             // banners of the document it left, or read the start's models again.
             self.say_refused(Ask::Now);
             self.note_run_refusal(&finished);
+            if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
+                self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
+            }
             ctx.request_repaint();
             return;
         }
@@ -1001,6 +1005,9 @@ impl MeridianApp {
                     );
                 }
                 self.refresh_share_dialog(&dir);
+                if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
+                    self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
+                }
                 ctx.request_repaint();
                 return;
             }
@@ -1023,7 +1030,6 @@ impl MeridianApp {
                 self.protocol.doc.open(inputs);
                 self.restore_step_pick_after_open();
                 self.refresh_clean_step_buffers();
-                self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
                 // What the folder holds has changed, so a node whose preview
                 // failed or made no rows is asked for again, any stale model
                 // grid copy can refresh immediately, and the model spine
@@ -1110,6 +1116,9 @@ impl MeridianApp {
         self.note_run_refusal(&finished);
         self.settle_console_log(pending.step_lines, &finished);
         self.refresh_share_dialog(&dir);
+        if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
+            self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
+        }
         ctx.request_repaint();
     }
 

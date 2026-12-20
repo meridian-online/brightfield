@@ -1048,7 +1048,10 @@ impl MeridianApp {
                                 {
                                     Ok(())
                                 } else {
-                                    crate::own_files::run_preview(&dir, &runner)
+                                    let res = crate::own_files::run_preview(&dir, &runner);
+                                    self.step_pane.snap_revision =
+                                        self.step_pane.snap_revision.wrapping_add(1);
+                                    res
                                 };
                             ensure_table.map(|()| step_name)
                         } else {
@@ -1352,6 +1355,7 @@ impl MeridianApp {
         model.last_run_said = Some(said.clone());
         let landed = model.last_run.is_some();
         self.note_run_landed(&dir, finished.record.is_some());
+        self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
         self.join_workbench.invalidate_dir(&dir);
         // The door reads this Protocol's rows afresh.
         self.door_runs.clear();

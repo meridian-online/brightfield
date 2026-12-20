@@ -447,38 +447,8 @@ pub fn analyse_cursor(conn: &Connection, sql: &str, cursor_byte: usize) -> Curso
     for (idx, range) in stmt_ranges.into_iter().enumerate() {
         let code_tokens = slice_code_tokens(&all_tokens, &range);
         let header = parse_create_header(sql, &code_tokens);
-        let inner_range = match header.as_ref().and_then(|h| h.query_start) {
-            Some(start) if start <= range.end => trim_whitespace(sql, start, range.end),
-            _ => range.clone(),
-        };
-        let inner_sql = &sql[inner_range.clone()];
-        let tree = serialized_sql(conn, inner_sql).ok();
-        let read_tables = match tree.as_ref() {
-            Some(parsed) => collect_ast_read_tables(parsed),
-            None => {
-                let inner_code = slice_code_tokens(&all_tokens, &inner_range);
-                let (ctes, _, body_idx) = extract_top_ctes(sql, &inner_code);
-                let mut bound: BTreeSet<String> = BTreeSet::new();
-                let mut tables = BTreeSet::new();
-                for cte in &ctes {
-                    let cte_code = slice_code_tokens(&all_tokens, &cte.body_span);
-                    let (cte_tables, _) = scan_from_tables_and_aliases(sql, &cte_code);
-                    for tbl in cte_tables {
-                        if !bound.contains(&tbl.to_ascii_lowercase()) {
-                            tables.insert(tbl);
-                        }
-                    }
-                    bound.insert(cte.name.to_ascii_lowercase());
-                }
-                let (body_tables, _) = scan_from_tables_and_aliases(sql, &inner_code[body_idx..]);
-                for tbl in body_tables {
-                    if !bound.contains(&tbl.to_ascii_lowercase()) {
-                        tables.insert(tbl);
-                    }
-                }
-                tables
-            }
-        };
+        let (inner_range, tree, read_tables) =
+            collect_statement_read_tables(conn, sql, &all_tokens, &range, header.as_ref());
         if idx == active_idx {
             active_tree = tree;
         }
@@ -1209,6 +1179,61 @@ fn extract_top_ctes(sql: &str, tokens: &[SqlToken]) -> (Vec<CteSpan>, bool, usiz
     }
 
     (ctes, is_recursive, idx)
+}
+
+pub(crate) fn read_tables_in_sql(conn: &Connection, sql: &str) -> BTreeSet<String> {
+    let all_tokens = lex_sql(sql);
+    let mut tables = BTreeSet::new();
+    for range in split_statements(sql) {
+        let code_tokens = slice_code_tokens(&all_tokens, &range);
+        let header = parse_create_header(sql, &code_tokens);
+        let (_, _, stmt_tables) =
+            collect_statement_read_tables(conn, sql, &all_tokens, &range, header.as_ref());
+        tables.extend(stmt_tables);
+    }
+    tables
+}
+
+fn collect_statement_read_tables(
+    conn: &Connection,
+    sql: &str,
+    all_tokens: &[SqlToken],
+    range: &Range<usize>,
+    header: Option<&CreateHeader>,
+) -> (Range<usize>, Option<Value>, BTreeSet<String>) {
+    let inner_range = match header.and_then(|h| h.query_start) {
+        Some(start) if start <= range.end => trim_whitespace(sql, start, range.end),
+        _ => range.clone(),
+    };
+    let inner_sql = &sql[inner_range.clone()];
+    let tree = serialized_sql(conn, inner_sql).ok();
+    let tables = match tree.as_ref() {
+        Some(parsed) => collect_ast_read_tables(parsed),
+        None => {
+            let inner_code = slice_code_tokens(all_tokens, &inner_range);
+            let (ctes, _, body_idx) = extract_top_ctes(sql, &inner_code);
+            let mut bound: BTreeSet<String> = BTreeSet::new();
+            let mut tables = BTreeSet::new();
+            for cte in &ctes {
+                let cte_code = slice_code_tokens(all_tokens, &cte.body_span);
+                let (cte_tables, _) = scan_from_tables_and_aliases(sql, &cte_code);
+                for tbl in cte_tables {
+                    if !bound.contains(&tbl.to_ascii_lowercase()) {
+                        tables.insert(tbl);
+                    }
+                }
+                bound.insert(cte.name.to_ascii_lowercase());
+            }
+            let (body_tables, _) = scan_from_tables_and_aliases(sql, &inner_code[body_idx..]);
+            for tbl in body_tables {
+                if !bound.contains(&tbl.to_ascii_lowercase()) {
+                    tables.insert(tbl);
+                }
+            }
+            tables
+        }
+    };
+    (inner_range, tree, tables)
 }
 
 fn collect_ast_read_tables(tree: &Value) -> BTreeSet<String> {
