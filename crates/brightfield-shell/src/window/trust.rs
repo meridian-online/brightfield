@@ -31,7 +31,7 @@ pub struct Restricted {
     /// archive it was unpacked from, or the folder it sits in.
     pub origin: String,
     /// The first step this edition cannot run, when there is one. Trust does not lift that
-    /// restriction, so the band offers none and sends the analyst to the full edition instead.
+    /// restriction, so the band offers none and names Brightfield Studio in plain text instead.
     pub beyond: Option<crate::beyond_edition::BeyondEdition>,
 }
 
@@ -47,7 +47,7 @@ impl Restricted {
             ),
             Some(beyond) => format!(
                 "{} Its steps do not run in this edition, and its charts are pictures of the \
-                 results it came with. The full edition runs it.",
+                 results it came with. Brightfield Studio runs it.",
                 crate::beyond_edition::sentence(beyond)
             ),
             None => format!(
@@ -157,11 +157,41 @@ pub(super) struct InlineRestrictedResult {
     pub(super) open_edition_url: bool,
 }
 
+/// Label for the external-link button on a restricted banner whose restriction trust cannot lift,
+/// if `edition` offers one.
+///
+/// The managed edition shows plain informational text with no download button or external URL. In
+/// the full edition, an unknown operator from a newer arc offers a button to get the newest
+/// Brightfield.
+pub(super) fn restricted_beyond_button_label(
+    restricted: &Restricted,
+    edition: crate::edition::Edition,
+) -> Option<&'static str> {
+    if restricted.offers_trust() || edition == crate::edition::Edition::Managed {
+        return None;
+    }
+    restricted
+        .beyond
+        .as_ref()
+        .filter(|beyond| beyond.wants_newer())
+        .map(|_| "Get the newest Brightfield")
+}
+
 /// Draw the restricted-Protocol trust banner inline at the top of the canvas, clear of the
 /// title band, ribbon, and rails, using `meridian-egui`'s buttons.
 pub(super) fn draw_inline_restricted_banner(
     ui: &mut egui::Ui,
     restricted: &Restricted,
+) -> InlineRestrictedResult {
+    draw_inline_restricted_banner_for(ui, restricted, crate::edition::current())
+}
+
+/// Edition-parameterised body of [`draw_inline_restricted_banner`] so tests can exercise both
+/// editions in any build.
+fn draw_inline_restricted_banner_for(
+    ui: &mut egui::Ui,
+    restricted: &Restricted,
+    edition: crate::edition::Edition,
 ) -> InlineRestrictedResult {
     use meridian_egui::MeridianUi as _;
 
@@ -172,29 +202,23 @@ pub(super) fn draw_inline_restricted_banner(
         ui.set_width(ui.available_width());
         ui.label(egui::RichText::new(RESTRICTED_TITLE).strong());
         ui.label(egui::RichText::new(restricted.said()).color(chrome::colour(sem.text.secondary)));
-        ui.add_space(t.control_gap);
         if !restricted.offers_trust() {
-            let label = if restricted
-                .beyond
-                .as_ref()
-                .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer)
-            {
-                "Get the newest Brightfield"
-            } else {
-                "Get the full edition"
-            };
-            let btn = meridian_egui::button(
-                ui,
-                meridian_egui::Button::new(label).weight(meridian_egui::Weight::Primary),
-            );
-            let clicked = btn.clicked;
-            btn.response
-                .on_hover_text(crate::edition::full_edition_url());
-            if clicked {
-                out.open_edition_url = true;
+            if let Some(label) = restricted_beyond_button_label(restricted, edition) {
+                ui.add_space(t.control_gap);
+                let btn = meridian_egui::button(
+                    ui,
+                    meridian_egui::Button::new(label).weight(meridian_egui::Weight::Primary),
+                );
+                let clicked = btn.clicked;
+                btn.response
+                    .on_hover_text(crate::edition::full_edition_url());
+                if clicked {
+                    out.open_edition_url = true;
+                }
             }
             return;
         }
+        ui.add_space(t.control_gap);
         ui.horizontal_wrapped(|ui| {
             let trust_btn = meridian_egui::button(
                 ui,
@@ -610,5 +634,90 @@ impl MeridianApp {
         self.trust_folder_menu_anchor = None;
         self.take_or_ask(ctx, crate::open_queue::OpenRequest::Path(restricted.dir));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::beyond_edition::{BeyondEdition, Reason};
+    use crate::edition::Edition;
+
+    fn beyond_restricted(reason: Reason) -> Restricted {
+        Restricted {
+            dir: PathBuf::from("/tmp/sample"),
+            origin: "example".to_owned(),
+            beyond: Some(BeyondEdition {
+                step: "clean".to_owned(),
+                reason,
+            }),
+        }
+    }
+
+    #[test]
+    fn managed_restricted_banner_has_no_external_button_or_url() {
+        let command = beyond_restricted(Reason::CommandStep("uv".to_owned()));
+        let unknown = beyond_restricted(Reason::UnknownOperator("geocode@1".to_owned()));
+
+        assert!(command.said().contains("Brightfield Studio runs it."));
+        assert!(!command.said().contains("full edition"));
+        assert!(!command.said().contains("http"));
+        assert_eq!(
+            restricted_beyond_button_label(&command, Edition::Managed),
+            None
+        );
+        assert_eq!(
+            restricted_beyond_button_label(&unknown, Edition::Managed),
+            None
+        );
+        assert_eq!(
+            restricted_beyond_button_label(&command, Edition::Full),
+            None
+        );
+        assert_eq!(
+            restricted_beyond_button_label(&unknown, Edition::Full),
+            Some("Get the newest Brightfield")
+        );
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut command_out = InlineRestrictedResult::default();
+        let full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                command_out = draw_inline_restricted_banner_for(ui, &command, Edition::Managed);
+            });
+        });
+        assert!(!command_out.open_edition_url);
+        let update = full_output
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let button_labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect();
+        assert!(
+            button_labels.is_empty(),
+            "managed beyond-edition banner must draw no button: {button_labels:?}"
+        );
+
+        let full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = draw_inline_restricted_banner_for(ui, &unknown, Edition::Full);
+            });
+        });
+        let update = full_output
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let full_button_labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect();
+        assert_eq!(full_button_labels, ["Get the newest Brightfield"]);
     }
 }

@@ -642,7 +642,7 @@ pub const UNHELD_UNTRUSTED: &str = "This Protocol is not trusted, so its tables 
 /// What the grid of a table says in a Protocol restricted because this
 /// edition cannot run one of its steps.
 pub const UNHELD_BEYOND_EDITION: &str = "This edition of Brightfield cannot run this Protocol, so \
-     its tables are not opened. The full edition runs it.";
+     its tables are not opened. Brightfield Studio runs it.";
 
 /// What the grid of a table says in a Protocol restricted because one of its
 /// steps uses an operator this Brightfield does not know.
