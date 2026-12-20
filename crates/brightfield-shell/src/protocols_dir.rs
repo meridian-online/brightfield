@@ -37,8 +37,8 @@ impl fmt::Display for ClaimError {
         match self {
             Self::Refused(parent) => write!(
                 f,
-                "Brightfield cannot make a Protocol in {}. Allow it under System Settings → \
-                 Privacy & Security → Files and Folders, then open the file again.",
+                "Brightfield cannot create a Protocol in {}. Allow Brightfield to use it in System \
+                 Settings > Privacy & Security > Files and Folders, then open the file again.",
                 parent.display()
             ),
             Self::Io(message) => f.write_str(message),
@@ -334,8 +334,10 @@ pub fn adopt(dir: &Path) -> Result<Option<String>, String> {
     std::fs::create_dir_all(dir).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             format!(
-                "Brightfield cannot make {} as the Protocols folder: the system refused it.",
-                dir.display()
+                "Brightfield cannot create {} as the Protocols folder: {} blocked access. Choose \
+                 a different folder.",
+                dir.display(),
+                crate::refusal::SYSTEM
             )
         } else {
             format!("{}: {e}", dir.display())
@@ -343,9 +345,12 @@ pub fn adopt(dir: &Path) -> Result<Option<String>, String> {
     })?;
     let use_grants = !crate::edition::current().allows(crate::edition::Capability::UngrantedPaths);
     if use_grants {
-        crate::grants::store()
-            .grant(dir)
-            .map_err(|e| format!("{} could not be granted: {e}", dir.display()))?;
+        crate::grants::store().grant(dir).map_err(|e| {
+            format!(
+                "Brightfield could not keep access to {}: {e}",
+                dir.display()
+            )
+        })?;
     }
     set_root_saying(dir)
 }
@@ -382,8 +387,8 @@ pub fn set_root_saying(dir: &Path) -> Result<Option<String>, String> {
     let old = granted_root().or_else(chosen);
     let refused = || {
         format!(
-            "Brightfield cannot use {} as the Protocols folder. Allow it under System Settings → \
-             Privacy & Security → Files and Folders, then choose it again.",
+            "Brightfield cannot use {} as the Protocols folder. Allow Brightfield to use it in \
+             System Settings > Privacy & Security > Files and Folders, then choose it again.",
             dir.display()
         )
     };

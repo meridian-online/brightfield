@@ -136,7 +136,7 @@ pub type ProtocolsPanelAsker = dyn FnMut(&Path, &str) -> PanelAnswer;
 
 /// The sentence the first launch's panel shows.
 pub const WHY_PROTOCOLS: &str =
-    "Choose where Brightfield keeps your Protocols. Save makes the folder there and grants it.";
+    "Choose where to keep your Protocols. Click Save to create the folder and let Brightfield use it.";
 
 /// **Ask where the Protocols folder is**: a panel opened on `on` with a folder named `proposed`
 /// filled in, so the common answer is one click, and any other place or name may be chosen.
@@ -201,14 +201,15 @@ pub fn begin_ask_for_protocols_folder(
 
 /// The sentence the first launch's panel shows when a Protocols folder is there already.
 pub const WHY_PROTOCOLS_EXISTING: &str =
-    "Choose where Brightfield keeps your Protocols. Open uses this folder and grants it.";
+    "Choose where to keep your Protocols. Click Open to let Brightfield use this folder.";
 
 /// The sentence the panel shows when the Protocols folder chosen before, `folder`, is out of
 /// reach this launch.
 #[must_use]
 pub fn why_protocols_again(folder: &Path) -> String {
     format!(
-        "Brightfield needs access to {} again to keep Protocols there. Choose Open to grant it.",
+        "Brightfield needs permission to use {} again to keep your Protocols there. Click Open to \
+         allow access.",
         display(folder)
     )
 }
@@ -221,7 +222,7 @@ pub fn grant_chosen(chosen: &Path) -> Option<PathBuf> {
         Ok(()) => Some(chosen.to_path_buf()),
         Err(e) => {
             eprintln!(
-                "warning: {}: it could not be granted: {e}",
+                "warning: {}: Brightfield could not keep access to it: {e}",
                 chosen.display()
             );
             None
@@ -242,7 +243,8 @@ fn nearest_folder(folder: &Path) -> PathBuf {
 #[must_use]
 pub fn why_open(folder: &Path) -> String {
     format!(
-        "Brightfield needs access to {} to open what you asked for. Choose Open to grant it.",
+        "Brightfield needs permission to open {} for the files you chose. Click Open to allow \
+         access.",
         display(folder)
     )
 }
@@ -251,7 +253,7 @@ pub fn why_open(folder: &Path) -> String {
 #[must_use]
 pub fn why_source(folder: &Path) -> String {
     format!(
-        "Brightfield needs access to {} to read this source. Choose Open to grant it.",
+        "Brightfield needs permission to read sources from {}. Click Open to allow access.",
         display(folder)
     )
 }
@@ -260,12 +262,12 @@ pub fn why_source(folder: &Path) -> String {
 #[must_use]
 pub fn why_location(folder: &Path) -> String {
     format!(
-        "Brightfield needs access to {} to move the Protocol there. Choose Open to grant it.",
+        "Brightfield needs permission to move your Protocol into {}. Click Open to allow access.",
         display(folder)
     )
 }
 
-/// The sentence the panel shows for the sources browser's "Grant a folder…".
+/// The sentence the panel shows for the sources browser's "Allow access to a folder…".
 pub const WHY_BROWSE: &str = "Choose a folder for Brightfield to read sources from.";
 
 fn display(folder: &Path) -> String {
@@ -297,4 +299,52 @@ pub fn database_needs_folder(path: &Path, error: &str) -> Option<PathBuf> {
         .needs(std::slice::from_ref(&folder))
         .into_iter()
         .next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_prompts_contain_no_sandbox_grant_jargon() {
+        let folder = Path::new("/Users/x/Documents/Protocols");
+        let prompts = [
+            WHY_PROTOCOLS.to_string(),
+            WHY_PROTOCOLS_EXISTING.to_string(),
+            why_protocols_again(folder),
+            why_open(folder),
+            why_source(folder),
+            why_location(folder),
+            WHY_BROWSE.to_string(),
+        ];
+        for prompt in &prompts {
+            assert!(
+                !prompt.to_lowercase().contains("grant"),
+                "sandbox wording in {prompt:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_prompt_says_what_to_click_and_names_the_folder() {
+        let folder = Path::new("/Users/x/Documents/Protocols");
+        assert_eq!(
+            WHY_PROTOCOLS,
+            "Choose where to keep your Protocols. Click Save to create the folder and let \
+             Brightfield use it."
+        );
+        assert_eq!(
+            WHY_PROTOCOLS_EXISTING,
+            "Choose where to keep your Protocols. Click Open to let Brightfield use this folder."
+        );
+        for prompt in [
+            why_protocols_again(folder),
+            why_open(folder),
+            why_source(folder),
+            why_location(folder),
+        ] {
+            assert!(prompt.contains("the folder Protocols"), "{prompt}");
+            assert!(prompt.ends_with("Click Open to allow access."), "{prompt}");
+        }
+    }
 }

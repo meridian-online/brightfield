@@ -645,7 +645,7 @@ fn a_refused_new_folder_says_how_and_keeps_the_old() {
         .map(|n| format!("{} {}", n.title, n.body.clone().unwrap_or_default()))
         .unwrap_or_else(|| panic!("a banner says why: {}", win.said()));
     assert!(
-        banner.contains("System Settings → Privacy & Security → Files and Folders"),
+        banner.contains("System Settings > Privacy & Security > Files and Folders"),
         "{banner}"
     );
     assert_eq!(protocols_dir::root(), old, "the old setting is kept");

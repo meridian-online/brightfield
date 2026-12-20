@@ -514,8 +514,11 @@ fn a_refused_folder_a_grant_already_covers_is_not_asked_for() {
         .find(|n| n.title == REFUSED_TITLE)
         .and_then(|n| n.body.clone())
         .unwrap_or_default();
+    assert_eq!(REFUSED_TITLE, "Brightfield cannot access a file");
     if edition::current() == Edition::Managed {
-        assert!(body.contains("change its permissions"), "{body}");
+        assert!(body.contains("Check the file's permissions"), "{body}");
+        assert!(body.contains("Brightfield has folder access to"), "{body}");
+        assert!(!body.contains("Allow access"), "{body}");
         assert!(!body.contains("Grant access"), "{body}");
     }
     let _ = fs::remove_dir_all(&dir);

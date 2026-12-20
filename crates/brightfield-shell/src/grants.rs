@@ -62,7 +62,11 @@ impl std::fmt::Display for GrantError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             GrantError::Unresolvable(p) => {
-                write!(f, "{} can no longer be found; grant it again", p.display())
+                write!(
+                    f,
+                    "{} can no longer be found; choose it again to allow access",
+                    p.display()
+                )
             }
             GrantError::Unmounted(p) => {
                 write!(f, "{} is on a drive that is not connected", p.display())
@@ -153,7 +157,7 @@ impl Grants {
                     ))),
                     Err(why) => {
                         let message =
-                            format!("{e}; not set aside ({why}), so grants are not saved");
+                            format!("{e}; not set aside ({why}), so folder access is not saved");
                         problems.push(GrantError::Io(message.clone()));
                         frozen = Some(message);
                     }
@@ -232,7 +236,7 @@ impl Grants {
         };
         if let Opened::Unmounted | Opened::Gone = open(&mut entry) {
             return Err(GrantError::Io(format!(
-                "{}: the grant did not resolve once made",
+                "{}: Brightfield could not open it after access was allowed",
                 entry.path.display()
             )));
         }

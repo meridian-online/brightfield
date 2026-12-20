@@ -87,6 +87,13 @@ pub(super) enum ProtocolsPanel {
 /// carried out.
 pub const GRANT_WAITING_BANNER: &str = "grant-waiting";
 
+/// That banner's title.
+const GRANT_WAITING_TITLE: &str = "Finish the open folder prompt first";
+
+/// That banner's body.
+const GRANT_WAITING_BODY: &str =
+    "Brightfield is waiting for you to choose a folder. Try again once that prompt closes.";
+
 /// **Folders an open needs granted before it goes ahead**, and what to do once they are: the
 /// managed edition's ask, taken after the frame because the panel blocks.
 pub(super) struct GrantAsk {
@@ -115,7 +122,7 @@ pub(super) enum GrantThen {
     Protocol(String, ProtocolOpenTelemetry),
     /// A move of the open Protocol's folder, made again.
     Move(Move),
-    /// The sources browser's "Grant a folder…": the folder chosen joins its places.
+    /// The sources browser's "Allow access to a folder…": the folder chosen joins its places.
     Browse,
 }
 
@@ -301,14 +308,14 @@ impl MeridianApp {
         let Some(dir) = named else {
             let body = match then.opening() {
                 Some(what) => format!(
-                    "{what} was not opened: Brightfield needs a folder to keep the Protocol it \
-                     makes in. Opening it again asks for the folder, and Preferences can choose it."
+                    "{what} was not opened because Brightfield needs a folder to keep its \
+                     Protocol in. Open it again to choose the folder, or pick one in Preferences."
                 ),
                 None if then.is_save() => "Brightfield needs a folder to save this Protocol in. \
-                         Save asks for it again, and Preferences can choose it."
+                         Save again to choose the folder, or pick one in Preferences."
                     .to_string(),
-                None => "Brightfield needs a folder to keep new Protocols in. New Protocol asks \
-                         for it again, and Preferences can choose it."
+                None => "Brightfield needs a folder to keep new Protocols in. Click New Protocol \
+                         again to choose the folder, or pick one in Preferences."
                     .to_string(),
             };
             if let ProtocolsFolderThen::SaveAndLeave(to) = then {
@@ -479,9 +486,9 @@ impl MeridianApp {
             Notification::new(
                 NotificationId::new(GRANT_WAITING_BANNER),
                 Severity::Warning,
-                "Not done yet",
+                GRANT_WAITING_TITLE,
             )
-            .body("Brightfield is asking for the Protocols folder first. Try again once it is answered."),
+            .body(GRANT_WAITING_BODY),
         );
     }
 
@@ -492,9 +499,16 @@ impl MeridianApp {
         dir: &std::path::Path,
         opening: Option<&str>,
     ) {
-        let why = crate::grants::store()
-            .unreachable(dir)
-            .map_or_else(|| "it is not granted".to_string(), |e| e.to_string());
+        let why = match crate::grants::store().unreachable(dir) {
+            Some(crate::grants::GrantError::Unmounted(_)) => {
+                "it is on a drive that is not connected".to_string()
+            }
+            Some(crate::grants::GrantError::Unresolvable(_)) => {
+                "it can no longer be found".to_string()
+            }
+            Some(crate::grants::GrantError::Io(e)) => e,
+            None => "Brightfield does not have permission to open it".to_string(),
+        };
         self.notifications.raise(
             Notification::new(
                 NotificationId::new(PROTOCOLS_FOLDER_OUT_OF_REACH_BANNER),
@@ -503,13 +517,13 @@ impl MeridianApp {
             )
             .body(match opening {
                 Some(what) => format!(
-                    "{what} was not opened: {} is the Protocols folder, and {why}. Opening it \
-                     again asks for access to the folder, and Preferences can choose another.",
+                    "{what} was not opened: {} is the Protocols folder, and {why}. Open it again \
+                     to allow access to the folder, or pick another folder in Preferences.",
                     dir.display()
                 ),
                 None => format!(
-                    "{}: {why}. It is still the Protocols folder: New Protocol asks for access \
-                     to it again, and Preferences can choose another.",
+                    "{} is still the Protocols folder, but {why}. Click New Protocol to allow \
+                     access to it again, or pick another folder in Preferences.",
                     dir.display()
                 ),
             }),
@@ -554,9 +568,9 @@ impl MeridianApp {
                     Notification::new(
                         NotificationId::new(GRANT_WAITING_BANNER),
                         Severity::Warning,
-                        "Not done yet",
+                        GRANT_WAITING_TITLE,
                     )
-                    .body("Brightfield is asking for another folder first. Try again once it is answered."),
+                    .body(GRANT_WAITING_BODY),
                 ),
             }
             return true;
@@ -569,7 +583,7 @@ impl MeridianApp {
                 NEEDS_GRANT_TITLE,
             )
             .body(format!(
-                "Nothing was opened, so nothing is drawn half-read. Grant access to {} to open it.",
+                "Nothing was opened yet. Allow access to {} to open your files.",
                 named.join(" and ")
             )),
         );
@@ -729,5 +743,23 @@ impl MeridianApp {
         }
         self.grant_round = None;
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_banner_titles_fit_one_line_and_use_no_sandbox_words() {
+        for said in [NEEDS_GRANT_TITLE, GRANT_WAITING_TITLE, GRANT_WAITING_BODY] {
+            assert!(
+                !said.to_lowercase().contains("grant"),
+                "sandbox wording in {said:?}"
+            );
+        }
+        for title in [NEEDS_GRANT_TITLE, GRANT_WAITING_TITLE] {
+            assert!(title.chars().count() < 52, "{title:?} is too long a title");
+        }
     }
 }

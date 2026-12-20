@@ -15,7 +15,7 @@ use super::{plural, Ask, GrantAsk, GrantThen, MeridianApp, ProtocolOpenTelemetry
 pub const REFUSED_BANNER: &str = "refused-access";
 
 /// That banner's title.
-pub const REFUSED_TITLE: &str = "Brightfield was refused access";
+pub const REFUSED_TITLE: &str = "Brightfield cannot access a file";
 
 impl MeridianApp {
     /// Raise a banner for everything the chart document's load had to say,
