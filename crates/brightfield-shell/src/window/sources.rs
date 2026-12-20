@@ -35,7 +35,7 @@ pub const NEW_PROTOCOL_BANNER: &str = "new-protocol";
 pub const DROP_REST_NOT_ADDED_BANNER: &str = "drop-rest-not-added";
 
 /// What it says.
-pub const DROP_REST_NOT_ADDED_TITLE: &str = "The rest of the drop was not added";
+pub const DROP_REST_NOT_ADDED_TITLE: &str = "Only the Protocol was opened";
 
 impl MeridianApp {
     /// The Protocol New Protocol made, while it has no source.
@@ -86,7 +86,7 @@ impl MeridianApp {
             std::sync::Arc::new(read_first_page),
             std::sync::Arc::new(move |folder: &std::path::Path| match &runner {
                 Some(runner) => propose_joins(folder, runner),
-                None => Err("there is no runner to load its tables with".to_string()),
+                None => Err("Brightfield's engine is not available in this window.".to_string()),
             }),
         )
     }
@@ -506,7 +506,7 @@ impl MeridianApp {
             self.say_open_failed(
                 ctx,
                 &chosen,
-                "no runner to run its Protocol with".to_string(),
+                "Brightfield cannot run Protocols in this window.".to_string(),
             );
             return;
         };

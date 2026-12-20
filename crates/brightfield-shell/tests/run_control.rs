@@ -978,6 +978,31 @@ fn a_run_refused_before_its_step_loop_leaves_no_progress_standing() {
         records(dir.path()).is_empty(),
         "the refused run wrote a record"
     );
+    // The banner quotes the line that says why, then points to the Run log by the key the
+    // registry binds to the console on this host.
+    let body = win
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == "The run did not start")
+        .and_then(|n| n.body.clone())
+        .expect("no banner says the run did not start");
+    let key = brightfield_keys::registry()
+        .iter()
+        .find(|v| v.longname == "toggle-console")
+        .and_then(brightfield_keys::VerbEntry::primary_key)
+        .map(|keys| brightfield_keys::keys_label(keys, brightfield_keys::KeyPlatform::host()))
+        .expect("the registry binds a key to the console");
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines.len(), 2, "{body}");
+    assert!(
+        lines[0].starts_with("Brightfield could not start its background engine: "),
+        "{body}"
+    );
+    assert_eq!(
+        lines[1],
+        format!("Open the Run log ({key}) for full details.")
+    );
 }
 
 /// **After a run, the Protocol says the day it ran and how long ago.**

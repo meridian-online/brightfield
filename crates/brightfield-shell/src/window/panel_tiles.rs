@@ -119,7 +119,7 @@ impl MeridianApp {
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return true;
         }
-        if !self.keep_unsaved_for_panel_transition("leaving the panel") {
+        if !self.keep_unsaved_for_panel_transition("leaving the chart") {
             return false;
         }
         self.open_chart(Composed::empty());
@@ -159,7 +159,7 @@ impl MeridianApp {
             return true;
         }
         if self.protocol.doc.model.source().is_some() {
-            if !self.keep_unsaved_for_panel_transition("returning to the panel") {
+            if !self.keep_unsaved_for_panel_transition("returning to the chart") {
                 return false;
             }
             self.run_table_copy = None;
@@ -337,7 +337,7 @@ impl MeridianApp {
         let banner = NotificationId::new("open-panel");
         match opened {
             Ok((file, tables, live, composed)) => {
-                if !self.keep_unsaved_for_panel_transition("opening a panel") {
+                if !self.keep_unsaved_for_panel_transition("opening a chart") {
                     return PanelOpenOutcome::RefusedUnsaved;
                 }
                 self.notifications.dismiss(banner);
@@ -371,7 +371,7 @@ impl MeridianApp {
             Err(e) => {
                 eprintln!("could not open the panel: {e}");
                 self.notifications.raise(
-                    Notification::new(banner, Severity::Error, "Could not open this panel")
+                    Notification::new(banner, Severity::Error, "Could not open this chart")
                         .body(crate::app::banner_error(&e)),
                 );
                 PanelOpenOutcome::Failed
@@ -392,7 +392,7 @@ impl MeridianApp {
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return false;
         }
-        if !self.keep_unsaved_for_panel_transition("going back to all panels") {
+        if !self.keep_unsaved_for_panel_transition("returning to the gallery") {
             return false;
         }
         self.panel_before_grid = None;

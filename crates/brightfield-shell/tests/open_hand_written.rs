@@ -540,6 +540,8 @@ fn agent_panels_refused_manifest_opens_panels_with_warning_banner() {
     )
     .expect_err("reordered manifest must be refused by arc")
     .to_string();
+    // The banner gives arc's reason, then what to do about it.
+    let expected = format!("{expected}\nFix arcform.yaml, then open the Protocol again.");
 
     let mut win = Window::new();
     win.settle();
@@ -569,7 +571,7 @@ fn agent_panels_refused_manifest_opens_panels_with_warning_banner() {
         .iter()
         .find(|n| {
             n.severity == Severity::Warning
-                && n.title == "Could not read arcform.yaml"
+                && n.title == "Could not read this Protocol file"
                 && n.body.as_deref() == Some(expected.as_str())
         })
         .unwrap_or_else(|| {
@@ -589,7 +591,7 @@ fn agent_panels_refused_manifest_opens_panels_with_warning_banner() {
     assert!(
         win.app.notifications().iter().any(|n| {
             n.severity == Severity::Warning
-                && n.title == "Could not read arcform.yaml"
+                && n.title == "Could not read this Protocol file"
                 && n.body.as_deref() == Some(expected.as_str())
         }),
         "warning banner must stay up across repaints: {:?}",
@@ -616,7 +618,7 @@ fn agent_panels_refused_manifest_opens_panels_with_warning_banner() {
     assert!(
         booted.notifications().iter().any(|n| {
             n.severity == Severity::Warning
-                && n.title == "Could not read arcform.yaml"
+                && n.title == "Could not read this Protocol file"
                 && n.body.as_deref() == Some(expected.as_str())
         }),
         "direct boot must raise the warning banner"
@@ -1683,7 +1685,7 @@ fn a_run_whose_held_table_cannot_be_read_again_raises_an_error_banner() {
         .app
         .notifications()
         .iter()
-        .find(|n| n.title == "The rows of orders could not be read")
+        .find(|n| n.title == "Could not read the rows of orders")
         .unwrap_or_else(|| {
             panic!(
                 "expected an error banner for orders, got: {:?}",

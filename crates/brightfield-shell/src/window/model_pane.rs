@@ -750,7 +750,7 @@ impl MeridianApp {
             self.say_protocol_open_failed(
                 ctx,
                 &dir.to_string_lossy(),
-                "no runner to run its Protocol with".to_string(),
+                "Brightfield cannot run Protocols in this window.".to_string(),
             );
             return;
         };
@@ -1076,7 +1076,7 @@ impl MeridianApp {
                                             Notification::new(
                                                 NotificationId::new("open-model-grid"),
                                                 Severity::Error,
-                                                "Could not verify join rewrite safety",
+                                                "Could not check this join before rewriting it",
                                             )
                                             .body(crate::app::banner_error(&err)),
                                         );
@@ -1181,11 +1181,11 @@ impl MeridianApp {
                             Notification::new(
                                 unread_banner,
                                 Severity::Warning,
-                                "The saved chart for these rows could not be read",
+                                "Could not read the saved chart for these rows",
                             )
                             .body(format!(
-                                "{} could not be read, so these rows open on their grid, \
-                                 with their generated chart under Chart. Saving replaces it; the old chart is kept in \
+                                "These rows open on their grid, with a generated chart under Chart, \
+                                 in place of {}. Saving replaces that file, and the old chart is kept in \
                                  Versions. {e}",
                                 tried.display()
                             )),
@@ -1342,8 +1342,9 @@ impl MeridianApp {
         } else {
             eprintln!("the run of {name} did not finish:\n{}", finished.log);
             self.notifications.raise(
+                // The Run log cannot be opened from this pane, so the banner does not point to it.
                 Notification::new(banner, Severity::Error, "The run did not finish")
-                    .body(finished.log.trim().to_string()),
+                    .body(super::run::summarise_run_failure(&finished.log, None)),
             );
         }
         self.note_run_refusal(&finished);

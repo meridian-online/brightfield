@@ -390,7 +390,7 @@ impl MeridianApp {
                     Notification::new(
                         banner,
                         Severity::Error,
-                        format!("The rows of {label} could not be read"),
+                        format!("Could not read the rows of {label}"),
                     )
                     .body(format!(
                         "The grid still shows the rows from the previous run. {}",
@@ -820,7 +820,7 @@ impl MeridianApp {
                     Notification::new(
                         banner,
                         Severity::Error,
-                        format!("The rows of {label} could not be read"),
+                        format!("Could not read the rows of {label}"),
                     )
                     .body(crate::app::banner_error(&e)),
                 );
@@ -1208,11 +1208,11 @@ impl MeridianApp {
                     Notification::new(
                         banner,
                         Severity::Warning,
-                        "The saved chart for this table could not be read",
+                        "Could not read the saved chart for this table",
                     )
                     .body(format!(
-                        "{} could not be read, so the table shows its generated dashboard. \
-                         Saving replaces it; the old chart is kept in Versions. {}",
+                        "The table shows its generated dashboard in place of {}. Saving \
+                         replaces that file, and the old chart is kept in Versions. {}",
                         tried.display(),
                         crate::app::banner_error(&e)
                     )),

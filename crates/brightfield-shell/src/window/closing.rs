@@ -714,7 +714,7 @@ impl MeridianApp {
                         Severity::Info,
                         KEPT_WHILE_CLOSING_TITLE,
                     )
-                    .body("The Versions panel lists them as closed unsaved."),
+                    .body("You can recover it later from Versions, where it is listed as closed unsaved."),
                 );
                 true
             }
@@ -1242,7 +1242,7 @@ impl MeridianApp {
                         Severity::Error,
                         "Could not save this chart",
                     )
-                    .body("This window has no Protocol to save the chart beside."),
+                    .body("Open or create a Protocol before saving this chart."),
                 );
                 false
             }

@@ -5030,10 +5030,10 @@ impl MeridianApp {
                 meridian_egui::Notification::new(
                     meridian_egui::NotificationId::new("operator-secret-bind"),
                     meridian_egui::Severity::Warning,
-                    "Saved step without binding secret",
+                    "Saved the step, but not its secret",
                 )
                 .body(format!(
-                    "The step was written to arcform.yaml, but local credential bindings could not be saved: {load_err}"
+                    "The step is in the Protocol file, but its secret could not be saved on this computer: {load_err}"
                 )),
             );
             return;
@@ -5063,10 +5063,10 @@ impl MeridianApp {
                 meridian_egui::Notification::new(
                     meridian_egui::NotificationId::new("operator-secret-bind"),
                     meridian_egui::Severity::Warning,
-                    "Saved step without binding secret",
+                    "Saved the step, but not its secret",
                 )
                 .body(format!(
-                    "The step was written to arcform.yaml, but binding failed: {}",
+                    "The step is in the Protocol file, but its secret could not be saved on this computer: {}",
                     errors.join("; ")
                 )),
             );

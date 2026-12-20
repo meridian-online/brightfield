@@ -720,7 +720,7 @@ fn run_ensure_child(
         Err(e) => {
             return Err(EnsureError::Refused {
                 code: Some("spawn_failed".to_string()),
-                message: format!("could not start the runner {}: {e}", program.display()),
+                message: format!("Brightfield could not start its background engine: {e}"),
             });
         }
     };

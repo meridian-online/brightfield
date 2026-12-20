@@ -231,7 +231,7 @@ impl MeridianApp {
                     Notification::new(
                         NotificationId::new(PREFERENCES_BANNER),
                         Severity::Warning,
-                        "The Protocols folder setting could not be read",
+                        "Could not read the Protocols folder setting",
                     )
                     .body(said),
                 );

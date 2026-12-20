@@ -1082,7 +1082,7 @@ fn a_data_file_beside_a_hand_edited_step_opens_its_load_and_says_why() {
         .app
         .notifications()
         .iter()
-        .find(|n| n.title == "The steps saved beside this file could not be read")
+        .find(|n| n.title == "Could not read saved steps")
         .map(|n| n.body.clone().unwrap_or_default())
         .expect("no banner says why the steps were not laid out");
     assert!(banner.contains(FILTER_STEP), "{banner}");

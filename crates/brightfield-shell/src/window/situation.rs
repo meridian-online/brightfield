@@ -743,10 +743,10 @@ impl MeridianApp {
                 Notification::new(
                     banner,
                     Severity::Warning,
-                    "The grid shows the values from before the retype",
+                    "The grid shows values from before the type change",
                 )
                 .body(format!(
-                    "{dataset}.{field} is retyped in the model. Save the dashboard, or undo its \
+                    "The type of {dataset}.{field} changed in the model. Save the dashboard, or undo its \
                      edits, then open {dataset} in the grid again to see its new values."
                 )),
             );

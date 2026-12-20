@@ -10,6 +10,9 @@ use meridian_egui::{Notification, NotificationId, Severity};
 
 use super::{plural, Ask, GrantAsk, GrantThen, MeridianApp, ProtocolOpenTelemetry};
 
+/// What the banner over a Protocol file arc will not read says after arc's reason.
+const READING_REFUSED_REMEDY: &str = "Fix arcform.yaml, then open the Protocol again.";
+
 /// The banner saying the system refused a read or a write, naming the paths
 /// (raised as the window opens a Protocol, and after its runs).
 pub const REFUSED_BANNER: &str = "refused-access";
@@ -222,12 +225,8 @@ impl MeridianApp {
                 let why = why.to_string();
                 eprintln!("the folder's steps were not laid out: {why}");
                 self.notifications.raise(
-                    Notification::new(
-                        banner,
-                        Severity::Error,
-                        "The steps saved beside this file could not be read",
-                    )
-                    .body(format!("{why}. Only the file's load is shown.")),
+                    Notification::new(banner, Severity::Error, "Could not read saved steps")
+                        .body(format!("{why}. Showing only the raw file for now.")),
                 );
             }
             None => {
@@ -245,8 +244,12 @@ impl MeridianApp {
         match self.protocol.doc.model.reading_refused() {
             Some(why) => {
                 self.notifications.raise(
-                    Notification::new(banner, Severity::Warning, "Could not read arcform.yaml")
-                        .body(why.to_string()),
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        "Could not read this Protocol file",
+                    )
+                    .body(format!("{why}\n{READING_REFUSED_REMEDY}")),
                 );
             }
             None => {

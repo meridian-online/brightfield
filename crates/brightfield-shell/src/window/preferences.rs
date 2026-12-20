@@ -448,9 +448,11 @@ impl MeridianApp {
                 Notification::new(
                     NotificationId::new(DEFAULT_APP_BANNER),
                     Severity::Warning,
-                    "The default-app answer was not kept",
+                    "Could not save your default-app choice",
                 )
-                .body(format!("{e}. The next launch asks again.")),
+                .body(format!(
+                    "{e}. Brightfield will ask again the next time it opens."
+                )),
             );
         }
     }
@@ -505,7 +507,7 @@ impl MeridianApp {
                 Notification::new(
                     NotificationId::new(DEFAULT_APP_BANNER),
                     Severity::Info,
-                    "macOS kept some files with the apps they had",
+                    "Some file types still open in other apps",
                 )
                 .body(outcome.said()),
             );
@@ -725,7 +727,7 @@ impl MeridianApp {
                 Notification::new(
                     NotificationId::new(MOVE_ALL_BANNER),
                     Severity::Warning,
-                    "The Protocols moved, with something to see to",
+                    "Moved the Protocols, with some issues",
                 )
                 .body(said),
             );

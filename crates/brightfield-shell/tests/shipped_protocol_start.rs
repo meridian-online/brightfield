@@ -638,7 +638,7 @@ fn a_landing_over_unsaved_edits_keeps_them_and_says_so() {
         win.app
             .notifications()
             .iter()
-            .any(|n| n.title.contains("unsaved edits")),
+            .any(|n| n.title == "Save or undo your chart edits first"),
         "no banner says why the panel did not open: {:?}",
         win.banners()
     );
@@ -705,7 +705,7 @@ fn a_boot_with_no_runner_refuses_a_protocol_that_has_not_run() {
     let Err(e) = Boot::shipped_protocol(ID, protocol, Flow::Vertical, None) else {
         panic!("a Protocol that has not run booted with no runner");
     };
-    assert!(e.contains("no runner"), "{e}");
+    assert!(e.contains("cannot run Protocols in this window"), "{e}");
     let dir = starts::protocol_path(protocol);
     assert!(
         brightfield_shell::run::record_paths_newest_first(&dir).is_empty(),

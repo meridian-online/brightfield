@@ -967,7 +967,7 @@ impl Boot {
         if crate::starts::needs_run(dir) {
             let Some(runner) = runner else {
                 return Err(format!(
-                    "{} has not run, and there is no runner to hand the run to",
+                    "{} has not run yet, and Brightfield cannot run Protocols in this window.",
                     dir.display()
                 ));
             };

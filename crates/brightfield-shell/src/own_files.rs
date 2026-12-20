@@ -260,7 +260,7 @@ pub fn empty_protocol_dir(path: &Path) -> Option<PathBuf> {
 ///
 /// As [`add_sources_with`], and a binary that cannot say where it is.
 pub fn add_source(p: &mut OwnProtocol, path: &Path, joins: &[AcceptedJoin]) -> Result<(), String> {
-    let runner = Runner::this_binary().ok_or("no runner to run the Protocol with")?;
+    let runner = Runner::this_binary().ok_or("Brightfield cannot run Protocols in this window.")?;
     add_source_with(
         p,
         path,
@@ -328,14 +328,15 @@ pub fn add_sources_with(
     runner: &Runner,
     discovery: &dyn crate::discovery::Discovery,
 ) -> Result<Added, String> {
-    let first = paths.first().ok_or("nothing was given to add")?;
+    let first = paths.first().ok_or("Nothing was given to add.")?;
     // In the managed edition a source no grant covers is refused before anything is read; the
     // window asks for its folder before it gets here.
     let ungranted = crate::grants::store().needs(paths);
     if !ungranted.is_empty() {
         let named: Vec<String> = ungranted.iter().map(|f| f.display().to_string()).collect();
         return Err(format!(
-            "Brightfield needs access to {} to read this source; grant it, then add it again",
+            "Brightfield needs access to {} to read this source. Allow access to it, then add \
+             the source again.",
             named.join(" and ")
         ));
     }

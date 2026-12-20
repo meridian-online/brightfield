@@ -939,10 +939,7 @@ pub(crate) fn arc_with_args_and_env(
         },
         Err(e) => ArcOutput {
             stdout: String::new(),
-            stderr: format!(
-                "could not start the runner {}: {e}",
-                runner.program().display()
-            ),
+            stderr: format!("Brightfield could not start its background engine: {e}"),
             succeeded: false,
         },
     }
@@ -971,7 +968,7 @@ fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) 
                 secrets.clear_and_zeroize();
                 return Finished {
                     record: None,
-                    log: "could not encode secrets for arc run".to_string(),
+                    log: "Brightfield could not prepare this run's secrets.".to_string(),
                     succeeded: false,
                 };
             }
@@ -993,7 +990,7 @@ fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) 
                 drop(payload);
                 return Finished {
                     record: None,
-                    log: format!("could not start the runner {}: {e}", program.display()),
+                    log: format!("Brightfield could not start its background engine: {e}"),
                     succeeded: false,
                 };
             }
@@ -1005,7 +1002,9 @@ fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) 
                 .and_then(|()| stdin.flush())
             {
                 if e.kind() != std::io::ErrorKind::BrokenPipe {
-                    write_err = Some(format!("could not pipe secrets to runner stdin: {e}"));
+                    write_err = Some(format!(
+                        "Brightfield could not pass this run's secrets to its engine: {e}"
+                    ));
                 }
             }
             drop(stdin);
@@ -1019,7 +1018,7 @@ fn run_to_completion(program: &Path, dir: &Path, mut secrets: ZeroizingSecrets) 
         Err(e) => {
             return Finished {
                 record: None,
-                log: format!("could not start the runner {}: {e}", program.display()),
+                log: format!("Brightfield could not start its background engine: {e}"),
                 succeeded: false,
             }
         }

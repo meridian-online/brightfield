@@ -138,7 +138,8 @@ impl MeridianApp {
             if let Some(Overlay::DownloadedAssets(sheet)) = self.overlay.as_mut() {
                 sheet.loading = false;
                 if sheet.summary.is_none() {
-                    sheet.error = Some("No arc runner is available in this window.".to_string());
+                    sheet.error =
+                        Some("Brightfield's engine is not available in this window.".to_string());
                 }
             }
             return;

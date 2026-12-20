@@ -513,7 +513,7 @@ impl MeridianApp {
             Notification::new(
                 NotificationId::new(PROTOCOLS_FOLDER_OUT_OF_REACH_BANNER),
                 Severity::Warning,
-                "The Protocols folder is out of reach",
+                "Brightfield cannot access the Protocols folder",
             )
             .body(match opening {
                 Some(what) => format!(

@@ -32,7 +32,7 @@ pub const DOOR_RENAME_UNDER_A_RUN: &str =
 pub const FOLDER_GONE_BANNER: &str = "protocol-folder-gone";
 
 /// The title of that banner.
-pub const FOLDER_GONE_TITLE: &str = "This Protocol's folder is no longer there";
+pub const FOLDER_GONE_TITLE: &str = "This Protocol's folder was moved or deleted";
 
 /// What a rename, a move or a source added says while a worker makes or runs a Protocol for an
 /// open: it writes into the Protocols folder, at a folder the window does not know until it lands.
@@ -49,8 +49,7 @@ pub const NOT_FOLLOWED_BANNER: &str = "move-protocol-not-followed";
 
 /// What that banner says when a Protocol moved in the Finder is opened and not everything
 /// followed it.
-pub const FINDER_MOVE_NOT_FOLLOWED_TITLE: &str =
-    "Moved outside Brightfield, but not everything followed it";
+pub const FINDER_MOVE_NOT_FOLLOWED_TITLE: &str = "This Protocol moved, and not everything followed";
 
 impl MeridianApp {
     /// **Rename the open Protocol to `name`**: its folder and its `name:` together, asking the
@@ -151,9 +150,9 @@ impl MeridianApp {
                 }
                 self.notifications.raise(
                     Notification::new(banner, Severity::Error, FOLDER_GONE_TITLE).body(format!(
-                        "{} was deleted, or moved or renamed in the Finder, while it was open. \
-                         Save cannot write it, and nothing here makes it again. Open the \
-                         Protocol from where it is now to keep working on it.",
+                        "Changes cannot be saved to {}, where it was. If you moved or renamed \
+                         the folder, open the Protocol from where it is now to keep working \
+                         on it.",
                         dir.display()
                     )),
                 );
@@ -251,7 +250,7 @@ impl MeridianApp {
                         Notification::new(
                             NotificationId::new(LEFT_BEHIND_BANNER),
                             Severity::Warning,
-                            "The Protocol moved, and part of its old folder is left",
+                            "Part of the Protocol's old folder was left behind",
                         )
                         .body(left),
                     );

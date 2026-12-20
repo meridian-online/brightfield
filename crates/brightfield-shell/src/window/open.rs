@@ -466,10 +466,9 @@ impl MeridianApp {
                 Ok(())
             }
             _ => {
-                let runner = self
-                    .runner
-                    .clone()
-                    .ok_or_else(|| "no runner configured".to_string())?;
+                let runner = self.runner.clone().ok_or_else(|| {
+                    "Brightfield cannot run Protocols in this window.".to_string()
+                })?;
                 self.open_model_pane_with(ctx, protocol, runner, false, true);
                 Ok(())
             }
@@ -770,7 +769,7 @@ impl MeridianApp {
             self.say_open_failed(
                 ctx,
                 &first.to_string_lossy(),
-                "no runner to run its Protocol with".to_string(),
+                "Brightfield cannot run Protocols in this window.".to_string(),
             );
             return;
         };
@@ -1098,7 +1097,7 @@ impl MeridianApp {
                     self.say_open_failed(
                         ctx,
                         chosen,
-                        "no runner to run its Protocol with".to_string(),
+                        "Brightfield cannot run Protocols in this window.".to_string(),
                     );
                     return;
                 };
@@ -1441,7 +1440,7 @@ impl MeridianApp {
                 self.say_protocol_open_failed(
                     ctx,
                     path,
-                    "no runner to run its Protocol with".to_string(),
+                    "Brightfield cannot run Protocols in this window.".to_string(),
                 );
                 return false;
             };
@@ -1975,7 +1974,7 @@ impl MeridianApp {
                 None => self.say_protocol_open_failed(
                     ctx,
                     &dir.to_string_lossy(),
-                    "no runner to run its Protocol with".to_string(),
+                    "Brightfield cannot run Protocols in this window.".to_string(),
                 ),
             }
             return;
