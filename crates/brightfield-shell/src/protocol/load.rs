@@ -154,6 +154,7 @@ impl ProtocolInputs {
             nodes: BTreeMap::new(),
             seams: BTreeMap::new(),
             edges: Vec::new(),
+            first_producers: BTreeMap::new(),
         };
         Self {
             protocol: String::new(),

@@ -1297,16 +1297,12 @@ fn compute_script_in_place_tables(stmts: &[ParsedStatement]) -> BTreeSet<String>
             }
         }
         if let Some(header) = stmt.header.as_ref() {
-            if header.is_table && !header.is_if_not_exists {
+            if header.is_table && !header.is_if_not_exists && !header.is_temp {
                 let lower = header.target_table.to_ascii_lowercase();
-                if !header.is_temp {
-                    if let Some(orig) = read_from_db.get(&lower) {
-                        in_place.insert(orig.clone());
-                    }
+                if let Some(orig) = read_from_db.get(&lower) {
+                    in_place.insert(orig.clone());
                 }
-                if !header.is_temp || !read_from_db.contains_key(&lower) {
-                    created_earlier.insert(lower);
-                }
+                created_earlier.insert(lower);
             }
         }
     }
@@ -1956,6 +1952,18 @@ mod tests {
         assert_eq!(
             ine_r_analysis.script_in_place_tables,
             BTreeSet::from(["scratch".to_string()])
+        );
+
+        // CREATE TEMP TABLE must not mask a subsequent main-table read and replace.
+        let temp_then_replace = "CREATE TEMP TABLE orders AS SELECT 1 AS id; CREATE OR REPLACE TABLE orders AS SELECT * FROM main.orders;";
+        let temp_r_analysis = analyse_cursor(
+            &conn,
+            temp_then_replace,
+            temp_then_replace.find("main.orders").expect("main.orders"),
+        );
+        assert_eq!(
+            temp_r_analysis.script_in_place_tables,
+            BTreeSet::from(["orders".to_string()])
         );
     }
 

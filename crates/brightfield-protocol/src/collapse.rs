@@ -281,11 +281,19 @@ pub fn collapse_families_except(graph: &AssetGraph, open: &BTreeSet<String>) -> 
         }
     }
 
+    let first_producers = graph
+        .first_producers
+        .iter()
+        .filter(|(id, step)| nodes.contains_key(*id) && seams.contains_key(*step))
+        .map(|(id, step)| (id.clone(), step.clone()))
+        .collect();
+
     AssetGraph {
         protocol: graph.protocol.clone(),
         nodes,
         seams,
         edges,
+        first_producers,
     }
 }
 

@@ -324,6 +324,7 @@ mod tests {
             nodes,
             seams: BTreeMap::new(),
             edges: Vec::new(),
+            first_producers: BTreeMap::new(),
         };
         add_chart_files(
             &mut g,

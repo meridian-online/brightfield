@@ -1690,13 +1690,10 @@ fn check_in_place_guard(
                 });
             }
             let targets = create_targets_in_sql(&stmt.sql);
-            let only_if_not_exists = targets
-                .iter()
-                .any(|t| t.name.to_lowercase() == target_lower && t.is_if_not_exists)
-                && !targets
-                    .iter()
-                    .any(|t| t.name.to_lowercase() == target_lower && !t.is_if_not_exists);
-            if !only_if_not_exists {
+            let replaces_main = targets.iter().any(|t| {
+                t.name.to_lowercase() == target_lower && !t.is_temp && !t.is_if_not_exists
+            });
+            if replaces_main {
                 freshly_created.insert(target_lower);
             }
         }

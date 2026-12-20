@@ -3,7 +3,7 @@
 //!
 //! Manages per-step SQL buffers (`StepSqlBuffer`), non-blocking background
 //! `WarmPreview` execution coordinated through `ProtocolDbGate` and
-//! `own_files::try_protocol_database_lock`, CTE cursor/chip switching,
+//! `own_files::try_database_lock`, CTE cursor/chip switching,
 //! multi-output tabs, `op:` `step_values` display, `check:` pass/fail view,
 //! `measure:` delta display, two-writer `Cmd+S` rewrite/record, and Disk
 //! reload.
@@ -177,7 +177,7 @@ struct PendingPreviewAsk {
 /// Key deciding whether a live `WarmPreview` connection can be reused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WarmConnectionKey {
-    db_path: PathBuf,
+    db_path: Option<PathBuf>,
     snapshot_revision: u64,
     required_tables: Vec<String>,
     later_in_place_tables: BTreeSet<String>,
@@ -443,20 +443,8 @@ fn handle_worker_request(
     }
 
     let required_tables = unique_upstream_tables(&req.upstream_tables);
-    let Some(db_path) = req.db_path.as_ref() else {
-        return WorkerReply {
-            seq: req.seq,
-            step: req.step.clone(),
-            sql: req.sql.clone(),
-            cursor_byte: req.cursor_byte,
-            analysis,
-            schema: last_schema.clone(),
-            outcome: WorkerOutcome::MissingUpstream(unique_upstream_producers(
-                &req.upstream_tables,
-            )),
-        };
-    };
-    if !required_tables.is_empty() && !db_path.exists() {
+    let db_path = req.db_path.as_ref();
+    if !required_tables.is_empty() && db_path.is_none_or(|p| !p.exists()) {
         return WorkerReply {
             seq: req.seq,
             step: req.step.clone(),
@@ -472,7 +460,7 @@ fn handle_worker_request(
 
     let local_sig = extract_local_file_signature(&req.sql);
     let desired_key = WarmConnectionKey {
-        db_path: db_path.clone(),
+        db_path: db_path.cloned(),
         snapshot_revision: req.snapshot_revision,
         required_tables: required_tables.clone(),
         later_in_place_tables: req.later_in_place_tables.clone(),
@@ -481,25 +469,11 @@ fn handle_worker_request(
         local_file_signature: local_sig,
     };
 
-    let cte_names: BTreeSet<String> = analysis
-        .ctes
-        .iter()
-        .map(|c| c.name.to_lowercase())
-        .collect();
-    let prefix_tables: BTreeSet<String> = analysis
-        .prefix_statements
-        .iter()
-        .filter_map(|p| p.target_table.as_ref().map(|t| t.to_lowercase()))
-        .collect();
-    let warm_covers_reads = warm.as_ref().is_some_and(|w| {
-        let loaded = w.loaded_tables();
-        analysis.query_read_tables.iter().all(|t| {
-            let lower = t.to_lowercase();
-            cte_names.contains(&lower) || prefix_tables.contains(&lower) || loaded.contains(&lower)
-        })
-    });
+    let warm_covers = warm
+        .as_ref()
+        .is_some_and(|w| warm_covers_reads(&analysis, w.loaded_tables()));
 
-    let can_reuse = warm.is_some() && warm_key.as_ref() == Some(&desired_key) && warm_covers_reads;
+    let can_reuse = warm.is_some() && warm_key.as_ref() == Some(&desired_key) && warm_covers;
 
     if can_reuse {
         if let Some(existing) = warm.as_ref() {
@@ -520,57 +494,51 @@ fn handle_worker_request(
     }
 
     if !can_reuse {
-        let db_gate = ProtocolDbGate::for_db(db_path);
-        // Non-blocking lock discipline: never wait on `protocol_database_lock`
-        // while a run holds it; report `RunInProgress` immediately instead
-        // (`run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock`
-        // in `tests/step_pane.rs`).
-        if db_gate.is_run_active() {
-            return WorkerReply {
-                seq: req.seq,
-                step: req.step.clone(),
-                sql: req.sql.clone(),
-                cursor_byte: req.cursor_byte,
-                analysis,
-                schema: last_schema.clone(),
-                outcome: WorkerOutcome::RunInProgress,
+        let db_gate = match db_path {
+            Some(path) => ProtocolDbGate::for_db(path),
+            None => Arc::new(ProtocolDbGate::new()),
+        };
+        let _db_guard = if let Some(path) = db_path {
+            // Non-blocking lock discipline: never wait on `protocol_database_lock`
+            // while a run holds it; report `RunInProgress` immediately instead
+            // (`run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock`
+            // in `tests/step_pane.rs`).
+            if db_gate.is_run_active() {
+                return WorkerReply {
+                    seq: req.seq,
+                    step: req.step.clone(),
+                    sql: req.sql.clone(),
+                    cursor_byte: req.cursor_byte,
+                    analysis,
+                    schema: last_schema.clone(),
+                    outcome: WorkerOutcome::RunInProgress,
+                };
+            }
+            let Some(guard) = crate::own_files::try_database_lock(path) else {
+                return WorkerReply {
+                    seq: req.seq,
+                    step: req.step.clone(),
+                    sql: req.sql.clone(),
+                    cursor_byte: req.cursor_byte,
+                    analysis,
+                    schema: last_schema.clone(),
+                    outcome: WorkerOutcome::RunInProgress,
+                };
             };
-        }
-        let Some(_db_guard) = crate::own_files::try_database_lock(db_path) else {
-            return WorkerReply {
-                seq: req.seq,
-                step: req.step.clone(),
-                sql: req.sql.clone(),
-                cursor_byte: req.cursor_byte,
-                analysis,
-                schema: last_schema.clone(),
-                outcome: WorkerOutcome::RunInProgress,
-            };
+            Some(guard)
+        } else {
+            None
         };
 
         let mut needed: Vec<String> = required_tables.clone();
-        for read in &analysis.query_read_tables {
-            let lower = read.to_lowercase();
-            if !cte_names.contains(&lower)
-                && !prefix_tables.contains(&lower)
-                && !needed.iter().any(|n| n.eq_ignore_ascii_case(read))
-            {
-                needed.push(read.clone());
-            }
-        }
-        for stmt in &analysis.prefix_statements {
-            for read in &stmt.read_tables {
-                let lower = read.to_lowercase();
-                if !cte_names.contains(&lower)
-                    && !needed.iter().any(|n| n.eq_ignore_ascii_case(read))
-                {
-                    needed.push(read.clone());
-                }
+        for read in script_db_reads(&analysis) {
+            if !needed.iter().any(|n| n.eq_ignore_ascii_case(&read)) {
+                needed.push(read);
             }
         }
 
         let open_res = WarmPreview::open_from_protocol_db(ProtocolPreviewOpen {
-            db_path: Some(db_path.as_path()),
+            db_path: db_path.map(PathBuf::as_path),
             tables: &needed,
             later_in_place_tables: &req.later_in_place_tables,
             protocol_dir: Some(&req.protocol_dir),
@@ -692,6 +660,41 @@ fn handle_worker_request(
         schema: last_schema.clone(),
         outcome,
     }
+}
+
+fn script_db_reads(analysis: &CursorAnalysis) -> Vec<String> {
+    let mut prefix_created: BTreeSet<String> = BTreeSet::new();
+    let mut reads = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for stmt in &analysis.prefix_statements {
+        for read in &stmt.read_tables {
+            let lower = read.to_lowercase();
+            if !prefix_created.contains(&lower) && seen.insert(lower) {
+                reads.push(read.clone());
+            }
+        }
+        if let Some(target) = &stmt.target_table {
+            prefix_created.insert(target.to_lowercase());
+        }
+    }
+    let cte_names: BTreeSet<String> = analysis
+        .ctes
+        .iter()
+        .map(|c| c.name.to_lowercase())
+        .collect();
+    for read in &analysis.query_read_tables {
+        let lower = read.to_lowercase();
+        if !cte_names.contains(&lower) && !prefix_created.contains(&lower) && seen.insert(lower) {
+            reads.push(read.clone());
+        }
+    }
+    reads
+}
+
+fn warm_covers_reads(analysis: &CursorAnalysis, loaded: &BTreeSet<String>) -> bool {
+    script_db_reads(analysis)
+        .iter()
+        .all(|t| loaded.contains(&t.to_lowercase()))
 }
 
 fn convert_preview_result(res: &StepPreviewResult) -> WorkerOutcome {
@@ -2451,14 +2454,12 @@ impl MeridianApp {
                 return;
             }
             StepPreviewStatus::MissingUpstream(missing) => {
+                let message = missing_upstream_message(&missing);
                 content_ui.centered_and_justified(|ui| {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "Run {} first (\u{2318}\u{21a9}) to preview this step.",
-                            missing.join(", ")
-                        ))
-                        .font(ui_font())
-                        .color(to_color32(sem.text.secondary)),
+                        egui::RichText::new(message)
+                            .font(ui_font())
+                            .color(to_color32(sem.text.secondary)),
                     );
                 });
                 return;
@@ -2569,6 +2570,17 @@ impl MeridianApp {
     }
 }
 
+fn missing_upstream_message(missing: &[String]) -> String {
+    if missing.is_empty() {
+        "Run this Protocol first (\u{2318}\u{21a9}) to preview this step.".to_owned()
+    } else {
+        format!(
+            "Run {} first (\u{2318}\u{21a9}) to preview this step.",
+            missing.join(", ")
+        )
+    }
+}
+
 fn status_lead_text(
     status: &StepPreviewStatus,
     active_cte: Option<&str>,
@@ -2635,5 +2647,82 @@ mod tests {
         let beta_pos = find_statement_cursor_for_output(sql, "beta").expect("beta pos");
         assert!(alpha_pos < beta_pos);
         assert!(sql[beta_pos..].starts_with("beta"));
+    }
+
+    #[test]
+    fn warm_covers_reads_checks_prefix_statement_db_reads_sequentially() {
+        let conn = duckdb::Connection::open_in_memory().expect("in-memory duckdb");
+        let sql = "CREATE TABLE stage AS SELECT * FROM extra_tbl;\nSELECT * FROM stage;";
+        let cursor = sql.rfind("stage").expect("second statement");
+        let analysis = analyse_cursor(&conn, sql, cursor);
+
+        let empty_loaded = BTreeSet::new();
+        assert!(
+            !warm_covers_reads(&analysis, &empty_loaded),
+            "prefix read of extra_tbl must force warm connection reopen"
+        );
+
+        let loaded_with_extra = BTreeSet::from(["extra_tbl".to_owned()]);
+        assert!(
+            warm_covers_reads(&analysis, &loaded_with_extra),
+            "stage created by prefix statement must not require preloading"
+        );
+    }
+
+    #[test]
+    fn worker_previews_standalone_sql_without_db_path_and_guards_empty_missing_message() {
+        let conn = duckdb::Connection::open_in_memory().expect("in-memory duckdb");
+        let mut warm = None;
+        let mut warm_key = None;
+        let mut last_schema = None;
+        let has_warm = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let req = WorkerRequest {
+            seq: 1,
+            step: "standalone".to_owned(),
+            sql: "SELECT 42 AS answer".to_owned(),
+            cursor_byte: 0,
+            db_path: None,
+            protocol_dir: PathBuf::from("."),
+            upstream_tables: Vec::new(),
+            later_in_place_tables: BTreeSet::new(),
+            granted_paths: Vec::new(),
+            params: BTreeMap::new(),
+            snapshot_revision: 0,
+            can_execute: true,
+            stop: PreviewStop::default(),
+        };
+
+        let reply = handle_worker_request(
+            &req,
+            Some(&conn),
+            &mut warm,
+            &mut warm_key,
+            &mut last_schema,
+            &has_warm,
+        );
+        match reply.outcome {
+            WorkerOutcome::Ready { total_rows, .. } => assert_eq!(total_rows, 1),
+            other => panic!(
+                "expected Ready for standalone SQL with db_path None, got {}",
+                match other {
+                    WorkerOutcome::Error(e) => format!("Error({e})"),
+                    WorkerOutcome::MissingUpstream(m) => format!("MissingUpstream({m:?})"),
+                    WorkerOutcome::RunInProgress => "RunInProgress".to_owned(),
+                    WorkerOutcome::InPlaceMutation(t) => format!("InPlaceMutation({t})"),
+                    WorkerOutcome::NeedsTrust => "NeedsTrust".to_owned(),
+                    WorkerOutcome::Superseded => "Superseded".to_owned(),
+                    WorkerOutcome::Ready { .. } => unreachable!(),
+                }
+            ),
+        }
+
+        assert_eq!(
+            missing_upstream_message(&[]),
+            "Run this Protocol first (\u{2318}\u{21a9}) to preview this step."
+        );
+        assert_eq!(
+            missing_upstream_message(&["seed".to_owned()]),
+            "Run seed first (\u{2318}\u{21a9}) to preview this step."
+        );
     }
 }

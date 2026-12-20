@@ -1929,6 +1929,7 @@ steps:
                 nodes,
                 seams: BTreeMap::new(),
                 edges: Vec::new(),
+                first_producers: BTreeMap::new(),
             }
         };
         let render = |kind: AssetKind, issue: Option<&str>, dark: bool| {
@@ -2073,6 +2074,7 @@ steps:
                     shield: false,
                 },
             ],
+            first_producers: BTreeMap::new(),
         };
         let layout = compute_layout(&graph, &LayoutConfig::default());
         let layout_before = layout.clone();

@@ -1990,3 +1990,79 @@ fn create_table_if_not_exists_does_not_bypass_in_place_guard() {
         }
     );
 }
+
+#[test]
+fn create_temp_table_does_not_bypass_in_place_guard_for_main_read() {
+    let dir = TempDir::new("proto-temp-main-guard");
+    let db_path = dir.path().join("protocol.duckdb");
+    create_duckdb_with_sql(
+        &db_path,
+        "CREATE TABLE orders (id INTEGER); INSERT INTO orders VALUES (1);",
+    );
+
+    let gate = ProtocolDbGate::new();
+    let tables = vec!["orders".to_owned()];
+    let empty_set = BTreeSet::new();
+    let empty_params = BTreeMap::new();
+    let reads_orders = BTreeSet::from(["orders".to_owned()]);
+    let stop = PreviewStop::default();
+    let temp_stmt = prefix(
+        "CREATE TEMP TABLE orders AS SELECT 999 AS id;",
+        Some("orders"),
+        &[],
+    );
+
+    let mut warm_later = open_protocol(
+        Some(&db_path),
+        &tables,
+        &BTreeSet::from(["orders".to_owned()]),
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("protocol preview opens with later_in_place_tables");
+    let refused_later = warm_later
+        .preview_step_script(
+            std::slice::from_ref(&temp_stmt),
+            "SELECT * FROM main.orders",
+            &reads_orders,
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect_err("CREATE TEMP TABLE must not bypass later_in_place_tables guard");
+    assert_eq!(
+        refused_later,
+        PreviewRefusal::InPlaceMutation {
+            table: "orders".to_owned()
+        }
+    );
+
+    let mut warm_script = open_protocol(
+        Some(&db_path),
+        &tables,
+        &empty_set,
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("protocol preview opens");
+    let refused_script = warm_script
+        .preview_step_script(
+            std::slice::from_ref(&temp_stmt),
+            "SELECT * FROM main.orders",
+            &reads_orders,
+            &BTreeSet::from(["orders".to_owned()]),
+            10,
+            &stop,
+        )
+        .expect_err("CREATE TEMP TABLE must not bypass script_in_place_tables guard");
+    assert_eq!(
+        refused_script,
+        PreviewRefusal::InPlaceMutation {
+            table: "orders".to_owned()
+        }
+    );
+}

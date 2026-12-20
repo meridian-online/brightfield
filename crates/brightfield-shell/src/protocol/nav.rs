@@ -201,26 +201,17 @@ impl ProtocolModel {
         self.yank_flash = None;
     }
 
-    /// **Put the Steps sheet's cursor on row `at` and select what its step
-    /// makes**, as a click on the row does: the first node the step makes that
-    /// is not a source, as a click on the step's row in the spine finds it.
-    /// Answers that node, for the canvas to show, or `None` for a row past the
-    /// last or a step that makes no node, such as a check, whose row the cursor
-    /// still moves to.
-    pub fn select_sheet_row(&mut self, at: usize) -> Option<AssetId> {
+    /// Put the Steps sheet's cursor on row `at` and pick that row's step
+    /// exclusively (`Pick::Step`), matching `j`/`k` navigation on the sheet.
+    /// Returns the picked step id, or `None` when `at` is out of range.
+    pub fn select_sheet_row(&mut self, at: usize) -> Option<StepId> {
         if at >= self.sheet.len() {
             return None;
         }
         self.sheet.set_cursor(at);
         let step = self.sheet.rows().get(at)?.name.clone();
-        let id = self
-            .spine_graph()
-            .nodes
-            .iter()
-            .find(|(_, n)| n.kind != AssetKind::Source && n.step.as_deref() == Some(step.as_str()))
-            .map(|(id, _)| id.clone())?;
-        self.select_id(id.clone());
-        Some(id)
+        self.select_step(step.clone());
+        Some(step)
     }
 
     /// Flip the reading axis and re-lay-out. The nav's spatial geometry is

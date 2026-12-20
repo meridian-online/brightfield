@@ -2153,7 +2153,12 @@ impl MeridianApp {
         } else if model.step_ran(step) {
             "ok"
         } else {
-            "not run"
+            match model.statuses().get(step).copied() {
+                Some(brightfield_protocol::contract_graph::SeamStatus::Failed) => "failed",
+                Some(brightfield_protocol::contract_graph::SeamStatus::Skipped) => "skipped",
+                Some(brightfield_protocol::contract_graph::SeamStatus::Running) => "running",
+                _ => "not run",
+            }
         };
         let duration = model
             .step_duration_ms(step)

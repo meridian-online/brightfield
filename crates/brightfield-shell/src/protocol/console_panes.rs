@@ -60,11 +60,10 @@ impl Item<ProtocolDoc> for StepsPane {
             // behind them for a band to draw.
             crate::data_grid::HeaderStyle::Plain,
         );
-        // **A click on a row puts the cursor on it** and selects what its step
-        // makes, as `j` and `k` move the cursor and a click on the step's row in
-        // the spine selects. Each row is sensed over the part of its own rect
-        // that its clip leaves in view, so a row scrolled under the header takes
-        // no click. The clip alone is the whole body's, the same for every row
+        // A click on a row puts the cursor on it and picks that step, matching
+        // `j`/`k` navigation on the Steps sheet and a click on a step row in the
+        // List spine. Each row is sensed over the part of its own rect that its
+        // clip leaves in view, so a row scrolled under the header takes no click
         // (`a_click_on_a_row_of_the_steps_sheet_moves_its_cursor_and_opens_the_steps_sql`).
         let clicked = drawn.row_cells.iter().find_map(|&(row, rect, clip)| {
             let shown = rect.intersect(clip);
@@ -79,15 +78,8 @@ impl Item<ProtocolDoc> for StepsPane {
             sense.clicked().then_some(row)
         });
         if let Some(at) = clicked.and_then(|row| usize::try_from(row).ok()) {
-            if let Some(id) = doc.model.select_sheet_row(at) {
-                if doc.model.is_report_node(&id) {
-                    doc.canvas_pick = Some(crate::window::CanvasHolds::Report { node: id });
-                } else if doc.model.has_views() && doc.model.is_tabular_node(&id) {
-                    doc.canvas_pick = Some(crate::window::CanvasHolds::View {
-                        node: id,
-                        view: super::NodeView::Grid,
-                    });
-                }
+            if let Some(step) = doc.model.select_sheet_row(at) {
+                doc.step_pick = Some(step);
             }
             cx.request_repaint();
         }

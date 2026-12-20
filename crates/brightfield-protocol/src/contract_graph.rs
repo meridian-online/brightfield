@@ -720,6 +720,7 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         nodes,
         seams,
         edges,
+        first_producers: BTreeMap::new(),
     };
 
     let run = RunView {

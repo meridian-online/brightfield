@@ -690,6 +690,7 @@ mod tests {
             .collect(),
             seams: BTreeMap::new(),
             edges: vec![edge(via_first), edge(via_second)],
+            first_producers: BTreeMap::new(),
         }
     }
 

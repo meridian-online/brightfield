@@ -1496,13 +1496,22 @@ impl ProtocolModel {
         let mut reads = BTreeSet::new();
         let mut writes = BTreeSet::new();
         for (id, node) in &self.graph_full.nodes {
-            if node.step.as_deref() == Some(step) {
+            if node.step.as_deref() == Some(step)
+                || self.graph_full.first_producers.get(id).map(String::as_str) == Some(step)
+            {
                 writes.insert(node.label.clone());
             } else if self.steps.get(step).is_some_and(|s| s.reads.contains(id)) {
                 reads.insert(node.label.clone());
             }
         }
         for edge in &self.graph_full.edges {
+            if edge.from == edge.to && edge.via.as_deref() == Some(step) {
+                if let Some(node) = self.graph_full.nodes.get(&edge.from) {
+                    reads.insert(node.label.clone());
+                    writes.insert(node.label.clone());
+                }
+                continue;
+            }
             let goes_through = edge.via.as_deref() == Some(step)
                 || self
                     .graph_full
@@ -1511,7 +1520,7 @@ impl ProtocolModel {
                     .is_some_and(|n| n.step.as_deref() == Some(step));
             if goes_through {
                 if let Some(node) = self.graph_full.nodes.get(&edge.from) {
-                    if node.step.as_deref() != Some(step) {
+                    if self.graph_full.earliest_producer(&edge.from) != Some(step) {
                         reads.insert(node.label.clone());
                     }
                 }
@@ -1536,12 +1545,17 @@ impl ProtocolModel {
                 continue;
             }
             if let Some(node) = self.graph_full.nodes.get(&edge.from) {
-                if node.kind.is_tabular() && node.step.as_deref() != Some(step) {
-                    if let Some(producer) = node.step.as_deref() {
-                        let key = (node.label.clone(), producer.to_owned());
-                        if seen.insert(key.clone()) {
-                            pairs.push(key);
-                        }
+                if !node.kind.is_tabular() {
+                    continue;
+                }
+                if let Some(producer) = self
+                    .graph_full
+                    .earliest_producer(&edge.from)
+                    .filter(|p| *p != step)
+                {
+                    let key = (node.label.clone(), producer.to_owned());
+                    if seen.insert(key.clone()) {
+                        pairs.push(key);
                     }
                 }
             }
@@ -1557,11 +1571,11 @@ impl ProtocolModel {
             return BTreeSet::new();
         };
         let mut existing: BTreeSet<String> = BTreeSet::new();
-        for node in self.graph_full.nodes.values() {
+        for (id, node) in &self.graph_full.nodes {
             if !node.kind.is_tabular() {
                 continue;
             }
-            if let Some(producer) = node.step.as_deref() {
+            if let Some(producer) = self.graph_full.earliest_producer(id) {
                 if self
                     .graph_full
                     .seams
@@ -1587,5 +1601,66 @@ impl ProtocolModel {
             }
         }
         mutated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use brightfield_protocol::graph::build_graph;
+    use brightfield_protocol::manifest::parse_manifest_str;
+    use brightfield_protocol::Flow;
+
+    use crate::protocol::{ProtocolInputs, ProtocolModel};
+
+    #[test]
+    fn later_create_or_replace_rewrite_preserves_earliest_producer_and_in_place_guard() {
+        let yaml = "\
+name: rewrite_demo
+steps:
+  - name: seed
+    sql: models/seed.sql
+  - name: summarise
+    sql: models/summarise.sql
+  - name: rewrite
+    sql: models/rewrite.sql
+";
+        let manifest = parse_manifest_str(yaml).expect("manifest parses");
+        let sources = BTreeMap::from([
+            (
+                "seed".to_owned(),
+                Ok("CREATE TABLE orders AS SELECT 1 AS id;".to_owned()),
+            ),
+            (
+                "summarise".to_owned(),
+                Ok("CREATE TABLE summary AS SELECT * FROM orders;".to_owned()),
+            ),
+            (
+                "rewrite".to_owned(),
+                Ok(
+                    "CREATE OR REPLACE TABLE orders AS SELECT * FROM orders WHERE id > 0;"
+                        .to_owned(),
+                ),
+            ),
+        ]);
+        let graph = build_graph(&manifest, &sources);
+        let mut inputs = ProtocolInputs::empty();
+        inputs.graph_full = graph.clone();
+        inputs.graph_collapsed = graph;
+        let model = ProtocolModel::new(inputs, Flow::Horizontal);
+
+        assert_eq!(
+            model.step_later_in_place_tables("summarise"),
+            BTreeSet::from(["orders".to_owned()])
+        );
+        assert_eq!(
+            model.step_upstream_tables("summarise"),
+            vec![("orders".to_owned(), "seed".to_owned())]
+        );
+        assert_eq!(
+            model.step_upstream_tables("rewrite"),
+            vec![("orders".to_owned(), "seed".to_owned())]
+        );
     }
 }
