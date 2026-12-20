@@ -9,6 +9,7 @@ The navigator rail lists the places the reader has been, above the spine, the wa
 - `Place::Graph` is the asset graph. It names no one node, so its tab reads `Protocol · Graph`.
 - `Place::Grid(node)` is a table or view listed as rows, `<node> · Grid`.
 - `Place::Chart { node, table }` is a chart or dashboard drawn over `table`, `<node> · Chart`. Its tab carries the unsaved-draft dot while the chart document holds unsaved work for that chart over that table (and no draft is open). Clicking, walking, or closing onto a chart place whose chart or table is not yet held opens it through `follow_the_canvas` -> `open_chart_node`, keeping evicted unsaved edits in Versions and moving at once (refusing with the `Could not keep unsaved edits in Versions` banner if Versions cannot record them).
+- `Place::Step(step)` is a picked step opened in `StepPane` (`CanvasHolds::Step`), labelled `<step>`. Its tab carries the unsaved-draft dot while that step's in-memory SQL buffer (`StepSqlBuffer`) is dirty. Closing a step place with `⌘W` removes the tab without discarding its dirty SQL buffer, so reopening the step from the spine or Steps sheet restores the unsaved edits; document swaps to a different Protocol or the front door clear all buffers, and closing or leaving the Protocol asks before discarding dirty step SQL.
 
 A bare chart opened with no Protocol behind it, and the Protocol's panel gallery or open panel view, are no place, since neither is a node of the Protocol that a click could put back. When a panel-tile Protocol leaves the panel view for its workflow graph, a standalone table Grid, or a Report preview, open places appear above the spine for those views. `MeridianApp::places_shown` is the one test for these: the list is drawn, places are opened and the place keys are offered exactly when it holds.
 
@@ -32,7 +33,7 @@ The list goes with the model, when another document is opened over it. A place w
 
 Leaving the Protocol closes every place, whether for the front door or for another document opened over it (`MeridianApp::documents_changed`). The places are not kept between sessions.
 
-Closing the current place makes the one above it current, or the one below when it was the top, and puts that place on the canvas. The last place is never closed, because the canvas always shows something: ⌘W on it leaves it, and the window stays.
+Closing the current place makes the one above it current, or the one below when it was the top, and puts that place on the canvas. For `Place::Step`, closing the place preserves its dirty SQL buffer in memory across in-place reloads so reopening the step never loses unsaved edits. The last place is never closed, because the canvas always shows something: ⌘W on it leaves it, and the window stays.
 
 ## How they are drawn
 
