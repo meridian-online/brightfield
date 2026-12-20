@@ -201,7 +201,7 @@ impl ChartDoc {
             // the reader would have to work out that they are one event.
             //
             // `apply_interaction` has already filed the engine's own account of
-            // it — `no marks rendered successfully`, which names the mechanism
+            // it — `No marks rendered successfully`, which names the mechanism
             // and leaves the reader to guess the cause. This replaces it,
             // because this is the frame that knows the gesture was a pan. The
             // engine's words still go to the log as this banner is raised.

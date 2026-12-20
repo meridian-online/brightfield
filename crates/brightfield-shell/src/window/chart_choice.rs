@@ -159,7 +159,7 @@ pub(super) fn compose_chart_file(
     let resolved = drawn.bind(&text)?;
     let spec = resolved.text.clone();
     let mut parsed = brightfield_spec::parse_spec(&spec, brightfield_spec::Format::Yaml)
-        .map_err(|e| format!("parse error: {e}"))?;
+        .map_err(|e| format!("Parse error: {e}"))?;
     parsed.base_dir = file.parent().map(std::path::Path::to_path_buf);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
     let mut live = crate::pipeline::LiveDashboard::load_parsed(parsed, name, Some(dir))?;

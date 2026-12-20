@@ -1242,7 +1242,7 @@ fn a_sql_step_draft_is_asked_about_as_a_protocol_edit() {
     );
     assert_eq!(
         question.headline(),
-        format!("{name} has 1 Protocol edit that is not saved."),
+        format!("{name} has 1 unsaved Protocol edit."),
         "{:?}",
         question.edits
     );

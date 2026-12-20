@@ -53,10 +53,10 @@ pub const RANGE_ROW: &str = "range";
 const RANGE_SAYS: &str = "The two numbers the axis runs between, which auto leaves to the rows.";
 
 /// Why the range row does not apply to an axis of names.
-const RANGE_NAMES: &str = "an axis of names has no ends to set";
+const RANGE_NAMES: &str = "An axis of names has no range to set";
 
 /// Why the range row does not apply to an axis of dates, whose reader is not cut.
-const RANGE_DATES: &str = "a range on a date axis is not read yet";
+const RANGE_DATES: &str = "Custom ranges on date axes are not supported yet";
 
 /// What the refusal of a range through zero on a log axis begins with.
 pub const LOG_CANNOT: &str = "A log axis cannot include zero or cross it";
@@ -410,7 +410,7 @@ const SCHEME_CUSTOM_SAYS: &str =
 
 /// The foot's sentence for colour's scheme row on a diverging scale.
 const SCHEME_DIVERGING_SAYS: &str =
-    "The colours a diverging scale runs through, which auto draws as brightfield's blue and red.";
+    "The colours a diverging scale runs through, which auto draws as Brightfield's blue and red.";
 
 /// The foot's sentence for colour's reverse row.
 const COLOUR_REVERSE_SAYS: &str =
@@ -608,9 +608,9 @@ pub fn ticks_count(text: &str) -> Result<usize, String> {
         i64::try_from(*n).is_ok_and(|n| tick_count_target(&SpecValue::Integer(n)).is_some())
     });
     count.ok_or_else(|| {
-        let takes = format!("ticks takes a whole number from 1 to {MAX_TICK_COUNT}");
+        let takes = format!("Enter a whole number from 1 to {MAX_TICK_COUNT}");
         if typed.is_empty() {
-            return takes;
+            return format!("{takes}.");
         }
         let quoted: String = typed.chars().take(QUOTED_AT_MOST).collect();
         let more = if typed.chars().count() > QUOTED_AT_MOST {
@@ -618,7 +618,7 @@ pub fn ticks_count(text: &str) -> Result<usize, String> {
         } else {
             ""
         };
-        format!("{takes}, and \"{quoted}{more}\" is not one")
+        format!("{takes}; \"{quoted}{more}\" is not one.")
     })
 }
 
@@ -731,7 +731,7 @@ fn type_letters() -> String {
 
 /// What the format row's field says under the row while it is open.
 pub(super) const FORMAT_FIELD_SAYS: &str =
-    "A d3-format specifier of your own, such as $,.2f or ~s. Enter keeps it.";
+    "Type your own number format, such as $,.2f or ~s. Press Enter to keep it.";
 
 /// **What the format row's field holds, read as a specifier**: the text as d3-format
 /// reads it, or the sentence that says why the row refuses it.
@@ -2101,7 +2101,7 @@ fn ticks_reason(scale: &Scale) -> String {
 /// judged one it does not: a linear axis's alone.
 fn zero_reason(scale: &Scale) -> String {
     format!(
-        "only a linear axis reaches zero, and this is {}",
+        "Only a linear axis reaches zero, and this is {}",
         axis_phrase(scale)
     )
 }

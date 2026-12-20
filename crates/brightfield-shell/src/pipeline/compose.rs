@@ -343,7 +343,7 @@ pub(super) fn compose_from_results(
     // empty-under-navigation fallback below reads before it keeps a plot
     // placed on nothing. A composition with no real content anywhere (a
     // single-plot spec panned or zoomed past its own data, say) must still
-    // fail with "no marks rendered successfully" and let the caller roll the
+    // fail with "No marks rendered successfully" and let the caller roll the
     // gesture back, exactly as before: `a_settled_gesture_that_drew_nothing_rolls_the_query_store_back`
     // (`tests/navigation_extent.rs`) is a single plot navigated to empty and
     // depends on that failure to know to restore the picture it had. It is
@@ -1270,14 +1270,14 @@ pub(super) fn compose_from_results(
     if placements.is_empty() && any_active {
         // Carry the reasons out with the failure. When EVERY mark is refused
         // there is no composition to hang [`Composed::mark_faults`] on, and
-        // this is exactly the case where the reasons matter most — a bare "no
+        // this is exactly the case where the reasons matter most — a bare "No
         // marks rendered successfully" is the sentence a user got instead of
         // DuckDB naming the column it could not bind.
         return Err(if mark_faults.is_empty() {
-            "no marks rendered successfully".to_string()
+            "No marks rendered successfully".to_string()
         } else {
             format!(
-                "no marks rendered successfully: {}",
+                "No marks rendered successfully. {}",
                 mark_faults
                     .iter()
                     .map(ToString::to_string)

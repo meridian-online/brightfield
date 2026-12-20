@@ -375,7 +375,7 @@ height: 300
 /// **What that failure actually looks like, measured by mutating
 /// `axis_pushdown` to return `Top` for every column and running this test:**
 /// the mark returns no rows at all, so the re-composite has nothing to draw
-/// and fails outright with `no marks rendered successfully`, and
+/// and fails outright with `No marks rendered successfully`, and
 /// `pump_navigation` returns false. The assertion that catches it is therefore
 /// `the settled zoom re-queried` on the line above the read — not the mass
 /// comparison below it, which is never reached. Both answers exist (90 against

@@ -434,7 +434,7 @@ pub struct MarkFault {
 
 impl std::fmt::Display for MarkFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "mark {} did not run: {}", self.mark, self.message)
+        write!(f, "Mark {} did not run: {}", self.mark, self.message)
     }
 }
 
@@ -541,7 +541,7 @@ pub fn compose_spec(spec_path: &str) -> Result<Composed, String> {
 ///
 /// As [`compose_spec`].
 pub fn compose_spec_in_mode(spec_path: &str, mode: Mode) -> Result<Composed, String> {
-    let parsed = parse_spec_path(spec_path).map_err(|e| format!("parse error: {e}"))?;
+    let parsed = parse_spec_path(spec_path).map_err(|e| format!("Parse error: {e}"))?;
     compose(
         parsed,
         Some(source_name(spec_path)),
@@ -568,7 +568,7 @@ pub fn compose_spec_sampled(
     spec_path: &str,
     sample: Option<SampleRate>,
 ) -> Result<Composed, String> {
-    let parsed = parse_spec_path(spec_path).map_err(|e| format!("parse error: {e}"))?;
+    let parsed = parse_spec_path(spec_path).map_err(|e| format!("Parse error: {e}"))?;
     compose(
         parsed,
         Some(source_name(spec_path)),
@@ -603,7 +603,7 @@ pub fn live_spec_sampled(
     spec_path: &str,
     sample: Option<SampleRate>,
 ) -> Result<(LiveDashboard, Composed), String> {
-    let parsed = parse_spec_path(spec_path).map_err(|e| format!("parse error: {e}"))?;
+    let parsed = parse_spec_path(spec_path).map_err(|e| format!("Parse error: {e}"))?;
     let mut dash = LiveDashboard::load_parsed(
         parsed,
         Some(source_name(spec_path)),
@@ -669,7 +669,7 @@ pub fn compose_spec_str_in(
     viewport: Rect,
     mode: Mode,
 ) -> Result<Composed, String> {
-    let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
+    let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("Parse error: {e}"))?;
     compose(parsed, None, base_dir, None, viewport, mode)
 }
 
@@ -689,7 +689,7 @@ pub fn compose_spec_str_confined(
     mode: Mode,
     allowed: &[PathBuf],
 ) -> Result<Composed, String> {
-    let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
+    let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("Parse error: {e}"))?;
     let options = brightfield_engine::LoadOptions {
         network: brightfield_engine::NetworkPolicy::Disabled,
         confined_to: Some(allowed.to_vec()),

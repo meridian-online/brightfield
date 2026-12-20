@@ -611,7 +611,7 @@ fn a_chart_file_that_does_not_parse_is_reported_and_left_as_it_is() {
     .expect("a chart file that will not parse opened by name anyway");
 
     assert!(
-        by_name.starts_with("parse error"),
+        by_name.starts_with("Parse error"),
         "the by-name refusal is not the parse error this test compares against: {by_name:?}"
     );
     assert_eq!(

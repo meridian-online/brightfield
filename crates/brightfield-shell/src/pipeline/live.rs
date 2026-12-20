@@ -472,7 +472,7 @@ impl LiveDashboard {
     ///
     /// As [`LiveDashboard::load`].
     pub fn load_str(source: &str, spec_dir: Option<&Path>) -> Result<Self, String> {
-        let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
+        let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("Parse error: {e}"))?;
         Self::load_parsed(parsed, None, spec_dir)
     }
 
@@ -486,7 +486,7 @@ impl LiveDashboard {
         source: &str,
         spec_dir: Option<&Path>,
     ) -> Result<UnsampledDashboard, String> {
-        let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
+        let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("Parse error: {e}"))?;
         Self::load_parsed_unsampled(parsed, None, spec_dir)
     }
 
@@ -1061,7 +1061,7 @@ impl LiveDashboard {
     ///
     /// The parse or analysis error, in which case nothing changed.
     pub fn reload_str(&mut self, source: &str) -> Result<(), String> {
-        let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
+        let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("Parse error: {e}"))?;
         let spec = parsed.spec;
         let analysis = analyse_spec(&spec).map_err(|e| format!("analysis error: {e}"))?;
         self.diagnostics =
@@ -1189,7 +1189,7 @@ impl LiveDashboard {
         let pre_query_ms = pre_query_started.elapsed().as_secs_f64() * 1000.0;
         let composed = self.present_inner(pre_query_ms);
 
-        // A gesture onto empty space composes nothing ("no marks rendered
+        // A gesture onto empty space composes nothing ("No marks rendered
         // successfully"), and the caller keeps the picture it already had. The
         // query store must go back with it: left holding the new extent it
         // would claim the drawn rows are scoped to a range that returned none

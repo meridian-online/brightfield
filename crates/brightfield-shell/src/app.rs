@@ -795,7 +795,7 @@ pub struct ChartDoc {
     /// Written by [`Self::apply_interaction`], which knows only that the
     /// engine refused, and RESTATED by [`Self::pump_navigation`], which knows
     /// what the refused gesture meant. A pan onto empty space fails as
-    /// `no marks rendered successfully`; that is the mechanism, not the event,
+    /// `No marks rendered successfully`; that is the mechanism, not the event,
     /// and the caller is the only place with enough context to say the event.
     interaction_fault: Option<ChartFault>,
     /// The sentence the status band says while an open settings field refuses

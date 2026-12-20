@@ -1100,8 +1100,8 @@ impl PickerDelegate for ArgPrompt {
 // CloseQuestion
 // ---------------------------------------------------------------------------
 
-/// What a person answered when the window asked whether to close over a chart
-/// edit that is not saved.
+/// What a person answered when the window asked whether to close over an unsaved
+/// chart edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseAnswer {
     /// Write the chart as the Save verb does, then close.
@@ -1287,34 +1287,24 @@ impl CloseQuestion {
         self.edits.len().saturating_sub(self.chart_edits)
     }
 
-    /// The line under the title: what holds the edits that are not saved, and how many of each
+    /// The line under the title: what holds the unsaved edits, and how many of each
     /// kind. A chart's edits are counted against its file and a Protocol's against the Protocol,
     /// so a SQL step edited is never called a chart edit.
     #[must_use]
     pub fn headline(&self) -> String {
         let count = |n: usize, kind: &str| {
             if n == 1 {
-                format!("1 {kind} edit")
+                format!("1 unsaved {kind} edit")
             } else {
-                format!("{n} {kind} edits")
+                format!("{n} unsaved {kind} edits")
             }
         };
         match (self.chart_edits, self.protocol_edits()) {
             (0, 0) => format!("{} has unsaved chart changes.", self.file),
-            (charts, 0) => format!(
-                "{} has {} that {} not saved.",
-                self.file,
-                count(charts, "chart"),
-                if charts == 1 { "is" } else { "are" }
-            ),
-            (0, steps) => format!(
-                "{} has {} that {} not saved.",
-                self.protocol,
-                count(steps, "Protocol"),
-                if steps == 1 { "is" } else { "are" }
-            ),
+            (charts, 0) => format!("{} has {}.", self.file, count(charts, "chart")),
+            (0, steps) => format!("{} has {}.", self.protocol, count(steps, "Protocol")),
             (charts, steps) => format!(
-                "{} has {}, and {} in {}, that are not saved.",
+                "{} has {}, and {} in {}.",
                 self.protocol,
                 count(steps, "Protocol"),
                 count(charts, "chart"),
@@ -1497,7 +1487,7 @@ mod tests {
         assert_eq!(charts.title(), CLOSE_QUESTION_TITLE);
         assert_eq!(
             charts.headline(),
-            "panels/sales.yaml has 1 chart edit that is not saved."
+            "panels/sales.yaml has 1 unsaved chart edit."
         );
         let both = question(
             &[
@@ -1510,7 +1500,7 @@ mod tests {
         assert_eq!(both.title(), CLOSE_BOTH_QUESTION_TITLE);
         assert_eq!(
             both.headline(),
-            "sales has 1 Protocol edit, and 2 chart edits in panels/sales.yaml, that are not saved."
+            "sales has 1 unsaved Protocol edit, and 2 unsaved chart edits in panels/sales.yaml."
         );
     }
 

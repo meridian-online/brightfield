@@ -1526,7 +1526,7 @@ impl Boot {
                 crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())?
             } else {
                 return Err(format!(
-                    "{spec}: a Protocol manifest must be named {} to open through arc",
+                    "A Protocol file must be named {} to open. Rename {spec} and open it again.",
                     arc::spec::MANIFEST_FILENAME
                 ));
             };
@@ -1892,19 +1892,19 @@ fn load_saved_chart(
     // The file is read as `parse_spec_path` reads it, but a layout entry that
     // names a chart is replaced by that chart first, so the parser sees one
     // dashboard. The file on disk is not touched.
-    let text = std::fs::read_to_string(chart).map_err(|e| format!("parse error: {e}"))?;
+    let text = std::fs::read_to_string(chart).map_err(|e| format!("Parse error: {e}"))?;
     // A file that is not YAML is refused with the parser's own words, the same as when the chart
     // is opened by name, so the refusal does not depend on which route reached it.
     let resolved = match crate::dashboard_file::resolve(&text, charts) {
         Ok(resolved) => resolved,
         Err(refusal) => {
             brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
-                .map_err(|e| format!("parse error: {e}"))?;
-            return Err(format!("parse error: {refusal}"));
+                .map_err(|e| format!("Parse error: {e}"))?;
+            return Err(format!("Parse error: {refusal}"));
         }
     };
     let mut parsed = brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
-        .map_err(|e| format!("parse error: {e}"))?;
+        .map_err(|e| format!("Parse error: {e}"))?;
     // A saved dashboard that layers marks from another table of the Protocol
     // reads that table by name without a `data:` path on disk; bind any such
     // table from the Protocol's last run so reopening draws every layer.
