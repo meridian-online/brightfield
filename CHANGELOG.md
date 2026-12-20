@@ -8,10 +8,39 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-20
+
+### Added
+
+- Mac App Store edition (`online.meridian.brightfield`) built for App Sandbox with folder grants, statically compiled DuckDB extensions (`excel`, `sqlite`, `httpfs`, `ducklake`, `spatial`, and `finetype`), and plain-text Brightfield Studio guidance when a Protocol uses a step outside what the Store edition can run.
+- Opt-in usage telemetry: off until you choose **Send usage** on the front door or in Preferences (`⌘,`), backed by a random per-install ID, a local transparency log, and managed-preference opt-out.
+- Stage ribbon (`Connect`, `Clean`, `Shape`, `Model`, `Chart`, `Publish`, and a contextual tab) that collapses to its tabs, shows keycap hints while holding `⌥`, and pairs with a single right-hand Inspector (column profiles, column format overrides, chart encodings, step values, and run checks and measures), a bottom Console (`⌘J`) with live run logs and Problems, vertical open places above the spine, `⌘P` quick switcher, and an always-present status band.
+- Window operation forms across arc's catalogue (hide, rename, derive, derive-by-example, fill nulls, cast, filter, sort, limit, remove duplicates, summarise, join, append, reshape, correlate, SQL checks, acquire, JSON/NDJSON sources, and DDL), previewed live and recorded through arc.
+- First-class chart nodes with a suggestion four-square for new charts, mark switching on the shelf, composition-time chart quality checks (zero-baseline and red-green palette), point maps over bundled country boundaries with named dense regions, interactive choropleths, and direct opening of authored `dashboards/` and `charts/` YAML files.
+- Bound Markdown reports with live Typst preview in the window, offline PDF export on the Publish tab, and packaging in shared Protocol archives.
+- Share menu beside Run to save a portable Protocol archive (carrying its last run's results and optional small sources) and export any table's rows as CSV or an Excel workbook (`.xlsx`).
+- Hand-written Protocols open through arc's reading with standard marks on steps outside the open standard, and once trusted can be run and extended from the window.
+- Downloaded asset packs manager with confirmation before large downloads, title-band progress and Cancel, and sandbox-safe storage inside the Store container.
+- macOS Keychain secret store with explicit Protocol bindings and stdin run injection.
+- Automatic macOS Dark Mode support and an Appearance setting in Preferences (`⌘,`).
+
+### Changed
+
 - On macOS the window's title bar gives way to Brightfield's own title band: the close, minimise and zoom buttons sit at its left, the band moves the window when dragged and zooms it on a double-click, and the open Protocol's Name and Location fields move up into it from the locator band.
 - The macOS download and Homebrew cask take their own bundle identifier, `online.meridian.brightfield.direct`, so Finder's Open With lists them apart from the Mac App Store edition, which keeps `online.meridian.brightfield`. After upgrading, macOS asks again for access to the folders Brightfield reads, and the default app for CSV, Parquet and DuckDB files is chosen again, from Preferences (`⌘,`). Recents, trusted Protocols and window layout are kept.
-- A data file's grid lives on the canvas beside its chart, shown and hidden by Split (⌘\). The ledger rail no longer has a Rows panel, and ⌘J, which moved the grid into it, is free.
-- A live standalone chart spec opened with no Protocol behind it (such as `examples/scatter.yaml`) stays one pane on open and toggles its live rows grid beside the chart on Split (⌘\), including from the command palette.
+- A data file's grid lives on the canvas beside its chart, shown and hidden by Split (`⌘\`). The ledger rail no longer has a Rows panel, and `⌘J` opens the console.
+- A live standalone chart spec opened with no Protocol behind it (such as `examples/scatter.yaml`) stays one pane on open and toggles its live rows grid beside the chart on Split (`⌘\`), including from the command palette.
+- Single-file opens default to a calm Grid, thin spine, and collapsed ribbon and console.
+- Upgraded DuckDB to `2.0.1` and FineType to `v0.6.69`.
+- Opening saved Protocols, new data files, and grid scroll windows runs on background workers so the window stays responsive.
+- Command palette ranks operations by arc's matcher, matches other tools' vocabulary, and keeps per-command frecency between sessions.
+
+### Fixed
+
+- Dropping a file onto the Mac App Store window opens folder-grant and Protocols-folder pickers as sheets instead of aborting.
+- A Protocol with an unreadable step file opens over its last run's tables and names the refused file, and a Protocol whose source folder was deleted reports the missing file instead of prompting for a folder grant.
+- Intel macOS builds refuse to run under Rosetta on Apple Silicon and point to the Apple Silicon build.
+- macOS menu items no longer hijack open-place and window shortcuts, and opening a data file inside another Protocol's folder announces which Protocol opened.
 
 ## [0.1.9] - 2026-11-21
 
