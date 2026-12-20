@@ -946,7 +946,7 @@ impl MakingOperator {
             let trimmed = self.draft.description.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         };
-        let secret_picks: Vec<crate::secrets_picker::SecretPick> = self
+        let secret_picks: BTreeMap<String, crate::secrets_picker::SecretPick> = self
             .secret_picks
             .iter()
             .filter(|(field_key, pick)| {
@@ -957,7 +957,7 @@ impl MakingOperator {
                     == Some(pick.env_var.as_str())
                     && crate::secrets::is_valid_env_var_name(&pick.env_var)
             })
-            .map(|(_, pick)| pick.clone())
+            .map(|(field_key, pick)| (field_key.clone(), pick.clone()))
             .collect();
         Ok(OperatorStep {
             op_ref: self.draft.op_ref.clone(),

@@ -560,8 +560,35 @@ impl MeridianApp {
                 self.say_not_followed(&Move::Relocate(target_root.to_path_buf()), &warnings);
                 let layout = self.layout.live_mut();
                 layout.repoint(staged, &new);
-                if let Some(canonical) = canonical.filter(|c| c != staged) {
-                    layout.repoint(&canonical, &new);
+                if let Some(canonical) = canonical.as_ref().filter(|c| c.as_path() != staged) {
+                    layout.repoint(canonical, &new);
+                }
+                let mut from_dirs: Vec<&std::path::Path> = vec![staged];
+                if let Some(canonical) = canonical.as_deref().filter(|c| *c != staged) {
+                    from_dirs.push(canonical);
+                }
+                match self
+                    .credentials_vault
+                    .repoint_protocol_bindings(&from_dirs, &new)
+                {
+                    Ok(true) => {
+                        self.refresh_credentials_protocol_context();
+                        self.check_secrets_on_open();
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        self.notifications.raise(
+                            Notification::new(
+                                NotificationId::new("operator-secret-bind"),
+                                Severity::Warning,
+                                "Protocol moved without repointing secret bindings",
+                            )
+                            .body(format!(
+                                "The Protocol moved to {}, but its local credential bindings could not be updated: {err}",
+                                new.display()
+                            )),
+                        );
+                    }
                 }
                 self.remember_own_protocol(&new, false);
                 self.casual_file_drop = false;

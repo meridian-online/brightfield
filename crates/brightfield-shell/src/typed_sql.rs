@@ -232,9 +232,10 @@ pub struct OperatorStep {
     pub produces: Vec<TypedAsset>,
     /// Optional one-line step description (`--description`).
     pub description: Option<String>,
-    /// Explicit local-secrets bindings chosen in the operator form, persisted
-    /// to `credentials.json` only after `arc operator record` succeeds.
-    pub secret_picks: Vec<crate::secrets_picker::SecretPick>,
+    /// Explicit local-secrets bindings chosen in the operator form, keyed by
+    /// `with:` property name, persisted to `credentials.json` only after
+    /// `arc operator record` succeeds.
+    pub secret_picks: std::collections::BTreeMap<String, crate::secrets_picker::SecretPick>,
 }
 
 /// What a kept `join-tables` step with inline key cleaning carries beyond its

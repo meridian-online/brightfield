@@ -1103,6 +1103,52 @@ impl CredentialsVault {
         Ok(true)
     }
 
+    /// Relocate any explicit Protocol bindings stored under `from_dirs` (such as a staged
+    /// Protocol folder and its pre-move canonical path) to `to_dir`, persisting the index
+    /// when any bindings moved (`repoint_protocol_bindings_migrates_staged_bindings`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if persisting the updated index fails (rolling back in-memory state).
+    pub fn repoint_protocol_bindings(
+        &mut self,
+        from_dirs: &[&Path],
+        to_dir: &Path,
+    ) -> Result<bool, SecretStoreError> {
+        let to_key = canonical_protocol_key(to_dir);
+        let mut keys_to_move: Vec<PathBuf> = Vec::new();
+        for &dir in from_dirs {
+            for candidate in [canonical_protocol_key(dir), dir.to_path_buf()] {
+                if candidate != to_key
+                    && self.index.protocol_bindings.contains_key(&candidate)
+                    && !keys_to_move.contains(&candidate)
+                {
+                    keys_to_move.push(candidate);
+                }
+            }
+        }
+        if keys_to_move.is_empty() {
+            return Ok(false);
+        }
+        let prev_index = self.index.clone();
+        let mut moved = BTreeMap::new();
+        for old_key in keys_to_move {
+            if let Some(bindings) = self.index.protocol_bindings.remove(&old_key) {
+                moved.extend(bindings);
+            }
+        }
+        self.index
+            .protocol_bindings
+            .entry(to_key)
+            .or_default()
+            .extend(moved);
+        if let Err(e) = self.save() {
+            self.index = prev_index;
+            return Err(e);
+        }
+        Ok(true)
+    }
+
     /// Resolve only the secrets explicitly bound to `protocol_dir` and declared by `manifest`
     /// (`undeclared_bindings_are_not_resolved_for_run`).
     ///
@@ -1532,5 +1578,54 @@ mod tests {
         assert!(!keys.contains("HASH_ONLY"));
         assert!(!keys.contains("CLEARED"));
         assert!(!keys.contains("OUTSIDE_SECRET"));
+    }
+
+    #[test]
+    fn repoint_protocol_bindings_migrates_staged_bindings() {
+        let root = tempfile::tempdir().unwrap();
+        let index_path = root.path().join("credentials.json");
+        let staged = root.path().join("staged_proto");
+        let promoted = root.path().join("protocols").join("promoted_proto");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::create_dir_all(&promoted).unwrap();
+        let staged_canonical = staged.canonicalize().unwrap();
+
+        let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+        let mut vault = CredentialsVault::load(index_path.clone(), Arc::clone(&store)).unwrap();
+        let entry = vault
+            .add_single(
+                "PII Key",
+                Some("PII_KEY".to_string()),
+                "secret-value-for-migration-123",
+            )
+            .unwrap();
+        vault
+            .bind_protocol_var(&staged, "PII_KEY", &entry.id, None)
+            .unwrap();
+        assert!(vault.bindings_for_protocol(&staged).is_some());
+
+        // Simulate moving/deleting the staging directory before repointing.
+        std::fs::remove_dir_all(&staged).unwrap();
+        assert!(vault
+            .repoint_protocol_bindings(&[&staged, &staged_canonical], &promoted)
+            .unwrap());
+
+        assert!(vault.bindings_for_protocol(&staged).is_none());
+        assert!(vault.bindings_for_protocol(&staged_canonical).is_none());
+        let bound = vault
+            .bindings_for_protocol(&promoted)
+            .expect("promoted dir carries migrated binding");
+        assert_eq!(bound["PII_KEY"].entry_id, entry.id);
+
+        // Reload from disk to verify credentials.json persisted the migration.
+        let reloaded = CredentialsVault::load(index_path, store).unwrap();
+        assert!(reloaded.bindings_for_protocol(&staged_canonical).is_none());
+        assert_eq!(
+            reloaded
+                .bindings_for_protocol(&promoted)
+                .expect("persisted migrated binding")["PII_KEY"]
+                .entry_id,
+            entry.id
+        );
     }
 }

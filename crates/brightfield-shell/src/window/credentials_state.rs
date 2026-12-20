@@ -197,6 +197,25 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// Open the Credentials sheet with the **Add secret** form active and pre-seeded with
+    /// `suggested_env`, without auto-binding to the held Protocol on save (used by unsaved
+    /// operator forms so `credentials.json` receives an explicit Protocol binding only after
+    /// Save writes `arcform.yaml`).
+    pub fn open_credentials_adding_single_unbound(
+        &mut self,
+        ctx: &egui::Context,
+        suggested_env: Option<String>,
+    ) {
+        self.open_credentials(ctx);
+        if self.credentials_load_error.is_some() {
+            return;
+        }
+        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+            sheet.begin_add_single(suggested_env, None);
+        }
+        ctx.request_repaint();
+    }
+
     /// Borrow the open Credentials sheet, when it is active.
     #[must_use]
     pub fn credentials_sheet(&self) -> Option<&CredentialsSheet> {
@@ -276,6 +295,26 @@ impl MeridianApp {
                             .bind_protocol_var(&dir, env_var, &entry.id, None)
                         {
                             self.set_credentials_error(err.to_string());
+                        }
+                    } else if let Some(making) = self.charts.doc.making_operator_mut() {
+                        if making.draft.op_name == "encrypt_column" {
+                            let suggested_env = match &entry.kind {
+                                crate::secrets::CredentialKind::Single {
+                                    suggested_env, ..
+                                } => suggested_env.clone(),
+                                crate::secrets::CredentialKind::Group { .. } => None,
+                            };
+                            let candidate = crate::operator_ui::SecretCandidate {
+                                id: entry.id.clone(),
+                                label: entry.label.clone(),
+                                suggested_env,
+                            };
+                            crate::operator_ui::encrypt_column::select_secret_candidate(
+                                &mut making.draft,
+                                &mut making.secret_picks,
+                                &candidate,
+                            );
+                            making.revalidate();
                         }
                     }
                     if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {

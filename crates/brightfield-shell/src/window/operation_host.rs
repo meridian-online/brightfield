@@ -4484,16 +4484,6 @@ impl MeridianApp {
                 .as_object()
                 .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default();
-            let picks: BTreeMap<String, crate::secrets_picker::SecretPick> = op
-                .secret_picks
-                .iter()
-                .filter_map(|pick| {
-                    let field_key = with.iter().find_map(|(k, v)| {
-                        (v.as_str() == Some(pick.env_var.as_str())).then(|| k.clone())
-                    })?;
-                    Some((field_key, pick.clone()))
-                })
-                .collect();
             (
                 crate::operator_ui::OperatorDraft {
                     op_name: slot.op_name.to_string(),
@@ -4503,7 +4493,7 @@ impl MeridianApp {
                     description: op.description.clone().unwrap_or_default(),
                 },
                 Some(kept.name),
-                picks,
+                op.secret_picks.clone(),
             )
         } else {
             let begin = crate::operator_ui::OperatorBegin {
@@ -4988,7 +4978,7 @@ impl MeridianApp {
                     let suggested = (!env_var.is_empty()
                         && crate::secrets::is_valid_env_var_name(&env_var))
                     .then_some(env_var);
-                    self.open_credentials_adding_single(ctx, suggested);
+                    self.open_credentials_adding_single_unbound(ctx, suggested);
                 }
                 crate::secrets_picker::PickerAction::ManageCredentials
                 | crate::secrets_picker::PickerAction::NewSet { .. } => {
@@ -5030,7 +5020,7 @@ impl MeridianApp {
     pub(super) fn apply_operator_secret_picks(
         &mut self,
         dir: &std::path::Path,
-        picks: &[crate::secrets_picker::SecretPick],
+        picks: &BTreeMap<String, crate::secrets_picker::SecretPick>,
     ) {
         if picks.is_empty() {
             return;
@@ -5049,7 +5039,7 @@ impl MeridianApp {
             return;
         }
         let mut errors = Vec::new();
-        for pick in picks {
+        for pick in picks.values() {
             if !crate::secrets::is_valid_env_var_name(&pick.env_var) {
                 errors.push(format!(
                     "'{}' is not a valid environment variable name",

@@ -212,7 +212,7 @@ fn checked_operator_step(
             })
             .collect(),
         description: description.map(str::to_string),
-        secret_picks: Vec::new(),
+        secret_picks: std::collections::BTreeMap::new(),
     }
 }
 

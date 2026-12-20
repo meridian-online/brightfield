@@ -88,13 +88,12 @@ pub fn select_secret_candidate(
     secret_picks: &mut BTreeMap<String, SecretPick>,
     candidate: &SecretCandidate,
 ) {
-    let current = draft
+    let raw = draft
         .with
         .get("key_env")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
+        .unwrap_or("");
+    let current = raw.trim().to_string();
     let env_var = match candidate
         .suggested_env
         .as_deref()
@@ -111,14 +110,22 @@ pub fn select_secret_candidate(
             );
             suggested.to_string()
         }
-        _ if current.is_empty() => {
+        _ if current.is_empty() || !is_valid_env_var_name(&current) => {
             draft.with.insert(
                 "key_env".to_string(),
                 serde_json::Value::String(DEFAULT_KEY_ENV.to_string()),
             );
             DEFAULT_KEY_ENV.to_string()
         }
-        _ => current,
+        _ => {
+            if raw != current {
+                draft.with.insert(
+                    "key_env".to_string(),
+                    serde_json::Value::String(current.clone()),
+                );
+            }
+            current
+        }
     };
     if is_valid_env_var_name(&env_var) {
         secret_picks.insert(
@@ -501,6 +508,56 @@ mod tests {
             Some(&SecretPick {
                 env_var: "CUSTOM_KEY".to_string(),
                 entry_id: "entry-1".to_string(),
+                slot: None,
+            })
+        );
+
+        // Candidate without suggested_env recovers from an invalid key_env and trims whitespace.
+        let no_hint = SecretCandidate {
+            id: "entry-2".to_string(),
+            label: "Unnamed Key".to_string(),
+            suggested_env: None,
+        };
+        draft.with.insert(
+            "key_env".to_string(),
+            serde_json::json!("sk-invalid-literal"),
+        );
+        picks.clear();
+        select_secret_candidate(&mut draft, &mut picks, &no_hint);
+        assert_eq!(
+            draft
+                .with
+                .get("key_env")
+                .and_then(serde_json::Value::as_str),
+            Some(DEFAULT_KEY_ENV)
+        );
+        assert_eq!(
+            picks.get("key_env"),
+            Some(&SecretPick {
+                env_var: DEFAULT_KEY_ENV.to_string(),
+                entry_id: "entry-2".to_string(),
+                slot: None,
+            })
+        );
+
+        draft.with.insert(
+            "key_env".to_string(),
+            serde_json::json!("  MY_TRIMMED_KEY  "),
+        );
+        picks.clear();
+        select_secret_candidate(&mut draft, &mut picks, &no_hint);
+        assert_eq!(
+            draft
+                .with
+                .get("key_env")
+                .and_then(serde_json::Value::as_str),
+            Some("MY_TRIMMED_KEY")
+        );
+        assert_eq!(
+            picks.get("key_env"),
+            Some(&SecretPick {
+                env_var: "MY_TRIMMED_KEY".to_string(),
+                entry_id: "entry-2".to_string(),
                 slot: None,
             })
         );

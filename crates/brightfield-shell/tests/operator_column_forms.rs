@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use brightfield_shell::credentials_sheet::{CredentialEditor, CredentialsAction};
 use brightfield_shell::data_grid::{use_own_preview_gate_on_this_thread, GridCursor};
 use brightfield_shell::design::Mode;
+use brightfield_shell::open_queue::OpenRequest;
 use brightfield_shell::operator_form::OperatorFormMode;
 use brightfield_shell::operator_ui::encrypt_column::DEFAULT_KEY_ENV;
 use brightfield_shell::protocol::OFFLINE_VAR;
@@ -19,6 +21,7 @@ use brightfield_shell::secrets_picker::{MANAGE_CREDENTIALS, NEW_SECRET};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_shell::{protocols_dir, startup};
+use zeroize::Zeroizing;
 
 use crate::support::agent_protocol;
 use crate::support::harness::{collect_text, press, runner};
@@ -734,5 +737,200 @@ fn encrypt_column_rejects_literal_secret_in_key_env() {
     assert!(
         win.app.making_operator().is_some(),
         "Enter on invalid key_env must keep form open"
+    );
+}
+
+#[test]
+fn encrypt_column_new_secret_does_not_bind_before_save_and_cancels_cleanly() {
+    let (_held, root) = isolate("encrypt_column_new_secret_cancel");
+    let folder = root.join("data");
+    std::fs::create_dir_all(&folder).expect("data dir");
+    let csv = folder.join("customers.csv");
+    std::fs::write(&csv, "id,email\n1,alice@example.com\n2,bob@example.com\n")
+        .expect("customers.csv");
+
+    let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+    let index_path = root.join("config").join("credentials.json");
+    let vault = CredentialsVault::load(index_path, Arc::clone(&store)).expect("vault");
+
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("open customers.csv");
+    let mut win = Window::over(boot, &root.join("history"), runner(), Some(vault));
+    win.app.chart_doc_mut().grid_cursor = Some(GridCursor { row: 0, col: 1 });
+    win.settle();
+
+    let ctx = win.ctx.clone();
+    assert!(win.app.start_operator("op-encrypt-column", &ctx));
+    win.wait_for_operator_form();
+
+    // Click "New secret…" -> opens AddSingle with bind_to: None.
+    let new_pos = win.text_pos(NEW_SECRET).expect("New secret button");
+    win.click(new_pos);
+    assert_eq!(win.app.open_overlay(), Some("credentials"));
+    let bind_to = match win.app.credentials_sheet().and_then(|s| s.editor.as_ref()) {
+        Some(CredentialEditor::AddSingle { bind_to, .. }) => bind_to.clone(),
+        other => panic!("expected AddSingle editor, got {other:?}"),
+    };
+    assert_eq!(
+        bind_to, None,
+        "New secret from an unsaved operator form must not auto-bind to credentials.json before Save"
+    );
+
+    // Submit the new secret with a user-edited suggested env var (PII_NEW_KEY).
+    let ctx = win.ctx.clone();
+    win.app.perform_credentials_action(
+        &ctx,
+        CredentialsAction::AddSingle {
+            label: "Fresh PII Key".to_string(),
+            suggested_env: Some("PII_NEW_KEY".to_string()),
+            value: Zeroizing::new("fresh-secret-key-0123456789".to_string()),
+            bind_to: None,
+        },
+    );
+    win.settle();
+
+    // Close Credentials sheet with Esc; operator form stays open with PII_NEW_KEY staged in memory,
+    // while credentials.json has zero Protocol bindings yet.
+    win.run(vec![press(egui::Key::Escape, egui::Modifiers::NONE)]);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None);
+    assert!(
+        win.app
+            .credentials_vault()
+            .bindings_for_protocol(&folder)
+            .is_none(),
+        "saving a new secret from New secret… must not write protocol_bindings before Save"
+    );
+    {
+        let making = win.app.making_operator().expect("operator form still open");
+        assert_eq!(
+            making
+                .draft
+                .with
+                .get("key_env")
+                .and_then(serde_json::Value::as_str),
+            Some("PII_NEW_KEY"),
+            "open encrypt_column form should adopt the newly created secret's edited suggested_env"
+        );
+        assert_eq!(
+            making
+                .secret_picks
+                .get("key_env")
+                .map(|p| p.env_var.as_str()),
+            Some("PII_NEW_KEY")
+        );
+    }
+
+    // Cancel the operator form with Esc -> credentials.json still has no Protocol binding.
+    win.run(vec![press(egui::Key::Escape, egui::Modifiers::NONE)]);
+    win.settle();
+    assert!(win.app.making_operator().is_none());
+    assert!(
+        win.app
+            .credentials_vault()
+            .bindings_for_protocol(&folder)
+            .is_none(),
+        "cancelling the operator form after New secret… must leave protocol_bindings empty"
+    );
+}
+
+#[test]
+fn staged_protocol_promotion_migrates_encrypt_column_secret_binding() {
+    let (_held, root) = isolate("encrypt_column_staged_promotion");
+    let target_protocols = root.join("protocols");
+    let raw_dir = root.join("downloads");
+    std::fs::create_dir_all(&raw_dir).expect("downloads dir");
+    let csv = raw_dir.join("customers.csv");
+    std::fs::write(&csv, "id,email\n1,alice@example.com\n2,bob@example.com\n")
+        .expect("customers.csv");
+
+    let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+    let index_path = root.join("config").join("credentials.json");
+    let mut vault = CredentialsVault::load(index_path.clone(), Arc::clone(&store)).expect("vault");
+    let pii_entry = vault
+        .add_single(
+            "Staged PII Key",
+            Some("STAGED_PII_KEY".to_string()),
+            "staged-secret-key-0123456789",
+        )
+        .expect("add staged pii key");
+
+    // Stage the own-files Protocol inside `protocols_dir::staging_root()` so
+    // `staged_protocol_dir()` is active and `Cmd+S` exercises the real
+    // `record_pending` -> `promote_staged_protocol` path in every edition.
+    let staging_root = protocols_dir::staging_root();
+    std::fs::create_dir_all(&staging_root).expect("staging root");
+    std::env::set_var(protocols_dir::PROTOCOLS_DIR_VAR, &staging_root);
+
+    let mut win = Window::over(Boot::empty(), &root.join("history"), runner(), Some(vault));
+    win.app.open_queue().push(OpenRequest::Path(csv));
+    win.settle();
+    let staged_dir = win
+        .app
+        .staged_protocol_dir()
+        .expect("Protocol created inside staging_root must be recognised as staged");
+    let staged_canonical = staged_dir.canonicalize().expect("staged canonical");
+
+    win.app.chart_doc_mut().grid_cursor = Some(GridCursor { row: 0, col: 1 });
+    win.settle();
+
+    let ctx = win.ctx.clone();
+    assert!(win.app.start_operator("op-encrypt-column", &ctx));
+    win.wait_for_operator_form();
+
+    let chip_pos = win
+        .text_pos("Staged PII Key (STAGED_PII_KEY)")
+        .expect("saved secret chip rendered");
+    win.click(chip_pos);
+
+    win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+    win.settle();
+    assert!(win.app.making_operator().is_none());
+
+    // Point the granted Protocols folder at `target_protocols` so Cmd+S promotes
+    // the staged Protocol out of `staging_root` into `target_protocols`.
+    std::env::set_var(protocols_dir::PROTOCOLS_DIR_VAR, &target_protocols);
+    win.cmd_s();
+
+    let promoted_dir = target_protocols.join("customers");
+    assert!(
+        promoted_dir.join(arc::spec::MANIFEST_FILENAME).is_file(),
+        "promoted Protocol manifest should exist at {}",
+        promoted_dir.display()
+    );
+    assert!(
+        win.app
+            .credentials_vault()
+            .bindings_for_protocol(&staged_dir)
+            .is_none(),
+        "temporary staging path must not retain orphaned secret bindings"
+    );
+    assert!(
+        win.app
+            .credentials_vault()
+            .bindings_for_protocol(&staged_canonical)
+            .is_none(),
+        "canonical staging path must not retain orphaned secret bindings"
+    );
+    let promoted_bindings = win
+        .app
+        .credentials_vault()
+        .bindings_for_protocol(&promoted_dir)
+        .expect("promoted Protocol directory must carry migrated STAGED_PII_KEY binding");
+    assert_eq!(
+        promoted_bindings
+            .get("STAGED_PII_KEY")
+            .map(|b| b.entry_id.as_str()),
+        Some(pii_entry.id.as_str())
+    );
+
+    // Reload credentials.json from disk to prove migration persisted.
+    let reloaded = CredentialsVault::load(index_path, store).expect("reload vault");
+    assert!(reloaded.bindings_for_protocol(&staged_canonical).is_none());
+    assert_eq!(
+        reloaded
+            .bindings_for_protocol(&promoted_dir)
+            .and_then(|b| b.get("STAGED_PII_KEY"))
+            .map(|b| b.entry_id.as_str()),
+        Some(pii_entry.id.as_str())
     );
 }
