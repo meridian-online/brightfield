@@ -1627,7 +1627,11 @@ impl MeridianApp {
                 && self.held_untrusted().is_none()
                 && !self.run_in_progress();
             let report_run_unavailable_reason = if let Some(restricted) = &self.restricted {
-                Some(restricted.run_refused())
+                Some(
+                    restricted
+                        .run_refused()
+                        .replace("{command}", "Run Protocol"),
+                )
             } else if self.held_untrusted().is_some() {
                 Some("This Protocol is not trusted. Trust it again to run it.".to_string())
             } else if self.run_in_progress() {

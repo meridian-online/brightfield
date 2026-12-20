@@ -1789,8 +1789,9 @@ impl MeridianApp {
                 };
                 if disk != buf.saved && !buf.conflict_armed {
                     let msg = format!(
-                        "{step} changed on disk since you opened it. Press \u{2318}S again to \
-                         overwrite it, or click Reload from disk."
+                        "{step} changed on disk since you opened it. {} again to overwrite it, \
+                         or click Reload from disk.",
+                        crate::inspector::save_words()
                     );
                     if let Some(live) = self.step_pane.buffers.get_mut(&step) {
                         live.conflict_armed = true;
