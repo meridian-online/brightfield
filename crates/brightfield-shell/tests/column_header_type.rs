@@ -87,9 +87,13 @@ fn draw(facts: &ColumnFacts, width: f32, mode: Mode) -> (ColumnBandDrawn, Vec<St
     (drawn.expect("the band drew"), texts)
 }
 
+/// Each galley's text as placed, row by row: `Galley::text` is the source
+/// string, which an elided title still carries whole.
 fn collect(shape: &egui::epaint::Shape, into: &mut Vec<String>) {
     match shape {
-        egui::epaint::Shape::Text(t) => into.push(t.galley.text().to_string()),
+        egui::epaint::Shape::Text(t) => {
+            into.push(t.galley.rows.iter().map(|row| row.text()).collect());
+        }
         egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, into)),
         _ => {}
     }
@@ -168,6 +172,12 @@ fn a_narrow_column_still_names_its_type_by_title() {
         "the title was cut short, {} points of its whole {}",
         rect.width(),
         whole.width()
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with('E') && t.ends_with('\u{2026}')),
+        "the title was cut short with an ellipsis; the band painted {texts:?}"
     );
 }
 

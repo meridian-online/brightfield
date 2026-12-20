@@ -184,7 +184,8 @@ const DISTRIBUTION_ROW: f32 = 28.0;
 /// original contract ratified sum to 48 against its constant of 57, and the
 /// nine points that constant implies are this row. See the pull request for
 /// the fork. That 57 was the compact total before this file's distinct row
-/// existed; [`DISTINCT_ROW`] is what moved it to 70.
+/// existed; [`DISTINCT_ROW`] is what moved it to 70, and the compact
+/// density's own [`TYPES_ROW`] to 83.
 const RANGE_ROW_FULL: f32 = 11.0;
 const RANGE_ROW_COMPACT: f32 = 9.0;
 
@@ -932,7 +933,7 @@ pub fn validity_segments(
 ///
 /// The header's own claim on the column's width: the glyph and the name on one
 /// row, at the full density the leaf and the storage type on another, and at
-/// the compact density the catalogue title (up to [`RANGE_CLAIM_MAX`], past
+/// the compact density the catalogue title (up to `RANGE_CLAIM_MAX`, past
 /// which it elides) and the distinct count, each on a row of its own.
 ///
 /// **A row that can be wider than the name has to be in this sum**, or the
@@ -2037,11 +2038,12 @@ mod tests {
     /// **The two extents are the rows the density stacks**, added up here.
     ///
     /// The ratified frames hard-code 57 and 127. This file adds its rows up
-    /// and reaches 70 and 127 — the full density still agrees with its frame,
+    /// and reaches 83 and 127 — the full density still agrees with its frame,
     /// and the compact one deliberately does not: it gained its own
-    /// distinct-count row after the frames were drawn, and 57 + 13
-    /// (`DISTINCT_ROW`) is 70. The assertion is what makes a row changing
-    /// height a change this reports rather than one it absorbs.
+    /// distinct-count row and its own type row after the frames were drawn,
+    /// and 57 + 13 (`DISTINCT_ROW`) + 13 (`TYPES_ROW`) is 83. The assertion is
+    /// what makes a row changing height a change this reports rather than one
+    /// it absorbs.
     #[test]
     fn the_band_extents_are_the_sums_of_the_rows_each_density_stacks() {
         let compact = column_header_frame(GridDensity::Compact, Mode::Light);
