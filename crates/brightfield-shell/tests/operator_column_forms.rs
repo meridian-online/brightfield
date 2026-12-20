@@ -856,7 +856,7 @@ fn staged_protocol_promotion_migrates_encrypt_column_secret_binding() {
 
     // Stage the own-files Protocol inside `protocols_dir::staging_root()` so
     // `staged_protocol_dir()` is active and `Cmd+S` exercises the real
-    // `record_pending` -> `promote_staged_protocol` path in every edition.
+    // `record_pending` -> `promote_staged_protocol` path.
     let staging_root = protocols_dir::staging_root();
     std::fs::create_dir_all(&staging_root).expect("staging root");
     std::env::set_var(protocols_dir::PROTOCOLS_DIR_VAR, &staging_root);

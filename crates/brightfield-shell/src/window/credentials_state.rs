@@ -199,8 +199,10 @@ impl MeridianApp {
 
     /// Open the Credentials sheet with the **Add secret** form active and pre-seeded with
     /// `suggested_env`, without auto-binding to the held Protocol on save (used by unsaved
-    /// operator forms so `credentials.json` receives an explicit Protocol binding only after
-    /// Save writes `arcform.yaml`).
+    /// operator forms so `credentials.json` receives an explicit Protocol binding once
+    /// Save writes `arcform.yaml`;
+    /// `encrypt_column_new_secret_does_not_bind_before_save_and_cancels_cleanly` in
+    /// `tests/operator_column_forms.rs`).
     pub fn open_credentials_adding_single_unbound(
         &mut self,
         ctx: &egui::Context,
