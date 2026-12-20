@@ -5,9 +5,10 @@
 //! [`crate::data_grid`]'s and stays. This module is the band that replaces it
 //! where the pane has the column's profile to draw: per column the finetype
 //! glyph and the name over a tint of the storage type, a validity band with
-//! its count, a picture of the distribution, the range, and the distinct
-//! count — with the finetype leaf, the storage type and the fuller run of
-//! statistics reserved for the taller of the two densities.
+//! its count, the type, a picture of the distribution, the range, and the
+//! distinct count — the type named by its catalogue title at the compact
+//! density, and by the finetype leaf and the storage type, with the fuller run
+//! of statistics, at the taller of the two.
 //!
 //! # Two densities, one style function
 //!
@@ -35,8 +36,9 @@
 //! rather than off the sum. The frames the contract was drawn from carry the two
 //! totals as constants at 1440 by 900: **57 and 127**. This file reproduces
 //! the full density's by addition and no longer reproduces the compact one —
-//! it stacks to 70, because the compact band gained its own distinct-count row
-//! after those frames were drawn. See [`GridDensity::Compact`].
+//! it stacks to 83, because the compact band gained its own distinct-count row
+//! and its own type row after those frames were drawn. See
+//! [`GridDensity::Compact`].
 
 use meridian_design::colour::Rgba;
 use meridian_design::{control, semantic, spacing, typography, viz};
@@ -60,8 +62,9 @@ use crate::text_ink;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GridDensity {
     /// Beneath the hero, in a pane that is a quarter of the canvas: the glyph
-    /// and the name, the validity band, a rug, the range, and — its own row,
-    /// below the range — the distinct count. Not a bar distribution: the rug
+    /// and the name, the validity band, the type's catalogue title on a row of
+    /// its own, a rug, the range, and — its own row, below the range — the
+    /// distinct count. Not a bar distribution: the rug
     /// stays the glance-level hint that a distribution exists, and what this
     /// density gains beyond it is the summaries a number can carry at this
     /// width, the distinct count first.
@@ -154,8 +157,14 @@ const VALIDITY_ROW: f32 = 12.0;
 /// rather than a bar chart, so it reads as one line at any cell width.
 const VALIDITY_BAND: f32 = 3.0;
 
-/// The row carrying the finetype leaf and the storage type, at the full
-/// density only.
+/// The row carrying the type: the finetype leaf and the storage type at the
+/// full density, the leaf's catalogue title at the compact one.
+///
+/// The compact density gives the title a row of its own rather than the room
+/// left beside the name: a dashboard's grid pane draws its columns near their
+/// floor, where a title that had to fit beside the name gave way in nearly
+/// every column and left the icon naming the type alone. A taller band is the
+/// price of naming the type in every column.
 const TYPES_ROW: f32 = 13.0;
 
 /// The row the rug is drawn in, at the compact density.
@@ -344,12 +353,13 @@ impl ColumnHeaderFrame {
     pub fn extent(&self) -> f32 {
         let stacked = NAME_ROW
             + VALIDITY_ROW
+            + TYPES_ROW
             + self.plot_row()
             + self.range_row()
             + if self.density.is_full() {
                 #[allow(clippy::cast_precision_loss)]
                 let captions = CAPTION_ROWS as f32 * CAPTION_ROW;
-                TYPES_ROW + captions
+                captions
             } else {
                 DISTINCT_ROW
             };
@@ -651,7 +661,8 @@ pub struct ColumnBandDrawn {
     /// The density this cell drew at.
     pub density: GridDensity,
     /// The catalogue title naming the column's type, at the compact density,
-    /// when the catalogue had one and it fit beside the name.
+    /// when the catalogue had one. Drawn on a row of its own under the
+    /// validity band, elided when the column is narrower than it.
     pub title: Option<String>,
     /// Where [`Self::title`] was painted.
     pub title_rect: Option<egui::Rect>,
@@ -954,7 +965,12 @@ pub fn band_content_width(
             + spacing::SPACE_4
             + width_of(&facts.storage, detail_font())
     } else {
-        0.0
+        // The title elides when the column is narrower, so its claim stops at
+        // the same limit as the range row's rather than widen a column for a
+        // long title.
+        facts.title.as_deref().map_or(0.0, |title| {
+            width_of(title, detail_font()).min(RANGE_CLAIM_MAX)
+        })
     };
     let non_null = facts.rows.saturating_sub(facts.nulls);
     let distinct = if frame.density.is_full() {
@@ -1063,32 +1079,6 @@ pub fn draw_column_band_with_role(
         name_font(),
         frame.name,
     );
-    let name_right = name_rect.right();
-
-    // The type's catalogue title at the trailing end of the name row. Compact
-    // density only, and when it fits beside the name: the title is a gloss on
-    // the name, so it gives way rather than pushing the name or the column
-    // wider. A column with no title, such as one opened with no catalogue,
-    // draws nothing here and reserves nothing.
-    let (mut title, icon, mut title_rect) = (None, None, None);
-    if !frame.density.is_full() {
-        if let Some(text) = facts.title.as_deref() {
-            let at = egui::pos2(inner.right(), y + NAME_ROW / 2.0);
-            let galley =
-                painter.layout_no_wrap(text.to_owned(), detail_font(), egui::Color32::PLACEHOLDER);
-            if name_right + RANGE_GAP + galley.size().x <= inner.right() {
-                let rect = painter.text(
-                    at,
-                    egui::Align2::RIGHT_CENTER,
-                    text,
-                    detail_font(),
-                    frame.caption,
-                );
-                title = Some(text.to_owned());
-                title_rect = Some(rect);
-            }
-        }
-    }
     y += NAME_ROW;
 
     // 2. The validity band, with its count at the trailing end.
@@ -1136,7 +1126,9 @@ pub fn draw_column_band_with_role(
     );
     y += VALIDITY_ROW;
 
-    // 3. The finetype leaf and the storage type — the full density's alone.
+    // 3. The type: the finetype leaf and the storage type at the full density,
+    // the catalogue title at the compact one.
+    let (mut title, icon, mut title_rect) = (None, None, None);
     let (leaf, storage, type_rects) = if frame.density.is_full() {
         // The same two-ended row as the range and the statistics below it. No
         // fixture in this repository makes these two collide — a full-density
@@ -1165,6 +1157,18 @@ pub fn draw_column_band_with_role(
             Some((ends.leading, ends.trailing)),
         )
     } else {
+        // The title on a row of its own, elided when the column is narrower
+        // than it. A column with no title, such as one opened with no
+        // catalogue, leaves the row empty: the frame reserves it for every
+        // column, so the rows under it line up across the band.
+        if let Some(text) = facts.title.as_deref() {
+            let galley = text_ink::fit(painter, text, detail_font(), inner.width(), frame.caption);
+            let pos = egui::pos2(inner.left(), y + (TYPES_ROW - galley.size().y) / 2.0);
+            title_rect = Some(egui::Rect::from_min_size(pos, galley.size()));
+            painter.galley(pos, galley, frame.caption);
+            title = Some(text.to_owned());
+        }
+        y += TYPES_ROW;
         (None, None, None)
     };
 
@@ -1383,9 +1387,9 @@ pub fn draw_column_band_with_role(
     }
 
     // The type, as a place to act: the leaf and storage row at the full
-    // density, the title beside the name at the compact one, and the glyph
-    // where neither was drawn. One of them and not their union, which would
-    // reach across the name or the validity row between them.
+    // density, the title row at the compact one, and the glyph where neither
+    // was drawn. One of them and not their union, which would reach across the
+    // name or the validity row between them.
     let kind = type_rects
         .map(|(leaf, storage)| leaf.union(storage))
         .or(title_rect)
@@ -2042,9 +2046,9 @@ mod tests {
         let compact = column_header_frame(GridDensity::Compact, Mode::Light);
         let full = column_header_frame(GridDensity::Full, Mode::Light);
         assert!(
-            (compact.extent() - 70.0).abs() < f32::EPSILON,
+            (compact.extent() - 83.0).abs() < f32::EPSILON,
             "the compact band is {} points, where the rows this file stacks \
-             come to 70",
+             come to 83",
             compact.extent()
         );
         assert!(
@@ -2052,13 +2056,12 @@ mod tests {
             "the full band is {} points, and the ratified frame is 127",
             full.extent()
         );
-        // What the full density adds over the compact one: the leaf-and-storage
-        // row, the bar chart over the rug, two more points of range row, and
-        // three caption rows — less the one row the compact density has that
-        // the full density does not, its own solo distinct-count row.
+        // What the full density adds over the compact one: the bar chart over
+        // the rug, two more points of range row, and three caption rows — less
+        // the one row the compact density has that the full density does not,
+        // its own solo distinct-count row. Both stack the type row.
         #[allow(clippy::cast_precision_loss)]
-        let added = TYPES_ROW
-            + (DISTRIBUTION_ROW - RUG_ROW)
+        let added = (DISTRIBUTION_ROW - RUG_ROW)
             + (RANGE_ROW_FULL - RANGE_ROW_COMPACT)
             + CAPTION_ROWS as f32 * CAPTION_ROW
             - DISTINCT_ROW;

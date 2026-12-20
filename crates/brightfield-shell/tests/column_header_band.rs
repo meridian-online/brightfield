@@ -361,11 +361,12 @@ fn the_grid_as_the_canvas_view_draws_the_full_band() {
         compact.header_height,
         full.header_height
     );
-    // The leaf-and-storage row (13), the bar chart over the rug (28 less 12),
-    // two more points of range row (11 less 9), and three caption rows (13
-    // each) — less the one row the compact density carries and the full one
-    // does not, its own solo distinct-count row (13).
-    let added = 13.0 + (28.0 - 12.0) + (11.0 - 9.0) + 3.0 * 13.0 - 13.0;
+    // The bar chart over the rug (28 less 12), two more points of range row
+    // (11 less 9), and three caption rows (13 each) — less the one row the
+    // compact density carries and the full one does not, its own solo
+    // distinct-count row (13). Both densities stack a type row (13): the leaf
+    // and storage type at the full one, the catalogue title at the compact one.
+    let added = (28.0 - 12.0) + (11.0 - 9.0) + 3.0 * 13.0 - 13.0;
     assert!(
         (full_extent - compact_extent - added).abs() < f32::EPSILON,
         "the full band is {full_extent} points and the compact one \
