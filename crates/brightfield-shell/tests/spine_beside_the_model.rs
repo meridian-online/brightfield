@@ -1799,3 +1799,80 @@ fn thin_spine_keeps_quarantine_diamond_when_drawer_is_open() {
     assert!(q_marks[0].clickable);
     assert!(q_marks[0].shown.contains("orders__failed"));
 }
+
+#[test]
+fn spine_pick_over_model_grid_does_not_thrash_model_spine_cache() {
+    use brightfield_shell::operation_ui::{
+        Begin, By, Draft, Keeps, NameRule, OperationUi, Stage, Start,
+    };
+
+    fn begin_join(b: &Begin<'_>) -> Result<Draft, String> {
+        let mut draft = Draft::empty("join-tables");
+        draft.on = b.table.map(str::to_string);
+        draft.reads = b
+            .taken
+            .iter()
+            .map(|(table, _)| ("other".to_string(), table.clone()))
+            .collect();
+        Ok(draft)
+    }
+
+    static JOIN_FOR_CACHE_TEST: OperationUi = OperationUi {
+        long_name: "join-tables",
+        verb: "join-tables",
+        stage: Stage::Model,
+        icon: "arrows-join",
+        starts: &[Start::Spine { role: "other" }],
+        begin: begin_join,
+        keeps: Keeps::OnEnter,
+        field: None,
+        form: None,
+        name: NameRule {
+            word: "joined",
+            from: By::Nothing,
+            with_by: false,
+        },
+    };
+
+    let mut win = open_two_csv_with_failed_orders("two-csv-pick-cache");
+    // Open `orders` in the grid behind the model so `model_behind_grid()` is active.
+    let orders_row = win.drawn_row("orders");
+    win.click(orders_row.rect.center());
+    assert_eq!(win.app.model_grid_table(), Some("orders"));
+
+    // Start a SpinePick over the model's tables (`sync_places` calls
+    // `model.spine(fold, &[])` while `frame.rs` calls
+    // `model.spine(fold, &reveal_tables)` on every frame).
+    let ctx = win.ctx.clone();
+    let started = (0..600).any(|_| {
+        if win.app.start_operation_spec(
+            &ctx,
+            &JOIN_FOR_CACHE_TEST,
+            Start::Spine { role: "other" },
+            Some("customer_id"),
+        ) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.frame(Vec::new());
+        false
+    });
+    assert!(started, "SpinePick must start over model table grid");
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+
+    let loads_before = win.app.model_spine_load_count();
+    assert!(loads_before >= 1, "initial model spine loaded");
+
+    // Pump several frames while SpinePick is active: `sync_places` and
+    // `frame.rs` alternate `reveal_tables = &[]` and `reveal_tables = &[...]`
+    // every frame, and must never re-run `agent_protocol_inputs`.
+    for _ in 0..6 {
+        win.frame(Vec::new());
+    }
+    assert_eq!(
+        win.app.model_spine_load_count(),
+        loads_before,
+        "alternating resting and pick-revealed ModelDoc::spine calls must not thrash or reload from disk"
+    );
+}

@@ -307,8 +307,9 @@ impl SpineRow {
             || (self.role == SpineRole::Asset && self.step.is_some())
     }
 
-    /// Whether this collapsed [`SpineRole::PlumbingDrawer`] row carries a
-    /// non-empty quarantine step mark for [`crate::spine::SpineWidth::Thin`].
+    /// Whether this [`SpineRole::PlumbingDrawer`] row carries a non-empty
+    /// quarantine step mark for [`crate::spine::SpineWidth::Thin`] (populated
+    /// whether the drawer is open or folded).
     #[must_use]
     pub fn has_thin_quarantine(&self) -> bool {
         self.role == SpineRole::PlumbingDrawer && self.quarantine_step.is_some()
@@ -1888,19 +1889,109 @@ impl ProtocolModel {
     }
 
     fn step_matches_filter(&self, step_id: &str) -> bool {
-        if let Some(vis) = self.folded.step_to_visible.get(step_id) {
-            if self.filter_matches.visible_matches.contains(vis) {
-                return true;
+        if !self.filter_matches.active {
+            return true;
+        }
+        let mut produced_any = false;
+        for (nid, node) in &self.graph_full.nodes {
+            if node.step.as_deref() == Some(step_id) {
+                produced_any = true;
+                if self.filter_matches.matched_full_nodes.contains(nid) {
+                    return true;
+                }
+            }
+        }
+        if produced_any {
+            return false;
+        }
+        // Nodeless step (for example a standalone check, measure, or publish
+        // gate): evaluate all active filter predicates directly.
+        if self.filter.lineage_anchor.is_some() {
+            let anchor_matched = self
+                .folded
+                .classification
+                .step_to_drawer_anchor
+                .get(step_id)
+                .is_some_and(|anchor| self.filter_matches.matched_full_nodes.contains(anchor));
+            if !anchor_matched {
+                return false;
+            }
+        }
+        if self.filter.warnings_only {
+            let step_key = step_id.to_string();
+            let status = self
+                .statuses
+                .get(step_id)
+                .copied()
+                .unwrap_or(SeamStatus::NotRun);
+            let state = self.step_spine_state(&step_key, status, self.typed.get(step_id));
+            let has_warning = matches!(state, SpineState::Failed | SpineState::Stale)
+                || self.marks.get(step_id).is_some_and(|m| !m.is_empty())
+                || self.join_warnings.contains_key(step_id)
+                || self
+                    .steps
+                    .get(step_id)
+                    .and_then(|v| v.check.as_ref())
+                    .is_some_and(|c| CheckOutcome::of(c).flagged());
+            if !has_warning {
+                return false;
+            }
+        }
+        if let Some(want_stage) = &self.filter.stage {
+            if self.folded.classification.step_stages.get(step_id) != Some(want_stage) {
+                return false;
+            }
+        }
+        if let Some(want_kind) = self.filter.kind {
+            let has_kind = self
+                .folded
+                .classification
+                .step_kinds
+                .get(step_id)
+                .is_some_and(|ks| ks.contains(&want_kind));
+            if !has_kind {
+                return false;
             }
         }
         let q = self.filter.query.trim().to_ascii_lowercase();
-        if !q.is_empty() && step_id.to_ascii_lowercase().contains(&q) {
-            return true;
+        if !q.is_empty() {
+            let stage_matches = self
+                .folded
+                .classification
+                .step_stages
+                .get(step_id)
+                .is_some_and(|s| s.display_label().to_ascii_lowercase().contains(&q));
+            let kind_matches = self
+                .folded
+                .classification
+                .step_kinds
+                .get(step_id)
+                .is_some_and(|ks| {
+                    ks.iter()
+                        .any(|k| k.label().to_ascii_lowercase().contains(&q))
+                });
+            let seam_matches = self.graph_full.seams.get(step_id).is_some_and(|seam| {
+                seam.group
+                    .as_deref()
+                    .is_some_and(|g| g.to_ascii_lowercase().contains(&q))
+                    || seam
+                        .description
+                        .as_deref()
+                        .is_some_and(|d| d.to_ascii_lowercase().contains(&q))
+                    || seam
+                        .tags
+                        .iter()
+                        .any(|t| t.to_ascii_lowercase().contains(&q))
+            });
+            if !step_id.to_ascii_lowercase().contains(&q)
+                && !stage_matches
+                && !kind_matches
+                && !seam_matches
+            {
+                return false;
+            }
         }
-        self.graph_full.nodes.iter().any(|(nid, node)| {
-            node.step.as_deref() == Some(step_id)
-                && self.filter_matches.matched_full_nodes.contains(nid)
-        })
+        true
     }
 
     /// The graph the spine lists: the unified folded graph shared with the
