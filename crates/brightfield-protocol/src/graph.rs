@@ -54,6 +54,7 @@ use std::path::Path;
 
 use crate::manifest::{Manifest, Step, StepExt};
 use crate::sql_assets::{extract_statement_assets, ScopedReads, StatementAssets};
+use crate::stage::{KindBadge, PlumbingDrawer, ResolvedStage};
 
 /// What a node IS — the visual class the renderer draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,6 +71,10 @@ pub enum AssetKind {
     Dataset,
     /// A collapsed parameterised step family (one tile for xN instances).
     Family,
+    /// A collapsed analytical stage band (one tile summarising a stage's steps and groups).
+    StageTile,
+    /// A collapsed authored group inside an open analytical stage band.
+    GroupTile,
     /// A degraded statement (or unreadable model) — an issue-badged chip.
     Opaque,
     /// A composed page drawn from a relation, carrying a mosaic spec of its
@@ -271,6 +276,18 @@ pub struct AssetNode {
     pub family_count: Option<usize>,
     /// `Some(error)` on an Opaque chip: the degrade reason (issue badge).
     pub issue: Option<String>,
+    /// Resolved analytical stage, populated by folding/classification.
+    pub stage: Option<ResolvedStage>,
+    /// Authored group name inside the stage, when applicable.
+    pub group: Option<String>,
+    /// Derived kind badges for this node or rolled up across a collapsed tile.
+    pub kinds: Vec<KindBadge>,
+    /// Attached collapsed plumbing drawer anchored on this outcome node.
+    pub plumbing_drawer: Option<PlumbingDrawer>,
+    /// Constituent step ids collapsed inside a `Family`, `StageTile`, or `GroupTile`.
+    pub tile_steps: Vec<StepId>,
+    /// Number of authored groups inside a collapsed `StageTile`, when non-zero.
+    pub tile_group_count: Option<usize>,
 }
 
 /// What a step's transform IS.
@@ -1335,6 +1352,12 @@ impl Builder {
                 step: None,
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             });
             return vec![id];
         }
@@ -1349,6 +1372,12 @@ impl Builder {
             step: None,
             family_count: None,
             issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
         });
         vec![id]
     }
@@ -1410,6 +1439,12 @@ pub fn add_generated_dashboard(graph: &mut AssetGraph, table: &AssetId) -> Optio
             step: None,
             family_count: None,
             issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
         },
     );
     graph.edges.push(Edge {
@@ -1556,6 +1591,12 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
                 step: Some(ir.name.clone()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             });
             b.produced_file.insert(path.clone(), id);
         }
@@ -1567,6 +1608,12 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
                 step: Some(ir.name.clone()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             });
         }
     }
@@ -1582,6 +1629,12 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
                 step: Some(info.producer.clone()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             }),
             None => b.ensure_node(AssetNode {
                 id: format!("asset.{proto}.{rel}"),
@@ -1590,6 +1643,12 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
                 step: None,
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             }),
         }
     };
@@ -1663,6 +1722,12 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
                     issue: ir
                         .legacy_no_output_issue
                         .then(|| "step declares no output asset".to_string()),
+                    stage: None,
+                    group: None,
+                    kinds: Vec::new(),
+                    plumbing_drawer: None,
+                    tile_steps: Vec::new(),
+                    tile_group_count: None,
                 });
                 for from in &consumed {
                     b.push_edge(from, &chip, &ir.name);
@@ -1692,6 +1757,12 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
                 step: Some(ir.name.clone()),
                 family_count: None,
                 issue: Some(format!("{}: {detail}{}", class.tag(), class.guidance())),
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             });
             for path in &ir.depends_files {
                 for id in b.resolve_file_or_create(path) {
@@ -1731,6 +1802,12 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
                             step: Some(ir.name.clone()),
                             family_count: None,
                             issue: Some(error.clone()),
+                            stage: None,
+                            group: None,
+                            kinds: Vec::new(),
+                            plumbing_drawer: None,
+                            tile_steps: Vec::new(),
+                            tile_group_count: None,
                         });
                         // Wire the chip from the step's depends_on (like the
                         // step-level degrade) so a failed MIDDLE statement sits
@@ -1805,6 +1882,12 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
                                 step: Some(ir.name.clone()),
                                 family_count: None,
                                 issue: Some(detail),
+                                stage: None,
+                                group: None,
+                                kinds: Vec::new(),
+                                plumbing_drawer: None,
+                                tile_steps: Vec::new(),
+                                tile_group_count: None,
                             });
                             b.push_edge(&chip, target, &ir.name);
                         }
@@ -2767,6 +2850,12 @@ steps:
             step: None,
             family_count: None,
             issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
         };
         let edge = |from: &str, to: &str| Edge {
             from: from.to_string(),
@@ -2857,6 +2946,12 @@ steps:
             step: Some("fetch".to_string()),
             family_count: None,
             issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
         };
         let mut g = AssetGraph {
             protocol: "p".to_string(),

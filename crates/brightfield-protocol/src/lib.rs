@@ -39,6 +39,7 @@ pub mod contract_graph;
 pub mod cte;
 pub mod display;
 pub mod error;
+pub mod filter;
 pub mod graph;
 pub mod layout;
 pub mod manifest;
@@ -63,7 +64,10 @@ pub use chart_history::{
     VersionList, Who, PENDING_STEPS_HEADING,
 };
 pub use chart_text::{write_chart_edit, ChartTextRefusal};
-pub use collapse::{collapse_families, collapse_families_except, families, FamilyTile};
+pub use collapse::{
+    collapse_families, collapse_families_except, families, fold_graph, topological_stage_bands,
+    FamilyTile, FoldState, FoldedGraph, GroupBand, StageBand, AUTO_FOLD_STEP_THRESHOLD,
+};
 pub use contract::{
     parse_contract, Contract, SkipReason, SUPPORTED_CONTRACT_FAMILIES, SUPPORTED_CONTRACT_VERSION,
 };
@@ -73,6 +77,7 @@ pub use contract_graph::{
 };
 pub use cte::{contract_sql, cte_id, explode_ctes, manifest_sql};
 pub use error::Error;
+pub use filter::{evaluate_filter, FilterMatches, FilterSignals, FilterState, LineageDirection};
 pub use graph::{
     build_graph_from_reading, degrades, AssetGraph, AssetKind, AssetNode, Degradation, Degrade,
     Edge, Seam, SeamKind,

@@ -665,7 +665,7 @@ fn draw_node(
                 &inner,
             );
         }
-        AssetKind::Family => {
+        AssetKind::Family | AssetKind::StageTile | AssetKind::GroupTile => {
             // A stacked back card hints at the collapsed instances.
             let (border_colour, border_width) = border_for(palette.node_border, 1.0);
             let back = RoundedRect::new(x + 4.0, y + 4.0, x + w, y + h, 5.0);
@@ -1922,6 +1922,12 @@ steps:
                     step: None,
                     family_count: None,
                     issue: issue.map(str::to_string),
+                    stage: None,
+                    group: None,
+                    kinds: Vec::new(),
+                    plumbing_drawer: None,
+                    tile_steps: Vec::new(),
+                    tile_group_count: None,
                 },
             );
             AssetGraph {
@@ -2026,6 +2032,12 @@ steps:
             step: step.map(str::to_string),
             family_count: None,
             issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
         };
         let mut nodes = BTreeMap::new();
         nodes.insert(

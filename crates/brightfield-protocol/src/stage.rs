@@ -968,7 +968,12 @@ fn derive_badges(
                     badges.insert(badge);
                 }
             }
-            AssetKind::Table | AssetKind::Internal | AssetKind::Family | AssetKind::Opaque => {}
+            AssetKind::Table
+            | AssetKind::Internal
+            | AssetKind::Family
+            | AssetKind::StageTile
+            | AssetKind::GroupTile
+            | AssetKind::Opaque => {}
         }
     }
 
@@ -1327,6 +1332,12 @@ mod tests {
             step: step.map(str::to_string),
             family_count: None,
             issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
         }
     }
 

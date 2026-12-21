@@ -206,7 +206,7 @@ fn node_width(kind: AssetKind, label: &str, chips: &[String]) -> f64 {
     let chars = label.chars().count().min(28) as f64;
     let base = (24.0 + chars * PX_PER_CHAR).clamp(64.0, 224.0);
     let base = match kind {
-        AssetKind::Family => base + 28.0, // room for the xN badge
+        AssetKind::Family | AssetKind::StageTile | AssetKind::GroupTile => base + 28.0, // room for the badge
         _ => base,
     };
     base.max(view_chip_row_width(chips))
@@ -222,7 +222,7 @@ fn node_height(kind: AssetKind, chips: bool) -> f64 {
         AssetKind::Report => 38.0,
         AssetKind::Internal | AssetKind::Opaque => 26.0,
         AssetKind::Dataset => 42.0,
-        AssetKind::Family => 46.0,
+        AssetKind::Family | AssetKind::StageTile | AssetKind::GroupTile => 46.0,
     };
     if chips {
         base + VIEW_CHIP_BAND
@@ -673,6 +673,12 @@ mod tests {
             step: None,
             family_count: None,
             issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
         };
         let edge = |via: Option<&str>| Edge {
             from: "file.p.a".to_string(),

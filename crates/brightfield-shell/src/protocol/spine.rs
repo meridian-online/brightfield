@@ -1197,7 +1197,7 @@ impl ProtocolModel {
                 // A family tile stands for the assets a collapse absorbed. It
                 // is not one of them and nothing materialises it, so it is
                 // never a thing that is there.
-                AssetKind::Family => false,
+                AssetKind::Family | AssetKind::StageTile | AssetKind::GroupTile => false,
                 // A host the run reads from: an external input, and the
                 // Protocol has it before the first step runs.
                 AssetKind::Source => true,

@@ -602,6 +602,8 @@ fn kind_gloss(kind: AssetKind) -> &'static str {
         AssetKind::Internal => "internal · a statement intermediate inside one model",
         AssetKind::Dataset => "dataset · the published output artefact (the sink)",
         AssetKind::Family => "family · a collapsed group of parameterised steps",
+        AssetKind::StageTile => "stage · a collapsed analytical stage",
+        AssetKind::GroupTile => "group · a collapsed step group inside a stage",
         AssetKind::Opaque => "opaque · a degraded or unreadable step",
         AssetKind::Dashboard => "dashboard · a composed page with a mosaic spec of its own",
         AssetKind::Chart => "chart · one plot with a mosaic spec of its own",
