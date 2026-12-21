@@ -1427,10 +1427,11 @@ fn first_plot_layers(panel: &str) -> Vec<serde_yaml::Value> {
 /// **The earthquake start's map draws its points over the world's
 /// countries**: the panel's map plot opens with a `geo` layer over the
 /// bundled `countries` the start's Protocol now reads, drawn before both
-/// layers of points, and the start lands with no banner, no diagnostic and no
-/// mark the engine refused. Antarctica is kept, or filtered out, as the
-/// generated point map decides it: by whether the start's own quakes reach
-/// south of 60°S.
+/// layers of points, and the start lands with only the `ZeroBaseline` chart
+/// check (one banner and one diagnostic from the log-scaled depth histogram)
+/// and no mark the engine refused. Antarctica is kept, or filtered out, as
+/// the generated point map decides it: by whether the start's own quakes
+/// reach south of 60°S.
 #[test]
 fn the_earthquake_map_draws_over_countries() {
     let _config = datasets_into_scratch("earthquake_countries");

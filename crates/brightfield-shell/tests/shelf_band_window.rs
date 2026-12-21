@@ -391,10 +391,9 @@ fn composite(over: egui::Color32, ground: egui::Color32) -> [u8; 3] {
     ]
 }
 
-/// **The ground each of the band's cells is painted on**, as a live window
-/// The cell fills a live window paints at `size`, and the rectangle the shelf
-/// band occupies over the hero pane, read off the shapes a headless frame
-/// handed the painter.
+/// **The ground each of the band's cells is painted on** in a live window of
+/// `size`, and the rectangle the shelf band occupies over the hero pane, read
+/// off the shapes a headless frame handed the painter.
 fn cell_grounds(size: (f32, f32)) -> (Vec<[u8; 3]>, egui::Rect) {
     let path = housing();
     let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");

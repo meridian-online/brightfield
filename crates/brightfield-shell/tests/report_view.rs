@@ -713,15 +713,25 @@ fn switching_to_report_over_edited_draft_preserves_edits_in_versions_or_refuses_
         matches!(no_history.app.canvas_holds(), CanvasHolds::Draft { .. }),
         "refusing navigation without a Versions store must keep the edited Draft on canvas"
     );
+    let titles: Vec<&str> = no_history
+        .app
+        .notifications()
+        .iter()
+        .map(|n| n.title.as_str())
+        .collect();
     assert!(
-        !no_history.app.notifications().is_empty(),
-        "refusing navigation without a Versions store must raise a warning banner"
+        titles.contains(&"Could not keep unsaved edits in Versions"),
+        "refusing navigation without a Versions store must raise the Versions refusal banner; got: {titles:?}"
     );
 
     // 2. With a Versions history store configured, switching from an edited
     //    draft to Report saves the draft in Versions history and transitions
     //    directly to CanvasHolds::Report with no blocking modal.
-    let mut win = Window::open(&dir);
+    let history_root = tmp.path().join("versions-history");
+    let mut win = Window::open_with_history(
+        &dir,
+        Some(brightfield_protocol::HistoryStore::At(history_root.clone())),
+    );
     win.press(
         egui::Modifiers::COMMAND | egui::Modifiers::ALT,
         egui::Key::N,
@@ -734,6 +744,8 @@ fn switching_to_report_over_edited_draft_preserves_edits_in_versions_or_refuses_
     win.settle();
     assert!(matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }));
     assert!(win.app.has_unsaved_work());
+    let draft_name = win.app.draft().expect("picked draft").name.clone();
+    let draft_file = dir.join("charts").join(format!("{draft_name}.yaml"));
 
     win.select_report_in_spine("report");
     assert!(
@@ -745,6 +757,16 @@ fn switching_to_report_over_edited_draft_preserves_edits_in_versions_or_refuses_
         &CanvasHolds::Report {
             node: report_node_id("draft_report_proto", "report"),
         }
+    );
+    let history = brightfield_protocol::chart_history::LocalHistory::at_root(history_root);
+    let draft_entries = history
+        .entries_for_file(&draft_file)
+        .expect("read draft Versions history");
+    assert!(
+        draft_entries
+            .iter()
+            .any(|e| e.kind == brightfield_protocol::chart_history::HistoryKind::Unsaved),
+        "switching to Report did not preserve the edited draft in Versions history: {draft_entries:?}"
     );
     win.wait_report_settled(Duration::from_secs(90));
     assert!(win.app.report_page_count() >= 1);
