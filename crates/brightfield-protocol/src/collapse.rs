@@ -1,8 +1,9 @@
 //! Parameterised family collapse, plumbing drawers, topological stage banding,
 //! and unified 3-layer graph folding.
 //!
-//! All passes are pure, deterministic transforms over [`AssetGraph`] backed by
-//! `BTreeMap` and `BTreeSet`, with no pixel or UI framework dependencies.
+//! These passes are pure, deterministic transforms over [`AssetGraph`] backed by
+//! `BTreeMap` and `BTreeSet`, with no pixel or UI framework dependencies
+//! (checked by `fold_graph_is_deterministic_and_idempotent`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1392,8 +1393,10 @@ impl FoldState {
         Self::default_for(graph_full, input)
     }
 
-    /// Expand every collapsed family, plumbing drawer, stage band, and group band
-    /// enclosing any step in `failed_steps`. Returns `true` when state changed.
+    /// Expand collapsed families, plumbing drawers, stage bands, and group bands
+    /// enclosing steps in `failed_steps` (checked by
+    /// `auto_expand_failed_opens_enclosing_stage_group_family_and_drawer`).
+    /// Returns `true` when state changed.
     pub fn auto_expand_failed(
         &mut self,
         graph_full: &AssetGraph,
