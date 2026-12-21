@@ -62,6 +62,10 @@ pub struct FilterMatches {
     pub visible_matches: BTreeSet<AssetId>,
     /// Number of matched full nodes hidden inside each collapsed visible tile or drawer anchor.
     pub hidden_match_counts: BTreeMap<AssetId, usize>,
+    /// Pure lineage BFS node set when `FilterState::lineage_anchor` is active,
+    /// kept apart from `matched_full_nodes` so nodeless step filtering checks
+    /// lineage independently of query/kind predicates.
+    pub lineage_nodes: Option<BTreeSet<AssetId>>,
 }
 
 fn bfs_directed(
@@ -141,6 +145,59 @@ fn step_has_warning(step: &str, signals: &FilterSignals<'_>) -> bool {
     signals.statuses.get(step) == Some(&SeamStatus::Failed) || signals.warning_steps.contains(step)
 }
 
+fn step_matches_query(
+    eval_graph: &AssetGraph,
+    folded: &FoldedGraph,
+    step: &str,
+    query: &str,
+) -> bool {
+    if step.to_ascii_lowercase().contains(query) {
+        return true;
+    }
+    if folded
+        .classification
+        .step_stages
+        .get(step)
+        .is_some_and(|s| s.display_label().to_ascii_lowercase().contains(query))
+    {
+        return true;
+    }
+    if folded
+        .classification
+        .step_kinds
+        .get(step)
+        .is_some_and(|ks| {
+            ks.iter()
+                .any(|k| k.label().to_ascii_lowercase().contains(query))
+        })
+    {
+        return true;
+    }
+    let Some(seam) = eval_graph.seams.get(step) else {
+        return false;
+    };
+    if seam
+        .group
+        .as_deref()
+        .is_some_and(|g| g.to_ascii_lowercase().contains(query))
+    {
+        return true;
+    }
+    if seam
+        .tags
+        .iter()
+        .any(|t| t.to_ascii_lowercase().contains(query))
+    {
+        return true;
+    }
+    if let SeamKind::Op { name, .. } = &seam.kind {
+        if name.to_ascii_lowercase().contains(query) {
+            return true;
+        }
+    }
+    false
+}
+
 fn matches_query(
     eval_graph: &AssetGraph,
     folded: &FoldedGraph,
@@ -172,52 +229,16 @@ fn matches_query(
     {
         return true;
     }
-    let step_matches = |step: &str| -> bool {
-        if step.to_ascii_lowercase().contains(query) {
-            return true;
-        }
-        if folded
-            .classification
-            .step_kinds
-            .get(step)
-            .is_some_and(|ks| {
-                ks.iter()
-                    .any(|k| k.label().to_ascii_lowercase().contains(query))
-            })
-        {
-            return true;
-        }
-        let Some(seam) = eval_graph.seams.get(step) else {
-            return false;
-        };
-        if seam
-            .group
-            .as_deref()
-            .is_some_and(|g| g.to_ascii_lowercase().contains(query))
-        {
-            return true;
-        }
-        if seam
-            .tags
-            .iter()
-            .any(|t| t.to_ascii_lowercase().contains(query))
-        {
-            return true;
-        }
-        if let SeamKind::Op { name, .. } = &seam.kind {
-            if name.to_ascii_lowercase().contains(query) {
-                return true;
-            }
-        }
-        false
-    };
-
-    if node.step.as_deref().is_some_and(step_matches) {
+    if node
+        .step
+        .as_deref()
+        .is_some_and(|s| step_matches_query(eval_graph, folded, s, query))
+    {
         return true;
     }
     eval_graph
         .earliest_producer(node_id)
-        .is_some_and(step_matches)
+        .is_some_and(|s| step_matches_query(eval_graph, folded, s, query))
 }
 
 /// Evaluate `filter` over the uncollapsed `graph_full` (including any CTE nodes
@@ -359,7 +380,95 @@ pub fn evaluate_filter(
         matched_full_nodes,
         visible_matches,
         hidden_match_counts,
+        lineage_nodes: lineage_set,
     }
+}
+
+/// Whether `step_id` matches the active `filter`, sharing the same predicate
+/// rules as [`evaluate_filter`] so Graph and Spine dimming stay aligned
+/// (`step_matches_filter_covers_nodeless_drawer_gates_and_checks_across_predicates`).
+///
+/// Steps that produce nodes in the evaluation graph defer to
+/// `matches.matched_full_nodes`. Nodeless steps (such as publish-gate operators
+/// or standalone SQL checks/measures) evaluate lineage against
+/// `matches.lineage_nodes`, warnings via `step_has_warning`, stage, kind, and
+/// query directly.
+#[must_use]
+pub fn step_matches_filter(
+    graph_full: &AssetGraph,
+    folded: &FoldedGraph,
+    signals: &FilterSignals<'_>,
+    filter: &FilterState,
+    matches: &FilterMatches,
+    step_id: &str,
+) -> bool {
+    if !matches.active {
+        return true;
+    }
+    let eval_graph = folded.cte_working_graph.as_ref().unwrap_or(graph_full);
+
+    let mut produced_any = false;
+    for (nid, node) in &eval_graph.nodes {
+        if node.step.as_deref() == Some(step_id)
+            || eval_graph.earliest_producer(nid) == Some(step_id)
+        {
+            produced_any = true;
+            if matches.matched_full_nodes.contains(nid) {
+                return true;
+            }
+        }
+    }
+    if produced_any {
+        return false;
+    }
+
+    if let Some(lineage) = &matches.lineage_nodes {
+        let in_lineage = folded
+            .classification
+            .step_to_drawer_anchor
+            .get(step_id)
+            .is_some_and(|anchor| lineage.contains(anchor))
+            || eval_graph
+                .seams
+                .get(step_id)
+                .and_then(|seam| seam.gate_target.as_ref())
+                .is_some_and(|target| lineage.contains(target))
+            || eval_graph.edges.iter().any(|edge| {
+                edge.via.as_deref() == Some(step_id)
+                    && (lineage.contains(&edge.from) || lineage.contains(&edge.to))
+            });
+        if !in_lineage {
+            return false;
+        }
+    }
+
+    if filter.warnings_only && !step_has_warning(step_id, signals) {
+        return false;
+    }
+
+    if let Some(ref target_stage) = filter.stage {
+        if folded.classification.step_stages.get(step_id) != Some(target_stage) {
+            return false;
+        }
+    }
+
+    if let Some(target_kind) = filter.kind {
+        let has_kind = folded
+            .classification
+            .step_kinds
+            .get(step_id)
+            .is_some_and(|ks| ks.contains(&target_kind));
+        if !has_kind {
+            return false;
+        }
+    }
+
+    let query = filter.query.trim().to_ascii_lowercase();
+    if !query.is_empty() && !step_matches_query(eval_graph, folded, step_id, &query) {
+        return false;
+    }
+
+    true
 }
 
 #[cfg(test)]
@@ -795,5 +904,319 @@ steps:
         assert!(!lineage
             .visible_matches
             .contains("asset.cte_filt.unrelated_b"));
+    }
+
+    #[test]
+    fn step_matches_filter_covers_nodeless_drawer_gates_and_checks_across_predicates() {
+        use crate::filter::step_matches_filter;
+
+        let yaml = r#"
+name: gate_check_filter
+steps:
+  - name: load_orders
+    sql: models/load_orders.sql
+  - name: load_other
+    sql: models/load_other.sql
+  - name: check_amount
+    check: checks/check_amount.sql
+    risk: negative amounts fail review
+    depends_on: [load_orders]
+  - name: export_orders
+    op: parquet_export@1
+    depends_on: [load_orders]
+    with:
+      input: orders
+      dest: build/orders.parquet
+  - name: validate_orders
+    op: finetype_validate@1
+    with:
+      parquet: build/orders.parquet
+      schema: schemas/orders.finetype.json
+  - name: describe_orders
+    op: datapackage_describe@1
+    with:
+      parquet: build/orders.parquet
+      overrides: schemas/orders.overrides.json
+      out: build/datapackage.json
+  - name: schema_gate
+    op: frictionless_validate@1
+    with:
+      descriptor: build/datapackage.json
+"#;
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "load_orders".to_string(),
+            Ok("CREATE TABLE orders AS SELECT 1 AS id, 10 AS amount;".to_string()),
+        );
+        raw.insert(
+            "load_other".to_string(),
+            Ok("CREATE TABLE other_tbl AS SELECT 2 AS id;".to_string()),
+        );
+        raw.insert(
+            "check_amount".to_string(),
+            Ok("SELECT * FROM orders WHERE amount < 0;".to_string()),
+        );
+        let full = build_graph(&manifest, &raw);
+        let sql = manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+        let state = FoldState::default_for(&full, &input);
+        let folded = fold_graph(&full, &input, &state);
+
+        let orders_id = "asset.gate_check_filter.orders".to_string();
+        let other_id = "asset.gate_check_filter.other_tbl".to_string();
+
+        let mut statuses = BTreeMap::new();
+        statuses.insert("load_orders".to_string(), SeamStatus::Ok);
+        statuses.insert("check_amount".to_string(), SeamStatus::Ok);
+        statuses.insert("validate_orders".to_string(), SeamStatus::Failed);
+        statuses.insert("schema_gate".to_string(), SeamStatus::NotRun);
+        let quarantine_rows = BTreeMap::new();
+        let mut warning_steps = BTreeSet::new();
+        warning_steps.insert("check_amount".to_string());
+        let signals = FilterSignals {
+            statuses: &statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warning_steps,
+        };
+
+        // 1. Query match / non-match (step name and operator name).
+        let q_check = FilterState {
+            query: "check_amount".to_string(),
+            ..FilterState::default()
+        };
+        let m_q_check = evaluate_filter(&full, &folded, &signals, &q_check);
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &q_check,
+            &m_q_check,
+            "check_amount"
+        ));
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &q_check,
+            &m_q_check,
+            "validate_orders"
+        ));
+
+        let q_op = FilterState {
+            query: "frictionless".to_string(),
+            ..FilterState::default()
+        };
+        let m_q_op = evaluate_filter(&full, &folded, &signals, &q_op);
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &q_op,
+            &m_q_op,
+            "schema_gate"
+        ));
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &q_op,
+            &m_q_op,
+            "validate_orders"
+        ));
+
+        // 2. Stage chip match / non-match.
+        let stage_pub = FilterState {
+            stage: Some(ResolvedStage::Publish),
+            ..FilterState::default()
+        };
+        let m_stage_pub = evaluate_filter(&full, &folded, &signals, &stage_pub);
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &stage_pub,
+            &m_stage_pub,
+            "validate_orders"
+        ));
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &stage_pub,
+            &m_stage_pub,
+            "check_amount"
+        ));
+        let stage_acq = FilterState {
+            stage: Some(ResolvedStage::Acquire),
+            ..FilterState::default()
+        };
+        let m_stage_acq = evaluate_filter(&full, &folded, &signals, &stage_acq);
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &stage_acq,
+            &m_stage_acq,
+            "validate_orders"
+        ));
+
+        // 3. Kind chip match / non-match (`Check` for SQL checks, `FineType`
+        // for `finetype_validate`).
+        let kind_check = FilterState {
+            kind: Some(KindBadge::Check),
+            ..FilterState::default()
+        };
+        let m_kind_check = evaluate_filter(&full, &folded, &signals, &kind_check);
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &kind_check,
+            &m_kind_check,
+            "check_amount"
+        ));
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &kind_check,
+            &m_kind_check,
+            "validate_orders"
+        ));
+        let kind_ft = FilterState {
+            kind: Some(KindBadge::FineType),
+            ..FilterState::default()
+        };
+        let m_kind_ft = evaluate_filter(&full, &folded, &signals, &kind_ft);
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &kind_ft,
+            &m_kind_ft,
+            "validate_orders"
+        ));
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &kind_ft,
+            &m_kind_ft,
+            "check_amount"
+        ));
+        let kind_csv = FilterState {
+            kind: Some(KindBadge::Csv),
+            ..FilterState::default()
+        };
+        let m_kind_csv = evaluate_filter(&full, &folded, &signals, &kind_csv);
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &kind_csv,
+            &m_kind_csv,
+            "check_amount"
+        ));
+
+        // 4. Warnings-only: failed and flagged-warning match; unrun/unflagged does not.
+        let warn_only = FilterState {
+            warnings_only: true,
+            ..FilterState::default()
+        };
+        let m_warn = evaluate_filter(&full, &folded, &signals, &warn_only);
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &warn_only,
+            &m_warn,
+            "validate_orders"
+        ));
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &warn_only,
+            &m_warn,
+            "check_amount"
+        ));
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &warn_only,
+            &m_warn,
+            "schema_gate"
+        ));
+
+        // 5. Combined lineage_anchor + query matching only the nodeless step
+        // name: `orders` itself does not match `"check_amount"` (so
+        // `matched_full_nodes` does not contain `orders`), yet `lineage_nodes`
+        // contains `orders`, so `check_amount` matches when anchored on `orders`
+        // and does not match when anchored on unrelated `other_tbl`.
+        let lineage_orders_q = FilterState {
+            query: "check_amount".to_string(),
+            lineage_anchor: Some(orders_id.clone()),
+            lineage_dir: Some(LineageDirection::Both),
+            ..FilterState::default()
+        };
+        let m_lin_orders = evaluate_filter(&full, &folded, &signals, &lineage_orders_q);
+        assert!(
+            !m_lin_orders.matched_full_nodes.contains(&orders_id),
+            "anchor table orders must not match query 'check_amount'"
+        );
+        assert!(
+            m_lin_orders
+                .lineage_nodes
+                .as_ref()
+                .is_some_and(|s| s.contains(&orders_id)),
+            "lineage_nodes retains orders"
+        );
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &lineage_orders_q,
+            &m_lin_orders,
+            "check_amount"
+        ));
+
+        let lineage_other_q = FilterState {
+            query: "check_amount".to_string(),
+            lineage_anchor: Some(other_id),
+            lineage_dir: Some(LineageDirection::Both),
+            ..FilterState::default()
+        };
+        let m_lin_other = evaluate_filter(&full, &folded, &signals, &lineage_other_q);
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &lineage_other_q,
+            &m_lin_other,
+            "check_amount"
+        ));
+
+        // Same combined lineage + query check on a drawer gate (`validate_orders`).
+        let lineage_orders_gate = FilterState {
+            query: "validate_orders".to_string(),
+            lineage_anchor: Some(orders_id),
+            lineage_dir: Some(LineageDirection::Both),
+            ..FilterState::default()
+        };
+        let m_lin_gate = evaluate_filter(&full, &folded, &signals, &lineage_orders_gate);
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &lineage_orders_gate,
+            &m_lin_gate,
+            "validate_orders"
+        ));
     }
 }

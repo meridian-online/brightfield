@@ -1876,3 +1876,133 @@ fn spine_pick_over_model_grid_does_not_thrash_model_spine_cache() {
         "alternating resting and pick-revealed ModelDoc::spine calls must not thrash or reload from disk"
     );
 }
+
+#[test]
+fn closing_stage_band_stays_closed_when_opening_model_for_same_dir() {
+    use brightfield_shell::spine::SpineWidth;
+
+    // 1. Open a single-file own-files Protocol (`self.model` is `None`,
+    // `self.own_protocol()` holds the directory).
+    let dir = scratch().join("close-stage-same-dir");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let orders_csv = dir.join("orders.csv");
+    let customers_csv = dir.join("customers.csv");
+    std::fs::write(
+        &orders_csv,
+        "order_id,customer_id,amount\n1,1,10\n2,2,20\n3,3,30\n",
+    )
+    .expect("write orders.csv");
+    std::fs::write(
+        &customers_csv,
+        "customer_id,name\n1,Alice\n2,Bob\n3,Carol\n",
+    )
+    .expect("write customers.csv");
+
+    let mut win = Window {
+        app: MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(runner())),
+        ctx: egui::Context::default(),
+        time: 0.0,
+    };
+    win.frame(Vec::new());
+    win.app
+        .open_path_knowing(&win.ctx, &orders_csv.to_string_lossy(), &[]);
+    win.frame(Vec::new());
+    assert!(
+        win.app.model_pane().is_none(),
+        "single-file drop opens in Protocol view without ModelDoc"
+    );
+    assert!(
+        win.app.own_protocol().is_some(),
+        "single-file drop created an own-files Protocol"
+    );
+
+    // 2. Widen Spine from Thin to List and manually close the resting-open
+    // `Acquire` stage band.
+    while win.app.spine_width() != SpineWidth::List {
+        cycle_spine_width(&mut win);
+    }
+    let acquire_band_id = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .find(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
+        .and_then(|r| r.id)
+        .expect("Acquire stage header id in single-file Protocol");
+    assert!(
+        win.app
+            .protocol_model()
+            .fold_state
+            .open_stages
+            .contains(&acquire_band_id),
+        "Acquire starts open at rest"
+    );
+    let drawn_acquire = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
+        .cloned()
+        .expect("Acquire stage header drawn");
+    win.click(
+        drawn_acquire
+            .fold_rect
+            .unwrap_or(drawn_acquire.rect)
+            .center(),
+    );
+    assert!(
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_stages
+            .contains(&acquire_band_id),
+        "Acquire stage band manually closed in Protocol view"
+    );
+
+    // 3. Drop the second CSV onto the open Protocol so `add_sources` calls
+    // `open_model_pane_with` for the same directory while `self.model` was `None`.
+    win.time += 1.0;
+    let raw = egui::RawInput {
+        time: Some(win.time),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1440.0, 2000.0),
+        )),
+        dropped_files: vec![egui::DroppedFile {
+            path: Some(customers_csv),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let _ = win.ctx.run_ui(raw, |ui| win.app.draw(ui));
+    win.frame(Vec::new());
+    if let Some(pane) = win.app.model_pane_mut() {
+        pane.finish_discovery();
+    }
+    win.frame(Vec::new());
+    if win.app.sources_browser().is_some() {
+        win.frame(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        win.frame(Vec::new());
+    }
+    assert!(
+        win.app.model_pane().is_some(),
+        "adding second source opened Model view"
+    );
+
+    let model_rows = win.rows();
+    let acquire_header = model_rows
+        .iter()
+        .find(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
+        .expect("Acquire header in Model view");
+    assert!(
+        acquire_header.fold.as_ref().is_some_and(|f| f.folded),
+        "manually closed Acquire stage band must stay closed when opening Model view for the same directory: {acquire_header:?}"
+    );
+}

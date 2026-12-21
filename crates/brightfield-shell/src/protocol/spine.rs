@@ -1889,109 +1889,20 @@ impl ProtocolModel {
     }
 
     fn step_matches_filter(&self, step_id: &str) -> bool {
-        if !self.filter_matches.active {
-            return true;
-        }
-        let mut produced_any = false;
-        for (nid, node) in &self.graph_full.nodes {
-            if node.step.as_deref() == Some(step_id) {
-                produced_any = true;
-                if self.filter_matches.matched_full_nodes.contains(nid) {
-                    return true;
-                }
-            }
-        }
-        if produced_any {
-            return false;
-        }
-        // Nodeless step (for example a standalone check, measure, or publish
-        // gate): evaluate all active filter predicates directly.
-        if self.filter.lineage_anchor.is_some() {
-            let anchor_matched = self
-                .folded
-                .classification
-                .step_to_drawer_anchor
-                .get(step_id)
-                .is_some_and(|anchor| self.filter_matches.matched_full_nodes.contains(anchor));
-            if !anchor_matched {
-                return false;
-            }
-        }
-        if self.filter.warnings_only {
-            let step_key = step_id.to_string();
-            let status = self
-                .statuses
-                .get(step_id)
-                .copied()
-                .unwrap_or(SeamStatus::NotRun);
-            let state = self.step_spine_state(&step_key, status, self.typed.get(step_id));
-            let has_warning = matches!(state, SpineState::Failed | SpineState::Stale)
-                || self.marks.get(step_id).is_some_and(|m| !m.is_empty())
-                || self.join_warnings.contains_key(step_id)
-                || self
-                    .steps
-                    .get(step_id)
-                    .and_then(|v| v.check.as_ref())
-                    .is_some_and(|c| CheckOutcome::of(c).flagged());
-            if !has_warning {
-                return false;
-            }
-        }
-        if let Some(want_stage) = &self.filter.stage {
-            if self.folded.classification.step_stages.get(step_id) != Some(want_stage) {
-                return false;
-            }
-        }
-        if let Some(want_kind) = self.filter.kind {
-            let has_kind = self
-                .folded
-                .classification
-                .step_kinds
-                .get(step_id)
-                .is_some_and(|ks| ks.contains(&want_kind));
-            if !has_kind {
-                return false;
-            }
-        }
-        let q = self.filter.query.trim().to_ascii_lowercase();
-        if !q.is_empty() {
-            let stage_matches = self
-                .folded
-                .classification
-                .step_stages
-                .get(step_id)
-                .is_some_and(|s| s.display_label().to_ascii_lowercase().contains(&q));
-            let kind_matches = self
-                .folded
-                .classification
-                .step_kinds
-                .get(step_id)
-                .is_some_and(|ks| {
-                    ks.iter()
-                        .any(|k| k.label().to_ascii_lowercase().contains(&q))
-                });
-            let seam_matches = self.graph_full.seams.get(step_id).is_some_and(|seam| {
-                seam.group
-                    .as_deref()
-                    .is_some_and(|g| g.to_ascii_lowercase().contains(&q))
-                    || seam
-                        .description
-                        .as_deref()
-                        .is_some_and(|d| d.to_ascii_lowercase().contains(&q))
-                    || seam
-                        .tags
-                        .iter()
-                        .any(|t| t.to_ascii_lowercase().contains(&q))
-            });
-            if !step_id.to_ascii_lowercase().contains(&q)
-                && !stage_matches
-                && !kind_matches
-                && !seam_matches
-            {
-                return false;
-            }
-        }
-        true
+        let (quarantine_rows, warning_steps) = self.filter_signal_maps();
+        let signals = brightfield_protocol::filter::FilterSignals {
+            statuses: &self.statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warning_steps,
+        };
+        brightfield_protocol::filter::step_matches_filter(
+            &self.graph_full,
+            &self.folded,
+            &signals,
+            &self.filter,
+            &self.filter_matches,
+            step_id,
+        )
     }
 
     /// The graph the spine lists: the unified folded graph shared with the
@@ -2266,5 +2177,119 @@ steps:
         assert_eq!(next.rows[1].role, SpineRole::Pending);
         assert_eq!(next.rows[1].lanes.through, vec![0]);
         assert_eq!(next.rows[2].label, "customers");
+    }
+
+    #[test]
+    fn nodeless_gate_and_check_filter_dimming_stays_in_sync_with_protocol_filter() {
+        use brightfield_protocol::contract_graph::SeamStatus;
+        use brightfield_protocol::filter::{FilterState, LineageDirection};
+        use brightfield_protocol::layout::Flow;
+        use brightfield_protocol::stage::KindBadge;
+
+        let yaml = r#"
+name: spine_nodeless_filter
+steps:
+  - name: load_orders
+    sql: models/load_orders.sql
+  - name: load_other
+    sql: models/load_other.sql
+  - name: check_amount
+    check: checks/check_amount.sql
+    risk: negative amounts fail review
+    depends_on: [load_orders]
+  - name: export_orders
+    op: parquet_export@1
+    depends_on: [load_orders]
+    with:
+      input: orders
+      dest: build/orders.parquet
+  - name: validate_orders
+    op: finetype_validate@1
+    with:
+      parquet: build/orders.parquet
+      schema: schemas/orders.finetype.json
+"#;
+        let models = [
+            (
+                "models/load_orders.sql",
+                "CREATE TABLE orders AS SELECT 1 AS id, 10 AS amount;",
+            ),
+            (
+                "models/load_other.sql",
+                "CREATE TABLE other_tbl AS SELECT 2 AS id;",
+            ),
+            (
+                "checks/check_amount.sql",
+                "SELECT * FROM orders WHERE amount < 0;",
+            ),
+        ];
+        let mut inputs = load_protocol_str(yaml, &models).expect("parse manifest");
+        inputs
+            .statuses
+            .insert("validate_orders".to_string(), SeamStatus::Failed);
+        inputs
+            .statuses
+            .insert("check_amount".to_string(), SeamStatus::NotRun);
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        let orders_id = "asset.spine_nodeless_filter.orders".to_string();
+        let parquet_anchor = model
+            .folded
+            .classification
+            .step_to_drawer_anchor
+            .get("validate_orders")
+            .cloned()
+            .expect("validate_orders drawer anchor");
+        model.toggle_drawer_fold(&parquet_anchor);
+
+        // Combined lineage focus on `orders` + query matching only the nodeless
+        // standalone check: `check_amount` and its Publish header stay undimmed
+        // while `validate_orders` and `orders` dim.
+        model.filter = FilterState {
+            query: "check_amount".to_string(),
+            lineage_anchor: Some(orders_id.clone()),
+            lineage_dir: Some(LineageDirection::Both),
+            ..FilterState::default()
+        };
+        model.recompute_filter_matches();
+        let rows = model.spine();
+        let check_row = rows
+            .iter()
+            .find(|r| r.role == SpineRole::Step && r.label == "check_amount")
+            .expect("standalone check_amount row");
+        assert!(
+            !check_row.dimmed,
+            "nodeless check_amount must stay undimmed under lineage(orders) + query('check_amount')"
+        );
+        let check_stage = check_row.stage.clone().expect("check_amount stage");
+        let check_header = rows
+            .iter()
+            .find(|r| r.role == SpineRole::StageHeader && r.stage.as_ref() == Some(&check_stage))
+            .expect("Stage header for check_amount");
+        assert!(!check_header.dimmed);
+        let gate_row = rows
+            .iter()
+            .find(|r| r.role == SpineRole::DrawerStep && r.label == "validate_orders")
+            .expect("validate_orders drawer step");
+        assert!(gate_row.dimmed);
+
+        // Warnings-only + FineType kind: failed `validate_orders` stays
+        // undimmed while unrun `check_amount` dims.
+        model.filter = FilterState {
+            warnings_only: true,
+            kind: Some(KindBadge::FineType),
+            ..FilterState::default()
+        };
+        model.recompute_filter_matches();
+        let warn_rows = model.spine();
+        let warn_gate = warn_rows
+            .iter()
+            .find(|r| r.role == SpineRole::DrawerStep && r.label == "validate_orders")
+            .expect("validate_orders drawer step");
+        let unrun_check = warn_rows
+            .iter()
+            .find(|r| r.role == SpineRole::Step && r.label == "check_amount")
+            .expect("check_amount step");
+        assert!(!warn_gate.dimmed);
+        assert!(unrun_check.dimmed);
     }
 }

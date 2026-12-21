@@ -77,7 +77,10 @@ pub use contract_graph::{
 };
 pub use cte::{contract_sql, cte_id, explode_ctes, manifest_sql};
 pub use error::Error;
-pub use filter::{evaluate_filter, FilterMatches, FilterSignals, FilterState, LineageDirection};
+pub use filter::{
+    evaluate_filter, step_matches_filter, FilterMatches, FilterSignals, FilterState,
+    LineageDirection,
+};
 pub use graph::{
     build_graph_from_reading, degrades, AssetGraph, AssetKind, AssetNode, Degradation, Degrade,
     Edge, Seam, SeamKind,

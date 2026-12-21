@@ -829,17 +829,25 @@ impl MeridianApp {
             .is_some_and(|m| m.doc.protocol.dir == dir)
             || self.own_protocol().is_some_and(|p| p.dir == dir);
         let preserved = same_dir.then(|| {
-            (
-                self.protocol.doc.model.fold_state.clone(),
-                self.model
-                    .as_ref()
-                    .map(|m| (m.known_stages.clone(), m.known_groups.clone())),
-            )
+            let known = if let Some(model) = self.model.as_ref() {
+                (model.known_stages.clone(), model.known_groups.clone())
+            } else {
+                let mut stages = std::collections::BTreeSet::new();
+                let mut groups = std::collections::BTreeSet::new();
+                for band in &self.protocol.doc.model.folded.bands {
+                    stages.insert(band.id.clone());
+                    for group in &band.groups {
+                        groups.insert(group.id.clone());
+                    }
+                }
+                (stages, groups)
+            };
+            (self.protocol.doc.model.fold_state.clone(), known)
         });
         self.adopt_boot(Boot::empty());
         let (known_stages, known_groups) = if let Some((fold_state, known)) = preserved {
             self.protocol.doc.model.fold_state = fold_state;
-            known.unwrap_or_default()
+            known
         } else {
             Default::default()
         };

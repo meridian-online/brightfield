@@ -2013,23 +2013,45 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
 
     // Gates: shield the edge into the guarded asset and record its resolved id.
     for ir in &mut irs {
-        if !ir.seam.gate {
-            continue;
-        }
-        let target = ir
-            .gate_target
-            .as_deref()
-            .map(|p| b.resolve_file_existing(p))
-            .into_iter()
-            .flatten()
-            .next();
-        if let Some(target) = target {
-            for edge in &mut b.edges {
-                if edge.to == target {
-                    edge.shield = true;
+        if ir.seam.gate {
+            let target = ir
+                .gate_target
+                .as_deref()
+                .map(|p| b.resolve_file_existing(p))
+                .into_iter()
+                .flatten()
+                .next();
+            if let Some(target) = target {
+                for edge in &mut b.edges {
+                    if edge.to == target {
+                        edge.shield = true;
+                    }
                 }
+                ir.seam.gate_target = Some(target);
             }
-            ir.seam.gate_target = Some(target);
+        } else if matches!(
+            ir.seam.kind,
+            SeamKind::Check { .. } | SeamKind::Measure { .. }
+        ) && ir.seam.gate_target.is_none()
+        {
+            let target = ir
+                .stmts
+                .iter()
+                .flat_map(|stmt| match stmt {
+                    StatementAssets::Parsed {
+                        consumed_relations, ..
+                    } => consumed_relations.iter().collect::<Vec<_>>(),
+                    StatementAssets::Opaque { .. } => Vec::new(),
+                })
+                .find_map(|rel| {
+                    b.nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.kind.is_tabular() && node.label.eq_ignore_ascii_case(rel)
+                        })
+                        .map(|(id, _)| id.clone())
+                });
+            ir.seam.gate_target = target;
         }
     }
 

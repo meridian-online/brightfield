@@ -3107,6 +3107,7 @@ steps:
             matched_full_nodes: BTreeSet::new(),
             visible_matches,
             hidden_match_counts,
+            lineage_nodes: None,
         };
 
         for dark in [false, true] {

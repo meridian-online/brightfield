@@ -228,7 +228,7 @@ impl ProtocolModel {
 
     /// Re-evaluate [`Self::filter_matches`] from [`Self::filter`] and current
     /// run/warning signals without re-laying-out the graph.
-    pub(super) fn recompute_filter_matches(&mut self) {
+    pub(super) fn filter_signal_maps(&self) -> (BTreeMap<AssetId, u64>, BTreeSet<StepId>) {
         let mut quarantine_rows = BTreeMap::new();
         for (id, node) in &self.graph_full.nodes {
             if node.kind.is_tabular() && node.label.ends_with("__failed") {
@@ -258,6 +258,11 @@ impl ProtocolModel {
                 warning_steps.insert(step.clone());
             }
         }
+        (quarantine_rows, warning_steps)
+    }
+
+    pub(super) fn recompute_filter_matches(&mut self) {
+        let (quarantine_rows, warning_steps) = self.filter_signal_maps();
         let signals = FilterSignals {
             statuses: &self.statuses,
             quarantine_rows: &quarantine_rows,
@@ -1806,10 +1811,12 @@ mod tests {
         assert!(m.fold_state.open_stages.contains(&acquire_stage));
         assert!(!m.displayed_graph().nodes.contains_key(&acquire_stage));
         assert!(
-            !m.spine()
-                .iter()
-                .any(|r| r.id.as_deref() == Some(acquire_stage.as_str())),
-            "Spine and Graph stay synced after StageTile expansion"
+            m.spine().iter().any(|r| {
+                r.role == crate::protocol::SpineRole::StageHeader
+                    && r.id.as_deref() == Some(acquire_stage.as_str())
+                    && r.fold.as_ref().is_some_and(|f| !f.folded)
+            }),
+            "Spine StageHeader stays synced (unfolded) after StageTile expansion"
         );
 
         let ncen_group = m
@@ -1836,7 +1843,9 @@ mod tests {
         assert!(m.fold_state.open_families.contains(&family_tile));
         assert!(!m.displayed_graph().nodes.contains_key(&family_tile));
         assert!(
-            m.spine().iter().any(|r| r.label.starts_with("fetch_ncen_")),
+            m.spine()
+                .iter()
+                .any(|r| r.step_id().is_some_and(|s| s.starts_with("fetch_ncen_"))),
             "Spine lists expanded family members in lockstep with Graph"
         );
 
