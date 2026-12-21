@@ -2594,9 +2594,9 @@ pub(super) fn step_target_asset(
 
 /// The model table opened by clicking row `step_idx` in an overridden model
 /// spine: resolves quarantine drawers to their quarantine table (or anchor
-/// table), resolves asset rows directly, and scans forward only from
-/// [`SpineRole::Step`] rows to their own child assets (never past sibling
-/// assets or drawers).
+/// table), resolves asset rows directly, and scans forward from
+/// [`SpineRole::Step`] rows to their own child assets
+/// (`thin_spine_quarantine_diamond_opens_orders_never_sibling_customers`).
 pub(crate) fn step_target_table(
     spine: &Spine,
     step_idx: usize,

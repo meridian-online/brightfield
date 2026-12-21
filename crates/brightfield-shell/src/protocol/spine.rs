@@ -736,10 +736,11 @@ impl ProtocolModel {
         self.spine_with_joins_for(&self.fold_state, &self.folded)
     }
 
-    /// Build a Spine using a temporary derived [`FoldState`] that opens every
-    /// stage band and group band enclosing one of `target_labels`
+    /// Build a Spine using a temporary derived [`FoldState`] that opens stage
+    /// bands and group bands enclosing any of `target_labels`
     /// (case-insensitively), leaving `self.fold_state` and `self.folded`
-    /// untouched so resting folds return automatically when the pick closes.
+    /// untouched so resting folds return automatically when the pick closes
+    /// (`candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick`).
     #[must_use]
     pub(crate) fn spine_revealing_tables(&self, target_labels: &[&str]) -> Spine {
         if target_labels.is_empty() {
@@ -1391,9 +1392,9 @@ impl ProtocolModel {
             folded: !drawer_open,
             members: drawer.steps.len(),
         });
-        // Always populate `quarantine_step` (whether the drawer is open or
-        // collapsed) so Thin width keeps its quarantine diamond clickable after
-        // expanding a drawer in List width.
+        // Populate `quarantine_step` whether the drawer is open or collapsed so
+        // Thin width keeps its quarantine diamond clickable after expanding a
+        // drawer in List width (`thin_spine_keeps_quarantine_diamond_when_drawer_is_open`).
         for nid in &drawer.hidden_nodes {
             let Some(node) = self.graph_full.nodes.get(nid) else {
                 continue;
