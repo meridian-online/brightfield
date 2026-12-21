@@ -250,7 +250,7 @@ impl NumberFormat {
     }
 
     /// What a whole-number format (`d`) becomes where values lie a fractional
-    /// `step` apart: `f` with the decimals the step needs. `None` for every other
+    /// `step` apart: `f` with the decimals the step needs. `None` for another
     /// format and for a step of one or more, which print as they are.
     ///
     /// d3-scale rounds each tick there and prints two alike, and
