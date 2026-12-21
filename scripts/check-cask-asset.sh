@@ -46,15 +46,16 @@
 # Exit codes:
 #   0  every url/sha256 pair in the file fetched and matched
 #   1  an asset did not resolve, or its digest disagreed with the cask
-#   2  the check could not run — bad usage, an unreadable or unparseable
-#      cask, fewer pairs than --min-pairs, two architectures that expand to the
-#      same url, or no sha256 tool on PATH. ALWAYS a hard failure: a check that
-#      cannot run must never look like one that passed.
+#   2  the check could not run: bad usage, an unreadable or unparseable cask,
+#      fewer pairs than --min-pairs, two architectures that expand to the same
+#      url, no sha256 tool on PATH, or a fetch loop whose matched and failed
+#      counts do not sum to the parsed pair count. ALWAYS a hard failure: a
+#      check that cannot run must never look like one that passed.
 #
-# Its own regression test is scripts/check-cask-asset-selftest.sh, which runs
-# on every pull request via .github/workflows/public-hygiene.yml. This script
-# needs published release assets, so it can only run on a tag; the self-test is
-# what keeps it honest in between.
+# Its own regression and mutation test is scripts/check-cask-asset-selftest.sh,
+# which runs on every pull request via .github/workflows/public-hygiene.yml.
+# This script needs published release assets, so it can only run on a tag; the
+# self-test is what keeps it honest in between.
 set -uo pipefail
 
 usage() {
@@ -147,20 +148,69 @@ fi
 # ---------------------------------------------------------------------------
 # Parse the cask.
 #
-# The sha256 stanza spans two lines, so a line that opens one stays "inside" it
-# until a line stops ending in a comma. A `url` seen inside `livecheck do` is
-# not the download and is skipped; the first one outside it is.
+# Both `arch` and `sha256` stanzas can span multiple lines, so a line that
+# opens one stays inside it until a line stops ending in a comma. Architecture
+# keys are read generically rather than hardcoding `arm` and `intel`, so the
+# parser preserves file order for any number of architectures. A `url` seen
+# inside `livecheck do` is not the download and is skipped; the first one
+# outside it is.
 # ---------------------------------------------------------------------------
 VERSION=""
 URL_TEMPLATE=""
 URL_LINE=0
-ARM_NAME=""
-INTEL_NAME=""
-ARM_SHA=""
-INTEL_SHA=""
-SHA_LINE=0
+
+declare -a ARCH_KEYS=()
+declare -a ARCH_NAMES=()
+declare -a SHA_KEYS=()
+declare -a SHA_VALS=()
+declare -a SHA_LINES=()
+
+# Extract every `key: "value"` pair from a stanza fragment, in file order.
+# Uses indexed arrays only so the script runs on macOS's bash 3.2.
+parse_kv_pairs() {
+	local kind="$1" at="$2" rest="$3" key val idx
+	local kv_re='([A-Za-z_][A-Za-z0-9_]*):[[:space:]]*"([^"]*)"(.*)'
+	while [[ "$rest" =~ $kv_re ]]; do
+		key="${BASH_REMATCH[1]}"
+		val="${BASH_REMATCH[2]}"
+		rest="${BASH_REMATCH[3]}"
+		if [[ "$kind" == "arch" ]]; then
+			idx=0
+			while [[ $idx -lt ${#ARCH_KEYS[@]} ]]; do
+				if [[ "${ARCH_KEYS[$idx]}" == "$key" ]]; then
+					echo "check-cask-asset: $CASK:$at: duplicate arch key '$key'" >&2
+					exit 2
+				fi
+				idx=$((idx + 1))
+			done
+			if [[ -z "$val" ]]; then
+				echo "check-cask-asset: $CASK:$at: the $key architecture name is empty" >&2
+				exit 2
+			fi
+			ARCH_KEYS+=("$key")
+			ARCH_NAMES+=("$val")
+		else
+			idx=0
+			while [[ $idx -lt ${#SHA_KEYS[@]} ]]; do
+				if [[ "${SHA_KEYS[$idx]}" == "$key" ]]; then
+					echo "check-cask-asset: $CASK:$at: duplicate sha256 key '$key'" >&2
+					exit 2
+				fi
+				idx=$((idx + 1))
+			done
+			if [[ -z "$val" ]]; then
+				echo "check-cask-asset: $CASK:$at: the $key sha256 is empty" >&2
+				exit 2
+			fi
+			SHA_KEYS+=("$key")
+			SHA_VALS+=("$val")
+			SHA_LINES+=("$at")
+		fi
+	done
+}
 
 in_livecheck=0
+in_arch=0
 in_sha=0
 lineno=0
 
@@ -172,14 +222,37 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 		continue
 	fi
 
+	if [[ "$line" =~ ^[[:space:]]*# ]]; then
+		continue
+	fi
+
 	if [[ "$line" =~ ^[[:space:]]*livecheck[[:space:]]+do ]]; then
 		in_livecheck=1
 		continue
 	fi
 
-	if [[ "$line" =~ ^[[:space:]]*arch[[:space:]] ]]; then
-		[[ "$line" =~ arm:[[:space:]]*\"([^\"]*)\" ]] && ARM_NAME="${BASH_REMATCH[1]}"
-		[[ "$line" =~ intel:[[:space:]]*\"([^\"]*)\" ]] && INTEL_NAME="${BASH_REMATCH[1]}"
+	if [[ $in_arch -eq 1 ]]; then
+		if [[ "$line" =~ ^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*:[[:space:]]*\" ]]; then
+			parse_kv_pairs arch "$lineno" "$line"
+			[[ "$line" =~ ,[[:space:]]*$ ]] || in_arch=0
+			continue
+		fi
+		in_arch=0
+	fi
+
+	if [[ $in_sha -eq 1 ]]; then
+		if [[ "$line" =~ ^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*:[[:space:]]*\" ]]; then
+			parse_kv_pairs sha "$lineno" "$line"
+			[[ "$line" =~ ,[[:space:]]*$ ]] || in_sha=0
+			continue
+		fi
+		in_sha=0
+	fi
+
+	if [[ "$line" =~ ^[[:space:]]*arch[[:space:]]+(.*) ]]; then
+		in_arch=1
+		parse_kv_pairs arch "$lineno" "${BASH_REMATCH[1]}"
+		[[ "$line" =~ ,[[:space:]]*$ ]] || in_arch=0
 	elif [[ "$line" =~ ^[[:space:]]*version[[:space:]]+\"([^\"]*)\" ]]; then
 		VERSION="${BASH_REMATCH[1]}"
 	elif [[ "$line" =~ ^[[:space:]]*url[[:space:]]+\"([^\"]*)\" ]]; then
@@ -189,34 +262,12 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 		fi
 		URL_TEMPLATE="${BASH_REMATCH[1]}"
 		URL_LINE=$lineno
-	elif [[ "$line" =~ ^[[:space:]]*sha256[[:space:]] ]]; then
+	elif [[ "$line" =~ ^[[:space:]]*sha256[[:space:]]+(.*) ]]; then
 		in_sha=1
-		SHA_LINE=$lineno
-		[[ "$line" =~ arm:[[:space:]]*\"([^\"]*)\" ]] && ARM_SHA="${BASH_REMATCH[1]}"
-		[[ "$line" =~ intel:[[:space:]]*\"([^\"]*)\" ]] && INTEL_SHA="${BASH_REMATCH[1]}"
-		[[ "$line" =~ ,[[:space:]]*$ ]] || in_sha=0
-	elif [[ $in_sha -eq 1 ]]; then
-		[[ "$line" =~ arm:[[:space:]]*\"([^\"]*)\" ]] && ARM_SHA="${BASH_REMATCH[1]}"
-		[[ "$line" =~ intel:[[:space:]]*\"([^\"]*)\" ]] && INTEL_SHA="${BASH_REMATCH[1]}"
+		parse_kv_pairs sha "$lineno" "${BASH_REMATCH[1]}"
 		[[ "$line" =~ ,[[:space:]]*$ ]] || in_sha=0
 	fi
 done <"$CASK"
-
-# One pair per architecture that has a name, a digest and a url to expand.
-# An architecture with a digest and no name, or a name and no digest, is a
-# cask that is not what it says it is; it is refused rather than skipped.
-declare -a URLS=()
-declare -a SHAS=()
-declare -a ARCHS=()
-
-if [[ -n "$ARM_NAME" && -z "$ARM_SHA" ]] || [[ -z "$ARM_NAME" && -n "$ARM_SHA" ]]; then
-	echo "check-cask-asset: $CASK: the arm architecture name and its sha256 must come together" >&2
-	exit 2
-fi
-if [[ -n "$INTEL_NAME" && -z "$INTEL_SHA" ]] || [[ -z "$INTEL_NAME" && -n "$INTEL_SHA" ]]; then
-	echo "check-cask-asset: $CASK: the intel architecture name and its sha256 must come together" >&2
-	exit 2
-fi
 
 if [[ -z "$VERSION" || -z "$URL_TEMPLATE" ]]; then
 	echo "check-cask-asset: $CASK: no top-level version and url to expand" >&2
@@ -228,16 +279,56 @@ expand() { # expand <arch-name>
 	printf '%s' "${u//'#{arch}'/$1}"
 }
 
-if [[ -n "$ARM_NAME" ]]; then
-	ARCHS+=("arm")
-	URLS+=("$(expand "$ARM_NAME")")
-	SHAS+=("$ARM_SHA")
-fi
-if [[ -n "$INTEL_NAME" ]]; then
-	ARCHS+=("intel")
-	URLS+=("$(expand "$INTEL_NAME")")
-	SHAS+=("$INTEL_SHA")
-fi
+# One pair per architecture that has a name, a digest and a url to expand.
+# An architecture with a digest and no name, or a name and no digest, is a
+# cask that is not what it says it is; it is refused rather than skipped.
+declare -a ARCHS=()
+declare -a URLS=()
+declare -a SHAS=()
+declare -a LINES=()
+
+k=0
+while [[ $k -lt ${#ARCH_KEYS[@]} ]]; do
+	key="${ARCH_KEYS[$k]}"
+	name="${ARCH_NAMES[$k]}"
+	found=0
+	s=0
+	while [[ $s -lt ${#SHA_KEYS[@]} ]]; do
+		if [[ "${SHA_KEYS[$s]}" == "$key" ]]; then
+			ARCHS+=("$key")
+			URLS+=("$(expand "$name")")
+			SHAS+=("${SHA_VALS[$s]}")
+			LINES+=("${SHA_LINES[$s]}")
+			found=1
+			break
+		fi
+		s=$((s + 1))
+	done
+	if [[ $found -eq 0 ]]; then
+		echo "check-cask-asset: $CASK: the $key architecture name and its sha256 must come together" >&2
+		exit 2
+	fi
+	k=$((k + 1))
+done
+
+s=0
+while [[ $s -lt ${#SHA_KEYS[@]} ]]; do
+	key="${SHA_KEYS[$s]}"
+	found=0
+	k=0
+	while [[ $k -lt ${#ARCH_KEYS[@]} ]]; do
+		if [[ "${ARCH_KEYS[$k]}" == "$key" ]]; then
+			found=1
+			break
+		fi
+		k=$((k + 1))
+	done
+	if [[ $found -eq 0 ]]; then
+		echo "check-cask-asset: $CASK: the $key architecture name and its sha256 must come together" >&2
+		exit 2
+	fi
+	s=$((s + 1))
+done
 
 pairs=${#URLS[@]}
 
@@ -268,6 +359,11 @@ TMP="$(mktemp -d)" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 
 failures=0
+# Counted on the success path only, and reconciled against `pairs` before this
+# script is allowed to report clean. Without it the closing line would read
+# "$pairs of $pairs", which is true by construction and therefore says nothing:
+# a loop that examined one pair of three would still print three of three.
+matched=0
 
 echo "check-cask-asset: $CASK — $pairs url/sha256 pair(s)"
 
@@ -276,10 +372,11 @@ while [[ $i -lt $pairs ]]; do
 	url="${URLS[$i]}"
 	want="${SHAS[$i]}"
 	arch="${ARCHS[$i]}"
+	at="${LINES[$i]}"
 	i=$((i + 1))
 
 	if [[ ! "$want" =~ ^[0-9a-f]{64}$ ]]; then
-		echo "FAIL  $CASK:$SHA_LINE: the $arch sha256 is not 64 lowercase hex digits" >&2
+		echo "FAIL  $CASK:$at: the $arch sha256 is not 64 lowercase hex digits" >&2
 		echo "        url:      $url" >&2
 		echo "        declared: $want" >&2
 		failures=$((failures + 1))
@@ -322,20 +419,36 @@ while [[ $i -lt $pairs ]]; do
 	if [[ "$got" != "$want" ]]; then
 		echo "FAIL  the asset does not match the checksum published beside it" >&2
 		echo "        url:      $url" >&2
-		echo "        declared: $want  ($CASK:$SHA_LINE, $arch)" >&2
+		echo "        declared: $want  ($CASK:$at, $arch)" >&2
 		echo "        actual:   $got  ($bytes bytes fetched)" >&2
 		failures=$((failures + 1))
 		continue
 	fi
 
+	matched=$((matched + 1))
 	echo "  ok  $url"
 	echo "      $got  ($bytes bytes)"
 done
+
+# Every pair the parser found must have been either matched or counted as a
+# failure. If the arithmetic does not close, the loop skipped something and
+# this check cannot report clean or a complete failure tally.
+#
+# No cask can reach this while the loop above is intact: each of the four
+# `continue`s increments `failures` first, the one path that increments neither
+# counter is a hard `exit 2`, and the fall-through increments `matched`. The
+# mutation section of scripts/check-cask-asset-selftest.sh proves this guard
+# directly against copies of the loop that skip pairs.
+if [[ $((matched + failures)) -ne $pairs ]]; then
+	echo "check-cask-asset: matched $matched of $pairs pair(s) and reported $failures failure(s)" >&2
+	echo "    the loop did not reach every pair in the cask; this check cannot report clean" >&2
+	exit 2
+fi
 
 if [[ $failures -ne 0 ]]; then
 	echo "check-cask-asset: $failures of $pairs pair(s) failed — do not publish this cask" >&2
 	exit 1
 fi
 
-echo "check-cask-asset: $pairs of $pairs pair(s) fetched and matched"
+echo "check-cask-asset: $matched of $pairs pair(s) fetched and matched"
 exit 0
