@@ -774,9 +774,7 @@ impl MeridianApp {
                 close = shown.inner.event.is_some() || shown.dismissed;
             }
             Overlay::Jump(picker) => {
-                let chrome = ModalChrome::new()
-                    .title("Jump to table or step")
-                    .enter_hint("jump");
+                let chrome = ModalChrome::new().title("Jump to item").enter_hint("jump");
                 let shown = ModalLayer::show(ctx, "bf-overlay-jump", &chrome, |ui| picker.show(ui));
                 match shown.inner.event {
                     Some(PickerEvent::Confirmed) => {

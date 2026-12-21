@@ -841,10 +841,10 @@ impl PickerDelegate for JumpToNode {
         self.0.confirm(index)
     }
     fn placeholder(&self) -> String {
-        "Jump to a table or step\u{2026}".to_owned()
+        "Jump to an item\u{2026}".to_owned()
     }
     fn empty_text(&self) -> Option<String> {
-        Some("No matching table or step".to_owned())
+        Some("No matching item".to_owned())
     }
 }
 
