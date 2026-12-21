@@ -2026,9 +2026,11 @@ fn switching_to_graph_while_panel_tile_opens_drops_the_pending_open() {
         "late tile open must not pull the canvas off Graph"
     );
 
-    // Return to the gallery first, then verify that if a gallery reload is
-    // cancelled by a tile open that is subsequently dropped on Graph switch,
-    // returning to the gallery restarts the stale reload.
+    // Return to the gallery first, then verify that if a run-only gallery
+    // reload (whose folder mark `reload_due` already recorded) is cancelled by
+    // a tile open that is subsequently dropped on Graph switch, returning to
+    // the gallery restarts the stale reload rather than leaving the old run
+    // drawn.
     win.click(graph_chip_center(&win));
     assert!(
         matches!(
@@ -2037,17 +2039,16 @@ fn switching_to_graph_while_panel_tile_opens_drops_the_pending_open() {
         ),
         "clicking the graph chip again must return to the panel gallery"
     );
-    let updated = "Raw table summary, restarted after cancelled open";
-    edit(
-        &dir.join("panels/summary.yaml"),
-        "title: Raw table summary",
-        &format!("title: {updated}"),
-    );
+    let first_run = win.panels().run_id.clone();
+    // Run the Protocol outside the window without editing any panel file so
+    // only the run-records folder changes (`reload_due` updates `self.mark`
+    // before starting the reload).
+    run_protocol(&dir);
     let start_deadline = Instant::now() + Duration::from_secs(30);
     while !win.app.panel_tiles_reloading() {
         assert!(
             Instant::now() < start_deadline,
-            "the panel edit never triggered a reload"
+            "the external run never triggered a reload"
         );
         std::thread::sleep(Duration::from_millis(25));
         win.run(Vec::new());
@@ -2061,13 +2062,12 @@ fn switching_to_graph_while_panel_tile_opens_drops_the_pending_open() {
         win.app.canvas_holds(),
         brightfield_shell::window::CanvasHolds::Graph
     ));
-    // Return to the gallery: `reload_due` must see `stale` and restart the reload.
+    // Return to the gallery: `reload_due` must see `stale` and restart the
+    // reload even though `self.mark` already holds the new run listing.
     win.click(graph_chip_center(&win));
     frames_until(
         &mut win,
         "stale gallery reload never finished after returning from Graph",
-        &|w| {
-            !w.app.panel_tiles_reloading() && w.panels().tiles[0].title.as_deref() == Some(updated)
-        },
+        &|w| !w.app.panel_tiles_reloading() && w.panels().run_id != first_run,
     );
 }

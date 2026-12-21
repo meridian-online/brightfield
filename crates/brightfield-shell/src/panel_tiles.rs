@@ -433,7 +433,8 @@ impl PanelTiles {
     /// tiles are drawn again when a panel file is added, removed or written,
     /// or the manifest is written, as well as when a newer run lands.
     pub fn reload_due(&mut self) -> bool {
-        if self.stale {
+        let locked = self.locked_retry || matches!(self.state, Err(OpenProblem::Locked { .. }));
+        if self.stale && !locked {
             return true;
         }
         if self
@@ -443,7 +444,6 @@ impl PanelTiles {
             return false;
         }
         self.last_check = Some(Instant::now());
-        let locked = self.locked_retry || matches!(self.state, Err(OpenProblem::Locked { .. }));
         if locked && self.last_load.elapsed() >= self.locked_retry_every {
             return true;
         }
@@ -586,6 +586,7 @@ impl PanelTiles {
             }
             Err(()) => {
                 self.last_load = Instant::now();
+                self.stale = false;
                 if self.state.is_err() {
                     self.state = Err(OpenProblem::Arc(
                         "Loading the Protocol's charts stopped before it finished.".to_string(),
@@ -635,6 +636,7 @@ impl PanelTiles {
         // `locked_retry_every` until a reload gets past the lock.
         if self.state.is_ok() && matches!(loaded, Err(OpenProblem::Locked { .. })) {
             self.locked_retry = true;
+            self.stale = false;
             return false;
         }
         self.locked_retry = false;
