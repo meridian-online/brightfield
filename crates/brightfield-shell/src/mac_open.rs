@@ -961,6 +961,32 @@ pub fn proc_translated() -> bool {
     rc == 0 && size == std::mem::size_of::<c_int>() && translated == 1
 }
 
+/// Set `key_name` to `true` in `NSUserDefaults`'s volatile `NSArgumentDomain`
+/// (in memory, preserving existing argument-domain entries and leaving
+/// on-disk preferences untouched). Called by [`crate::mac_prefs::ignore_saved_application_state`]
+/// so AppKit skips `NSPersistentUIRestorer`'s crash-history modal alert.
+pub(crate) fn ignore_saved_application_state(key_name: &str) {
+    use objc2_foundation::{
+        NSArgumentDomain, NSDictionary, NSMutableDictionary, NSNumber, NSUserDefaults,
+    };
+
+    let defaults = NSUserDefaults::standardUserDefaults();
+    // SAFETY: `NSArgumentDomain` is an immutable Foundation constant string.
+    let domain_name = unsafe { NSArgumentDomain };
+    let existing = defaults.volatileDomainForName(domain_name);
+    let updated = NSMutableDictionary::<NSString, AnyObject>::dictionaryWithDictionary(&existing);
+    let key = NSString::from_str(key_name);
+    let value = NSNumber::numberWithBool(true);
+    let value_obj: &AnyObject = value.as_ref();
+    updated.insert(&*key, value_obj);
+    let dict: &NSDictionary<NSString, AnyObject> = updated.as_ref();
+    // SAFETY: `dict` contains `NSString` keys and valid Objective-C property-list
+    // values (`NSNumber` plus any existing `NSArgumentDomain` entries).
+    unsafe {
+        defaults.setVolatileDomain_forName(dict, domain_name);
+    }
+}
+
 /// The handler `install` would register, kept by the caller, so a test can send it an event.
 #[cfg(test)]
 fn handler_for_test(

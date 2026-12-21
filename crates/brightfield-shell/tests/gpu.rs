@@ -38,6 +38,7 @@ mod dashboard_baseline;
 mod data_grid;
 mod decimal_column;
 mod editor_snapshot;
+mod exit_after_first_frame;
 mod front_door;
 mod gallery_gate;
 mod ghosted_histogram;

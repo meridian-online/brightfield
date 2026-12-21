@@ -257,6 +257,14 @@ fn pick_keys_of(longname: &str) -> String {
 struct ByExampleSampleRead {
     rx: std::sync::mpsc::Receiver<Result<crate::by_example::ByExampleSample, String>>,
     stop: std::sync::Arc<brightfield_engine::PreviewStop>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ByExampleSampleRead {
+    fn drop(&mut self) {
+        self.stop.stop();
+        crate::data_grid::join_preview_workers(self.worker.take());
+    }
 }
 
 impl ByExampleSampleRead {
@@ -268,7 +276,7 @@ impl ByExampleSampleRead {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = std::sync::Arc::new(brightfield_engine::PreviewStop::default());
         let worker_stop = std::sync::Arc::clone(&stop);
-        let _ = std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("by-example-sample".into())
             .spawn(move || {
                 let chain = source.chain_reading(std::slice::from_ref(&table));
@@ -305,8 +313,9 @@ impl ByExampleSampleRead {
                 };
                 let _ = tx.send(sample);
                 wake();
-            });
-        Self { rx, stop }
+            })
+            .ok();
+        Self { rx, stop, worker }
     }
 
     fn stop(&self) {

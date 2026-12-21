@@ -58,11 +58,20 @@ pub type ProposeJoins = Arc<dyn Fn(&Path) -> Result<Vec<ProposedJoin>, String> +
 /// What reads one kind of preview for a path.
 type Read<T> = Arc<dyn Fn(&Path) -> Result<T, String> + Send + Sync>;
 
+/// Shared handle sink that receives spawned preview worker threads so closing
+/// the Sources browser does not block the UI thread while
+/// [`crate::window::MeridianApp::drop`] still joins in-flight DuckDB preview
+/// workers before process exit
+/// (`closing_sources_browser_does_not_block_and_app_drop_joins_preview_worker`
+/// in `tests/sources_browser_view.rs`).
+pub type WorkerSink = Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>;
+
 /// Reads of one kind, one at a time off the frame thread, kept by path once they answer.
 struct Reads<T> {
     read: Read<T>,
     done: HashMap<PathBuf, Result<T, String>>,
     running: Option<(PathBuf, Receiver<Result<T, String>>)>,
+    worker_sink: Option<WorkerSink>,
 }
 
 impl<T: Send + 'static> Reads<T> {
@@ -71,7 +80,12 @@ impl<T: Send + 'static> Reads<T> {
             read,
             done: HashMap::new(),
             running: None,
+            worker_sink: None,
         }
+    }
+
+    fn set_worker_sink(&mut self, sink: WorkerSink) {
+        self.worker_sink = Some(sink);
     }
 
     /// What the read of `path` answered, once it has; until then the read is started, when no
@@ -83,12 +97,19 @@ impl<T: Send + 'static> Reads<T> {
             let read = Arc::clone(&self.read);
             let at = path.to_path_buf();
             let wake = wake.cloned();
-            std::thread::spawn(move || {
+            let worker = std::thread::spawn(move || {
                 let _ = tx.send(read(&at));
                 if let Some(ctx) = wake {
                     ctx.request_repaint();
                 }
             });
+            if let Some(sink) = &self.worker_sink {
+                let mut workers = sink
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                workers.retain(|w| !w.is_finished());
+                workers.push(worker);
+            }
             self.running = Some((path.to_path_buf(), rx));
         }
         self.done.get(path)
@@ -131,6 +152,15 @@ impl Previews {
             joins: Reads::new(propose),
             files: HashMap::new(),
         }
+    }
+
+    /// Record spawned preview worker handles in `sink` so [`crate::window::MeridianApp::drop`]
+    /// can join them at teardown without blocking when the sheet closes.
+    #[must_use]
+    pub fn tracking_workers_in(mut self, sink: WorkerSink) -> Self {
+        self.pages.set_worker_sink(Arc::clone(&sink));
+        self.joins.set_worker_sink(sink);
+        self
     }
 
     /// Take `joins` as what dovetail proposes for `folder`, with no read: the window knows them

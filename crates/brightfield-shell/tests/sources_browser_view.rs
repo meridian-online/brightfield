@@ -1308,3 +1308,62 @@ fn json_and_ndjson_files_list_and_preview_in_the_sources_browser() {
     let effect = sheet.browser.press("enter", &Disk);
     assert_eq!(effect, Effect::Add(vec![json_file], Vec::new()));
 }
+
+#[test]
+fn closing_sources_browser_does_not_block_and_app_drop_joins_preview_worker() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let started = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let started_w = Arc::clone(&started);
+    let finished_w = Arc::clone(&finished);
+    let read: ReadPage = Arc::new(move |path: &Path| {
+        started_w.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        let page = view::read_first_page(path);
+        finished_w.store(true, Ordering::SeqCst);
+        page
+    });
+
+    let folder = input("non-blocking-close");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let csv = folder.join("quakes.csv");
+    std::fs::write(&csv, QUAKES).expect("quakes csv");
+
+    let mut win = Window::previewing((read, Arc::new(|_: &Path| Ok(Vec::new()))));
+    win.app.open_queue().push(OpenRequest::Path(csv));
+    win.settle();
+    let ctx = win.ctx.clone();
+    win.app.open_sources_browser(&ctx);
+    win.run(Vec::new());
+    assert_eq!(win.app.open_overlay(), Some("sources-browser"));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !started.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "preview worker never started");
+        std::thread::sleep(Duration::from_millis(5));
+        win.run(Vec::new());
+    }
+
+    // Pressing Esc closes the Sources browser immediately without waiting for
+    // the 300 ms DuckDB preview worker to finish.
+    let close_start = Instant::now();
+    win.run(vec![press(egui::Key::Escape)]);
+    assert_eq!(win.app.open_overlay(), None, "Esc must close the browser");
+    assert!(
+        close_start.elapsed() < Duration::from_millis(200),
+        "closing the Sources browser blocked on an in-flight preview worker ({:?})",
+        close_start.elapsed()
+    );
+    assert!(
+        !finished.load(Ordering::Acquire),
+        "preview worker should still be in flight when the sheet dismisses"
+    );
+
+    // Dropping the window itself joins the tracked DuckDB worker before returning.
+    drop(win);
+    assert!(
+        finished.load(Ordering::Acquire),
+        "MeridianApp::drop returned while Sources-browser DuckDB worker was still running"
+    );
+}

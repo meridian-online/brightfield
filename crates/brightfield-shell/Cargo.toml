@@ -211,6 +211,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     # return, for the grant store (`crate::mac_grants`).
     "NSArray",
     "NSData",
+    # NSDictionary and NSValue register volatile NSUserDefaults (such as
+    # `ApplePersistenceIgnoreState`) in `crate::mac_prefs`.
+    "NSDictionary",
     "NSError",
     # NSLocale reads the Mac's region setting and NSUserDefaults reads managed preferences
     # (`crate::mac_prefs`).
@@ -220,6 +223,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSString",
     "NSURL",
     "NSUserDefaults",
+    "NSValue",
 ] }
 
 [dev-dependencies]

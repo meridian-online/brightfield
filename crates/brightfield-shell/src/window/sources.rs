@@ -78,8 +78,10 @@ impl MeridianApp {
     /// window's runner.
     fn browser_previews(&self) -> crate::sources_browser_view::Previews {
         use crate::sources_browser_view::{propose_joins, read_first_page, Previews};
+        let sink = std::sync::Arc::clone(&self.sources_preview_workers);
         if let Some((read, propose)) = &self.browser_previews {
-            return Previews::new(std::sync::Arc::clone(read), std::sync::Arc::clone(propose));
+            return Previews::new(std::sync::Arc::clone(read), std::sync::Arc::clone(propose))
+                .tracking_workers_in(sink);
         }
         let runner = self.runner.clone().or_else(crate::run::Runner::this_binary);
         Previews::new(
@@ -89,6 +91,7 @@ impl MeridianApp {
                 None => Err("Brightfield's engine is not available in this window.".to_string()),
             }),
         )
+        .tracking_workers_in(sink)
     }
 
     /// The Protocol the window holds that sources can be added to: one Brightfield made, with no

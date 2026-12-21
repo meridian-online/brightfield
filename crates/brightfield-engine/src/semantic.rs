@@ -50,7 +50,10 @@
 //! [`Engine::load_spec_with`]: crate::Engine::load_spec_with
 
 use std::collections::HashMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+
+use sha2::{Digest as _, Sha256};
 
 use duckdb::arrow::array::{
     Array, Float64Array, Int64Array, LargeListArray, LargeStringArray, ListArray, StringArray,
@@ -833,8 +836,7 @@ impl FinetypeBundle {
     pub fn open_built_in(dir: &Path, conn: &Connection) -> Result<Self, String> {
         let at = |what: &str, e: String| format!("finetype bundle {}: {what}: {e}", dir.display());
 
-        verify_against_manifest_except(dir, conn, EXTENSION_FILES)
-            .map_err(|e| at(MANIFEST_FILE, e))?;
+        verify_manifest_files_except(dir, EXTENSION_FILES).map_err(|e| at(MANIFEST_FILE, e))?;
         let model = dir.join(MODEL_DIR);
         if !model.join("model.safetensors").exists() {
             return Err(at(
@@ -990,9 +992,11 @@ pub const LABEL_MAP_FILE: &str = "label_map.json";
 
 /// Check every file a bundle manifest names against its recorded hash.
 ///
-/// Hashing goes through DuckDB — `sha256(read_blob(…))` — rather than a Rust
-/// digest crate, because the connection is already open and it is the same
-/// library that will shortly be asked to `LOAD` the file.
+/// Hashing streams each file through `sha2::Sha256` in Rust rather than
+/// opening a DuckDB connection, so callers such as [`verified_model_dir`] can
+/// verify a bundle on background threads without spinning up DuckDB or
+/// exposing exit-time teardown to an active DuckDB thread. The `_conn`
+/// parameter stays for caller compatibility.
 ///
 /// WHAT THIS IS FOR, precisely. A bundle is assembled by one machine, tarred,
 /// and unpacked somewhere else. It catches a truncated unpack, a partial copy,
@@ -1017,21 +1021,32 @@ pub const LABEL_MAP_FILE: &str = "label_map.json";
 /// manifest that is not in the format above.
 ///
 /// [`LoadOptions::type_source`]: crate::LoadOptions::type_source
-pub fn verify_against_manifest(dir: &Path, conn: &Connection) -> Result<(), String> {
-    verify_against_manifest_except(dir, conn, &[])
+pub fn verify_against_manifest(dir: &Path, _conn: &Connection) -> Result<(), String> {
+    verify_manifest_files_except(dir, &[])
 }
 
 /// The files of a bundle that are its extension, joined or split. A bundle
 /// opened on a DuckDB with FineType compiled in neither needs nor reads them.
 const EXTENSION_FILES: &[&str] = &[EXTENSION_FILE, SPLIT_LIBRARY_FILE, SPLIT_TRAILER_FILE];
 
+/// Lowercase hex SHA-256 of the file at `path`, streamed in 64 KiB chunks.
+pub(crate) fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 /// [`verify_against_manifest`], passing over the entries for the files named
-/// in `skipped`.
-fn verify_against_manifest_except(
-    dir: &Path,
-    conn: &Connection,
-    skipped: &[&str],
-) -> Result<(), String> {
+/// in `skipped`, without touching DuckDB.
+fn verify_manifest_files_except(dir: &Path, skipped: &[&str]) -> Result<(), String> {
     let Some(entries) = manifest_entries(dir)? else {
         return Ok(());
     };
@@ -1047,12 +1062,7 @@ fn verify_against_manifest_except(
     }
     for (want, rel) in checked {
         let path = dir.join(rel);
-        let got: String = conn
-            .query_row(
-                "SELECT lower(sha256(content)) FROM read_blob(?)",
-                duckdb::params![path.to_string_lossy().as_ref()],
-                |r| r.get(0),
-            )
+        let got = hash_file_sha256(&path)
             .map_err(|e| format!("{rel}: cannot be read to hash it: {e}"))?;
         if got != *want {
             return Err(format!(
@@ -1103,8 +1113,7 @@ pub fn verified_model_dir(dir: &Path) -> Result<PathBuf, String> {
             "the manifest names no file under {MODEL_DIR}/, so the model is unchecked"
         ));
     }
-    let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
-    verify_against_manifest_except(dir, &conn, &others)?;
+    verify_manifest_files_except(dir, &others)?;
     Ok(model)
 }
 
@@ -2699,6 +2708,52 @@ mod tests {
         assert!(
             err.contains(copy.to_string_lossy().as_ref()),
             "the LOAD was not of the cache copy: {err}"
+        );
+    }
+
+    #[test]
+    fn verified_model_dir_checks_manifest_in_rust_and_refuses_tampering() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join(MODEL_DIR);
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::write(model.join("model.safetensors"), b"model-weights").unwrap();
+        std::fs::write(model.join(LABEL_MAP_FILE), b"[\"a.b.c\"]").unwrap();
+
+        // No manifest passes (local contributor bundle).
+        assert_eq!(verified_model_dir(dir.path()), Ok(model.clone()));
+
+        // Matching manifest passes without opening DuckDB.
+        let weights_hash = hash_file_sha256(&model.join("model.safetensors")).unwrap();
+        let labels_hash = hash_file_sha256(&model.join(LABEL_MAP_FILE)).unwrap();
+        std::fs::write(
+            dir.path().join(MANIFEST_FILE),
+            format!(
+                "{weights_hash}  {MODEL_DIR}/model.safetensors\n{labels_hash}  {MODEL_DIR}/{LABEL_MAP_FILE}\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(verified_model_dir(dir.path()), Ok(model.clone()));
+
+        // A manifest that names no model file is refused as unchecked.
+        std::fs::write(
+            dir.path().join(MANIFEST_FILE),
+            format!("{weights_hash}  {SCHEMA_CATALOGUE}\n"),
+        )
+        .unwrap();
+        let unchecked = verified_model_dir(dir.path()).expect_err("unchecked model");
+        assert!(unchecked.contains("model is unchecked"), "{unchecked}");
+
+        // Tampered weights are refused naming the file.
+        std::fs::write(
+            dir.path().join(MANIFEST_FILE),
+            format!("{weights_hash}  {MODEL_DIR}/model.safetensors\n"),
+        )
+        .unwrap();
+        std::fs::write(model.join("model.safetensors"), b"tampered").unwrap();
+        let tampered = verified_model_dir(dir.path()).expect_err("tampered weights");
+        assert!(
+            tampered.contains("not the file that was packaged"),
+            "{tampered}"
         );
     }
 }
