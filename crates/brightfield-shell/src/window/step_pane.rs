@@ -2662,7 +2662,7 @@ impl MeridianApp {
                 content_ui.centered_and_justified(|ui| {
                     ui.label(
                         egui::RichText::new(
-                            "This Protocol needs trusting before live preview can run.",
+                            "Trust this Protocol in the banner over the canvas to preview this step.",
                         )
                         .font(ui_font())
                         .color(to_color32(sem.text.secondary)),
@@ -2798,13 +2798,14 @@ impl MeridianApp {
 }
 
 fn missing_upstream_message(missing: &[String]) -> String {
-    if missing.is_empty() {
-        "Run this Protocol first (\u{2318}\u{21a9}) to preview this step.".to_owned()
+    let what = if missing.is_empty() {
+        "this Protocol".to_owned()
     } else {
-        format!(
-            "Run {} first (\u{2318}\u{21a9}) to preview this step.",
-            missing.join(", ")
-        )
+        missing.join(", ")
+    };
+    match crate::inspector::command_key("run-protocol") {
+        Some(key) => format!("Run {what} first ({key}) to preview this step."),
+        None => format!("Run {what} first to preview this step."),
     }
 }
 
@@ -2950,13 +2951,16 @@ mod tests {
             ),
         }
 
+        let key = crate::inspector::command_key("run-protocol").expect("Run has a key");
+        #[cfg(target_os = "macos")]
+        assert_eq!(key, "\u{2318}\u{21a9}");
         assert_eq!(
             missing_upstream_message(&[]),
-            "Run this Protocol first (\u{2318}\u{21a9}) to preview this step."
+            format!("Run this Protocol first ({key}) to preview this step.")
         );
         assert_eq!(
             missing_upstream_message(&["seed".to_owned()]),
-            "Run seed first (\u{2318}\u{21a9}) to preview this step."
+            format!("Run seed first ({key}) to preview this step.")
         );
     }
 }
