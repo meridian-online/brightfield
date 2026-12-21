@@ -839,19 +839,120 @@ fn resolve_position(scale: &Scale, value_f64: Option<f64>, value_str: Option<&st
     }
 }
 
-/// Whether a mark's bound fill VALUE is genuinely NULL at `row` — read
-/// type-agnostically off the Arrow validity bitmap, so a NULL in a string OR
-/// numeric fill column is caught. `false` for an absent column (that is a
-/// binding problem, not a NULL value — it keeps the default colour).
-fn fill_value_is_null(batch: &RecordBatch, fill_col: &str, row: usize) -> bool {
-    let Ok(idx) = batch.schema().index_of(fill_col) else {
-        return false;
-    };
-    let col = batch.column(idx);
-    row < col.len() && col.is_null(row)
+/// Category-to-colour lookup prepared once per batch.
+///
+/// Small palettes or small batches scan [`Scale::map_colour`] directly without
+/// allocating; larger categorical scales build a hash table once so per-row
+/// lookups stay O(1).
+enum ColourLookup<'a> {
+    Scale(&'a Scale),
+    Map(std::collections::HashMap<&'a str, Color>),
 }
 
-/// Resolve the colour for a data point.
+impl<'a> ColourLookup<'a> {
+    fn of(scale: &'a Scale, num_rows: usize) -> Option<Self> {
+        let Scale::Colour {
+            categories,
+            palette,
+        } = scale
+        else {
+            return None;
+        };
+        if palette.is_empty() {
+            return None;
+        }
+        if categories.len() <= 8 || num_rows <= 16 {
+            Some(Self::Scale(scale))
+        } else {
+            let map = scale
+                .colour_lookup()?
+                .into_iter()
+                .map(|(cat, rgba)| (cat, Color::new(rgba)))
+                .collect();
+            Some(Self::Map(map))
+        }
+    }
+
+    fn get(&self, category: &str) -> Option<Color> {
+        match self {
+            Self::Scale(scale) => scale.map_colour(category).map(Color::new),
+            Self::Map(map) => map.get(category).copied(),
+        }
+    }
+}
+
+/// A batch column downcast once for per-row categorical colour lookup.
+///
+/// Matches [`column_as_string`]'s supported column types (`Utf8`, `Boolean`,
+/// `Date32`) without materialising a `Vec<Option<String>>` for the batch.
+enum CategoryColumn<'a> {
+    Utf8 {
+        array: &'a StringArray,
+        lookup: ColourLookup<'a>,
+    },
+    Boolean {
+        array: &'a arrow::array::BooleanArray,
+        when_true: Option<Color>,
+        when_false: Option<Color>,
+    },
+    Date32 {
+        array: &'a arrow::array::Date32Array,
+        lookup: ColourLookup<'a>,
+    },
+}
+
+impl<'a> CategoryColumn<'a> {
+    fn of(scale: &'a Scale, col: &'a dyn Array) -> Option<Self> {
+        match col.data_type() {
+            DataType::Utf8 => {
+                let array = col.as_any().downcast_ref::<StringArray>()?;
+                let lookup = ColourLookup::of(scale, array.len())?;
+                Some(Self::Utf8 { array, lookup })
+            }
+            DataType::Boolean => {
+                let array = col.as_any().downcast_ref::<arrow::array::BooleanArray>()?;
+                if !matches!(scale, Scale::Colour { .. }) {
+                    return None;
+                }
+                Some(Self::Boolean {
+                    array,
+                    when_true: scale.map_colour("true").map(Color::new),
+                    when_false: scale.map_colour("false").map(Color::new),
+                })
+            }
+            DataType::Date32 => {
+                let array = col.as_any().downcast_ref::<arrow::array::Date32Array>()?;
+                let lookup = ColourLookup::of(scale, array.len())?;
+                Some(Self::Date32 { array, lookup })
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolve the colour for a valid (non-null, in-bounds) `row`.
+    fn colour(&self, row: usize) -> Option<Color> {
+        match self {
+            Self::Utf8 { array, lookup } => lookup.get(array.value(row)),
+            Self::Boolean {
+                array,
+                when_true,
+                when_false,
+            } => {
+                if array.value(row) {
+                    *when_true
+                } else {
+                    *when_false
+                }
+            }
+            Self::Date32 { array, lookup } => array
+                .value_as_date(row)
+                .and_then(|d| lookup.get(&d.to_string())),
+        }
+    }
+}
+
+/// Resolved `fill` colour source for one batch, built once before a mark's row
+/// loop.
 ///
 /// A `fill` bound to a colour CONSTANT (`fill: steelblue`, `fill: '#ccc'`) is
 /// that colour for every row, and is checked first because it is not a column
@@ -860,31 +961,62 @@ fn fill_value_is_null(batch: &RecordBatch, fill_col: &str, row: usize) -> bool {
 /// [`ChartInk::mark_default`], which would impersonate a data value; the other
 /// fallthroughs (no fill channel, no colour scale, unmapped category) keep the
 /// default mark colour.
-fn resolve_colour(
-    scales: &ScaleSet,
-    channel_map: &ChannelMap,
-    batch: &RecordBatch,
-    row: usize,
-) -> Color {
-    let ink = scales.ink();
-    if let Some(constant) = channel_map.colour_in(Channel::Fill, ink) {
-        return constant;
+enum FillColour<'a> {
+    Constant(Color),
+    Column {
+        column: &'a dyn Array,
+        categories: Option<CategoryColumn<'a>>,
+        null: Color,
+        default: Color,
+    },
+}
+
+impl<'a> FillColour<'a> {
+    fn of(scales: &'a ScaleSet, channel_map: &ChannelMap, batch: &'a RecordBatch) -> Self {
+        let ink = scales.ink();
+        if let Some(constant) = channel_map.colour_in(Channel::Fill, ink) {
+            return Self::Constant(constant);
+        }
+        let Some(fill_col) = channel_map.get(Channel::Fill) else {
+            return Self::Constant(ink.mark_default);
+        };
+        let Ok(idx) = batch.schema().index_of(fill_col) else {
+            return Self::Constant(ink.mark_default);
+        };
+        let column = batch.column(idx).as_ref();
+        let categories = scales
+            .get(Channel::Fill)
+            .and_then(|scale| CategoryColumn::of(scale, column));
+        Self::Column {
+            column,
+            categories,
+            null: ink.null,
+            default: ink.mark_default,
+        }
     }
-    if let Some(fill_col) = channel_map.get(Channel::Fill) {
-        if let Some(fill_scale) = scales.get(Channel::Fill) {
-            if let Some(strings) = column_as_string(batch, fill_col) {
-                if let Some(Some(ref cat)) = strings.get(row) {
-                    if let Some(components) = fill_scale.map_colour(cat) {
-                        return Color::new(components);
-                    }
+
+    fn resolve(&self, row: usize) -> Color {
+        match self {
+            Self::Constant(colour) => *colour,
+            Self::Column {
+                column,
+                categories,
+                null,
+                default,
+            } => {
+                if row >= column.len() {
+                    return *default;
                 }
+                if column.is_null(row) {
+                    return *null;
+                }
+                categories
+                    .as_ref()
+                    .and_then(|cats| cats.colour(row))
+                    .unwrap_or(*default)
             }
         }
-        if fill_value_is_null(batch, fill_col, row) {
-            return ink.null;
-        }
     }
-    ink.mark_default
 }
 
 /// The constant ink a mark's spec named, if it named one — `stroke` first, then
@@ -1059,30 +1191,64 @@ fn inset_rect(x0: f64, y0: f64, x1: f64, y1: f64, inset: f64) -> Option<Rect> {
     Some(Rect::new(left, top, right, bottom))
 }
 
-/// Resolve stroke colour for regression — checks `stroke` channel value first,
-/// falls back to fill, then default. A `stroke` bound to a colour CONSTANT wins
-/// outright, for the reason [`resolve_colour`] checks its own constant first.
-fn resolve_stroke_colour(
-    scales: &ScaleSet,
-    channel_map: &ChannelMap,
-    batch: &RecordBatch,
-    row: usize,
-) -> Color {
-    if let Some(constant) = channel_map.colour_in(Channel::Stroke, scales.ink()) {
-        return constant;
-    }
-    if let Some(stroke_col) = channel_map.get(Channel::Stroke) {
-        if let Some(stroke_scale) = scales.get(Channel::Stroke) {
-            if let Some(strings) = column_as_string(batch, stroke_col) {
-                if let Some(Some(ref cat)) = strings.get(row) {
-                    if let Some(components) = stroke_scale.map_colour(cat) {
-                        return Color::new(components);
-                    }
-                }
-            }
+/// Resolved `stroke` colour source for one batch — checks the `stroke` channel
+/// first, falling back to [`FillColour`], then default. A `stroke` bound to a
+/// colour CONSTANT wins outright, for the reason [`FillColour`] checks its own
+/// constant first.
+enum StrokeColour<'a> {
+    Constant(Color),
+    Column {
+        stroke_column: &'a dyn Array,
+        stroke_categories: CategoryColumn<'a>,
+        fallback: FillColour<'a>,
+    },
+    Fallback(FillColour<'a>),
+}
+
+impl<'a> StrokeColour<'a> {
+    fn of(scales: &'a ScaleSet, channel_map: &ChannelMap, batch: &'a RecordBatch) -> Self {
+        if let Some(constant) = channel_map.colour_in(Channel::Stroke, scales.ink()) {
+            return Self::Constant(constant);
+        }
+        let fallback = FillColour::of(scales, channel_map, batch);
+        let Some(stroke_col) = channel_map.get(Channel::Stroke) else {
+            return Self::Fallback(fallback);
+        };
+        let Some(stroke_scale) = scales.get(Channel::Stroke) else {
+            return Self::Fallback(fallback);
+        };
+        let Ok(idx) = batch.schema().index_of(stroke_col) else {
+            return Self::Fallback(fallback);
+        };
+        let stroke_column = batch.column(idx).as_ref();
+        let Some(stroke_categories) = CategoryColumn::of(stroke_scale, stroke_column) else {
+            return Self::Fallback(fallback);
+        };
+        Self::Column {
+            stroke_column,
+            stroke_categories,
+            fallback,
         }
     }
-    resolve_colour(scales, channel_map, batch, row)
+
+    fn resolve(&self, row: usize) -> Color {
+        match self {
+            Self::Constant(colour) => *colour,
+            Self::Column {
+                stroke_column,
+                stroke_categories,
+                fallback,
+            } => {
+                if row < stroke_column.len() && !stroke_column.is_null(row) {
+                    if let Some(colour) = stroke_categories.colour(row) {
+                        return colour;
+                    }
+                }
+                fallback.resolve(row)
+            }
+            Self::Fallback(fallback) => fallback.resolve(row),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2256,5 +2422,258 @@ mod tests {
         let twin = column_as_f64(&batch, "f");
         assert!(twin.is_some(), "fixture check: the DOUBLE twin reads");
         assert_eq!(column_as_f64(&batch, "d"), twin);
+    }
+
+    #[test]
+    fn fill_colour_handles_utf8_boolean_date32_null_and_bounds() {
+        use arrow::array::{BooleanArray, Date32Array};
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("cat", DataType::Utf8, true),
+            Field::new("flag", DataType::Boolean, true),
+            Field::new("day", DataType::Date32, true),
+            Field::new("num", DataType::Float64, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec![Some("a"), Some("unmapped"), None])),
+                Arc::new(BooleanArray::from(vec![Some(true), Some(false), None])),
+                Arc::new(Date32Array::from(vec![Some(0), Some(1), None])),
+                Arc::new(Float64Array::from(vec![Some(1.0), None, Some(3.0)])),
+            ],
+        )
+        .unwrap();
+
+        let palette = vec![[0.1, 0.2, 0.3, 1.0], [0.4, 0.5, 0.6, 1.0]];
+
+        // Utf8: mapped category, unmapped category -> default, NULL -> null ink, out of bounds -> default.
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::Fill,
+            Scale::Colour {
+                categories: vec!["a".into()],
+                palette: palette.clone(),
+            },
+        );
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Fill, "cat".to_string());
+        let fc = FillColour::of(&scales, &cm, &batch);
+        assert_eq!(fc.resolve(0), Color::new(palette[0]));
+        assert_eq!(fc.resolve(1), ChartInk::LIGHT.mark_default);
+        assert_eq!(fc.resolve(2), ChartInk::LIGHT.null);
+        assert_eq!(fc.resolve(99), ChartInk::LIGHT.mark_default);
+
+        // Boolean: true, false, NULL.
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::Fill,
+            Scale::Colour {
+                categories: vec!["true".into(), "false".into()],
+                palette: palette.clone(),
+            },
+        );
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Fill, "flag".to_string());
+        let fc = FillColour::of(&scales, &cm, &batch);
+        assert_eq!(fc.resolve(0), Color::new(palette[0]));
+        assert_eq!(fc.resolve(1), Color::new(palette[1]));
+        assert_eq!(fc.resolve(2), ChartInk::LIGHT.null);
+
+        // Date32: 1970-01-01 (day 0), 1970-01-02 (day 1), NULL.
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::Fill,
+            Scale::Colour {
+                categories: vec!["1970-01-01".into(), "1970-01-02".into()],
+                palette: palette.clone(),
+            },
+        );
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Fill, "day".to_string());
+        let fc = FillColour::of(&scales, &cm, &batch);
+        assert_eq!(fc.resolve(0), Color::new(palette[0]));
+        assert_eq!(fc.resolve(1), Color::new(palette[1]));
+        assert_eq!(fc.resolve(2), ChartInk::LIGHT.null);
+
+        // Numeric column without a categorical ramp: non-null -> default, NULL -> null ink.
+        let scales = ScaleSet::new();
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Fill, "num".to_string());
+        let fc = FillColour::of(&scales, &cm, &batch);
+        assert_eq!(fc.resolve(0), ChartInk::LIGHT.mark_default);
+        assert_eq!(fc.resolve(1), ChartInk::LIGHT.null);
+
+        // Empty palette never panics and falls back to default / null ink.
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::Fill,
+            Scale::Colour {
+                categories: vec!["a".into()],
+                palette: Vec::new(),
+            },
+        );
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Fill, "cat".to_string());
+        let fc = FillColour::of(&scales, &cm, &batch);
+        assert_eq!(fc.resolve(0), ChartInk::LIGHT.mark_default);
+        assert_eq!(fc.resolve(2), ChartInk::LIGHT.null);
+    }
+
+    #[test]
+    fn colour_lookup_matches_scale_map_colour_across_large_palettes() {
+        // More than 8 categories + more than 16 rows exercises ColourLookup::Map,
+        // including Harbour overflow folding and first-occurrence semantics on duplicates.
+        let categories: Vec<String> = (0..12)
+            .map(|i| format!("cat_{i}"))
+            .chain(std::iter::once("cat_0".to_string()))
+            .collect();
+
+        // Harbour-sized palette (folds past slot 7) and a custom cycling palette.
+        let harbour = Scale::Colour {
+            categories: categories.clone(),
+            palette: ChartInk::LIGHT.categorical.to_vec(),
+        };
+        let custom = Scale::Colour {
+            categories: categories.clone(),
+            palette: vec![
+                [0.9, 0.1, 0.1, 1.0],
+                [0.1, 0.9, 0.1, 1.0],
+                [0.1, 0.1, 0.9, 1.0],
+            ],
+        };
+
+        for scale in [&harbour, &custom] {
+            let lookup = ColourLookup::of(scale, 100).expect("lookup built");
+            assert!(
+                matches!(lookup, ColourLookup::Map(_)),
+                "13 categories and 100 rows should use the hash lookup"
+            );
+            for cat in &categories {
+                assert_eq!(
+                    lookup.get(cat),
+                    scale.map_colour(cat).map(Color::new),
+                    "lookup disagreed with map_colour on {cat}"
+                );
+            }
+            assert_eq!(lookup.get("missing"), None);
+        }
+    }
+
+    #[test]
+    fn stroke_colour_falls_back_to_fill_colour_on_null_or_unmapped_stroke() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("s", DataType::Utf8, true),
+            Field::new("f", DataType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec![Some("s1"), None, Some("unknown")])),
+                Arc::new(StringArray::from(vec![Some("f1"), Some("f1"), None])),
+            ],
+        )
+        .unwrap();
+
+        let s_col = [0.9, 0.2, 0.1, 1.0];
+        let f_col = [0.1, 0.3, 0.8, 1.0];
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::Stroke,
+            Scale::Colour {
+                categories: vec!["s1".into()],
+                palette: vec![s_col],
+            },
+        );
+        scales.insert(
+            Channel::Fill,
+            Scale::Colour {
+                categories: vec!["f1".into()],
+                palette: vec![f_col],
+            },
+        );
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Stroke, "s".to_string());
+        cm.insert(Channel::Fill, "f".to_string());
+
+        let sc = StrokeColour::of(&scales, &cm, &batch);
+        assert_eq!(sc.resolve(0), Color::new(s_col));
+        assert_eq!(sc.resolve(1), Color::new(f_col));
+        assert_eq!(sc.resolve(2), ChartInk::LIGHT.null);
+    }
+
+    #[test]
+    fn dot_renderer_categorical_fill_renders_every_row_colour() {
+        // Exercises the full DotRenderer categorical fill path over a realistic
+        // map-sized batch (8,000 rows, 10 categories + NULL) in both render and
+        // render_interpolated.
+        let n = 8_000usize;
+        let xs: Vec<f64> = (0..n).map(|i| (i % 100) as f64).collect();
+        let ys: Vec<f64> = (0..n).map(|i| (i / 100) as f64).collect();
+        let cats: Vec<Option<String>> = (0..n)
+            .map(|i| {
+                if i % 97 == 0 {
+                    None
+                } else {
+                    Some(format!("type_{}", i % 10))
+                }
+            })
+            .collect();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, false),
+            Field::new("y", DataType::Float64, false),
+            Field::new("cat", DataType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(xs)),
+                Arc::new(Float64Array::from(ys)),
+                Arc::new(StringArray::from(cats)),
+            ],
+        )
+        .unwrap();
+
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".to_string());
+        cm.insert(Channel::Y, "y".to_string());
+        cm.insert(Channel::Fill, "cat".to_string());
+        let scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
+
+        let mut expected_colours: std::collections::HashSet<u32> =
+            std::collections::HashSet::from([packed(ChartInk::LIGHT.null.components)]);
+        for k in 0..10 {
+            let rgba = scales
+                .get(Channel::Fill)
+                .and_then(|s| s.map_colour(&format!("type_{k}")))
+                .expect("category mapped");
+            expected_colours.insert(packed(rgba));
+        }
+
+        let renderer = DotRenderer::default();
+        let mut scene = Scene::new();
+        renderer.render(&mut scene, &batch, &cm, &scales, None);
+        assert_eq!(count_scene_paths(&scene), n);
+        let drawn: std::collections::HashSet<u32> =
+            scene.encoding().draw_data.iter().copied().collect();
+        assert_eq!(drawn, expected_colours);
+
+        let prev = vec![(0.0, 0.0); n];
+        let mut interp_scene = Scene::new();
+        renderer.render_interpolated(
+            &mut interp_scene,
+            &batch,
+            &cm,
+            &scales,
+            Interpolation {
+                prev_positions: &prev,
+                t: 0.5,
+            },
+            None,
+        );
+        assert_eq!(count_scene_paths(&interp_scene), n);
+        let interp_drawn: std::collections::HashSet<u32> =
+            interp_scene.encoding().draw_data.iter().copied().collect();
+        assert_eq!(interp_drawn, expected_colours);
     }
 }

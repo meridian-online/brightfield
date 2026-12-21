@@ -964,6 +964,9 @@ impl Scale {
                 categories,
                 palette,
             } => {
+                if palette.is_empty() {
+                    return None;
+                }
                 let idx = categories.iter().position(|c| c == category)?;
                 let slot = if folds_into_other(categories, palette) {
                     idx.min(palette.len() - 1)
@@ -974,6 +977,33 @@ impl Scale {
             }
             _ => None,
         }
+    }
+
+    /// Build a category-to-colour lookup table for a categorical colour scale,
+    /// preserving the first-occurrence semantics of [`Self::map_colour`].
+    /// Returns `None` for non-colour scales or an empty palette.
+    pub(crate) fn colour_lookup(&self) -> Option<std::collections::HashMap<&str, [f32; 4]>> {
+        let Self::Colour {
+            categories,
+            palette,
+        } = self
+        else {
+            return None;
+        };
+        if palette.is_empty() {
+            return None;
+        }
+        let fold = folds_into_other(categories, palette);
+        let mut map = std::collections::HashMap::with_capacity(categories.len());
+        for (idx, cat) in categories.iter().enumerate() {
+            let slot = if fold {
+                idx.min(palette.len() - 1)
+            } else {
+                idx % palette.len()
+            };
+            map.entry(cat.as_str()).or_insert(palette[slot]);
+        }
+        Some(map)
     }
 
     /// A categorical colour scale's legend rows: each label and the colour

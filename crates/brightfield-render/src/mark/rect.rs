@@ -9,8 +9,8 @@ use crate::channel::{Channel, ChannelMap};
 use crate::scale::{merge_linear_scale, ScaleSet};
 
 use super::{
-    apply_highlight, column_as_f64, inset_rect, remainder_ink, resolve_colour, selected_counts,
-    selected_fraction_of, selected_tip, HighlightState, MarkOpacity, MarkRenderer,
+    apply_highlight, column_as_f64, inset_rect, remainder_ink, selected_counts,
+    selected_fraction_of, selected_tip, FillColour, HighlightState, MarkOpacity, MarkRenderer,
     DENSITY_COUNT_COL,
 };
 
@@ -160,6 +160,7 @@ impl MarkRenderer for RectRenderer {
             .flatten();
         let inset = channel_map.inset().unwrap_or(0.0);
         let opacity = MarkOpacity::of(channel_map, batch);
+        let fill_colour = FillColour::of(scales, channel_map, batch);
 
         for i in 0..batch.num_rows() {
             let (xav, xbv, yav, ybv) = match (xa[i], xb[i], ya[i], yb[i]) {
@@ -189,7 +190,7 @@ impl MarkRenderer for RectRenderer {
                 continue;
             };
 
-            let ink = resolve_colour(scales, channel_map, batch, i);
+            let ink = fill_colour.resolve(i);
             // The whole bar. Deemphasised when this mark carries per-group
             // selected counts — it is about to become the denominator behind a
             // part — and otherwise exactly as before.

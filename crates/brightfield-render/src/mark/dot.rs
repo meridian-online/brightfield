@@ -12,9 +12,8 @@ use crate::scale::{
 };
 
 use super::{
-    apply_highlight, aspect_fit_domains, column_as_f64, position_keys, resolve_colour,
-    resolve_position, HighlightState, Interpolation, MarkOpacity, MarkRenderer, Projection,
-    DOT_RADIUS,
+    apply_highlight, aspect_fit_domains, column_as_f64, position_keys, resolve_position,
+    FillColour, HighlightState, Interpolation, MarkOpacity, MarkRenderer, Projection, DOT_RADIUS,
 };
 
 /// Resolved radius source for a `dot` mark: constant pixel radius or a numeric
@@ -101,7 +100,7 @@ fn dot_position(
 ///
 /// `None` from [`NumberFill::of`] answers a fill that is not a number column on a
 /// ramp — a colour literal, a string column, no fill channel — and those
-/// keep [`resolve_colour`], which painted them before a dot had a ramp. A fill
+/// keep [`FillColour`], which painted them before a dot had a ramp. A fill
 /// scale reaches here when [`DotRenderer::augment_scales`] (or a co-rendered
 /// mark) left it a `Sequential`, so a `Time` scale under a timestamp fill, or a
 /// `Colour` scale under a string one, stays on the path it was on.
@@ -114,7 +113,7 @@ struct NumberFill<'a> {
 impl<'a> NumberFill<'a> {
     fn of(scales: &'a ScaleSet, channel_map: &ChannelMap, batch: &RecordBatch) -> Option<Self> {
         // A colour literal is answered before any column is read, exactly as
-        // `resolve_colour` orders it: a ghost layer's grey is not a column.
+        // `FillColour` orders it: a ghost layer's grey is not a column.
         if channel_map.colour(Channel::Fill).is_some() {
             return None;
         }
@@ -394,6 +393,7 @@ impl MarkRenderer for DotRenderer {
         let y_str = position_keys(batch, y_col, y_scale);
 
         let fill = NumberFill::of(scales, channel_map, batch);
+        let fill_colour = FillColour::of(scales, channel_map, batch);
         let radius = DotRadius::of(scales, channel_map, batch);
         let opacity = MarkOpacity::of(channel_map, batch);
         let n = batch.num_rows();
@@ -417,7 +417,7 @@ impl MarkRenderer for DotRenderer {
 
             let colour = match &fill {
                 Some(fill) => fill.colour(i),
-                None => resolve_colour(scales, channel_map, batch, i),
+                None => fill_colour.resolve(i),
             };
             let colour = opacity.apply(apply_highlight(colour, i, highlight), i);
             let circle = Circle::new((px, py), r);
@@ -471,6 +471,7 @@ impl MarkRenderer for DotRenderer {
         let y_str = position_keys(batch, y_col, y_scale);
 
         let fill = NumberFill::of(scales, channel_map, batch);
+        let fill_colour = FillColour::of(scales, channel_map, batch);
         let radius = DotRadius::of(scales, channel_map, batch);
         let opacity = MarkOpacity::of(channel_map, batch);
         let n = batch.num_rows();
@@ -503,7 +504,7 @@ impl MarkRenderer for DotRenderer {
 
             let colour = match &fill {
                 Some(fill) => fill.colour(i),
-                None => resolve_colour(scales, channel_map, batch, i),
+                None => fill_colour.resolve(i),
             };
             let colour = opacity.apply(apply_highlight(colour, i, highlight), i);
             let circle = Circle::new((px, py), r);
