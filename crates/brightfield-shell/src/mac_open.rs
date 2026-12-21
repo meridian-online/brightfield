@@ -962,7 +962,7 @@ pub fn proc_translated() -> bool {
 }
 
 /// Set `key_name` to `true` in `NSUserDefaults`'s volatile `NSArgumentDomain`
-/// (in-memory only, preserving existing argument-domain entries and leaving
+/// (in memory, preserving existing argument-domain entries and leaving
 /// on-disk preferences untouched). Called by [`crate::mac_prefs::ignore_saved_application_state`]
 /// so AppKit skips `NSPersistentUIRestorer`'s crash-history modal alert.
 pub(crate) fn ignore_saved_application_state(key_name: &str) {

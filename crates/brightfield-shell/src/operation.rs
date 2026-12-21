@@ -1704,8 +1704,10 @@ enum Entry<T> {
 const MAX_DESCRIPTION_WORKERS: usize = 4;
 
 /// Bounded wait when dropping a [`DescriptionPool`]: long enough for workers
-/// killing an active `arc` child to exit cleanly, short enough that a worker
-/// held in external I/O never stalls process exit.
+/// killing an active `arc` child to exit cleanly, and short enough that a
+/// worker held in external I/O does not stall process exit
+/// (`descriptions_drop_cancels_children_and_does_not_block_on_held_model_check`
+/// in `tests/finetype_helper.rs`).
 const DESCRIPTION_DROP_GRACE: Duration = Duration::from_millis(250);
 
 type PoolJob = Box<dyn FnOnce(&AtomicBool) + Send>;

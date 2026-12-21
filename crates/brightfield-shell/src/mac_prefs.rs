@@ -14,13 +14,13 @@ pub const MANAGED_DISABLE_TELEMETRY_KEY: &str = "DisableTelemetry";
 pub const APPLE_PERSISTENCE_IGNORE_STATE_KEY: &str = "ApplePersistenceIgnoreState";
 
 /// Disable macOS AppKit's saved-state window restoration for this process in
-/// the volatile `NSArgumentDomain` (in-memory only, leaving on-disk
-/// preferences untouched).
+/// the volatile `NSArgumentDomain` (in memory, leaving on-disk preferences
+/// untouched; verified by `ignore_saved_application_state_sets_volatile_user_default`).
 ///
 /// Brightfield restores its own window geometry and document from
 /// `workspace-layout.json` rather than AppKit's `NSPersistentUI`, so letting
 /// AppKit consult its crash-history counter after an unexpected termination
-/// can only block a subsequent launch on the modal "quit unexpectedly while
+/// risks blocking a subsequent launch on the modal "quit unexpectedly while
 /// reopening windows" alert (`promptToIgnorePersistentStateWithCrashHistory:`).
 /// Calling this before `NSApplication` starts suppresses that alert on both
 /// scripted (`--exit-after-first-frame`, `--shot-after`) and interactive
