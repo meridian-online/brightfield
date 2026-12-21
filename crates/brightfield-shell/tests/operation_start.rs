@@ -599,8 +599,14 @@ fn with_no_grid_on_the_canvas_the_row_commands_say_they_need_rows() {
     let mut win = OpWindow::on_copy_of(SAMPLE);
     win.graph_to_canvas();
     for (verb, sentence) in [
-        ("filter-rows-at-cursor", "Filter rows needs a table's rows."),
-        ("sort-rows-at-cursor", "Sort rows needs a table's rows."),
+        (
+            "filter-rows-at-cursor",
+            "Filter rows needs a table's rows. Open a table in the grid first.",
+        ),
+        (
+            "sort-rows-at-cursor",
+            "Sort rows needs a table's rows. Open a table in the grid first.",
+        ),
     ] {
         assert_eq!(
             win.app.availability_of(verb),

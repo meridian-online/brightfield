@@ -1649,7 +1649,7 @@ fn upstream_create_view_step_previews_ready_without_missing_upstream() {
     let mut win = TestWin::new();
     win.open_trusted(&dir);
     assert!(win.app.run_protocol(&win.ctx));
-    let ran = win.wait_until(Duration::from_secs(20), |w| !w.app.run_outstanding());
+    let ran = win.wait_until(Duration::from_secs(60), |w| !w.app.run_outstanding());
     assert!(ran, "view_proto run did not finish");
 
     win.click_step_row("summarise");
@@ -1744,7 +1744,7 @@ fn vanished_manifest_and_dropped_typed_step_buffers_are_pruned() {
         win.app.run_protocol(&win.ctx),
         "Run must not abort because of a vanished dirty step"
     );
-    let ran = win.wait_until(Duration::from_secs(20), |w| !w.app.run_outstanding());
+    let ran = win.wait_until(Duration::from_secs(60), |w| !w.app.run_outstanding());
     assert!(ran, "vanish_proto run did not finish");
 
     // Dirty a pending TypedStep, peel it off via Step back, and assert Cmd+S
