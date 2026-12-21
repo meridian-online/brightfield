@@ -384,6 +384,57 @@ fn a_reload_under_a_runs_lock_keeps_the_tiles_and_tries_again() {
     assert!(!tiles.reload_due(), "and the edit is taken as read");
 }
 
+/// **A stale gallery reload that meets a database lock clears `stale` and
+/// honours `locked_retry_every`** instead of starting back-to-back reloads
+/// while another process holds the database.
+#[test]
+fn a_stale_reload_under_a_runs_lock_respects_locked_retry_every() {
+    use brightfield_shell::panel_tiles::{PanelTiles, RUN_CHECK_EVERY};
+    let fixture = ran_fixture(CO2);
+    let mut tiles = PanelTiles::new(loaded(&fixture.dir), egui::vec2(400.0, 300.0))
+        .with_locked_retry_every(std::time::Duration::from_secs(60));
+    let db = arc::spec::protocol_db_path(&fixture.dir).unwrap();
+    let mut held = Command::new(engine_cli())
+        .arg(&db)
+        .args(["-noheader", "-list"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the DuckDB CLI starts");
+    let mut stdin = held.stdin.take().unwrap();
+    writeln!(stdin, "SELECT 'holding';").unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    BufReader::new(held.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "holding", "the CLI opened the database");
+
+    tiles.mark_stale();
+    assert!(
+        tiles.reload_due(),
+        "a stale gallery is immediately due before hitting a lock"
+    );
+    assert!(
+        !tiles.reload(),
+        "reload under a lock keeps existing tiles and reports no rail move"
+    );
+    assert!(
+        !tiles.reload_due(),
+        "after hitting a lock, stale must not trigger an immediate retry"
+    );
+    std::thread::sleep(RUN_CHECK_EVERY);
+    assert!(
+        !tiles.reload_due(),
+        "while locked_retry_every has not elapsed, reload_due must stay false"
+    );
+
+    drop(stdin);
+    let _ = held.kill();
+    let _ = held.wait();
+}
+
 /// A run whose record lands while it still holds the database, with no panel
 /// file changed: the reload meets the lock, and the tiles still move to the
 /// new run once the lock is gone and the retry comes round.

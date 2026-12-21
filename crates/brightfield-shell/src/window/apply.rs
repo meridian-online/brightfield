@@ -578,6 +578,9 @@ impl MeridianApp {
                 _ => true,
             };
             if allow {
+                if !matches!(pick, CanvasHolds::Chart) {
+                    self.drop_panel_tile_open();
+                }
                 self.canvas_holds = pick;
                 ctx.request_repaint();
             }
@@ -660,6 +663,7 @@ impl MeridianApp {
                     self.canvas_holds = CanvasHolds::Graph;
                 }
                 CanvasHolds::Chart if self.tiles.is_some() => {
+                    self.drop_panel_tile_open();
                     self.graph_reached_from = Some(CanvasHolds::Chart);
                     self.canvas_holds = CanvasHolds::Graph;
                 }

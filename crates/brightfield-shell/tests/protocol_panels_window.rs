@@ -1864,3 +1864,210 @@ fn cancelling_a_post_run_reload_by_opening_a_tile_preserves_the_run_log_on_back(
         "the reload after returning from an open tile wiped the settled run log"
     );
 }
+
+/// **Opening a panel tile with worker mode enabled loads off the UI thread,
+/// and returning without changes skips a redundant gallery reload; saving the
+/// open panel still triggers a reload on return.**
+#[test]
+fn opening_a_panel_tile_on_a_worker_loads_async_and_unchanged_return_skips_reload() {
+    let (_tmp, dir) = large_table_protocol(200_000);
+    run_protocol(&dir);
+    let mut win = Window::over(open(&dir));
+    win.settle();
+
+    // Measure synchronous tile open on the same fixture so the worker check
+    // below asserts against an independent blocking baseline rather than a
+    // sub-interval of its own wall clock.
+    let sync_start = Instant::now();
+    assert!(win.app.open_panel_with_grid(0));
+    let sync_elapsed = sync_start.elapsed();
+    assert!(win.app.back_to_panel_tiles());
+    win.settle();
+
+    win.app.set_opening_protocols_on_a_worker(true);
+    let began = Instant::now();
+    assert!(
+        win.app.open_panel_with_grid(0),
+        "opening tile 0 must start on the worker"
+    );
+    let trigger_elapsed = began.elapsed();
+    assert!(
+        win.app.panel_tile_opening(),
+        "tile 0 must be loading asynchronously while worker mode is enabled"
+    );
+    assert_eq!(
+        win.app.panel_tiles().unwrap().selected(),
+        None,
+        "tile 0 is not selected until the worker finishes loading it"
+    );
+
+    let mut frames_while_loading = 0usize;
+    let mut longest_frame = trigger_elapsed;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while win.app.panel_tile_opening() {
+        assert!(Instant::now() < deadline, "panel tile worker never landed");
+        std::thread::sleep(Duration::from_millis(2));
+        let frame_start = Instant::now();
+        win.run(Vec::new());
+        longest_frame = longest_frame.max(frame_start.elapsed());
+        frames_while_loading += 1;
+    }
+    assert!(
+        frames_while_loading >= 2,
+        "multiple frames must pump while the 200k-row tile loads on the worker (got {frames_while_loading})"
+    );
+    assert!(
+        longest_frame < sync_elapsed,
+        "longest worker-mode frame ({longest_frame:?}) must stay below synchronous tile open ({sync_elapsed:?})"
+    );
+    assert_eq!(
+        win.app.panel_tiles().unwrap().selected(),
+        Some(0),
+        "tile 0 must be selected once its worker lands"
+    );
+    assert!(
+        win.app.chart_doc().is_live(),
+        "landed panel tile must carry a live dashboard"
+    );
+    win.settle();
+
+    // Returning without modifying files, runs, or mode must skip re-exporting
+    // and recomposing the gallery.
+    assert!(win.app.back_to_panel_tiles());
+    assert_eq!(win.app.panel_tiles().unwrap().selected(), None);
+    assert!(
+        !win.app.panel_tiles_reloading(),
+        "returning to an unchanged gallery must skip a redundant background reload"
+    );
+    win.settle();
+
+    // Opening again, editing and saving the panel file must mark the gallery
+    // stale so returning triggers a background reload that reflects the save.
+    assert!(win.app.open_panel_with_grid(0));
+    frames_until(&mut win, "second panel tile open never landed", &|w| {
+        !w.app.panel_tile_opening() && w.app.panel_tiles().unwrap().selected() == Some(0)
+    });
+    win.settle();
+    let title = RowEdit {
+        channel: ShelfChannel::X,
+        row: TITLE_ROW,
+        value: SettingValue::Text("Saved panel x label".to_owned()),
+    };
+    assert!(win.app.chart_doc_mut().set_axis_row(0, &title));
+    let ctx = win.ctx.clone();
+    win.app
+        .save_protocol(&ctx)
+        .expect("open panel saves")
+        .expect("panel file writes cleanly");
+
+    assert!(win.app.back_to_panel_tiles());
+    assert!(
+        win.app.panel_tiles_reloading(),
+        "returning after saving an open panel must reload the gallery"
+    );
+    frames_until(
+        &mut win,
+        "saved panel gallery reload never finished",
+        &|w| !w.app.panel_tiles_reloading(),
+    );
+}
+
+/// **Switching the canvas off the gallery while a panel tile is opening on a
+/// worker cancels the pending open** so a late worker result never pulls the
+/// user back off the Graph.
+#[test]
+fn switching_to_graph_while_panel_tile_opens_drops_the_pending_open() {
+    let (_tmp, dir) = large_table_protocol(500_000);
+    run_protocol(&dir);
+    let mut win = Window::over(open(&dir));
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.settle();
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win.app.open_queue().ask_verb("cycle-spine-width");
+        win.settle();
+    }
+    let graph_chip_center = |w: &Window| {
+        w.app
+            .spine_rows()
+            .first()
+            .and_then(|head| head.chip)
+            .expect("the spine head draws the graph chip")
+            .rect
+            .center()
+    };
+
+    assert!(win.app.open_panel_with_grid(0));
+    assert!(
+        win.app.panel_tile_opening(),
+        "fixture check: tile 0 must still be loading when switching to Graph"
+    );
+
+    // Click the graph chip on the very next frame while the worker is still
+    // loading tile 0, then pump frames past worker completion.
+    win.click(graph_chip_center(&win));
+    for _ in 0..8 {
+        win.run(Vec::new());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !win.app.panel_tile_opening(),
+        "switching to Graph must drop the pending panel tile open"
+    );
+    assert_eq!(
+        win.app.panel_tiles().unwrap().selected(),
+        None,
+        "cancelled tile open must not select the tile"
+    );
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            brightfield_shell::window::CanvasHolds::Graph
+        ),
+        "late tile open must not pull the canvas off Graph"
+    );
+
+    // Return to the gallery first, then verify that if a run-only gallery
+    // reload (whose folder mark `reload_due` already recorded) is cancelled by
+    // a tile open that is subsequently dropped on Graph switch, returning to
+    // the gallery restarts the stale reload rather than leaving the old run
+    // drawn.
+    win.click(graph_chip_center(&win));
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            brightfield_shell::window::CanvasHolds::Chart
+        ),
+        "clicking the graph chip again must return to the panel gallery"
+    );
+    let first_run = win.panels().run_id.clone();
+    // Run the Protocol outside the window without editing a panel file so the
+    // run-records folder moves (`reload_due` updates `self.mark` before
+    // starting the reload).
+    run_protocol(&dir);
+    let start_deadline = Instant::now() + Duration::from_secs(30);
+    while !win.app.panel_tiles_reloading() {
+        assert!(
+            Instant::now() < start_deadline,
+            "the external run never triggered a reload"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+        win.run(Vec::new());
+    }
+    // Start a tile open (cancelling the reload) then switch to Graph to drop it.
+    assert!(win.app.open_panel_with_grid(0));
+    assert!(!win.app.panel_tiles_reloading());
+    win.click(graph_chip_center(&win));
+    assert!(!win.app.panel_tile_opening());
+    assert!(matches!(
+        win.app.canvas_holds(),
+        brightfield_shell::window::CanvasHolds::Graph
+    ));
+    // Return to the gallery: `reload_due` must see `stale` and restart the
+    // reload even though `self.mark` already holds the new run listing.
+    win.click(graph_chip_center(&win));
+    frames_until(
+        &mut win,
+        "stale gallery reload never finished after returning from Graph",
+        &|w| !w.app.panel_tiles_reloading() && w.panels().run_id != first_run,
+    );
+}

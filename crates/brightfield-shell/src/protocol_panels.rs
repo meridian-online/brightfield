@@ -57,8 +57,9 @@ pub struct ProtocolPanels {
     pub run_id: Option<String>,
     /// One tile per panel, in file-name order.
     pub tiles: Vec<PanelTile>,
-    /// The Parquet snapshot the tiles read, removed when this drops.
-    tables: tempfile::TempDir,
+    /// The Parquet snapshot the tiles read, shared with any worker thread
+    /// loading a tile live and removed once every holder drops.
+    tables: Arc<tempfile::TempDir>,
     /// The tables the snapshot could not copy, by their names in lower case, with what stopped
     /// each: a panel reading one holds that as its problem, and the other panels draw.
     skipped: BTreeMap<String, String>,
@@ -143,6 +144,17 @@ impl ProtocolPanels {
     ///
     /// No tile at `index`, or the panel does not parse or load.
     pub fn live_tile(&self, index: usize) -> Result<(LiveDashboard, Composed), String> {
+        self.prepare_live_tile(index)?.load(None, Mode::Light)
+    }
+
+    /// Validate tile `index` and capture owned inputs so a worker thread can
+    /// load and present the live dashboard without borrowing `self` or racing
+    /// with snapshot teardown.
+    ///
+    /// # Errors
+    ///
+    /// Restricted Protocol, missing tile at `index`, or an unreadable table.
+    pub(crate) fn prepare_live_tile(&self, index: usize) -> Result<LiveTileJob, String> {
         // A live chart queries again on every brush and edit, through a session this module
         // does not confine, so a Protocol drawn confined keeps its charts as pictures until it
         // is trusted.
@@ -157,14 +169,44 @@ impl ProtocolPanels {
         if let Some(problem) = unreadable_table(&tile.source, &self.skipped) {
             return Err(problem.message());
         }
-        let text = with_protocol_tables(&tile.source, self.tables.path())?;
+        Ok(LiveTileJob {
+            dir: self.dir.clone(),
+            file: tile.file.clone(),
+            source: tile.source.clone(),
+            tables: Arc::clone(&self.tables),
+        })
+    }
+}
+
+/// Owned inputs for loading a panel tile into a [`LiveDashboard`] off the UI
+/// thread while keeping the Parquet snapshot directory alive.
+pub(crate) struct LiveTileJob {
+    dir: PathBuf,
+    file: PathBuf,
+    source: String,
+    tables: Arc<tempfile::TempDir>,
+}
+
+impl LiveTileJob {
+    /// Parse, load, and present the panel tile against the snapshot at
+    /// `viewport` (when known) and in `mode`.
+    pub(crate) fn load(
+        self,
+        viewport: Option<Rect>,
+        mode: Mode,
+    ) -> Result<(LiveDashboard, Composed), String> {
+        let text = with_protocol_tables(&self.source, self.tables.path())?;
         let parsed = brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
             .map_err(|e| unread_chart(&e))?;
-        let name = tile
+        let name = self
             .file
             .file_name()
             .map(|n| n.to_string_lossy().into_owned());
         let mut live = LiveDashboard::load_parsed(parsed, name, Some(&self.dir))?;
+        if let Some(vp) = viewport {
+            live.set_viewport(vp);
+        }
+        live.set_mode(mode);
         let composed = live.present()?;
         Ok((live, composed))
     }
@@ -633,7 +675,7 @@ pub(crate) fn load_in(
         db,
         run_id,
         tiles,
-        tables,
+        tables: Arc::new(tables),
         skipped,
         confined: false,
     })
@@ -759,7 +801,7 @@ pub(crate) fn load_shipped_in(
         db,
         run_id,
         tiles,
-        tables,
+        tables: Arc::new(tables),
         skipped,
         confined: true,
     })

@@ -668,6 +668,8 @@ pub struct MeridianApp {
     /// [`MeridianApp::poll_opening`]. Cleared when another document arrives first
     /// ([`Self::documents_changed`]), so an open the analyst moved on from does not land.
     opening: Option<OpeningProtocol>,
+    /// Worker state for off-UI-thread panel tile opens ([`Self::open_panel_with_grid`]).
+    panel_tile_opener: panel_tiles::PanelTileOpener,
     /// A worker's open that landed over unsaved work, waiting on the close question
     /// ([`Leaving::Landed`]), and dropped with the question or when another document arrives.
     landed: Option<LandedOpen>,
@@ -1466,7 +1468,7 @@ impl MeridianApp {
         );
         app.run_table_copy = run_table_copy;
         if let Some(index) = open_panel {
-            app.open_panel_with_grid(index);
+            app.open_panel_with_grid_sync(index);
             app.apply_rail_defaults();
         }
         app.queue_open_later(open_later);
@@ -1529,7 +1531,7 @@ impl MeridianApp {
         );
         app.run_table_copy = run_table_copy;
         if let Some(index) = open_panel {
-            app.open_panel_with_grid(index);
+            app.open_panel_with_grid_sync(index);
             app.apply_rail_defaults();
         }
         app.queue_open_later(open_later);
@@ -1748,6 +1750,7 @@ impl MeridianApp {
             door_help: None,
             fetching: None,
             opening: None,
+            panel_tile_opener: panel_tiles::PanelTileOpener::default(),
             landed: None,
             holding_opens: false,
             opens_on_a_worker: false,
@@ -2366,6 +2369,7 @@ impl MeridianApp {
         // waits on the close question: the window has moved on from the question it asked.
         self.drop_opening();
         self.drop_landed();
+        self.drop_panel_tile_open();
         // The statement form has no scrim, so an opener can be clicked while
         // it stands, and what was typed was read against the old file. The
         // form closes and its reads and counts go with it
