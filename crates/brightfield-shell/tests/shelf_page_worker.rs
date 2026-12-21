@@ -929,14 +929,18 @@ fn two_rapid_axis_row_steps_in_worker_mode_advance_two_steps() {
         }
         win.type_letter(egui::Key::J, "j");
     }
-    let initial = win
+    let initial_row = win
         .app
         .protocol_model()
         .column_list()
         .and_then(|l| l.setting_cursor())
-        .expect("cursor on format row")
-        .value
-        .clone();
+        .expect("cursor on format row");
+    assert_eq!(
+        initial_row.name,
+        brightfield_shell::shelf::FORMAT_ROW,
+        "walk loop must land on the format row"
+    );
+    let initial = initial_row.value.clone();
 
     // First `l` step: worker begins loading and the open list updates immediately.
     win.run(Window::letter_events(egui::Key::L, "l"));
@@ -958,6 +962,10 @@ fn two_rapid_axis_row_steps_in_worker_mode_advance_two_steps() {
     );
 
     // Second `l` step while the first is still loading: stacks onto the pending spec.
+    assert!(
+        win.loading(),
+        "fixture check: first `l` step must still be loading when second `l` is pressed"
+    );
     win.run(Window::letter_events(egui::Key::L, "l"));
     let after_second = win
         .app
@@ -1007,5 +1015,20 @@ fn two_rapid_axis_row_steps_in_worker_mode_advance_two_steps() {
     assert_eq!(
         after_one_undo, after_first,
         "first undo must step back from step 2 to step 1"
+    );
+
+    win.run(Window::letter_events(egui::Key::U, "u"));
+    win.settle();
+    let after_two_undos = win
+        .app
+        .protocol_model()
+        .column_list()
+        .and_then(|l| l.setting_cursor())
+        .expect("cursor on format row")
+        .value
+        .clone();
+    assert_eq!(
+        after_two_undos, initial,
+        "second undo must step back from step 1 to the initial value"
     );
 }

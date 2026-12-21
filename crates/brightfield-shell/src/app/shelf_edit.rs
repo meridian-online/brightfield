@@ -1798,14 +1798,16 @@ impl ChartDoc {
             self.shelf_load = Some(prev_load);
             return false;
         };
-        prev_keep.spec = spec.clone();
-        prev_keep.current_path = current_path;
-        prev_keep.after_named_chart_paths = after_named_chart_paths.clone();
-        prev_keep.steps.push(step);
         // `self.shelf_load` was just taken while `Activity::EngineQuery` is
-        // still active for it; keep the activity balanced by restoring the
-        // previous load if thread dispatch fails.
-        if let Some(answer) = self.enqueue_axis_row_worker(spec, after_named_chart_paths) {
+        // still active for it; enqueue before mutating `prev_keep` so a failed
+        // thread dispatch restores the previous load untouched.
+        if let Some(answer) =
+            self.enqueue_axis_row_worker(spec.clone(), after_named_chart_paths.clone())
+        {
+            prev_keep.spec = spec;
+            prev_keep.current_path = current_path;
+            prev_keep.after_named_chart_paths = after_named_chart_paths;
+            prev_keep.steps.push(step);
             self.shelf_load = Some(ShelfLoad {
                 layer: 0,
                 channel: edit.channel,
@@ -1817,7 +1819,6 @@ impl ChartDoc {
             });
             true
         } else {
-            prev_keep.steps.pop();
             prev_load.keep = Some(ShelfKeep::AxisRow(prev_keep));
             self.shelf_load = Some(prev_load);
             false

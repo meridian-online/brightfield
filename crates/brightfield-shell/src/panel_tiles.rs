@@ -433,6 +433,9 @@ impl PanelTiles {
     /// tiles are drawn again when a panel file is added, removed or written,
     /// or the manifest is written, as well as when a newer run lands.
     pub fn reload_due(&mut self) -> bool {
+        if self.stale {
+            return true;
+        }
         if self
             .last_check
             .is_some_and(|at| at.elapsed() < RUN_CHECK_EVERY)
