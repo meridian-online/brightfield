@@ -8,6 +8,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
+### Added
+
+- The mark's size and opacity are set on the chart shelf: `Tab` on the mark cell's list turns to its settings.
+
 ## [0.1.10] - 2026-12-20
 
 ### Added

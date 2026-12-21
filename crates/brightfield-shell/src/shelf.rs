@@ -45,8 +45,8 @@
 //!
 //! The keys are the registry's, in its Shelf context: `m` `x` `y` `c` go to a
 //! cell, `h` `l` (and the arrows) move to the cell beside and stop at the
-//! mark's cell on the left and at colour on the right, `Tab` turns the list of x,
-//! y or colour between its columns, its settings and what is set on the chart,
+//! mark's cell on the left and at colour on the right, `Tab` turns a cell's
+//! list between its columns or marks, its settings and what is set on the chart,
 //! and `Esc` leaves the open cell.
 //! The keycap a cell prints is read from the registry's binding for
 //! the verb that goes to it, so a key moved there moves on the band.
@@ -63,6 +63,17 @@
 //! ink, set, and the foot says the axis draws linear; `yZero: true` on a log axis
 //! stays muted with its reason and takes the triangle too. Putting the value or
 //! the scale back takes both marks away ([`SettingRow::warns`]).
+//!
+//! # The mark's settings
+//!
+//! The mark's rows are size and opacity, listed as soon as `Tab` turns to the
+//! settings and narrowed by typing a name. Size is a dot's radius in pixels,
+//! written as the mark's `r`, and is muted with its reason on any other mark;
+//! opacity is written as the mark's `opacity`. Both are options of the marks the
+//! cell stands for, so on a chart of several layers they are the open layer's,
+//! and a ghost layer takes them with the layer highlighted over it. A size or
+//! opacity the file binds to a column or a `$param` reads as the file's own and
+//! is left as written.
 //!
 //! # Colour's settings
 //!
@@ -141,13 +152,14 @@ pub use list_ui::{
 use list_ui::{warning_ink, MARKER_RADIUS, WARNING_BOX};
 pub use settings::{
     auto_pivot, diverging_strip, end_number, end_text, format_preset, format_specifier,
-    own_colour_range, pivot_number, pivot_text, row_default, row_key, scheme_strip, steps_count,
-    ticks_count, ChannelSettings, ColourScaleFacts, ColourScaleWrite, Ends, FormatFacts, Number,
-    RangeFacts, RowEdit, RowStep, SettingKind, SettingRow, SettingValue, AUTO, BAND_SCALE,
-    COLOUR_SCALE_STEPS, CUSTOM_FORMAT, CUSTOM_RANGE, DEFAULT_FORMAT, DOMAIN_ROW, FIXED_DOMAIN,
-    FORMAT_PRESETS, FORMAT_ROW, GRID_ROW, LEGEND_ROW, LEGEND_STEPS, LOG_CANNOT, NO_TITLE, OFF, ON,
-    OWN_PAIR, PIVOT_ROW, RANGE_ROW, REVERSE_ROW, SCALE_ROW, SCALE_STEPS, SCHEME_ROW, STEPS_ROW,
-    TICKS_ROW, TIME_SCALE, TITLE_NEEDS_TEXT, TITLE_ROW, ZERO_ROW,
+    opacity_number, own_colour_range, pivot_number, pivot_text, row_default, row_key, scheme_strip,
+    size_number, steps_count, ticks_count, ChannelSettings, ColourScaleFacts, ColourScaleWrite,
+    Ends, FormatFacts, Number, RangeFacts, RowEdit, RowStep, SettingKind, SettingRow, SettingValue,
+    AUTO, BAND_SCALE, COLOUR_SCALE_STEPS, CUSTOM_FORMAT, CUSTOM_RANGE, DEFAULT_FORMAT, DOMAIN_ROW,
+    FIXED_DOMAIN, FORMAT_PRESETS, FORMAT_ROW, GRID_ROW, LEGEND_ROW, LEGEND_STEPS, LOG_CANNOT,
+    MAX_DOT_SIZE, NO_TITLE, OFF, ON, OPACITY_ROW, OWN_PAIR, PIVOT_ROW, RANGE_ROW, REVERSE_ROW,
+    SCALE_ROW, SCALE_STEPS, SCHEME_ROW, SIZE_ROW, STEPS_ROW, TICKS_ROW, TIME_SCALE,
+    TITLE_NEEDS_TEXT, TITLE_ROW, ZERO_ROW,
 };
 
 /// What a channel with no column reads.

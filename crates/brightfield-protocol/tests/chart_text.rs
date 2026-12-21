@@ -2332,3 +2332,54 @@ hconcat:
     assert!(scaled.contains("  - legend: color\n"), "{scaled}");
     assert!(scaled.contains("  - chart: view\n"), "{scaled}");
 }
+
+/// A mark's option is written as a line of the mark's own, replaced in place and
+/// taken out, and each comment of the file stays, on the second mark as on the
+/// first.
+#[test]
+fn a_mark_option_is_set_replaced_and_taken_out_and_the_comments_stay() {
+    let text = "\
+plot:
+  - mark: dot # the ghost
+    data: { from: t }
+    x: a
+    y: b
+  # the highlighted dots
+  - mark: dot
+    data: { from: t }
+    x: a
+    # what the dots stand for
+    y: b # in metres
+width: 300
+";
+    let set = |value: f64| ChartEdit::SetMarkOption {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 1,
+        key: "opacity".to_string(),
+        value: SpecValue::Float(value),
+    };
+    let with = |line: &str| text.replace("in metres\n", &format!("in metres\n{line}"));
+
+    let written = write_chart_edit(text, &set(0.5)).expect("set");
+    assert_eq!(written, with("    opacity: 0.5\n"));
+
+    let noted = with("    # faint\n    opacity: 0.5 # for now\n");
+    let replaced = write_chart_edit(&noted, &set(0.25)).expect("replaced");
+    assert_eq!(replaced, noted.replace("0.5", "0.25"));
+
+    let out = ChartEdit::RemoveMarkOption {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 1,
+        key: "opacity".to_string(),
+    };
+    assert_eq!(write_chart_edit(&written, &out).expect("taken out"), text);
+    let kept = write_chart_edit(&noted, &out).expect("taken out");
+    assert!(kept.contains("# faint"), "{kept}");
+
+    let past = ChartEdit::RemoveMarkOption {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 2,
+        key: "opacity".to_string(),
+    };
+    assert!(write_chart_edit(text, &past).is_err(), "no such mark");
+}
