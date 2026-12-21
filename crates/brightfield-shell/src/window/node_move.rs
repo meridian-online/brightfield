@@ -264,7 +264,7 @@ impl MeridianApp {
                 };
             }
         };
-        let mut opened = match crate::data_file::open(&file.to_string_lossy()) {
+        let mut opened = match crate::data_file::open_in_mode(&file.to_string_lossy(), self.mode) {
             Ok(opened) => opened,
             Err(e) => return MoveAwayOutcome::Failed(e),
         };
@@ -1052,6 +1052,7 @@ impl MeridianApp {
                 let options = crate::data_file::OpenOptions {
                     type_source,
                     extension_directory,
+                    mode: self.mode,
                     ..crate::data_file::OpenOptions::default()
                 };
                 let mut opened =
@@ -1179,6 +1180,7 @@ impl MeridianApp {
         let options = crate::data_file::OpenOptions {
             type_source: source.type_source.clone(),
             extension_directory: source.extension_directory.clone(),
+            mode: self.mode,
             ..crate::data_file::OpenOptions::default()
         };
         let mut opened = crate::data_file::open_traced(&source.data.to_string_lossy(), &options)?.0;
@@ -1189,7 +1191,7 @@ impl MeridianApp {
         let unread = if source.through_arc {
             None
         } else {
-            Boot::read_saved_chart_tried(&mut opened).err()
+            Boot::read_saved_chart_tried(&mut opened, self.mode).err()
         };
         Ok(ReopenedPage {
             boot: Boot::of_opened_file(opened),

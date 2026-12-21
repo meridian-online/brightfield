@@ -1636,11 +1636,18 @@ fn main() -> Result<(), String> {
     }
     eprintln!("layout: {}", outcome.reason());
 
-    let boot = startup::opening_boot(
+    let appearance = args
+        .appearance
+        .unwrap_or_else(brightfield_shell::appearance::load);
+    let initial_system_mode = brightfield_shell::appearance::system_mode();
+    let initial_mode = appearance.resolve(initial_system_mode);
+
+    let boot = startup::opening_boot_in_mode(
         args.spec.as_deref(),
         layout.opened.as_deref(),
         args.flow,
         args.force_sample,
+        initial_mode,
     )?;
     if let Some(trace) = startup_trace.as_mut() {
         trace.mark_boot_resolved();
@@ -1749,11 +1756,6 @@ fn main() -> Result<(), String> {
         },
         ..Default::default()
     };
-    let appearance = args
-        .appearance
-        .unwrap_or_else(brightfield_shell::appearance::load);
-    let initial_system_mode = brightfield_shell::appearance::system_mode();
-    let initial_mode = appearance.resolve(initial_system_mode);
     let spec = args.spec.clone();
     let shot_out = args.shot_out.clone();
     let shot_after = args.shot_after;

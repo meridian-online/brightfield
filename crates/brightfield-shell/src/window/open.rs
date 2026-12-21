@@ -241,7 +241,7 @@ impl MeridianApp {
     }
 
     fn open_data_file_inner(&mut self, ctx: &egui::Context, chosen: &str, preserve_chrome: bool) {
-        match crate::data_file::open(chosen) {
+        match crate::data_file::open_in_mode(chosen, self.mode) {
             Ok(opened) => self.adopt_opened_file_inner(ctx, opened, preserve_chrome),
             Err(e) => self.say_open_failed(ctx, chosen, e),
         }
@@ -356,7 +356,7 @@ impl MeridianApp {
         preserve_chrome: bool,
     ) {
         let dir = protocol.dir.to_string_lossy().into_owned();
-        match Boot::of_one_source(opened, protocol, None) {
+        match Boot::of_one_source(opened, protocol, None, self.mode) {
             Ok(read) => self.adopt_one_source_boot_inner(ctx, read, kind, preserve_chrome),
             Err(e) => match kind {
                 OneSourceOpenKind::New => self.say_open_failed(ctx, &dir, e),
@@ -452,6 +452,7 @@ impl MeridianApp {
                         } else {
                             crate::data_file::CountriesBackdrop::Bundled
                         },
+                        mode: self.mode,
                         ..crate::data_file::OpenOptions::default()
                     };
                     let (mut opened, _) =
@@ -459,9 +460,9 @@ impl MeridianApp {
                     opened.protocol.dir.clone_from(&protocol.dir);
                     opened
                 } else {
-                    crate::data_file::open_one_table(&protocol)?
+                    crate::data_file::open_one_table_in_mode(&protocol, self.mode)?
                 };
-                let read = Boot::of_one_source(opened, protocol, None)?;
+                let read = Boot::of_one_source(opened, protocol, None, self.mode)?;
                 self.adopt_one_source_boot(ctx, read, OneSourceOpenKind::New);
                 Ok(())
             }
@@ -537,7 +538,7 @@ impl MeridianApp {
         runner: &crate::run::Runner,
         telemetry: ProtocolOpenTelemetry,
     ) {
-        let read = Boot::reopen_one_source(dir, runner);
+        let read = Boot::reopen_one_source(dir, runner, self.mode);
         self.land_one_source(ctx, dir, read, telemetry);
     }
 
@@ -785,6 +786,7 @@ impl MeridianApp {
         paths: Vec<PathBuf>,
         runner: crate::run::Runner,
     ) {
+        let mode = self.mode;
         if self.opens_on_a_worker && !self.carries_unsaved_mark() {
             let Some(first) = paths.first() else {
                 return;
@@ -792,7 +794,7 @@ impl MeridianApp {
             let first = first.to_string_lossy().into_owned();
             let how = self.telemetry_open_how;
             let read = Box::new(move || {
-                let read = Boot::make_protocol_of(&paths, &runner);
+                let read = Boot::make_protocol_of(&paths, &runner, mode);
                 OpenRead::Made(paths, read, runner)
             });
             self.begin_opening(
@@ -807,7 +809,7 @@ impl MeridianApp {
         }
         // Made on this thread, as the last asked for: a worker's open still reading is dropped.
         self.drop_opening();
-        let read = Boot::make_protocol_of(&paths, &runner);
+        let read = Boot::make_protocol_of(&paths, &runner, mode);
         self.land_made(ctx, &paths, read, runner);
     }
 
@@ -1464,9 +1466,10 @@ impl MeridianApp {
                 }
                 return false;
             };
+            let mode = self.mode;
             let read: Box<dyn FnOnce() -> OpenRead + Send> = if one_source {
                 Box::new(move || {
-                    let read = Boot::reopen_one_source(&dir, &runner);
+                    let read = Boot::reopen_one_source(&dir, &runner, mode);
                     OpenRead::OneSource(dir, read)
                 })
             } else {
@@ -1478,12 +1481,14 @@ impl MeridianApp {
             return self.begin_opening(ctx, path, read, true, telemetry, then);
         }
         let flow = self.protocol.doc.model.flow();
+        let mode = self.mode;
         if let Some(then) = then {
             let asked = path.to_string();
-            let read = Box::new(move || OpenRead::Saved(Boot::open(&asked, flow, None)));
+            let read =
+                Box::new(move || OpenRead::Saved(Boot::open_in_mode(&asked, flow, None, mode)));
             return self.begin_opening(ctx, path, read, false, telemetry, then);
         }
-        let opened = Boot::open(path, flow, None);
+        let opened = Boot::open_in_mode(path, flow, None, mode);
         self.land_protocol_open(ctx, path, telemetry, opened);
         false
     }
@@ -1968,12 +1973,14 @@ impl MeridianApp {
         // now, and the copy is written afresh from it.
         if let Some(dir) = self.own_protocol.as_ref().map(|p| p.dir.clone()) {
             match self.runner.clone().or_else(crate::run::Runner::this_binary) {
-                Some(runner) => match crate::data_file::reload_one_table(&dir, &runner) {
-                    Ok((opened, protocol)) => {
-                        self.adopt_one_source_reloading(ctx, opened, protocol)
+                Some(runner) => {
+                    match crate::data_file::reload_one_table_in_mode(&dir, &runner, self.mode) {
+                        Ok((opened, protocol)) => {
+                            self.adopt_one_source_reloading(ctx, opened, protocol)
+                        }
+                        Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
                     }
-                    Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
-                },
+                }
                 None => self.say_protocol_open_failed(
                     ctx,
                     &dir.to_string_lossy(),

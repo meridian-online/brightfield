@@ -547,6 +547,7 @@ impl MeridianApp {
                 })
                 .collect(),
         );
+        let _ = live.set_mode(self.mode);
         let mut composed = live.present()?;
         if picked.is_none() {
             composed.diagnostics.diagnostics.clear();
