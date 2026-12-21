@@ -29,7 +29,7 @@ pub const MANAGED_DATASETS_LABEL: &str = "Managed datasets \u{2197}";
 
 /// Detail copy shown beside each declared secret env var in the Share dialog.
 pub const KEYCHAIN_SECRET_DETAIL: &str =
-    "stays here: stored in your Keychain (names only travel in arcform.yaml)";
+    "stays here: stored in your Keychain (only its name travels, in the Protocol file)";
 
 /// Live state held by the window while the Save a copy to share dialog is open.
 #[derive(Debug, Clone)]
@@ -123,7 +123,7 @@ fn blocker_body(plan: &SharePlan) -> String {
         })
         .collect();
     if too_large.is_empty() {
-        "A copy the receiver points at would make a different Protocol. Move it inside the \
+        "The recipient's copy could not read this data from where it is now. Move it inside the \
          Protocol's folder, put the data in storage both of you can read (https, S3), or use \
          Managed datasets."
             .to_string()
@@ -131,9 +131,9 @@ fn blocker_body(plan: &SharePlan) -> String {
         let joined = too_large.join(", ");
         let verb = if too_large.len() == 1 { "is" } else { "are" };
         format!(
-            "{joined} {verb} over the 10 MB limit and only lives on this Mac. A copy the receiver \
-             points at would make a different Protocol. Put the data in storage both of you can \
-             read (https, S3), or use Managed datasets."
+            "{joined} {verb} over the 10 MB limit and stored only on this computer, so the \
+             recipient's copy could not read it. Put the data in storage both of you can read \
+             (https, S3), or use Managed datasets."
         )
     }
 }
@@ -173,8 +173,8 @@ pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> Share
                 Fate::TooLarge => {
                     let size = source.bytes.map(human_bytes);
                     let line = size.map_or_else(
-                        || "over 10 MB \u{00b7} can't travel".to_string(),
-                        |s| format!("{s} \u{00b7} over 10 MB, can't travel"),
+                        || "over 10 MB \u{00b7} cannot travel".to_string(),
+                        |s| format!("{s} \u{00b7} over 10 MB, cannot travel"),
                     );
                     (line, warning_ink)
                 }
@@ -197,7 +197,7 @@ pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> Share
                     list_entry_row(
                         ui,
                         path,
-                        "outside the folder, can't travel",
+                        "outside the folder, cannot travel",
                         primary_ink,
                         warning_ink,
                     );
@@ -220,7 +220,7 @@ pub fn show(ui: &mut egui::Ui, state: &ShareDialogState, running: bool) -> Share
     list_entry_row(
         ui,
         &results_label,
-        "last run's results travel so charts draw before Trust",
+        "last run's results travel, so charts show before the recipient trusts the Protocol",
         primary_ink,
         secondary_ink,
     );
@@ -436,7 +436,7 @@ mod tests {
         let blocked_plan = plan(blocked_dir.path()).expect("blocked plan");
         assert_eq!(
             save_unavailable_reason(&blocked_plan, RunState::NeverRun, false).as_deref(),
-            Some("huge.csv can't travel.")
+            Some("huge.csv cannot travel.")
         );
     }
 }

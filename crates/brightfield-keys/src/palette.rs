@@ -643,7 +643,7 @@ mod tests {
         assert!(!zoom.enabled);
         assert_eq!(
             zoom.missing.as_deref(),
-            Some("Zoom in needs a chart on the canvas.")
+            Some("Zoom in needs a chart. Open a chart first.")
         );
         assert_eq!(zoom.reserved_reason, None);
 

@@ -1125,7 +1125,10 @@ fn reloading_with_a_refused_load_step_file_says_the_refusal_sentence() {
 
     let said = win.said();
     assert!(
-        said.contains("The system refused") && said.contains("01_load_reload_refused.sql"),
+        said.contains(&format!(
+            "{} blocked access to ",
+            brightfield_shell::refusal::SYSTEM_AT_START
+        )) && said.contains("01_load_reload_refused.sql"),
         "the refusal is one sentence naming the file: {said}"
     );
     assert!(!said.contains("os error"), "no raw OS text: {said}");
@@ -1743,7 +1746,7 @@ fn a_protocol_with_an_unreadable_step_file_opens_and_names_the_file() {
             .and_then(|n| n.body.clone())
             .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
         let expected = format!(
-            "Brightfield cannot read models/02_silver_unreadable_step.sql: {} refused it.",
+            "Brightfield cannot read models/02_silver_unreadable_step.sql: {} blocked access.",
             brightfield_shell::refusal::SYSTEM
         );
         assert!(refused.starts_with(&expected), "{refused}");
@@ -1829,7 +1832,7 @@ fn a_model_protocol_with_an_unreadable_load_step_file_opens_and_names_the_file()
             .and_then(|n| n.body.clone())
             .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
         let expected = format!(
-            "Brightfield cannot read models/{load}: {} refused it.",
+            "Brightfield cannot read models/{load}: {} blocked access.",
             brightfield_shell::refusal::SYSTEM
         );
         assert!(refused.starts_with(&expected), "{refused}");
@@ -1877,8 +1880,10 @@ fn a_protocol_whose_source_is_refused_fails_under_a_protocol_heading() {
         .and_then(|n| n.body.clone())
         .unwrap_or_else(|| panic!("the open failed under a Protocol heading: {}", again.said()));
     assert!(
-        failed.starts_with("The system refused ")
-            && failed.contains("so the Protocol could not open"),
+        failed.starts_with(&format!(
+            "{} blocked access to ",
+            brightfield_shell::refusal::SYSTEM_AT_START
+        )) && failed.contains("so the Protocol could not open"),
         "{failed}"
     );
     assert!(!failed.contains("os error"), "no engine output: {failed}");

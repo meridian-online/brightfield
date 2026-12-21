@@ -33,7 +33,8 @@ pub const RETYPE_NEEDS_A_TABLE: &str =
 
 /// What an operation over a Protocol held for an operator this Brightfield does not know needs.
 const NEEDS_NEWER_BRIGHTFIELD: &str =
-    "{command} needs a newer Brightfield, one that knows every operator this Protocol uses.";
+    "{command} needs a newer version of Brightfield, one that knows every operator this Protocol \
+     uses.";
 
 /// Whether `dir` is an existing writable Protocol folder on disk: verifies
 /// `dir` is a directory whose permissions are not read-only (since arc writes
@@ -402,9 +403,9 @@ impl MeridianApp {
             instead.push((
                 brightfield_keys::Need::Condition(Condition::UnsavedWork),
                 format!(
-                    "Nothing to save: the {} in the grid's foot row is a preview. Enter keeps \
-                     it, and Save then records it as a step.",
-                    field.word()
+                    "Nothing to save: the {} under the grid is a preview. Press Enter to keep \
+                     it, then Save to record it as a step.",
+                    field.noun()
                 ),
             ));
         }
@@ -674,7 +675,7 @@ impl MeridianApp {
         if let Err(e) = crate::data_file::set_preference(&file, &column, prefer) {
             self.toasts.push(Toast::new(
                 Severity::Error,
-                format!("The format of {column} was not kept: {e}"),
+                format!("Could not save the format of {column}: {e}"),
             ));
             return;
         }
@@ -748,10 +749,10 @@ impl MeridianApp {
                 Notification::new(
                     banner,
                     Severity::Warning,
-                    "The grid shows the values from before the retype",
+                    "The grid shows values from before the type change",
                 )
                 .body(format!(
-                    "{dataset}.{field} is retyped in the model. Save the dashboard, or undo its \
+                    "The type of {dataset}.{field} changed in the model. Save the dashboard, or undo its \
                      edits, then open {dataset} in the grid again to see its new values."
                 )),
             );

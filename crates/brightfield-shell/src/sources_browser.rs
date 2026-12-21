@@ -224,7 +224,7 @@ impl Place {
         }
     }
 
-    /// The "Grant a folder…" entry the managed edition's places end with: it goes nowhere, and
+    /// The "Allow access to a folder…" entry the managed edition's places end with: it goes nowhere, and
     /// choosing it opens the panel to grant a folder ([`Effect::GrantFolder`]).
     #[must_use]
     pub fn grant_entry() -> Self {
@@ -239,14 +239,14 @@ impl Place {
 }
 
 /// The label of the places' last entry in the managed edition, which asks for a folder to grant.
-pub const GRANT_A_FOLDER: &str = "Grant a folder…";
+pub const GRANT_A_FOLDER: &str = "Allow access to a folder…";
 
 /// The places the browser offers on this Mac: the home folder, its Desktop, Documents and
 /// Downloads, the Protocols folder, and each volume mounted under `/Volumes` (a removable disk
 /// among them), leaving out a folder that is not there.
 ///
 /// In the managed edition the places are the granted folders and Downloads instead, with
-/// "Grant a folder…" last ([`granted_places`]), so a folder there is one the browser can list
+/// "Allow access to a folder…" last ([`granted_places`]), so a folder there is one the browser can list
 /// (`the_sources_browser_lists_granted_places_and_downloads`).
 #[must_use]
 pub fn places() -> Vec<Place> {
@@ -344,7 +344,7 @@ pub enum Effect {
     /// Close the browser, adding nothing more.
     Close,
     /// Open the panel to grant a folder, then show it among the places: the managed edition's
-    /// "Grant a folder…" was chosen.
+    /// "Allow access to a folder…" was chosen.
     GrantFolder,
 }
 

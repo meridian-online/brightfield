@@ -809,7 +809,7 @@ fn adding_a_source_over_a_draft_asks_and_saves_first() {
     );
     assert_eq!(
         question.answer_label(CloseAnswer::CloseWithoutSaving),
-        "Keep as a version and add"
+        "Save version and add"
     );
     assert!(win.app.model_pane().is_none(), "nothing is added yet");
 
@@ -910,7 +910,17 @@ fn a_refused_folder_is_worded_for_making_a_protocol() {
         .find(|n| n.id == meridian_egui::NotificationId::new(NEW_PROTOCOL_BANNER))
         .and_then(|n| n.body.clone())
         .unwrap_or_else(|| panic!("the refusal is said: {}", win.said()));
-    assert!(body.contains("Privacy & Security"), "{body}");
+    assert!(
+        body.contains(brightfield_shell::protocols_dir::how_to_allow(cfg!(
+            target_os = "macos"
+        ))),
+        "{body}"
+    );
+    assert_eq!(
+        body.contains("Privacy & Security"),
+        cfg!(target_os = "macos"),
+        "the privacy setting is named only where there is one: {body}"
+    );
     assert!(body.contains("choose New Protocol again"), "{body}");
     assert!(!body.contains("open the file again"), "{body}");
 }
@@ -1016,7 +1026,7 @@ fn new_protocol_over_a_draft_asks_worded_for_making() {
     );
     assert_eq!(
         question.answer_label(CloseAnswer::CloseWithoutSaving),
-        "Keep as a version and make"
+        "Save version and make"
     );
 }
 

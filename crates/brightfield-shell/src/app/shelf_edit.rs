@@ -19,14 +19,17 @@ use crate::design::Mode;
 use crate::pipeline::{Composed, LiveDashboard};
 use crate::shelf::{Binding, RowEdit, ShelfChannels};
 
-/// What a refused edit says on a plot that comes from a saved chart on a
-/// dashboard.
-pub const NAMED_CHARTS_REFUSAL: &str =
-    "This plot comes from a saved chart, so it takes no edits here; open the chart to change it.";
+/// The headline over an edit to a chart a dashboard shows from a saved chart
+/// file.
+pub const NAMED_CHARTS_REFUSAL: &str = "Cannot change a saved chart here";
 
-/// The headline over a column the shelf could not put on a channel, the chart
-/// left as it was kept.
-const SHELF_REFUSED: &str = "The column could not be put on the chart";
+/// The line under [`NAMED_CHARTS_REFUSAL`]: why, and where the change is made.
+const NAMED_CHARTS_NEXT: &str =
+    "This chart comes from a saved chart file. Open that chart to change it.";
+
+/// The headline over a column or a mark the shelf could not put on the chart,
+/// the chart left as it was kept.
+const SHELF_REFUSED: &str = "Could not update the chart";
 
 /// What loading a page hands back: its live session and its composition.
 type LoadedPage = Result<(LiveDashboard, Composed), String>;
@@ -202,7 +205,7 @@ impl ShelfWorker {
                 // load is not left waiting on a thread that has gone.
                 let page =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_page(load)))
-                        .unwrap_or_else(|_| Err("loading the chart's page failed".to_string()));
+                        .unwrap_or_else(|_| Err("Could not load chart data".to_string()));
                 // A request replaced since has dropped its receiver.
                 let _ = send.send(page);
                 continue;
@@ -502,7 +505,7 @@ impl ChartDoc {
         let Some(key) = plot_scale_key(axis) else {
             return false;
         };
-        self.set_plot_attribute(plot, key, kind.wire_name(), "the scale switch was refused")
+        self.set_plot_attribute(plot, key, kind.wire_name(), "Cannot change the scale here")
     }
 
     /// **Toggle one plot's `stackOffset` (`count · share`) in memory and
@@ -539,7 +542,7 @@ impl ChartDoc {
             Ok(None) => false,
             Err(e) => {
                 self.interaction_fault =
-                    Some(ChartFault::engine("the normalise control was refused", e));
+                    Some(ChartFault::engine("Cannot toggle normalise here", e));
                 false
             }
         }
@@ -575,7 +578,7 @@ impl ChartDoc {
     /// behind it, an edit [`brightfield_spec::edit::apply`] refused, and a
     /// reload or a present the engine refused.
     pub fn set_plot_regions(&mut self, plot: usize, on: bool) -> bool {
-        let refused = "the regions switch was refused";
+        let refused = "Cannot toggle regions here";
         if on {
             let edit = |plot| ChartEdit::RemovePlotAttribute {
                 plot,
@@ -603,7 +606,7 @@ impl ChartDoc {
         {
             return false;
         }
-        self.interaction_fault = Some(ChartFault::new(NAMED_CHARTS_REFUSAL, String::new()));
+        self.interaction_fault = Some(ChartFault::new(NAMED_CHARTS_REFUSAL, NAMED_CHARTS_NEXT));
         true
     }
 
@@ -624,7 +627,7 @@ impl ChartDoc {
         if !is_named {
             return false;
         }
-        self.interaction_fault = Some(ChartFault::new(NAMED_CHARTS_REFUSAL, String::new()));
+        self.interaction_fault = Some(ChartFault::new(NAMED_CHARTS_REFUSAL, NAMED_CHARTS_NEXT));
         true
     }
 
@@ -763,7 +766,7 @@ impl ChartDoc {
         // the one it was kept over.
         self.settle_shelf_keep();
         let Some(live) = self.live.as_ref() else {
-            return Err("no live session is behind this chart".to_string());
+            return Err("This chart has no live data connection.".to_string());
         };
         let viewport = live.viewport();
         let mode = live.mode();
@@ -1202,7 +1205,7 @@ impl ChartDoc {
             Ok(page) => page,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err("the chart's page stopped loading before it finished".to_string())
+                Err("The chart's data stopped loading before it finished.".to_string())
             }
         };
         self.land_shelf_load(page);
@@ -1232,7 +1235,7 @@ impl ChartDoc {
             return;
         };
         let page = load.answer.recv().unwrap_or_else(|_| {
-            Err("the chart's page stopped loading before it finished".to_string())
+            Err("The chart's data stopped loading before it finished.".to_string())
         });
         self.land_shelf_load(page);
     }
@@ -1368,14 +1371,14 @@ impl ChartDoc {
         self.drop_shelf_preview();
         self.return_to_now();
         let Some(handle) = self.composed.plots.get(plot) else {
-            return Err("no plot is on the canvas to add a layer to".to_string());
+            return Err("There is no chart to add a layer to.".to_string());
         };
         let path = ComponentPath(handle.path.clone());
         if self.refuse_edit_on_named_chart_path(&path.0) {
-            return Err(NAMED_CHARTS_REFUSAL.to_string());
+            return Err(NAMED_CHARTS_NEXT.to_string());
         }
         let Some(live) = self.live.as_ref() else {
-            return Err("no live session is behind this chart".to_string());
+            return Err("This chart has no live data connection.".to_string());
         };
         let before = live.spec().clone();
         let before_named_chart_paths = live.named_chart_paths().to_vec();

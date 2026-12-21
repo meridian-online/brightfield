@@ -550,7 +550,7 @@ impl PickerDelegate for CommandPalette {
         // A row missing an input is drawn greyed, with its sentence in place of
         // its help; a reserved row still reads by its detail.
         row = match (c.reserved_reason, &c.missing) {
-            (Some(reason), _) => row.detail(format!("{detail} — {}", reason.reason())),
+            (Some(reason), _) => row.detail(format!("{detail}. {}.", reason.reason())),
             (None, Some(sentence)) => row.detail(detail).unavailable(sentence.as_str()),
             (None, None) => row.detail(detail),
         };
@@ -587,8 +587,8 @@ impl PickerDelegate for CommandPalette {
                 .reserved_reason
                 .map_or("reserved", brightfield_keys::ReservedReason::reason);
             self.hint = Some(PickerHint::Error(format!(
-                "{} is not available yet — {reason}",
-                c.longname
+                "{} is not available yet. {reason}.",
+                c.title.as_deref().unwrap_or(c.longname)
             )));
             return PickerOutcome::KeepOpen;
         }
@@ -693,7 +693,7 @@ impl PickerDelegate for HelpSheet {
         let line = &self.lines[self.matches[index]];
         let mut row = PickerRow::new(line.row.longname);
         row = match line.row.reserved_reason {
-            Some(reason) => row.detail(format!("{} — {}", line.row.help, reason.reason())),
+            Some(reason) => row.detail(format!("{}. {}.", line.row.help, reason.reason())),
             None => row.detail(line.row.help),
         };
         if let Some(key) = line.row.keys.first() {
@@ -1100,8 +1100,8 @@ impl PickerDelegate for ArgPrompt {
 // CloseQuestion
 // ---------------------------------------------------------------------------
 
-/// What a person answered when the window asked whether to close over a chart
-/// edit that is not saved.
+/// What a person answered when the window asked whether to close over an unsaved
+/// chart edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseAnswer {
     /// Write the chart as the Save verb does, then close.
@@ -1253,38 +1253,27 @@ impl CloseQuestion {
     }
 
     /// The label of the answer `which`: [`CLOSE_ANSWERS`]' before leaving, and before a rename or
-    /// a move the words of what it does there. Not saving still keeps the edits as a version, and
-    /// then renames or moves.
+    /// a move the words of what it does there. The second answer writes no file: it keeps the
+    /// edits as a version, and then renames or moves.
     #[must_use]
     pub fn answer_label(&self, which: CloseAnswer) -> &'static str {
         match (self.before, which) {
             (AskedBefore::Renaming, CloseAnswer::SaveAndClose) => "Save and rename",
-            (AskedBefore::Renaming, CloseAnswer::CloseWithoutSaving) => {
-                "Keep as a version and rename"
-            }
+            (AskedBefore::Renaming, CloseAnswer::CloseWithoutSaving) => "Save version and rename",
             (AskedBefore::Moving, CloseAnswer::SaveAndClose) => "Save and move",
-            (AskedBefore::Moving, CloseAnswer::CloseWithoutSaving) => "Keep as a version and move",
+            (AskedBefore::Moving, CloseAnswer::CloseWithoutSaving) => "Save version and move",
             (AskedBefore::AddingSource, CloseAnswer::SaveAndClose) => "Save and add",
-            (AskedBefore::AddingSource, CloseAnswer::CloseWithoutSaving) => {
-                "Keep as a version and add"
-            }
+            (AskedBefore::AddingSource, CloseAnswer::CloseWithoutSaving) => "Save version and add",
             (AskedBefore::Making, CloseAnswer::SaveAndClose) => "Save and make",
-            (AskedBefore::Making, CloseAnswer::CloseWithoutSaving) => "Keep as a version and make",
+            (AskedBefore::Making, CloseAnswer::CloseWithoutSaving) => "Save version and make",
             (AskedBefore::MovingToNewFolder, CloseAnswer::SaveAndClose) => "Save and move",
             (AskedBefore::MovingToNewFolder, CloseAnswer::CloseWithoutSaving) => {
-                "Keep as a version and move"
-            }
-            (AskedBefore::MovingToNewFolder, CloseAnswer::KeepEditing) => {
-                "Keep editing, and leave it"
+                "Save version and move"
             }
             (AskedBefore::Reloading, CloseAnswer::SaveAndClose) => "Save and reload",
-            (AskedBefore::Reloading, CloseAnswer::CloseWithoutSaving) => {
-                "Keep as a version and reload"
-            }
+            (AskedBefore::Reloading, CloseAnswer::CloseWithoutSaving) => "Save version and reload",
             (AskedBefore::MovingNode, CloseAnswer::SaveAndClose) => "Save and leave",
-            (AskedBefore::MovingNode, CloseAnswer::CloseWithoutSaving) => {
-                "Keep as a version and leave"
-            }
+            (AskedBefore::MovingNode, CloseAnswer::CloseWithoutSaving) => "Save version and leave",
             _ => CLOSE_ANSWERS
                 .iter()
                 .find(|(answer, _, _)| *answer == which)
@@ -1298,34 +1287,24 @@ impl CloseQuestion {
         self.edits.len().saturating_sub(self.chart_edits)
     }
 
-    /// The line under the title: what holds the edits that are not saved, and how many of each
+    /// The line under the title: what holds the unsaved edits, and how many of each
     /// kind. A chart's edits are counted against its file and a Protocol's against the Protocol,
     /// so a SQL step edited is never called a chart edit.
     #[must_use]
     pub fn headline(&self) -> String {
         let count = |n: usize, kind: &str| {
             if n == 1 {
-                format!("1 {kind} edit")
+                format!("1 unsaved {kind} edit")
             } else {
-                format!("{n} {kind} edits")
+                format!("{n} unsaved {kind} edits")
             }
         };
         match (self.chart_edits, self.protocol_edits()) {
-            (0, 0) => format!("{} holds a chart edit that is not saved.", self.file),
-            (charts, 0) => format!(
-                "{} has {} that {} not saved.",
-                self.file,
-                count(charts, "chart"),
-                if charts == 1 { "is" } else { "are" }
-            ),
-            (0, steps) => format!(
-                "{} has {} that {} not saved.",
-                self.protocol,
-                count(steps, "Protocol"),
-                if steps == 1 { "is" } else { "are" }
-            ),
+            (0, 0) => format!("{} has unsaved chart changes.", self.file),
+            (charts, 0) => format!("{} has {}.", self.file, count(charts, "chart")),
+            (0, steps) => format!("{} has {}.", self.protocol, count(steps, "Protocol")),
             (charts, steps) => format!(
-                "{} has {}, and {} in {}, that are not saved.",
+                "{} has {}, and {} in {}.",
                 self.protocol,
                 count(steps, "Protocol"),
                 count(charts, "chart"),
@@ -1360,8 +1339,9 @@ impl CloseQuestion {
     pub fn keeps(&self) -> String {
         match &self.not_kept {
             Some(why) => format!(
-                "The chart could not be kept as a version: {why}. \
-                 Close without saving again to close with nothing kept."
+                "The chart could not be kept as a version. {} Close without saving again to \
+                 close with nothing kept.",
+                crate::app::ended_as_a_sentence(why)
             ),
             None if self.edits.len() > 1 => {
                 "Closing without saving keeps these as a version you can step back to.".to_string()
@@ -1507,7 +1487,7 @@ mod tests {
         assert_eq!(charts.title(), CLOSE_QUESTION_TITLE);
         assert_eq!(
             charts.headline(),
-            "panels/sales.yaml has 1 chart edit that is not saved."
+            "panels/sales.yaml has 1 unsaved chart edit."
         );
         let both = question(
             &[
@@ -1520,8 +1500,60 @@ mod tests {
         assert_eq!(both.title(), CLOSE_BOTH_QUESTION_TITLE);
         assert_eq!(
             both.headline(),
-            "sales has 1 Protocol edit, and 2 chart edits in panels/sales.yaml, that are not saved."
+            "sales has 1 unsaved Protocol edit, and 2 unsaved chart edits in panels/sales.yaml."
         );
+    }
+
+    /// The card prints the reason a chart was not kept as a sentence of its own, whether or not
+    /// the reason came with a full stop.
+    #[test]
+    fn the_close_question_says_why_nothing_was_kept_as_its_own_sentence() {
+        let mut asked = question(&["Map \u{b7} x axis: a \u{2192} b"], 1);
+        asked.not_kept = Some(crate::app::NO_STORE.to_string());
+        let said = asked.keeps();
+        assert!(!said.contains(".."), "{said}");
+        assert_eq!(
+            said,
+            format!(
+                "The chart could not be kept as a version. {} Close without saving again to \
+                 close with nothing kept.",
+                crate::app::NO_STORE
+            )
+        );
+        asked.not_kept = Some("the store is read-only".to_string());
+        assert_eq!(
+            asked.keeps(),
+            "The chart could not be kept as a version. The store is read-only. Close without \
+             saving again to close with nothing kept."
+        );
+        assert_eq!(
+            crate::app::ended_as_a_sentence("sales.yaml: permission denied"),
+            "sales.yaml: permission denied."
+        );
+        let no_text = crate::app::ChartSaveError::NoText.to_string();
+        assert!(
+            no_text.ends_with('.') && !no_text.ends_with(".."),
+            "{no_text}"
+        );
+        assert!(crate::app::NO_STORE.ends_with('.'));
+    }
+
+    /// A chart with no counted edit is said to have unsaved changes, and the answers before a
+    /// rename say what each does.
+    #[test]
+    fn the_close_question_words_an_uncounted_edit_and_the_answers_before_a_rename() {
+        let mut asked = question(&[], 0);
+        assert_eq!(
+            asked.headline(),
+            "panels/sales.yaml has unsaved chart changes."
+        );
+        asked.before = super::AskedBefore::Renaming;
+        assert_eq!(
+            asked.answer_label(CloseAnswer::CloseWithoutSaving),
+            "Save version and rename"
+        );
+        asked.before = super::AskedBefore::MovingToNewFolder;
+        assert_eq!(asked.answer_label(CloseAnswer::KeepEditing), "Keep editing");
     }
 
     // -- is_statement -------------------------------------------------------
@@ -1727,7 +1759,7 @@ mod tests {
             row.detail
                 .as_deref()
                 .unwrap_or("")
-                .contains("workspace shell"),
+                .contains("Needs the workspace window, which is not built yet"),
             "the reserved flag names its bucket: {:?}",
             row.detail
         );
@@ -1805,7 +1837,7 @@ mod tests {
                 greyed
                     .missing
                     .as_deref()
-                    .is_some_and(|sentence| sentence.contains("needs a Protocol to ")),
+                    .is_some_and(|sentence| sentence.contains("needs a Protocol")),
                 "{verb} says {:?}",
                 greyed.missing
             );
@@ -1840,7 +1872,7 @@ mod tests {
         let i = (0..p.match_count())
             .find(|&i| p.candidate(i).unwrap().longname == "zoom-in")
             .expect("zoom-in is listed with its input missing");
-        let sentence = "Zoom in needs a chart on the canvas.";
+        let sentence = "Zoom in needs a chart. Open a chart first.";
         assert_eq!(p.row(i).unavailable.as_deref(), Some(sentence));
         assert!(
             p.row(i)

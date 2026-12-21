@@ -495,7 +495,7 @@ fn keep_editing_after_untrusting_refuses_a_run() {
     );
     assert!(!win.app.run_protocol(&ctx), "it does not run untrusted");
     assert!(
-        win.said().contains("not trusted"),
+        win.said().contains("Trust this Protocol before running it"),
         "the window says why: {}",
         win.said()
     );
@@ -1242,7 +1242,7 @@ fn a_sql_step_draft_is_asked_about_as_a_protocol_edit() {
     );
     assert_eq!(
         question.headline(),
-        format!("{name} has 1 Protocol edit that is not saved."),
+        format!("{name} has 1 unsaved Protocol edit."),
         "{:?}",
         question.edits
     );
@@ -1455,7 +1455,7 @@ fn save_on_the_question_over_a_buffer_changed_on_disk_stays() {
         win.app
             .notifications()
             .iter()
-            .any(|n| n.title == "The YAML editor's buffer was not saved"),
+            .any(|n| n.title == "Could not save editor changes"),
         "with a banner saying why: {}",
         win.said()
     );

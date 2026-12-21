@@ -1327,10 +1327,7 @@ pub fn spine_thin_ui(
                 let state_word = meridian_design::marks::word(mark);
                 let focused = focused_row == Some(idx);
                 let (resp, kind, shown, tooltip) = if row.marker == SpineMarker::Unrecorded {
-                    let tip = format!(
-                        "Pending: {} \u{b7} Press \u{2318}S to save step",
-                        row.shown()
-                    );
+                    let tip = crate::spine::pending_tooltip(row.shown(), true);
                     let resp = draw_thin_pending_cell(ui, last_rect, focused, true, mode)
                         .on_hover_text(tip.clone());
                     (resp, ThinMarkKind::Pending, row.shown().to_string(), tip)
@@ -1723,12 +1720,14 @@ fn draw_graph_pending_strip(
         egui::pos2(mark_x + r + spacing::SPACE_3, rect.top()),
         egui::pos2(rect.right() - b.pad_x, rect.bottom()),
     );
+    // The key the registry binds to Save, as this host draws it.
+    let save_key = crate::inspector::command_key("save-protocol").unwrap_or_default();
     let _ = text_ink::row_ends(
         painter,
         content,
         &text_ink::TwoEndedRow {
             leading: &pending.summary,
-            trailing: "\u{2318}S",
+            trailing: &save_key,
             font: ui_font(),
             gap: spacing::SPACE_2,
             leading_ink: chrome::colour(sem.text.secondary),

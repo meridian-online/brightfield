@@ -173,7 +173,7 @@ fn rename_chart_is_greyed_over_the_tables_own_dashboard() {
     };
     assert_eq!(
         sentence,
-        "Rename chart needs a new or saved chart on the canvas."
+        "Rename chart needs a new or saved chart. Open one first."
     );
     let toasts = win.app.toasts().len();
     win.press("shift-f2");
@@ -632,7 +632,7 @@ fn a_history_move_failure_still_renames_the_chart_and_warns() {
     assert!(
         win.drawn
             .iter()
-            .any(|(_, t)| t.contains("version history could not be moved")),
+            .any(|(_, t)| t.contains("could not move its version history")),
         "expected warning toast text about version history: {}",
         win.said()
     );

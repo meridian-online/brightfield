@@ -18,8 +18,7 @@
 
 use std::fmt;
 
-use brightfield_spec::parse::COLOURS_REPEAT_MARK;
-use brightfield_spec::{ImplStatus, ParseWarning, Spec};
+use brightfield_spec::{ParseWarning, Spec};
 
 use crate::support::{preflight, SupportReport};
 
@@ -40,8 +39,8 @@ impl CheckRule {
     #[must_use]
     pub const fn heading(self) -> &'static str {
         match self {
-            Self::ZeroBaseline => "Bars on an axis with no zero",
-            Self::RedGreenPalette => "Colours a red-green colour-blind reader cannot tell apart",
+            Self::ZeroBaseline => "Value axis without zero",
+            Self::RedGreenPalette => "Hard to tell apart with red-green colour blindness",
         }
     }
 
@@ -81,6 +80,80 @@ impl DiagnosticSeverity {
     }
 }
 
+/// What kind of thing an advisory says, which decides the heading its banner
+/// may truthfully carry. Set from the warning's variant, so rewording a
+/// warning's sentence cannot change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AdvisoryKind {
+    /// A key that was ignored or fell back to its default, with nothing else
+    /// about the drawing changed.
+    UnusedSetting,
+    /// A layer, mark, control or interaction that was not drawn, was drawn
+    /// differently, or does not work.
+    DrawingNote,
+    /// A categorical colour scale with more categories than the palette has
+    /// colours: the note a tile draws above its chart and a report captions.
+    ColoursRepeat,
+}
+
+impl AdvisoryKind {
+    /// The kind of `warning`. One arm per variant and no wildcard, so a new
+    /// warning chooses its kind before it compiles.
+    #[must_use]
+    pub fn of(warning: &ParseWarning) -> Self {
+        match warning {
+            ParseWarning::ColoursRepeat { .. } => Self::ColoursRepeat,
+            // A key that was ignored, or whose default was drawn in its place.
+            ParseWarning::UnknownOption { .. }
+            | ParseWarning::DeadParam { .. }
+            | ParseWarning::NonNumericInset { .. }
+            | ParseWarning::NonStringLabel { .. }
+            | ParseWarning::InvalidTickCount { .. }
+            | ParseWarning::InvalidGridSwitch { .. }
+            | ParseWarning::InvalidAxisEndSwitch { .. }
+            | ParseWarning::InvalidAxisReverseSwitch { .. }
+            | ParseWarning::InvalidRegionsSwitch { .. }
+            | ParseWarning::RegionsOnPlotDefaults { .. }
+            | ParseWarning::UnreadAxisAttribute { .. }
+            | ParseWarning::InvalidTickFormat { .. }
+            | ParseWarning::UnreadDateDirective { .. }
+            | ParseWarning::TickFormatOnWrongAxis { .. }
+            | ParseWarning::AxisAttributeOnWrongAxis { .. }
+            | ParseWarning::UnreadAxisEnds { .. }
+            | ParseWarning::AxisEndsOnFixedAxis { .. }
+            | ParseWarning::AxisEndsThroughZeroOnLog { .. }
+            | ParseWarning::AxisAttributeUnderProjection { .. }
+            | ParseWarning::UnreadColourKey { .. }
+            | ParseWarning::UndrawnScale { .. }
+            | ParseWarning::UnknownProjection { .. }
+            | ParseWarning::AspectRatioWithProjection { .. }
+            | ParseWarning::UnconsumedMarkOption { .. }
+            | ParseWarning::UnconsumedSort { .. } => Self::UnusedSetting,
+            // Something that was not drawn, was drawn differently, or does
+            // not work.
+            ParseWarning::Unimplemented { .. }
+            | ParseWarning::VersionMismatch { .. }
+            | ParseWarning::ParamTypeMismatch { .. }
+            | ParseWarning::InteractorBindingMissing { .. }
+            | ParseWarning::InteractorBindingNonSelection { .. }
+            | ParseWarning::LegendBindingMissing { .. }
+            | ParseWarning::LegendBindingNonSelection { .. }
+            | ParseWarning::LegendBindingNonCrossfilter { .. }
+            | ParseWarning::UnknownAggregate { .. }
+            | ParseWarning::HighlightBindingMissing { .. }
+            | ParseWarning::HighlightBindingNonSelection { .. }
+            | ParseWarning::HighlightOnAggregate { .. }
+            | ParseWarning::HighlightOnNonAdditiveAggregate { .. }
+            | ParseWarning::MarkCannotProject { .. }
+            | ParseWarning::IntervalBrushUnderCurvedProjection { .. }
+            | ParseWarning::IntervalSliderIncomplete { .. }
+            | ParseWarning::UnconsumedChannelTransform { .. }
+            | ParseWarning::ColourNameShadowsColumn { .. }
+            | ParseWarning::MarkDrewNothing { .. } => Self::DrawingNote,
+        }
+    }
+}
+
 /// One thing a load has to tell the user, already worded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -96,6 +169,9 @@ pub struct Diagnostic {
     pub surface: &'static str,
     /// The sentence to show.
     pub message: String,
+    /// What kind of advisory this is. `None` for a blocking diagnostic and for
+    /// a chart-quality check, which have banners of their own.
+    pub advisory_kind: Option<AdvisoryKind>,
 }
 
 impl Diagnostic {
@@ -112,17 +188,29 @@ impl Diagnostic {
             wire_name: wire_name.into(),
             surface,
             message: message.into(),
+            advisory_kind: None,
+        }
+    }
+
+    /// The advisory that words `warning`, with its kind set from the variant.
+    fn advisory(warning: &ParseWarning) -> Self {
+        Self {
+            severity: DiagnosticSeverity::Advisory,
+            wire_name: warning_wire_name(warning),
+            surface: warning_surface(warning),
+            message: warning.to_string(),
+            advisory_kind: Some(AdvisoryKind::of(warning)),
         }
     }
 }
 
 impl fmt::Display for Diagnostic {
+    /// The sentence alone. It names what it is about in its own words, so
+    /// the surface and the wire name stay fields a caller can group by and are
+    /// not printed before it
+    /// (`diagnostic_display_prints_plain_message_without_wire_prefix`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.wire_name.is_empty() {
-            write!(f, "{}: {}", self.surface, self.message)
-        } else {
-            write!(f, "{} `{}`: {}", self.surface, self.wire_name, self.message)
-        }
+        f.write_str(&self.message)
     }
 }
 
@@ -169,12 +257,8 @@ impl LoadDiagnostics {
                 severity: DiagnosticSeverity::Blocking,
                 wire_name: entry.identity.wire_name().to_string(),
                 surface: entry.surface.as_str(),
-                message: format!(
-                    "brightfield cannot render `{}` — it is {} in this build, so this part of \
-                     the spec draws nothing",
-                    entry.identity.wire_name(),
-                    ImplStatus::Unimplemented,
-                ),
+                message: blocking_sentence(entry.identity.wire_name()),
+                advisory_kind: None,
             });
         }
 
@@ -198,12 +282,7 @@ impl LoadDiagnostics {
                     continue;
                 }
             }
-            diagnostics.push(Diagnostic {
-                severity: DiagnosticSeverity::Advisory,
-                wire_name: warning_wire_name(warning),
-                surface: warning_surface(warning),
-                message: warning.to_string(),
-            });
+            diagnostics.push(Diagnostic::advisory(warning));
         }
 
         Self {
@@ -229,15 +308,7 @@ impl LoadDiagnostics {
         warnings: &[ParseWarning],
         checks: Vec<Diagnostic>,
     ) -> Self {
-        let mut diagnostics: Vec<Diagnostic> = warnings
-            .iter()
-            .map(|warning| Diagnostic {
-                severity: DiagnosticSeverity::Advisory,
-                wire_name: warning_wire_name(warning),
-                surface: warning_surface(warning),
-                message: warning.to_string(),
-            })
-            .collect();
+        let mut diagnostics: Vec<Diagnostic> = warnings.iter().map(Diagnostic::advisory).collect();
         for check in checks {
             if !diagnostics.contains(&check) {
                 diagnostics.push(check);
@@ -339,13 +410,28 @@ impl LoadDiagnostics {
 
     /// The sentence saying a plot's colours repeat, when a plot's categorical
     /// colour scale has more categories than the palette has colours: the one a
-    /// panel tile draws above its chart and a headless export prints.
+    /// panel tile draws above its chart and a headless export prints. Found by
+    /// the advisory's kind and not by its words.
     #[must_use]
     pub fn colours_repeat(&self) -> Option<&str> {
-        self.advisory()
-            .into_iter()
+        self.diagnostics
+            .iter()
+            .find(|d| d.advisory_kind == Some(AdvisoryKind::ColoursRepeat))
             .map(|d| d.message.as_str())
-            .find(|m| m.contains(COLOURS_REPEAT_MARK))
+    }
+
+    /// Whether any advisory says something was not drawn, was drawn
+    /// differently or does not work, repeated colours among them. A banner
+    /// over these advisories may say its settings "were not used" only when
+    /// this is `false`.
+    #[must_use]
+    pub fn has_drawing_notes(&self) -> bool {
+        self.diagnostics.iter().any(|d| {
+            matches!(
+                d.advisory_kind,
+                Some(AdvisoryKind::DrawingNote | AdvisoryKind::ColoursRepeat)
+            )
+        })
     }
 
     /// What a Protocol panel says about itself: each blocking or advisory
@@ -372,6 +458,21 @@ impl LoadDiagnostics {
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         self.diagnostics.iter().map(ToString::to_string).collect()
+    }
+}
+
+/// What a blocking diagnostic says about the feature written as `wire_name`:
+/// the feature by its plain name where it has one, with the word the author
+/// wrote beside it.
+fn blocking_sentence(wire_name: &str) -> String {
+    match crate::identity::plain_feature_name(wire_name) {
+        Some(plain) => format!(
+            "Brightfield cannot show the {plain} (`{wire_name}`) yet, so that part of the chart \
+             is not shown."
+        ),
+        None => format!(
+            "Brightfield cannot show `{wire_name}` yet, so that part of the chart is not shown."
+        ),
     }
 }
 
@@ -848,10 +949,137 @@ mod tests {
         assert_eq!(advisory.len(), 1, "{:?}", found.lines());
         assert_eq!(
             advisory[0].message,
-            "9 series share 8 colours, so the last 2 are drawn as one \"Other\"; highlight the \
-             series that matter or split the chart"
+            "9 series share 8 colours, so the last 2 are grouped as \"Other\". Highlight the \
+             series you care about or split the chart."
         );
         assert_eq!(found.colours_repeat(), Some(advisory[0].message.as_str()));
+    }
+
+    /// A diagnostic prints its sentence and nothing before it, and still
+    /// holds the surface and the wire name for a caller that groups by them.
+    #[test]
+    fn diagnostic_display_prints_plain_message_without_wire_prefix() {
+        let d = diagnose(
+            "data:\n  t: { file: t.parquet }\nplot:\n  - mark: dot\n    data: { from: t }\n    \
+             x: a\n    y: b\nxTicks: -3\n",
+        );
+        let advisory = d.advisory();
+        let hit = advisory
+            .iter()
+            .find(|diag| diag.wire_name == "xTicks")
+            .expect("the bad tick count is an advisory");
+        assert_eq!(hit.surface, "plot");
+        assert_eq!(hit.to_string(), hit.message);
+        assert!(hit.message.starts_with("The horizontal axis tick count"));
+        assert!(!hit.to_string().starts_with("plot"), "{hit}");
+
+        let blocked = diagnose("plot:\n  - mark: voronoi\n    data: { from: t }\n");
+        let blocking = blocked.blocking();
+        assert_eq!(blocking[0].wire_name, "voronoi");
+        assert_eq!(
+            blocking[0].to_string(),
+            "Brightfield cannot show the Voronoi diagram (`voronoi`) yet, so that part of the \
+             chart is not shown."
+        );
+        assert_eq!(blocking[0].advisory_kind, None);
+    }
+
+    /// An unused setting beside repeated colours is not a load of unused
+    /// settings only, and the repeat note is found by its kind: no sentence
+    /// here is searched for its words.
+    #[test]
+    fn mixed_unused_setting_and_colours_repeat_marks_drawing_notes_and_finds_repeat_by_type() {
+        let unused = ParseWarning::InvalidTickCount {
+            attribute: "xTicks".to_string(),
+        };
+        let repeat = ParseWarning::ColoursRepeat {
+            categories: 9,
+            palette: 8,
+        };
+        let only_unused = LoadDiagnostics::from_composition(std::slice::from_ref(&unused));
+        assert!(!only_unused.has_drawing_notes());
+        assert_eq!(only_unused.colours_repeat(), None);
+        assert_eq!(
+            only_unused.advisory()[0].advisory_kind,
+            Some(AdvisoryKind::UnusedSetting)
+        );
+
+        let found = LoadDiagnostics::from_composition(&[unused, repeat.clone()]);
+        assert!(found.has_drawing_notes());
+        assert_eq!(
+            found.advisory()[1].advisory_kind,
+            Some(AdvisoryKind::ColoursRepeat)
+        );
+        assert_eq!(found.colours_repeat(), Some(repeat.to_string().as_str()));
+
+        // A sentence that only reads like the repeat note is not one.
+        let lookalike = Diagnostic {
+            severity: DiagnosticSeverity::Advisory,
+            wire_name: String::new(),
+            surface: "plot",
+            message: repeat.to_string(),
+            advisory_kind: Some(AdvisoryKind::UnusedSetting),
+        };
+        let worded = LoadDiagnostics {
+            diagnostics: vec![lookalike],
+            ..LoadDiagnostics::default()
+        };
+        assert_eq!(worded.colours_repeat(), None);
+    }
+
+    /// A layer that drew nothing, a control that was not shown and an
+    /// interaction that does not work are notes, never unused settings; a
+    /// check is neither.
+    #[test]
+    fn a_warning_that_something_did_not_draw_or_work_is_a_drawing_note() {
+        let notes = [
+            ParseWarning::MarkDrewNothing {
+                mark: "barY".to_string(),
+                reason: "its one row had no values it could draw".to_string(),
+            },
+            ParseWarning::UnconsumedChannelTransform {
+                channel: "x".to_string(),
+                transform: "bin".to_string(),
+            },
+            ParseWarning::MarkCannotProject {
+                mark: "barY".to_string(),
+                projection: "mercator".to_string(),
+            },
+            ParseWarning::LegendBindingMissing {
+                name: "sel".to_string(),
+            },
+        ];
+        for warning in notes {
+            assert_eq!(
+                AdvisoryKind::of(&warning),
+                AdvisoryKind::DrawingNote,
+                "{warning}"
+            );
+            assert!(
+                LoadDiagnostics::from_composition(std::slice::from_ref(&warning))
+                    .has_drawing_notes()
+            );
+        }
+        let unused = [
+            ParseWarning::DeadParam {
+                name: "p".to_string(),
+            },
+            ParseWarning::UnconsumedMarkOption {
+                mark: "dot".to_string(),
+                key: "tip".to_string(),
+            },
+        ];
+        for warning in unused {
+            assert_eq!(
+                AdvisoryKind::of(&warning),
+                AdvisoryKind::UnusedSetting,
+                "{warning}"
+            );
+        }
+        let check = Diagnostic::check(CheckRule::ZeroBaseline, "plot", "yScale", "A check line.");
+        assert!(
+            !LoadDiagnostics::from_composition_with_checks(&[], vec![check]).has_drawing_notes()
+        );
     }
 
     #[test]
@@ -859,7 +1087,7 @@ mod tests {
         let crossed = ParseWarning::UndrawnScale {
             attribute: "xScale".to_string(),
             value: "pow".to_string(),
-            plot: "plot 1".to_string(),
+            plot: Some("plot 1".to_string()),
             banded: false,
         };
         let found = LoadDiagnostics::from_composition(&[crossed]);
@@ -885,10 +1113,10 @@ mod tests {
         assert_eq!(advisory[0].wire_name, "yTickFormat");
         assert_eq!(advisory[0].surface, "plot");
         assert!(
-            advisory[0].message.contains("`%b`")
+            advisory[0].message.contains("(`yTickFormat: %b`)")
                 && advisory[0]
                     .message
-                    .contains("a date format on a number axis"),
+                    .contains("is a date format on a number axis"),
             "{}",
             advisory[0].message
         );
@@ -919,12 +1147,12 @@ mod tests {
     fn dfconf_an_inert_axis_instruction_from_a_composition_is_an_advisory_on_the_plot() {
         let on_a_log_axis = ParseWarning::AxisAttributeOnWrongAxis {
             attribute: "yNice".to_string(),
-            plot: "root (`sales`)".to_string(),
+            plot: Some("sales".to_string()),
             axis: "log".to_string(),
         };
         let under_a_projection = ParseWarning::AxisAttributeUnderProjection {
             attribute: "xReverse".to_string(),
-            plot: "root/vconcat[1]".to_string(),
+            plot: Some("Chart 2".to_string()),
         };
         let found = LoadDiagnostics::from_composition(&[on_a_log_axis, under_a_projection]);
         assert!(found.blocking().is_empty());
@@ -936,16 +1164,16 @@ mod tests {
             assert_eq!(diag.surface, "plot");
         }
         assert!(
-            advisory[0].message.contains("root (`sales`)")
-                && advisory[0].message.contains("`yNice`")
+            advisory[0].message.starts_with("sales: ")
+                && advisory[0].message.contains("(`yNice`)")
                 && advisory[0].message.contains("a log axis"),
             "{}",
             advisory[0].message
         );
         assert!(
-            advisory[1].message.contains("root/vconcat[1]")
-                && advisory[1].message.contains("`xReverse`")
-                && advisory[1].message.contains("a plot with a map projection"),
+            advisory[1].message.starts_with("Chart 2: ")
+                && advisory[1].message.contains("(`xReverse`)")
+                && advisory[1].message.contains("has no effect on a map"),
             "{}",
             advisory[1].message
         );
@@ -998,19 +1226,19 @@ mod tests {
             CheckRule::ZeroBaseline,
             "plot",
             "yScale",
-            "plot `root` uses a log scale on the value axis",
+            "This chart uses a log scale on its vertical axis.",
         );
         let palette = Diagnostic::check(
             CheckRule::RedGreenPalette,
             "plot",
             "colorRange",
-            "plot `root` has colours 1 (#d62728) and 2 (#2ca02c) too close under red-green vision",
+            "Colours 1 (#d62728) and 2 (#2ca02c) look too similar.",
         );
         let zero_b = Diagnostic::check(
             CheckRule::ZeroBaseline,
             "plot",
             "yDomain",
-            "plot `root/hconcat[1]` fixes the value axis to [10, 40], omitting zero",
+            "Chart 2 starts its vertical axis at 10 instead of 0.",
         );
 
         let found = LoadDiagnostics::from_composition_with_checks(
@@ -1029,7 +1257,12 @@ mod tests {
         assert_eq!(found.checks_for(CheckRule::RedGreenPalette).len(), 1);
         assert_eq!(
             found.checks_for(CheckRule::ZeroBaseline)[0].to_string(),
-            "plot `yScale`: plot `root` uses a log scale on the value axis"
+            "This chart uses a log scale on its vertical axis."
+        );
+        assert_eq!(CheckRule::ZeroBaseline.heading(), "Value axis without zero");
+        assert_eq!(
+            CheckRule::RedGreenPalette.heading(),
+            "Hard to tell apart with red-green colour blindness"
         );
         assert_eq!(
             DiagnosticSeverity::Check(CheckRule::ZeroBaseline).label(),

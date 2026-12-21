@@ -886,7 +886,7 @@ fn a_refused_edit_blocks_a_reshape_until_discarded() {
     let refused = pane.perform_reshape("drop-join").expect("a reshape verb");
     assert!(
         matches!(&refused, Dispatched::Failed(e)
-            if e.starts_with("The file has an edit that doesn't read — fix or discard it first. Line 3:")),
+            if e.starts_with("The file has an edit that cannot be read. Fix or discard it first. Line 3:")),
         "{refused:?}"
     );
     assert_eq!(on_disk(&pane), disk, "nothing is written");
@@ -2064,7 +2064,7 @@ fn a_corrected_edit_whose_file_cannot_be_written_says_why_on_save() {
     };
     let said = pane.save_draft().expect_err("the write still fails");
     assert!(
-        !said.contains("doesn't read"),
+        !said.contains("cannot be read"),
         "the save says the write failed, not that the edit does not read: {said}"
     );
     let ctx = egui::Context::default();
@@ -2086,7 +2086,7 @@ fn saving_a_refused_edit_says_the_line_that_does_not_read() {
     let text = broken(&pane);
     type_and_pause(&mut pane, text);
     let said = pane.save_draft().expect_err("the edit does not read");
-    assert!(said.contains("doesn't read"), "{said}");
+    assert!(said.contains("cannot be read"), "{said}");
     assert!(said.contains("Line 3:"), "the line is named: {said}");
 }
 

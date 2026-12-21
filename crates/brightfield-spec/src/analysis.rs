@@ -1419,10 +1419,12 @@ fn bands_axis(plot: &crate::ast::PlotNode, axis: crate::layout::PlotAxis) -> boo
 #[must_use]
 pub fn check_undrawn_scales(spec: &Spec) -> Vec<ParseWarning> {
     use crate::layout::PlotAxis;
-    use crate::layout::{collect_plot_nodes, plot_label, plot_scale_key, read_plot_scales_in};
+    use crate::layout::{chart_label, collect_plot_nodes, plot_scale_key, read_plot_scales_in};
 
     let mut warnings = Vec::new();
-    for (path, plot) in collect_plot_nodes(spec) {
+    let plots = collect_plot_nodes(spec);
+    let total = plots.len();
+    for (index, (_, plot)) in plots.iter().enumerate() {
         let readings = read_plot_scales_in(plot, &spec.params);
         for axis in [PlotAxis::X, PlotAxis::Y] {
             let (Some(attribute), Some(value)) =
@@ -1437,7 +1439,7 @@ pub fn check_undrawn_scales(spec: &Spec) -> Vec<ParseWarning> {
             warnings.push(ParseWarning::UndrawnScale {
                 attribute: attribute.to_string(),
                 value: value.to_string(),
-                plot: plot_label(&path, plot),
+                plot: chart_label(index, total, plot),
                 banded,
             });
         }
@@ -1460,10 +1462,12 @@ pub fn check_undrawn_scales(spec: &Spec) -> Vec<ParseWarning> {
 /// many axes it landed on.
 #[must_use]
 pub fn check_unread_axis_ends(spec: &Spec) -> Vec<ParseWarning> {
-    use crate::layout::{collect_plot_nodes, plot_label, read_domains_in, DomainReading};
+    use crate::layout::{chart_label, collect_plot_nodes, read_domains_in, DomainReading};
 
     let mut warnings = Vec::new();
-    for (path, plot) in collect_plot_nodes(spec) {
+    let plots = collect_plot_nodes(spec);
+    let total = plots.len();
+    for (index, (_, plot)) in plots.iter().enumerate() {
         let readings = read_domains_in(plot, &spec.params);
         let mut named: Vec<(&str, &str)> = Vec::new();
         for reading in [&readings.x, &readings.y] {
@@ -1477,7 +1481,7 @@ pub fn check_unread_axis_ends(spec: &Spec) -> Vec<ParseWarning> {
             warnings.push(ParseWarning::UnreadAxisEnds {
                 attribute: (*key).to_string(),
                 value: value.clone(),
-                plot: plot_label(&path, plot),
+                plot: chart_label(index, total, plot),
             });
         }
     }

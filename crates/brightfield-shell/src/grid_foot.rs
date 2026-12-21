@@ -118,6 +118,13 @@ const EDITING_ORDER_FLOOR: f32 = 160.0;
 /// is actively being edited.
 const COMPACT_WHERE_FLOOR: f32 = 16.0;
 
+/// What the window says while the grid's filter is already kept as `step` and a sort waits beside
+/// it, so the filter takes no change until the sort is saved or cleared.
+#[must_use]
+pub fn where_held_said(step: &str) -> String {
+    format!("This filter is already saved as {step}. Save or clear the sort before changing it.")
+}
+
 /// One of the band's two fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FootField {
@@ -134,6 +141,15 @@ impl FootField {
         match self {
             Self::Where => "where",
             Self::OrderBy => "order by",
+        }
+    }
+
+    /// What a sentence calls what the field holds: a filter or a sort.
+    #[must_use]
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Where => "filter",
+            Self::OrderBy => "sort",
         }
     }
 
@@ -530,13 +546,9 @@ impl ChartDoc {
         if self.grid_preview().is_some() {
             return self.preview_said();
         }
-        self.grid_foot.said().or_else(|| {
-            self.grid_condition_held().map(|step| {
-                format!(
-                    "where is already recorded as {step}; record or empty order by to change it"
-                )
-            })
-        })
+        self.grid_foot
+            .said()
+            .or_else(|| self.grid_condition_held().map(where_held_said))
     }
 
     /// The view the grid reads this frame; see [`FootState::read_view`].
@@ -821,9 +833,7 @@ impl ChartDoc {
             }));
         }
         if let Some(step) = self.grid_condition_held() {
-            return Err(format!(
-                "where is already recorded as {step}; record or empty order by to change it"
-            ));
+            return Err(where_held_said(step));
         }
         let Some(brush_sql) = self.brush_filter_sql() else {
             if self.selection_active() {

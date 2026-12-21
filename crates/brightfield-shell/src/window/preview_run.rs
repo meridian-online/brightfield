@@ -254,7 +254,7 @@ fn spawn(
                 tempfile::Builder::new()
                     .prefix("brightfield-sample-")
                     .tempdir()
-                    .map_err(|e| format!("could not make a folder to sample in: {e}"))
+                    .map_err(|e| format!("Could not create a folder to sample in: {e}"))
                     .and_then(|scratch| {
                         let folder = sample_run(&dir, &runner, scratch.path(), &needs)?;
                         Ok(Landed {
@@ -281,7 +281,7 @@ fn spawn(
                 } else {
                     Err(format!(
                         "The preview run did not finish: {}",
-                        super::first_error_line(&finished.log)
+                        super::error_words(&finished.log)
                     ))
                 }
             };
@@ -292,7 +292,7 @@ fn spawn(
         // Send failure is impossible here: `err_outcome` is still held locally.
         let (err_tx, err_outcome) = mpsc::channel();
         let _ = err_tx.send(Err(Stopped::Failed(format!(
-            "could not start the preview worker: {e}"
+            "Could not start the preview: {e}"
         ))));
         ctx.request_repaint();
         return err_outcome;

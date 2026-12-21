@@ -53,13 +53,13 @@ pub const RANGE_ROW: &str = "range";
 const RANGE_SAYS: &str = "The two numbers the axis runs between, which auto leaves to the rows.";
 
 /// Why the range row does not apply to an axis of names.
-const RANGE_NAMES: &str = "an axis of names has no ends to set";
+const RANGE_NAMES: &str = "An axis of names has no range to set";
 
 /// Why the range row does not apply to an axis of dates, whose reader is not cut.
-const RANGE_DATES: &str = "a range on a date axis is not read yet";
+const RANGE_DATES: &str = "Custom ranges on date axes are not supported yet";
 
 /// What the refusal of a range through zero on a log axis begins with.
-pub const LOG_CANNOT: &str = "a log axis cannot include zero or cross it";
+pub const LOG_CANNOT: &str = "A log axis cannot include zero or cross it";
 
 /// **The two ends of a range**, low first and finite by construction, so the
 /// equality the row model derives is total.
@@ -147,9 +147,9 @@ pub fn end_number(text: &str) -> Result<f64, String> {
         .ok()
         .filter(|n| n.is_finite())
         .ok_or_else(|| {
-            let takes = "a range takes numbers";
+            let takes = "Enter two numbers for the range";
             if typed.is_empty() {
-                return takes.to_string();
+                return format!("{takes}.");
             }
             let quoted: String = typed.chars().take(QUOTED_AT_MOST).collect();
             let more = if typed.chars().count() > QUOTED_AT_MOST {
@@ -157,13 +157,13 @@ pub fn end_number(text: &str) -> Result<f64, String> {
             } else {
                 ""
             };
-            format!("{takes}, and \"{quoted}{more}\" is not one")
+            format!("{takes}; \"{quoted}{more}\" is not a number.")
         })
 }
 
 /// The sentence for a low end a log axis cannot draw.
 pub(super) fn log_refusal(lo: f64) -> String {
-    format!("{LOG_CANNOT}, and {} is not above zero", end_text(lo))
+    format!("{LOG_CANNOT}, and {} is not above zero.", end_text(lo))
 }
 
 /// What only the range row knows: the ends the axis was drawn over, the ends the
@@ -191,8 +191,13 @@ impl RangeFacts {
     #[must_use]
     pub fn flag(&self) -> Option<String> {
         let set = self.set?;
-        (self.log && log_ends_refused(set.lo))
-            .then(|| format!("{LOG_CANNOT}, so {} is not drawn", ends_text(set)))
+        (self.log && log_ends_refused(set.lo)).then(|| {
+            format!(
+                "{LOG_CANNOT}, so the range {} to {} is not used",
+                end_text(set.lo),
+                end_text(set.hi)
+            )
+        })
     }
 
     /// The foot's opening sentence saying how many rows the picture does not
@@ -292,7 +297,7 @@ const DOMAIN_SAYS: &str = "The two values the colours run between. Auto fits \
     the rows drawn, so a sweep elsewhere re-fits them; fixed holds the first draw's.";
 
 /// Why the domain row does not apply to a colour of names.
-const DOMAIN_NAMES: &str = "a colour of names has no ends to set";
+const DOMAIN_NAMES: &str = "Colour by names has no ends to set";
 
 /// The values colour's scale row steps through, in the order `l` steps them.
 /// `steps` is Mosaic's `quantize`.
@@ -370,13 +375,13 @@ const PIVOT_SAYS: &str = "The value at the middle of a diverging scale. Auto is 
 const STEPS_SAYS: &str = "How many colours a stepped scale cuts the values into. Auto is 5.";
 
 /// Why the pivot row does not apply to a scale that is not diverging.
-const PIVOT_OFF: &str = "pivot applies to a diverging scale";
+const PIVOT_OFF: &str = "Pivot applies only to a diverging scale";
 
 /// Why the steps row does not apply to a scale that is not stepped.
-const STEPS_OFF: &str = "steps applies to a stepped scale";
+const STEPS_OFF: &str = "Steps applies only to a stepped scale";
 
 /// Why the scale row does not apply to a colour that paints names.
-const SCALE_NAMES: &str = "a colour of names has no scale to choose";
+const SCALE_NAMES: &str = "Colour by names has no scale to choose";
 
 /// What a switch row reads while the key is on.
 pub const ON: &str = "on";
@@ -405,7 +410,7 @@ const SCHEME_CUSTOM_SAYS: &str =
 
 /// The foot's sentence for colour's scheme row on a diverging scale.
 const SCHEME_DIVERGING_SAYS: &str =
-    "The colours a diverging scale runs through, which auto draws as brightfield's blue and red.";
+    "The colours a diverging scale runs through, which auto draws as Brightfield's blue and red.";
 
 /// The foot's sentence for colour's reverse row.
 const COLOUR_REVERSE_SAYS: &str =
@@ -413,28 +418,28 @@ const COLOUR_REVERSE_SAYS: &str =
 
 /// Why the scheme row does not apply to a colour that paints names.
 const SCHEME_NAMES: &str =
-    "a column of names takes the categorical set, which has no ramp to choose";
+    "A column of names gets one colour for each name, so there is no scheme to choose";
 
 /// Why the legend row does not apply to a plot with nothing on colour.
-const LEGEND_UNBOUND: &str = "nothing is on colour, so there is no legend to place";
+const LEGEND_UNBOUND: &str = "Nothing is on colour, so there is no legend to place";
 
 /// Why the scale row does not apply to a plot with nothing on colour.
-const SCALE_UNBOUND: &str = "nothing is on colour, so there is no scale to set";
+const SCALE_UNBOUND: &str = "Nothing is on colour, so there is no scale to set";
 
 /// Why the domain row does not apply to a plot with nothing on colour.
-const DOMAIN_UNBOUND: &str = "nothing is on colour, so there are no ends to set";
+const DOMAIN_UNBOUND: &str = "Nothing is on colour, so there are no ends to set";
 
 /// Why the scale row leaves a scale the file writes that the shelf does not
 /// offer, such as `log`, `quantile` or a `$param`. A word no renderer here
 /// draws, such as `symlog`, is left as written too, and the row warns by its
 /// [`SettingRow::drawn_instead`].
 const SCALE_THE_FILES: &str =
-    "the file writes this scale itself, and the shelf leaves it as written";
+    "The chart's file sets this scale, and the chart shelf leaves it as written";
 
 /// Why the domain row leaves a domain the file writes that the shelf does not
 /// offer, such as a `$param`.
 const DOMAIN_THE_FILES: &str =
-    "the file writes this domain itself, and the shelf leaves it as written";
+    "The chart's file sets this domain, and the chart shelf leaves it as written";
 
 /// The reasons of a row the shelf leaves as the file writes it: such a row is
 /// muted, and warns where the chart cannot draw the file's word
@@ -455,18 +460,18 @@ fn files_own_word(value: Option<&SpecValue>, offered: &[&str]) -> Option<String>
 }
 
 /// Why the pivot row does not apply to a plot with nothing on colour.
-const PIVOT_UNBOUND: &str = "nothing is on colour, so there is no pivot to set";
+const PIVOT_UNBOUND: &str = "Nothing is on colour, so there is no pivot to set";
 
 /// Why the steps row does not apply to a stepped scale over colours the file
 /// writes, which give one step each.
-const STEPS_OWN_COLOURS: &str = "the file's own colours set the count";
+const STEPS_OWN_COLOURS: &str = "The chart file's own colours set the number of steps";
 
 /// Why the steps row does not apply to a plot with nothing on colour.
-const STEPS_UNBOUND: &str = "nothing is on colour, so there are no steps to set";
+const STEPS_UNBOUND: &str = "Nothing is on colour, so there are no steps to set";
 
 /// Why colour's reverse row does not apply to a chart that draws no dot.
 const COLOUR_REVERSE_DOTS: &str =
-    "only a dot's colour runs the other way, and this chart draws none";
+    "Only a dot plot's colours can be reversed, and this chart draws none";
 
 /// The schemes colour's scheme row offers and steps through, in the order
 /// `SequentialScheme::ALL` visits them, less the diverging one, which is a
@@ -492,7 +497,16 @@ pub fn pivot_number(text: &str) -> Result<Number, String> {
         .parse::<f64>()
         .ok()
         .and_then(Number::new)
-        .ok_or_else(|| format!("a pivot is a number, and {} is not one", quoted_back(typed)))
+        .ok_or_else(|| {
+            if typed.is_empty() {
+                "Enter a number for the pivot.".to_string()
+            } else {
+                format!(
+                    "Enter a number for the pivot; \"{}\" is not a number.",
+                    quoted_back(typed)
+                )
+            }
+        })
 }
 
 /// **What the steps field holds, read as a count of steps**: a whole number from
@@ -503,25 +517,24 @@ pub fn pivot_number(text: &str) -> Result<Number, String> {
 /// The sentence the row prints under itself.
 pub fn steps_count(text: &str) -> Result<usize, String> {
     let typed = text.trim();
+    let takes = format!("Enter a whole number from 2 to {MAX_COLOUR_STEPS} for steps");
     let n: usize = typed.parse().map_err(|_| {
-        format!(
-            "steps is a whole number, and {} is not one",
-            quoted_back(typed)
-        )
+        if typed.is_empty() {
+            format!("{takes}.")
+        } else {
+            format!("{takes}; \"{}\" is not a whole number.", quoted_back(typed))
+        }
     })?;
     if (2..=MAX_COLOUR_STEPS).contains(&n) {
         Ok(n)
     } else {
-        Err(format!("steps is 2 to {MAX_COLOUR_STEPS}, and {n} is not"))
+        Err(format!("{takes}; {n} is outside that range."))
     }
 }
 
 /// What a refused entry is quoted back as: whole, or cut to
 /// [`QUOTED_AT_MOST`] characters with an ellipsis.
 fn quoted_back(typed: &str) -> String {
-    if typed.is_empty() {
-        return "nothing".to_string();
-    }
     if typed.chars().count() > QUOTED_AT_MOST {
         let cut: String = typed.chars().take(QUOTED_AT_MOST).collect();
         format!("{cut}\u{2026}")
@@ -570,7 +583,7 @@ pub(super) fn scale_parameter(row: &SettingRow) -> Option<Vec<String>> {
 const TITLE_SAYS: &str = "The words along the axis, which auto takes from the column's name.";
 
 /// What the title row's field says when `Enter` finds no text typed in it.
-pub const TITLE_NEEDS_TEXT: &str = "a title needs text";
+pub const TITLE_NEEDS_TEXT: &str = "Enter some text for the title.";
 
 /// The longest stretch of a refused count the sentence quotes back.
 const QUOTED_AT_MOST: usize = 16;
@@ -595,9 +608,9 @@ pub fn ticks_count(text: &str) -> Result<usize, String> {
         i64::try_from(*n).is_ok_and(|n| tick_count_target(&SpecValue::Integer(n)).is_some())
     });
     count.ok_or_else(|| {
-        let takes = format!("ticks takes a whole number from 1 to {MAX_TICK_COUNT}");
+        let takes = format!("Enter a whole number from 1 to {MAX_TICK_COUNT}");
         if typed.is_empty() {
-            return takes;
+            return format!("{takes}.");
         }
         let quoted: String = typed.chars().take(QUOTED_AT_MOST).collect();
         let more = if typed.chars().count() > QUOTED_AT_MOST {
@@ -605,7 +618,7 @@ pub fn ticks_count(text: &str) -> Result<usize, String> {
         } else {
             ""
         };
-        format!("{takes}, and \"{quoted}{more}\" is not one")
+        format!("{takes}; \"{quoted}{more}\" is not one.")
     })
 }
 
@@ -718,7 +731,7 @@ fn type_letters() -> String {
 
 /// What the format row's field says under the row while it is open.
 pub(super) const FORMAT_FIELD_SAYS: &str =
-    "A d3-format specifier of your own, such as $,.2f or ~s. Enter keeps it.";
+    "Type your own number format, such as $,.2f or ~s. Press Enter to keep it.";
 
 /// **What the format row's field holds, read as a specifier**: the text as d3-format
 /// reads it, or the sentence that says why the row refuses it.
@@ -735,9 +748,9 @@ pub(super) const FORMAT_FIELD_SAYS: &str =
 /// The sentence the row prints under itself.
 pub fn format_specifier(text: &str) -> Result<String, String> {
     let letters = type_letters();
-    let takes = format!("a format takes a d3-format specifier, whose type is one of {letters}");
+    let takes = format!("Use a number format like ,.0f or .1% (ending in one of {letters})");
     if text.is_empty() {
-        return Err(takes);
+        return Err(format!("{takes}."));
     }
     let quoted: String = text.chars().take(QUOTED_AT_MOST).collect();
     let more = if text.chars().count() > QUOTED_AT_MOST {
@@ -746,9 +759,11 @@ pub fn format_specifier(text: &str) -> Result<String, String> {
         ""
     };
     match NumberFormat::parse(text) {
-        None => Err(format!("\"{quoted}{more}\" is not a specifier; {takes}")),
+        None => Err(format!(
+            "{takes}; \"{quoted}{more}\" is not a number format."
+        )),
         Some(format) if !format.names_its_type() => Err(format!(
-            "\"{quoted}{more}\" ends in a type d3-format does not name; it takes {letters}"
+            "{takes}; \"{quoted}{more}\" ends in a letter no number format uses."
         )),
         Some(_) => Ok(text.to_string()),
     }
@@ -2043,7 +2058,7 @@ fn by_name_rows(plot: &PlotNode, axis: ShelfChannel, drawn: &ScaleSet) -> [Setti
 /// The reason a key does not apply under a map projection, which every key of
 /// the four shares: the plot's x and y are the projection's, and there is no
 /// axis to set.
-const PROJECTED: &str = "a map's x and y are its projection, which has no axis to set";
+const PROJECTED: &str = "A map has no x or y axis to set";
 
 /// What the axis `scale` is, said with its article: the words a reason names the
 /// axis it does not apply to by.
@@ -2064,23 +2079,83 @@ fn axis_phrase(scale: &Scale) -> &'static str {
 /// `tick_count_applies` has judged one it does not reach: a band has a tick for
 /// each category, and a log or symlog axis one for each decade.
 fn ticks_reason(scale: &Scale) -> String {
-    let phrase = axis_phrase(scale);
     match scale {
-        Scale::Band { .. } => {
-            format!("{phrase} has a tick for each, which a count does not change")
+        Scale::Band { .. } => match axis_kind(scale) {
+            Some(AxisKind::Date) => {
+                "An axis of days has a tick for each day, so a tick count does not change it"
+            }
+            _ => "An axis of names has a tick for each name, so a tick count does not change it",
+        },
+        Scale::Log { .. } => {
+            "A log axis has a tick at each power of ten, so a tick count does not change it"
         }
-        Scale::Log { .. } | Scale::Symlog { .. } => {
-            format!("{phrase} ticks at each decade, which a count does not change")
+        Scale::Symlog { .. } => {
+            "A symlog axis has a tick at each power of ten, so a tick count does not change it"
         }
-        _ => format!("{phrase} does not tick to a count"),
+        _ => "This axis does not use a tick count",
     }
+    .to_string()
 }
 
 /// Why zero does not move the ends of `scale`, an axis `axis_ends_apply` has
 /// judged one it does not: a linear axis's alone.
 fn zero_reason(scale: &Scale) -> String {
     format!(
-        "only a linear axis reaches zero, and this is {}",
+        "Only a linear axis reaches zero, and this is {}",
         axis_phrase(scale)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{end_number, format_specifier, pivot_number, steps_count, MAX_COLOUR_STEPS};
+
+    /// Whether `said` opens with a capital and holds none of the words a
+    /// refusal must not use.
+    fn plain(said: &str) -> bool {
+        said.chars().next().is_some_and(char::is_uppercase)
+            && !said.contains("d3-format")
+            && !said.contains("specifier")
+    }
+
+    #[test]
+    fn format_refusal_uses_plain_examples_not_d3_format() {
+        for typed in ["", "not a format", ",.2q"] {
+            let said = format_specifier(typed).expect_err("the field keeps no such format");
+            assert!(said.contains(",.0f") && said.contains(".1%"), "{said}");
+            assert!(plain(&said), "{said}");
+        }
+        assert_eq!(format_specifier(",.0f").as_deref(), Ok(",.0f"));
+    }
+
+    #[test]
+    fn a_refused_number_is_asked_for_in_sentence_case() {
+        let range = end_number("abc").expect_err("abc is no end");
+        assert_eq!(
+            range,
+            "Enter two numbers for the range; \"abc\" is not a number."
+        );
+        assert_eq!(
+            end_number("").expect_err("nothing is no end"),
+            "Enter two numbers for the range."
+        );
+        let pivot = pivot_number("abc").expect_err("abc is no pivot");
+        assert_eq!(
+            pivot,
+            "Enter a number for the pivot; \"abc\" is not a number."
+        );
+        let many = MAX_COLOUR_STEPS + 1;
+        let over = steps_count(&many.to_string()).expect_err("one step too many");
+        assert_eq!(
+            over,
+            format!(
+                "Enter a whole number from 2 to {MAX_COLOUR_STEPS} for steps; {many} is outside that range."
+            )
+        );
+        let word = steps_count("few").expect_err("few is no count");
+        assert!(word.contains("\"few\" is not a whole number"), "{word}");
+        for said in [range, pivot, over, word] {
+            assert!(plain(&said), "{said}");
+        }
+    }
 }

@@ -490,7 +490,7 @@ vconcat:
          showing anyone: {fault:?}"
     );
     assert!(
-        fault.title.contains("refused to query"),
+        fault.title.contains("Could not load data"),
         "and it has to go under the engine's headline, not a gesture's: {fault:?}"
     );
 }
@@ -642,7 +642,7 @@ vconcat:
         .map(|n| n.title.clone())
         .collect();
     assert!(
-        !said.iter().any(|t| t.contains("refused to query")),
+        !said.iter().any(|t| t.contains("Could not load data")),
         "the dismissed banner came back on a later frame — the × works and \
          undoes itself, which reads as a broken control. Showing {said:?}"
     );
@@ -825,12 +825,17 @@ vconcat:
 
     let lines = app.load_diagnostics().lines();
     assert!(
-        lines.iter().any(|l| l.contains("max")),
+        lines.iter().any(|l| l.contains("`max`")),
         "the drop must name the literal that is missing: {lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l.contains("input[slider]")),
-        "…and where the node is, so the author can find it: {lines:?}"
+        app.load_diagnostics()
+            .advisory()
+            .iter()
+            .any(|d| d.surface == "input"
+                && d.wire_name == "slider"
+                && d.message.contains("the slider was not shown")),
+        "…and that it is the slider, so the author can find it: {lines:?}"
     );
     assert!(
         !app.notifications().is_empty(),

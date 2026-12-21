@@ -38,11 +38,13 @@ pub mod support;
 
 pub use crate::corpus::{curated_entries, observed_entries, Corpus, CorpusEntry, OBSERVED_CORPUS};
 pub use crate::deviations::{load_deviations, Deviation, DeviationRegistry, RegistryError};
-pub use crate::diagnostics::{CheckRule, Diagnostic, DiagnosticSeverity, LoadDiagnostics};
+pub use crate::diagnostics::{
+    AdvisoryKind, CheckRule, Diagnostic, DiagnosticSeverity, LoadDiagnostics,
+};
 pub use crate::expectations::{
     ExpectationError, Layer1Expectation, LayerExpectations, LayerNExpectation,
 };
-pub use crate::identity::{ComponentIdentity, Surface};
+pub use crate::identity::{plain_feature_name, ComponentIdentity, Surface};
 pub use crate::layer::{
     AstRoundTripCheck, ConformanceLayer, EncodingEquivalenceCheck, InteractionEquivalenceCheck,
     LayerCheck, LayerOutcome, SqlEquivalenceCheck,

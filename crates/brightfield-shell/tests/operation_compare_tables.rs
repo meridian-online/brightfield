@@ -196,6 +196,6 @@ fn compare_tables_with_no_other_table_says_what_it_needs() {
     assert!(win.making().is_none());
     assert_eq!(
         win.said().as_deref(),
-        Some("Compare two tables needs a second table in the Protocol.")
+        Some("Compare two tables needs a second table in the Protocol. Add one first.")
     );
 }

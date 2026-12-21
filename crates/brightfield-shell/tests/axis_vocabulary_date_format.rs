@@ -349,9 +349,8 @@ fn a_format_of_the_other_kind_is_named_and_the_axis_draws_its_default_text() {
         let lines = said(composed);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
-            lines[0].contains(key)
-                && lines[0].contains(&format!("`{value}`"))
-                && lines[0].contains(&format!("a {format} format on a {axis} axis")),
+            lines[0].contains(&format!("(`{key}: {value}`)"))
+                && lines[0].contains(&format!("is a {format} format on a {axis} axis")),
             "{}",
             lines[0]
         );

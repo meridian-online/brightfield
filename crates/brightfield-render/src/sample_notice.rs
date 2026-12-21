@@ -177,7 +177,7 @@ pub fn render_sample_notice(scene: &mut Scene, layout: &ChartLayout, fact: Sampl
 #[must_use]
 pub fn notice_label(fact: SampleFact) -> String {
     let counts = format!(
-        "SAMPLED — {} of {} rows drawn",
+        "SAMPLED: {} of {} rows drawn",
         thousands(fact.drawn),
         thousands(fact.of)
     );
@@ -392,7 +392,7 @@ mod tests {
             drawn: 4_688,
             of: 75_000,
         });
-        assert_eq!(s, "SAMPLED — 4,688 of 75,000 rows drawn (6.3%)");
+        assert_eq!(s, "SAMPLED: 4,688 of 75,000 rows drawn (6.3%)");
     }
 
     /// **A thin sample must not round to zero on a picture full of points.**

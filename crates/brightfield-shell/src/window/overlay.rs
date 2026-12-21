@@ -215,7 +215,7 @@ fn default_app_body(ui: &mut egui::Ui) -> Option<bool> {
     let gap = ui.tokens().section_gap;
     let sem = meridian_design::semantic(ui.visuals().dark_mode);
     ui.label(
-        "CSV, Parquet and DuckDB files would then open in Brightfield when you double-click them. \
+        "CSV, Parquet and DuckDB files will open in Brightfield when you double-click them. \
          macOS asks you to confirm each kind of file.",
     );
     ui.label(

@@ -714,7 +714,7 @@ impl MeridianApp {
                         Severity::Info,
                         KEPT_WHILE_CLOSING_TITLE,
                     )
-                    .body("The Versions panel lists them as closed unsaved."),
+                    .body("You can recover it later from Versions, where it is listed as closed unsaved."),
                 );
                 true
             }
@@ -1018,6 +1018,13 @@ impl MeridianApp {
         self.charts.doc.has_unsaved_work() || self.editor_unsaved()
     }
 
+    /// The Save command as a notice names it: `Save (⌘S)`, with the registry's `save-protocol`
+    /// keystroke as a keycap draws it on this host, or `Save` alone when the registry binds no
+    /// key to it.
+    pub(super) fn save_words(&self) -> String {
+        crate::inspector::save_words()
+    }
+
     /// **Say that a move inside the window was refused** because Versions
     /// could not keep the unsaved work it would drop, `why` being the store's
     /// reason: the one banner switching views, leaving a draft and New chart
@@ -1030,7 +1037,9 @@ impl MeridianApp {
                 "Could not keep unsaved edits in Versions",
             )
             .body(format!(
-                "{why} Save with Cmd+S or Step back before switching."
+                "{} {} or Step back before switching.",
+                crate::app::ended_as_a_sentence(why),
+                self.save_words()
             )),
         );
     }
@@ -1249,7 +1258,7 @@ impl MeridianApp {
                         Severity::Error,
                         "Could not save this chart",
                     )
-                    .body("This window has no Protocol to save the chart beside."),
+                    .body("Open or create a Protocol before saving this chart."),
                 );
                 false
             }
@@ -1257,17 +1266,23 @@ impl MeridianApp {
     }
 
     /// Say, while `unrouted`, that the app menu's Quit could not be routed to this window, so
-    /// Cmd+Q from the menu ends the app without the close question; take the banner down once
-    /// it is routed. The host calls it, since the menu is the host's
-    /// (`the_menu_quit_banner_says_quit_will_not_ask`).
+    /// Quit from the menu, and the key the menu takes for it (the registry's `quit` keystroke,
+    /// ⌘Q on a Mac), end the app without the close question; take the banner down once it is
+    /// routed. The banner names that key as this host draws it. The host calls it, since the
+    /// menu is the host's (`the_menu_quit_banner_says_quit_will_not_ask`).
     pub fn say_menu_quit_unrouted(&mut self, unrouted: bool) {
         let id = NotificationId::new(MENU_QUIT_UNROUTED_BANNER);
         if unrouted {
+            let quit = match crate::inspector::command_key(super::QUIT) {
+                Some(key) => format!("Quit from the menu or with {key}"),
+                None => "Quit from the menu".to_string(),
+            };
             self.notifications.raise(
-                Notification::new(id, Severity::Warning, MENU_QUIT_UNROUTED_TITLE).body(
-                    "Quit from the menu, or Cmd+Q, may close Brightfield without asking about \
-                     unsaved work. Save with Cmd+S before you quit.",
-                ),
+                Notification::new(id, Severity::Warning, MENU_QUIT_UNROUTED_TITLE).body(format!(
+                    "{quit} may close Brightfield without asking about unsaved work. {} before \
+                     you quit.",
+                    self.save_words()
+                )),
             );
         } else {
             self.notifications.dismiss(id);
@@ -1289,5 +1304,21 @@ impl MeridianApp {
             *editor = Box::new(crate::editor::EditorPane::new());
         }
         self.charts.doc.set_editor_buffer(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A notice names Save with the key this host draws for the registry's `save-protocol`
+    /// command, in place of a Mac's key spelt out for every platform.
+    #[test]
+    fn a_notice_names_save_with_the_hosts_key() {
+        let said = crate::inspector::save_words();
+        let key = crate::inspector::command_key(super::super::SAVE_PROTOCOL)
+            .expect("the registry binds a key to save-protocol");
+        assert_eq!(said, format!("Save ({key})"));
+        assert!(!said.contains("Cmd+S"), "{said}");
+        #[cfg(target_os = "macos")]
+        assert_eq!(said, "Save (\u{2318}S)");
     }
 }

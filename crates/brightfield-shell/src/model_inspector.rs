@@ -360,7 +360,7 @@ pub fn fold_picker(model: &Model, dataset: &str) -> Result<ModelPicker, String> 
     let hosts = fold_hosts(model, dataset);
     if hosts.is_empty() {
         return Err(format!(
-            "{dataset} can't fold into another table: no relationship joins it to one"
+            "{dataset} cannot fold into another table: no relationship joins it to one"
         ));
     }
     Ok(ModelPicker::Fold {
@@ -518,7 +518,7 @@ pub fn add_join_picker_with_default(
         Some(to) if tables.iter().any(|(t, _)| t == to) => to.to_string(),
         Some(to) => {
             return Err(format!(
-                "{from} can't join {to}: {to} has no table of its own"
+                "{from} cannot join {to}: {to} has no table of its own"
             ))
         }
         None => match tables.first() {

@@ -219,7 +219,7 @@ pub const HERO_BOUND: u32 = 0;
 /// One name for the whole dashboard, declared once under `params:`. An
 /// interactor binding a name no `params:` entry declares raises
 /// [`brightfield_spec::ParseWarning::InteractorBindingMissing`], which the
-/// window puts on screen as a *"had no effect"* banner over the picture — so
+/// window puts on screen as an amber notes banner over the picture, so
 /// the declaration is not decoration.
 pub const SELECTION: &str = "sel";
 

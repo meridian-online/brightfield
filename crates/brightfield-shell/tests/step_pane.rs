@@ -1104,8 +1104,8 @@ fn untrusted_protocol_step_pane_is_read_only_with_no_preview_or_save() {
     assert_eq!(snap.status, StepPreviewStatus::NeedsTrust);
     assert!(!win.app.step_pane_has_warm_preview());
     assert!(
-        win.has_drawn_containing("needs trusting"),
-        "expected 'needs trusting' notice in drawn frame"
+        win.has_drawn_containing("Trust this Protocol in the banner over the canvas to preview"),
+        "expected 'trust' notice in drawn frame"
     );
     assert!(
         matches!(

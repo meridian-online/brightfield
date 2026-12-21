@@ -187,8 +187,8 @@ fn each_refused_shape_earns_exactly_one_line() {
             "{case}: must earn exactly one line: {lines:?}"
         );
         assert!(
-            lines[0].contains("`sort:`") && lines[0].contains("`limit:`"),
-            "{case}: the line must name the option and say the nested `limit:` \
+            lines[0].contains("`sort`") && lines[0].contains("`limit`"),
+            "{case}: the line must name the option and say the nested `limit` \
              went with it: {}",
             lines[0]
         );

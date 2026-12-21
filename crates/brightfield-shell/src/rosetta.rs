@@ -35,7 +35,7 @@ const QUIT_BUTTON: &str = "Quit";
 pub fn refusal_message() -> String {
     format!(
         "This is the Intel build of Brightfield running under Rosetta on Apple Silicon. \
-         Download the Apple Silicon image from {} instead.",
+         Download the Apple Silicon build from {} instead.",
         crate::edition::full_edition_url()
     )
 }

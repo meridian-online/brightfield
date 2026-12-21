@@ -1711,8 +1711,10 @@ fn draw_multi_mark_scene(
 /// Why a layer that had rows laid down no ink, in words, for the note its
 /// plot shows: what it needed that its rows or its scales did not give it.
 ///
-/// Asked of a layer [`DrawnPlot::blank`] names. The first answer that
-/// holds is the one given:
+/// A fragment that follows the colon of the note's sentence, so it starts in
+/// lower case and has no full stop. A position is named as a reader sees
+/// it, with its key beside it. Asked of a layer [`DrawnPlot::blank`] names.
+/// The first answer that holds is the one given:
 ///
 /// - a channel the mark draws as bands is on a scale with no bands (a written
 ///   `xScale` on a bar's band axis, say);
@@ -1725,7 +1727,6 @@ fn draw_multi_mark_scene(
 #[must_use]
 pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind) -> String {
     let cm = entry.channel_map;
-    let mark = kind.wire_name();
     for channel in crate::channel::band_channels_of(kind) {
         if !cm.has(channel) {
             continue;
@@ -1740,26 +1741,24 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
             .get(channel)
             .and_then(|col| entry.batch.schema().index_of(col).ok())
             .map(|i| column_kind(entry.batch.schema().field(i).data_type()))
-            .unwrap_or("its");
+            .unwrap_or("a column");
         return format!(
-            "{} reads {} column on {} scale, and a {mark} draws {} as bands",
-            channel.wire_name(),
-            what,
+            "its {} is {what} on {} scale, but this layer needs categories there",
+            channel_words(channel),
             scale_kind(scale),
-            channel.wire_name()
         );
     }
     for (channel, col) in cm.iter() {
         if entry.batch.schema().index_of(col).is_err() {
             return format!(
-                "{} names `{col}`, which its rows do not have",
-                channel.wire_name()
+                "its {} uses the column `{col}`, which its data does not have",
+                channel_words(*channel)
             );
         }
     }
     for channel in [Channel::X, Channel::Y] {
         if cm.has(channel) && scales.get(channel).is_none() {
-            return format!("{} has no scale to be placed on", channel.wire_name());
+            return format!("its {} has no axis to sit on", channel_words(channel));
         }
     }
     // An area reads its positions on a continuous or time scale, so it has no
@@ -1773,11 +1772,11 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
                     .get(channel)
                     .and_then(|col| entry.batch.schema().index_of(col).ok())
                     .map(|i| column_kind(entry.batch.schema().field(i).data_type()))
-                    .unwrap_or("its");
+                    .unwrap_or("a column");
                 return format!(
-                    "{} reads {what} column on a band scale, and a {mark} does not draw on a \
-                     band axis",
-                    channel.wire_name()
+                    "its {} is {what} drawn as categories, and an area cannot be drawn across \
+                     categories",
+                    channel_words(channel)
                 );
             }
         }
@@ -1785,19 +1784,30 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
     // A line or an area joins a series' points, and a series with one point
     // has nothing to join. When no row placed at all, the reason below is the
     // true one instead.
-    if matches!(
-        kind,
-        MarkKind::Line | MarkKind::LineX | MarkKind::LineY | MarkKind::AreaX | MarkKind::AreaY
-    ) && crate::mark::rows_placed(entry.batch, cm, scales) > 0
-    {
-        return format!(
-            "a {mark} needs at least two points in a series, and no series had two it could place"
-        );
+    let joined = match kind {
+        MarkKind::Line | MarkKind::LineX | MarkKind::LineY => Some("a line"),
+        MarkKind::AreaX | MarkKind::AreaY => Some("an area"),
+        _ => None,
+    };
+    if let Some(shape) = joined {
+        if crate::mark::rows_placed(entry.batch, cm, scales) > 0 {
+            return format!("{shape} needs at least two points to join, and no series had two");
+        }
     }
-    format!(
-        "none of its {} rows held values it could place",
-        entry.batch.num_rows()
-    )
+    match entry.batch.num_rows() {
+        1 => "its one row had no values it could draw".to_string(),
+        rows => format!("none of its {rows} rows had values it could draw"),
+    }
+}
+
+/// A channel as [`why_drew_nothing`] names it: the position a reader sees,
+/// with the key the file wrote beside it.
+fn channel_words(channel: Channel) -> String {
+    match channel {
+        Channel::X => "horizontal position (`x`)".to_string(),
+        Channel::Y => "vertical position (`y`)".to_string(),
+        other => format!("`{}` setting", other.wire_name()),
+    }
 }
 
 /// What a column holds, in the words [`why_drew_nothing`] names it by.
@@ -1814,11 +1824,11 @@ fn column_kind(data_type: &arrow::datatypes::DataType) -> &'static str {
         | DataType::UInt64
         | DataType::Float32
         | DataType::Float64
-        | DataType::Decimal128(..) => "a number",
-        DataType::Timestamp(..) => "a timestamp",
-        DataType::Date32 => "a date",
-        DataType::Utf8 => "a text",
-        _ => "its",
+        | DataType::Decimal128(..) => "a number column",
+        DataType::Timestamp(..) => "a timestamp column",
+        DataType::Date32 => "a date column",
+        DataType::Utf8 => "a text column",
+        _ => "a column",
     }
 }
 
@@ -2193,11 +2203,11 @@ mod tests {
         };
         assert_eq!(
             why(&batch_of(vec![Some(1.0), None])),
-            "a lineY needs at least two points in a series, and no series had two it could place"
+            "a line needs at least two points to join, and no series had two"
         );
         assert_eq!(
             why(&batch_of(vec![None, None])),
-            "none of its 2 rows held values it could place"
+            "none of its 2 rows had values it could draw"
         );
     }
 

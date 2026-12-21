@@ -1014,7 +1014,7 @@ fn on_a_colour_of_names_the_scheme_row_is_muted_with_its_reason_and_reverse_acts
         .clone();
     let reason = scheme.reason.clone().expect("the scheme row has a reason");
     assert!(
-        reason.contains("names") && reason.contains("categorical"),
+        reason.contains("names") && reason.contains("no scheme to choose"),
         "the reason says why: {reason:?}"
     );
     assert_eq!(reverse.reason, None, "reverse applies to names");
@@ -1379,12 +1379,12 @@ fn pivot_and_steps_are_found_by_name_and_muted_off_their_scale() {
     assert!(pivot.by_name);
     assert_eq!(
         pivot.reason.as_deref(),
-        Some("pivot applies to a diverging scale")
+        Some("Pivot applies only to a diverging scale")
     );
     let steps = colour_row("", STEPS_ROW, &ramp_scales());
     assert_eq!(
         steps.reason.as_deref(),
-        Some("steps applies to a stepped scale")
+        Some("Steps applies only to a stepped scale")
     );
     let on = colour_row("colorScale: quantize\ncolorN: 7", STEPS_ROW, &ramp_scales());
     assert_eq!(
@@ -2147,7 +2147,7 @@ fn on_steps_over_own_colours_the_steps_row_is_muted() {
     let steps = named(&rows, STEPS_ROW);
     assert_eq!(
         steps.reason.as_deref(),
-        Some("the file's own colours set the count")
+        Some("The chart file's own colours set the number of steps")
     );
     assert!(!steps.set, "a muted count carries no dot");
     assert!(!steps.takes_field(), "the muted row takes no count");
@@ -2177,7 +2177,7 @@ fn on_steps_over_the_pair_the_count_is_unread() {
     let steps = named(&rows, STEPS_ROW);
     assert_eq!(
         steps.reason.as_deref(),
-        Some("the file's own colours set the count")
+        Some("The chart file's own colours set the number of steps")
     );
     let scale = named(&rows, SCALE_ROW);
     assert!(!scale.takes_field());
@@ -2206,7 +2206,7 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
         assert_eq!((scale.value.as_str(), scale.set), (word, true), "{attrs}");
         assert_eq!(
             scale.reason.as_deref(),
-            Some("the file writes this scale itself, and the shelf leaves it as written"),
+            Some("The chart's file sets this scale, and the chart shelf leaves it as written"),
             "{attrs}"
         );
         assert!(
@@ -2233,7 +2233,7 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
     assert_eq!((domain.value.as_str(), domain.set), ("$ends", true));
     assert_eq!(
         domain.reason.as_deref(),
-        Some("the file writes this domain itself, and the shelf leaves it as written")
+        Some("The chart's file sets this domain, and the chart shelf leaves it as written")
     );
     assert!(!domain.takes_field());
     assert!(!domain.warns(), "the chart draws the file's domain");

@@ -536,7 +536,7 @@ fn the_sources_browser_lists_granted_places_and_downloads() {
     if managed() {
         assert!(
             has_grant_entry && has_a,
-            "the granted folder and Grant a folder… are offered"
+            "the granted folder and Allow access to a folder… are offered"
         );
         assert!(
             !offered.iter().any(|p| p.label == "Home"),

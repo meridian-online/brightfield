@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(row("zoom-in").keys, Some("="));
         assert_eq!(
             row("zoom-in").missing.as_deref(),
-            Some("Zoom in needs a chart on the canvas.")
+            Some("Zoom in needs a chart. Open a chart first.")
         );
         assert_eq!(row("open").missing, None);
     }

@@ -18,7 +18,8 @@ use operations::OpWindow;
 const WITH_NULLS: &str = "with_nulls.csv";
 
 /// What fill-nulls says on a column with no missing values.
-const NO_NULLS: &str = "Fill in missing values needs a column with missing values.";
+const NO_NULLS: &str =
+    "Fill in missing values needs a column with missing values, and this column has none.";
 
 #[test]
 fn each_operations_declared_needs_match_what_arc_says_it_reads() {

@@ -461,7 +461,7 @@ fn a_table_of_one_number_opens_on_its_sole_tile() {
 ///
 /// Asserted at the window rather than on the diagnostics, because the banner is
 /// the artefact: `MeridianApp::say_load_diagnostics` turns a load's advisories
-/// into one `Severity::Warning` reading *"… had no effect"*, and the user has
+/// into one `Severity::Warning` headed as notes or as settings that were not used, and the user has
 /// no spec of their own to go and correct — the spec was synthesised by the
 /// chart kind. The one-category table is the case that reached this: its block
 /// binds `$sel` from a `toggleY` and a `highlight`, and a block that binds a

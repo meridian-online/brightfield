@@ -23,6 +23,19 @@ pub const SYSTEM: &str = "macOS";
 #[cfg(not(target_os = "macos"))]
 pub const SYSTEM: &str = "the system";
 
+/// What a sentence that opens with the system's name calls it. [`SYSTEM`] is for the middle of a
+/// sentence, where "the system" keeps its lowercase.
+pub const SYSTEM_AT_START: &str = system_at_start(cfg!(target_os = "macos"));
+
+/// [`SYSTEM_AT_START`] on a Mac (`on_macos`) and elsewhere.
+const fn system_at_start(on_macos: bool) -> &'static str {
+    if on_macos {
+        "macOS"
+    } else {
+        "Your system"
+    }
+}
+
 /// Exit status of the headless capture when a model read was refused. The PNG is still written;
 /// 1 stays "no image was produced" and 2 a usage error.
 pub const EXIT_REFUSED: u8 = 3;
@@ -81,20 +94,21 @@ impl Refusal {
         let path = self.path.display();
         match self.during {
             RefusedDuring::ModelRead | RefusedDuring::SourceRead => format!(
-                "The system refused {path}, so the Protocol is drawn without it. {}",
+                "{SYSTEM_AT_START} blocked access to {path}, so this Protocol is shown without \
+                 it. {}",
                 self.remedy()
             ),
             RefusedDuring::Run | RefusedDuring::Write => format!(
-                "The system refused {path}, so the run could not finish. {}",
+                "{SYSTEM_AT_START} blocked access to {path}, so the run could not finish. {}",
                 self.remedy()
             ),
             RefusedDuring::Open => format!(
-                "The system refused {path}, so the Protocol could not open. {}",
+                "{SYSTEM_AT_START} blocked access to {path}, so the Protocol could not open. {}",
                 self.remedy()
             ),
             RefusedDuring::StepFile => format!(
-                "Brightfield cannot read {}: {SYSTEM} refused it. Check the file's permissions, \
-                 then open the Protocol again.",
+                "Brightfield cannot read {}: {SYSTEM} blocked access. Check the file's \
+                 permissions, then open the Protocol again.",
                 self.in_its_protocol().display()
             ),
         }
@@ -114,7 +128,7 @@ impl Refusal {
     /// The sentence saying how to let Brightfield in, for this edition: grant the folder in the
     /// managed edition, or allow it in System Settings in the full one. A folder the managed
     /// edition already holds a grant for was refused by its permissions, which a grant cannot
-    /// lift, so the sentence says to change them.
+    /// lift, so the sentence says to check them.
     #[must_use]
     pub fn remedy(&self) -> String {
         let folder = self.folder();
@@ -123,24 +137,45 @@ impl Refusal {
                 .needs(std::slice::from_ref(&folder))
                 .is_empty()
         {
-            return format!(
-                "Brightfield may read {}, but the system still refused it: change its \
-                 permissions, then open the Protocol again.",
-                folder.display()
-            );
+            return covered_folder_remedy(&folder);
         }
         if edition::current().allows(Capability::UngrantedPaths) {
-            format!(
-                "Allow Brightfield to read {} under System Settings → Privacy & Security → Files \
-                 and Folders, or change its permissions, then open the Protocol again.",
-                self.folder().display()
-            )
+            full_edition_remedy(&folder, cfg!(target_os = "macos"))
         } else {
-            format!(
-                "Grant access to {}, then try again.",
-                self.folder().display()
-            )
+            needs_access_remedy(&folder)
         }
+    }
+}
+
+/// The managed edition's remedy for a refused `folder` it has no access to yet.
+fn needs_access_remedy(folder: &Path) -> String {
+    format!("Allow access to {}, then try again.", folder.display())
+}
+
+/// The managed edition's remedy for a refused `folder` it already has access to: its permissions
+/// refused the read, so the sentence does not ask for access again.
+fn covered_folder_remedy(folder: &Path) -> String {
+    format!(
+        "Brightfield has folder access to {}, but {SYSTEM} still blocked it. Check the file's \
+         permissions, then open the Protocol again.",
+        folder.display()
+    )
+}
+
+/// The full edition's remedy for a refused `folder`: the privacy setting that refuses a read on a
+/// Mac (`on_macos`), and the folder's permissions anywhere.
+fn full_edition_remedy(folder: &Path, on_macos: bool) -> String {
+    if on_macos {
+        format!(
+            "Allow Brightfield to read {} in System Settings > Privacy & Security > Files and \
+             Folders (or check its permissions), then open the Protocol again.",
+            folder.display()
+        )
+    } else {
+        format!(
+            "Check the permissions on {}, then open the Protocol again.",
+            folder.display()
+        )
     }
 }
 
@@ -148,7 +183,8 @@ impl Refusal {
 #[must_use]
 pub fn why_refused(folder: &Path) -> String {
     format!(
-        "Brightfield was refused {}. Grant access to it to draw the Protocol in full.",
+        "Brightfield needs permission to open {} so it can load this Protocol in full. Click Open \
+         to allow access.",
         folder.display()
     )
 }
@@ -504,7 +540,103 @@ error: the measure history /Users/x/My Data/h.jsonl (from ARC_HISTORY) cannot be
             during: RefusedDuring::ModelRead,
             ..run
         };
-        assert!(read.sentence().contains("drawn without it"));
+        assert!(read.sentence().contains("shown without it"));
+    }
+
+    #[test]
+    fn a_sentence_that_opens_with_the_system_uses_its_sentence_start_name() {
+        assert_eq!(system_at_start(true), "macOS");
+        assert_eq!(system_at_start(false), "Your system");
+        assert_eq!(
+            SYSTEM_AT_START,
+            system_at_start(cfg!(target_os = "macos")),
+            "this build uses its own platform's name"
+        );
+        for during in [
+            RefusedDuring::ModelRead,
+            RefusedDuring::SourceRead,
+            RefusedDuring::Write,
+            RefusedDuring::Run,
+            RefusedDuring::Open,
+        ] {
+            let said = Refusal {
+                path: PathBuf::from("/p/models/t.sql"),
+                during,
+            }
+            .sentence();
+            assert!(
+                said.starts_with(&format!(
+                    "{SYSTEM_AT_START} blocked access to /p/models/t.sql, so "
+                )),
+                "{during:?}: {said}"
+            );
+        }
+    }
+
+    #[test]
+    fn refusal_copy_has_no_sandbox_or_refusal_jargon() {
+        let folder = Path::new("/p/models");
+        let mut said = vec![
+            why_refused(folder),
+            needs_access_remedy(folder),
+            covered_folder_remedy(folder),
+            full_edition_remedy(folder, true),
+            full_edition_remedy(folder, false),
+        ];
+        for during in [
+            RefusedDuring::ModelRead,
+            RefusedDuring::SourceRead,
+            RefusedDuring::Write,
+            RefusedDuring::Run,
+            RefusedDuring::Open,
+            RefusedDuring::StepFile,
+        ] {
+            said.push(
+                Refusal {
+                    path: PathBuf::from("/p/models/t.sql"),
+                    during,
+                }
+                .sentence(),
+            );
+        }
+        for sentence in &said {
+            let lower = sentence.to_lowercase();
+            for jargon in ["grant", "refused", "bookmark", "sandbox"] {
+                assert!(!lower.contains(jargon), "{jargon:?} in {sentence:?}");
+            }
+            assert!(
+                !sentence.contains('\u{2014}') && !sentence.contains('\u{2013}'),
+                "a dash in {sentence:?}"
+            );
+            assert!(
+                sentence.starts_with(|c: char| c.is_uppercase()) || sentence.starts_with("macOS"),
+                "sentence case: {sentence:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_covered_folder_is_told_to_check_permissions_not_to_allow_access() {
+        let covered = covered_folder_remedy(Path::new("/p/models"));
+        assert!(
+            covered.contains("Check the file's permissions"),
+            "{covered}"
+        );
+        assert!(!covered.contains("Allow access"), "{covered}");
+        let needed = needs_access_remedy(Path::new("/p/models"));
+        assert_eq!(needed, "Allow access to /p/models, then try again.");
+    }
+
+    #[test]
+    fn the_full_edition_names_system_settings_only_on_a_mac() {
+        let folder = Path::new("/p/models");
+        assert!(full_edition_remedy(folder, true).contains("System Settings > Privacy & Security"));
+        let elsewhere = full_edition_remedy(folder, false);
+        assert!(!elsewhere.contains("System Settings"), "{elsewhere}");
+        assert!(
+            elsewhere.contains("Check the permissions on /p/models"),
+            "{elsewhere}"
+        );
     }
 
     #[test]

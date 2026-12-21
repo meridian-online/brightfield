@@ -1928,7 +1928,7 @@ fn sentence_case(reason: &str) -> String {
 pub fn foot_sentence(row: &SettingRow) -> String {
     if let Some(drawn) = row.drawn_instead {
         return format!(
-            "The file sets {}, which brightfield cannot draw, so the chart draws {drawn}. {}",
+            "The file sets {}, which Brightfield cannot draw, so the chart draws {drawn}. {}",
             row.value, row.says
         );
     }

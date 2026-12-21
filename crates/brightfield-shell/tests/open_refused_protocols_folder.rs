@@ -79,8 +79,15 @@ fn a_refused_protocols_folder_says_where_to_allow_it_and_opens_nothing() {
         .collect::<Vec<_>>()
         .join("; ");
     assert!(
-        said.contains("Privacy & Security") && said.contains("Files and Folders"),
+        said.contains(brightfield_shell::protocols_dir::how_to_allow(cfg!(
+            target_os = "macos"
+        ))),
         "the refusal names where to allow it: {said}"
+    );
+    assert_eq!(
+        said.contains("Privacy & Security"),
+        cfg!(target_os = "macos"),
+        "System Settings is named only on a Mac: {said}"
     );
     assert!(app.front_door_is_live(), "nothing opened");
     assert!(app.own_protocol().is_none());

@@ -347,7 +347,7 @@ pub fn readout(received: u64, declared: Option<u64>) -> String {
 ///
 /// If `spec` does not parse.
 pub fn remote_sources(spec: &str) -> Result<Vec<String>, String> {
-    let parsed = parse_spec(spec, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
+    let parsed = parse_spec(spec, Format::Yaml).map_err(|e| format!("Parse error: {e}"))?;
     let mut out = Vec::new();
     for source in parsed.spec.data.values() {
         let named = match &source.kind {
@@ -382,7 +382,7 @@ pub fn remote_sources(spec: &str) -> Result<Vec<String>, String> {
 ///
 /// If `spec` does not parse.
 pub fn repointed(spec: &str, fetched: &Fetched) -> Result<ParseOutput, String> {
-    let mut parsed = parse_spec(spec, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
+    let mut parsed = parse_spec(spec, Format::Yaml).map_err(|e| format!("Parse error: {e}"))?;
     for source in parsed.spec.data.values_mut() {
         match &mut source.kind {
             DataSourceKind::File(path) => {

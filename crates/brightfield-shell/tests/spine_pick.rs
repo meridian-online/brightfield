@@ -251,7 +251,7 @@ fn the_spine_marks_the_table_in_front_and_starts_on_the_best_candidate() {
     let band = win
         .texts
         .iter()
-        .find(|text| text.contains("pick a table in the spine"))
+        .find(|text| text.contains("pick a table in the sidebar"))
         .unwrap_or_else(|| panic!("the band says nothing of the pick: {:?}", win.texts));
     for keys in [
         "j/down next",
@@ -522,7 +522,7 @@ fn esc_goes_back_to_the_grid_and_keeps_nothing() {
     assert!(!win
         .texts
         .iter()
-        .any(|t| t.contains("pick a table in the spine")));
+        .any(|t| t.contains("pick a table in the sidebar")));
 }
 
 #[test]
@@ -565,7 +565,7 @@ fn a_protocol_with_no_other_table_says_so_and_opens_no_pick() {
     assert!(!start(&mut win, &JOIN_LIKE, "house_age"));
     assert_eq!(
         win.said().as_deref(),
-        Some("Join tables on a key needs a second table in the Protocol.")
+        Some("Join tables on a key needs a second table in the Protocol. Add one first.")
     );
     assert!(win.app.spine_pick().is_none());
     assert_eq!(win.app.focused_pane(), Some(grid()));

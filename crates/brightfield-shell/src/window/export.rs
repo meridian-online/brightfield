@@ -143,18 +143,21 @@ impl ReportExportWorker {
             .name(thread_name.to_string())
             .spawn(move || {
                 let _wake = WakeOnDrop(wake_ctx);
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(cancelled_worker.as_ref())
-                }))
-                .unwrap_or_else(|_| ReportExportOutcome::Error {
-                    name: fallback_name,
-                    lines: vec!["Exporting the report failed unexpectedly.".to_string()],
-                });
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        work(cancelled_worker.as_ref())
+                    }))
+                    .unwrap_or_else(|_| ReportExportOutcome::Error {
+                        name: fallback_name,
+                        lines: vec![
+                            "the export stopped unexpectedly. Try exporting again.".to_string()
+                        ],
+                    });
                 if !cancelled_worker.load(Ordering::Acquire) {
                     let _ = tx.send(outcome);
                 }
             })
-            .map_err(|e| format!("could not start export worker: {e}"))?;
+            .map_err(|e| format!("Could not start the report export: {e}"))?;
         self.workers.retain(|w| !w.is_finished());
         self.workers.push(handle);
         self.job = Some(ReportExportJob {
@@ -508,7 +511,7 @@ impl MeridianApp {
             Err(why) => {
                 self.toasts.push(Toast::new(
                     Severity::Error,
-                    format!("The chart could not be drawn as a picture: {why}"),
+                    format!("Could not make a picture of the chart: {why}"),
                 ));
                 ctx.request_repaint();
                 return;
@@ -1010,7 +1013,7 @@ impl MeridianApp {
                 self.report_export.job = None;
                 self.toasts.push(Toast::new(
                     Severity::Error,
-                    "Exporting the report stopped unexpectedly.",
+                    "Report export stopped unexpectedly. Try exporting again.",
                 ));
                 ctx.request_repaint();
                 return;

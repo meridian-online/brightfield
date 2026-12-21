@@ -86,7 +86,7 @@ fn kept_at_once_words(draft: &Draft, name: &str) -> String {
         .and_then(|entry| entry.primary_key())
         .map_or_else(
             || "Remove step".to_string(),
-            |key| format!("{key} on the spine"),
+            |key| format!("{key} in the sidebar"),
         );
     format!("{done} \u{b7} {back} takes it back")
 }
@@ -317,7 +317,7 @@ impl ByExampleSampleRead {
         match self.rx.try_recv() {
             Ok(sample) => Some(sample),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Some(Err("sample preview worker stopped unexpectedly".to_string()))
+                Some(Err("The sample preview stopped unexpectedly.".to_string()))
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
         }
@@ -3182,7 +3182,7 @@ impl MeridianApp {
     fn spine_pick_status(&self) -> Option<String> {
         let picking = self.operation.picking.as_ref()?;
         Some(format!(
-            "{}: pick a table in the spine \u{b7} {} next \u{b7} {} previous \u{b7} {} add to a list \u{b7} {} take \u{b7} {} back",
+            "{}: pick a table in the sidebar \u{b7} {} next \u{b7} {} previous \u{b7} {} add to a list \u{b7} {} take \u{b7} {} back",
             picking.target.title(),
             pick_keys_of("pick-next-table"),
             pick_keys_of("pick-previous-table"),
@@ -3660,7 +3660,7 @@ impl MeridianApp {
         self.lay_out_typed_steps();
         self.say_operation(
             ctx,
-            format!("Kept check {name} \u{b7} Save (\u{2318}S) to record"),
+            format!("Kept check {name} \u{b7} {} to record", self.save_words()),
         );
         true
     }
@@ -4263,7 +4263,11 @@ impl MeridianApp {
             self.drop_by_example_form(ctx);
             self.say_operation(
                 ctx,
-                format!("Kept {} \u{b7} Save (\u{2318}S) to record", answer.name),
+                format!(
+                    "Kept {} \u{b7} {} to record",
+                    answer.name,
+                    self.save_words()
+                ),
             );
             return true;
         }
@@ -4642,7 +4646,7 @@ impl MeridianApp {
             self.say_operation(
                 ctx,
                 format!(
-                    "{} needs an editable Protocol: open a data file or a trusted Protocol folder.",
+                    "{} needs a Protocol you can edit. Open a data file or a trusted Protocol folder.",
                     making.title()
                 ),
             );
@@ -4675,7 +4679,7 @@ impl MeridianApp {
         self.drop_operator_form(ctx);
         self.say_operation(
             ctx,
-            format!("Kept {target_name} \u{b7} Save (\u{2318}S) to record"),
+            format!("Kept {target_name} \u{b7} {} to record", self.save_words()),
         );
         true
     }
@@ -4696,7 +4700,7 @@ impl MeridianApp {
         }
         if self.restricted.is_some() || self.held_untrusted().is_some() {
             return Some(
-                "Trust this Protocol from the band over its canvas to edit its steps.".to_string(),
+                "Trust this Protocol in the banner over the canvas to edit its steps.".to_string(),
             );
         }
         Some("This Protocol is open read-only, so its steps cannot be edited here.".to_string())
@@ -4734,7 +4738,10 @@ impl MeridianApp {
         if self.protocol.doc.model.is_typed(step_name) {
             self.say_operation(
                 ctx,
-                format!("{step_name} is not saved yet: Save (\u{2318}S) records it first."),
+                format!(
+                    "{step_name} is not saved yet: {} records it first.",
+                    self.save_words()
+                ),
             );
             return false;
         }
@@ -4746,10 +4753,7 @@ impl MeridianApp {
         let manifest = match manifest {
             Ok(manifest) => manifest,
             Err(why) => {
-                self.say_operation(
-                    ctx,
-                    format!("Could not read this Protocol's manifest: {why}"),
-                );
+                self.say_operation(ctx, format!("Could not read the Protocol file: {why}"));
                 return false;
             }
         };
@@ -4767,7 +4771,7 @@ impl MeridianApp {
         else {
             self.say_operation(
                 ctx,
-                format!("{step_name} is not an operator step in this Protocol's manifest."),
+                format!("{step_name} is not an operator step in the Protocol file."),
             );
             return false;
         };
@@ -5030,10 +5034,10 @@ impl MeridianApp {
                 meridian_egui::Notification::new(
                     meridian_egui::NotificationId::new("operator-secret-bind"),
                     meridian_egui::Severity::Warning,
-                    "Saved step without binding secret",
+                    "Saved the step, but not its secret",
                 )
                 .body(format!(
-                    "The step was written to arcform.yaml, but local credential bindings could not be saved: {load_err}"
+                    "The step is in the Protocol file, but its secret could not be saved on this computer: {load_err}"
                 )),
             );
             return;
@@ -5063,10 +5067,10 @@ impl MeridianApp {
                 meridian_egui::Notification::new(
                     meridian_egui::NotificationId::new("operator-secret-bind"),
                     meridian_egui::Severity::Warning,
-                    "Saved step without binding secret",
+                    "Saved the step, but not its secret",
                 )
                 .body(format!(
-                    "The step was written to arcform.yaml, but binding failed: {}",
+                    "The step is in the Protocol file, but its secret could not be saved on this computer: {}",
                     errors.join("; ")
                 )),
             );

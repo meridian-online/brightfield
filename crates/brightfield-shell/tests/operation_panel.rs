@@ -368,7 +368,9 @@ fn with_no_runner_the_row_still_asks_and_the_panel_says_why() {
         "the panel does not say it has no description: {drawn:?}"
     );
     assert!(
-        drawn.iter().any(|t| t.contains("no runner")),
+        drawn
+            .iter()
+            .any(|t| t.contains("engine is not available in this window")),
         "the panel does not say why: {drawn:?}"
     );
 }

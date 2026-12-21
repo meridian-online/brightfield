@@ -96,7 +96,7 @@ impl MeridianApp {
     ///
     /// Why the name was refused, or why nothing on the canvas can be renamed.
     pub fn rename_chart(&mut self, ctx: &egui::Context, to: &str) -> Result<String, String> {
-        let refuse = || "Rename chart needs a new or saved chart on the canvas.".to_string();
+        let refuse = || "Rename chart needs a new or saved chart. Open one first.".to_string();
         let renamed = self.chart_to_rename().ok_or_else(refuse)?;
         let model = &self.protocol.doc.model;
         let dir = model.source().map(|s| s.dir.clone()).ok_or_else(refuse)?;
@@ -133,7 +133,7 @@ impl MeridianApp {
                     self.toasts.push(Toast::new(
                         Severity::Warning,
                         format!(
-                            "{name} was renamed, but not every dashboard follows: {}",
+                            "Renamed to {name}, but could not update every dashboard: {}",
                             renamed.unfollowed.join(" ")
                         ),
                     ));
@@ -141,9 +141,7 @@ impl MeridianApp {
                 if let Some(why) = renamed.history_warning {
                     self.toasts.push(Toast::new(
                         Severity::Warning,
-                        format!(
-                            "{name} was renamed, but its version history could not be moved: {why}"
-                        ),
+                        format!("Renamed to {name}, but could not move its version history: {why}"),
                     ));
                 }
                 name

@@ -612,7 +612,8 @@ fn shift_w_with_no_selection_refuses_cleanly_without_opening_where() {
     assert_eq!(
         win.app.availability_of(KEEP_SELECTION_AS_FILTER),
         Some(Availability::Missing(
-            "Keep as filter needs a selection on the chart.".to_owned()
+            "Keep as filter needs a selection. Drag across the chart to select part of it first."
+                .to_owned()
         ))
     );
 
@@ -669,7 +670,7 @@ fn held_recorded_condition_refuses_keep_without_losing_brush() {
         .chart_doc_mut()
         .keep_selection_as_filter()
         .expect_err("held recorded condition must refuse");
-    assert!(err.contains("already recorded"), "{err}");
+    assert!(err.contains("already saved"), "{err}");
     assert!(
         win.app.chart_doc().selection_active(),
         "refusal must leave the brush intact"

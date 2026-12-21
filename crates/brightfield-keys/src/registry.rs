@@ -181,11 +181,19 @@ impl ReservedReason {
     #[must_use]
     pub fn reason(self) -> &'static str {
         match self {
-            ReservedReason::NeedsCommandLog => "needs command log",
-            ReservedReason::NeedsKeyboardTarget => "needs a keyboard target",
-            ReservedReason::NeedsWorkspaceShell => "needs the workspace shell",
-            ReservedReason::NeedsChartEditing => "needs editing the chart from the keys",
-            ReservedReason::NeedsPlotFocus => "needs a focus that moves between a chart's plots",
+            ReservedReason::NeedsCommandLog => "Needs command history, which is not built yet",
+            ReservedReason::NeedsKeyboardTarget => {
+                "Needs keyboard selection of data, which is not built yet"
+            }
+            ReservedReason::NeedsWorkspaceShell => {
+                "Needs the workspace window, which is not built yet"
+            }
+            ReservedReason::NeedsChartEditing => {
+                "Needs chart editing from the keyboard, which is not built yet"
+            }
+            ReservedReason::NeedsPlotFocus => {
+                "Needs moving between charts from the keyboard, which is not built yet"
+            }
         }
     }
 }
@@ -268,7 +276,7 @@ const THE_SHELF: Requirement = Requirement::of(Need::Condition(Condition::ShelfD
 
 const NEEDS_HOME: &[Requirement] = &[Requirement::new(
     Need::Selected(Selected::Protocol),
-    "You are on the front door already.",
+    "You are already on the Home screen.",
 )];
 const NEEDS_UNSAVED_WORK: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::UnsavedWork)),
@@ -281,14 +289,14 @@ const NEEDS_RUN: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::Trusted)),
     Requirement::new(
         Need::Condition(Condition::NotRunning),
-        "The Protocol is running.",
+        "The Protocol is running. Wait for the run to finish.",
     ),
 ];
 const NEEDS_RENAME: &[Requirement] = &[
     A_PROTOCOL,
     Requirement::new(
         Need::Condition(Condition::TakesSources),
-        "Rename needs a Protocol Brightfield made: this one keeps the name it came with.",
+        "Only a Protocol made in Brightfield can be renamed. This one keeps the name it came with.",
     ),
 ];
 const NEEDS_UNTRUST: &[Requirement] = &[
@@ -309,7 +317,7 @@ const NEEDS_NODE_ROWS: &[Requirement] = &[Requirement::of(Need::Selected(Selecte
 const NEEDS_PROTOCOL: &[Requirement] = &[A_PROTOCOL];
 const NEEDS_ROWS_TO_SHOW_STORED: &[Requirement] = &[Requirement::new(
     Need::Selected(Selected::Rows),
-    "Stored values needs a table's rows in the grid.",
+    "Stored values needs a table's rows. Open a table in the grid first.",
 )];
 const NEEDS_GRAPH: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Graph))];
 const NEEDS_CHART: &[Requirement] = &[A_CHART];
@@ -334,7 +342,7 @@ const NEEDS_TAKES_SOURCES: &[Requirement] = &[
 ];
 const NEEDS_TWO_SOURCES: &[Requirement] = &[Requirement::new(
     Need::Sources(2),
-    "Organising joins needs a Protocol of two sources or more.",
+    "Organise joins needs two or more sources. Add another source first.",
 )];
 const NEEDS_COLUMN_FOR_SHELF: &[Requirement] = &[
     A_CHART,
@@ -387,21 +395,21 @@ const NEEDS_MODEL_JOIN: &[Requirement] = &[Requirement::of(Need::Selected(Select
 const NEEDS_GRID: &[Requirement] = &[
     Requirement::new(
         Need::Selected(Selected::NodeRows),
-        "Grid needs a table or view in focus.",
+        "Grid needs a table or view. Select one in the sidebar first.",
     ),
     Requirement::new(
         Need::Condition(Condition::RowsReachable),
-        "Save the Protocol to see the rows of this node.",
+        "Save the Protocol to view rows for this step.",
     ),
 ];
 const NEEDS_CHART_ACTIVITY: &[Requirement] = &[
     Requirement::new(
         Need::Selected(Selected::NodeRows),
-        "Chart needs a table or view in focus.",
+        "Chart needs a table or view. Select one in the sidebar first.",
     ),
     Requirement::new(
         Need::Condition(Condition::RowsReachable),
-        "Save the Protocol to chart this node.",
+        "Save the Protocol to chart this step.",
     ),
     // The model holds rows of its own and shows the one chart held over them;
     // panel tiles grey Chart on the gallery or an open panel, and return to
@@ -409,37 +417,37 @@ const NEEDS_CHART_ACTIVITY: &[Requirement] = &[
     // table selected.
     Requirement::new(
         Need::Condition(Condition::ChartOpens),
-        "Chart needs a table of the Protocol's own: the model and the panels open no other chart.",
+        "Chart needs one of the Protocol's own tables. The model and the Protocol gallery open no other chart.",
     ),
 ];
 // A new chart starts over the rows of the node in focus, as Chart does.
 const NEEDS_NEW_CHART: &[Requirement] = &[
     Requirement::new(
         Need::Selected(Selected::NodeRows),
-        "New chart needs a table or view in focus.",
+        "New chart needs a table or view. Select one in the sidebar first.",
     ),
     Requirement::new(
         Need::Condition(Condition::RowsReachable),
-        "Save the Protocol to chart this node.",
+        "Save the Protocol to chart this step.",
     ),
     // A draft is drawn over a Protocol's own table, which neither the model
     // nor the panel tiles hold.
     Requirement::new(
         Need::Condition(Condition::DraftOpens),
-        "New chart needs a table of the Protocol's own: the model and the panels start no chart.",
+        "New chart needs one of the Protocol's own tables. The model and the Protocol gallery start no new chart.",
     ),
 ];
 // A chart is renamed by its file's name, or a draft's by the name its Save
 // takes: the table's own generated dashboard is named for the table.
 const NEEDS_RENAME_CHART: &[Requirement] = &[Requirement::new(
     Need::Condition(Condition::ChartToRename),
-    "Rename chart needs a new or saved chart on the canvas.",
+    "Rename chart needs a new or saved chart. Open one first.",
 )];
 // A dashboard names a chart by its file in `charts/`, so only a saved chart
 // can be added to one: a draft has no name a dashboard could read yet.
 const NEEDS_ADD_TO_DASHBOARD: &[Requirement] = &[Requirement::new(
     Need::Condition(Condition::ChartToPlace),
-    "Add to dashboard needs a saved chart on the canvas.",
+    "Add to dashboard needs a saved chart. Save this chart, or open a saved one.",
 )];
 // Split pairs a chart with the rows it reads, so it waits while the canvas
 // holds nothing a second pane could show: the graph, the model, the panels, or
@@ -450,7 +458,7 @@ const NEEDS_SPLIT: &[Requirement] = &[
 ];
 const NEEDS_RELATE: &[Requirement] = &[Requirement::new(
     Need::Sources(2),
-    "Relate needs two sources.",
+    "Relate needs two sources. Add another source first.",
 )];
 const NEEDS_SAVE_ROWS_CSV: &[Requirement] = &[
     Requirement::of(Need::Selected(Selected::NodeRows)),
@@ -1161,10 +1169,10 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: None,
         },
         // ---- reserved: needs a keyboard data-target (f / g f / t / set-param) ----
-        reserved("filter-view", "Filter view", vec![View], ReservedReason::NeedsKeyboardTarget, "Filter to the focused view's selection (needs a keyboard target)"),
-        reserved("cross-filter-all", "Cross-filter all", vec![Dashboard], ReservedReason::NeedsKeyboardTarget, "Broadcast a cross-filter to every view (needs a keyboard target)"),
-        reserved("toggle-point-select", "Point select", vec![View], ReservedReason::NeedsKeyboardTarget, "Toggle a point selection (needs a keyboard target)"),
-        reserved("set-param", "Set parameter", DASHBOARD_AND_VIEW.to_vec(), ReservedReason::NeedsKeyboardTarget, "Set a parameter's value (needs a keyboard target)"),
+        reserved("filter-view", "Filter view", vec![View], ReservedReason::NeedsKeyboardTarget, "Filter to the focused view's selection"),
+        reserved("cross-filter-all", "Cross-filter all", vec![Dashboard], ReservedReason::NeedsKeyboardTarget, "Broadcast a cross-filter to every view"),
+        reserved("toggle-point-select", "Point select", vec![View], ReservedReason::NeedsKeyboardTarget, "Toggle a point selection"),
+        reserved("set-param", "Set parameter", DASHBOARD_AND_VIEW.to_vec(), ReservedReason::NeedsKeyboardTarget, "Set a parameter's value"),
         // ---- durable structural edits: set-channel at View, undo at
         //      Dashboard+View, both built. The mark verbs (change, add, remove)
         //      are reserved until the chart can be edited from the keys. All
@@ -1265,7 +1273,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Vim h (left): the producer when the flow runs left-to-right, else the sibling to the left — resolved by the drawn layout",
+            help: "Vim h (left): the producer when the flow runs left-to-right, else the sibling to the left, resolved by the drawn layout",
             scores: Some(Scores { frequency: 5, mnemonic: 4, convention: 5, motor_note: "h = left; producer along a horizontal flow, sibling-left across a vertical one — follows the rendered axis" }),
         },
         VerbEntry {
@@ -1278,7 +1286,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Vim l (right): the consumer when the flow runs left-to-right, else the sibling to the right — resolved by the drawn layout",
+            help: "Vim l (right): the consumer when the flow runs left-to-right, else the sibling to the right, resolved by the drawn layout",
             scores: Some(Scores { frequency: 5, mnemonic: 4, convention: 5, motor_note: "l = right; consumer along a horizontal flow, sibling-right across a vertical one — follows the rendered axis" }),
         },
         VerbEntry {
@@ -1291,7 +1299,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Vim j (down): the consumer when the flow runs top-to-bottom, else the next sibling below — resolved by the drawn layout",
+            help: "Vim j (down): the consumer when the flow runs top-to-bottom, else the next sibling below, resolved by the drawn layout",
             scores: Some(Scores { frequency: 5, mnemonic: 4, convention: 5, motor_note: "j = down; consumer along a vertical flow, next sibling across a horizontal one — nearest in the pressed direction" }),
         },
         VerbEntry {
@@ -1304,7 +1312,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Vim k (up): the producer when the flow runs top-to-bottom, else the previous sibling above — resolved by the drawn layout",
+            help: "Vim k (up): the producer when the flow runs top-to-bottom, else the previous sibling above, resolved by the drawn layout",
             scores: Some(Scores { frequency: 5, mnemonic: 4, convention: 5, motor_note: "k = up; producer along a vertical flow, previous sibling across a horizontal one — nearest in the pressed direction" }),
         },
         VerbEntry {
@@ -1356,7 +1364,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::PaletteMeta,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Open the S steps sheet — the flat step list as a grid",
+            help: "Open the S steps sheet: the flat step list as a grid",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "S = steps sheet (VisiData sheet family); answers 'where is my step list'" }),
         },
         VerbEntry {
@@ -2291,7 +2299,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Reserved,
             status: VerbStatus::Reserved,
             reserved_reason: Some(ReservedReason::NeedsWorkspaceShell),
-            help: "Show or hide the design gallery — the component vocabulary, drawn live",
+            help: "Show or hide the design gallery: the component vocabulary, drawn live",
             scores: None,
         },
         // ---- the model pane: the tables an open found and the joins between
@@ -2972,11 +2980,11 @@ mod tests {
         );
         assert_eq!(
             ReservedReason::NeedsChartEditing.reason(),
-            "needs editing the chart from the keys"
+            "Needs chart editing from the keyboard, which is not built yet"
         );
         assert_eq!(
             ReservedReason::NeedsPlotFocus.reason(),
-            "needs a focus that moves between a chart's plots"
+            "Needs moving between charts from the keyboard, which is not built yet"
         );
         // Every reserved verb is unbound and unscored; every bound verb is scored.
         for v in &reg {

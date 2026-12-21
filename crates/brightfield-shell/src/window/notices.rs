@@ -10,30 +10,35 @@ use meridian_egui::{Notification, NotificationId, Severity};
 
 use super::{plural, Ask, GrantAsk, GrantThen, MeridianApp, ProtocolOpenTelemetry};
 
+/// What the banner over a Protocol file arc will not read says after arc's reason.
+const READING_REFUSED_REMEDY: &str = "Fix arcform.yaml, then open the Protocol again.";
+
 /// The banner saying the system refused a read or a write, naming the paths
 /// (raised as the window opens a Protocol, and after its runs).
 pub const REFUSED_BANNER: &str = "refused-access";
 
 /// That banner's title.
-pub const REFUSED_TITLE: &str = "Brightfield was refused access";
+pub const REFUSED_TITLE: &str = "Brightfield cannot access a file";
 
 impl MeridianApp {
     /// Raise a banner for everything the chart document's load had to say,
     /// and take down whatever the previous document's load had said.
     ///
-    /// One banner per distinct unrenderable feature, titled with its Mosaic
-    /// **wire name** — the string the reader wrote in their own file, so the
-    /// banner names something they can search for — and bodied with where it
-    /// appeared and how often. Nine `voronoi` marks are one problem, so nine
-    /// occurrences make one banner; two different unrenderable features are
-    /// two problems and make two.
+    /// One banner per distinct feature this build does not draw, titled with
+    /// its plain name where it has one and its Mosaic **wire name**, the
+    /// string the reader wrote in their own file and can search for. Its body
+    /// says what that costs, and how often the file uses it when that is more
+    /// than once. Nine `voronoi` marks are one problem, so nine occurrences
+    /// make one banner; two different features are two problems and make two.
     ///
-    /// Then one banner carrying every remaining diagnostic: the parse and
-    /// analysis warnings that four spec-load entry points used to drop on the
-    /// floor. Grouped rather than one-per-line because these are degradations
-    /// rather than failures and a wall of separate banners would bury the
-    /// blockers above them — but every distinct line is in the body, because
-    /// a warning summarised into a count has not been told.
+    /// Then one banner carrying every advisory: the parse and analysis
+    /// warnings. Grouped, because a wall of separate banners would bury the
+    /// blockers above them, with every distinct line in the body, because a
+    /// warning summarised into a count has not been told. Its title says the
+    /// settings "were not used" only when every advisory is an unused
+    /// setting, by its typed kind; with any note that something was not
+    /// drawn, was drawn differently or does not work, it says "notes about"
+    /// (`mixed_unused_setting_and_repeated_colours_uses_notes_heading`).
     pub(super) fn say_load_diagnostics(&mut self) {
         for id in std::mem::take(&mut self.diagnostic_banners) {
             self.notifications.dismiss(id);
@@ -52,7 +57,7 @@ impl MeridianApp {
         let document = diagnostics
             .source
             .clone()
-            .unwrap_or_else(|| "this spec".to_string());
+            .unwrap_or_else(|| "this chart".to_string());
 
         for name in diagnostics.blocking_names() {
             let occurrences: Vec<&brightfield_conformance::Diagnostic> = diagnostics
@@ -60,23 +65,22 @@ impl MeridianApp {
                 .into_iter()
                 .filter(|d| d.wire_name == name)
                 .collect();
-            let mut surfaces: Vec<&str> = Vec::new();
-            for d in &occurrences {
-                if !surfaces.contains(&d.surface) {
-                    surfaces.push(d.surface);
-                }
+            let title = match brightfield_conformance::plain_feature_name(&name) {
+                Some(plain) => format!("Cannot show {plain} (`{name}`)"),
+                None => format!("Cannot show `{name}`"),
+            };
+            let mut body = "Brightfield does not support this feature yet, so that part of the \
+                            chart is not shown."
+                .to_string();
+            if occurrences.len() > 1 {
+                body.push_str(&format!(
+                    " It is used {} times in {document}.",
+                    occurrences.len()
+                ));
             }
             let id = NotificationId::composite("spec-diagnostics", &name);
-            self.notifications.raise(
-                Notification::new(id, Severity::Error, format!("Cannot render `{name}`")).body(
-                    format!(
-                        "{} in {document}, {} — brightfield does not draw it, so that part of \
-                         the chart is missing.",
-                        plural(occurrences.len(), "occurrence", "occurrences"),
-                        surfaces.join(" / "),
-                    ),
-                ),
-            );
+            self.notifications
+                .raise(Notification::new(id, Severity::Error, title).body(body));
             self.diagnostic_banners.push(id);
         }
 
@@ -89,17 +93,15 @@ impl MeridianApp {
         }
         if !lines.is_empty() {
             let id = NotificationId::new("spec-advisories");
-            self.notifications.raise(
-                Notification::new(
-                    id,
-                    Severity::Warning,
-                    format!(
-                        "{} in {document} had no effect",
-                        plural(lines.len(), "instruction", "instructions")
-                    ),
-                )
-                .body(lines.join("\n")),
-            );
+            let title = if diagnostics.has_drawing_notes() {
+                format!("{} about {document}", plural(lines.len(), "note", "notes"))
+            } else if lines.len() == 1 {
+                format!("1 setting in {document} was not used")
+            } else {
+                format!("{} settings in {document} were not used", lines.len())
+            };
+            self.notifications
+                .raise(Notification::new(id, Severity::Warning, title).body(lines.join("\n")));
             self.diagnostic_banners.push(id);
         }
 
@@ -109,11 +111,11 @@ impl MeridianApp {
     /// Synchronise the neutral-blue (`Info`) chart-quality check banners with
     /// the current composition's check diagnostics.
     ///
-    /// Called at document load (below blocking and no-effect banners) and on
+    /// Called at document load (below the blocking and advisory banners) and on
     /// each frame beside [`Self::say_interaction_fault`] so shelf edits, undo,
     /// and worker-loaded pages raise new check rules, update changed lines, and
     /// dismiss cleared rules immediately without re-raising a dismissed
-    /// no-effect banner or an unchanged dismissed check banner.
+    /// advisory banner or an unchanged dismissed check banner.
     pub(super) fn sync_check_banners(&mut self) {
         let diagnostics = &self.charts.doc.composed.diagnostics;
         let mut current: Vec<(brightfield_conformance::CheckRule, Vec<String>)> = Vec::new();
@@ -223,12 +225,8 @@ impl MeridianApp {
                 let why = why.to_string();
                 eprintln!("the folder's steps were not laid out: {why}");
                 self.notifications.raise(
-                    Notification::new(
-                        banner,
-                        Severity::Error,
-                        "The steps saved beside this file could not be read",
-                    )
-                    .body(format!("{why}. Only the file's load is shown.")),
+                    Notification::new(banner, Severity::Error, "Could not read saved steps")
+                        .body(format!("{why}. Showing only the raw file for now.")),
                 );
             }
             None => {
@@ -246,8 +244,12 @@ impl MeridianApp {
         match self.protocol.doc.model.reading_refused() {
             Some(why) => {
                 self.notifications.raise(
-                    Notification::new(banner, Severity::Warning, "Could not read arcform.yaml")
-                        .body(why.to_string()),
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        "Could not read this Protocol file",
+                    )
+                    .body(format!("{why}\n{READING_REFUSED_REMEDY}")),
                 );
             }
             None => {

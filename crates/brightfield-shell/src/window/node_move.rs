@@ -272,7 +272,7 @@ impl MeridianApp {
         // the copy's file has to open as.
         if !opened.protocol.name.eq_ignore_ascii_case(&label) {
             return MoveAwayOutcome::Failed(format!(
-                "its rows open as the table {}, which is not the name the Protocol gives it",
+                "Its rows open as the table {}, which is not the name the Protocol gives it.",
                 opened.protocol.name
             ));
         }
@@ -390,7 +390,7 @@ impl MeridianApp {
                     Notification::new(
                         banner,
                         Severity::Error,
-                        format!("The rows of {label} could not be read"),
+                        format!("Could not read the rows of {label}"),
                     )
                     .body(format!(
                         "The grid still shows the rows from the previous run. {}",
@@ -821,7 +821,7 @@ impl MeridianApp {
                     Notification::new(
                         banner,
                         Severity::Error,
-                        format!("The rows of {label} could not be read"),
+                        format!("Could not read the rows of {label}"),
                     )
                     .body(crate::app::banner_error(&e)),
                 );
@@ -989,7 +989,10 @@ impl MeridianApp {
             // A sampled preview writes its copy where sample-band tests expect it.
             let into = dir.join(crate::model_inspector::GRID_DIR);
             if let Err(e) = std::fs::create_dir_all(&into) {
-                return MoveAwayOutcome::Failed(format!("could not make {}: {e}", into.display()));
+                return MoveAwayOutcome::Failed(format!(
+                    "Could not create {}: {e}",
+                    into.display()
+                ));
             }
             let _ = std::fs::remove_file(
                 into.join(crate::protocol_panels::parquet_name(&label.to_lowercase())),
@@ -1171,7 +1174,7 @@ impl MeridianApp {
 
     fn prepare_the_page_again(&self) -> Result<ReopenedPage, String> {
         let Some(source) = self.protocol.doc.model.source().cloned() else {
-            return Err("the Protocol has no data file to open".to_string());
+            return Err("This Protocol has no data file to open.".to_string());
         };
         let options = crate::data_file::OpenOptions {
             type_source: source.type_source.clone(),
@@ -1209,11 +1212,11 @@ impl MeridianApp {
                     Notification::new(
                         banner,
                         Severity::Warning,
-                        "The saved chart for this table could not be read",
+                        "Could not read the saved chart for this table",
                     )
                     .body(format!(
-                        "{} could not be read, so the table shows its generated dashboard. \
-                         Saving replaces it; the old chart is kept in Versions. {}",
+                        "The table shows its generated dashboard in place of {}. Saving \
+                         replaces that file, and the old chart is kept in Versions. {}",
                         tried.display(),
                         crate::app::banner_error(&e)
                     )),
@@ -1355,11 +1358,11 @@ impl MeridianApp {
         };
         let said = match self.keep_unsaved_chart_and_editor() {
             Ok(()) => format!(
-                "The node {name} was drawn over is no longer in the Protocol, so the new \
+                "{name} was drawn from a table that is no longer in the Protocol, so the new \
                  chart was kept in Versions."
             ),
             Err(why) => format!(
-                "The node {name} was drawn over is no longer in the Protocol, and the new \
+                "{name} was drawn from a table that is no longer in the Protocol, and the new \
                  chart could not be kept: {why}"
             ),
         };

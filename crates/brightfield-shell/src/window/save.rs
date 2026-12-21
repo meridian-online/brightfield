@@ -154,12 +154,7 @@ impl MeridianApp {
             Some(SaveReport::Failed(e)) => format!("{name} could not be written: {e}."),
         };
         self.notifications.raise(
-            Notification::new(
-                banner,
-                Severity::Error,
-                "The YAML editor's buffer was not saved",
-            )
-            .body(why),
+            Notification::new(banner, Severity::Error, "Could not save editor changes").body(why),
         );
         false
     }
@@ -347,7 +342,7 @@ impl MeridianApp {
         if unsaved_chart_without_file {
             if let Some(why) = self.moved_save_refusal() {
                 self.notifications.raise(
-                    Notification::new(banner, Severity::Warning, "These edits were not saved")
+                    Notification::new(banner, Severity::Warning, "Could not save changes")
                         .body(why.clone()),
                 );
                 ctx.request_repaint();
@@ -553,7 +548,7 @@ impl MeridianApp {
                         Notification::new(
                             NotificationId::new(LEFT_BEHIND_BANNER),
                             Severity::Warning,
-                            "The Protocol moved, and part of its old folder is left",
+                            "Part of the Protocol's old folder was left behind",
                         )
                         .body(left),
                     );
@@ -637,14 +632,14 @@ impl MeridianApp {
             .or_else(|| self.editable_protocol_dir())
         else {
             return Err(
-                "this Protocol cannot be edited: it is restricted, untrusted, or read-only"
+                "This Protocol cannot be edited: it is restricted, untrusted or read-only."
                     .to_string(),
             );
         };
         let runner = self
             .runner
             .clone()
-            .ok_or("this window was started without a runner to record with")?;
+            .ok_or("Brightfield cannot save steps in this window.")?;
         let mut recorded = Vec::new();
         for work in pending {
             match work {
@@ -868,7 +863,8 @@ impl MeridianApp {
                                     SQL_FILE_LEFT_BEHIND,
                                 )
                                 .body(format!(
-                                    "{name} is out of the Protocol, but its SQL file could not be deleted. {why}"
+                                    "{name} was removed from the Protocol, but its SQL file could not be deleted \
+                                     ({why}). You can delete it manually from the Protocol folder."
                                 )),
                             );
                         }

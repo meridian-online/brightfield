@@ -81,7 +81,7 @@ fn the_mark_is_drawn_on_the_front_door_where_it_opens_the_menus() {
     assert!(!home.enabled);
     assert_eq!(
         home.hover.as_deref(),
-        Some("You are on the front door already.")
+        Some("You are already on the Home screen.")
     );
     assert!(drawn(&win, "File", Some("open")).enabled);
 }
@@ -94,7 +94,7 @@ fn a_greyed_row_says_its_sentence_and_choosing_it_does_nothing() {
     assert!(!run.enabled, "Run is live over a chart spec");
     assert_eq!(
         run.hover.as_deref(),
-        Some("Run needs a Protocol to act on: open one, or open a data file or a folder.")
+        Some("Run needs a Protocol. Open one, or open a data file or a folder.")
     );
     win.applied.clear();
     win.click(run.rect.center());

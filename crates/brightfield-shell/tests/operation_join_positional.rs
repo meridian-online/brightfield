@@ -200,6 +200,6 @@ fn join_positional_with_no_other_table_says_what_it_needs() {
     assert!(win.making().is_none());
     assert_eq!(
         win.said().as_deref(),
-        Some("Put tables side by side needs a second table in the Protocol.")
+        Some("Put tables side by side needs a second table in the Protocol. Add one first.")
     );
 }

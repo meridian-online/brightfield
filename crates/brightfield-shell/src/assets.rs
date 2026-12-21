@@ -569,8 +569,7 @@ impl AssetsListJob {
                     }
                 }
                 Err(e) => Err(format!(
-                    "could not start the runner {}: {e}",
-                    program.display()
+                    "Brightfield could not start its background engine: {e}"
                 )),
             };
             tx.send(result).ok();
@@ -789,8 +788,7 @@ impl AssetTransfer {
                     Ok(child) => child,
                     Err(e) => {
                         emit(AssetTransferUpdate::Failed(format!(
-                            "could not start the runner {}: {e}",
-                            program.display()
+                            "Brightfield could not start its background engine: {e}"
                         )));
                         return;
                     }

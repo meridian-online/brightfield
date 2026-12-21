@@ -57,8 +57,7 @@ const NOT_KEPT_ON_A_JOIN_BANNER: &str = "not-kept-on-a-join";
 
 /// What it says.
 pub const NOT_KEPT_ON_A_JOIN_BODY: &str =
-    "A view or statement on a join is not kept as a step yet. \
-     Keep it on one of the join's tables.";
+    "A step on a join cannot be kept yet. Keep it on one of the join's tables instead.";
 
 /// Optional extra metadata attached when keeping an operation draft.
 #[derive(Default)]
@@ -440,7 +439,7 @@ impl MeridianApp {
                 Notification::new(
                     NotificationId::new(NOT_KEPT_ON_A_JOIN_BANNER),
                     Severity::Warning,
-                    "This statement was not kept",
+                    "Could not keep this step on a join",
                 )
                 .body(NOT_KEPT_ON_A_JOIN_BODY),
             );

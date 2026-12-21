@@ -408,7 +408,7 @@ fn fixed_and_no_key_draw_as_they_did_and_xy_domain_fixed_is_still_named() {
     let lines = said(&xy);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].contains("`xyDomain`") && lines[0].contains("root (`probe`)"),
+        lines[0].contains("`xyDomain`") && lines[0].starts_with("probe: "),
         "the page names the key this build does not read; got {:?}",
         lines[0]
     );
@@ -491,7 +491,7 @@ fn a_domain_that_is_not_two_numbers_low_first_draws_without_the_key_and_is_named
             let value_as_written = if value == "wide" { "\"wide\"" } else { value };
             assert!(
                 lines[0].contains(&format!("`{key}: {value_as_written}`"))
-                    && lines[0].contains("root (`probe`)")
+                    && lines[0].starts_with("probe: ")
                     && lines[0].contains("two numbers"),
                 "the line names the key, the value and the plot; got {:?}",
                 lines[0]
@@ -582,8 +582,8 @@ fn two_numbers_on_a_date_or_a_name_axis_are_named_as_changing_nothing() {
         assert_eq!(lines.len(), 1, "`{attrs}` on {axis}: {lines:?}");
         assert!(
             lines[0].contains(&format!("`{key}`"))
-                && lines[0].contains("root (`probe`)")
-                && lines[0].contains(&format!("changes nothing on a {axis} axis")),
+                && lines[0].starts_with("probe: ")
+                && lines[0].contains(&format!("has no effect on a {axis} axis")),
             "the line names the key, the plot and the axis; got {:?}",
             lines[0]
         );
@@ -667,8 +667,8 @@ fn nice_and_zero_beside_written_ends_leave_the_ends_and_are_named() {
         assert_eq!(lines.len(), 1, "`{attrs}`: {lines:?}");
         assert!(
             lines[0].contains(&format!("`{key}`"))
-                && lines[0].contains("root (`probe`)")
-                && lines[0].contains("an axis with fixed ends"),
+                && lines[0].starts_with("probe: ")
+                && lines[0].contains("has no effect beside a set axis range"),
             "the line names the key and the plot; got {:?}",
             lines[0]
         );
@@ -792,7 +792,7 @@ fn a_listed_domain_on_a_linear_axis_is_named_once() {
         assert_eq!(lines.len(), 1, "{key}: {lines:?}");
         assert!(
             lines[0].contains(&format!("`{key}: [0, 50, 100]`"))
-                && lines[0].contains("list of categories on an axis of names"),
+                && lines[0].contains("needs two numbers, lowest first"),
             "{:?}",
             lines[0]
         );

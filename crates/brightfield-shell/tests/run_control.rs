@@ -535,7 +535,7 @@ fn the_window_keeps_drawing_while_the_run_executes() {
             && driven
                 .run_reasons
                 .iter()
-                .all(|r| r == "The Protocol is running."),
+                .all(|r| r == "The Protocol is running. Wait for the run to finish."),
         "while the run was under way Run read {:?}",
         driven.run_reasons
     );
@@ -932,7 +932,7 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
     let said = win.frame(vec![egui::Event::PointerMoved(run_at)]);
     assert!(
         said.iter()
-            .any(|(_, t)| t.contains("The Protocol is running.")),
+            .any(|(_, t)| t.contains("The Protocol is running. Wait for the run to finish.")),
         "pointing at Run during the run did not say why it is greyed"
     );
 
@@ -977,6 +977,31 @@ fn a_run_refused_before_its_step_loop_leaves_no_progress_standing() {
     assert!(
         records(dir.path()).is_empty(),
         "the refused run wrote a record"
+    );
+    // The banner quotes the line that says why, then points to the Run log by the key the
+    // registry binds to opening it on this host.
+    let body = win
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == "The run did not start")
+        .and_then(|n| n.body.clone())
+        .expect("no banner says the run did not start");
+    let key = brightfield_keys::registry()
+        .iter()
+        .find(|v| v.longname == "open-run-log")
+        .and_then(brightfield_keys::VerbEntry::primary_key)
+        .map(|keys| brightfield_keys::keys_label(keys, brightfield_keys::KeyPlatform::host()))
+        .expect("the registry binds a key to the Run log");
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines.len(), 2, "{body}");
+    assert!(
+        lines[0].starts_with("Brightfield could not start its background engine: "),
+        "{body}"
+    );
+    assert_eq!(
+        lines[1],
+        format!("Open the Run log ({key}) for full details.")
     );
 }
 

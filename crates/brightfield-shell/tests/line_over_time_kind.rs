@@ -305,8 +305,8 @@ fn an_area_over_a_category_band_says_it_does_not_draw_on_a_band_axis() {
     assert!(
         notes
             .iter()
-            .any(|n| n.contains("`areaY` drew nothing")
-                && n.contains("does not draw on a band axis")),
+            .any(|n| n.contains("The `areaY` layer drew nothing")
+                && n.contains("an area cannot be drawn across categories")),
         "{notes:?}"
     );
 }

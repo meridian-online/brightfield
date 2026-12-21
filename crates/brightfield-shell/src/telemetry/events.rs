@@ -210,6 +210,7 @@ impl FileOpenFailureKind {
             || lower.contains("permission denied")
             || lower.contains("operation not permitted")
             || lower.contains("grant")
+            || ACCESS_WORDS.iter().any(|words| lower.contains(words))
         {
             Self::SandboxRefused
         } else if lower.contains("too large")
@@ -235,6 +236,17 @@ impl FileOpenFailureKind {
         }
     }
 }
+
+/// The words Brightfield's own sentences use for a folder or file it has no access to, in lower
+/// case: what [`FileOpenFailureKind::classify_message`] reads as a sandbox refusal beside the
+/// system's words for one.
+const ACCESS_WORDS: [&str; 5] = [
+    "needs access to",
+    "needs permission to",
+    "allow access",
+    "blocked access",
+    "cannot access",
+];
 
 /// Ribbon stage tab reported on `stage_opened` and `command_refused`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -636,5 +648,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The sentences the window says of a folder or file Brightfield has no access to are classed
+    /// as sandbox refusals, each built by the function the window calls.
+    #[test]
+    fn a_source_that_needs_access_is_classed_as_a_sandbox_refusal() {
+        let folder = std::path::PathBuf::from("/Users/x/Downloads");
+        let refusal = |during| crate::refusal::Refusal {
+            path: folder.join("a.csv"),
+            during,
+        };
+        for said in [
+            crate::own_files::source_needs_access(std::slice::from_ref(&folder)),
+            crate::refusal::why_refused(&folder),
+            refusal(crate::refusal::RefusedDuring::Open).sentence(),
+            refusal(crate::refusal::RefusedDuring::SourceRead).sentence(),
+            refusal(crate::refusal::RefusedDuring::StepFile).sentence(),
+        ] {
+            assert_eq!(
+                FileOpenFailureKind::classify_message(&said),
+                FileOpenFailureKind::SandboxRefused,
+                "{said}"
+            );
+        }
+        assert_eq!(
+            FileOpenFailureKind::classify_message("orders.csv has no rows to read"),
+            FileOpenFailureKind::Other
+        );
     }
 }

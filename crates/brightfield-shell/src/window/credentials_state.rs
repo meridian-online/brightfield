@@ -483,10 +483,12 @@ impl MeridianApp {
                     meridian_egui::Notification::new(
                         meridian_egui::NotificationId::new("operator-secret-bind"),
                         meridian_egui::Severity::Warning,
-                        "Protocol moved without repointing secret bindings",
+                        "Credentials did not follow the moved Protocol",
                     )
                     .body(format!(
-                        "The Protocol moved to {}, but its local credential bindings could not be updated: {err}",
+                        "The credentials saved on this computer for the Protocol now in {} could \
+                         not be pointed at it: {err}. Choose them again in Credentials before \
+                         the next run.",
                         to_dir.display()
                     )),
                 );

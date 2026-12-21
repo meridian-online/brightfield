@@ -194,10 +194,11 @@ pub enum ParseError {
     /// every consumer downstream — the axes, the scales, the brush — would
     /// otherwise be handed an inverted frame and have to defend itself.
     /// See [`crate::layout::plot_frame_fault`] for how the margins are read.
-    #[error("plot `{plot}` has no room to draw: {fault}")]
+    #[error("{plot} has no room to draw: {fault}")]
     PlotFrame {
-        /// The plot's component path (`root/hconcat[1]`), followed by its
-        /// `name:` when it declares one.
+        /// The chart as a reader knows it: its title, its `name:`, `Chart 2`
+        /// by its place in a file of several, or `This chart` for a file's one
+        /// unnamed chart. See [`crate::layout::chart_label`].
         plot: String,
         /// The dimension or the margins at fault — boxed, since it carries
         /// both margins with their origins and would otherwise set the size of
@@ -365,7 +366,7 @@ mod tests {
                 span: None,
             },
             ParseError::PlotFrame {
-                plot: "root".into(),
+                plot: "This chart".into(),
                 fault: Box::new(FrameFault::Dimension {
                     key: "width",
                     value: 0.0,

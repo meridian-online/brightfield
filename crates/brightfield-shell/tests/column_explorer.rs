@@ -1453,7 +1453,7 @@ fn the_banner_over_a_refused_where_leaves_the_rail_uncovered() {
         .app
         .notifications()
         .iter()
-        .find(|n| n.title.contains("refused to query"))
+        .find(|n| n.title.contains("Could not load data"))
         .map(|n| n.body.clone().unwrap_or_default())
         .unwrap_or_else(|| panic!("no refused banner: {}", win.said()));
     assert!(body.contains("no_such_column"), "{body}");
@@ -1479,7 +1479,7 @@ fn the_banner_over_a_refused_where_leaves_the_rail_uncovered() {
     let bottom = win
         .drawn
         .iter()
-        .filter(|(_, text)| text.contains("refused to query") || body.contains(text.as_str()))
+        .filter(|(_, text)| text.contains("Could not load data") || body.contains(text.as_str()))
         .filter(|(_, text)| !text.trim().is_empty())
         .map(|(rect, _)| rect.bottom())
         .fold(f32::MIN, f32::max);
@@ -2285,7 +2285,7 @@ fn with_the_rail_shut_the_rails_key_opens_the_columns_tab_the_sentence_names() {
         other => panic!("with no column picked the command reads {other:?}"),
     };
     assert!(
-        sentence.contains("open Columns in the right rail"),
+        sentence.contains("Open Columns in the inspector on the right"),
         "the greyed sentence reads {sentence:?}"
     );
     assert!(
@@ -2337,7 +2337,7 @@ fn with_the_dashboard_alone_the_greyed_sentence_says_how_to_reach_columns() {
         other => panic!("with no column picked the command reads {other:?}"),
     };
     assert!(
-        sentence.contains("open Columns in the right rail"),
+        sentence.contains("Open Columns in the inspector on the right"),
         "the greyed sentence does not say how to reach the Columns tab: {sentence:?}"
     );
 
@@ -2420,7 +2420,7 @@ fn a_column_picked_in_the_columns_tab_is_put_on_colour_from_the_ribbon() {
         other => panic!("with no column picked the command reads {other:?}"),
     };
     assert!(
-        sentence.contains("open Columns in the right rail"),
+        sentence.contains("Open Columns in the inspector on the right"),
         "the greyed sentence reads {sentence:?}"
     );
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);

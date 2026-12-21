@@ -288,7 +288,7 @@ fn add_to_dashboard_is_greyed_over_the_tables_own_dashboard_and_a_dashboard() {
             ("dashboards/d.yaml", "vconcat:\n  - chart: a\n"),
         ],
     );
-    let sentence = "Add to dashboard needs a saved chart on the canvas.";
+    let sentence = "Add to dashboard needs a saved chart. Save this chart, or open a saved one.";
     assert_eq!(
         win.app.availability_of(ADD_TO_DASHBOARD),
         Some(Availability::Missing(sentence.to_string())),

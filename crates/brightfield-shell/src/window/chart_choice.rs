@@ -159,7 +159,7 @@ pub(super) fn compose_chart_file(
     let resolved = drawn.bind(&text)?;
     let spec = resolved.text.clone();
     let mut parsed = brightfield_spec::parse_spec(&spec, brightfield_spec::Format::Yaml)
-        .map_err(|e| format!("parse error: {e}"))?;
+        .map_err(|e| format!("Parse error: {e}"))?;
     parsed.base_dir = file.parent().map(std::path::Path::to_path_buf);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
     let mut live = crate::pipeline::LiveDashboard::load_parsed(parsed, name, Some(dir))?;
@@ -440,7 +440,7 @@ impl MeridianApp {
                         .to_string();
                     self.toasts.push(Toast::new(
                         Severity::Info,
-                        format!("No run has made {table_label} yet: run the Protocol first"),
+                        format!("Run the Protocol first to create {table_label}."),
                     ));
                     ctx.request_repaint();
                 }
@@ -476,7 +476,7 @@ impl MeridianApp {
             if let Err(e) = opened {
                 self.toasts.push(Toast::new(
                     Severity::Error,
-                    format!("{label} could not be drawn: {e}"),
+                    format!("Could not display {label}: {e}"),
                 ));
                 ctx.request_repaint();
                 return false;
@@ -554,7 +554,7 @@ impl MeridianApp {
             self.charts.doc.wire_watch();
             self.toasts.push(Toast::new(
                 Severity::Error,
-                format!("{label} could not be drawn: {e}"),
+                format!("Could not display {label}: {e}"),
             ));
         }
         ctx.request_repaint();
@@ -648,7 +648,7 @@ impl MeridianApp {
                 .join("chart-rows"),
         };
         std::fs::create_dir_all(&into)
-            .map_err(|e| format!("could not make {}: {e}", into.display()))?;
+            .map_err(|e| format!("could not create {}: {e}", into.display()))?;
         // A copy an earlier read left would read as this run's.
         for table in tables {
             let _ = std::fs::remove_file(
@@ -660,10 +660,7 @@ impl MeridianApp {
             crate::node_rows::NodeRows::Ready { tables, .. } => Ok(tables),
             crate::node_rows::NodeRows::NotReached { tables, reasons } => {
                 Err(reasons.into_values().next().unwrap_or_else(|| {
-                    format!(
-                        "no run of the Protocol has made {} yet: run it first",
-                        tables.join(" or ")
-                    )
+                    format!("run the Protocol first to create {}", tables.join(" or "))
                 }))
             }
         }

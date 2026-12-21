@@ -969,7 +969,7 @@ impl Boot {
         if crate::starts::needs_run(dir) {
             let Some(runner) = runner else {
                 return Err(format!(
-                    "{} has not run, and there is no runner to hand the run to",
+                    "{} has not run yet, and Brightfield cannot run Protocols in this window.",
                     dir.display()
                 ));
             };
@@ -1404,7 +1404,8 @@ impl Boot {
                 ..boot
             });
         }
-        let text = std::fs::read_to_string(spec).map_err(|e| format!("read {spec}: {e}"))?;
+        let text =
+            std::fs::read_to_string(spec).map_err(|e| format!("Could not read {spec}: {e}"))?;
         // A Protocol whose single step is a local read of a data file this
         // build opens is opened AS that data file — the file is profiled, the
         // dashboard is generated over it and the spec is re-derived, exactly as
@@ -1527,7 +1528,7 @@ impl Boot {
                 crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())?
             } else {
                 return Err(format!(
-                    "{spec}: a Protocol manifest must be named {} to open through arc",
+                    "A Protocol file must be named {} to open. Rename {spec} and open it again.",
                     arc::spec::MANIFEST_FILENAME
                 ));
             };
@@ -1739,8 +1740,9 @@ impl Boot {
                         return Ok(Vec::new());
                     }
                     let chart_rows_dir = copy.path().join("chart-rows");
-                    std::fs::create_dir_all(&chart_rows_dir)
-                        .map_err(|e| format!("could not make {}: {e}", chart_rows_dir.display()))?;
+                    std::fs::create_dir_all(&chart_rows_dir).map_err(|e| {
+                        format!("could not create {}: {e}", chart_rows_dir.display())
+                    })?;
                     match crate::node_rows::rows_from_run_verbatim(
                         dir,
                         others,
@@ -1750,10 +1752,7 @@ impl Boot {
                         crate::node_rows::NodeRows::Ready { tables, .. } => Ok(tables),
                         crate::node_rows::NodeRows::NotReached { tables, reasons } => {
                             Err(reasons.into_values().next().unwrap_or_else(|| {
-                                format!(
-                                    "no run of the Protocol has made {} yet: run it first",
-                                    tables.join(" or ")
-                                )
+                                format!("run the Protocol first to create {}", tables.join(" or "))
                             }))
                         }
                     }
@@ -1895,19 +1894,19 @@ fn load_saved_chart(
     // The file is read as `parse_spec_path` reads it, but a layout entry that
     // names a chart is replaced by that chart first, so the parser sees one
     // dashboard. The file on disk is not touched.
-    let text = std::fs::read_to_string(chart).map_err(|e| format!("parse error: {e}"))?;
+    let text = std::fs::read_to_string(chart).map_err(|e| format!("Parse error: {e}"))?;
     // A file that is not YAML is refused with the parser's own words, the same as when the chart
     // is opened by name, so the refusal does not depend on which route reached it.
     let resolved = match crate::dashboard_file::resolve(&text, charts) {
         Ok(resolved) => resolved,
         Err(refusal) => {
             brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
-                .map_err(|e| format!("parse error: {e}"))?;
-            return Err(format!("parse error: {refusal}"));
+                .map_err(|e| format!("Parse error: {e}"))?;
+            return Err(format!("Parse error: {refusal}"));
         }
     };
     let mut parsed = brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
-        .map_err(|e| format!("parse error: {e}"))?;
+        .map_err(|e| format!("Parse error: {e}"))?;
     // A saved dashboard that layers marks from another table of the Protocol
     // reads that table by name without a `data:` path on disk; bind any such
     // table from the Protocol's last run so reopening draws every layer.

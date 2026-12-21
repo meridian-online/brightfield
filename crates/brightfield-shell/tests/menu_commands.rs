@@ -108,11 +108,11 @@ fn on_the_front_door_every_command_that_needs_a_protocol_is_greyed() {
     let row = |name: &str| rows.iter().find(|r| r.longname == name).expect("on a menu");
     assert_eq!(
         row("run-protocol").missing.as_deref(),
-        Some("Run needs a Protocol to act on: open one, or open a data file or a folder.")
+        Some("Run needs a Protocol. Open one, or open a data file or a folder.")
     );
     assert_eq!(
         row("open-home").missing.as_deref(),
-        Some("You are on the front door already.")
+        Some("You are already on the Home screen.")
     );
     assert!(
         verb_needs_protocol_somewhere(&reg),
@@ -183,7 +183,7 @@ fn the_menu_rows_carry_each_commands_title_key_and_sentence() {
     // A chart spec has no Protocol for Run to act on.
     assert_eq!(
         row("run-protocol").missing.as_deref(),
-        Some("Run needs a Protocol to act on: open one, or open a data file or a folder.")
+        Some("Run needs a Protocol. Open one, or open a data file or a folder.")
     );
 }
 

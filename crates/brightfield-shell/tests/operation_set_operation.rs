@@ -203,6 +203,6 @@ fn set_operation_with_no_other_table_says_what_it_needs() {
     assert!(win.making().is_none());
     assert_eq!(
         win.said().as_deref(),
-        Some("Intersect or subtract tables needs a second table in the Protocol.")
+        Some("Intersect or subtract tables needs a second table in the Protocol. Add one first.")
     );
 }

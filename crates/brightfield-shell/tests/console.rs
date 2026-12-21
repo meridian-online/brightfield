@@ -142,6 +142,51 @@ fn cmd_j_opens_and_closes_the_console() {
     assert!(win.app.rail_is_collapsed(LEDGER_RAIL), "⌘J left it open");
 }
 
+/// The key a failed run's banner names for the Run log is `open-run-log`'s
+/// (`a_run_refused_before_its_step_loop_leaves_no_progress_standing` reads the
+/// banner for it). Pressed while the console is open on another tab, it leaves
+/// the console open and on the Run log, where the console's own key would put
+/// the console away.
+#[test]
+fn the_key_a_failed_run_names_opens_the_run_log_over_another_tab() {
+    let key_of = |longname: &str| {
+        brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == longname)
+            .and_then(brightfield_keys::VerbEntry::primary_key)
+            .unwrap_or_else(|| panic!("the registry binds a key to {longname}"))
+    };
+    let mut win = over_run(true);
+    win.choose("open-run-quality");
+    assert!(!win.app.rail_is_collapsed(LEDGER_RAIL));
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("Problems")
+    );
+    win.press(key_of("open-run-log"));
+    assert_eq!(win.answered, ["open-run-log"]);
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL),
+        "the Run log's key put the console away"
+    );
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("Run log")
+    );
+    // From a closed console that last showed another tab, it opens on the Run log too.
+    win.choose("open-run-quality");
+    collapse(&mut win);
+    win.press(key_of("open-run-log"));
+    assert!(!win.app.rail_is_collapsed(LEDGER_RAIL));
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("Run log")
+    );
+    // The console's own key is the one that would not have done: it closes the open console.
+    win.press(key_of("toggle-console"));
+    assert!(win.app.rail_is_collapsed(LEDGER_RAIL));
+}
+
 /// Problems lists each step the last run failed, with what the record says
 /// of it, and leaves out the steps that succeeded.
 #[test]

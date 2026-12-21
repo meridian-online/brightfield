@@ -57,60 +57,60 @@ fn managed_refuses_install_and_load_of_anything_else() {
     for (sql, sentence) in [
         (
             "SELECT 1 AS x; INSTALL h3",
-            "This edition can't install the DuckDB extension h3: it runs only the DuckDB \
+            "This edition cannot install the DuckDB extension h3: it runs only the DuckDB \
              extensions built into it.",
         ),
         (
             "SELECT 1 AS x; INSTALL h3 FROM community",
-            "This edition can't install the DuckDB extension h3",
+            "This edition cannot install the DuckDB extension h3",
         ),
         (
             "SELECT 1 AS x; INSTALL AND LOAD h3 FROM community",
-            "This edition can't install the DuckDB extension h3",
+            "This edition cannot install the DuckDB extension h3",
         ),
         (
             "SELECT 1 AS x; INSTALL AND LOAD spatial FROM community",
-            "This edition can't install the DuckDB extension spatial",
+            "This edition cannot install the DuckDB extension spatial",
         ),
         (
             "SELECT 1 AS x; INSTALL AND LOAD '/x.duckdb_extension'",
-            "This edition can't install the DuckDB extension /x.duckdb_extension",
+            "This edition cannot install the DuckDB extension /x.duckdb_extension",
         ),
         (
             "SELECT 1 AS x; FORCE INSTALL AND LOAD spatial",
-            "This edition can't install the DuckDB extension spatial",
+            "This edition cannot install the DuckDB extension spatial",
         ),
         (
             "SELECT 1 AS x; FORCE INSTALL AND LOAD spatial FROM core",
-            "This edition can't install the DuckDB extension spatial",
+            "This edition cannot install the DuckDB extension spatial",
         ),
         (
             "SELECT 1 AS x; LOAD h3",
-            "This edition can't load the DuckDB extension h3",
+            "This edition cannot load the DuckDB extension h3",
         ),
         (
             "SELECT 1 AS x; LOAD '/x.duckdb_extension'",
-            "This edition can't load the DuckDB extension /x.duckdb_extension",
+            "This edition cannot load the DuckDB extension /x.duckdb_extension",
         ),
         (
             "SELECT 1 AS x; INSTALL spatial FROM community",
-            "This edition can't install the DuckDB extension spatial",
+            "This edition cannot install the DuckDB extension spatial",
         ),
         (
             "SELECT 1 AS x; INSTALL spatial VERSION 'v1.0.0'",
-            "This edition can't install the DuckDB extension spatial",
+            "This edition cannot install the DuckDB extension spatial",
         ),
         (
             "SELECT 1 AS x; FORCE INSTALL excel",
-            "This edition can't install the DuckDB extension excel",
+            "This edition cannot install the DuckDB extension excel",
         ),
         (
             "SELECT 1 AS x; FORCE INSTALL spatial FROM core",
-            "This edition can't install the DuckDB extension spatial",
+            "This edition cannot install the DuckDB extension spatial",
         ),
         (
             "SELECT 1 AS x; UPDATE EXTENSIONS",
-            "This edition can't update DuckDB extensions",
+            "This edition cannot update DuckDB extensions",
         ),
     ] {
         match load(&spec_with_query(sql), &built_in()) {

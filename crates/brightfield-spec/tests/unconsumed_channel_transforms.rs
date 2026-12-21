@@ -92,15 +92,15 @@ fn the_message_names_the_channel_the_transform_and_the_cost() {
         .find(|l| l.contains("`bin`"))
         .unwrap_or_else(|| panic!("no line mentions `bin`: {rendered:?}"));
     assert!(
-        bin.contains("channel `x`"),
+        bin.contains("on `x`"),
         "the line must name the channel so a six-mark dashboard is readable: {bin}"
     );
     assert!(
-        bin.contains("does not compute"),
-        "the line must say brightfield cannot compute it: {bin}"
+        bin.contains("is not supported yet"),
+        "the line must say Brightfield cannot compute it: {bin}"
     );
     assert!(
-        bin.contains("draws no ink"),
+        bin.contains("this layer drew nothing"),
         "the line must say what it cost — the author is looking at a blank \
          frame and needs this line to account for the whole of it: {bin}"
     );

@@ -245,7 +245,7 @@ pub fn apply(model: &Model, edit: &Edit) -> Result<Model, EditError> {
             });
             if !joined {
                 return err(format!(
-                    "{dataset} can't fold into {into}: no relationship joins them"
+                    "{dataset} cannot fold into {into}: no relationship joins them"
                 ));
             }
             // The join the fold rests on is the analyst's now, so discovery keeps it.

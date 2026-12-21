@@ -151,7 +151,7 @@ fn png_of_a_panel_whose_colours_repeat_warns_and_still_succeeds() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(
         stderr(&out).contains(&format!(
-            "panels/{LINE}.yaml: 9 series share 8 colours, so the last 2 are drawn as one "
+            "panels/{LINE}.yaml: 9 series share 8 colours, so the last 2 are grouped as "
         )),
         "{}",
         stderr(&out)
@@ -175,8 +175,8 @@ fn png_of_a_panel_with_an_option_nothing_draws_says_so_and_still_succeeds() {
     );
     assert_eq!(
         stderr(&out),
-        "panels/labelled.yaml: mark `text` sets `rotate`, which nothing in the render path reads \
-         — it has no effect\n"
+        "panels/labelled.yaml: The `rotate` option on `text` is not supported yet, so it had no \
+         effect.\n"
     );
 }
 
@@ -196,8 +196,8 @@ fn png_of_a_panel_whose_mark_draws_nothing_says_why_and_still_succeeds() {
     assert!(ran.dir.join("exports/blank.png").is_file());
     assert_eq!(
         stderr(&out),
-        "panels/blank.yaml: `barY` drew nothing: x reads a number column on a linear scale, \
-         and a barY draws x as bands\n"
+        "panels/blank.yaml: The `barY` layer drew nothing: its horizontal position (`x`) is a \
+         number column on a linear scale, but this layer needs categories there.\n"
     );
 }
 
@@ -528,7 +528,7 @@ fn broken_panel_fails() {
         assert_eq!(code(&out), 1);
         assert!(
             stderr(&out).contains(&format!(
-                "panels/{CHANGE}.yaml: a mark reads the column change_percent"
+                "panels/{CHANGE}.yaml: This chart reads the column change_percent from"
             )),
             "{}",
             stderr(&out)

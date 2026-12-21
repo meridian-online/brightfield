@@ -62,7 +62,7 @@ pub fn resolve_and_start(data: &[u8]) -> Result<(PathBuf, bool), String> {
     let path = url
         .path()
         .map(|p| PathBuf::from(p.to_string()))
-        .ok_or_else(|| "the bookmark resolved to a URL with no path".to_string())?;
+        .ok_or_else(|| "macOS gave no location for the saved folder access".to_string())?;
     if !path.exists() {
         return Err(format!("{}: no such file or folder", path.display()));
     }

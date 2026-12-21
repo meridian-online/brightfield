@@ -891,8 +891,11 @@ pub(super) fn draw_unheld_pane(
             .layout(egui::Layout::top_down(egui::Align::Center)),
     );
     let icon = brightfield_workbench::subject::Icon("table");
-    let empty =
-        brightfield_workbench::subject::EmptyState::new(icon, says.headline(label), says.body());
+    let empty = brightfield_workbench::subject::EmptyState::new(
+        icon,
+        says.headline(label),
+        says.body().as_ref(),
+    );
     let empty = match says {
         UnheldGrid::NoRows
         | UnheldGrid::NotRun
@@ -970,12 +973,12 @@ pub(super) enum UnheldGrid {
 
 /// What the grid of a table says in a trusted Protocol Brightfield did not
 /// make, while no run of the Protocol has made the table.
-pub const UNHELD_NOT_RUN: &str = "No run of this Protocol has made this table yet. Once the \
-     Protocol has run, its rows are read here and a step can be added from this grid.";
+pub const UNHELD_NOT_RUN: &str = "This table has not been made yet. Run the Protocol to see its \
+     rows here and add steps from this grid.";
 
 /// What the grid of a table says in a restricted Protocol.
 pub const UNHELD_UNTRUSTED: &str = "This Protocol is not trusted, so its tables are not opened. \
-     Trust it from the band over its canvas to read their rows and add steps to it.";
+     Trust this Protocol in the banner above to see their rows and add steps.";
 
 /// What the grid of a table says in a Protocol restricted because this
 /// edition cannot run one of its steps.
@@ -984,8 +987,8 @@ pub const UNHELD_BEYOND_EDITION: &str = "This edition of Brightfield cannot run 
 
 /// What the grid of a table says in a Protocol restricted because one of its
 /// steps uses an operator this Brightfield does not know.
-pub const UNHELD_NEWER_BRIGHTFIELD: &str = "This Brightfield does not know an operator this \
-     Protocol uses, so its tables are not opened. A newer Brightfield may run it.";
+pub const UNHELD_NEWER_BRIGHTFIELD: &str = "This version of Brightfield does not know an operator \
+     this Protocol uses, so its tables are not opened. A newer Brightfield may run it.";
 
 impl UnheldGrid {
     /// The pane's headline over the node labelled `label`: what the Columns
@@ -1007,27 +1010,28 @@ impl UnheldGrid {
     }
 
     /// The sentence under the pane's headline.
-    pub(super) fn body(&self) -> &str {
-        match self {
-            Self::NoRows => {
-                "The grid lists the rows the engine holds, and it holds the table \
-                 this file opened as. Nothing has materialised this node yet."
-            }
+    pub(super) fn body(&self) -> std::borrow::Cow<'_, str> {
+        let said: &str = match self {
+            Self::NoRows => "This step has not produced a table yet. Run the Protocol to make it.",
             Self::Running => {
-                "No run has made this node yet, so Brightfield runs the Protocol as a \
-                 preview. Its rows show here when the run lands."
+                "This step has not produced a table yet, so Brightfield is running the Protocol \
+                 as a preview. Rows will appear here when the run finishes."
             }
-            Self::Failed(why) => why,
+            Self::Failed(why) | Self::Unread(why) => why,
             Self::NeedsSecrets => crate::secret_check::NEEDS_SECRETS_PREVIEW_BODY,
             Self::NotRun => UNHELD_NOT_RUN,
             Self::Untrusted => UNHELD_UNTRUSTED,
             Self::BeyondEdition => UNHELD_BEYOND_EDITION,
             Self::NewerBrightfield => UNHELD_NEWER_BRIGHTFIELD,
-            Self::Unread(why) => why,
             Self::UnsavedOperator => {
-                "Unsaved operator step - Save (\u{2318}S) and click Run to execute."
+                return format!(
+                    "This operator step is not saved yet. {}, then click Run to make its table.",
+                    crate::inspector::save_words()
+                )
+                .into();
             }
-        }
+        };
+        said.into()
     }
 }
 

@@ -56,7 +56,7 @@ fn a_declared_margin_wider_than_the_plot_is_refused_naming_the_plot_and_the_marg
         "yLabel: null",
     ]));
     for needle in [
-        "plot `root`",
+        "This chart has no room to draw",
         "marginLeft 700 (declared)",
         "marginRight 20 (default)",
         "width 640",
@@ -129,10 +129,10 @@ fn default_margins_grown_by_a_title_are_judged() {
     }
 }
 
-/// A plot inside a concat is named by its component path and by the `name:`
-/// its author gave it, and a well-formed sibling does not mask it.
+/// A plot inside a concat is named by the `name:` its author gave it and not
+/// by its component path, and a well-formed sibling does not mask it.
 #[test]
-fn the_diagnostic_names_a_nested_plot_by_its_path_and_its_name() {
+fn the_diagnostic_names_a_nested_plot_by_its_name_and_not_its_path() {
     let source = format!(
         "{DATA}hconcat:\n  - plot:\n    - mark: dot\n      data: {{ from: t }}\n      x: a\n      y: b\n    \
          width: 300\n  - plot:\n    - mark: dot\n      data: {{ from: t }}\n      x: a\n      y: b\n    \
@@ -140,7 +140,7 @@ fn the_diagnostic_names_a_nested_plot_by_its_path_and_its_name() {
     );
     let err = refused(&source);
     for needle in [
-        "root/hconcat[1] (`wide`)",
+        "wide has no room to draw",
         "marginRight 900 (declared)",
         "width 300",
     ] {
@@ -149,6 +149,7 @@ fn the_diagnostic_names_a_nested_plot_by_its_path_and_its_name() {
             "the diagnostic names {needle:?}: {err}"
         );
     }
+    assert!(!err.contains("root") && !err.contains("hconcat"), "{err}");
 }
 
 /// **The parse counts every title band the layout draws.** For five mark

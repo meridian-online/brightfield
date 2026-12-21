@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use brightfield_shell::data_grid::use_own_preview_gate_on_this_thread;
 use brightfield_shell::design::Mode;
-use brightfield_shell::operator_form::{field_id, OperatorFormMode, CREATE_NOTICE};
+use brightfield_shell::operator_form::{create_notice, field_id, OperatorFormMode};
 use brightfield_shell::operator_ui::{
     slug_step_name, with_test_slots, OperatorBegin, OperatorDraft, OperatorStart, OperatorUi, Stage,
 };
@@ -335,7 +335,7 @@ fn table_scoped_operator_from_palette_prefills_validates_keeps_on_enter_and_save
             "calm no-live-preview notice must draw; text={:?}",
             win.last_text
         );
-        assert!(CREATE_NOTICE.contains("No live preview"));
+        assert!(create_notice().contains("No live preview"));
 
         // Clear required `dest` -> live validation blocks Keep and Enter refuses.
         {

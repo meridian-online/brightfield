@@ -555,7 +555,7 @@ fn the_question_names_the_file_counts_and_lists_the_edits_and_says_what_closing_
     s.request_close();
 
     assert!(s.drew(CLOSE_QUESTION_TITLE), "no title: {:?}", s.texts);
-    let headline = format!("{CHART_NAMED} has 2 chart edits that are not saved.");
+    let headline = format!("{CHART_NAMED} has 2 unsaved chart edits.");
     assert!(
         s.drew(&headline),
         "the question does not name the file and count the edits as {headline:?}"
@@ -868,9 +868,11 @@ fn a_chart_that_cannot_be_kept_keeps_the_window_open_and_the_answer_again_closes
             );
         }
         let said = format!(
-            "The chart could not be kept as a version: {why}. \
-             Close without saving again to close with nothing kept."
+            "The chart could not be kept as a version. {} Close without saving again to close \
+             with nothing kept.",
+            brightfield_shell::app::ended_as_a_sentence(&why)
         );
+        assert!(!said.contains(".."), "{tag}: {said:?}");
         assert!(s.drew(&said), "{tag}: the question does not say {said:?}");
 
         s.answer("Close without saving");
@@ -912,9 +914,7 @@ fn more_edits_than_the_card_lists_end_in_a_count_and_the_card_is_no_taller() {
     let held = many.question().edits.len();
     assert!(held > CLOSE_LIST_ROWS, "only {held} edits are held");
     assert!(
-        many.drew(&format!(
-            "{CHART_NAMED} has {held} chart edits that are not saved."
-        )),
+        many.drew(&format!("{CHART_NAMED} has {held} unsaved chart edits.")),
         "the headline does not count {held} edits"
     );
 

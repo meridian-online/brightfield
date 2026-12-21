@@ -218,7 +218,7 @@ fn enter_on_an_emptied_title_is_refused_in_words_and_the_field_stays_open() {
         list.field(),
         Some(&field(TITLE_ROW, "", false, Some(TITLE_NEEDS_TEXT)))
     );
-    assert!(TITLE_NEEDS_TEXT.contains("title needs text"));
+    assert_eq!(TITLE_NEEDS_TEXT, "Enter some text for the title.");
     // Text typed after the refusal clears it, and `Enter` then keeps.
     list.feed_events(&[text("Income")]);
     assert_eq!(

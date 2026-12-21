@@ -557,7 +557,7 @@ impl PanelTiles {
                 self.last_load = Instant::now();
                 if self.state.is_err() {
                     self.state = Err(OpenProblem::Arc(
-                        "loading the Protocol's panels stopped before it finished".to_string(),
+                        "Loading the Protocol's charts stopped before it finished.".to_string(),
                     ));
                 }
                 Some(false)
@@ -844,11 +844,11 @@ impl PanelTiles {
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(if band.cut {
                         format!(
-                            "{about}\nClick to open this panel as the chart\n\n{}",
+                            "{about}\nClick to open this chart\n\n{}",
                             composed.diagnostics.notes().join("\n")
                         )
                     } else {
-                        format!("{about}\nClick to open this panel as the chart")
+                        format!("{about}\nClick to open this chart")
                     });
                 response.clicked().then_some(TilesAction::Open(index))
             }
@@ -904,7 +904,7 @@ impl PanelTiles {
             if not_run {
                 "This Protocol has not run yet"
             } else {
-                "This Protocol's panels cannot be drawn"
+                "This Protocol's charts cannot be shown"
             },
             problem.message(),
         );
@@ -925,17 +925,17 @@ pub const RUNNING_TITLE: &str = "Running this Protocol\u{2026}";
 
 /// What unopened tiles say while a worker reads the Protocol's tables and
 /// composes its panels after a run or folder change.
-pub const LOADING_TITLE: &str = "Loading panels\u{2026}";
+pub const LOADING_TITLE: &str = "Loading charts\u{2026}";
 
 /// The line under [`LOADING_TITLE`].
-pub const LOADING_BODY: &str = "Reading the tables this Protocol's panels draw\u{2026}";
+pub const LOADING_BODY: &str = "Reading the tables this Protocol's charts use\u{2026}";
 
 /// The line under [`RUNNING_TITLE`]: what the run fetches and from where, or,
 /// for a Protocol with no `http_fetch` step, what it is making.
 #[must_use]
 pub fn running_body(fetching: &[String]) -> String {
     if fetching.is_empty() {
-        "Making the tables its panels draw\u{2026}".to_string()
+        "Creating the tables its charts use\u{2026}".to_string()
     } else {
         format!("Fetching {} over the network\u{2026}", fetching.join(", "))
     }
@@ -960,7 +960,7 @@ pub fn panel_about(file: &Path) -> String {
 /// way back, as a control at its left reading `back_label` (hovered, it says
 /// `back_hover`), and the name of what is `showing` (hovered, `about`, when
 /// given). Answers whether the way back was taken. A tile open as the chart
-/// draws it with "All panels" and the panel's name; rows opened in the grid
+/// draws it with "Gallery" and the panel's name; rows opened in the grid
 /// from the model pane draw it with "Model" and what the rows are.
 pub fn back_band(
     ui: &mut egui::Ui,
@@ -1022,7 +1022,7 @@ fn problems_ui(ui: &mut egui::Ui, title: Option<&str>, problems: &[PanelProblem]
         ui.add_space(spacing::SPACE_2);
     }
     ui.label(
-        egui::RichText::new("This panel cannot be drawn:")
+        egui::RichText::new("This chart cannot be shown:")
             .font(ui_font())
             .color(chrome::colour(sem.text.muted)),
     );

@@ -131,7 +131,10 @@ impl MeridianApp {
         ctx: &egui::Context,
         to: Option<&str>,
     ) -> Result<String, String> {
-        let refuse = || "Add to dashboard needs a saved chart on the canvas.".to_string();
+        let refuse = || {
+            "Add to dashboard needs a saved chart. Save this chart, or open a saved one."
+                .to_string()
+        };
         let chart = self.chart_to_place().ok_or_else(refuse)?;
         // A folder moved or deleted while open is not made again by a write
         // into it, a new `dashboards/` least of all.
@@ -164,7 +167,7 @@ impl MeridianApp {
         if let Some(why) = added.history_warning {
             self.toasts.push(Toast::new(
                 Severity::Warning,
-                format!("{chart} was added to {name}, but its versions were not recorded: {why}"),
+                format!("Added {chart} to {name}, but could not record a version: {why}"),
             ));
         }
         ctx.request_repaint();

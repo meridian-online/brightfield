@@ -290,7 +290,9 @@ fn a_click_on_the_type_and_on_the_missing_count_start_theirs() {
     assert!(win.app.making().is_none());
     assert_eq!(
         win.said().as_deref(),
-        Some("Fill in missing values needs a column with missing values.")
+        Some(
+            "Fill in missing values needs a column with missing values, and this column has none."
+        )
     );
 }
 
@@ -364,7 +366,9 @@ fn an_operation_the_column_cannot_take_is_greyed_in_the_menu_with_its_sentence()
     win.header("city", HeaderPart::Menu, Gesture::Secondary);
     assert_eq!(
         sentence(&win).as_deref(),
-        Some("Fill in missing values needs a column with missing values.")
+        Some(
+            "Fill in missing values needs a column with missing values, and this column has none."
+        )
     );
     assert!(
         win.texts

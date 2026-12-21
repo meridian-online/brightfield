@@ -222,8 +222,8 @@ fn a_written_linear_scale_is_kept_and_the_bars_that_cannot_draw_on_it_say_so() {
     assert_eq!(
         drew_nothing(&composed),
         [
-            "`barY` drew nothing: x reads a number column on a linear scale, and a barY \
-             draws x as bands"
+            "The `barY` layer drew nothing: its horizontal position (`x`) is a number column on \
+             a linear scale, but this layer needs categories there."
         ],
     );
 }
@@ -274,8 +274,8 @@ fn a_line_of_one_point_says_a_line_needs_two() {
     assert_eq!(
         drew_nothing(&composed),
         [
-            "`lineY` drew nothing: a lineY needs at least two points in a series, and no series \
-             had two it could place"
+            "The `lineY` layer drew nothing: a line needs at least two points to join, and no \
+             series had two."
         ]
     );
 }

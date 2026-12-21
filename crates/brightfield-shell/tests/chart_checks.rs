@@ -13,7 +13,7 @@ use brightfield_render::scale::own_diverging_range;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::{compose_spec_str, LiveDashboard};
 use brightfield_shell::shelf::{
-    ChannelSettings, Ends, RowEdit, SettingValue, ShelfChannels, RANGE_ROW, SCALE_ROW,
+    ChannelSettings, Ends, RowEdit, SettingValue, ShelfChannels, RANGE_ROW, SCALE_ROW, SCHEME_ROW,
 };
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -67,6 +67,30 @@ fn check_banners(app: &MeridianApp) -> Vec<&meridian_egui::Notification> {
         .collect()
 }
 
+/// Why the shelf's scheme row does not apply to the one chart `source` writes,
+/// read against the scales `app` drew it with, and `None` when the row applies.
+fn shelf_scheme_reason(source: &str, app: &MeridianApp) -> Option<String> {
+    let spec = parse_spec(source, Format::Yaml).expect("parses").spec;
+    let plot = plot_at_path(&spec, "root").expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let handle = &app.chart_doc().composed.plots[0];
+    let settings = ChannelSettings::of_plot_marked(
+        &spec,
+        plot,
+        "root",
+        &channels,
+        &handle.scales,
+        &handle.marks,
+    );
+    settings
+        .rows(ShelfChannel::Colour)
+        .iter()
+        .find(|r| r.name == SCHEME_ROW)
+        .expect("colour's scheme row")
+        .reason
+        .clone()
+}
+
 // ---------------------------------------------------------------------------
 // 1. Zero-baseline checks
 // ---------------------------------------------------------------------------
@@ -78,53 +102,85 @@ fn zero_baseline_log_symlog_and_omitted_domain_draw_and_raise_info_banner() {
             "barY with yScale: log",
             "mark: barY\n    data: { from: t }\n    x: cat\n    y: val",
             "yScale: log",
-            "plot `yScale`:",
+            "This chart uses a log scale on its vertical axis, where bar lengths cannot be \
+             compared proportionally. Switch the axis scale to linear in the chart shelf.",
         ),
         (
             "barY with yScale: symlog",
             "mark: barY\n    data: { from: t }\n    x: cat\n    y: val",
             "yScale: symlog",
-            "plot `yScale`:",
+            "This chart uses a symlog scale on its vertical axis, where bar lengths cannot be \
+             compared proportionally. Switch the axis scale to linear in the chart shelf.",
         ),
         (
             "barY with yDomain: [10, 40]",
             "mark: barY\n    data: { from: t }\n    x: cat\n    y: val",
             "yDomain: [10, 40]",
-            "plot `yDomain`:",
+            "This chart's vertical axis starts at 10 instead of 0, which can exaggerate \
+             differences in bar height. Clear the axis range in the chart shelf to include zero.",
         ),
         (
             "barX with xScale: log",
             "mark: barX\n    data: { from: t }\n    x: val\n    y: cat",
             "xScale: log",
-            "plot `xScale`:",
+            "This chart uses a log scale on its horizontal axis, where bar lengths cannot be \
+             compared proportionally. Switch the axis scale to linear in the chart shelf.",
         ),
         (
             "barX with xDomain: [10, 40]",
             "mark: barX\n    data: { from: t }\n    x: val\n    y: cat",
             "xDomain: [10, 40]",
-            "plot `xDomain`:",
+            "This chart's horizontal axis starts at 10 instead of 0, which can exaggerate \
+             differences in bar length. Clear the axis range in the chart shelf to include zero.",
         ),
         (
             "areaY with yDomain: [10, 40]",
             "mark: areaY\n    data: { from: t }\n    x: seq\n    y: val",
             "yDomain: [10, 40]",
-            "plot `yDomain`:",
+            "This chart's vertical axis starts at 10 instead of 0, which can exaggerate \
+             differences in the filled area's height. Clear the axis range in the chart shelf \
+             to include zero.",
+        ),
+        (
+            "areaY with yScale: log",
+            "mark: areaY\n    data: { from: t }\n    x: seq\n    y: val",
+            "yScale: log",
+            "This chart uses a log scale on its vertical axis, where filled areas cannot be \
+             compared proportionally. Switch the axis scale to linear in the chart shelf.",
+        ),
+        (
+            "areaX with xDomain: [10, 40]",
+            "mark: areaX\n    data: { from: t }\n    x: val\n    y: seq",
+            "xDomain: [10, 40]",
+            "This chart's horizontal axis starts at 10 instead of 0, which can exaggerate \
+             differences in the filled area's width. Clear the axis range in the chart shelf \
+             to include zero.",
+        ),
+        (
+            "areaY over a rectY histogram with yDomain: [1, 4]",
+            "mark: rectY\n    data: { from: t }\n    x: { bin: seq }\n    y: { count: }\n  - mark: areaY\n    data: { from: t }\n    x: seq\n    y: val",
+            "yDomain: [1, 4]",
+            "This chart's vertical axis starts at 1 instead of 0, which can exaggerate \
+             differences in the size of the bars and filled areas. Clear the axis range in the \
+             chart shelf to include zero.",
         ),
         (
             "rectY histogram with yScale: symlog",
             "mark: rectY\n    data: { from: t }\n    x: { bin: seq }\n    y: { count: }",
             "yScale: symlog",
-            "plot `yScale`:",
+            "This chart uses a symlog scale on its vertical axis, where bar lengths cannot be \
+             compared proportionally. Switch the axis scale to linear in the chart shelf.",
         ),
         (
             "rectY histogram with yDomain: [1, 4]",
             "mark: rectY\n    data: { from: t }\n    x: { bin: seq }\n    y: { count: }",
             "yDomain: [1, 4]",
-            "plot `yDomain`:",
+            "This chart's vertical axis starts at 1 instead of 0, which can exaggerate \
+             differences in bar height. Clear the axis range in the chart shelf to include zero.",
         ),
     ];
 
-    for (label, mark_yaml, attr_yaml, expected_prefix) in cases {
+    for (label, mark_yaml, attr_yaml, expected_line) in cases {
         let spec = format!(
             "data:\n  t:\n    - {{ cat: A, seq: 1, val: 15 }}\n    - {{ cat: B, seq: 2, val: 25 }}\n    - {{ cat: C, seq: 3, val: 35 }}\n    - {{ cat: C, seq: 3, val: 35 }}\nplot:\n  - {mark_yaml}\n{attr_yaml}\n"
         );
@@ -139,7 +195,7 @@ fn zero_baseline_log_symlog_and_omitted_domain_draw_and_raise_info_banner() {
         );
         assert!(
             app.load_diagnostics().advisory().is_empty(),
-            "{label}: check must not appear in advisory/no-effect: {:?}",
+            "{label}: check must not appear in the advisories: {:?}",
             app.load_diagnostics().advisory()
         );
         assert!(
@@ -150,14 +206,16 @@ fn zero_baseline_log_symlog_and_omitted_domain_draw_and_raise_info_banner() {
         assert_eq!(banners.len(), 1, "{label}: expected 1 Info check banner");
         assert_eq!(banners[0].title, CheckRule::ZeroBaseline.heading());
         let body = banners[0].body.as_deref().unwrap_or("");
-        assert!(
-            body.starts_with(expected_prefix),
-            "{label}: expected line starting with `{expected_prefix}`, got:\n{body}"
-        );
-        assert!(
-            body.contains("root"),
-            "{label}: expected plot label in line, got:\n{body}"
-        );
+        assert_eq!(body, expected_line, "{label}");
+        // A chart with no bar on the axis is not told about bars.
+        if label.starts_with("area") && !label.contains("rectY") {
+            assert!(!body.contains("bar"), "{label}: `bar` in:\n{body}");
+        }
+        // A check line is about the window, so it shows no YAML key, no
+        // component path and no surface prefix.
+        for leaked in ["root", "plot `", "Scale`", "Domain`"] {
+            assert!(!body.contains(leaked), "{label}: `{leaked}` in:\n{body}");
+        }
         assert_eq!(
             app.notifications().len(),
             1,
@@ -200,16 +258,67 @@ hconcat:
     let body = banners[0].body.as_deref().unwrap_or("");
     let lines: Vec<&str> = body.lines().collect();
     assert_eq!(lines.len(), 2, "expected 2 lines in banner body:\n{body}");
-    assert!(
-        lines[0].starts_with("plot `yScale`:") && lines[0].contains("revenue"),
-        "first line: {}",
-        lines[0]
+    assert_eq!(
+        lines[0],
+        "revenue uses a log scale on its vertical axis, where bar lengths cannot be compared \
+         proportionally. Switch the axis scale to linear in the chart shelf."
+    );
+    assert_eq!(
+        lines[1],
+        "units starts its vertical axis at 10 instead of 0, which can exaggerate differences in \
+         bar height. Clear the axis range in the chart shelf to include zero."
     );
     assert!(
-        lines[1].starts_with("plot `yDomain`:") && lines[1].contains("units"),
-        "second line: {}",
-        lines[1]
+        !body.contains("root") && !body.contains("hconcat"),
+        "{body}"
     );
+}
+
+/// A chart is named by its title before its `name`, an unnamed one among
+/// several by its place, and a range that lies below zero is said to end
+/// short of it.
+#[test]
+fn a_check_line_names_the_chart_as_a_reader_knows_it() {
+    let spec = r##"
+data:
+  t:
+    - { cat: A, val: -15, x: 1, y: 1 }
+    - { cat: B, val: -30, x: 2, y: 2 }
+vconcat:
+  - name: rev
+    title: Revenue
+    plot:
+      - mark: barY
+        data: { from: t }
+        x: cat
+        y: val
+    yDomain: [-40, -10]
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: x
+        y: y
+        fill: cat
+    colorRange: ["#d62728", "#2ca02c"]
+"##;
+    let composed = compose_spec_str(spec, None).expect("composes");
+    let zero = composed.diagnostics.checks_for(CheckRule::ZeroBaseline);
+    assert_eq!(zero.len(), 1, "{:?}", composed.diagnostics.checks());
+    assert_eq!(
+        zero[0].to_string(),
+        "Revenue ends its vertical axis at -10 instead of 0, which can exaggerate differences \
+         in bar height. Clear the axis range in the chart shelf to include zero."
+    );
+    assert_eq!(zero[0].wire_name, "yDomain");
+    let palette = composed.diagnostics.checks_for(CheckRule::RedGreenPalette);
+    assert_eq!(palette.len(), 1, "{:?}", composed.diagnostics.checks());
+    assert_eq!(
+        palette[0].to_string(),
+        "In Chart 2, colours 1 (#d62728) and 2 (#2ca02c) look too similar with red-green colour \
+         blindness. Change one of them, or remove the custom colours (`colorRange`) from the \
+         chart's file to use Brightfield's default colours."
+    );
+    assert_eq!(palette[0].wire_name, "colorRange");
 }
 
 #[test]
@@ -296,31 +405,31 @@ fn red_green_categorical_stepped_continuous_and_diverging_ranges_are_reported() 
             "categorical adjacent red-green",
             "mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    fill: cat",
             "colorRange: [\"#d62728\", \"#2ca02c\"]",
-            &["plot `colorRange`:", "1 (#d62728)", "2 (#2ca02c)"][..],
+            &["Colours 1 (#d62728) and 2 (#2ca02c) look too similar"][..],
         ),
         (
             "categorical first-four non-adjacent red-green (slots 1 and 3)",
             "mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    fill: cat",
             "colorRange: [\"#d62728\", \"#1f77b4\", \"#2ca02c\", \"#f2c94c\"]",
-            &["plot `colorRange`:", "1 (#d62728)", "3 (#2ca02c)"][..],
+            &["Colours 1 (#d62728) and 3 (#2ca02c) look too similar"][..],
         ),
         (
             "stepped quantize red-green",
             "mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    fill: z",
             "colorScale: quantize\ncolorRange: [\"#d62728\", \"#2ca02c\"]",
-            &["plot `colorRange`:", "1 (#d62728)", "2 (#2ca02c)"][..],
+            &["Colours 1 (#d62728) and 2 (#2ca02c) look too similar"][..],
         ),
         (
             "continuous sequential red-green endpoints",
             "mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    fill: z",
             "colorRange: [\"#d62728\", \"#2ca02c\"]",
-            &["plot `colorRange`:", "1 (#d62728)", "2 (#2ca02c)"][..],
+            &["Colours 1 (#d62728) and 2 (#2ca02c) look too similar"][..],
         ),
         (
             "diverging red-white-green outer endpoints",
             "mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    fill: z",
             "colorScale: diverging\ncolorRange: [\"#d62728\", \"#ffffff\", \"#2ca02c\"]",
-            &["plot `colorRange`:", "1 (#d62728)", "3 (#2ca02c)"][..],
+            &["Colours 1 (#d62728) and 3 (#2ca02c) look too similar"][..],
         ),
     ];
 
@@ -344,9 +453,44 @@ fn red_green_categorical_stepped_continuous_and_diverging_ranges_are_reported() 
         );
         for sub in expected_substrings {
             assert!(
-                body.contains(sub),
-                "{label}: expected `{sub}` in banner body:\n{body}"
+                body.starts_with(sub),
+                "{label}: expected `{sub}` to open the banner body:\n{body}"
             );
+        }
+        // The shelf's scheme row does not apply to a colour that paints
+        // names, so that line's remedy is in the chart's file and names the
+        // key it is written under. A ramp's remedy is the shelf's scheme row.
+        let paints_names = label.starts_with("categorical");
+        let reason = shelf_scheme_reason(&spec, &app);
+        assert_eq!(
+            reason.is_some(),
+            paints_names,
+            "{label}: the shelf's scheme row applies only to a ramp: {reason:?}"
+        );
+        if paints_names {
+            assert!(
+                body.ends_with(
+                    " with red-green colour blindness. Change one of them, or remove the \
+                     custom colours (`colorRange`) from the chart's file to use Brightfield's \
+                     default colours."
+                ),
+                "{label}:\n{body}"
+            );
+            for absent in ["shelf", "palette", "scheme"] {
+                assert!(!body.contains(absent), "{label}: `{absent}` in:\n{body}");
+            }
+        } else {
+            assert!(
+                body.ends_with(
+                    " with red-green colour blindness. Pick a colour-blind-safe palette in the \
+                     chart shelf."
+                ),
+                "{label}:\n{body}"
+            );
+            assert!(!body.contains("colorRange"), "{label}:\n{body}");
+        }
+        for leaked in ["root", "plot `", "ΔE"] {
+            assert!(!body.contains(leaked), "{label}: `{leaked}` in:\n{body}");
         }
     }
 }
@@ -544,13 +688,13 @@ yScale: log
     let mut app = live_window_over(spec);
     let ctx = egui::Context::default();
 
-    // Load raises both the amber no-effect banner (for `sort`) and the blue
+    // Load raises both the amber advisory banner (for `sort`) and the blue
     // zero-baseline check banner (for `yScale: log`).
     assert!(
         app.notifications()
             .iter()
             .any(|n| n.severity == Severity::Warning),
-        "expected amber no-effect banner on load"
+        "expected amber advisory banner on load"
     );
     assert_eq!(check_banners(&app).len(), 1);
     assert_eq!(
@@ -558,17 +702,17 @@ yScale: log
         CheckRule::ZeroBaseline.heading()
     );
 
-    // Dismiss the amber no-effect banner.
+    // Dismiss the amber advisory banner.
     assert!(app.dismiss_notification(NotificationId::new("spec-advisories")));
     assert!(
         !app.notifications()
             .iter()
             .any(|n| n.severity == Severity::Warning),
-        "amber no-effect banner should be dismissed"
+        "amber advisory banner should be dismissed"
     );
 
     // Step yScale back to linear through the shelf: clears the blue check banner
-    // without re-raising the dismissed amber no-effect banner.
+    // without re-raising the dismissed amber advisory banner.
     let edited = app.chart_doc_mut().set_axis_row(
         0,
         &RowEdit {
@@ -587,7 +731,7 @@ yScale: log
         !app.notifications()
             .iter()
             .any(|n| n.severity == Severity::Warning),
-        "dismissed no-effect banner must not re-appear after a shelf edit"
+        "dismissed advisory banner must not re-appear after a shelf edit"
     );
 
     // Type a zero-less range on the bar's value axis: allowed, updates chart,
@@ -614,7 +758,7 @@ yScale: log
             .body
             .as_deref()
             .unwrap_or("")
-            .contains("plot `yDomain`:"),
+            .starts_with("This chart's vertical axis starts at 10 instead of 0"),
         "banner body: {:?}",
         banners[0].body
     );
@@ -660,6 +804,6 @@ yScale: log
         !app.notifications()
             .iter()
             .any(|n| n.severity == Severity::Warning),
-        "dismissed no-effect banner must stay dismissed across undo"
+        "dismissed advisory banner must stay dismissed across undo"
     );
 }

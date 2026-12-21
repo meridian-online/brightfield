@@ -330,7 +330,7 @@ fn several_changes_land_together_with_one_save() {
 /// the declared ones is held by `the_refusals_the_window_says_are_declared`.
 #[test]
 fn organising_one_source_says_the_declared_sentence() {
-    let sentence = "Organising joins needs a Protocol of two sources or more.";
+    let sentence = "Organise joins needs two or more sources. Add another source first.";
     let mut win = Window::over_one_table();
     assert_eq!(
         win.app.availability_of("organise-joins"),

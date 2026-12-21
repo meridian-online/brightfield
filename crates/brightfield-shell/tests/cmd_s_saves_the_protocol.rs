@@ -458,8 +458,8 @@ fn cmd_s_with_nothing_to_save_says_what_stands() {
     };
     assert_eq!(
         preview,
-        "Nothing to save: the where in the grid's foot row is a preview. Enter keeps it, and \
-         Save then records it as a step."
+        "Nothing to save: the filter under the grid is a preview. Press Enter to keep it, then \
+         Save to record it as a step."
     );
 }
 
@@ -1000,7 +1000,7 @@ fn cmd_s_away_from_the_editor_never_writes_over_a_change_on_disk() {
         win.app
             .notifications()
             .iter()
-            .any(|n| n.title == "The YAML editor's buffer was not saved"
+            .any(|n| n.title == "Could not save editor changes"
                 && n.body
                     .as_deref()
                     .is_some_and(|b| b.contains("changed on disk"))),
@@ -1478,7 +1478,7 @@ fn a_saved_chart_that_will_not_read_opens_the_rows_on_their_dashboard_and_warns(
     let chart_name = chart.display().to_string();
     assert!(
         win.app.notifications().iter().any(|n| n.title
-            == "The saved chart for these rows could not be read"
+            == "Could not read the saved chart for these rows"
             && n.body.as_deref().is_some_and(|b| b.contains(&chart_name))),
         "a warning names the chart file: {}",
         win.said()
@@ -1508,7 +1508,7 @@ fn an_older_chart_that_will_not_read_is_the_file_the_warning_names() {
     let older_name = older.display().to_string();
     assert!(
         win.app.notifications().iter().any(|n| n.title
-            == "The saved chart for these rows could not be read"
+            == "Could not read the saved chart for these rows"
             && n.body.as_deref().is_some_and(|b| b.contains(&older_name))),
         "the warning names the older file that was tried: {}",
         win.said()
@@ -1610,10 +1610,10 @@ fn opened_past_an_unread_chart(name: &str, how: Unread) -> (Window, PathBuf, Str
     open_in_grid(&mut win, Selection::Dataset("orders".into()));
     assert!(
         win.app.notifications().iter().any(|n| n.title
-            == "The saved chart for these rows could not be read"
+            == "Could not read the saved chart for these rows"
             && n.body
                 .as_deref()
-                .is_some_and(|b| b.contains("Saving replaces it"))),
+                .is_some_and(|b| b.contains("Saving replaces that file"))),
         "{how:?}: a warning says what Save will do: {}",
         win.said()
     );

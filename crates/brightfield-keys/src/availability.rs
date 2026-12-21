@@ -179,125 +179,162 @@ impl Need {
     #[must_use]
     pub const fn default_sentence(self) -> &'static str {
         match self {
-            Need::Sources(2) => "{command} needs two sources.",
-            Need::Sources(_) => "{command} needs more sources.",
-            Need::Column(ColumnKind::Any) => "{command} needs a column: open Columns in the right rail and pick one.",
+            Need::Sources(2) => {
+                "{command} needs two sources. Add another source first."
+            }
+            Need::Sources(_) => {
+                "{command} needs more sources. Add another source first."
+            }
+            Need::Column(ColumnKind::Any) => {
+                "{command} needs a column. Open Columns in the inspector on the right and pick one."
+            }
             Need::Column(ColumnKind::Quantitative) => {
-                "{command} needs a quantitative column: open Columns in the right rail and pick one."
+                "{command} needs a number column. Open Columns in the inspector on the right and pick one."
             }
             Need::Column(ColumnKind::Categorical) => {
-                "{command} needs a categorical column: open Columns in the right rail and pick one."
+                "{command} needs a text or category column. Open Columns in the inspector on the right and pick one."
             }
             Need::Column(ColumnKind::Temporal) => {
-                "{command} needs a date or time column: open Columns in the right rail and pick one."
+                "{command} needs a date or time column. Open Columns in the inspector on the right and pick one."
             }
             Need::Column(ColumnKind::Boolean) => {
-                "{command} needs a true or false column: open Columns in the right rail and pick one."
+                "{command} needs a true/false column. Open Columns in the inspector on the right and pick one."
             }
-            Need::Selected(Selected::Protocol) => "{command} needs a Protocol open.",
+            Need::Selected(Selected::Protocol) => {
+                "{command} needs a Protocol. Open one first."
+            }
             Need::Selected(Selected::Graph) => {
-                "{command} needs the Protocol's graph on the canvas."
+                "{command} needs the Protocol's graph. Open the graph first."
             }
-            Need::Selected(Selected::Chart) => "{command} needs a chart on the canvas.",
-            Need::Selected(Selected::Rows) => "{command} needs a table's rows.",
-            Need::Selected(Selected::NodeRows) => "{command} needs a table or view in focus.",
-            Need::Selected(Selected::GridCell) => "{command} needs the grid's cursor on a cell.",
-            Need::Selected(Selected::Asset) => "{command} needs an asset selected on the spine.",
+            Need::Selected(Selected::Chart) => {
+                "{command} needs a chart. Open a chart first."
+            }
+            Need::Selected(Selected::Rows) => {
+                "{command} needs a table's rows. Open a table in the grid first."
+            }
+            Need::Selected(Selected::NodeRows) => {
+                "{command} needs a table or view. Select one in the sidebar first."
+            }
+            Need::Selected(Selected::GridCell) => {
+                "{command} needs a cell. Select a cell in the grid first."
+            }
+            Need::Selected(Selected::Asset) => {
+                "Select a table or step in the sidebar first."
+            }
             Need::Selected(Selected::Step) => {
-                "{command} needs a step selected on the spine that can be removed."
+                "Select a removable step in the sidebar first."
             }
-            Need::Selected(Selected::Model) => "{command} needs the model open.",
+            Need::Selected(Selected::Model) => {
+                "{command} needs the model. Open the model first."
+            }
             Need::Selected(Selected::ModelTable) => {
-                "{command} needs a table selected in the model."
+                "Select a table in the model first."
             }
-            Need::Selected(Selected::ModelJoin) => "{command} needs a join selected in the model.",
-            Need::Selected(Selected::GridRows) => "{command} needs a table's rows.",
+            Need::Selected(Selected::ModelJoin) => {
+                "Select a join in the model first."
+            }
+            Need::Selected(Selected::GridRows) => {
+                "{command} needs a table's rows."
+            }
             Need::Selected(Selected::GridColumn) => {
-                "{command} needs a column: put the grid's cursor on one, or start from its header."
+                "{command} needs a column. Select a cell in the column, or start from the column's header."
             }
-            Need::Grant(Grant::FullEdition) => "{command} needs Brightfield Studio.",
+            Need::Grant(Grant::FullEdition) => {
+                "{command} needs Brightfield Studio."
+            }
             Need::Condition(Condition::SelectionHeld) => {
-                "{command} needs a selection on the chart."
+                "{command} needs a selection. Drag across the chart to select part of it first."
             }
             Need::Condition(Condition::EditToTakeBack) => {
-                "{command} needs a column kept from the shelf since the last Save."
+                "Nothing to undo: no column has been changed in the chart shelf since the last save."
             }
             Need::Condition(Condition::UnsavedWork) => {
                 "Nothing to save: every change is saved."
             }
             Need::Condition(Condition::ProtocolToRun) => {
-                "{command} needs a Protocol to act on: open one, or open a data file or a folder."
+                "{command} needs a Protocol. Open one, or open a data file or a folder."
             }
             Need::Condition(Condition::ProtocolToSave) => {
-                "{command} needs a Protocol to save: open a data file or a folder, or open a \
-                 panel from its tile."
+                "{command} needs a Protocol to save. Open a data file or a folder, or open a chart from the Protocol gallery."
             }
             Need::Condition(Condition::ProtocolFolder) => {
-                "{command} needs a Protocol opened from a folder."
+                "{command} needs a Protocol kept in a folder. Open a Protocol folder first."
             }
             Need::Condition(Condition::Trusted) => {
-                "{command} needs the Protocol trusted: trust it from the band over its canvas."
+                "{command} needs a trusted Protocol. Trust this Protocol in the banner over the canvas."
             }
             Need::Condition(Condition::TakesSources) => {
                 "Sources are added to Protocols Brightfield made, and this one was not."
             }
-            Need::Condition(Condition::FileToReload) => "{command} needs a data file open.",
-            Need::Condition(Condition::ShelfDrawn) => "{command} needs the chart's shelf.",
-            Need::Condition(Condition::NotRunning) => "{command} waits for the run under way.",
+            Need::Condition(Condition::FileToReload) => {
+                "{command} needs a data file. Open one first."
+            }
+            Need::Condition(Condition::ShelfDrawn) => {
+                "{command} needs the chart shelf, and this chart shows none."
+            }
+            Need::Condition(Condition::NotRunning) => {
+                "Wait for the current run to finish."
+            }
             Need::Condition(Condition::RowsReachable) => {
-                "{command} needs the Protocol saved: save it to read the rows of the node in focus."
+                "Save the Protocol to view rows for this step."
             }
             Need::Condition(Condition::ProtocolSource) => {
                 "{command} needs a Protocol of your own: open a data file or a folder."
             }
             Need::Condition(Condition::ColumnHasNulls) => {
-                "{command} needs a column with missing values."
+                "{command} needs a column with missing values, and this column has none."
             }
             Need::Condition(Condition::ViewRecorded) => {
-                "{command} reads the table as recorded: save or clear the where and order by first."
+                "Save or clear your filter and sort first."
             }
             Need::Condition(Condition::LoadedTable) => {
-                "{command} needs a table that has been loaded or run."
+                "{command} needs a table that has been loaded. Run the Protocol first."
             }
             Need::Condition(Condition::AnotherTable) => {
-                "{command} needs a second table in the Protocol."
+                "{command} needs a second table in the Protocol. Add one first."
             }
             Need::Condition(Condition::AnotherTableSharingAColumn) => {
-                "{command} needs a second table with matching columns."
+                "{command} needs a second table that shares a column name with this one."
             }
             Need::Condition(Condition::PlacesShown) => {
-                "{command} needs the open places above the spine: close the panels first."
+                "{command} works on the list of open places in the sidebar, which the Protocol gallery does not show."
             }
             Need::Condition(Condition::ChartToRename) => {
-                "{command} needs a new or saved chart on the canvas."
+                "{command} needs a new or saved chart. Open one first."
             }
             Need::Condition(Condition::ChartToPlace) => {
-                "{command} needs a saved chart on the canvas."
+                "{command} needs a saved chart. Save this chart, or open a saved one."
             }
             Need::Condition(Condition::ChartOpens) => {
-                "{command} needs a table of the Protocol's own: the model and the panels open no other chart."
+                "{command} needs one of the Protocol's own tables. The model and the Protocol gallery open no other chart."
             }
             Need::Condition(Condition::DraftOpens) => {
-                "{command} needs a table of the Protocol's own: the model and the panels start no chart."
+                "{command} needs one of the Protocol's own tables. The model and the Protocol gallery start no new chart."
             }
             Need::Condition(Condition::CanvasSplits) => {
-                "{command} needs a table and the chart that reads it on the canvas."
+                "{command} needs a chart and the table it reads. Open a chart of a table first."
             }
-            Need::Condition(Condition::NodeRun) => "Run the Protocol to save its rows.",
+            Need::Condition(Condition::NodeRun) => {
+                "Run the Protocol to save its rows."
+            }
             Need::Condition(Condition::RowsFitASheet) => {
                 "This table has more rows than an Excel sheet holds; save it as CSV."
             }
-            Need::Condition(Condition::ReportToExport) => "This Protocol has no report file.",
+            Need::Condition(Condition::ReportToExport) => {
+                "This Protocol has no report file."
+            }
             Need::Condition(Condition::WhereEditable) => {
-                "The where condition is already recorded; record or empty order by to change it."
+                "Save or clear the sort before changing this filter."
             }
             Need::Condition(Condition::ExploratoryMove) => {
-                "There is no pending exploratory move to step back from."
+                "Nothing to step back from: there is no unsaved filter, sort, step or chart change."
             }
             Need::Condition(Condition::EditableProtocol) => {
-                "{command} needs an editable Protocol: open a data file or a trusted Protocol folder."
+                "{command} needs a Protocol you can edit. Open a data file or a trusted Protocol folder."
             }
-            Need::Condition(Condition::TwoModelTables) => "{command} needs at least two tables.",
+            Need::Condition(Condition::TwoModelTables) => {
+                "{command} needs at least two loaded tables in the model."
+            }
         }
     }
 }
@@ -516,6 +553,147 @@ mod tests {
         }
     }
 
+    /// The variant after `kind` as the enum lists them, and `None` after the last. The match
+    /// names every variant, so a variant added to the enum does not compile until it is given a
+    /// place here, and [`every_need`] then reads its sentence.
+    fn next_column(kind: ColumnKind) -> Option<ColumnKind> {
+        match kind {
+            ColumnKind::Any => Some(ColumnKind::Quantitative),
+            ColumnKind::Quantitative => Some(ColumnKind::Categorical),
+            ColumnKind::Categorical => Some(ColumnKind::Temporal),
+            ColumnKind::Temporal => Some(ColumnKind::Boolean),
+            ColumnKind::Boolean => None,
+        }
+    }
+
+    /// As [`next_column`], for what a command needs selected.
+    fn next_selected(selected: Selected) -> Option<Selected> {
+        match selected {
+            Selected::Protocol => Some(Selected::Graph),
+            Selected::Graph => Some(Selected::Chart),
+            Selected::Chart => Some(Selected::Rows),
+            Selected::Rows => Some(Selected::NodeRows),
+            Selected::NodeRows => Some(Selected::GridCell),
+            Selected::GridCell => Some(Selected::Asset),
+            Selected::Asset => Some(Selected::Step),
+            Selected::Step => Some(Selected::Model),
+            Selected::Model => Some(Selected::ModelTable),
+            Selected::ModelTable => Some(Selected::ModelJoin),
+            Selected::ModelJoin => Some(Selected::GridRows),
+            Selected::GridRows => Some(Selected::GridColumn),
+            Selected::GridColumn => None,
+        }
+    }
+
+    /// As [`next_column`], for an edition's grants.
+    fn next_grant(grant: Grant) -> Option<Grant> {
+        match grant {
+            Grant::FullEdition => None,
+        }
+    }
+
+    /// As [`next_column`], for the conditions.
+    fn next_condition(condition: Condition) -> Option<Condition> {
+        match condition {
+            Condition::SelectionHeld => Some(Condition::EditToTakeBack),
+            Condition::EditToTakeBack => Some(Condition::UnsavedWork),
+            Condition::UnsavedWork => Some(Condition::ProtocolToRun),
+            Condition::ProtocolToRun => Some(Condition::ProtocolToSave),
+            Condition::ProtocolToSave => Some(Condition::ProtocolFolder),
+            Condition::ProtocolFolder => Some(Condition::Trusted),
+            Condition::Trusted => Some(Condition::TakesSources),
+            Condition::TakesSources => Some(Condition::FileToReload),
+            Condition::FileToReload => Some(Condition::ShelfDrawn),
+            Condition::ShelfDrawn => Some(Condition::NotRunning),
+            Condition::NotRunning => Some(Condition::RowsReachable),
+            Condition::RowsReachable => Some(Condition::ProtocolSource),
+            Condition::ProtocolSource => Some(Condition::ColumnHasNulls),
+            Condition::ColumnHasNulls => Some(Condition::ViewRecorded),
+            Condition::ViewRecorded => Some(Condition::LoadedTable),
+            Condition::LoadedTable => Some(Condition::AnotherTable),
+            Condition::AnotherTable => Some(Condition::AnotherTableSharingAColumn),
+            Condition::AnotherTableSharingAColumn => Some(Condition::PlacesShown),
+            Condition::PlacesShown => Some(Condition::ChartOpens),
+            Condition::ChartOpens => Some(Condition::DraftOpens),
+            Condition::DraftOpens => Some(Condition::ChartToRename),
+            Condition::ChartToRename => Some(Condition::ChartToPlace),
+            Condition::ChartToPlace => Some(Condition::CanvasSplits),
+            Condition::CanvasSplits => Some(Condition::NodeRun),
+            Condition::NodeRun => Some(Condition::RowsFitASheet),
+            Condition::RowsFitASheet => Some(Condition::ReportToExport),
+            Condition::ReportToExport => Some(Condition::WhereEditable),
+            Condition::WhereEditable => Some(Condition::EditableProtocol),
+            Condition::EditableProtocol => Some(Condition::ExploratoryMove),
+            Condition::ExploratoryMove => Some(Condition::TwoModelTables),
+            Condition::TwoModelTables => None,
+        }
+    }
+
+    /// Every need a command can declare: each count of sources that has a sentence of its own,
+    /// and every variant of each enum, walked from its first.
+    fn every_need() -> Vec<Need> {
+        let mut needs = vec![Need::Sources(1), Need::Sources(2), Need::Sources(3)];
+        needs.extend(
+            std::iter::successors(Some(ColumnKind::Any), |k| next_column(*k)).map(Need::Column),
+        );
+        needs.extend(
+            std::iter::successors(Some(Selected::Protocol), |s| next_selected(*s))
+                .map(Need::Selected),
+        );
+        needs.extend(
+            std::iter::successors(Some(Grant::FullEdition), |g| next_grant(*g)).map(Need::Grant),
+        );
+        needs.extend(
+            std::iter::successors(Some(Condition::SelectionHeld), |c| next_condition(*c))
+                .map(Need::Condition),
+        );
+        needs
+    }
+
+    /// A refusal names what the window shows (the sidebar, a table, a step, a filter, a sort, a
+    /// chart) and is a whole sentence, with the command's label or a capital first.
+    #[test]
+    fn default_sentences_use_plain_ui_nouns() {
+        const BANNED: &[&str] = &[
+            "Outline's cursor",
+            "on the spine",
+            "spine",
+            "band over its canvas",
+            "node",
+            "asset",
+            "panel",
+            "where and order by",
+            "where condition",
+            "order by",
+            "quantitative",
+            "categorical",
+            "materialis",
+            "right rail",
+            "\u{2014}",
+            "\u{2013}",
+        ];
+        let needs = every_need();
+        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 31, "a need is walked once");
+        for need in needs {
+            let sentence = need.default_sentence();
+            for banned in BANNED {
+                assert!(
+                    !sentence.contains(banned),
+                    "{need:?} says {banned:?}: {sentence}"
+                );
+            }
+            assert!(
+                sentence.ends_with('.'),
+                "{need:?} is no sentence: {sentence}"
+            );
+            assert!(
+                sentence.starts_with("{command}")
+                    || sentence.chars().next().is_some_and(char::is_uppercase),
+                "{need:?} starts in lowercase: {sentence}"
+            );
+        }
+    }
+
     #[test]
     fn a_command_with_no_needs_is_available_on_the_front_door() {
         assert!(verb("open").needs.is_empty());
@@ -541,8 +719,8 @@ mod tests {
         assert_eq!(
             availability(&verb("save-spec"), &s),
             Availability::Missing(
-                "Save the spec needs a Protocol to save: open a data file or a folder, or open \
-                 a panel from its tile."
+                "Save the spec needs a Protocol to save. Open a data file or a folder, or open \
+                 a chart from the Protocol gallery."
                     .into()
             )
         );
@@ -562,7 +740,7 @@ mod tests {
         assert_eq!(
             availability(&verb("run-protocol"), &Situation::default()),
             Availability::Missing(
-                "Run needs a Protocol to act on: open one, or open a data file or a folder.".into()
+                "Run needs a Protocol. Open one, or open a data file or a folder.".into()
             )
         );
         // That one held: its second.
@@ -573,7 +751,8 @@ mod tests {
         assert_eq!(
             availability(&verb("run-protocol"), &s),
             Availability::Missing(
-                "Run needs the Protocol trusted: trust it from the band over its canvas.".into()
+                "Run needs a trusted Protocol. Trust this Protocol in the banner over the canvas."
+                    .into()
             )
         );
         // Both held, and no run under way: it can act.
@@ -601,7 +780,7 @@ mod tests {
         };
         assert_eq!(
             availability(&verb("run-protocol"), &s),
-            Availability::Missing("The Protocol is running.".into())
+            Availability::Missing("The Protocol is running. Wait for the run to finish.".into())
         );
     }
 
@@ -615,7 +794,8 @@ mod tests {
         assert_eq!(
             availability(&typed, &holding(None)),
             Availability::Missing(
-                "Map needs a quantitative column: open Columns in the right rail and pick one."
+                "Map needs a number column. Open Columns in the inspector on the right and pick \
+                 one."
                     .into()
             )
         );
@@ -649,7 +829,7 @@ mod tests {
             assert_eq!(
                 availability(&joins, &with(unmet)),
                 Availability::Missing(
-                    "Organising joins needs a Protocol of two sources or more.".into()
+                    "Organise joins needs two or more sources. Add another source first.".into()
                 )
             );
         }
@@ -701,11 +881,11 @@ mod tests {
     fn sentence_fills_in_the_label() {
         assert_eq!(
             sentence("organise-joins", Need::Sources(2)).as_deref(),
-            Some("Organising joins needs a Protocol of two sources or more.")
+            Some("Organise joins needs two or more sources. Add another source first.")
         );
         assert_eq!(
             sentence("zoom-in", Need::Selected(Selected::Chart)).as_deref(),
-            Some("Zoom in needs a chart on the canvas.")
+            Some("Zoom in needs a chart. Open a chart first.")
         );
         // A need the verb does not declare, and a verb the registry lacks.
         assert_eq!(sentence("zoom-in", Need::Sources(2)), None);
@@ -776,7 +956,7 @@ mod tests {
         };
         assert_eq!(
             availability(&add_join, &one_table),
-            Availability::Missing("Add join needs at least two tables.".into())
+            Availability::Missing("Add join needs at least two loaded tables in the model.".into())
         );
     }
 }

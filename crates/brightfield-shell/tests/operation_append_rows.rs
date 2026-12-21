@@ -259,6 +259,6 @@ fn append_rows_needs_a_table_sharing_a_column() {
     assert!(win.making().is_none());
     assert_eq!(
         win.said().as_deref(),
-        Some("Append tables needs a second table with matching columns.")
+        Some("Append tables needs a second table that shares a column name with this one.")
     );
 }

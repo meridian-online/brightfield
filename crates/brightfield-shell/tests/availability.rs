@@ -42,7 +42,7 @@ fn the_front_door_holds_no_protocol() {
     assert_eq!(
         win.app.availability_of("open-home"),
         Some(Availability::Missing(
-            "You are on the front door already.".to_owned()
+            "You are already on the Home screen.".to_owned()
         ))
     );
     assert_eq!(
@@ -89,7 +89,7 @@ fn a_data_file_protocol_holds_a_chart_its_rows_and_its_source() {
     assert_eq!(
         win.app.availability_of("organise-joins"),
         Some(Availability::Missing(
-            "Organising joins needs a Protocol of two sources or more.".to_owned()
+            "Organise joins needs two or more sources. Add another source first.".to_owned()
         ))
     );
 }
@@ -106,7 +106,7 @@ fn the_crosswalk_puts_its_graph_on_the_canvas() {
     assert_eq!(
         win.app.availability_of("zoom-in"),
         Some(Availability::Missing(
-            "Zoom in needs a chart on the canvas.".to_owned()
+            "Zoom in needs a chart. Open a chart first.".to_owned()
         ))
     );
     assert_eq!(
@@ -117,7 +117,7 @@ fn the_crosswalk_puts_its_graph_on_the_canvas() {
     assert_eq!(
         win.app.availability_of("rename-protocol"),
         Some(Availability::Missing(
-            "Rename needs a Protocol Brightfield made: this one keeps the name it came with."
+            "Only a Protocol made in Brightfield can be renamed. This one keeps the name it came with."
                 .to_owned()
         ))
     );
@@ -129,7 +129,8 @@ fn the_crosswalk_puts_its_graph_on_the_canvas() {
     assert_eq!(
         win.app.availability_of("untrust-protocol"),
         Some(Availability::Missing(
-            "Stop trusting needs a Protocol opened from a folder.".to_owned()
+            "Stop trusting needs a Protocol kept in a folder. Open a Protocol folder first."
+                .to_owned()
         ))
     );
     assert_eq!(
@@ -179,7 +180,8 @@ fn a_held_selection_is_a_condition() {
     assert_eq!(
         win.app.availability_of("clear-selection"),
         Some(Availability::Missing(
-            "Clear selection needs a selection on the chart.".to_owned()
+            "Clear selection needs a selection. Drag across the chart to select part of it first."
+                .to_owned()
         ))
     );
     // A chart spec has no Protocol for Save or Run to act on.

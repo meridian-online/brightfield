@@ -170,7 +170,7 @@ impl ExtensionStatement {
             Verb::Load => format!("load the DuckDB extension {target}"),
             Verb::Update => "update DuckDB extensions".to_string(),
         };
-        format!("This edition can't {what}: it runs only the DuckDB extensions built into it.")
+        format!("This edition cannot {what}: it runs only the DuckDB extensions built into it.")
     }
 }
 
@@ -866,7 +866,7 @@ mod tests {
     fn the_refusal_names_the_extension() {
         assert_eq!(
             one("INSTALL h3").refusal(),
-            "This edition can't install the DuckDB extension h3: it runs only the DuckDB \
+            "This edition cannot install the DuckDB extension h3: it runs only the DuckDB \
              extensions built into it."
         );
     }

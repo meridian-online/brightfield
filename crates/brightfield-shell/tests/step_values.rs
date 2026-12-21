@@ -342,7 +342,7 @@ fn an_operator_this_arc_does_not_know_shows_arcs_sentence() {
     let said = restricted.said();
     assert!(
         said.contains("Step x uses the operator not_an_operator@1")
-            && said.contains("which this Brightfield does not know")
+            && said.contains("which this version of Brightfield does not know")
             && said.contains("A newer Brightfield may run it."),
         "restricted sentence should name the step, operator, and a newer Brightfield: {said:?}"
     );

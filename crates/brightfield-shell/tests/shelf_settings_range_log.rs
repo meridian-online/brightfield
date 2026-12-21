@@ -71,8 +71,8 @@ fn a_log_axis_over_a_range_through_zero_runs_over_its_rows_and_the_load_warns() 
     let lines = said(&refused);
     assert!(
         lines.iter().any(|l| l.contains("`xDomain: [0, 100]`")
-            && l.contains("a log axis cannot draw")
-            && l.contains("the axis runs over its rows")),
+            && l.contains("which a log scale cannot show")
+            && l.contains("fit the axis to your data")),
         "the load said {lines:?}"
     );
 }

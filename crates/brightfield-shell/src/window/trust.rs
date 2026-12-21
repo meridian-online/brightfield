@@ -40,19 +40,18 @@ impl Restricted {
     #[must_use]
     pub fn said(&self) -> String {
         match &self.beyond {
-            Some(beyond) if beyond.wants_newer() => format!(
-                "{} Its steps do not run in this Brightfield, and its charts are pictures of the \
-                 results it came with. A newer Brightfield may run it.",
-                crate::beyond_edition::sentence(beyond)
-            ),
             Some(beyond) => format!(
-                "{} Its steps do not run in this edition, and its charts are pictures of the \
-                 results it came with. Brightfield Studio runs it.",
-                crate::beyond_edition::sentence(beyond)
+                "{} Its steps will not run, and charts show saved results only. {}",
+                crate::beyond_edition::sentence(beyond),
+                if beyond.wants_newer() {
+                    "A newer Brightfield may run it."
+                } else {
+                    "Brightfield Studio runs it."
+                }
             ),
             None => format!(
-                "It came from {}. Its steps do not run, nothing it fetches is fetched, and its \
-                 charts are pictures of the results it came with, until you trust it.",
+                "From {}. Steps will not run and external data will not be fetched until you \
+                 trust this Protocol. Charts show saved results only.",
                 self.origin
             ),
         }
@@ -228,7 +227,7 @@ fn draw_inline_restricted_banner_for(
             let trust_clicked = trust_btn.clicked;
             trust_btn
                 .response
-                .on_hover_text("Let its steps run, and its charts be worked with");
+                .on_hover_text("Allow this Protocol to run steps and update charts.");
             if trust_clicked {
                 out.trust = Some(TrustScope::Protocol);
             }
@@ -442,8 +441,13 @@ impl MeridianApp {
             });
         let opened = if beyond.is_some() {
             format!(
-                "Opened {}, restricted: this edition can't run it",
-                display_name(&dir)
+                "Opened {}, restricted: it needs {}",
+                display_name(&dir),
+                if beyond.as_ref().is_some_and(|b| b.wants_newer()) {
+                    "a newer Brightfield"
+                } else {
+                    "Brightfield Studio"
+                }
             )
         } else {
             format!(
@@ -558,8 +562,8 @@ impl MeridianApp {
         if store.is_trusted(&dir) {
             self.toasts.push(Toast::new(
                 Severity::Info,
-                "A folder above this Protocol trusts it: remove that folder in Preferences, \
-                 Trusted folders, to stop trusting it",
+                "This Protocol is trusted through a parent folder. Remove that folder in \
+                 Preferences > Trusted folders to stop trusting it.",
             ));
             return false;
         }
@@ -653,6 +657,36 @@ mod tests {
                 reason,
             }),
         }
+    }
+
+    /// The band over a Protocol that only needs trust says where it came from, once, and what
+    /// trusting it changes.
+    #[test]
+    fn restricted_band_keeps_origin_and_drops_repetitive_phrasing() {
+        let untrusted = Restricted {
+            dir: PathBuf::from("/tmp/sample"),
+            origin: "data.example.org".to_owned(),
+            beyond: None,
+        };
+        let said = untrusted.said();
+        assert_eq!(said.matches("data.example.org").count(), 1, "{said}");
+        assert!(said.starts_with("From data.example.org."), "{said}");
+        assert!(said.contains("until you trust this Protocol"), "{said}");
+        for band in [
+            said,
+            beyond_restricted(Reason::CommandStep("uv".to_owned())).said(),
+            beyond_restricted(Reason::UnknownOperator("geocode@1".to_owned())).said(),
+        ] {
+            assert!(!band.contains("nothing it fetches is fetched"), "{band}");
+            assert!(!band.contains("pictures of the results"), "{band}");
+            assert!(!band.to_lowercase().contains("this brightfield"), "{band}");
+            assert!(band.matches("this edition").count() <= 1, "{band}");
+        }
+        assert!(
+            beyond_restricted(Reason::UnknownOperator("geocode@1".to_owned()))
+                .said()
+                .ends_with("A newer Brightfield may run it.")
+        );
     }
 
     #[test]

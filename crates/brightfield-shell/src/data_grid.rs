@@ -4673,7 +4673,7 @@ impl Item<ChartDoc> for DataGridItem {
             // grid this pane exists not to be. Say so, quietly.
             ui.label(
                 egui::RichText::new(
-                    "A still frame — this dashboard was composed without a \
+                    "A still frame: this dashboard was composed without a \
                      live query session, so its rows cannot be read back.",
                 )
                 .font(cell_font())

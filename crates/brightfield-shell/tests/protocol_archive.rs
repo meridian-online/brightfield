@@ -946,7 +946,7 @@ fn an_archived_protocol_opens_restricted_and_draws_its_shipped_results() {
     assert_eq!(run_records(&restricted.dir), 0, "no run record is written");
     assert_eq!(server.hits(), 0, "nothing is fetched");
     assert!(
-        said(&app).contains("restricted, so it was not run"),
+        said(&app).contains("This Protocol cannot run yet"),
         "{}",
         said(&app)
     );
@@ -1035,7 +1035,7 @@ fn a_greyed_run_over_panels_beyond_this_brightfield_names_the_step() {
             .and_then(brightfield_keys::Availability::missing),
         Some(
             "This Protocol is restricted: step geocode_places uses the operator geocode@1, which \
-             this Brightfield does not know, though a newer one may."
+             this version of Brightfield does not know."
         ),
     );
 }

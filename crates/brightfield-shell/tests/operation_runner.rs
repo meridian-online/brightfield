@@ -162,7 +162,10 @@ fn descriptions_are_pending_then_ready_and_a_failure_is_kept() {
 
     let missing = Runner::at("/nonexistent/brightfield-runner");
     let first = settled(&mut cache, &missing, "filter-rows").expect_err("no runner");
-    assert!(first.contains("could not start the runner"), "{first}");
+    assert!(
+        first.contains("could not start its background engine"),
+        "{first}"
+    );
     // A working runner would answer now, but the failure is the session's answer.
     let second = settled(&mut cache, &runner(), "filter-rows").expect_err("kept");
     assert_eq!(first, second);

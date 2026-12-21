@@ -1020,19 +1020,20 @@ impl EditorPane {
             SaveReport::ConflictArmed if may_force => {
                 self.force_armed = true;
                 self.warning =
-                    Some("file changed on disk — save again to overwrite it".to_string());
+                    Some("File changed on disk. Save again to overwrite it.".to_string());
             }
             SaveReport::ConflictArmed => {
                 self.warning =
-                    Some("file changed on disk — save from the editor to overwrite it".to_string());
+                    Some("File changed on disk. Save from the editor to overwrite it.".to_string());
             }
             SaveReport::RefusedUnseeded => {
                 self.warning = Some(
-                    "the spec could not be read at open — refusing to save over it".to_string(),
+                    "The spec could not be read when it opened, so it will not be saved over."
+                        .to_string(),
                 );
             }
             SaveReport::Failed(e) => {
-                self.warning = Some(format!("save failed: {e}"));
+                self.warning = Some(format!("Save failed: {e}"));
             }
             SaveReport::NoFile => {}
         }
@@ -1213,7 +1214,7 @@ impl Item<ChartDoc> for EditorPane {
             )
             .at(brightfield_workbench::ToolbarLocation::Trailing)
             .enabled(self.can_save());
-            save.tooltip = Some("Write the buffer to the spec file".to_string());
+            save.tooltip = Some("Save the editor changes to the file".to_string());
             subject = subject.with_toolbar(save);
 
             if self.ack_live() {
@@ -1262,8 +1263,8 @@ impl Item<ChartDoc> for EditorPane {
                 self.open_file(path);
                 if let Some(abandoned) = abandoned {
                     self.warning = Some(format!(
-                        "switched to a different file with unsaved edits — {} \
-                         was not saved",
+                        "Switched to a different file with unsaved edits: {} \
+                         was not saved.",
                         abandoned.display()
                     ));
                 }

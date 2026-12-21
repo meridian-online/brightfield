@@ -303,12 +303,12 @@ fn the_co2_protocol_opens_as_two_tiles() {
 fn the_line_tile_says_its_colours_repeat_and_the_bar_tile_does_not() {
     let ran = ran_fixture(CO2);
     let win = Window::over(open(&ran.dir));
-    let note = "9 series share 8 colours, so the last 2 are drawn as one";
+    let note = "9 series share 8 colours, so the last 2 are grouped as";
     assert!(win.drew(note), "no note in {:?}", win.texts);
     assert_eq!(
         win.texts
             .iter()
-            .filter(|t| t.contains("drawn as one"))
+            .filter(|t| t.contains("are grouped as"))
             .count(),
         1,
         "the bar tile draws no note: {:?}",
@@ -322,7 +322,7 @@ fn the_line_tile_says_its_colours_repeat_and_the_bar_tile_does_not() {
     let at = win.text_at(
         win.texts
             .iter()
-            .find(|t| t.contains("drawn as one"))
+            .find(|t| t.contains("are grouped as"))
             .expect("the note"),
     );
     assert!(
@@ -357,8 +357,7 @@ fn a_tile_shows_the_notes_the_export_prints_once_each() {
     )
     .expect("the panel writes");
     let win = Window::over(open(&ran.dir));
-    let note =
-        "mark `text` sets `rotate`, which nothing in the render path reads — it has no effect";
+    let note = "The `rotate` option on `text` is not supported yet, so it had no effect.";
     assert_eq!(
         win.texts.iter().filter(|t| t.as_str() == note).count(),
         1,
@@ -419,11 +418,11 @@ fn a_tile_with_many_notes_caps_them_and_keeps_its_chart_inside() {
     let unread = win
         .texts
         .iter()
-        .filter(|t| t.contains("nothing in the render path reads"))
+        .filter(|t| t.contains("option on `text` is not supported yet"))
         .count();
     assert_eq!(unread, MAX_NOTE_LINES - 1, "{:?}", win.texts);
     assert!(
-        win.drew("…and 5 more notes about this panel"),
+        win.drew("…and 5 more notes about this chart: hover to read all"),
         "the last line counts the rest: {:?}",
         win.texts
     );
@@ -466,7 +465,7 @@ fn the_note_stays_in_its_band_in_a_narrow_window() {
     let (_, at) = win
         .text_rects
         .iter()
-        .find(|(t, _)| t.contains("drawn as one") || t.contains("series share"))
+        .find(|(t, _)| t.contains("are grouped as") || t.contains("series share"))
         .unwrap_or_else(|| panic!("no note drawn: {:?}", win.texts));
     assert!(
         at.bottom() <= line.top() + brightfield_shell::protocol_panels::NOTE_HEIGHT as f32,
@@ -923,7 +922,7 @@ fn going_back_is_refused_while_the_open_tile_has_unsaved_edits() {
             .any(|n| n.title == "Could not keep unsaved edits in Versions"),
         "expected Versions refusal banner"
     );
-    assert!(win.drew("All panels"), "the way back is still drawn");
+    assert!(win.drew("\u{2190} Gallery"), "the way back is still drawn");
 
     // Once a Versions store is configured, going back succeeds without blocking
     // and records an unsaved entry for the panel file.
@@ -1128,7 +1127,7 @@ fn the_all_panels_control_goes_back_to_the_tiles() {
     let ran = ran_fixture(CO2);
     let mut win = Window::over(open(&ran.dir));
     win.open_bar_tile();
-    let control = win.text_at("\u{2190} All panels");
+    let control = win.text_at("\u{2190} Gallery");
     win.click(control.center());
     assert_eq!(win.selected(), None);
     assert_eq!(win.app.panel_tiles().unwrap().drawn().len(), 2);
@@ -1255,7 +1254,7 @@ fn every_way_back_is_refused_over_an_unsaved_edit() {
         Some(at),
         "the crumb went back over the edit"
     );
-    let control = win.text_at("\u{2190} All panels");
+    let control = win.text_at("\u{2190} Gallery");
     win.click(control.center());
     assert_eq!(
         win.selected(),

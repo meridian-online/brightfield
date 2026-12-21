@@ -11,7 +11,7 @@ use crate::pipeline::{Composed, LiveDashboard};
 /// The headline over a saved version the Versions panel could not draw: a text
 /// that does not read as a chart, or one the engine would not load. The chart
 /// is left as it was.
-pub const VERSION_REFUSED: &str = "The version could not be drawn";
+pub const VERSION_REFUSED: &str = "This version could not be opened";
 
 /// **What a Save writes and what it replaces**: [`ChartDoc::save_text`]'s
 /// answer, which a Save writes and a close without saving records.
@@ -39,7 +39,7 @@ fn write_chart_text(path: &std::path::Path, text: &str) -> std::io::Result<std::
 
 /// Why a close without saving keeps nothing in a window given no store to keep
 /// versions in, as the close question says it.
-pub const NO_STORE: &str = "this window keeps no versions of its chart";
+pub const NO_STORE: &str = "This window does not keep version history for this chart.";
 
 /// **The saved version the chart was stepped back to, as an unsaved edit.**
 ///
@@ -74,7 +74,8 @@ pub(super) struct VersionShown {
 }
 
 /// Why [`ChartDoc::save_chart_at`] did not write the chart. Each variant's
-/// [`fmt::Display`](std::fmt::Display) is the reason the window says.
+/// [`fmt::Display`](std::fmt::Display) is the reason the window says, a sentence ending in a
+/// full stop.
 #[derive(Debug)]
 pub enum ChartSaveError {
     /// Edits are held and the document has no file text to place them in: no
@@ -107,15 +108,18 @@ pub enum ChartSaveError {
 impl std::fmt::Display for ChartSaveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoText => f.write_str("the chart has no file text to write the edit into"),
+            Self::NoText => f.write_str("This chart has no file to write the change into."),
             Self::Read { path, error } => {
-                write!(f, "could not read {}: {error}", path.display())
+                write!(f, "Could not read {}: {error}.", path.display())
             }
             Self::Unplaced { edit, refusal } => {
-                write!(f, "could not place {edit} in the chart file: {refusal}")
+                write!(
+                    f,
+                    "Could not write this change into the chart file ({edit}): {refusal}."
+                )
             }
             Self::Write { path, error } => {
-                write!(f, "could not write {}: {error}", path.display())
+                write!(f, "Could not write {}: {error}.", path.display())
             }
         }
     }
@@ -611,7 +615,7 @@ impl ChartDoc {
 
     /// What `edit` is about, in words a reader who never saw a plot path can
     /// follow: the edit and the tile it was made on, by the column the tile
-    /// draws, or by the plot's path for a plot no tile is recorded for.
+    /// draws, or the edit alone for a plot no tile is recorded for.
     pub(super) fn describe_edit(&self, edit: &ChartEdit) -> String {
         let plot = edit.plot_path();
         let tile = self
@@ -622,7 +626,7 @@ impl ChartDoc {
             .and_then(|i| self.tile_columns.get(i));
         match tile {
             Some(facts) => format!("{} on the {} tile", edit.summary(), facts.column),
-            None => format!("{} on the plot at {plot}", edit.summary()),
+            None => edit.summary(),
         }
     }
 
@@ -674,9 +678,7 @@ impl ChartDoc {
             match version_spec(text, self.spec_path.as_deref(), self.drawn_over.as_ref()) {
                 Ok(parsed) => parsed,
                 Err(e) => {
-                    self.refuse_version(format!(
-                        "the version's text does not read as a chart: {e}"
-                    ));
+                    self.refuse_version(format!("This version's text is not a valid chart: {e}"));
                     return false;
                 }
             };

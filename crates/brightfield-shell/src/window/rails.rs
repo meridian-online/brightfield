@@ -955,7 +955,9 @@ impl MeridianApp {
             return;
         }
         let described = match &self.runner {
-            None => Described::Missing("this window has no runner to ask arc".to_owned()),
+            None => Described::Missing(
+                "Brightfield's engine is not available in this window.".to_owned(),
+            ),
             Some(runner) => {
                 let descriptions = self.descriptions.get_or_insert_with(|| {
                     let ctx = ctx.clone();

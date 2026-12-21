@@ -105,15 +105,124 @@ pub(super) fn fetch_urls_in(dir: &std::path::Path) -> Vec<String> {
     )
 }
 
-/// The line of a run's `log` that says what went wrong: the first that mentions an error, else
-/// the first with anything on it, else words saying the run printed nothing.
+/// The line of a run's `log` that says what went wrong: the last line that carries `error:` as
+/// a word of its own (arc's closing `error:` verdict, or the `Binder Error:` that DuckDB gave
+/// and arc repeats under it as the cause), without arc's `cause:` label. A line where "error" is
+/// only part of a name, such as a step called `error_rates`, is passed over
+/// (`the_error_line_is_the_last_that_says_error_as_a_word`). A log with no such line gives its
+/// first line with anything on it, and an empty one gives words saying the run printed nothing.
+///
+/// The banner [`summarise_run_failure`] writes reads this rule too, so one run is not quoted as
+/// two different errors.
 pub(crate) fn first_error_line(log: &str) -> &str {
     let mut lines = log.lines().map(str::trim).filter(|l| !l.is_empty());
-    log.lines()
-        .map(str::trim)
-        .find(|l| l.to_lowercase().contains("error"))
+    error_line_index(log)
+        .and_then(|at| log.lines().nth(at))
+        .map(without_cause_label)
         .or_else(|| lines.next())
         .unwrap_or("it printed nothing")
+}
+
+/// [`first_error_line`] as a toast says it after words of its own ("The run of sales failed:"):
+/// without an `error:` label at its front, which after those words says the same thing twice
+/// (`a_toast_quotes_the_error_line_without_its_label`).
+pub(crate) fn error_words(log: &str) -> &str {
+    let line = first_error_line(log);
+    let unlabelled = line
+        .get(.."error:".len())
+        .filter(|label| label.eq_ignore_ascii_case("error:"))
+        .map(|label| line[label.len()..].trim_start())
+        .filter(|rest| !rest.is_empty());
+    unlabelled.unwrap_or(line)
+}
+
+/// The index, among `log`'s lines, of the line [`first_error_line`] quotes, when one carries
+/// `error:` as a word.
+fn error_line_index(log: &str) -> Option<usize> {
+    log.lines()
+        .enumerate()
+        .filter(|(_, line)| carries_word(line, "error", true))
+        .map(|(at, _)| at)
+        .last()
+}
+
+/// `line` trimmed, and without the `cause:` label arc puts before the reason under its verdict.
+fn without_cause_label(line: &str) -> &str {
+    let line = line.trim();
+    line.strip_prefix("cause:").map_or(line, str::trim)
+}
+
+/// Whether `line` carries `word`, in either case, as a word of its own: no letter, digit or
+/// underscore beside it, and with `then_colon` a colon straight after it.
+fn carries_word(line: &str, word: &str, then_colon: bool) -> bool {
+    let lower = line.to_ascii_lowercase();
+    let part_of_a_name = |c: char| c.is_alphanumeric() || c == '_';
+    lower.match_indices(word).any(|(at, found)| {
+        let before = lower[..at].chars().next_back();
+        let after = lower[at + found.len()..].chars().next();
+        !before.is_some_and(part_of_a_name)
+            && if then_colon {
+                after == Some(':')
+            } else {
+                !after.is_some_and(part_of_a_name)
+            }
+    })
+}
+
+/// The most characters of one quoted log line a run-failure banner shows.
+const FAILURE_LINE_CHARS: usize = 120;
+
+/// What a failed run's banner says of its `log`, in two lines at most, each cut to
+/// [`FAILURE_LINE_CHARS`] characters, so a long log makes no banner taller than the window: the
+/// line [`first_error_line`] picks, under the line that names the failed step when one is above
+/// it. When that line is arc's verdict with a `cause:` line straight under it, the cause is the
+/// second line and the step line is left out, since the verdict names the step
+/// (`a_cause_that_does_not_say_error_is_still_quoted`). With `run_log_key`, the keystroke that
+/// opens the console, a last line points to the Run log; a view that cannot open the Run log
+/// passes `None`, and is given no such line.
+pub(crate) fn summarise_run_failure(log: &str, run_log_key: Option<&str>) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    let mut quoted: Vec<&str> = Vec::new();
+    match error_line_index(log) {
+        Some(at) => {
+            let step = lines[..at]
+                .iter()
+                .rev()
+                .find(|line| carries_word(line, "failed", false));
+            let cause = lines
+                .get(at + 1)
+                .map(|line| line.trim())
+                .filter(|line| line.starts_with("cause:"));
+            // arc's verdict names the failed step, so with a cause under it the step line is
+            // the one left out.
+            if cause.is_none() {
+                quoted.extend(step.map(|line| line.trim()));
+            }
+            quoted.push(without_cause_label(lines[at]));
+            quoted.extend(cause);
+        }
+        None => quoted.push(first_error_line(log)),
+    }
+    let mut said: Vec<String> = quoted.into_iter().map(as_banner_line).collect();
+    if let Some(key) = run_log_key {
+        said.push(format!("Open the Run log ({key}) for full details."));
+    }
+    said.join("\n")
+}
+
+/// A quoted log `line` as a banner prints it: opening with a capital, and cut to
+/// [`FAILURE_LINE_CHARS`] characters with an ellipsis where it ran longer.
+fn as_banner_line(line: &str) -> String {
+    let mut chars = line.chars();
+    let mut said: String = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    };
+    if said.chars().count() > FAILURE_LINE_CHARS {
+        said = said.chars().take(FAILURE_LINE_CHARS - 1).collect();
+        said.push('\u{2026}');
+    }
+    said
 }
 
 /// Classify a finished Protocol Run into its telemetry outcome, optional
@@ -183,10 +292,28 @@ pub(super) fn classify_protocol_run_outcome(
 
 /// What the status band says when Run is pressed with a step's edit open
 /// while a run of the Protocol is under way: the edit stays open and unsaved.
-pub const EDIT_WAITS_FOR_RUN: &str = "A run is under way with this step as it was saved. Save the \
-     edit (\u{2318}S) or press Run again once it finishes.";
+#[must_use]
+pub fn edit_waits_for_run() -> String {
+    format!(
+        "A run is under way with this step as it was saved. {} to keep the edit, or press Run \
+         again once it finishes.",
+        crate::inspector::save_words()
+    )
+}
 
 impl MeridianApp {
+    /// The `open-run-log` keystroke as a keycap draws it on this host, which a run-failure
+    /// banner gives as the way to the Run log; `None` when the registry binds no key to it. It
+    /// is that command's key and not the console's own, which puts an open console away and
+    /// opens a closed one on whichever tab it last showed
+    /// (`the_key_a_failed_run_names_opens_the_run_log_over_another_tab`).
+    fn run_log_key(&self) -> Option<String> {
+        self.console_tab_bindings
+            .iter()
+            .find(|(_, verb)| *verb == "open-run-log")
+            .map(|(keys, _)| crate::inspector::key_label(keys))
+    }
+
     /// The run state **this window** was last seen in — what a Protocols row
     /// draws beside the name.
     ///
@@ -239,7 +366,7 @@ impl MeridianApp {
         }
         let banner = NotificationId::new("run-protocol");
         if self.runner.is_none() {
-            let body = "this window was started without a runner to hand the run to";
+            let body = "Brightfield cannot run Protocols in this window.";
             eprintln!("could not run the Protocol: {body}");
             self.note_run_not_started();
             self.notifications.raise(
@@ -282,7 +409,7 @@ impl MeridianApp {
             eprintln!("could not run the Protocol: none is open");
             self.notifications.raise(
                 Notification::new(banner, Severity::Warning, "Could not run this Protocol")
-                    .body("this window holds no Protocol to run"),
+                    .body("No Protocol is open in this window. Open one, then run it."),
             );
             ctx.request_repaint();
             return false;
@@ -295,7 +422,7 @@ impl MeridianApp {
             self.note_run_not_started();
             self.notifications.raise(
                 Notification::new(banner, Severity::Error, "Could not run this Protocol")
-                    .body("this window was started without a runner to hand the run to"),
+                    .body("Brightfield cannot run Protocols in this window."),
             );
             return false;
         }
@@ -554,7 +681,7 @@ impl MeridianApp {
                 .editable_protocol_dir()
                 .is_some_and(|dir| self.runs_folder(&dir));
         if busy {
-            self.say_operation(ctx, EDIT_WAITS_FOR_RUN.to_string());
+            self.say_operation(ctx, edit_waits_for_run());
             return Some(true);
         }
         if self.save_operator_edit(ctx) {
@@ -636,7 +763,7 @@ impl MeridianApp {
         if let Some(dir) = self.held_untrusted() {
             let body = format!(
                 "You stopped trusting {}, and its steps run once it is trusted again. Open it \
-                 again and trust it from the band over its canvas.",
+                 again and trust it in the banner over the canvas.",
                 display_name(&dir)
             );
             eprintln!("could not run the Protocol: {body}");
@@ -644,7 +771,7 @@ impl MeridianApp {
                 Notification::new(
                     NotificationId::new(RESTRICTED_BANNER),
                     Severity::Warning,
-                    "This Protocol is not trusted, so it was not run",
+                    "Trust this Protocol before running it",
                 )
                 .body(body),
             );
@@ -655,8 +782,8 @@ impl MeridianApp {
         // A restricted Protocol runs nothing until it is trusted.
         if let Some(restricted) = &self.restricted {
             let body = format!(
-                "{} came from {}, and its steps run once it is trusted. Trust it from the band \
-                 over its canvas.",
+                "{} came from {}, and its steps run once it is trusted. Trust this Protocol in \
+                 the banner over the canvas.",
                 display_name(&restricted.dir),
                 restricted.origin
             );
@@ -665,7 +792,7 @@ impl MeridianApp {
                 Notification::new(
                     NotificationId::new(RESTRICTED_BANNER),
                     Severity::Warning,
-                    "This Protocol is restricted, so it was not run",
+                    "This Protocol cannot run yet",
                 )
                 .body(body),
             );
@@ -683,7 +810,7 @@ impl MeridianApp {
     fn start_run(&mut self, ctx: &egui::Context, source: crate::one_step::OneStepProtocol) -> bool {
         let banner = NotificationId::new("run-protocol");
         if self.runner.is_none() {
-            let body = "this window was started without a runner to hand the run to";
+            let body = "Brightfield cannot run Protocols in this window.";
             eprintln!("could not run the Protocol: {body}");
             self.note_run_not_started();
             self.notifications.raise(
@@ -1000,8 +1127,9 @@ impl MeridianApp {
                 } else {
                     eprintln!("the run of {protocol} did not finish:\n{}", finished.log);
                     self.notifications.raise(
-                        Notification::new(banner, Severity::Error, "The run did not finish")
-                            .body(finished.log.trim().to_string()),
+                        Notification::new(banner, Severity::Error, "The run did not finish").body(
+                            summarise_run_failure(&finished.log, self.run_log_key().as_deref()),
+                        ),
                     );
                 }
                 self.refresh_share_dialog(&dir);
@@ -1090,8 +1218,9 @@ impl MeridianApp {
             // the ledger is closed to its strip on a file of one step.
             eprintln!("the run of {protocol} wrote no record:\n{}", finished.log);
             self.notifications.raise(
-                Notification::new(banner, Severity::Error, "The run did not start")
-                    .body(finished.log.trim().to_string()),
+                Notification::new(banner, Severity::Error, "The run did not start").body(
+                    summarise_run_failure(&finished.log, self.run_log_key().as_deref()),
+                ),
             );
         } else {
             self.notifications.dismiss(banner);
@@ -1193,9 +1322,9 @@ impl MeridianApp {
                 Notification::new(
                     NotificationId::new("panel-unsaved"),
                     Severity::Warning,
-                    "The panel was not opened over unsaved edits",
+                    "Save or undo your chart edits first",
                 )
-                .body("Save the chart, or undo its edits, then open the panel from its tile."),
+                .body("Then open the chart you want from the gallery."),
             );
             return;
         }
@@ -1213,6 +1342,154 @@ impl MeridianApp {
 #[cfg(test)]
 mod tests {
     use super::classify_protocol_run_outcome;
+    use super::{error_words, first_error_line, summarise_run_failure};
+
+    /// What arc 0.3 printed for a run whose second step read a column its table lacks: the step
+    /// that passed is named `error_rates`, DuckDB's error is printed as the step fails, and arc
+    /// closes with its `error:` verdict and the same error as its `cause:`.
+    const SQL_STEP_FAILED: &str = "database: /tmp/failrun.duckdb\n        \
+        Ran error_rates -> error_rates (1 row) in 41ms\n\
+        Binder Error: Referenced column \"rev\" not found in FROM clause!\n\
+        Candidate bindings: \"rate\"\n\n\
+        LINE 1: create or replace table build_sales as select rev from error_rates;\n     \
+        Failed build_sales in 18ms\n\n\
+        Asset graph (2 nodes):\n  build_sales [table]\n      produced by  build_sales\n  \
+        error_rates [table, 1 row]\n      produced by  error_rates\n      \
+        feeds        build_sales\n\
+        error: step 'build_sales' failed (exit code 1)\n  \
+        cause: Binder Error: Referenced column \"rev\" not found in FROM clause!\n         \
+        Candidate bindings: \"rate\"\n\n         \
+        LINE 1: create or replace table build_sales as select rev from error_rates;\n";
+
+    #[test]
+    fn summarise_run_failure_quotes_the_shared_error_line_and_adds_the_run_log_hint_only_with_a_key(
+    ) {
+        let mut log = String::new();
+        for i in 1..=35 {
+            log.push_str(&format!("step load_{i}: ok\n"));
+        }
+        // An earlier line where "error" is only part of a step's name. The banner must never
+        // quote it: whatever the rule, it picks the line that says what went wrong.
+        log.insert_str(0, "step error_rates: ok\n");
+        log.push_str("step build_sales: failed\nError: Binder Error: column \"rev\" not found\n");
+
+        let with_hint = summarise_run_failure(&log, Some("\u{2318}J"));
+        assert!(with_hint.contains("column \"rev\" not found"));
+        assert!(with_hint.contains("Open the Run log (\u{2318}J) for full details."));
+        assert!(with_hint.lines().count() <= 3);
+        assert!(!with_hint.contains("error_rates"), "{with_hint}");
+
+        let without_hint = summarise_run_failure(&log, None);
+        assert!(without_hint.contains("column \"rev\" not found"));
+        assert!(!without_hint.contains("Run log"));
+        assert!(without_hint.lines().count() <= 2);
+        assert_eq!(
+            without_hint,
+            "Step build_sales: failed\nError: Binder Error: column \"rev\" not found"
+        );
+    }
+
+    #[test]
+    fn a_forty_line_log_gives_two_lines_and_the_hint() {
+        let mut log = String::new();
+        for i in 1..=37 {
+            log.push_str(&format!(
+                "        Ran load_{i} -> load_{i} (1 row) in 2ms\n"
+            ));
+        }
+        log.push_str("     Failed build_sales in 18ms\n");
+        log.push_str("error: step 'build_sales' failed (exit code 1)\n");
+        log.push_str(&format!(
+            "  cause: IO Error: {}\n",
+            "no such file ".repeat(40)
+        ));
+        assert_eq!(log.lines().count(), 40);
+
+        let said = summarise_run_failure(&log, Some("Ctrl+J"));
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 3, "{said}");
+        assert_eq!(lines[0], "Error: step 'build_sales' failed (exit code 1)");
+        assert!(lines[1].starts_with("IO Error: no such file"), "{said}");
+        assert!(lines[1].ends_with('\u{2026}'), "{said}");
+        assert_eq!(lines[1].chars().count(), super::FAILURE_LINE_CHARS);
+        assert_eq!(lines[2], "Open the Run log (Ctrl+J) for full details.");
+        assert_eq!(summarise_run_failure(&log, None).lines().count(), 2);
+    }
+
+    #[test]
+    fn the_error_line_is_the_last_that_says_error_as_a_word() {
+        // The log arc wrote, where the step named `error_rates` is on four lines.
+        assert_eq!(
+            first_error_line(SQL_STEP_FAILED),
+            "Binder Error: Referenced column \"rev\" not found in FROM clause!"
+        );
+        assert_eq!(
+            summarise_run_failure(SQL_STEP_FAILED, None),
+            "Error: step 'build_sales' failed (exit code 1)\n\
+             Binder Error: Referenced column \"rev\" not found in FROM clause!"
+        );
+        // A name that ends in "error", before a colon, is a name still.
+        assert_eq!(
+            first_error_line("step parse_error: ok\nstep load: failed\n"),
+            "step parse_error: ok",
+            "with no error line, the first line is quoted"
+        );
+        assert_eq!(first_error_line("\n\n"), "it printed nothing");
+    }
+
+    #[test]
+    fn a_protocol_file_arc_will_not_read_is_quoted_with_its_cause() {
+        let log = "error: failed to parse arcform.yaml\n  \
+                   cause: steps[0]: missing field `name` at line 4 column 5\n";
+        assert_eq!(first_error_line(log), "error: failed to parse arcform.yaml");
+        assert_eq!(
+            summarise_run_failure(log, None),
+            "Error: failed to parse arcform.yaml\n\
+             Cause: steps[0]: missing field `name` at line 4 column 5"
+        );
+        // A step whose file is missing: the verdict names the step and the cause names the file.
+        let log = "     Failed error_rates\n\nAsset graph (0 nodes):\n\
+                   error: step 'error_rates': sql file not found\n  cause: /p/models/missing.sql\n";
+        assert_eq!(
+            summarise_run_failure(log, None),
+            "Error: step 'error_rates': sql file not found\nCause: /p/models/missing.sql"
+        );
+    }
+
+    #[test]
+    fn a_toast_quotes_the_error_line_without_its_label() {
+        assert_eq!(
+            error_words("error: step 'build_sales' failed (exit code 1)\n"),
+            "step 'build_sales' failed (exit code 1)"
+        );
+        assert_eq!(
+            error_words("Error: Binder Error: column \"rev\" not found\n"),
+            "Binder Error: column \"rev\" not found"
+        );
+        assert_eq!(
+            error_words(SQL_STEP_FAILED),
+            "Binder Error: Referenced column \"rev\" not found in FROM clause!"
+        );
+        assert_eq!(error_words("error:\n"), "error:");
+        assert_eq!(error_words(""), "it printed nothing");
+    }
+
+    #[test]
+    fn a_cause_that_does_not_say_error_is_still_quoted() {
+        let log = "     Failed fetch_rates in 310ms\n\nAsset graph (1 node):\n\
+                   error: step 'fetch_rates' failed (exit code 1)\n  \
+                   cause: HTTP 404 Not Found for https://example.org/rates.csv\n";
+        assert_eq!(
+            summarise_run_failure(log, None),
+            "Error: step 'fetch_rates' failed (exit code 1)\n\
+             Cause: HTTP 404 Not Found for https://example.org/rates.csv"
+        );
+        // A toast has one line, and takes the verdict, which names the step.
+        assert_eq!(
+            first_error_line(log),
+            "error: step 'fetch_rates' failed (exit code 1)"
+        );
+    }
 
     #[test]
     fn protocol_run_classification_uses_structured_signals() {
