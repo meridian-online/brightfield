@@ -89,8 +89,9 @@ pub struct ClipCapture<'a> {
     pub size: (f32, f32),
     /// The arc the window makes the file's Protocol with.
     pub runner: Runner,
-    /// The folder the window keeps its versions in.
-    pub versions: PathBuf,
+    /// The folder everything the window and arc write goes under, which
+    /// [`own_folders`] names the parts of.
+    pub home: PathBuf,
 }
 
 /// What a recording held, read off the window as each beat ended.
@@ -108,12 +109,24 @@ pub struct ClipReport {
     pub rows: (u64, u64),
 }
 
+/// The environment that keeps what a recording writes under `home`: the
+/// Protocols folder and settings, and arc's working databases and history,
+/// which arc otherwise keeps in the home folder.
+#[must_use]
+pub fn own_folders(home: &Path) -> [(&'static str, PathBuf); 4] {
+    [
+        ("BRIGHTFIELD_PROTOCOLS_DIR", home.join("Protocols")),
+        (crate::startup::CONFIG_DIR_VAR, home.join("config")),
+        ("ARCFORM_DB_DIR", home.join("db")),
+        ("ARCFORM_HISTORY_DIR", home.join("history")),
+    ]
+}
+
 /// Record the first hour over `clip.file`, handing each frame to `sink` in
 /// order.
 ///
-/// Opening the file makes a Protocol in the Protocols folder, as a drop does,
-/// so a caller points `BRIGHTFIELD_PROTOCOLS_DIR` and `BRIGHTFIELD_CONFIG_DIR`
-/// at folders of its own first.
+/// Opening the file makes a Protocol and runs it, as a drop does, so a caller
+/// sets [`own_folders`] in its environment first.
 ///
 /// # Errors
 /// Returns a message on GPU failure, when `sink` fails, or naming the beat the
@@ -134,7 +147,7 @@ pub fn record_first_hour(
         clip.mode,
     )
     .running_with(Some(clip.runner))
-    .keeping_history(Some(HistoryStore::At(clip.versions)));
+    .keeping_history(Some(HistoryStore::At(clip.home.join("versions"))));
     let ctx = egui::Context::default();
     let mut take = Take {
         app,
@@ -563,10 +576,14 @@ fn draw_pointer(ctx: &egui::Context, at: egui::Pos2) {
 }
 
 /// A video file being written by `ffmpeg`, a frame at a time.
+///
+/// It is written beside its place and moved there by [`Self::finish`], so a
+/// recording that stops part way leaves whatever clip was there before.
 pub struct VideoWriter {
     child: Child,
     size: (u32, u32),
     out: PathBuf,
+    part: PathBuf,
 }
 
 impl VideoWriter {
@@ -577,9 +594,13 @@ impl VideoWriter {
     /// Returns a message for any other extension, or when `ffmpeg` is not
     /// installed.
     pub fn create(out: &Path, size: (u32, u32)) -> Result<Self, String> {
+        let args = ffmpeg_args(out, size)?;
+        // The extension stays last, since ffmpeg picks the container by it.
+        let name = out.file_name().unwrap_or_default().to_string_lossy();
+        let part = out.with_file_name(format!(".part-{}-{name}", std::process::id()));
         let child = Command::new("ffmpeg")
-            .args(ffmpeg_args(out, size)?)
-            .arg(out)
+            .args(args)
+            .arg(&part)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
@@ -590,6 +611,7 @@ impl VideoWriter {
             child,
             size,
             out: out.to_path_buf(),
+            part,
         })
     }
 
@@ -614,7 +636,7 @@ impl VideoWriter {
             .map_err(|e| format!("ffmpeg stopped taking frames: {e}"))
     }
 
-    /// Close the file.
+    /// Close the file and move it into place.
     ///
     /// # Errors
     /// Returns a message when `ffmpeg` could not write it.
@@ -624,14 +646,24 @@ impl VideoWriter {
             .child
             .wait()
             .map_err(|e| format!("could not wait for ffmpeg: {e}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!(
+        if !status.success() {
+            return Err(format!(
                 "ffmpeg could not write {}: {status}",
                 self.out.display()
-            ))
+            ));
         }
+        std::fs::rename(&self.part, &self.out)
+            .map_err(|e| format!("could not write {}: {e}", self.out.display()))
+    }
+}
+
+impl Drop for VideoWriter {
+    /// Stop an encode that was not finished and take away what it wrote. After
+    /// [`Self::finish`] there is neither.
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        self.child.wait().ok();
+        std::fs::remove_file(&self.part).ok();
     }
 }
 

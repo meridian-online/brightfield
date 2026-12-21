@@ -18,7 +18,7 @@ target/debug/brightfield-shot \
 - `--scale` is 2 unless it is given, as it is for a still.
 - The window is the size `--spec` photographs the same file at, so that still has the clip's shape and can be its poster. `--size WxH` records another size.
 - It needs `ffmpeg` on the path, the `brightfield-shell` binary beside `brightfield-shot` (the window makes the file's Protocol with it), and the FineType bundle. It stops and says so when one is missing.
-- The Protocol, versions and settings the window writes go to a temporary folder that is removed after. Nothing in `~/Documents/Protocols` is read or written.
+- The Protocol, its database, versions and settings go to a temporary folder that is removed after. Nothing in `~/Documents/Protocols` or `~/.arcform` is written.
 - It prints the second each beat starts at, which is where a caption goes. The clip carries no captions of its own.
 
 ## The four beats
@@ -33,7 +33,7 @@ The beats are Hugh's: open a file, the dashboard assembles, a brush filters the 
 ## Why it can be trusted
 
 - **It aims at what the window drew.** The recording holds no coordinates. It asks the window where the button, the suggestion or the chart is, so a release that moves one still records.
-- **A beat that did not happen is an error.** Each beat ends by asking the window whether it did what the beat shows: rows in the grid, more than one chart on the page, fewer rows after the brush, a picture on the clipboard. When one did not, the command stops with the beat's name and removes the part-written file. If a release changes the first hour, change the beats here.
+- **A beat that did not happen is an error.** Each beat ends by asking the window whether it did what the beat shows: rows in the grid, more than one chart on the page, fewer rows after the brush, a picture on the clipboard. When one did not, the command stops with the beat's name and an earlier clip at `--out` is left as it was. If a release changes the first hour, change the beats here.
 - **Only the pointer is added.** The system draws a window's pointer over it, so a capture has none, and the recording draws an arrow where the pointer is. Everything else in a frame is the window's own.
 
 ## It is not a measure of speed

@@ -127,7 +127,9 @@ use brightfield_shell::capture::{
     capture_component, capture_png, capture_vello_only, crop_captured_png, parse_crop,
     parse_script, Crop, DEFAULT_SCALE,
 };
-use brightfield_shell::clip::{record_first_hour, ClipCapture, VideoWriter, FRAMES_PER_SECOND};
+use brightfield_shell::clip::{
+    own_folders, record_first_hour, ClipCapture, VideoWriter, FRAMES_PER_SECOND,
+};
 use brightfield_shell::design::Mode;
 use brightfield_shell::run::Runner;
 use brightfield_shell::window::Boot;
@@ -278,7 +280,7 @@ impl Drop for ScratchHome {
 }
 
 /// Record the first hour over `file` into `args.out`, in a Protocols folder and
-/// a config folder of the clip's own.
+/// a set of folders of the clip's own.
 fn record_clip(file: &Path, args: &Args) -> Result<(), String> {
     let file = std::fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let exe = std::env::current_exe().map_err(|e| format!("where this binary is: {e}"))?;
@@ -301,11 +303,9 @@ fn record_clip(file: &Path, args: &Args) -> Result<(), String> {
 
     let home = ScratchHome::new()?;
     // Set before any window or worker starts, so nothing reads them as they change.
-    std::env::set_var("BRIGHTFIELD_PROTOCOLS_DIR", home.0.join("Protocols"));
-    std::env::set_var(
-        brightfield_shell::startup::CONFIG_DIR_VAR,
-        home.0.join("config"),
-    );
+    for (name, folder) in own_folders(&home.0) {
+        std::env::set_var(name, folder);
+    }
 
     let size = match args.size {
         #[allow(clippy::cast_precision_loss)]
@@ -324,24 +324,14 @@ fn record_clip(file: &Path, args: &Args) -> Result<(), String> {
             scale: args.scale,
             size,
             runner: Runner::at(runner),
-            versions: home.0.join("versions"),
+            home: home.0.clone(),
         },
         |frame| video.frame(frame),
-    )
-    .and_then(|report| {
-        if report.typed_columns == 0 {
-            return Err("FineType named no column's type".to_string());
-        }
-        Ok(report)
-    });
-    // A clip that stopped part way is not left looking finished.
-    let report = match (report, video.finish()) {
-        (Ok(report), Ok(())) => report,
-        (Err(e), _) | (_, Err(e)) => {
-            std::fs::remove_file(&args.out).ok();
-            return Err(e);
-        }
-    };
+    )?;
+    if report.typed_columns == 0 {
+        return Err("FineType named no column's type".to_string());
+    }
+    video.finish()?;
     #[allow(clippy::cast_precision_loss)]
     let seconds = |frame: usize| frame as f64 / f64::from(FRAMES_PER_SECOND);
     for (beat, frame) in &report.beats {
