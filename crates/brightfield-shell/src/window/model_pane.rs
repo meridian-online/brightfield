@@ -53,8 +53,9 @@ pub(super) struct ModelDoc {
     reveal_spine: Option<ModelSpine>,
     /// Cached `ProtocolModel` loaded from disk for [`ModelBaseKey`], shared
     /// between [`Self::spine`] and [`Self::reveal_spine`] so alternating
-    /// between resting and pick-revealed spines never re-runs
-    /// `agent_protocol_inputs`.
+    /// between resting and pick-revealed spines skips redundant
+    /// `agent_protocol_inputs` loads
+    /// (`spine_pick_over_model_grid_does_not_thrash_model_spine_cache`).
     spine_model: Option<(ModelBaseKey, ProtocolModel, brightfield_protocol::FoldState)>,
     /// Count of `agent_protocol_inputs` loads performed for this `ModelDoc`
     /// (test hook for verifying cache stability).

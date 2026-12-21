@@ -1842,7 +1842,7 @@ fn spine_pick_over_model_grid_does_not_thrash_model_spine_cache() {
 
     // Start a SpinePick over the model's tables (`sync_places` calls
     // `model.spine(fold, &[])` while `frame.rs` calls
-    // `model.spine(fold, &reveal_tables)` on every frame).
+    // `model.spine(fold, &reveal_tables)` on each frame).
     let ctx = win.ctx.clone();
     let started = (0..600).any(|_| {
         if win.app.start_operation_spec(
@@ -1866,7 +1866,7 @@ fn spine_pick_over_model_grid_does_not_thrash_model_spine_cache() {
 
     // Pump several frames while SpinePick is active: `sync_places` and
     // `frame.rs` alternate `reveal_tables = &[]` and `reveal_tables = &[...]`
-    // every frame, and must never re-run `agent_protocol_inputs`.
+    // across frames without reloading `agent_protocol_inputs`.
     for _ in 0..6 {
         win.frame(Vec::new());
     }
