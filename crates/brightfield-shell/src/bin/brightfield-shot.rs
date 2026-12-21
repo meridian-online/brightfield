@@ -104,17 +104,23 @@
 //!
 //! `--gallery` renders one design-gallery component solo through the same
 //! deterministic capture path — an agent that just changed a primitive can
-//! see it without composing a dashboard. On this path `--size` is honoured
-//! (defaulting to the component's own solo size); on the `--spec` path it
-//! remains a reserved override, because there the window derives from the
-//! document.
+//! see it without composing a dashboard.
+//!
+//! # `--size`: the window in logical points
+//!
+//! Left out, a component is drawn at its own solo size and a document in the
+//! window its content asks for. `--size WxH` names the size instead, in points,
+//! so the PNG is `W*scale` by `H*scale`. A picture shown small on a page wants
+//! this rather than a higher `--scale`: scale adds pixels to the same layout,
+//! and only a smaller window makes its text larger beside the whole. It sizes a
+//! window, so `--vello-only`, which draws none, refuses it.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::capture::{
-    capture_component, capture_png, capture_vello_only, crop_captured_png, parse_crop,
+    capture_component, capture_png_at, capture_vello_only, crop_captured_png, parse_crop,
     parse_script, Crop, DEFAULT_SCALE,
 };
 use brightfield_shell::design::Mode;
@@ -205,7 +211,6 @@ fn main() -> ExitCode {
         }
     }
 
-    let _ = args.size; // reserved override; the window auto-sizes today.
     if args.vello_only {
         // The Vello-only raster is the *dashboard* composite with no egui around
         // it, and there is no protocol analogue of it. Collapsing the fork made
@@ -224,7 +229,10 @@ fn main() -> ExitCode {
     // Whatever the canvas holds: a Protocol drawn as an agent's panels still read its models,
     // and the window says so.
     let refusals = boot.protocol.refusals();
-    let result = capture_png(boot, args.mode, args.scale, &args.out, script)
+    let size = args
+        .size
+        .map_or_else(|| boot.window_size(), |(w, h)| (w as f32, h as f32));
+    let result = capture_png_at(boot, args.mode, args.scale, size, &args.out, script)
         .and_then(|dims| crop_or_keep(&args.out, args.crop, dims));
     let wrote = result.is_ok();
     let code = report(result, &args.out);
@@ -340,6 +348,16 @@ fn parse_args() -> Result<Args, String> {
             "--spec and --gallery are exclusive: a shot is of a document or of a component"
                 .to_string(),
         );
+    }
+    if vello_only && size.is_some() {
+        return Err(
+            "--size is the window's, and --vello-only draws no window: the chart is drawn at \
+             the size its spec declares"
+                .to_string(),
+        );
+    }
+    if size.is_some_and(|(w, h)| w == 0 || h == 0) {
+        return Err("--size needs a width and a height above zero".to_string());
     }
     Ok(Args {
         spec,
