@@ -334,8 +334,8 @@ pub enum DisplayFit {
 ///
 /// **The live window's, and only the live window's.** Deliberately not part of
 /// [`MeridianApp::draw`], which is the one frame source every tier shares: the
-/// headless capture path and the pixel tier are sized from their content on
-/// purpose — a baseline that changed with the reviewer's monitor would be no
+/// headless capture path and the pixel tier are sized from their content, or by
+/// a size the caller names, on purpose — a baseline that changed with the reviewer's monitor would be no
 /// baseline — and they have no viewport to command anyway.
 ///
 /// # Why this is a frame and not a `ViewportBuilder`

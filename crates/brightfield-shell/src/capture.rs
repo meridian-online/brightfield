@@ -93,9 +93,9 @@ pub fn capture_png(
 /// [`capture_png`] at an explicit logical window size, instead of the size the
 /// boot's content asks for.
 ///
-/// Two callers need this. One is `brightfield-shot --size`, which names the
-/// window a picture is cut in. The other is a boot with no content to derive a
-/// size from: [`Boot::empty`], whose window is the front door. The live
+/// For a caller that names the window itself, as `brightfield-shot --size` and
+/// the pixel baselines of a fixed window do, and for a boot with no content to
+/// derive a size from: [`Boot::empty`], whose window is the front door. The live
 /// binary answers that case from the saved geometry or
 /// [`WindowGeometry`](brightfield_workbench::WindowGeometry)'s default — see
 /// [`Boot::is_empty`] — and a capture has neither, so the size is a parameter
