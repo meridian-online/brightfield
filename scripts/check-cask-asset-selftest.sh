@@ -44,7 +44,8 @@
 # CHECK_CASK_ASSET may point at a copy of the check under test. When set, only
 # the functional assertions run (used by the mutation section below).
 #
-# Exit:   0 all assertions passed, 1 otherwise.
+# Exit:   0 all assertions passed, 1 an assertion failed, 2 the self-test could
+#         not run (missing tool, server failure, generator error, or bad mutant).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,7 +57,7 @@ CHECK="${CHECK_CASK_ASSET:-$HERE/check-cask-asset.sh}"
 
 [[ -x "$CHECK" ]] || {
 	echo "selftest: $CHECK is missing or not executable" >&2
-	exit 1
+	exit 2
 }
 
 # python3 serves the fixture assets and writes the mutants. It is present on
@@ -65,7 +66,7 @@ CHECK="${CHECK_CASK_ASSET:-$HERE/check-cask-asset.sh}"
 # skips is a self-test that reports green while proving nothing.
 command -v python3 >/dev/null 2>&1 || {
 	echo "selftest: python3 is required to serve the fixture assets" >&2
-	exit 1
+	exit 2
 }
 
 failures=0
@@ -75,7 +76,7 @@ bad() {
 	failures=$((failures + 1))
 }
 
-TMP="$(mktemp -d)" || exit 1
+TMP="$(mktemp -d)" || exit 2
 SERVER_PID=""
 cleanup() {
 	if [[ -n "$SERVER_PID" ]]; then
@@ -124,14 +125,14 @@ hash_fixture() {
 	local sha
 	sha="$(digest_of "$1")" || {
 		echo "selftest: could not hash the fixture asset $1" >&2
-		exit 1
+		return 1
 	}
 	printf '%s' "$sha"
 }
 
-ARM_SHA="$(hash_fixture "$ARM_FILE")"
-MID_SHA="$(hash_fixture "$MID_FILE")"
-INTEL_SHA="$(hash_fixture "$INTEL_FILE")"
+ARM_SHA="$(hash_fixture "$ARM_FILE")" || exit 2
+MID_SHA="$(hash_fixture "$MID_FILE")" || exit 2
+INTEL_SHA="$(hash_fixture "$INTEL_FILE")" || exit 2
 
 # A digest of the right shape that belongs to no file here: the last hex digit
 # rotated. These are the wrong-digest fixtures, derived rather than written so
@@ -186,7 +187,7 @@ done
 if [[ -z "$PORT" ]]; then
 	echo "selftest: the fixture server never reported a port" >&2
 	cat "$TMP/server.err" >&2
-	exit 1
+	exit 2
 fi
 
 BASE="http://127.0.0.1:$PORT"
@@ -201,7 +202,7 @@ MISSING_ARM_URL="$BASE/v0.0.3/brightfield-v0.0.3-aarch64-apple-darwin.dmg"
 if ! curl -sSfL -o /dev/null "$ARM_URL"; then
 	echo "selftest: the fixture server did not serve the arm asset" >&2
 	cat "$TMP/server.err" >&2
-	exit 1
+	exit 2
 fi
 
 # ---------------------------------------------------------------------------
@@ -300,7 +301,7 @@ echo "the real pairs pass, and say what they fetched:"
 real_cask() { # real_cask <path> <tag> <arm-sha> <intel-sha>
 	"$HERE/write-brightfield-cask.sh" "$2" "$BASE/$2" "$3" "$4" >"$1" || {
 		echo "selftest: the generator refused to write $1" >&2
-		exit 1
+		exit 2
 	}
 }
 real_cask "$TMP/good.rb" v0.0.1 "$ARM_SHA" "$INTEL_SHA"
@@ -524,7 +525,7 @@ proved_bad() {
 mutate() {
 	local dest="$1"
 	shift
-	python3 - "$CHECK" "$dest" "$@" <<'PY' || exit 1
+	python3 - "$CHECK" "$dest" "$@" <<'PY' || exit 2
 import re
 import sys
 
@@ -547,18 +548,24 @@ PY
 	if ! bash -n "$dest" 2>"$TMP/syntax.err"; then
 		echo "selftest mutations: the mutant $dest is not valid bash" >&2
 		sed 's/^/    /' "$TMP/syntax.err" >&2
-		exit 1
+		exit 2
 	fi
 }
 
 SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 run_mutant() { # run_mutant <name> <mutant-path> <log-path>
-	local name="$1" mutant="$2" log="$3"
-	if CHECK_CASK_ASSET="$mutant" "$SELF" >"$log" 2>&1; then
+	local name="$1" mutant="$2" log="$3" rc
+	CHECK_CASK_ASSET="$mutant" "$SELF" >"$log" 2>&1
+	rc=$?
+	if [[ $rc -eq 0 ]]; then
 		missed "$name"
 		sed 's/^/          /' "$log"
-	else
+	elif [[ $rc -eq 1 ]]; then
 		caught_ok "$name"
+	else
+		printf '  ERROR   %s (child self-test could not run, exit %d)\n' "$name" "$rc"
+		sed 's/^/          /' "$log"
+		failures=$((failures + 1))
 	fi
 }
 
