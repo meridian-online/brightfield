@@ -55,8 +55,8 @@ pub const TAGLINE: &str = "Watch insight assemble.";
 pub const OPEN_FILE_PROMISE: &str = "A CSV, Parquet or Excel file, a folder of them, or a DuckDB \
                                      or SQLite database on this machine. One table opens as a \
                                      table you can read and a chart for every column it can draw \
-                                     one for; several open as a model of how they relate — \
-                                     nothing is uploaded.";
+                                     one for; several open as a model of how they relate. \
+                                     Nothing is uploaded.";
 
 /// The front door's content column, in logical points: **every** shipped
 /// start's card and the gaps between them, so the Datasets row sets the
@@ -169,7 +169,7 @@ pub const PROTOCOLS_EMPTY_TITLE: &str = "Nothing here yet.";
 ///
 /// [`the Protocol being the container of record`]: crate::starts
 pub const PROTOCOLS_EMPTY_BODY: &str =
-    "Opening a Dataset above puts it here — a Protocol is what an analysis is saved as.";
+    "Opening a Dataset above puts it here. A Protocol is what an analysis is saved as.";
 
 /// What a Datasets card promises its click lands on, at the card's foot: the
 /// door's standing promise that a starter opens onto a rendered result rather

@@ -1960,7 +1960,7 @@ impl Component for ActivitySwitcherDemo {
             SegmentedOption::new("Chart").keystroke("\u{2325}\u{2318}C"),
             SegmentedOption::new("Model")
                 .keystroke("\u{2325}\u{2318}M")
-                .unavailable("Relate needs two sources."),
+                .unavailable("Relate needs two sources. Add another source first."),
         ];
         let drawn = segmented(
             ui,
@@ -2123,7 +2123,8 @@ impl Component for DistributionBarDemo {
 const MENU_EVIDENCE: &str = "menu item chosen";
 
 /// The sentence the greyed specimen item gives.
-const FILL_REASON: &str = "Fill nulls needs a column with missing values.";
+const FILL_REASON: &str =
+    "Fill nulls needs a column with missing values, and this column has none.";
 
 /// The specimen menu's items: label, keystroke, and the reason when greyed.
 const MENU_ITEMS: [(&str, Option<&str>, Option<&str>); 4] = [

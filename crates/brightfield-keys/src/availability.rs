@@ -234,7 +234,7 @@ impl Need {
                 "Select a join in the model first."
             }
             Need::Selected(Selected::GridRows) => {
-                "{command} needs a table's rows."
+                "{command} needs a table's rows. Open a table in the grid first."
             }
             Need::Selected(Selected::GridColumn) => {
                 "{command} needs a column. Select a cell in the column, or start from the column's header."
@@ -264,7 +264,7 @@ impl Need {
                 "{command} needs a trusted Protocol. Trust this Protocol in the banner over the canvas."
             }
             Need::Condition(Condition::TakesSources) => {
-                "Sources are added to Protocols Brightfield made, and this one was not."
+                "You can only add sources to a Protocol made in Brightfield. Open a file on its own to start a new Protocol."
             }
             Need::Condition(Condition::FileToReload) => {
                 "{command} needs a data file. Open one first."
@@ -279,7 +279,7 @@ impl Need {
                 "Save the Protocol to view rows for this step."
             }
             Need::Condition(Condition::ProtocolSource) => {
-                "{command} needs a Protocol of your own: open a data file or a folder."
+                "{command} needs a Protocol of your own. Open a data file or a folder."
             }
             Need::Condition(Condition::ColumnHasNulls) => {
                 "{command} needs a column with missing values, and this column has none."
@@ -900,7 +900,7 @@ mod tests {
                 Need::Condition(Condition::ProtocolSource),
             )
             .as_deref(),
-            Some("Add a calculated column needs a Protocol of your own: open a data file or a folder.")
+            Some("Add a calculated column needs a Protocol of your own. Open a data file or a folder.")
         );
         assert_eq!(
             availability_named(
@@ -909,7 +909,7 @@ mod tests {
                 &Situation::default(),
             ),
             Availability::Missing(
-                "Add a calculated column needs a Protocol of your own: open a data file or a folder."
+                "Add a calculated column needs a Protocol of your own. Open a data file or a folder."
                     .into()
             )
         );

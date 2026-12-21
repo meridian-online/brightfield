@@ -284,9 +284,9 @@ fn inspector_body(
         "Address",
         &facts.address,
         if key_grammar_fed {
-            "Stable dotted id for this asset — press y to copy it."
+            "Unique address for this item: press y to copy it."
         } else {
-            "Stable dotted id for this asset."
+            "Unique address for this item."
         },
         true,
     );
@@ -313,7 +313,7 @@ fn inspector_body(
             mode,
             "Produced by",
             "external input",
-            "Fetched from outside the build — nothing in the protocol produces it.",
+            "Loaded from outside this Protocol. No step in the Protocol creates it.",
             false,
         ),
     }
@@ -407,8 +407,8 @@ fn inspector_body(
         ui.add_space(spacing::SPACE_4);
         ui.label(
             egui::RichText::new(
-                "No measured values yet — this is the offline manifest, which carries lineage \
-                 only. Row count, size, and content hash appear once the protocol is run.",
+                "No measured values yet. This Protocol file shows how steps connect, without a \
+                 run record. Run the Protocol to see row count, size and content hash.",
             )
             .font(ui_font())
             .color(chrome::colour(sem.text.muted))

@@ -72,7 +72,7 @@ fn the_bring_in_command_opens_the_sources_browser() {
 
 #[test]
 fn a_protocol_brightfield_did_not_make_says_sources_are_not_added_to_it() {
-    const SENTENCE: &str = "Sources are added to Protocols Brightfield made, and this one was not.";
+    const SENTENCE: &str = "You can only add sources to a Protocol made in Brightfield. Open a file on its own to start a new Protocol.";
     let mut win = OpWindow::on_protocol_folder("shipped-protocol");
     let before = win.snapshot();
     // The palette greys the row with the sentence.

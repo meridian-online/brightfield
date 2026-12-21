@@ -594,7 +594,7 @@ pub fn registry() -> Vec<VerbEntry> {
         },
         VerbEntry {
             longname: "focus-jump",
-            label: "Jump to node",
+            label: "Jump to table or step",
             needs: NEEDS_GRAPH,
             tier: CommandTier::View,
             binding_specs: vec![ws("/")],
@@ -602,7 +602,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Fuzzy-jump focus to a component by name",
+            help: "Jump to a table or step by name",
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "/ = search/jump (vim, less)" }),
         },
         // ---- palette + help ----
