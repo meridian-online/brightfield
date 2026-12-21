@@ -881,10 +881,7 @@ pub fn run_preview(dir: &Path, runner: &Runner) -> Result<(), String> {
     }
 }
 
-/// The datasets that may have a silver table: the source tables, then each dataset of `model` with
-/// a combination, in model order and without repeats. A combined dataset has no source table of
-/// its own, because it is built from its parts' raw tables by a query.
-/// The name of the step that loads the source table `table`.
+/// Build the manifest mapping for a generated ingest step (`load_`, `silver_`, or `failed_`).
 fn ingest_step_mapping(
     step: &str,
     file: &str,
@@ -901,6 +898,10 @@ fn ingest_step_mapping(
     .map_err(|e| e.to_string())
 }
 
+/// The datasets that may have a silver table: the source tables, then each dataset of `model` with
+/// a combination, in model order and without repeats. A combined dataset has no source table of
+/// its own, because it is built from its parts' raw tables by a query.
+/// The name of the step that loads the source table `table`.
 fn load_step(table: &str) -> String {
     format!("load_{table}")
 }
