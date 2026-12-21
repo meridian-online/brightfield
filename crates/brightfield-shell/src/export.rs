@@ -33,8 +33,9 @@ use sha2::{Digest, Sha256};
 use crate::capture::{headless_device, render_export, DEFAULT_SCALE};
 use crate::design::Mode;
 use crate::protocol_panels::{
-    load, load_report_charts, panel_paths, parquet_name, protocol_tables, sql_string, yaml_paths,
-    OpenProblem, PanelProblem, ProtocolPanels, ReportChartSource, PANELS_DIR,
+    load_in, load_report_charts, panel_paths, parquet_name, protocol_tables, sql_string,
+    yaml_paths, OpenProblem, PanelProblem, ProtocolPanels, ReloadCancel, ReportChartSource,
+    PANELS_DIR,
 };
 use crate::sql_ident::quote;
 
@@ -52,7 +53,7 @@ pub enum Export {
         /// Export with a top notice and inline callouts even when a guard failed.
         allow_failed_guards: bool,
     },
-    /// `export-png <dir> <panel> [--out PATH] [--scale N]`.
+    /// `export-png <dir> <panel> [--out PATH] [--scale N] [--theme light|dark]`.
     Png {
         /// The Protocol folder, or its `arcform.yaml`.
         dir: PathBuf,
@@ -63,6 +64,8 @@ pub enum Export {
         out: Option<PathBuf>,
         /// Device pixels to a logical pixel.
         scale: f32,
+        /// The theme the picture is drawn in; light when none is asked for.
+        mode: Mode,
     },
     /// `export-data <dir> <panel> [--format csv|parquet|xlsx] [--out PATH]`.
     Data {
@@ -137,6 +140,7 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
     let mut out: Option<PathBuf> = None;
     let mut allow_failed_guards = false;
     let mut scale = DEFAULT_SCALE;
+    let mut mode = Mode::Light;
     let mut format = DataFormat::Csv;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -158,6 +162,16 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
                     .filter(|s| s.is_finite() && *s > 0.0)
                     .ok_or(format!("{name}: --scale needs a positive number, not {v}"))?;
             }
+            "--theme" if name == "export-png" => {
+                let v = args
+                    .next()
+                    .ok_or(format!("{name}: --theme needs light or dark"))?;
+                mode = match v.as_str() {
+                    "light" => Mode::Light,
+                    "dark" => Mode::Dark,
+                    _ => return Err(format!("{name}: --theme is light or dark, not {v}")),
+                };
+            }
             "--format" if name == "export-data" => {
                 let v = args
                     .next()
@@ -178,7 +192,9 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
     let want = if name == "export-pdf" { 1 } else { 2 };
     let usage = match name {
         "export-pdf" => "export-pdf <protocol> [--out PATH] [--allow-failed-guards]",
-        "export-png" => "export-png <protocol> <panel> [--out PATH] [--scale N]",
+        "export-png" => {
+            "export-png <protocol> <panel> [--out PATH] [--scale N] [--theme light|dark]"
+        }
         _ => "export-data <protocol> <panel> [--format csv|parquet|xlsx] [--out PATH]",
     };
     if positional.len() != want {
@@ -198,6 +214,7 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
             panel,
             out,
             scale,
+            mode,
         },
         _ => Export::Data {
             dir,
@@ -229,7 +246,8 @@ pub fn run_export(export: &Export) -> Result<Vec<PathBuf>, Vec<String>> {
             panel,
             out,
             scale,
-        } => export_png(dir, panel, out.as_deref(), *scale),
+            mode,
+        } => export_png(dir, panel, out.as_deref(), *scale, *mode),
         Export::Data {
             dir,
             panel,
@@ -364,9 +382,15 @@ fn protocol_dir(dir: &Path) -> PathBuf {
     dir.to_path_buf()
 }
 
-/// Open the Protocol and find the tile for `panel`, whether or not it drew.
-fn find_tile(dir: &Path, panel: &str) -> Result<(ProtocolPanels, usize, PathBuf), Vec<String>> {
-    let panels = load(dir, Rect::zero()).map_err(|p| vec![p.message()])?;
+/// Open the Protocol, its panels composed in `mode`, and find the tile for
+/// `panel`, whether or not it drew.
+fn find_tile(
+    dir: &Path,
+    panel: &str,
+    mode: Mode,
+) -> Result<(ProtocolPanels, usize, PathBuf), Vec<String>> {
+    let panels = load_in(dir, Rect::zero(), mode, &ReloadCancel::default())
+        .map_err(|p| vec![p.message()])?;
     let file = resolve_panel(dir, panel).map_err(|m| vec![m])?;
     let index = panels
         .tiles
@@ -376,10 +400,14 @@ fn find_tile(dir: &Path, panel: &str) -> Result<(ProtocolPanels, usize, PathBuf)
     Ok((panels, index, file))
 }
 
-/// Open the Protocol and find the tile for `panel`; its problems are the
-/// export's lines when it did not draw.
-fn open_tile(dir: &Path, panel: &str) -> Result<(ProtocolPanels, usize, PathBuf), Vec<String>> {
-    let (panels, index, file) = find_tile(dir, panel)?;
+/// Open the Protocol, its panels composed in `mode`, and find the tile for
+/// `panel`; its problems are the export's lines when it did not draw.
+fn open_tile(
+    dir: &Path,
+    panel: &str,
+    mode: Mode,
+) -> Result<(ProtocolPanels, usize, PathBuf), Vec<String>> {
+    let (panels, index, file) = find_tile(dir, panel, mode)?;
     if let Err(problems) = &panels.tiles[index].outcome {
         return Err(lines(&file, problems));
     }
@@ -459,10 +487,14 @@ fn make_parent(path: &Path) -> Result<(), Vec<String>> {
 }
 
 /// Compose the chart or dashboard at `file` (`charts/x.yaml` or
-/// `dashboards/x.yaml`) from the Protocol's database, as `export-pdf` composes
+/// `dashboards/x.yaml`) in `mode` from the Protocol's database, as `export-pdf` composes
 /// the charts a report names: arc's check of that one file first, then the
 /// tables it reads, with a dashboard's `chart:` entries read from `charts/`.
-fn compose_chart(dir: &Path, file: &Path) -> Result<crate::pipeline::Composed, Vec<String>> {
+fn compose_chart(
+    dir: &Path,
+    file: &Path,
+    mode: Mode,
+) -> Result<crate::pipeline::Composed, Vec<String>> {
     let db = arc::spec::protocol_db_path(dir).map_err(|e| vec![e.to_string()])?;
     if !db.is_file() {
         return Err(vec![OpenProblem::NotRun {
@@ -480,7 +512,7 @@ fn compose_chart(dir: &Path, file: &Path) -> Result<crate::pipeline::Composed, V
         &[rel.join("/")],
         ReportChartSource::Database(&db),
         Rect::zero(),
-        Mode::Light,
+        mode,
         false,
     )?;
     Ok(tiles.remove(0).composed)
@@ -491,6 +523,7 @@ fn export_png(
     panel: &str,
     out: Option<&Path>,
     scale: f32,
+    mode: Mode,
 ) -> Result<Vec<PathBuf>, Vec<String>> {
     let dir = protocol_dir(dir);
     if !dir.join(MANIFEST_FILENAME).is_file() {
@@ -498,13 +531,13 @@ fn export_png(
     }
     let file = resolve_picture(&dir, panel).map_err(|m| vec![m])?;
     let composed = if file.starts_with(PANELS_DIR) {
-        let (mut panels, index, _) = open_tile(&dir, &panel_stem(&file))?;
+        let (mut panels, index, _) = open_tile(&dir, &panel_stem(&file), mode)?;
         let Ok(composed) = panels.tiles.remove(index).outcome else {
             unreachable!("open_tile answers a tile that drew");
         };
         composed
     } else {
-        compose_chart(&dir, &file)?
+        compose_chart(&dir, &file, mode)?
     };
     require_gpu()?;
     let path = out.map_or_else(
@@ -704,7 +737,7 @@ fn export_data(
     out: Option<&Path>,
 ) -> Result<Vec<PathBuf>, Vec<String>> {
     let dir = protocol_dir(dir);
-    let (panels, index, file) = find_tile(&dir, panel)?;
+    let (panels, index, file) = find_tile(&dir, panel, Mode::Light)?;
     if let Err(problems) = &panels.tiles[index].outcome {
         let blocking: Vec<String> = problems
             .iter()
