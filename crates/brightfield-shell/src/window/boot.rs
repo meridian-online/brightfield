@@ -1105,8 +1105,8 @@ impl Boot {
     /// # Errors
     ///
     /// As [`Boot::data_file`], plus a chart file that will not parse or load.
-    fn saved_protocol(chosen: &str) -> Result<Self, String> {
-        Self::with_saved_chart(crate::data_file::open(chosen)?)
+    fn saved_protocol(chosen: &str) -> Result<(Self, Option<String>), String> {
+        Self::with_saved_chart_bound(crate::data_file::open(chosen)?)
     }
 
     /// `opened`, with the chart Save wrote under its Protocol's `dashboards/` (or, saved before
@@ -1115,13 +1115,19 @@ impl Boot {
     /// # Errors
     ///
     /// A chart file that will not parse or load.
-    fn with_saved_chart(mut opened: crate::data_file::OpenedFile) -> Result<Self, String> {
-        let has_saved_chart = Self::read_saved_chart(&mut opened)?;
+    fn with_saved_chart(opened: crate::data_file::OpenedFile) -> Result<Self, String> {
+        Self::with_saved_chart_bound(opened).map(|(boot, _)| boot)
+    }
+
+    fn with_saved_chart_bound(
+        mut opened: crate::data_file::OpenedFile,
+    ) -> Result<(Self, Option<String>), String> {
+        let saved_spec = Self::read_saved_chart_bound(&mut opened)?;
         let mut boot = Self::of_opened_file(opened);
-        if has_saved_chart {
+        if saved_spec.is_some() {
             boot.opening = OpeningSurface::AuthoredDashboard;
         }
-        Ok(boot)
+        Ok((boot, saved_spec))
     }
 
     /// The document of the own-files Protocol `protocol` of one source, `opened` being its
@@ -1194,19 +1200,17 @@ impl Boot {
     }
 
     /// Put the chart Save wrote under `opened`'s Protocol's `dashboards/` (or, saved before that,
-    /// `panels/`) in place of its generated dashboard, when that file is there. Returns `true`
-    /// when a saved chart file was loaded and `false` when none existed. `opened` is left as it
-    /// was when the file is not there, and when it will not parse or load.
-    ///
-    /// # Errors
-    ///
-    /// A chart file that will not parse or load.
-    fn read_saved_chart(opened: &mut crate::data_file::OpenedFile) -> Result<bool, String> {
-        Self::read_saved_chart_tried(opened).map_err(|(_, refusal)| refusal)
+    /// `panels/`) in place of its generated dashboard, when that file is there, returning the
+    /// bound YAML text when a saved chart file was loaded and `None` when none existed.
+    fn read_saved_chart_bound(
+        opened: &mut crate::data_file::OpenedFile,
+    ) -> Result<Option<String>, String> {
+        Self::read_saved_chart_tried_with_fallbacks_bound(opened, &[])
+            .map_err(|(_, refusal)| refusal)
     }
 
-    /// [`Self::read_saved_chart`], an error carrying the path of the file that was tried, which
-    /// is the older `panels/` file when no `dashboards/` file is there.
+    /// [`Self::read_saved_chart_bound`], an error carrying the path of the file that was tried,
+    /// which is the older `panels/` file when no `dashboards/` file is there.
     pub(super) fn read_saved_chart_tried(
         opened: &mut crate::data_file::OpenedFile,
     ) -> Result<bool, (std::path::PathBuf, String)> {
@@ -1217,6 +1221,14 @@ impl Boot {
         opened: &mut crate::data_file::OpenedFile,
         fallbacks: &[std::path::PathBuf],
     ) -> Result<bool, (std::path::PathBuf, String)> {
+        Self::read_saved_chart_tried_with_fallbacks_bound(opened, fallbacks)
+            .map(|bound| bound.is_some())
+    }
+
+    fn read_saved_chart_tried_with_fallbacks_bound(
+        opened: &mut crate::data_file::OpenedFile,
+        fallbacks: &[std::path::PathBuf],
+    ) -> Result<Option<String>, (std::path::PathBuf, String)> {
         // Where Save writes, then where a Protocol saved before it did kept the chart,
         // then any caller-supplied legacy fallbacks (such as `dashboards/joins/<rel>.yaml`).
         let chart = [
@@ -1235,14 +1247,15 @@ impl Boot {
                 .protocol
                 .dir
                 .join(brightfield_model::panel_capture::CHARTS_DIR);
-            let (live, composed) = load_saved_chart(&chart, &opened.protocol.data, &charts)
-                .map_err(|refusal| (chart.clone(), refusal))?;
+            let (live, composed, bound_text) =
+                load_saved_chart(&chart, &opened.protocol.data, &charts)
+                    .map_err(|refusal| (chart.clone(), refusal))?;
             opened.live = live;
             opened.composed = composed;
             opened.spec_file = Some(chart);
-            return Ok(true);
+            return Ok(Some(bound_text));
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// What an opened data file becomes, for **both** routes that open one.
@@ -1370,6 +1383,33 @@ impl Boot {
         focus: Option<String>,
         sample: Option<SampleRate>,
     ) -> Result<Self, String> {
+        Self::open_inner(spec, flow, focus, sample, false).map(|(boot, _)| boot)
+    }
+
+    /// Open a Protocol manifest through the app's own [`Boot::open`] dispatch
+    /// for `brightfield-bench`, preferring the richest brushable multi-plot
+    /// dashboard under `dashboards/` when a Protocol holds more than one and
+    /// carrying the exact bound YAML text loaded on the saved-protocol route.
+    ///
+    /// # Errors
+    ///
+    /// As [`Boot::open`].
+    #[cfg(feature = "bench-hooks")]
+    pub fn open_for_bench(spec: &str) -> Result<BenchProtocolBoot, String> {
+        let (boot, saved_spec_text) = Self::open_inner(spec, Flow::default(), None, None, true)?;
+        Ok(BenchProtocolBoot {
+            boot,
+            saved_spec_text,
+        })
+    }
+
+    fn open_inner(
+        spec: &str,
+        flow: Flow,
+        focus: Option<String>,
+        sample: Option<SampleRate>,
+        prefer_richest_dashboard: bool,
+    ) -> Result<(Self, Option<String>), String> {
         // An own-files Protocol, or a folder, workbook or database file, opens through the front
         // door's own open once the window exists: it runs its Protocol with the window's runner,
         // and may land in the model pane, which only a window holds.
@@ -1384,12 +1424,15 @@ impl Boot {
                      Open it without the flag."
                 ));
             }
-            return Ok(Self {
-                open_later: Some(
-                    own.map_or_else(|| spec.to_string(), |d| d.to_string_lossy().into_owned()),
-                ),
-                ..Self::empty()
-            });
+            return Ok((
+                Self {
+                    open_later: Some(
+                        own.map_or_else(|| spec.to_string(), |d| d.to_string_lossy().into_owned()),
+                    ),
+                    ..Self::empty()
+                },
+                None,
+            ));
         }
         if names_a_data_file(spec) {
             if sample.is_some() {
@@ -1399,9 +1442,14 @@ impl Boot {
                      without the flag."
                 ));
             }
-            return Self::data_file(spec).map(|boot| Self {
-                opened_id: Some(remembered_id(spec)),
-                ..boot
+            return Self::data_file(spec).map(|boot| {
+                (
+                    Self {
+                        opened_id: Some(remembered_id(spec)),
+                        ..boot
+                    },
+                    None,
+                )
             });
         }
         let text =
@@ -1470,10 +1518,13 @@ impl Boot {
                     }
                 }
             };
-            return Ok(Self {
-                opened_id: Some(remembered_id(spec)),
-                ..boot
-            });
+            return Ok((
+                Self {
+                    opened_id: Some(remembered_id(spec)),
+                    ..boot
+                },
+                None,
+            ));
         }
         if let Some(data) = crate::one_step::data_file_named_by(&text, &dir) {
             if sample.is_some() {
@@ -1490,9 +1541,14 @@ impl Boot {
             // string or the two routes would restore two different layouts
             // for one document. Made absolute, as Save remembers it: see
             // `remembered_id`.
-            return Self::saved_protocol(&data.to_string_lossy()).map(|boot| Self {
-                opened_id: Some(remembered_id(spec)),
-                ..boot
+            return Self::saved_protocol(&data.to_string_lossy()).map(|(boot, saved_spec)| {
+                (
+                    Self {
+                        opened_id: Some(remembered_id(spec)),
+                        ..boot
+                    },
+                    saved_spec,
+                )
             });
         }
         // A folder holding a data-file load and then steps arc generated opens
@@ -1512,10 +1568,17 @@ impl Boot {
                      without the flag."
                 ));
             }
-            return Self::saved_protocol(&generated.data.to_string_lossy()).map(|boot| Self {
-                opened_id: Some(remembered_id(spec)),
-                ..boot
-            });
+            return Self::saved_protocol(&generated.data.to_string_lossy()).map(
+                |(boot, saved_spec)| {
+                    (
+                        Self {
+                            opened_id: Some(remembered_id(spec)),
+                            ..boot
+                        },
+                        saved_spec,
+                    )
+                },
+            );
         }
         if brightfield_protocol::is_protocol_manifest(&text) {
             let is_standard_manifest = std::path::Path::new(spec)
@@ -1549,14 +1612,17 @@ impl Boot {
                 eprintln!("{spec}: {line}");
             }
             let boot = if !crate::protocol::offline_optin() && focus.is_none() && sample.is_none() {
-                Self::open_agent_chart_or_graph(&dir, inputs, flow)
+                Self::open_agent_chart_or_graph_with(&dir, inputs, flow, prefer_richest_dashboard)
             } else {
                 Self::protocol(inputs, flow, focus)
             };
-            return Ok(Self {
-                opened_id: Some(remembered_id(spec)),
-                ..boot
-            });
+            return Ok((
+                Self {
+                    opened_id: Some(remembered_id(spec)),
+                    ..boot
+                },
+                None,
+            ));
         }
         // A chart spec named on the command line boots **live**: the session
         // is held behind the document, so a brush, a click or a param slider
@@ -1583,7 +1649,7 @@ impl Boot {
         // document was opened under is a property of the route, not of
         // which of the four shapes `spec` turned out to be.
         boot.opened_id = Some(remembered_id(spec));
-        Ok(boot)
+        Ok((boot, None))
     }
 
     /// The window this boot asks for, in logical points — the natural size of
@@ -1640,21 +1706,25 @@ impl Boot {
 
     /// Auto-open the first dashboard under `dashboards/` (or, if none opens,
     /// the first chart under `charts/`) of a hand-written / agent-authored
-    /// Protocol whose target table has rows in the last run.
+    /// Protocol whose target table has rows in the last run. When
+    /// `prefer_richest` is set (benchmark runs), rank candidates by descending
+    /// `(is_dashboard, has_crossfilter_sibling, plot_count)` first so a
+    /// multi-plot brushed dashboard is picked ahead of a single-plot page.
     ///
     /// Falls back cleanly to [`Self::protocol`] on the Protocol Graph when no
     /// charts exist, the Protocol has not run yet, or loading fails. Never runs
     /// the Protocol and never writes into `dir`.
-    fn open_agent_chart_or_graph(
+    fn open_agent_chart_or_graph_with(
         dir: &std::path::Path,
         mut inputs: ProtocolInputs,
         flow: Flow,
+        prefer_richest: bool,
     ) -> Self {
         use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
         use brightfield_protocol::graph::AssetKind;
 
         let graph = &inputs.graph_collapsed;
-        let candidates: Vec<(AssetId, AssetKind, String, AssetId, String)> =
+        let mut candidates: Vec<(AssetId, AssetKind, String, AssetId, String)> =
             [AssetKind::Dashboard, AssetKind::Chart]
                 .into_iter()
                 .flat_map(|wanted_kind| {
@@ -1682,6 +1752,25 @@ impl Boot {
                 .collect();
         if candidates.is_empty() {
             return Self::protocol(inputs, flow, None);
+        }
+        if prefer_richest && candidates.len() > 1 {
+            let scores: Vec<(bool, bool, usize)> = candidates
+                .iter()
+                .map(|(_, kind, label, _, _)| {
+                    let (has_crossfilter, plots) = candidate_richness(dir, *kind, label);
+                    (*kind == AssetKind::Dashboard, has_crossfilter, plots)
+                })
+                .collect();
+            let mut order: Vec<usize> = (0..candidates.len()).collect();
+            order.sort_by(|&a, &b| scores[b].cmp(&scores[a]));
+            let mut reordered = Vec::with_capacity(candidates.len());
+            let mut slots: Vec<Option<_>> = candidates.into_iter().map(Some).collect();
+            for idx in order {
+                if let Some(item) = slots[idx].take() {
+                    reordered.push(item);
+                }
+            }
+            candidates = reordered;
         }
 
         let known_tables: Vec<String> = graph
@@ -1879,6 +1968,119 @@ impl Boot {
     }
 }
 
+/// Result of [`Boot::open_for_bench`]: the [`Boot`] plus the bound YAML spec
+/// text produced by the saved-protocol (`one_step` / `generated`) route when
+/// `Boot::drawn_over` is `None`.
+#[cfg(feature = "bench-hooks")]
+pub struct BenchProtocolBoot {
+    /// The booted window state, kept alive so temporary Parquet snapshots
+    /// (`ProtocolPanels::tables` or `Boot::run_table_copy`) remain on disk.
+    pub boot: Boot,
+    /// Bound, chart-resolved YAML spec text with relative `file:` entries
+    /// resolved against `saved_chart_base`, set when a saved dashboard opened
+    /// through the one-step or generated Protocol route.
+    pub saved_spec_text: Option<String>,
+}
+
+/// Score a `dashboards/` or `charts/` candidate by `(has_crossfilter_sibling,
+/// plot_count)` from its resolved YAML without snapshotting database tables.
+fn candidate_richness(
+    dir: &std::path::Path,
+    kind: brightfield_protocol::graph::AssetKind,
+    chart_label: &str,
+) -> (bool, usize) {
+    use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
+    use brightfield_protocol::graph::AssetKind;
+    use brightfield_spec::analysis::{build_brushable_bindings, BrushKind};
+    use brightfield_spec::ast::MarkData;
+
+    let folder = match kind {
+        AssetKind::Chart => CHARTS_DIR,
+        AssetKind::Dashboard => DASHBOARDS_DIR,
+        _ => return (false, 0),
+    };
+    let file = dir.join(folder).join(format!("{chart_label}.yaml"));
+    let Ok(raw) = std::fs::read_to_string(&file) else {
+        return (false, 0);
+    };
+    let charts_dir = dir.join(CHARTS_DIR);
+    let Ok(resolved) = crate::dashboard_file::resolve(&raw, &charts_dir) else {
+        return (false, 0);
+    };
+    let Ok(parsed) = brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
+    else {
+        return (false, 0);
+    };
+    let spec = &parsed.spec;
+    let groups = brightfield_sql::collect_plot_groups(spec);
+    let plot_count = groups.len();
+    let marks = brightfield_sql::collect_marks(spec);
+    let bindings = build_brushable_bindings(spec);
+    let has_crossfilter_sibling = bindings.iter().any(|b| {
+        let field = match b.kind {
+            BrushKind::IntervalY | BrushKind::PointY => {
+                b.channels.y.as_ref().or(b.channels.x.as_ref())
+            }
+            _ => b.channels.x.as_ref().or(b.channels.y.as_ref()),
+        };
+        if field.and_then(|f| f.column()).is_none() {
+            return false;
+        }
+        groups.iter().any(|g| {
+            g.plot_path != b.parent_plot.0
+                && g.mark_indices.iter().any(|&mi| {
+                    marks
+                        .get(mi)
+                        .and_then(|m| m.data.as_ref())
+                        .is_some_and(|d| {
+                            matches!(
+                                d,
+                                MarkData::From {
+                                    filter_by: Some(fb),
+                                    ..
+                                } if fb.0 == b.selection
+                            )
+                        })
+                })
+        })
+    });
+    (has_crossfilter_sibling, plot_count)
+}
+
+/// Resolve any relative `data.<table_name>.file` paths in YAML `text` against
+/// `base` so a self-contained copy written elsewhere resolves the exact same
+/// files as [`load_saved_chart`].
+fn resolve_relative_data_files(text: &str, base: &std::path::Path) -> String {
+    let Ok(mut doc) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
+        return text.to_string();
+    };
+    let mut changed = false;
+    if let Some(data) = doc
+        .as_mapping_mut()
+        .and_then(|top| top.get_mut("data"))
+        .and_then(serde_yaml::Value::as_mapping_mut)
+    {
+        for entry in data.values_mut() {
+            if let Some(file_val) = entry.as_mapping_mut().and_then(|m| m.get_mut("file")) {
+                if let Some(file_str) = file_val.as_str() {
+                    let p = std::path::Path::new(file_str);
+                    if p.is_relative() {
+                        let resolved = base.join(p);
+                        let abs = std::path::absolute(&resolved).unwrap_or(resolved);
+                        *file_val = serde_yaml::Value::String(abs.to_string_lossy().into_owned());
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        serde_yaml::to_string(&doc).unwrap_or_else(|_| text.to_string())
+    } else {
+        text.to_string()
+    }
+}
+
 /// Load the chart Save wrote at `chart`, drawing over `data`, the data file its
 /// Protocol names — [`Boot::saved_protocol`]'s half that reads the file.
 ///
@@ -1890,7 +2092,7 @@ fn load_saved_chart(
     chart: &std::path::Path,
     data: &std::path::Path,
     charts: &std::path::Path,
-) -> Result<(crate::pipeline::LiveDashboard, Composed), String> {
+) -> Result<(crate::pipeline::LiveDashboard, Composed, String), String> {
     // The file is read as `parse_spec_path` reads it, but a layout entry that
     // names a chart is replaced by that chart first, so the parser sees one
     // dashboard. The file on disk is not touched.
@@ -1907,6 +2109,7 @@ fn load_saved_chart(
     };
     let mut parsed = brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
         .map_err(|e| format!("Parse error: {e}"))?;
+    let mut bound_text = resolved.text.clone();
     // A saved dashboard that layers marks from another table of the Protocol
     // reads that table by name without a `data:` path on disk; bind any such
     // table from the Protocol's last run so reopening draws every layer.
@@ -1930,6 +2133,10 @@ fn load_saved_chart(
                     crate::node_rows::rows_from_run_verbatim(proto_dir, &extra_tables, &into, false)
                 {
                     for (name, path) in tables {
+                        if let Ok(updated) = crate::draft::with_node_rows(&bound_text, &name, &path)
+                        {
+                            bound_text = updated;
+                        }
                         parsed.spec.data.insert(
                             name,
                             brightfield_spec::ast::DataSource {
@@ -1946,6 +2153,9 @@ fn load_saved_chart(
     }
     parsed.base_dir = chart.parent().map(std::path::Path::to_path_buf);
     let base = saved_chart_base(&parsed.spec, data);
+    if let Some(base_dir) = base.as_deref() {
+        bound_text = resolve_relative_data_files(&bound_text, base_dir);
+    }
     let name = chart.file_name().map_or_else(
         || chart.to_string_lossy().into_owned(),
         |n| n.to_string_lossy().into_owned(),
@@ -1974,7 +2184,7 @@ fn load_saved_chart(
     for line in composed.diagnostics.lines() {
         eprintln!("{}: {line}", chart.display());
     }
-    Ok((live, composed))
+    Ok((live, composed, bound_text))
 }
 
 /// The directory a saved chart's relative `file:` sources resolve against, so

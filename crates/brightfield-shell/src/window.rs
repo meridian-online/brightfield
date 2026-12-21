@@ -3681,6 +3681,8 @@ use apply::{named_list, not_put_back_sentence, readers_sentence};
 pub use apply::{
     PUT_BACK_REFUSED, REMOVAL_NOT_PUT_BACK, REMOVE_STEP_REFUSED, SQL_FILE_LEFT_BEHIND,
 };
+#[cfg(feature = "bench-hooks")]
+pub use boot::BenchProtocolBoot;
 use boot::{boot_tile_body, opening_canvas};
 pub use boot::{
     chart_toolbar_band, chart_window_size, fit_window_to_display, generated_window_size,
