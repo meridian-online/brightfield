@@ -462,8 +462,9 @@ impl ProtocolModel {
     /// and the chips the table node carries in its foot.
     ///
     /// This module's calls to `brightfield_protocol::layout` go through it, so
-    /// the boot layout, the canvas raster, and the nav's spatial geometry all
-    /// agree on the exact card sizes.
+    /// the boot layout, the canvas raster, and the nav's spatial geometry agree
+    /// on the exact card sizes
+    /// (`the_boot_layout_is_the_layout_the_canvas_draws`).
     fn layout_config(graph: &AssetGraph, table: Option<&AssetId>, flow: Flow) -> LayoutConfig {
         let view_chips = if table.is_some() {
             viewable_nodes(graph)

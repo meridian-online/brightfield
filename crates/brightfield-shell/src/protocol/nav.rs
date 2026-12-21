@@ -399,8 +399,10 @@ impl ProtocolModel {
     /// 2. Clear active lineage focus and filter chips.
     /// 3. Close the Steps sheet (`show_sheet`).
     ///
-    /// Returns `false` when none of (1)-(3) was active, allowing outer window
-    /// handlers (overlays, panel tiles) to handle `Escape`.
+    /// Returns `false` when search focus, filters, and the Steps sheet are
+    /// inactive, allowing outer window handlers (overlays, panel tiles) to
+    /// handle `Escape`
+    /// (`escape_unwinds_strictly_search_then_filters_then_sheet_then_outer`).
     pub fn escape_step(&mut self) -> bool {
         if self.filter_search_focused {
             self.filter_search_focused = false;
@@ -1361,8 +1363,8 @@ mod tests {
         assert_eq!(node_ids(&m), before);
     }
 
-    /// `za` on an ordinary op-produced node with no drawer or family changes
-    /// nothing.
+    /// `za` on an ordinary op-produced node with no drawer or family is a
+    /// no-op (`za_on_a_node_no_sql_step_produced_changes_nothing`).
     #[test]
     fn za_on_a_node_no_sql_step_produced_changes_nothing() {
         let mut m = model_stages_open(Flow::Vertical);

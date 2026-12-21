@@ -22,7 +22,7 @@ use super::spine::{synth_sheet_rows, ModelJoins};
 // Offline pipeline: arcform manifest -> asset graph + steps.
 // ---------------------------------------------------------------------------
 
-/// Everything the Protocol panel needs, assembled from a manifest, arc reading,
+/// Inputs for the Protocol panel, assembled from a manifest, arc reading,
 /// or emitted run contract: the single full uncollapsed [`AssetGraph`], the SQL
 /// model sources and source-step identifiers needed for stage/drawer folding,
 /// and the run-ordered step rows. Measured contract maps
