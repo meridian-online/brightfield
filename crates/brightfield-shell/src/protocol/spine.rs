@@ -81,7 +81,7 @@ impl NodeView {
     /// The words a node's chips carry, in the order they are drawn.
     ///
     /// The one place the graph's chips are declared from, so a new view added
-    /// to [`Self::ALL`] reaches every card foot.
+    /// to [`Self::ALL`] flows through to card feet (`every_view_reads_back_from_the_word_the_chip_carries`).
     #[must_use]
     pub fn chip_labels() -> Vec<String> {
         Self::ALL

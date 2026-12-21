@@ -3067,8 +3067,8 @@ fn spine_proper(win: &Live) -> Vec<SpineRowDrawn> {
 }
 
 /// **Uniform left stage headers replace model-first ordering**: on a star of
-/// five CSV sources with a model joining three of them, every clean table sits
-/// in the `Acquire` stage band with its ingest plumbing folded into a drawer,
+/// five CSV sources with a model joining three of them, clean tables sit in
+/// the `Acquire` stage band with their ingest plumbing folded into drawers,
 /// the `model` step sits inside the `Model` stage band counting its joins, and
 /// zero `NO JOIN` headings appear.
 #[test]
@@ -3304,7 +3304,7 @@ fn retail_folder() -> std::path::PathBuf {
 }
 
 /// **A Protocol folder reads its model file into the `Model` stage band**,
-/// counting accepted joins (excluding proposals) while keeping all eight
+/// counting accepted joins (excluding proposals) while keeping the eight
 /// source outcomes folded cleanly under `Acquire`.
 #[test]
 fn a_protocol_folder_reads_its_joins_from_its_model_file() {
