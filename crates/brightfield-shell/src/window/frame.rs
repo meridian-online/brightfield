@@ -38,10 +38,11 @@ use super::{
     draw_canvas_grid_pane, draw_inspector_sections, draw_model_navigator_rail, draw_model_pane,
     explorer_rail, is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id,
     preview_run, rail_collapse, rail_collapsed, rail_default, rail_min, region_panes,
-    request_paths, ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPanes, GridContent, GridPaneFrame,
-    InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp, Move, Overlay,
-    ProtocolOpenTelemetry, RibbonRowDrawn, RightRailTab, TitleActivity, TopBar, EXPORT_REPORT_PDF,
-    HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
+    request_paths, ribbon_overflow_menu_ui, ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPanes,
+    GridContent, GridPaneFrame, InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp, Move,
+    Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, RightRailTab, TitleActivity, TopBar,
+    EXPORT_REPORT_PDF, HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL,
+    TOGGLE_CONSOLE,
 };
 
 /// What one frame's region controls were asked for: the canvas toggle and the
@@ -481,7 +482,12 @@ impl MeridianApp {
             // under it, so a picture command chosen there addresses the plot the open row would.
             self.hovered_plot = ctx
                 .pointer_hover_pos()
-                .filter(|at| !self.ribbon_dropdown_rect.is_some_and(|r| r.contains(*at)))
+                .filter(|at| {
+                    !self.ribbon_dropdown_rect.is_some_and(|r| r.contains(*at))
+                        && !self
+                            .ribbon_overflow_menu_rect
+                            .is_some_and(|r| r.contains(*at))
+                })
                 .and_then(|at| self.plot_under(at));
         }
         let mut menu_keys = Vec::new();
@@ -494,6 +500,16 @@ impl MeridianApp {
                 i.events = rest;
             });
         }
+        // An open ribbon overflow menu closes on Esc before the dropped row or
+        // any lower handler sees it.
+        if self.ribbon_overflow_tab.is_some()
+            && self.overlay.is_none()
+            && !menus_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.ribbon_overflow_tab = None;
+            ctx.request_repaint();
+        }
         // A row dropped from a collapsed ribbon stands over the window as a menu does, so Esc
         // is its way out before it is any handler's beneath it: going back from a panel,
         // dropping an operation or letting go of a selection.
@@ -503,6 +519,7 @@ impl MeridianApp {
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.ribbon.close_dropdown();
+            self.ribbon_overflow_tab = None;
             ctx.request_repaint();
         }
         // The spine's pick, ahead of every other handler: while the spine picks a table for
@@ -773,16 +790,26 @@ impl MeridianApp {
         // The selected tab's commands, in a band of their own under the title band, on every
         // Protocol whose ribbon is not collapsed.
         self.ribbon_command_rects.clear();
+        self.ribbon_overflow_rect = None;
+        self.ribbon_overflow_menu_rect = None;
+        self.ribbon_icon_only_count = 0;
         let mut ribbon_clicked: Option<&'static str> = None;
         // Where a row dropped from a collapsed ribbon lies over the canvas this frame: a press
         // there is the row's, and gives no canvas pane focus.
         let mut dropped_row: Option<egui::Rect> = None;
+        let mut overflow_menu_rect: Option<egui::Rect> = None;
         let mut pointed_reason: Option<(egui::Rect, String, Option<String>)> = None;
+        if door || self.overlay.is_some() {
+            self.ribbon_overflow_tab = None;
+        }
         if door {
             // The front door draws no ribbon, so a row dropped before the window came here does
             // not wait to fall over the next Protocol.
             self.ribbon.close_dropdown();
         }
+        let mut overflow_anchor: Option<egui::Rect> = None;
+        let mut overflow_views: Vec<Vec<crate::ribbon::CommandView>> = Vec::new();
+        let mut overflow_toggled = false;
         if !door && !self.ribbon.collapsed {
             let ribbon_band = plan.expect_region(arrangement::RIBBON_BAND);
             let views = crate::ribbon::ribbon_views(
@@ -807,15 +834,64 @@ impl MeridianApp {
                 }
                 self.ribbon_command_rects.push((longname, *rect));
             }
+            self.ribbon_icon_only_count = row.icon_only_count;
+            if let Some((label, rect, clicked)) = row.overflow_button {
+                bar.controls
+                    .push(chrome::NamedControl::labelled(rect, label));
+                self.ribbon_overflow_rect = Some(rect);
+                overflow_anchor = Some(rect);
+                overflow_toggled = clicked;
+            }
+            overflow_views = row.overflow_views;
             ribbon_clicked = row.clicked;
             pointed_reason = row.pointed;
         } else if !door && self.ribbon.dropdown {
             let row = self.ribbon_dropdown(&ctx, title_rect, &mut bar.controls);
+            self.ribbon_icon_only_count = row.icon_only_count;
+            if let Some((label, rect, clicked)) = row.overflow_button {
+                bar.controls
+                    .push(chrome::NamedControl::labelled(rect, label));
+                self.ribbon_overflow_rect = Some(rect);
+                overflow_anchor = Some(rect);
+                overflow_toggled = clicked;
+            }
+            overflow_views = row.overflow_views;
             ribbon_clicked = row.clicked;
             pointed_reason = row.pointed;
             dropped_row = Some(row.band);
+        } else {
+            self.ribbon_overflow_tab = None;
+        }
+        if overflow_views.is_empty() || overflow_anchor.is_none() {
+            self.ribbon_overflow_tab = None;
+        } else if overflow_toggled {
+            if self.ribbon_overflow_tab == Some(self.ribbon.selected) {
+                self.ribbon_overflow_tab = None;
+            } else {
+                self.ribbon_overflow_tab = Some(self.ribbon.selected);
+            }
+            ctx.request_repaint();
+        }
+        if self.ribbon_overflow_tab == Some(self.ribbon.selected) {
+            if let Some(anchor) = overflow_anchor {
+                let menu = ribbon_overflow_menu_ui(&ctx, anchor, &overflow_views);
+                overflow_menu_rect = Some(menu.menu_rect);
+                if menu.pointed.is_some() {
+                    pointed_reason = menu.pointed;
+                }
+                if let Some(verb) = menu.clicked {
+                    ribbon_clicked = Some(verb);
+                    self.ribbon_overflow_tab = None;
+                    self.ribbon.close_dropdown();
+                    ctx.request_repaint();
+                } else if menu.dismissed {
+                    self.ribbon_overflow_tab = None;
+                    ctx.request_repaint();
+                }
+            }
         }
         self.ribbon_dropdown_rect = dropped_row;
+        self.ribbon_overflow_menu_rect = overflow_menu_rect;
         self.show_ribbon_reason(&ctx, pointed_reason);
         let placed = bar.placed.take();
         self.place_rects = placed.as_ref().map(|p| p.rects);
@@ -2440,6 +2516,8 @@ impl MeridianApp {
                                                 .filter(|_| i.pointer.primary_pressed())
                                                 .filter(|at| {
                                                     !dropped_row.is_some_and(|r| r.contains(*at))
+                                                        && !overflow_menu_rect
+                                                            .is_some_and(|r| r.contains(*at))
                                                 })
                                         });
                                         pane_pressed = pressed_at

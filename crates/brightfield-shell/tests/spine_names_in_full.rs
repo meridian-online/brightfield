@@ -166,3 +166,117 @@ fn the_baseline_fixtures_file_and_table_read_in_full_before_a_run() {
         );
     }
 }
+
+/// After a timed run, file and table rows do not reserve an empty timeline
+/// column, so short and medium input paths (such as `data/airports.csv`) and
+/// table names still read in full at the rail's default 248pt width.
+#[test]
+fn file_and_table_rows_read_in_full_after_a_timed_run() {
+    use brightfield_protocol::contract::{StepKind, StepState};
+    use brightfield_protocol::contract_graph::{SeamStatus, StepView};
+    use brightfield_protocol::layout::Flow;
+    use brightfield_shell::protocol::load_protocol_str;
+    use std::collections::BTreeSet;
+
+    let yaml = r"
+name: airports_walk
+steps:
+  - name: load_airports
+    sql: models/load_airports.sql
+    depends_on: [data/airports.csv]
+  - name: build_raw
+    sql: models/build_raw.sql
+    depends_on: [airports]
+  - name: build_model
+    sql: models/build_model.sql
+    depends_on: [raw_models]
+";
+    let models = [
+        (
+            "models/load_airports.sql",
+            "CREATE TABLE airports AS SELECT * FROM read_csv('data/airports.csv');",
+        ),
+        (
+            "models/build_raw.sql",
+            "CREATE TABLE raw_models AS SELECT * FROM airports;",
+        ),
+        (
+            "models/build_model.sql",
+            "CREATE TABLE model AS SELECT * FROM raw_models;",
+        ),
+    ];
+    let make_boot = || {
+        let mut inputs = load_protocol_str(yaml, &models).expect("protocol inputs");
+        for (step, start, dur) in [
+            ("load_airports", 0u64, 400u64),
+            ("build_raw", 400, 700),
+            ("build_model", 1_100, 900),
+        ] {
+            inputs.statuses.insert(step.to_string(), SeamStatus::Ok);
+            inputs.steps.insert(
+                step.to_string(),
+                StepView {
+                    name: step.to_string(),
+                    label: step.to_string(),
+                    kind: StepKind::Sql,
+                    state: StepState::Success,
+                    live_state: None,
+                    skip_reason: None,
+                    sql_text: None,
+                    op: None,
+                    gate: false,
+                    start_ms: Some(start),
+                    duration_ms: Some(dur),
+                    reads: BTreeSet::new(),
+                    check: None,
+                    measure: None,
+                },
+            );
+        }
+        Boot::protocol(inputs, Flow::Vertical, None)
+    };
+
+    for mode in MODES {
+        let mut app = MeridianApp::headless(make_boot(), mode);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            shapes = ctx.run_ui(raw, |ui| app.draw(ui)).shapes;
+        }
+        if app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            app.open_queue().ask_verb("cycle-spine-width");
+            for _ in 0..4 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                shapes = ctx.run_ui(raw, |ui| app.draw(ui)).shapes;
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        let rows: Vec<(SpineRole, String, String)> = app
+            .spine_rows()
+            .iter()
+            .map(|row| {
+                let drawn: Vec<&str> = texts
+                    .iter()
+                    .filter(|(at, _)| row.rect.contains(*at))
+                    .map(|(_, s)| s.as_str())
+                    .collect();
+                (row.role, row.label.clone(), drawn.join(" "))
+            })
+            .collect();
+        reads_in_full(&rows, "data/airports.csv", "data/airports.csv", mode);
+        reads_in_full(&rows, "airports", "airports", mode);
+        reads_in_full(&rows, "raw_models", "raw_models", mode);
+        reads_in_full(&rows, "model", "model", mode);
+    }
+}

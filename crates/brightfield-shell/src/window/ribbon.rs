@@ -18,6 +18,13 @@ pub(super) struct RibbonRowDrawn {
     pub(super) pointed: Option<(egui::Rect, String, Option<String>)>,
     /// The whole row's band.
     pub(super) band: egui::Rect,
+    /// How many buttons `meridian_egui::ribbon_row` collapsed to icon-only.
+    pub(super) icon_only_count: usize,
+    /// The `More (N)` overflow button when the tab's commands exceeded the band
+    /// width: its label, its rect, and whether it was clicked this frame.
+    pub(super) overflow_button: Option<(String, egui::Rect, bool)>,
+    /// The commands moved into the `More (N)` overflow menu, preserving groups.
+    pub(super) overflow_views: Vec<Vec<crate::ribbon::CommandView>>,
 }
 
 impl Default for RibbonRowDrawn {
@@ -27,18 +34,279 @@ impl Default for RibbonRowDrawn {
             clicked: None,
             pointed: None,
             band: egui::Rect::NOTHING,
+            icon_only_count: 0,
+            overflow_button: None,
+            overflow_views: Vec::new(),
         }
     }
 }
 
+/// Natural width of one labelled ribbon command button, matching
+/// `meridian_egui::button::button_size(..., false)` with `with_lead(t.space[3])`.
+fn ribbon_button_width(ui: &egui::Ui, view: &crate::ribbon::CommandView) -> f32 {
+    use meridian_egui::MeridianUi;
+    let t = ui.tokens();
+    let gap = t.icon_label_gap;
+    let lead = t.space[3];
+    let mut parts_w = 0.0f32;
+    let mut part_count = 0usize;
+    if meridian_egui::Icon::by_name(view.icon).is_some() {
+        parts_w += meridian_design::control::ICON_SM;
+        part_count += 1;
+    }
+    let label_w = ui
+        .painter()
+        .layout_no_wrap(
+            view.label.clone(),
+            egui::FontId::proportional(meridian_design::typography::UI_SIZE),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x;
+    parts_w += label_w;
+    part_count += 1;
+    let trailing = if let Some(key) = view.keycap.as_deref() {
+        let key_job = egui::WidgetText::from(
+            egui::RichText::new(key)
+                .font(egui::FontId::new(
+                    meridian_design::typography::CHART_LABEL_SIZE,
+                    egui::FontFamily::Monospace,
+                ))
+                .color(egui::Color32::PLACEHOLDER),
+        )
+        .into_layout_job(ui.style(), egui::FontSelection::Default, egui::Align::Min);
+        let key_w = ui
+            .painter()
+            .layout_job(std::sync::Arc::unwrap_or_clone(key_job))
+            .size()
+            .x
+            + 2.0 * (t.space[2] + 1.0);
+        parts_w += key_w;
+        part_count += 1;
+        t.keycap_inset_in_control
+    } else {
+        t.space[4]
+    };
+    let gaps = gap * part_count.saturating_sub(1) as f32;
+    lead + parts_w + gaps + trailing
+}
+
+/// Total width `meridian_egui::ribbon_row` needs to draw `groups` with every
+/// button keeping its full label (including band leading and trailing insets).
+fn ribbon_groups_width(ui: &egui::Ui, groups: &[Vec<crate::ribbon::CommandView>]) -> f32 {
+    use meridian_egui::MeridianUi;
+    let t = ui.tokens();
+    let divider_w = 2.0 * t.space[3] + 1.0;
+    let mut width = 2.0 * t.space[4];
+    let mut started = false;
+    for group in groups {
+        if group.is_empty() {
+            continue;
+        }
+        if started {
+            width += divider_w;
+        }
+        started = true;
+        for (i, view) in group.iter().enumerate() {
+            if i > 0 {
+                width += t.space[1];
+            }
+            width += ribbon_button_width(ui, view);
+        }
+    }
+    width
+}
+
+/// Width of the trailing `More (N)` quiet button slot (divider + button +
+/// trailing band margin).
+fn overflow_slot_width(ui: &egui::Ui, label: &str) -> f32 {
+    use meridian_egui::MeridianUi;
+    let t = ui.tokens();
+    let gap = t.icon_label_gap;
+    let pad = t.space[4];
+    let label_w = ui
+        .painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            egui::FontId::proportional(meridian_design::typography::UI_SIZE),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x;
+    let icon_w = if meridian_egui::Icon::by_name("chevron-down").is_some() {
+        meridian_design::control::ICON_SM + gap
+    } else {
+        0.0
+    };
+    let btn_w = pad + icon_w + label_w + pad;
+    // Left divider (`space[3]` + 1px + `space[3]`), button, right margin (`space[4]`).
+    (2.0 * t.space[3] + 1.0) + btn_w + t.space[4]
+}
+
+/// Partition `views` into `(visible_groups, overflow_groups)` so every command
+/// passed to `meridian_egui::ribbon_row` fits with its full label and keycap
+/// inside `available_width`, moving excess commands to the `More (N)` menu.
+///
+/// When `views` has multiple groups (such as a stage's operation forms in
+/// group 0 followed by compact stage taxonomy commands in groups 1..), keep
+/// the trailing stage groups on the row whenever doing so still leaves room
+/// for at least two leading commands of group 0; otherwise fill greedily left
+/// to right across all groups.
+fn partition_ribbon_views(
+    ui: &egui::Ui,
+    views: &[Vec<crate::ribbon::CommandView>],
+    available_width: f32,
+) -> (
+    Vec<Vec<crate::ribbon::CommandView>>,
+    Vec<Vec<crate::ribbon::CommandView>>,
+    f32,
+) {
+    use meridian_egui::MeridianUi;
+    const SLACK: f32 = 2.0;
+    if ribbon_groups_width(ui, views) + SLACK <= available_width {
+        return (views.to_vec(), Vec::new(), 0.0);
+    }
+    let total_cmds: usize = views.iter().map(Vec::len).sum();
+    let t = ui.tokens();
+    let divider_w = 2.0 * t.space[3] + 1.0;
+
+    // Reserve width for the `More (N)` slot using the worst-case digit count so
+    // the visible partition is monotonic as commands move into overflow.
+    let reserve_label = format!("More ({total_cmds})");
+    let slot_w = overflow_slot_width(ui, &reserve_label).min(available_width);
+    let left_budget = (available_width - slot_w - SLACK).max(0.0);
+
+    // Measure every button once.
+    let widths: Vec<Vec<f32>> = views
+        .iter()
+        .map(|g| g.iter().map(|v| ribbon_button_width(ui, v)).collect())
+        .collect();
+
+    // Strategy 1: preserve trailing taxonomy groups (`views[1..]`) when `views`
+    // has more than one non-empty group and at least two leading commands of
+    // group 0 fit alongside them.
+    if views.len() > 1 && views[0].len() >= 2 {
+        let mut tail_w = 0.0f32;
+        let mut tail_groups = 0usize;
+        for gw in widths.iter().skip(1) {
+            if gw.is_empty() {
+                continue;
+            }
+            if tail_groups > 0 {
+                tail_w += divider_w;
+            }
+            tail_groups += 1;
+            for (i, &w) in gw.iter().enumerate() {
+                if i > 0 {
+                    tail_w += t.space[1];
+                }
+                tail_w += w;
+            }
+        }
+        if tail_groups > 0 {
+            let mut g0_w = 2.0 * t.space[4];
+            let mut keep_g0 = 0usize;
+            for (i, &w) in widths[0].iter().enumerate() {
+                let next = if i == 0 {
+                    g0_w + w
+                } else {
+                    g0_w + t.space[1] + w
+                };
+                if next + divider_w + tail_w <= left_budget {
+                    g0_w = next;
+                    keep_g0 = i + 1;
+                } else {
+                    break;
+                }
+            }
+            if keep_g0 >= 2 && keep_g0 < views[0].len() {
+                let mut visible = Vec::with_capacity(views.len());
+                visible.push(views[0][..keep_g0].to_vec());
+                for g in views.iter().skip(1) {
+                    if !g.is_empty() {
+                        visible.push(g.clone());
+                    }
+                }
+                let overflow = vec![views[0][keep_g0..].to_vec()];
+                let actual_label = format!("More ({})", overflow[0].len());
+                let actual_slot_w = overflow_slot_width(ui, &actual_label).min(available_width);
+                return (visible, overflow, actual_slot_w);
+            }
+        }
+    }
+
+    // Strategy 2: greedy left-to-right across all groups.
+    let mut visible: Vec<Vec<crate::ribbon::CommandView>> = Vec::new();
+    let mut overflow: Vec<Vec<crate::ribbon::CommandView>> = Vec::new();
+    let mut used = 2.0 * t.space[4];
+    let mut started = false;
+    let mut spilling = false;
+    for (g, group) in views.iter().enumerate() {
+        if group.is_empty() {
+            continue;
+        }
+        if spilling {
+            overflow.push(group.clone());
+            continue;
+        }
+        let mut vis_g = Vec::new();
+        let mut ovf_g = Vec::new();
+        for (i, view) in group.iter().enumerate() {
+            if spilling {
+                ovf_g.push(view.clone());
+                continue;
+            }
+            let w = widths[g][i];
+            let add = if vis_g.is_empty() {
+                if started {
+                    divider_w + w
+                } else {
+                    w
+                }
+            } else {
+                t.space[1] + w
+            };
+            if used + add <= left_budget {
+                used += add;
+                started = true;
+                vis_g.push(view.clone());
+            } else {
+                spilling = true;
+                ovf_g.push(view.clone());
+            }
+        }
+        if !vis_g.is_empty() {
+            visible.push(vis_g);
+        }
+        if !ovf_g.is_empty() {
+            overflow.push(ovf_g);
+        }
+    }
+    let overflow_count: usize = overflow.iter().map(Vec::len).sum();
+    let actual_slot_w = if overflow_count > 0 {
+        let actual_label = format!("More ({overflow_count})");
+        overflow_slot_width(ui, &actual_label).min(available_width)
+    } else {
+        0.0
+    };
+    (visible, overflow, actual_slot_w)
+}
+
 /// Draw the ribbon's command row: `views`' groups of quiet buttons, a greyed one carrying its
-/// sentence.
+/// sentence. Excess commands that would otherwise collapse into unlabelled icons move into a
+/// trailing `More (N)` button and popover menu.
 pub(super) fn ribbon_row_ui(
     ui: &mut egui::Ui,
     views: &[Vec<crate::ribbon::CommandView>],
     key_tips: bool,
 ) -> RibbonRowDrawn {
-    let icons: Vec<Vec<Option<meridian_egui::Icon>>> = views
+    use meridian_egui::MeridianUi;
+    let avail_w = ui.available_width().max(0.0);
+    let (visible_views, overflow_views, overflow_slot_w) =
+        partition_ribbon_views(ui, views, avail_w);
+    let overflow_count: usize = overflow_views.iter().map(Vec::len).sum();
+
+    let icons: Vec<Vec<Option<meridian_egui::Icon>>> = visible_views
         .iter()
         .map(|group| {
             group
@@ -47,7 +315,7 @@ pub(super) fn ribbon_row_ui(
                 .collect()
         })
         .collect();
-    let buttons: Vec<Vec<meridian_egui::Button<'_>>> = views
+    let buttons: Vec<Vec<meridian_egui::Button<'_>>> = visible_views
         .iter()
         .zip(&icons)
         .map(|(group, icons)| {
@@ -71,19 +339,119 @@ pub(super) fn ribbon_row_ui(
         })
         .collect();
     let groups: Vec<&[meridian_egui::Button<'_>]> = buttons.iter().map(Vec::as_slice).collect();
+
+    if overflow_count == 0 {
+        let response = meridian_egui::ribbon_row(
+            ui,
+            meridian_egui::RibbonRow::new(&groups).key_tips(key_tips),
+        );
+        let view_at = |at: meridian_egui::CommandAt| &visible_views[at.group][at.index];
+        return RibbonRowDrawn {
+            commands: response
+                .rects
+                .iter()
+                .filter_map(|(at, rect)| {
+                    let shown = rect.intersect(response.response.rect);
+                    let view = view_at(*at);
+                    shown.is_positive().then(|| {
+                        (
+                            view.longname,
+                            view.label.clone(),
+                            shown,
+                            view.unavailable.is_none(),
+                        )
+                    })
+                })
+                .collect(),
+            clicked: response.clicked.map(|at| view_at(at).longname),
+            pointed: response.pointed_unavailable.and_then(|(at, rect)| {
+                let view = view_at(at);
+                Some((rect, view.unavailable.clone()?, view.keycap.clone()))
+            }),
+            band: response.response.rect,
+            icon_only_count: response.icon_only.len(),
+            overflow_button: None,
+            overflow_views: Vec::new(),
+        };
+    }
+
+    let band_h = brightfield_workbench::arrangement::RIBBON_BAND_HEIGHT;
+    let (band, _) = ui.allocate_exact_size(egui::vec2(avail_w, band_h), egui::Sense::hover());
+    let t = ui.tokens();
+    let sem = meridian_design::semantic(ui.visuals().dark_mode);
+    if ui.is_rect_visible(band) {
+        let painter = ui.painter();
+        painter.rect_filled(
+            band,
+            egui::CornerRadius::ZERO,
+            chrome::colour(sem.surfaces.raised),
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(band.left(), band.bottom() - 1.0), band.max),
+            egui::CornerRadius::ZERO,
+            chrome::colour(sem.borders.subtle),
+        );
+    }
+
+    let left_w = (band.width() - overflow_slot_w).max(0.0);
+    let left_rect =
+        egui::Rect::from_min_max(band.min, egui::pos2(band.left() + left_w, band.bottom()));
+    let mut left_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("ribbon-row-left", band.left() as i32, band.top() as i32))
+            .max_rect(left_rect),
+    );
+    left_ui.shrink_clip_rect(left_rect);
     let response = meridian_egui::ribbon_row(
-        ui,
+        &mut left_ui,
         meridian_egui::RibbonRow::new(&groups).key_tips(key_tips),
     );
-    let view_at = |at: meridian_egui::CommandAt| &views[at.group][at.index];
+
+    // Draw the vertical divider and `More (N)` button in the trailing slot.
+    let divider_x = left_rect.right() + t.space[3];
+    if ui.is_rect_visible(band) && divider_x + 1.0 <= band.right() {
+        ui.painter().rect_filled(
+            egui::Rect::from_center_size(
+                egui::pos2(divider_x + 0.5, band.center().y),
+                egui::vec2(1.0, t.space[6]),
+            ),
+            egui::CornerRadius::ZERO,
+            chrome::colour(sem.borders.subtle),
+        );
+    }
+    let more_label = format!("More ({overflow_count})");
+    let more_left = (divider_x + 1.0 + t.space[3]).min(band.right());
+    let right_rect = egui::Rect::from_min_max(
+        egui::pos2(more_left, band.top()),
+        egui::pos2((band.right() - t.space[4]).max(more_left), band.bottom()),
+    );
+    let mut right_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("ribbon-row-more", band.left() as i32, band.top() as i32))
+            .max_rect(right_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    right_ui.shrink_clip_rect(right_rect);
+    let chevron = meridian_egui::Icon::by_name("chevron-down");
+    let mut more_btn =
+        meridian_egui::Button::new(more_label.as_str()).weight(meridian_egui::Weight::Quiet);
+    if let Some(icon) = chevron.as_ref() {
+        more_btn = more_btn.icon(icon);
+    }
+    let more_resp = meridian_egui::button(&mut right_ui, more_btn);
+    let more_shown = more_resp.response.rect.intersect(band);
+    let overflow_button =
+        more_shown
+            .is_positive()
+            .then_some((more_label, more_shown, more_resp.clicked));
+
+    let view_at = |at: meridian_egui::CommandAt| &visible_views[at.group][at.index];
     RibbonRowDrawn {
-        // What the band shows of each command: one the row clips away at its edge is not
-        // recorded.
         commands: response
             .rects
             .iter()
             .filter_map(|(at, rect)| {
-                let shown = rect.intersect(response.response.rect);
+                let shown = rect.intersect(left_rect);
                 let view = view_at(*at);
                 shown.is_positive().then(|| {
                     (
@@ -100,7 +468,87 @@ pub(super) fn ribbon_row_ui(
             let view = view_at(at);
             Some((rect, view.unavailable.clone()?, view.keycap.clone()))
         }),
-        band: response.response.rect,
+        band,
+        icon_only_count: response.icon_only.len(),
+        overflow_button,
+        overflow_views,
+    }
+}
+
+/// What the ribbon's `More (N)` overflow menu popover drew.
+pub(super) struct RibbonOverflowDrawn {
+    /// The command clicked inside the overflow menu; never a greyed one.
+    pub(super) clicked: Option<&'static str>,
+    /// A greyed command under the pointer: its visible rect, sentence, and key.
+    pub(super) pointed: Option<(egui::Rect, String, Option<String>)>,
+    /// The overflow menu card's screen rect.
+    pub(super) menu_rect: egui::Rect,
+    /// Whether the popover was dismissed by Escape or an outside click.
+    pub(super) dismissed: bool,
+}
+
+/// Draw the scrollable `More (N)` overflow popover anchored below `anchor`.
+pub(super) fn ribbon_overflow_menu_ui(
+    ctx: &egui::Context,
+    anchor: egui::Rect,
+    overflow_views: &[Vec<crate::ribbon::CommandView>],
+) -> RibbonOverflowDrawn {
+    let max_h = (ctx.content_rect().bottom() - anchor.bottom() - 24.0).clamp(160.0, 420.0);
+    let shown = meridian_egui::Popover::show_menu(
+        ctx,
+        "ribbon-overflow-menu",
+        anchor,
+        meridian_egui::Anchor::Below,
+        |ui| {
+            let mut clicked = None;
+            let mut pointed = None;
+            let scroll = egui::ScrollArea::vertical()
+                .id_salt("ribbon-overflow-scroll")
+                .max_height(max_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let mut first_group = true;
+                    for group in overflow_views {
+                        if group.is_empty() {
+                            continue;
+                        }
+                        if !first_group {
+                            meridian_egui::menu_separator(ui);
+                        }
+                        first_group = false;
+                        for view in group {
+                            let mut item = meridian_egui::MenuItem::new(view.label.as_str());
+                            if let Some(key) = view.keycap.as_deref() {
+                                item = item.keystroke(key);
+                            }
+                            if let Some(reason) = view.unavailable.as_deref() {
+                                item = item.unavailable(reason);
+                            }
+                            let resp = meridian_egui::menu_item(ui, item);
+                            if resp.clicked {
+                                clicked = Some(view.longname);
+                            }
+                            if let Some(rect) = resp.pointed_unavailable {
+                                let visible = rect.intersect(ui.clip_rect());
+                                if visible.is_positive() {
+                                    if let Some(reason) = view.unavailable.as_ref() {
+                                        pointed =
+                                            Some((visible, reason.clone(), view.keycap.clone()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            (clicked, pointed, scroll.inner_rect)
+        },
+    );
+    let (clicked, pointed, body_rect) = shown.inner;
+    RibbonOverflowDrawn {
+        clicked,
+        pointed,
+        menu_rect: body_rect.expand(6.0),
+        dismissed: shown.dismissed,
     }
 }
 
@@ -134,6 +582,7 @@ impl MeridianApp {
         let prev_selected = self.ribbon.selected;
         let moved = self.ribbon.perform(verb);
         if moved {
+            self.ribbon_overflow_tab = None;
             if let crate::ribbon::RibbonPick::Stage(stage) = self.ribbon.selected {
                 if self.ribbon.selected != prev_selected {
                     self.telemetry
@@ -324,6 +773,7 @@ impl MeridianApp {
         }
         if shown.dismissed || row.clicked.is_some() {
             self.ribbon.close_dropdown();
+            self.ribbon_overflow_tab = None;
             ctx.request_repaint();
         }
         row
@@ -390,5 +840,30 @@ impl MeridianApp {
     #[must_use]
     pub fn ribbon_command_rects(&self) -> &[(&'static str, egui::Rect)] {
         &self.ribbon_command_rects
+    }
+
+    /// Where the last frame drew the ribbon's `More (N)` overflow button, when
+    /// the selected tab overflowed the band width.
+    #[must_use]
+    pub fn ribbon_overflow_rect(&self) -> Option<egui::Rect> {
+        self.ribbon_overflow_rect
+    }
+
+    /// Where the last frame drew the open ribbon overflow menu popover, if any.
+    #[must_use]
+    pub fn ribbon_overflow_menu_rect(&self) -> Option<egui::Rect> {
+        self.ribbon_overflow_menu_rect
+    }
+
+    /// Whether the ribbon's `More (N)` overflow menu is currently open.
+    #[must_use]
+    pub fn ribbon_overflow_open(&self) -> bool {
+        self.ribbon_overflow_tab == Some(self.ribbon.selected)
+    }
+
+    /// How many ribbon commands collapsed to icon-only on the last frame.
+    #[must_use]
+    pub fn ribbon_icon_only_count(&self) -> usize {
+        self.ribbon_icon_only_count
     }
 }
