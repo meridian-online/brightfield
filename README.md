@@ -369,6 +369,31 @@ convention consumes.
 
 A release tag is `v` and three numbers, and it must match `version` in `crates/brightfield-shell/Cargo.toml` and have a section in [`CHANGELOG.md`](CHANGELOG.md). The release workflow's first job, `tag-guard`, refuses any other tag before anything is built, and publishes that section at the head of the release notes. `CHANGELOG.md` says how to cut a release.
 
+### Editions and the Mac App Store
+
+Brightfield ships two desktop editions from the same code base, both free and MIT-licensed, differing in what they may run:
+
+| Edition | Channel | Bundle ID | What it runs |
+| --- | --- | --- | --- |
+| **Brightfield** (`managed-edition`) | Mac App Store | `online.meridian.brightfield` | Sandboxed under App Sandbox. Runs `arc`'s built-in operators, the bundled FineType CLI helper, and the DuckDB extensions compiled into the app (`autocomplete`, `excel`, `sqlite`, `httpfs`, `ducklake`, `spatial`, and `finetype`, alongside core `parquet`, `json`, and `icu`). Runs no program outside the app bundle and installs no extensions over the network. |
+| **Brightfield Studio** (default build) | Self-installed (Homebrew cask, notarised `.dmg` download, tarball) | `online.meridian.brightfield.direct` | Unsandboxed. Runs everything: `command:` steps, shell preconditions, outside programs such as `uv`, any DuckDB extension, and the `brightfield` CLI command. |
+
+**What runs and what opens restricted.** In the Mac App Store edition, Protocols using SQL steps, `arc`'s built-in operators (including `http_fetch`, `ducklake_publish`, and `finetype_validate`), downloaded asset packs (stored inside the app's sandbox container), Keychain-backed secrets, and the compiled-in DuckDB extensions run as they do in Brightfield Studio. Standalone `INSTALL spatial; LOAD spatial;` (or `INSTALL <name> FROM core`) statements for compiled-in extensions are skipped automatically by `arc` so Protocols authored for Studio run without edits. A Protocol that uses a `command:` step, a shell precondition, an operator that starts an outside program (such as `uv`), an unbundled DuckDB extension, `FORCE INSTALL` or `UPDATE EXTENSIONS`, or a connection or secret requiring an unbundled extension opens in restricted mode: its spine, steps, SQL, and any saved results remain visible, no step runs, and the banner names the first step that needs Brightfield Studio. Trusting the Protocol does not lift an edition restriction.
+
+**First open and the Protocols folder.** Cold launch asks for no folder up front. Opening or dropping a raw data file before choosing a Protocols folder stages its Protocol inside the app's sandbox container so you reach your data immediately. The first time you save a staged Protocol (`⌘S`), choose **New Protocol** (`⌘N`), open a Protocol archive or `brightfield://open` link, or set the folder in Preferences (`⌘,`), Brightfield asks once where to keep your Protocols (proposing `Protocols` inside `~/Documents`, or offering an existing `~/Documents/Protocols`) and saves a read-write bookmark for it.
+
+**Folder grants and refused access.** Under App Sandbox, Brightfield reads and writes only your granted folders, `~/Downloads` (covered by the Downloads entitlement), and its sandbox container. Grants are kept as read-write security-scoped bookmarks in `grants.json` inside the container, resolved automatically on relaunch; moved or renamed folders are followed and re-saved, and folders on unmounted external drives are remembered until the drive returns. Opening a Protocol's `arcform.yaml` alone asks for its enclosing folder rather than drawing a Protocol without its models, and the sources browser lists granted folders and Downloads alongside **Allow access to a folder…**. Whenever macOS blocks a model read, source read, run, or write (in either edition), the window raises the **Brightfield cannot access a file** banner naming the path and how to allow it (prompting to grant an uncovered folder in the Store edition, or pointing to file permissions / System Settings), and headless `brightfield-shot` exits `3` rather than treating a half-read Protocol as success.
+
+**Opening from Terminal.** The Mac App Store edition installs no `brightfield` binary on `PATH`. Use macOS's `open -a Brightfield <path>`, which enters through the same open-documents event as Finder and grants Brightfield access to the path. To keep a short `brightfield` command in your shell, add a function to `~/.zshrc` or `~/.bashrc`:
+
+```sh
+brightfield() {
+  open -a Brightfield "$@"
+}
+```
+
+See [`docs/app-sandbox.md`](docs/app-sandbox.md) for the managed edition's architecture, design rulings, and sandbox measurements, [`docs/managed-duckdb.md`](docs/managed-duckdb.md) for the statically linked DuckDB build and parity gate, and [`packaging/README.md`](packaging/README.md) for the Store bundle layout and signing path.
+
 ## Technology Stack
 
 | Component | Technology | Rationale |
