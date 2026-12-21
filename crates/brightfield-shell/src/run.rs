@@ -66,10 +66,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use brightfield_engine::semantic;
 use brightfield_protocol::ContractView;
@@ -915,6 +917,82 @@ pub struct ArcOutput {
 #[must_use]
 pub fn arc_with_args(runner: &Runner, dir: &Path, args: &[&str]) -> ArcOutput {
     arc_with_args_and_env(runner, dir, args, &[])
+}
+
+/// [`arc_with_args`], returning `None` if `cancelled` is raised before or while
+/// the child runs. When cancelled mid-run, the child is killed and reaped so
+/// process exit leaves no orphan `arc` subprocesses behind.
+pub(crate) fn arc_with_args_unless_cancelled(
+    runner: &Runner,
+    dir: &Path,
+    args: &[&str],
+    cancelled: &AtomicBool,
+) -> Option<ArcOutput> {
+    if cancelled.load(Ordering::Acquire) {
+        return None;
+    }
+    let _hold = hold_for(dir);
+    let mut command = arc_command(runner.program(), dir, args);
+    if cancelled.load(Ordering::Acquire) {
+        return None;
+    }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            return Some(ArcOutput {
+                stdout: String::new(),
+                stderr: format!("Brightfield could not start its background engine: {e}"),
+                succeeded: false,
+            });
+        }
+    };
+    let stdout_reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = stdout_reader
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                let stderr = stderr_reader
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                return Some(ArcOutput {
+                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                    stderr: without_colour_codes(&String::from_utf8_lossy(&stderr)),
+                    succeeded: status.success(),
+                });
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Some(ArcOutput {
+                    stdout: String::new(),
+                    stderr: format!("Brightfield could not wait for its background engine: {e}"),
+                    succeeded: false,
+                });
+            }
+        }
+    }
 }
 
 /// [`arc_with_args`], with each of `env` set for the child as a variable and

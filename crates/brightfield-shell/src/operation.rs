@@ -61,12 +61,14 @@
 //! those values and bounds, each ask carries a revision and an answer for an
 //! older revision is dropped rather than returned.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
-use crate::run::{arc_with_args, Runner};
+use crate::run::{arc_with_args, arc_with_args_unless_cancelled, Runner};
 
 /// What `arc operation describe` says an operation is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -493,6 +495,27 @@ impl OperatorDescription {
 pub fn describe_operator(runner: &Runner, op_ref: &str) -> Result<OperatorDescription, String> {
     let bare = op_ref.split('@').next().unwrap_or(op_ref);
     let out = arc_with_args(runner, &neutral_dir(), &["operation", "describe", bare]);
+    parse_operator_describe_output(&out)
+}
+
+fn describe_operator_unless_cancelled(
+    runner: &Runner,
+    op_ref: &str,
+    cancelled: &AtomicBool,
+) -> Option<Result<OperatorDescription, String>> {
+    let bare = op_ref.split('@').next().unwrap_or(op_ref);
+    let out = arc_with_args_unless_cancelled(
+        runner,
+        &neutral_dir(),
+        &["operation", "describe", bare],
+        cancelled,
+    )?;
+    Some(parse_operator_describe_output(&out))
+}
+
+fn parse_operator_describe_output(
+    out: &crate::run::ArcOutput,
+) -> Result<OperatorDescription, String> {
     if !out.succeeded {
         return Err(refusal(&out.stderr));
     }
@@ -514,6 +537,27 @@ pub fn describe(runner: &Runner, long_name: &str) -> Result<OperationDescription
         &neutral_dir(),
         &["operation", "describe", long_name],
     );
+    parse_operation_describe_output(long_name, &out)
+}
+
+fn describe_unless_cancelled(
+    runner: &Runner,
+    long_name: &str,
+    cancelled: &AtomicBool,
+) -> Option<Result<OperationDescription, String>> {
+    let out = arc_with_args_unless_cancelled(
+        runner,
+        &neutral_dir(),
+        &["operation", "describe", long_name],
+        cancelled,
+    )?;
+    Some(parse_operation_describe_output(long_name, &out))
+}
+
+fn parse_operation_describe_output(
+    long_name: &str,
+    out: &crate::run::ArcOutput,
+) -> Result<OperationDescription, String> {
     if !out.succeeded {
         return Err(refusal(&out.stderr));
     }
@@ -1621,6 +1665,19 @@ pub fn describe_step(runner: &Runner, dir: &Path, step: &str) -> Result<StepValu
     parse_step_values(step, &out.stdout)
 }
 
+fn describe_step_unless_cancelled(
+    runner: &Runner,
+    dir: &Path,
+    step: &str,
+    cancelled: &AtomicBool,
+) -> Option<Result<StepValues, String>> {
+    let out = arc_with_args_unless_cancelled(runner, dir, &["step", "describe", step], cancelled)?;
+    if !out.succeeded {
+        return Some(Err(refusal(&out.stderr)));
+    }
+    Some(parse_step_values(step, &out.stdout))
+}
+
 /// Where one description stands, as [`Descriptions::get`] and
 /// [`StepDescriptions::get`] report it.
 #[derive(Debug, PartialEq, Eq)]
@@ -1641,21 +1698,132 @@ enum Entry<T> {
     Answered(Result<T, String>),
 }
 
+/// Upper bound on concurrent background `arc describe` workers per cache, so
+/// frame-1 prefetching does not spawn dozens of simultaneous `arc` child
+/// processes while still keeping a single hanging runner from stalling siblings.
+const MAX_DESCRIPTION_WORKERS: usize = 4;
+
+/// Bounded wait when dropping a [`DescriptionPool`]: long enough for workers
+/// killing an active `arc` child to exit cleanly, short enough that a worker
+/// held in external I/O never stalls process exit.
+const DESCRIPTION_DROP_GRACE: Duration = Duration::from_millis(250);
+
+type PoolJob = Box<dyn FnOnce(&AtomicBool) + Send>;
+
+struct PoolState {
+    queue: Mutex<VecDeque<PoolJob>>,
+    cv: Condvar,
+    cancelled: AtomicBool,
+}
+
+/// Small on-demand worker pool for background `arc describe` calls, cancelling
+/// queued asks and killing active `arc` children on drop.
+struct DescriptionPool {
+    state: Arc<PoolState>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl DescriptionPool {
+    fn new() -> Self {
+        Self {
+            state: Arc::new(PoolState {
+                queue: Mutex::new(VecDeque::new()),
+                cv: Condvar::new(),
+                cancelled: AtomicBool::new(false),
+            }),
+            workers: Vec::new(),
+        }
+    }
+
+    fn enqueue(&mut self, job: PoolJob) {
+        let queue_len = {
+            let mut queue = self
+                .state
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.state.cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            queue.push_back(job);
+            queue.len()
+        };
+        self.workers.retain(|w| !w.is_finished());
+        if self.workers.len() < MAX_DESCRIPTION_WORKERS && self.workers.len() < queue_len {
+            let state = Arc::clone(&self.state);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name("operation-describe".to_string())
+                .spawn(move || loop {
+                    let job = {
+                        let mut queue = state
+                            .queue
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        loop {
+                            if state.cancelled.load(Ordering::Acquire) {
+                                return;
+                            }
+                            if let Some(job) = queue.pop_front() {
+                                break job;
+                            }
+                            queue = state
+                                .cv
+                                .wait(queue)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                    };
+                    job(&state.cancelled);
+                })
+            {
+                self.workers.push(handle);
+            }
+        }
+        self.state.cv.notify_one();
+    }
+
+    fn cancel(&self) {
+        self.state.cancelled.store(true, Ordering::SeqCst);
+        let mut queue = self
+            .state
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queue.clear();
+        self.state.cv.notify_all();
+    }
+}
+
+impl Drop for DescriptionPool {
+    fn drop(&mut self) {
+        self.cancel();
+        let until = Instant::now() + DESCRIPTION_DROP_GRACE;
+        for worker in self.workers.drain(..) {
+            while !worker.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
 /// The descriptions fetched this session, one per operation.
 ///
 /// `arc` does not change what it says of an operation while the pin is fixed,
 /// so each is asked once. A failed describe is kept too, with its message.
 ///
-/// The ask runs on a worker thread, because [`Descriptions::get`] is called once
-/// a frame and a runner that hangs must not freeze the window. The wake
-/// given to [`Descriptions::with_wake`] is called when an answer arrives, so a
-/// window can ask egui for a repaint; with none, callers poll.
+/// The ask runs on a bounded worker pool, because [`Descriptions::get`] is
+/// called once a frame and a runner that hangs must not freeze the window. The
+/// wake given to [`Descriptions::with_wake`] is called when an answer arrives,
+/// so a window can ask egui for a repaint; with none, callers poll.
 /// A child that hangs stays [`DescriptionState::Pending`] while the window goes on drawing.
 #[derive(Default)]
 pub struct Descriptions {
     by_name: BTreeMap<String, Entry<OperationDescription>>,
     operators_by_name: BTreeMap<String, Entry<OperatorDescription>>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    pool: Option<DescriptionPool>,
 }
 
 impl std::fmt::Debug for Descriptions {
@@ -1674,6 +1842,7 @@ impl Descriptions {
             by_name: BTreeMap::new(),
             operators_by_name: BTreeMap::new(),
             wake: Some(Arc::new(wake)),
+            pool: None,
         }
     }
 
@@ -1689,6 +1858,14 @@ impl Descriptions {
                 .collect(),
             operators_by_name: BTreeMap::new(),
             wake: None,
+            pool: None,
+        }
+    }
+
+    /// Signal queued and in-flight description asks to stop without blocking.
+    pub fn cancel(&mut self) {
+        if let Some(pool) = &self.pool {
+            pool.cancel();
         }
     }
 
@@ -1700,12 +1877,16 @@ impl Descriptions {
             let runner = runner.clone();
             let name = long_name.to_string();
             let wake = self.wake.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(describe(&runner, &name));
-                if let Some(wake) = wake {
-                    wake();
-                }
-            });
+            self.pool
+                .get_or_insert_with(DescriptionPool::new)
+                .enqueue(Box::new(move |cancelled| {
+                    if let Some(answer) = describe_unless_cancelled(&runner, &name, cancelled) {
+                        let _ = tx.send(answer);
+                        if let Some(wake) = wake {
+                            wake();
+                        }
+                    }
+                }));
             self.by_name.insert(long_name.to_string(), Entry::Asked(rx));
         }
         let entry = self.by_name.get_mut(long_name).expect("just inserted");
@@ -1740,12 +1921,18 @@ impl Descriptions {
             let runner = runner.clone();
             let name = bare.to_string();
             let wake = self.wake.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(describe_operator(&runner, &name));
-                if let Some(wake) = wake {
-                    wake();
-                }
-            });
+            self.pool
+                .get_or_insert_with(DescriptionPool::new)
+                .enqueue(Box::new(move |cancelled| {
+                    if let Some(answer) =
+                        describe_operator_unless_cancelled(&runner, &name, cancelled)
+                    {
+                        let _ = tx.send(answer);
+                        if let Some(wake) = wake {
+                            wake();
+                        }
+                    }
+                }));
             self.operators_by_name
                 .insert(bare.to_string(), Entry::Asked(rx));
         }
@@ -1787,6 +1974,7 @@ struct StepEntry {
 pub struct StepDescriptions {
     entries: BTreeMap<(PathBuf, String), StepEntry>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    pool: Option<DescriptionPool>,
 }
 
 impl std::fmt::Debug for StepDescriptions {
@@ -1811,6 +1999,14 @@ impl StepDescriptions {
         Self {
             entries: BTreeMap::new(),
             wake: Some(Arc::new(wake)),
+            pool: None,
+        }
+    }
+
+    /// Signal queued and in-flight step description asks to stop without blocking.
+    pub fn cancel(&mut self) {
+        if let Some(pool) = &self.pool {
+            pool.cancel();
         }
     }
 
@@ -1835,11 +2031,17 @@ impl StepDescriptions {
             let dir = dir.to_path_buf();
             let name = step.to_string();
             let wake = self.wake.clone();
-            std::thread::spawn(move || {
-                if let (Ok(()), Some(wake)) = (tx.send(describe_step(&runner, &dir, &name)), wake) {
-                    wake();
-                }
-            });
+            self.pool
+                .get_or_insert_with(DescriptionPool::new)
+                .enqueue(Box::new(move |cancelled| {
+                    if let Some(answer) =
+                        describe_step_unless_cancelled(&runner, &dir, &name, cancelled)
+                    {
+                        if let (Ok(()), Some(wake)) = (tx.send(answer), wake) {
+                            wake();
+                        }
+                    }
+                }));
             self.entries.insert(
                 key,
                 StepEntry {
@@ -1871,6 +2073,7 @@ impl StepDescriptions {
     /// Drop every cached and in-flight step description.
     pub fn forget(&mut self) {
         self.entries.clear();
+        self.pool = None;
     }
 }
 

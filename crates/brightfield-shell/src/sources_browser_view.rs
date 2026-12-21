@@ -63,6 +63,15 @@ struct Reads<T> {
     read: Read<T>,
     done: HashMap<PathBuf, Result<T, String>>,
     running: Option<(PathBuf, Receiver<Result<T, String>>)>,
+    /// Background read threads started for this sheet, joined on drop so none
+    /// remain inside DuckDB when the process tears down.
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl<T> Drop for Reads<T> {
+    fn drop(&mut self) {
+        crate::data_grid::join_preview_workers(self.workers.drain(..));
+    }
 }
 
 impl<T: Send + 'static> Reads<T> {
@@ -71,6 +80,7 @@ impl<T: Send + 'static> Reads<T> {
             read,
             done: HashMap::new(),
             running: None,
+            workers: Vec::new(),
         }
     }
 
@@ -83,12 +93,14 @@ impl<T: Send + 'static> Reads<T> {
             let read = Arc::clone(&self.read);
             let at = path.to_path_buf();
             let wake = wake.cloned();
-            std::thread::spawn(move || {
+            self.workers.retain(|w| !w.is_finished());
+            let worker = std::thread::spawn(move || {
                 let _ = tx.send(read(&at));
                 if let Some(ctx) = wake {
                     ctx.request_repaint();
                 }
             });
+            self.workers.push(worker);
             self.running = Some((path.to_path_buf(), rx));
         }
         self.done.get(path)

@@ -1308,3 +1308,38 @@ fn json_and_ndjson_files_list_and_preview_in_the_sources_browser() {
     let effect = sheet.browser.press("enter", &Disk);
     assert_eq!(effect, Effect::Add(vec![json_file], Vec::new()));
 }
+
+#[test]
+fn dropping_sheet_joins_in_flight_duckdb_preview_worker() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let started = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let started_w = Arc::clone(&started);
+    let finished_w = Arc::clone(&finished);
+    let read: ReadPage = Arc::new(move |path: &Path| {
+        started_w.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(80));
+        let page = view::read_first_page(path);
+        finished_w.store(true, Ordering::SeqCst);
+        page
+    });
+
+    let mut v = View::over(
+        &data().join("quakes.csv"),
+        Previews::new(read, Arc::new(|_: &Path| Ok(Vec::new()))),
+        Mode::Light,
+    );
+    v.frame(Vec::new());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !started.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "preview worker never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    drop(v);
+    assert!(
+        finished.load(Ordering::Acquire),
+        "Reads::drop returned while DuckDB preview worker was still running"
+    );
+}

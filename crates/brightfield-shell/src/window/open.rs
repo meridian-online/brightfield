@@ -1544,8 +1544,11 @@ impl MeridianApp {
             }
         };
         self.open_writers.retain(|w| !w.is_finished());
+        self.open_readers.retain(|w| !w.is_finished());
         if writes {
             self.open_writers.push(worker);
+        } else {
+            self.open_readers.push(worker);
         }
         let name = crate::open_queue::route(std::path::Path::new(path));
         let name = match &name {

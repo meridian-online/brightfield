@@ -1773,6 +1773,11 @@ fn main() -> Result<(), String> {
     // Where they are listened for, the queue waits for the app to finish launching, by which
     // AppKit has delivered the launch's files, before the window decides whether to reopen the
     // Protocol the last launch ended on: see `MeridianApp::restoring_at_launch`.
+    // Skip AppKit's saved-state restoration before `NSApplication` starts:
+    // Brightfield restores its own layout from `workspace-layout.json`, and
+    // leaving AppKit's crash-history prompt enabled can block a launch after a
+    // crash on `NSPersistentUIRestorer`'s modal alert.
+    brightfield_shell::mac_prefs::ignore_saved_application_state();
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut open_queue = brightfield_shell::open_queue::OpenQueue::default();
     #[cfg(target_os = "macos")]

@@ -308,7 +308,7 @@ struct StepPreviewWorker {
     latest_sent_seq: u64,
     wake: Option<egui::Context>,
     has_warm: Arc<std::sync::atomic::AtomicBool>,
-    _thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Default for StepPreviewWorker {
@@ -326,7 +326,7 @@ impl Default for StepPreviewWorker {
             latest_sent_seq: 0,
             wake: None,
             has_warm: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            _thread: None,
+            thread: None,
         }
     }
 }
@@ -334,7 +334,7 @@ impl Default for StepPreviewWorker {
 impl StepPreviewWorker {
     fn ensure_started(&mut self, ctx: &egui::Context) {
         self.wake = Some(ctx.clone());
-        if self._thread.is_some() {
+        if self.thread.is_some() {
             return;
         }
         let slot = Arc::clone(&self.slot);
@@ -346,7 +346,7 @@ impl StepPreviewWorker {
             .name("step-pane-preview".to_owned())
             .spawn(move || preview_worker_loop(slot, tx, wake, has_warm))
             .ok();
-        self._thread = handle;
+        self.thread = handle;
     }
 
     fn send(&mut self, ctx: &egui::Context, mut req: WorkerRequest) -> u64 {
@@ -394,10 +394,8 @@ impl StepPreviewWorker {
     fn has_warm_preview(&self) -> bool {
         self.has_warm.load(std::sync::atomic::Ordering::Relaxed)
     }
-}
 
-impl Drop for StepPreviewWorker {
-    fn drop(&mut self) {
+    fn stop(&mut self) {
         if let Some(old) = self.active_stop.take() {
             old.stop();
         }
@@ -408,6 +406,13 @@ impl Drop for StepPreviewWorker {
             .unwrap_or_else(PoisonError::into_inner);
         *guard = Some(WorkerCommand::Shutdown);
         self.slot.cv.notify_one();
+    }
+}
+
+impl Drop for StepPreviewWorker {
+    fn drop(&mut self) {
+        self.stop();
+        crate::data_grid::join_preview_workers(self.thread.take());
     }
 }
 
@@ -1101,6 +1106,11 @@ impl Default for StepPaneState {
 }
 
 impl StepPaneState {
+    /// Signal the background DuckDB preview worker to stop without waiting yet.
+    pub(super) fn stop_preview_worker(&mut self) {
+        self.worker.stop();
+    }
+
     pub(super) fn is_step_dirty(&self, step: &str) -> bool {
         self.buffers.get(step).is_some_and(|b| b.dirty)
     }

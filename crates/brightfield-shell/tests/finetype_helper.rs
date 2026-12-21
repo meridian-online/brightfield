@@ -230,3 +230,136 @@ fn without_a_bundled_model_the_child_keeps_what_it_inherits() {
     let inherited = std::env::var(MODEL_ENV).unwrap_or_else(|_| "unset".to_string());
     assert_eq!(out.stdout, inherited);
 }
+
+/// Dropping [`brightfield_shell::operation::Descriptions`] while a worker is
+/// held inside `verified_model_dir` (blocked reading a FIFO named in the bundle
+/// manifest) returns promptly without deadlocking, and dropping while a child
+/// process is running kills the child instead of leaving an orphan behind.
+#[test]
+fn descriptions_drop_cancels_children_and_does_not_block_on_held_model_check() {
+    use brightfield_shell::operation::{DescriptionState, Descriptions};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    // Part 1: worker held inside `verified_model_dir` on a FIFO entry in the manifest.
+    let root = tempfile::tempdir().unwrap();
+    let contents = root.path().join("Brightfield.app/Contents");
+    let program = contents.join("MacOS/brightfield");
+    prints_model_dir(&program);
+    let dir = contents.join("Resources/finetype");
+    bundle(&dir, true);
+
+    let fifo = dir.join("model/hold.fifo");
+    let mkfifo = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(mkfifo.success(), "mkfifo failed: {mkfifo}");
+
+    std::fs::write(
+        dir.join("bundle-manifest.sha256"),
+        format!("{EMPTY_SHA256}  model/hold.fifo\n{EMPTY_SHA256}  model/model.safetensors\n"),
+    )
+    .unwrap();
+
+    // Opening a FIFO for writing blocks until the reader (`verified_model_dir`)
+    // opens it for reading, proving the description worker actually reached the
+    // model manifest hash before `Descriptions` is dropped.
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let entered_w = Arc::clone(&entered);
+    let release_w = Arc::clone(&release);
+    let fifo_w = fifo.clone();
+    let writer = std::thread::spawn(move || {
+        let Ok(_pipe) = std::fs::OpenOptions::new().write(true).open(&fifo_w) else {
+            return;
+        };
+        entered_w.store(true, Ordering::SeqCst);
+        while !release_w.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    let mut cache = Descriptions::default();
+    assert_eq!(
+        cache.get(&Runner::at(&program), "sort-rows"),
+        DescriptionState::Pending
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !entered.load(Ordering::Acquire) {
+        assert!(
+            Instant::now() < deadline,
+            "description worker never entered verified_model_dir"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let drop_start = Instant::now();
+    drop(cache);
+    assert!(
+        drop_start.elapsed() < Duration::from_secs(5),
+        "Descriptions::drop stalled on a worker held in verified_model_dir ({:?})",
+        drop_start.elapsed()
+    );
+
+    release.store(true, Ordering::SeqCst);
+    let _ = writer.join();
+
+    // Part 2: dropping while a slow child process is running kills the child promptly.
+    let slow_root = tempfile::tempdir().unwrap();
+    let started_flag = slow_root.path().join("started");
+    let pid_file = slow_root.path().join("child.pid");
+    let slow_runner = slow_root.path().join("slow-arc");
+    executable(
+        &slow_runner,
+        &format!(
+            "#!/bin/sh\necho $$ > \"{}\"\ntouch \"{}\"\nexec sleep 30\n",
+            pid_file.display(),
+            started_flag.display()
+        ),
+    );
+
+    let mut slow_cache = Descriptions::default();
+    assert_eq!(
+        slow_cache.get(&Runner::at(&slow_runner), "filter-rows"),
+        DescriptionState::Pending
+    );
+    let wait_start = Instant::now() + Duration::from_secs(10);
+    while !started_flag.is_file() {
+        assert!(Instant::now() < wait_start, "slow runner never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let child_pid: u32 = std::fs::read_to_string(&pid_file)
+        .expect("pid file written")
+        .trim()
+        .parse()
+        .expect("valid pid");
+
+    let kill_start = Instant::now();
+    drop(slow_cache);
+    assert!(
+        kill_start.elapsed() < Duration::from_secs(5),
+        "Descriptions::drop waited for the sleeping child instead of killing it ({:?})",
+        kill_start.elapsed()
+    );
+
+    // Wait briefly for the OS to reap the killed child, then confirm it is gone.
+    let gone_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &child_pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !alive {
+            break;
+        }
+        assert!(
+            Instant::now() < gone_deadline,
+            "child pid {child_pid} survived Descriptions::drop"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

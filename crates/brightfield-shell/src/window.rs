@@ -837,6 +837,9 @@ pub struct MeridianApp {
     /// finish, the dropped ones too: a close waits for them as it waits for a run, so the process
     /// does not end under a Protocol half made or a run half done ([`Self::work_outstanding`]).
     open_writers: Vec<std::thread::JoinHandle<()>>,
+    /// Read-only `open-protocol` workers that run DuckDB while loading an existing file or
+    /// Protocol, tracked so [`Drop`] joins them before process exit.
+    open_readers: Vec<std::thread::JoinHandle<()>>,
     /// What unsaved maps added to their Protocols and must give back once the
     /// runs and open workers that may write into those folders finish: a draft
     /// that went while one did leaves the folder alone until then.
@@ -1343,6 +1346,13 @@ impl Drop for MeridianApp {
             typed.stop_all();
         }
         self.operation.stop_preview_workers();
+        self.step_pane.stop_preview_worker();
+        if let Some(descriptions) = &mut self.descriptions {
+            descriptions.cancel();
+        }
+        if let Some(step_descriptions) = &mut self.step_descriptions {
+            step_descriptions.cancel();
+        }
         for count in &self.typed_counts {
             count.answer.stop();
         }
@@ -1350,6 +1360,14 @@ impl Drop for MeridianApp {
             tiles.cancel_reload();
         }
         self.report_export.cancel_all();
+        // Join in-flight open-protocol workers (both writers and readers) so
+        // none remain inside DuckDB when the process tears down.
+        let open_workers: Vec<_> = self
+            .open_writers
+            .drain(..)
+            .chain(self.open_readers.drain(..))
+            .collect();
+        crate::data_grid::join_preview_workers(open_workers);
     }
 }
 
@@ -1769,6 +1787,7 @@ impl MeridianApp {
             held_for_question: Vec::new(),
             close_after_runs: false,
             open_writers: Vec::new(),
+            open_readers: Vec::new(),
             choropleth_take_backs: Vec::new(),
             unkept_accepted: false,
             open_queue: crate::open_queue::OpenQueue::default(),

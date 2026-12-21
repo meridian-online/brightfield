@@ -8,6 +8,32 @@
 /// macOS managed preference key (boolean `true` keeps usage sending off).
 pub const MANAGED_DISABLE_TELEMETRY_KEY: &str = "DisableTelemetry";
 
+/// macOS AppKit user-default key that tells `NSPersistentUIRestorer` to skip
+/// saved-state window restoration and its "quit unexpectedly while reopening
+/// windows" modal alert.
+pub const APPLE_PERSISTENCE_IGNORE_STATE_KEY: &str = "ApplePersistenceIgnoreState";
+
+/// Disable macOS AppKit's saved-state window restoration for this process in
+/// the volatile `NSArgumentDomain` (in-memory only, leaving on-disk
+/// preferences untouched).
+///
+/// Brightfield restores its own window geometry and document from
+/// `workspace-layout.json` rather than AppKit's `NSPersistentUI`, so letting
+/// AppKit consult its crash-history counter after an unexpected termination
+/// can only block a subsequent launch on the modal "quit unexpectedly while
+/// reopening windows" alert (`promptToIgnorePersistentStateWithCrashHistory:`).
+/// Calling this before `NSApplication` starts suppresses that alert on both
+/// scripted (`--exit-after-first-frame`, `--shot-after`) and interactive
+/// launches.
+#[cfg(target_os = "macos")]
+pub fn ignore_saved_application_state() {
+    crate::mac_open::ignore_saved_application_state(APPLE_PERSISTENCE_IGNORE_STATE_KEY);
+}
+
+/// No-op on non-macOS targets, which have no AppKit `NSPersistentUIRestorer`.
+#[cfg(not(target_os = "macos"))]
+pub fn ignore_saved_application_state() {}
+
 /// Environment override used in automated tests (`"1"` / `"true"` forces
 /// managed-off; `"0"` / `"false"` forces not managed-off).
 pub const MANAGED_OFF_ENV: &str = "BRIGHTFIELD_TELEMETRY_MANAGED_OFF";
@@ -114,5 +140,19 @@ mod tests {
         assert_eq!(parse_region_from_locale("POSIX"), None);
         assert_eq!(parse_region_from_locale("en"), None);
         assert_eq!(parse_region_from_locale("en_123"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ignore_saved_application_state_sets_volatile_user_default() {
+        use objc2_foundation::{NSString, NSUserDefaults};
+
+        ignore_saved_application_state();
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let key = NSString::from_str(APPLE_PERSISTENCE_IGNORE_STATE_KEY);
+        assert!(
+            defaults.boolForKey(&key),
+            "ApplePersistenceIgnoreState must be true in NSUserDefaults after opt-out"
+        );
     }
 }

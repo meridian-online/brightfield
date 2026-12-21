@@ -385,7 +385,7 @@ fn run_mode(
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr_file));
 
-        let status = run_child_with_timeout(cmd, watchdog).map_err(|e| {
+        let status = run_child_with_timeout(cmd, watchdog, bundle).map_err(|e| {
             format!(
                 "cold-launch {mode_name} launch {run_idx} failed ({}): {e}",
                 bundle.executable_path.display()
@@ -443,6 +443,7 @@ fn run_mode(
 fn run_child_with_timeout(
     mut cmd: Command,
     timeout: Duration,
+    bundle: &BundleInfo,
 ) -> Result<std::process::ExitStatus, String> {
     let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
     let start = Instant::now();
@@ -451,12 +452,21 @@ fn run_child_with_timeout(
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {
                 if start.elapsed() >= timeout {
+                    let diagnosis = sample_hung_child(child.id()).and_then(|sample| {
+                        diagnose_hung_launch_sample(&sample, &bundle.bundle_id, bundle.sandboxed)
+                    });
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!(
-                        "process exceeded outer watchdog timeout of {} s without exiting",
-                        timeout.as_secs()
-                    ));
+                    return Err(match diagnosis {
+                        Some(detail) => format!(
+                            "process exceeded outer watchdog timeout of {} s: {detail}",
+                            timeout.as_secs()
+                        ),
+                        None => format!(
+                            "process exceeded outer watchdog timeout of {} s without exiting",
+                            timeout.as_secs()
+                        ),
+                    });
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -467,6 +477,88 @@ fn run_child_with_timeout(
             }
         }
     }
+}
+
+/// Capture a brief stack sample of a hung launch process on macOS before
+/// killing it, so the suite can name a system modal (such as AppKit's
+/// saved-state restore alert) instead of reporting a bare watchdog timeout.
+#[cfg(target_os = "macos")]
+fn sample_hung_child(pid: u32) -> Option<String> {
+    let mut child = Command::new("/usr/bin/sample")
+        .args([pid.to_string(), "1".to_string(), "-mayDie".to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let bytes = reader.join().ok()?;
+                return Some(String::from_utf8_lossy(&bytes).into_owned());
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sample_hung_child(_pid: u32) -> Option<String> {
+    None
+}
+
+/// Saved-state directory macOS AppKit reads crash-history restore counters from
+/// for `bundle_id`.
+fn saved_state_hint_path(bundle_id: &str, sandboxed: bool) -> String {
+    if sandboxed {
+        format!(
+            "~/Library/Containers/{bundle_id}/Data/Library/Saved Application State/{bundle_id}.savedState"
+        )
+    } else {
+        format!("~/Library/Saved Application State/{bundle_id}.savedState")
+    }
+}
+
+/// Inspect a `sample` stack dump of a timed-out launch for macOS's "quit
+/// unexpectedly while reopening windows" restore alert or another modal
+/// `NSAlert`, returning a human-readable diagnosis naming the alert.
+fn diagnose_hung_launch_sample(sample: &str, bundle_id: &str, sandboxed: bool) -> Option<String> {
+    let has_restore_prompt = sample.contains("promptToIgnorePersistentStateWithCrashHistory")
+        || (sample.contains("NSPersistentUIRestorer")
+            && (sample.contains("NSAlert") || sample.contains("runModal")));
+    if has_restore_prompt {
+        let saved_state = saved_state_hint_path(bundle_id, sandboxed);
+        return Some(format!(
+            "blocked on macOS saved-state restore alert \
+             (\"quit unexpectedly while reopening windows\", \
+             NSPersistentUIRestorer / NSAlert); remove {saved_state} or launch \
+             with ApplePersistenceIgnoreState enabled"
+        ));
+    }
+    if sample.contains("NSAlert") && sample.contains("runModal") {
+        return Some("blocked on a modal macOS NSAlert (-[NSAlert runModal])".to_string());
+    }
+    None
 }
 
 fn summarise_warm(runs: &[StartupTraceRecord]) -> WarmMilestoneStats {
@@ -1109,6 +1201,41 @@ exit 0
         assert_eq!(
             count, 1,
             "harness must abort immediately after launch 1 instead of repeating N launches"
+        );
+    }
+
+    #[test]
+    fn diagnoses_macos_persistent_ui_restore_alert_from_sample() {
+        let sample = "\
+Call graph:
+    1000 Thread_12345   DispatchQueue_1: com.apple.main-thread  (serial)
+      1000 -[NSPersistentUIRestorer promptToIgnorePersistentStateWithCrashHistory:]
+        1000 -[NSAlert runModal]
+";
+        let full = diagnose_hung_launch_sample(sample, "online.meridian.brightfield.direct", false)
+            .expect("restore alert must be diagnosed");
+        assert!(full.contains("saved-state restore alert"), "{full}");
+        assert!(full.contains("NSPersistentUIRestorer"), "{full}");
+        assert!(
+            full.contains(
+                "~/Library/Saved Application State/online.meridian.brightfield.direct.savedState"
+            ),
+            "{full}"
+        );
+
+        let store = diagnose_hung_launch_sample(sample, "online.meridian.brightfield", true)
+            .expect("sandboxed restore alert must be diagnosed");
+        assert!(
+            store.contains(
+                "~/Library/Containers/online.meridian.brightfield/Data/Library/Saved Application State/online.meridian.brightfield.savedState"
+            ),
+            "{store}"
+        );
+
+        let ordinary = "Thread_12345\n  1000 main\n    1000 mach_msg2_trap\n";
+        assert_eq!(
+            diagnose_hung_launch_sample(ordinary, "online.meridian.brightfield.direct", false),
+            None
         );
     }
 }
