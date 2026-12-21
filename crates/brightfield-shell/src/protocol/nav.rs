@@ -1586,17 +1586,90 @@ mod tests {
     }
 
     /// `boot_layout` / `resting_folded_graph` and `ProtocolModel::new` derive
-    /// the same resting folded graph and layout extent even when
-    /// `inputs.source_steps` is empty and must fall back to manifest
-    /// `source_steps` (`boot_layout_matches_live_model_source_steps`).
+    /// the same resting folded graph and layout extent for an own-files
+    /// Protocol folder when `inputs.source_steps` is empty and must fall back
+    /// to `.sources.json` via `ProtocolInputs::effective_source_steps`
+    /// (`boot_layout_matches_live_model_source_steps`).
     #[test]
     fn boot_layout_matches_live_model_source_steps() {
-        let mut inputs = load_protocol_offline(EDGAR).expect("load edgar");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let models = dir.path().join("models");
+        std::fs::create_dir_all(&models).expect("models dir");
+        std::fs::write(
+            models.join("01_load_orders.sql"),
+            "CREATE OR REPLACE TABLE raw_orders AS SELECT 1 AS id, 10 AS customer_id;\n",
+        )
+        .expect("write load_orders");
+        std::fs::write(
+            models.join("02_silver_orders.sql"),
+            "CREATE OR REPLACE TABLE orders AS SELECT id, customer_id FROM raw_orders;\n",
+        )
+        .expect("write silver_orders");
+        std::fs::write(
+            models.join("01_load_customers.sql"),
+            "CREATE OR REPLACE TABLE raw_customers AS SELECT 10 AS id, 'Acme' AS name;\n",
+        )
+        .expect("write load_customers");
+        std::fs::write(
+            models.join("02_silver_customers.sql"),
+            "CREATE OR REPLACE TABLE customers AS SELECT id, name FROM raw_customers;\n",
+        )
+        .expect("write silver_customers");
+        std::fs::write(
+            models.join("03_order_summary.sql"),
+            "CREATE OR REPLACE TABLE order_summary AS SELECT o.id, c.name FROM orders o JOIN customers c ON o.customer_id = c.id;\n",
+        )
+        .expect("write order_summary");
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            concat!(
+                "name: own_files_parity\n",
+                "engine: duckdb\n",
+                "steps:\n",
+                "  - name: load_orders\n    sql: models/01_load_orders.sql\n",
+                "  - name: silver_orders\n    sql: models/02_silver_orders.sql\n",
+                "  - name: load_customers\n    sql: models/01_load_customers.sql\n",
+                "  - name: silver_customers\n    sql: models/02_silver_customers.sql\n",
+                "  - name: order_summary\n    sql: models/03_order_summary.sql\n",
+            ),
+        )
+        .expect("write arcform.yaml");
+        let canonical = dir
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| dir.path().to_path_buf());
+        let sources_json = serde_json::json!({
+            "dir": canonical.to_string_lossy(),
+            "tables": [
+                { "name": "orders", "file": "orders.csv", "part": null, "schema": null, "reader": "csv" },
+                { "name": "customers", "file": "customers.csv", "part": null, "schema": null, "reader": "csv" }
+            ],
+            "skipped": []
+        });
+        std::fs::write(
+            dir.path().join(".sources.json"),
+            serde_json::to_string_pretty(&sources_json).expect("serialize sources"),
+        )
+        .expect("write .sources.json");
+
+        let spec = dir.path().join("arcform.yaml");
+        let mut inputs =
+            load_protocol_offline(&spec.to_string_lossy()).expect("load own-files protocol");
         inputs.source_steps.clear();
+        let effective = inputs.effective_source_steps();
+        assert!(
+            !effective.is_empty(),
+            "own-files folder must derive non-empty source_steps from .sources.json"
+        );
+        assert!(effective.contains("load_orders"));
+        assert!(effective.contains("silver_orders"));
+        assert!(effective.contains("load_customers"));
+        assert!(effective.contains("silver_customers"));
+
         let boot_folded = inputs.resting_folded_graph();
-        let boot = ProtocolModel::boot_layout(&inputs, Flow::Vertical);
-        let (bw, bh) = ProtocolModel::boot_extent(&inputs, Flow::Vertical);
-        let live = ProtocolModel::new(inputs, Flow::Vertical);
+        let boot = ProtocolModel::boot_layout(&inputs, Flow::Horizontal);
+        let (bw, bh) = ProtocolModel::boot_extent(&inputs, Flow::Horizontal);
+        let live = ProtocolModel::new(inputs, Flow::Horizontal);
         assert_eq!(
             boot_folded.graph.nodes.keys().collect::<Vec<_>>(),
             live.displayed_graph().nodes.keys().collect::<Vec<_>>(),

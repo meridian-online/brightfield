@@ -1209,9 +1209,13 @@ pub(super) fn canvas_head(
             }
             if resp.changed() {
                 model.set_filter_query(query);
+                ui.ctx().request_repaint();
             }
-        } else if ui.ctx().memory(|m| m.has_focus(search_id)) {
-            ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
+        } else {
+            model.filter_search_focused = false;
+            if ui.ctx().memory(|m| m.has_focus(search_id)) {
+                ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
+            }
         }
     } else if ui.ctx().memory(|m| m.has_focus(search_id)) {
         ui.ctx().memory_mut(|m| m.surrender_focus(search_id));

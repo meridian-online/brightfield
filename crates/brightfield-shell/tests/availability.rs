@@ -128,13 +128,18 @@ fn the_crosswalk_puts_its_graph_on_the_canvas() {
         None,
         "/ must not open an overlay in Protocol Graph context"
     );
-    win.run(vec![
+    win.frame(
+        egui::Modifiers::NONE,
         vec![
             scenes::press(egui::Key::J),
             egui::Event::Text("j".to_owned()),
         ],
-        Vec::new(),
-    ]);
+    );
+    assert!(
+        win.repaint_asked,
+        "editing the graph filter search query must request a repaint"
+    );
+    win.settle();
     assert_eq!(
         win.app.protocol_model().filter.query,
         "j",
@@ -154,6 +159,26 @@ fn the_crosswalk_puts_its_graph_on_the_canvas() {
         win.app.protocol_model().filter.query.is_empty(),
         "Escape while search is focused must clear filter.query"
     );
+    // When the canvas header is too narrow to mount the search input
+    // (`avail < 60.0`), `/` clears `filter_search_focused` cleanly so bare
+    // navigation keys (`j`) are not swallowed by a hidden field.
+    let saved_screen = win.screen;
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 600.0));
+    win.settle();
+    let before_narrow = win.app.protocol_model().selected().cloned();
+    win.press("/");
+    assert!(
+        !win.app.protocol_model().filter_search_focused,
+        "narrow canvas header without room for search must clear filter_search_focused"
+    );
+    win.key(egui::Key::J);
+    assert_ne!(
+        win.app.protocol_model().selected().cloned(),
+        before_narrow,
+        "bare j must still move graph selection when narrow header suppresses search"
+    );
+    win.screen = saved_screen;
+    win.settle();
     // A shipped start keeps the name it came with.
     assert_eq!(
         win.app.availability_of("rename-protocol"),
