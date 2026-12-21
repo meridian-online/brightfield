@@ -367,7 +367,7 @@ fn the_list_names_the_first_screens_controls_by_name() {
     );
     assert_eq!(chip.rect, live.graph_chip().rect);
 
-    for label in ["dashboard", "grid"] {
+    for label in ["dashboard", "california_housing_sample"] {
         let row = live
             .app
             .spine_rows()

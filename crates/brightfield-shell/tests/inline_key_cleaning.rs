@@ -565,11 +565,12 @@ fn single_file_protocol_reopen_restores_join_profile_and_key_cleaning() {
         !app.front_door_is_live() && app.model_pane().is_none()
     });
     assert!(loaded, "reopened single-file Protocol loaded");
-    // Click the `grid` view row under `world_cities_joined_countries` on the Spine.
+    // Click the `world_cities_joined_countries` Asset row directly on the Spine
+    // (interactive spine opens a table's grid on Asset click without a separate `grid` View row).
     let rows = reopened.app.spine_rows().to_vec();
-    let at = rows
+    let asset_row = rows
         .iter()
-        .position(|r| {
+        .find(|r| {
             r.role == brightfield_shell::protocol::SpineRole::Asset
                 && r.label == "world_cities_joined_countries"
         })
@@ -580,11 +581,7 @@ fn single_file_protocol_reopen_restores_join_profile_and_key_cleaning() {
                 reopened.app.canvas_holds(),
             )
         });
-    let grid_row = rows
-        .get(at + 1)
-        .filter(|r| r.role == brightfield_shell::protocol::SpineRole::View && r.label == "grid")
-        .expect("expected `grid` view row under world_cities_joined_countries");
-    reopened.click(grid_row.rect.center());
+    reopened.click(asset_row.rect.center());
     reopened.frame(Vec::new());
 
     // Clean 100%-matched join starts collapsed on its 1-line strip; expand it

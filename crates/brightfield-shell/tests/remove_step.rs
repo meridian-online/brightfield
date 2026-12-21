@@ -1216,12 +1216,12 @@ fn a_long_list_of_places_scrolls_in_its_share_of_the_pane() {
     let mut win = Window::opened("remove_places");
     // Where the list starts, read while it is short and not scrolled.
     let top = win.app.places_drawn()[0].rect.top();
-    for n in 1..=12 {
+    for n in 1..=16 {
         win.saved_statement(&format!("select * from {} limit {n}", win.name));
     }
     let drawn = win.app.places_drawn().to_vec();
     assert!(
-        drawn.len() >= 12,
+        drawn.len() >= 16,
         "each saved statement is a place: {drawn:?}"
     );
     let spine = win.app.spine_body().expect("the spine is drawn");
