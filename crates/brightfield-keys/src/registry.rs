@@ -594,7 +594,7 @@ pub fn registry() -> Vec<VerbEntry> {
         },
         VerbEntry {
             longname: "focus-jump",
-            label: "Jump to node",
+            label: "Find step or table",
             needs: NEEDS_GRAPH,
             tier: CommandTier::View,
             binding_specs: vec![ws("/")],

@@ -655,6 +655,12 @@ impl MeridianApp {
             self.set_active_tab();
         } else {
             self.graph_yank = None;
+            if self.protocol.doc.model.filter_search_focused {
+                self.protocol.doc.model.filter_search_focused = false;
+                ctx.memory_mut(|m| {
+                    m.surrender_focus(super::canvas_panes::graph_filter_search_id())
+                });
+            }
         }
 
         // Only the document on the canvas rasters. The other one's texture is
@@ -2172,7 +2178,14 @@ impl MeridianApp {
                                 // looks like.
                                 charts.doc.grid_density = None;
                                 let (head, body) = chrome::rail_split(ui.max_rect());
-                                canvas_head(ui, head, &canvas_name, graph_counts.as_deref(), mode);
+                                canvas_head(
+                                    ui,
+                                    head,
+                                    &canvas_name,
+                                    graph_counts.as_deref(),
+                                    &mut protocol.doc.model,
+                                    mode,
+                                );
                                 let canvas_item = if protocol.doc.model.show_sheet() {
                                     STEPS
                                 } else {

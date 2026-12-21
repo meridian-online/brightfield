@@ -287,13 +287,15 @@ impl ProtocolModel {
         self.kind_of(node) == Some(AssetKind::Report)
     }
 
-    /// Every bound Report node in the collapsed graph as `(id, label)` pairs.
+    /// Bound Report nodes in the full graph as `(id, label)` pairs.
     #[must_use]
     pub fn report_nodes(&self) -> Vec<(AssetId, String)> {
-        self.outline()
+        brightfield_protocol::panel::outline_order(&self.graph_full)
             .into_iter()
-            .filter(|row| row.depth == 0 && row.kind == AssetKind::Report)
-            .map(|row| (row.id, row.label))
+            .filter_map(|id| {
+                let node = self.graph_full.nodes.get(&id)?;
+                (node.kind == AssetKind::Report).then(|| (id, node.label.clone()))
+            })
             .collect()
     }
 

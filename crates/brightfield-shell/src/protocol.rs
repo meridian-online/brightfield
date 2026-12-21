@@ -334,18 +334,7 @@ impl ProtocolModel {
     /// Build the model over `inputs` with the initial `flow`.
     #[must_use]
     pub fn new(inputs: ProtocolInputs, flow: Flow) -> Self {
-        let mut source_steps = inputs.source_steps;
-        if source_steps.is_empty() {
-            let dir = inputs
-                .manifest_dir
-                .as_deref()
-                .or_else(|| inputs.source.as_ref().map(|s| s.dir.as_path()));
-            if let Some(dir) = dir {
-                if let Some(steps) = crate::own_files::folder_made_with_steps(dir) {
-                    source_steps = steps.into_iter().collect();
-                }
-            }
-        }
+        let source_steps = inputs.effective_source_steps();
         let class_input = ClassificationInput {
             sql_sources: &inputs.sql_sources,
             source_steps: &source_steps,
@@ -495,9 +484,10 @@ impl ProtocolModel {
     /// unfolded graph on large Protocols.
     #[must_use]
     pub fn boot_extent(inputs: &ProtocolInputs, flow: Flow) -> (f64, f64) {
+        let source_steps = inputs.effective_source_steps();
         let class_input = ClassificationInput {
             sql_sources: &inputs.sql_sources,
-            source_steps: &inputs.source_steps,
+            source_steps: &source_steps,
         };
         let resting_state = FoldState::default_for(&inputs.graph_full, &class_input);
         let resting = fold_graph(&inputs.graph_full, &class_input, &resting_state);

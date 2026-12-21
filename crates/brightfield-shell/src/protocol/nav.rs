@@ -231,7 +231,7 @@ impl ProtocolModel {
     pub(super) fn recompute_filter_matches(&mut self) {
         let mut quarantine_rows = BTreeMap::new();
         for (id, node) in &self.graph_full.nodes {
-            if node.label.ends_with("__failed") {
+            if node.kind.is_tabular() && node.label.ends_with("__failed") {
                 if let Some(rows) = self
                     .assets
                     .get(id)
@@ -512,6 +512,7 @@ impl ProtocolModel {
         // input field; only unshifted Escape unwinds it.
         if self.filter_search_focused {
             if key == egui::Key::Escape && mods.is_none() {
+                self.drop_chord();
                 return self.key_dispatch("protocol-drill-out", canvas_node);
             }
             return false;
@@ -826,6 +827,9 @@ impl ProtocolModel {
     /// `Family`), or request opening a focused tabular/report node's Grid or
     /// Report view without re-laying-out the graph.
     fn activate_focused(&mut self) -> bool {
+        if self.picked_step().is_some() {
+            return false;
+        }
         let Some(id) = self.selected().or_else(|| self.nav.cursor()).cloned() else {
             return false;
         };
@@ -861,9 +865,13 @@ impl ProtocolModel {
     }
 
     /// `za` — toggle whichever `StageTile`, `GroupTile`, `Family` tile,
-    /// plumbing drawer anchor, or CTE-bearing SQL node is currently focused,
-    /// keeping Spine and Graph in sync through [`Self::fold_state`].
+    /// plumbing drawer, CTE-bearing SQL node, open `Family` member, or open
+    /// `GroupBand` / `StageBand` member is currently focused, keeping Spine
+    /// and Graph in sync through [`Self::fold_state`].
     fn toggle_fold(&mut self) -> bool {
+        if self.picked_step().is_some() {
+            return false;
+        }
         let Some(id) = self.selected().or_else(|| self.nav.cursor()).cloned() else {
             return false;
         };
@@ -893,6 +901,20 @@ impl ProtocolModel {
             self.toggle_drawer_fold(&id);
             return true;
         }
+        if let Some(anchor) =
+            self.folded
+                .classification
+                .drawers
+                .iter()
+                .find_map(|(anchor, drawer)| {
+                    (self.fold_state.open_drawers.contains(anchor)
+                        && drawer.hidden_nodes.contains(&id))
+                    .then(|| anchor.clone())
+                })
+        {
+            self.toggle_drawer_fold(&anchor);
+            return true;
+        }
 
         if let Some(step_id) = step.as_deref() {
             if self.fold_state.cte_expanded.contains(step_id) || self.step_has_ctes(step_id) {
@@ -913,6 +935,26 @@ impl ProtocolModel {
                     return true;
                 }
             }
+        }
+
+        if let Some(group_id) = self.folded.bands.iter().find_map(|band| {
+            band.groups.iter().find_map(|group| {
+                (self.fold_state.open_groups.contains(&group.id) && group.node_ids.contains(&id))
+                    .then(|| group.id.clone())
+            })
+        }) {
+            self.toggle_group_fold(&group_id);
+            return true;
+        }
+
+        if let Some(stage_id) = self.folded.bands.iter().find_map(|band| {
+            (self.fold_state.open_stages.contains(&band.id)
+                && !band.node_ids.is_empty()
+                && band.node_ids.contains(&id))
+            .then(|| band.id.clone())
+        }) {
+            self.toggle_stage_fold(&stage_id);
+            return true;
         }
 
         false
@@ -1363,20 +1405,208 @@ mod tests {
         assert_eq!(node_ids(&m), before);
     }
 
-    /// `za` on an ordinary op-produced node with no drawer or family is a
-    /// no-op (`za_on_a_node_no_sql_step_produced_changes_nothing`).
+    /// `za` on an op-produced node inside an open group folds that enclosing
+    /// group without expanding CTEs or families (`za_on_an_op_node_in_open_group_folds_that_group`).
     #[test]
-    fn za_on_a_node_no_sql_step_produced_changes_nothing() {
+    fn za_on_an_op_node_in_open_group_folds_that_group() {
         let mut m = model_stages_open(Flow::Vertical);
         m.select_id(OP_PRODUCED.to_string());
-        let before = node_ids(&m);
-        let before_gen = m.layout_gen();
+        let enclosing_group = m
+            .folded
+            .bands
+            .iter()
+            .flat_map(|b| &b.groups)
+            .find(|g| g.node_ids.iter().any(|n| n == OP_PRODUCED))
+            .expect("op node belongs to an authored group")
+            .id
+            .clone();
+        assert!(m.fold_state.open_groups.contains(&enclosing_group));
 
-        assert!(!za(&mut m), "za reported no change");
-        assert!(!m.is_cte_expanded(), "the fold stayed closed");
-        assert!(!m.is_expanded(), "and no family opened either");
-        assert_eq!(node_ids(&m), before, "the canvas is untouched");
-        assert_eq!(m.layout_gen(), before_gen, "nothing was re-laid-out");
+        assert!(za(&mut m), "za folded the enclosing open group");
+        assert!(!m.is_cte_expanded(), "CTE fold stayed closed");
+        assert!(!m.is_expanded(), "family fold stayed closed");
+        assert!(
+            !m.fold_state.open_groups.contains(&enclosing_group),
+            "enclosing group is now folded"
+        );
+        assert!(
+            m.displayed_graph().nodes.contains_key(&enclosing_group),
+            "GroupTile is visible after folding"
+        );
+        assert_eq!(
+            m.selected().map(String::as_str),
+            Some(enclosing_group.as_str())
+        );
+    }
+
+    /// `Enter` and `za` are no-ops while `Pick::Step` is active, rather than
+    /// acting on a stale asset cursor (`enter_and_za_are_no_ops_under_step_pick`).
+    #[test]
+    fn enter_and_za_are_no_ops_under_step_pick() {
+        let mut m = model();
+        let stage_tile = m
+            .displayed_graph()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.kind == AssetKind::StageTile)
+            .map(|(id, _)| id.clone())
+            .expect("resting StageTile");
+        m.select_id(stage_tile.clone());
+        let step_id = m
+            .graph_full
+            .seams
+            .keys()
+            .next()
+            .expect("at least one seam")
+            .clone();
+        m.select_step(step_id);
+        assert!(m.picked_step().is_some());
+
+        let before_gen = m.layout_gen();
+        let before_open = m.fold_state.open_stages.clone();
+        assert!(
+            !m.feed_events(&[key(egui::Key::Enter)], None),
+            "Enter must not expand the stale cursor tile while Pick::Step holds focus"
+        );
+        assert!(
+            !za(&mut m),
+            "za must not toggle the stale cursor tile while Pick::Step holds focus"
+        );
+        assert_eq!(m.fold_state.open_stages, before_open);
+        assert_eq!(m.layout_gen(), before_gen);
+        assert!(m.take_open_ask().is_none());
+    }
+
+    /// `za` expands a `StageTile` and re-folds it from a focused member back
+    /// to the starting tile, and does the same round-trip on a `GroupTile`
+    /// (`za_round_trips_stage_and_group_tiles`).
+    #[test]
+    fn za_round_trips_stage_and_group_tiles() {
+        let mut m = model();
+
+        // Pick an ungrouped stage band (for example Model or Publish), fold it
+        // to a StageTile if it starts open at rest, then verify `za` expands
+        // the StageTile onto a member and `za` again re-folds back to the tile.
+        let ungrouped_stage = m
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.groups.is_empty() && !b.node_ids.is_empty())
+            .expect("at least one ungrouped stage band")
+            .id
+            .clone();
+        if m.fold_state.open_stages.contains(&ungrouped_stage) {
+            m.toggle_stage_fold(&ungrouped_stage);
+        }
+        assert!(
+            m.displayed_graph().nodes.contains_key(&ungrouped_stage),
+            "StageTile is visible while folded"
+        );
+        m.select_id(ungrouped_stage.clone());
+        assert!(za(&mut m), "za expanded StageTile");
+        assert!(m.fold_state.open_stages.contains(&ungrouped_stage));
+        assert_ne!(
+            m.selected().map(String::as_str),
+            Some(ungrouped_stage.as_str()),
+            "expanding StageTile projected focus onto a member"
+        );
+        // Ensure focused member has neither plumbing drawer nor SQL CTEs so
+        // `za` exercises the enclosing StageBand re-fold branch.
+        if let Some(member) =
+            m.folded
+                .bands
+                .iter()
+                .find(|b| b.id == ungrouped_stage)
+                .and_then(|b| {
+                    b.node_ids.iter().find(|nid| {
+                        !m.folded.classification.drawers.contains_key(*nid)
+                            && m.displayed_graph().nodes.get(*nid).is_some_and(|n| {
+                                n.step.as_deref().is_none_or(|s| !m.step_has_ctes(s))
+                            })
+                    })
+                })
+                .cloned()
+        {
+            m.select_id(member);
+        }
+        assert!(za(&mut m), "za on focused member re-folded StageBand");
+        assert!(!m.fold_state.open_stages.contains(&ungrouped_stage));
+        assert_eq!(
+            m.selected().map(String::as_str),
+            Some(ungrouped_stage.as_str()),
+            "re-folding restored focus onto the starting StageTile"
+        );
+
+        // Now open a grouped stage and round-trip one of its GroupTiles.
+        let (grouped_stage, group_id) = m
+            .folded
+            .bands
+            .iter()
+            .find_map(|b| b.groups.first().map(|g| (b.id.clone(), g.id.clone())))
+            .expect("at least one grouped stage band");
+        m.toggle_stage_fold(&grouped_stage);
+        assert!(
+            m.displayed_graph().nodes.contains_key(&group_id),
+            "GroupTile is visible once enclosing stage opens"
+        );
+        m.select_id(group_id.clone());
+        assert!(za(&mut m), "za expanded GroupTile");
+        assert!(m.fold_state.open_groups.contains(&group_id));
+        assert_ne!(
+            m.selected().map(String::as_str),
+            Some(group_id.as_str()),
+            "expanding GroupTile projected focus onto a member"
+        );
+        // Ensure focused member does not have SQL CTEs before testing group re-fold.
+        if let Some(member) = m
+            .folded
+            .bands
+            .iter()
+            .flat_map(|b| &b.groups)
+            .find(|g| g.id == group_id)
+            .and_then(|g| {
+                g.node_ids.iter().find(|nid| {
+                    m.displayed_graph()
+                        .nodes
+                        .get(*nid)
+                        .is_some_and(|n| n.step.as_deref().is_none_or(|s| !m.step_has_ctes(s)))
+                })
+            })
+            .cloned()
+        {
+            m.select_id(member);
+        }
+        assert!(za(&mut m), "za on focused member re-folded GroupBand");
+        assert!(!m.fold_state.open_groups.contains(&group_id));
+        assert_eq!(
+            m.selected().map(String::as_str),
+            Some(group_id.as_str()),
+            "re-folding restored focus onto the starting GroupTile"
+        );
+    }
+
+    /// `boot_layout` / `resting_folded_graph` and `ProtocolModel::new` derive
+    /// the same resting folded graph and layout extent even when
+    /// `inputs.source_steps` is empty and must fall back to manifest
+    /// `source_steps` (`boot_layout_matches_live_model_source_steps`).
+    #[test]
+    fn boot_layout_matches_live_model_source_steps() {
+        let mut inputs = load_protocol_offline(EDGAR).expect("load edgar");
+        inputs.source_steps.clear();
+        let boot_folded = inputs.resting_folded_graph();
+        let boot = ProtocolModel::boot_layout(&inputs, Flow::Vertical);
+        let (bw, bh) = ProtocolModel::boot_extent(&inputs, Flow::Vertical);
+        let live = ProtocolModel::new(inputs, Flow::Vertical);
+        assert_eq!(
+            boot_folded.graph.nodes.keys().collect::<Vec<_>>(),
+            live.displayed_graph().nodes.keys().collect::<Vec<_>>(),
+            "boot resting fold and live ProtocolModel::new must expose the same nodes"
+        );
+        assert_eq!(boot.positions.len(), live.layout().positions.len());
+        assert!((boot.width - live.layout().width).abs() < 0.01);
+        assert!((boot.height - live.layout().height).abs() < 0.01);
+        assert!((bw - live.layout().width).abs() < 0.01);
+        assert!((bh - live.layout().height).abs() < 0.01);
     }
 
     /// The boot canvas draws no CTE nodes at rest.

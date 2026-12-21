@@ -113,9 +113,11 @@ fn the_crosswalk_puts_its_graph_on_the_canvas() {
         win.app.availability_of("focus-jump"),
         Some(Availability::Available)
     );
-    // `/` in Protocol Graph context focuses filter_search_focused rather than
-    // opening Overlay::Jump, and Escape unwinds it cleanly.
+    // `/` in Protocol Graph context focuses the live search TextEdit in the
+    // canvas header rather than opening an overlay; typing updates filter.query
+    // without walking the DAG, and Escape clears and blurs it cleanly.
     assert!(!win.app.protocol_model().filter_search_focused);
+    let before_cursor = win.app.protocol_model().selected().cloned();
     win.press("/");
     assert!(
         win.app.protocol_model().filter_search_focused,
@@ -124,12 +126,33 @@ fn the_crosswalk_puts_its_graph_on_the_canvas() {
     assert_eq!(
         win.app.open_overlay(),
         None,
-        "/ must not open Overlay::Jump in Protocol context"
+        "/ must not open an overlay in Protocol Graph context"
+    );
+    win.run(vec![
+        vec![
+            scenes::press(egui::Key::J),
+            egui::Event::Text("j".to_owned()),
+        ],
+        Vec::new(),
+    ]);
+    assert_eq!(
+        win.app.protocol_model().filter.query,
+        "j",
+        "typing while search is focused must update filter.query"
+    );
+    assert_eq!(
+        win.app.protocol_model().selected().cloned(),
+        before_cursor,
+        "bare j typed into search must not move DAG selection"
     );
     win.press("escape");
     assert!(
         !win.app.protocol_model().filter_search_focused,
         "Escape must blur filter_search_focused first"
+    );
+    assert!(
+        win.app.protocol_model().filter.query.is_empty(),
+        "Escape while search is focused must clear filter.query"
     );
     // A shipped start keeps the name it came with.
     assert_eq!(

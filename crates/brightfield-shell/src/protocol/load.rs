@@ -225,13 +225,32 @@ impl ProtocolInputs {
         crate::refusal::refusals_in_graph(&self.graph_full, self.manifest_dir.as_deref())
     }
 
+    /// Effective own-files source ingest steps for classification and folding:
+    /// [`Self::source_steps`] when explicitly populated, else derived from
+    /// [`Self::manifest_dir`] or [`Self::source`] via
+    /// [`crate::own_files::folder_made_with_steps`].
+    #[must_use]
+    pub fn effective_source_steps(&self) -> BTreeSet<StepId> {
+        if !self.source_steps.is_empty() {
+            return self.source_steps.clone();
+        }
+        let dir = self
+            .manifest_dir
+            .as_deref()
+            .or_else(|| self.source.as_ref().map(|s| s.dir.as_path()));
+        dir.and_then(crate::own_files::folder_made_with_steps)
+            .map(|steps| steps.into_iter().collect())
+            .unwrap_or_default()
+    }
+
     /// Compute the resting [`FoldedGraph`] for these inputs under
     /// [`FoldState::default_for`].
     #[must_use]
     pub fn resting_folded_graph(&self) -> FoldedGraph {
+        let source_steps = self.effective_source_steps();
         let input = ClassificationInput {
             sql_sources: &self.sql_sources,
-            source_steps: &self.source_steps,
+            source_steps: &source_steps,
         };
         let state = FoldState::default_for(&self.graph_full, &input);
         fold_graph(&self.graph_full, &input, &state)

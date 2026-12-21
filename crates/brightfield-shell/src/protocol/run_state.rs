@@ -495,11 +495,14 @@ impl ProtocolModel {
         self.sheet = StepsSheet::from_rows(rows);
         // A record of another run than the one held is newer than the log of
         // a run that wrote none, so it is the last run's now. The same record
-        // taken on again is not: that run is still the older one.
+        // taken on again (for example when a node preview lands) keeps the
+        // user's fold state and layout untouched.
         if held.as_deref() != Some(view.run.run_id.as_str()) {
             self.run_log_unrecorded = false;
-        }
-        if !self.apply_run_failure_auto_expand() {
+            if !self.apply_run_failure_auto_expand() {
+                self.recompute_filter_matches();
+            }
+        } else {
             self.recompute_filter_matches();
         }
         true
@@ -1058,6 +1061,81 @@ mod tests {
         assert_eq!(
             step_status_word(SeamStatus::Ok, Some(SkipReason::HashClean), false),
             "ok"
+        );
+    }
+
+    /// Re-adopting the same run record (for example when a node preview lands)
+    /// must not re-expand a stage the user deliberately folded back, nor bump
+    /// `layout_gen` (`same_run_adoption_preserves_folded_failed_stage`).
+    #[test]
+    fn same_run_adoption_preserves_folded_failed_stage() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let failed_json = |run_id: &str| {
+            format!(
+                r#"{{ "contract_version": "b4/1",
+                      "run": {{ "run_id": "{run_id}", "protocol": {{ "name": "chain" }},
+                                "outcome": "failed" }},
+                      "assets": [
+                        {{ "id": "table:a1", "name": "a1", "kind": "table",
+                           "produced_by": "s1", "consumed_by": ["s2"] }},
+                        {{ "id": "table:a2", "name": "a2", "kind": "table",
+                           "produced_by": "s2", "consumed_by": [] }}
+                      ],
+                      "steps": [
+                        {{ "name": "s1", "kind": "sql",
+                           "sql": {{ "model_path": "models/s1.sql", "sql_hash": "h1",
+                                     "statements": [ {{ "produces": ["a1"], "reads": [] }} ] }},
+                           "status": {{ "state": "failed" }} }},
+                        {{ "name": "s2", "kind": "sql",
+                           "sql": {{ "model_path": "models/s2.sql", "sql_hash": "h2",
+                                     "statements": [ {{ "produces": ["a2"], "reads": ["a1"] }} ] }},
+                           "status": {{ "state": "skipped" }} }}
+                      ] }}"#
+            )
+        };
+
+        let runs_dir = crate::run::runs_dir(dir.path());
+        std::fs::create_dir_all(&runs_dir).expect("runs dir");
+        std::fs::write(runs_dir.join("r1.json"), failed_json("r1")).expect("write r1");
+
+        let inputs = load_contract_str(failed_json("r1").as_bytes()).expect("inputs");
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        let stage_id = model
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.step_ids.iter().any(|s| s == "s1"))
+            .expect("stage holding failed step s1")
+            .id
+            .clone();
+
+        // User explicitly folds the stage containing failed step s1.
+        if model.fold_state.open_stages.contains(&stage_id) {
+            model.toggle_stage_fold(&stage_id);
+        }
+        assert!(!model.fold_state.open_stages.contains(&stage_id));
+        let before_gen = model.layout_gen();
+
+        // Re-adopting the same run_id ("r1") keeps the stage folded and does
+        // not re-layout.
+        assert!(model.adopt_newest_run(dir.path()));
+        assert!(
+            !model.fold_state.open_stages.contains(&stage_id),
+            "same-run adoption must preserve user's folded stage"
+        );
+        assert_eq!(
+            model.layout_gen(),
+            before_gen,
+            "same-run adoption must not bump layout_gen"
+        );
+
+        // Adopting a genuinely newer run_id ("r2") auto-expands the failed stage.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(runs_dir.join("r2.json"), failed_json("r2")).expect("write r2");
+        assert!(model.adopt_newest_run(dir.path()));
+        assert!(
+            model.fold_state.open_stages.contains(&stage_id),
+            "new run failure must auto-expand stage holding failed step s1"
         );
     }
 }
