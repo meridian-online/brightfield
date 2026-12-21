@@ -36,7 +36,7 @@ Fix: track whether the plot group contains any non-backdrop mark (`!is_countries
 
 Pinned `arcform` now registers `opendal_fetch@1` in its manifest catalog in every build so manifests validate and declare asset edges without the `opendal` transport feature, refusing only at run time (`transport_missing`). Brightfield's `Cargo.toml` enables only `http-fetch` on `arc`, leaving `opendal` disabled. Because `unknown_operator::is_known` probes `Manifest::from_yaml_str`, it now returns `true` for `opendal_fetch@1`, causing `beyond_edition::operator_beyond` to return `None` in `Edition::Full`.
 
-Fix: keep `unknown_operator::is_known` unchanged (so `load_protocol_through_arc` continues reading `opendal_fetch@1` natively with its edges and no opaque chip), and in `beyond_edition::operator_beyond` check a dedicated `UNRUNNABLE_OPERATORS: &[&str] = &["opendal_fetch"]` list of catalog operators whose transport feature this Brightfield build omits, returning `Some(Reason::UnknownOperator(op_ref.trim().to_string()))` in both Full and Managed editions. Add a focused unit test in `beyond_edition.rs` covering `opendal_fetch@1` in both editions.
+Fix: keep `unknown_operator::is_known` unchanged (so `load_protocol_through_arc` continues reading `opendal_fetch@1` natively with its edges and no opaque chip), and in `beyond_edition::operator_beyond` check a dedicated `UNRUNNABLE_OPERATORS: &[&str] = &["opendal_fetch"]` list of catalog operators whose transport feature this Brightfield build omits, returning `Some(Reason::UnknownOperator(op_ref.trim().to_string()))` in both Full and Managed editions. Update the module doc and `Reason::UnknownOperator` doc in `beyond_edition.rs` to state that `Reason::UnknownOperator` also covers operators `arc` catalogues but this build cannot run, and update the stale comments in `crates/brightfield-shell/src/unknown_operator.rs` and `crates/brightfield-protocol/src/graph.rs` that claimed `opendal_fetch` is absent from the catalog. Add a focused unit test in `beyond_edition.rs` covering `opendal_fetch@1` in both editions.
 
 #### 1c. Native folder-sheet modal blocker token discipline (`crates/brightfield-shell/src/ask_grant.rs`, `src/window/grants.rs`, `tests/token_discipline.rs`)
 
@@ -46,7 +46,7 @@ Fix: move the invisible blocker helper `draw_native_panel_modal_blocker` (with `
 
 ### 2. Stale Test Expectations Matching Merged Behaviour
 
-#### 2a. Countries backdrop mark ordinals and YAML text (13 tests)
+#### 2a. Countries backdrop mark ordinals and YAML text (14 tests: 13 `shell`, 1 `gpu`)
 
 - `canvas_pane_group::the_rows_pane_lists_the_rows_the_brush_selects`: update hero mark indices from ghost=0 / subset=1 to backdrop=0 / ghost=1 / subset=2 (`presenting_rows_mark` already returns 2).
 - `shelf_band::a_colour_written_as_a_literal_is_no_column_and_reads_as_empty`: target mark ordinal 2 (the highlighted dot layer) instead of 1 (ghost layer).
@@ -54,7 +54,7 @@ Fix: move the invisible blocker helper `draw_native_panel_modal_blocker` (with `
 - `operation_from_the_cursor::filter_from_the_cursor_end_to_end` and `save_records_operation::a_view_leaves_charts_on_the_load`: assert that the `"opened"` source reads the load's housing file and the only additional source is the bundled `"countries"` backdrop.
 - `crates/brightfield-protocol/tests/chart_text/generated_california_housing.yaml` plus `crates/brightfield-protocol/tests/chart_text.rs`, `shelf_edit_written` (3 tests), `shelf_rebind` (1 test), and `shelf_undo` (2 tests): refresh the captured generated YAML to include the `countries` data source and leading `geo` backdrop layer; update `with_capture_path` to normalise both `opened:` and `countries:` `file:` lines; update `expected` text for moving `x` off `longitude` to also strip the removed `geo` backdrop block; and in `the_shelfs_x_edit_put_back_gives_the_generated_text`, assert that re-inserting `longitude` parses back to the exact generated `Spec` (since prepending the backdrop at ordinal 0 uses `rewrite_plot_list`'s block YAML style) while preserving every surrounding tile and header comment verbatim.
 
-#### 2b. Interactive spine, ribbon, Model Drop, Join workbench, Chart checks, Report navigation, Columns tab, Header warm-up, and Timeouts (18 tests + 1 vacuous assertion)
+#### 2b. Interactive spine, ribbon, Model Drop, Join workbench, Chart checks, Report navigation, Columns tab, Header warm-up, and Timeouts (16 distinct tests: 10 `shell`, 4 `gpu`, 2 `managed` [1 in both default and `managed-edition`, 1 in `managed-edition`], plus 1 vacuous assertion)
 
 - **Interactive spine (`docs/chrome.md`, PR #822):**
   - `inline_key_cleaning::single_file_protocol_reopen_restores_join_profile_and_key_cleaning`: click the `world_cities_joined_countries` `SpineRole::Asset` row directly instead of a removed `grid` `SpineRole::View` sub-row.
@@ -78,10 +78,10 @@ Fix: move the invisible blocker helper `draw_native_panel_modal_blocker` (with `
 - **Headless capture shelf check:**
   - `shelf_band_window::a_headless_capture_of_the_dashboard_draws_no_band`: inspect the map pane's top band strip (where the shelf band actually draws, ~6,000 px per cell when present) rather than counting incidental pixels across the entire window where compact header tints share `[230, 238, 235]`.
 - **Contention-resilient deadlines:**
-  - `first_launch_onboarding.rs`: replace fixed 80-iteration (4 s) poll loops with wall-clock `Duration::from_secs(60)` deadlines matching sibling worker tests.
-  - `report_view.rs`: raise worker preview / run-then-render wait deadlines from 30 s / 45 s to 90 s so concurrent CPU load does not cause spurious timeouts.
+  - `first_launch_onboarding.rs`: replace every run or worker-open iteration-count poll loop (including the 80-, 120-, and 400-iteration loops) with a wall-clock `Duration::from_secs(60)` deadline matching sibling worker tests (`first_launch_onboarding::save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_focus_on_worker`).
+  - `report_view.rs`: raise every worker preview or run wait deadline (including the 15 s, 20 s, 30 s, and 45 s waits) to 90 s so concurrent CPU load does not cause spurious timeouts (`report_view::failed_or_unrun_protocol_shows_status_panel_with_run_action` and `report_view::selecting_report_node_renders_preview_pages_on_worker`).
 
-### 3. Pixel Baselines and Start Thumbnails (M5 Max)
+### 3. Pixel Baselines and Start Thumbnails (M5 Max; 28 tests: 15 `shell`, 13 `gpu`)
 
 Redraw every affected baseline on Apple M5 Max after all code changes land, and visually verify each updated image:
 

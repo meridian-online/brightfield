@@ -23,13 +23,15 @@ Task 4 depends on Tasks 1 to 3 so pixel baselines capture the final production b
 **Files:**
 - Modify: `crates/brightfield-shell/src/pipeline/compose.rs`
 - Modify: `crates/brightfield-shell/src/beyond_edition.rs`
+- Modify: `crates/brightfield-shell/src/unknown_operator.rs`
+- Modify: `crates/brightfield-protocol/src/graph.rs`
 - Modify: `crates/brightfield-shell/src/ask_grant.rs`
 - Modify: `crates/brightfield-shell/src/window/grants.rs`
 - Modify: `crates/brightfield-shell/tests/token_discipline.rs`
 
 **Steps:**
 1. In `crates/brightfield-shell/src/pipeline/compose.rs`, update the empty-under-navigation fallback so that when a plot has at least one non-backdrop mark (`!super::is_countries_backdrop(marks[mi])`) and zero non-backdrop marks returned a batch while `plot_extent.is_some() && no_faults && any_real_batch`, synthetic empty `RecordBatch`es are attached for the missing non-backdrop marks (preserving any drawn countries backdrop underneath), recording `plot_x_column`, `plot_y_column`, `plot_fill_column`, and `plot_stroke_column`, and setting `navigated_empty = true`.
-2. In `crates/brightfield-shell/src/beyond_edition.rs`, add `UNRUNNABLE_OPERATORS: &[&str] = &["opendal_fetch"]` (documenting that `arc` keeps it in its catalog for reading while Brightfield builds without the `opendal` transport feature), return `Some(Reason::UnknownOperator(op_ref.trim().to_string()))` in `operator_beyond`, and add a unit test asserting `opendal_fetch@1` is flagged in both `Edition::Full` and `Edition::Managed`.
+2. In `crates/brightfield-shell/src/beyond_edition.rs`, add `UNRUNNABLE_OPERATORS: &[&str] = &["opendal_fetch"]` (documenting that `arc` keeps it in its catalog for reading while Brightfield builds without the `opendal` transport feature), return `Some(Reason::UnknownOperator(op_ref.trim().to_string()))` in `operator_beyond`, update the module doc and `Reason::UnknownOperator` doc to note this, and add a unit test asserting `opendal_fetch@1` is flagged in both `Edition::Full` and `Edition::Managed`. Update the stale comments in `crates/brightfield-shell/src/unknown_operator.rs` and `crates/brightfield-protocol/src/graph.rs` to state that `arc` catalogues `opendal_fetch` in every build and refuses it at run time when the `opendal` feature is off.
 3. Move `draw_native_panel_modal_blocker` and `NATIVE_FOLDER_SHEET_MODAL_ID` from `crates/brightfield-shell/src/window/grants.rs` to `crates/brightfield-shell/src/ask_grant.rs`, call it from `src/window/grants.rs`, add its exact `egui::Area::new(egui::Id::new(NATIVE_FOLDER_SHEET_MODAL_ID))` entry to `OVERLAY_ALLOW` in `crates/brightfield-shell/tests/token_discipline.rs`, and add `a_second_hand_rolled_overlay_in_ask_grant_is_still_a_violation`.
 4. Run verification, commit, run `cargo xtask ci --step comment-citations`, and close roborev commit review.
 
@@ -73,7 +75,7 @@ cargo nextest run --locked -p brightfield-protocol --test chart_text
 cargo nextest run --locked -p brightfield-shell --test shell -E 'test(=canvas_pane_group::the_rows_pane_lists_the_rows_the_brush_selects) | test(=operation_from_the_cursor::filter_from_the_cursor_end_to_end) | test(=save_records_operation::a_view_leaves_charts_on_the_load) | test(/^shelf_edit_scheme::/) | test(/^shelf_edit_written::/) | test(=shelf_rebind::save_writes_the_kept_column_and_not_the_one_backed_out_of) | test(/^shelf_undo::/)'
 cargo nextest run --locked -p brightfield-shell --test gpu --test-threads 1 -E 'test(=shelf_band::a_colour_written_as_a_literal_is_no_column_and_reads_as_empty)'
 ```
-Expected: 0 failures across `brightfield-protocol::chart_text` and all 13 updated shell/gpu tests.
+Expected: 0 failures across `brightfield-protocol::chart_text` and all 14 updated shell/gpu tests (13 `shell`, 1 `gpu`).
 
 ---
 
@@ -102,10 +104,10 @@ Expected: 0 failures across `brightfield-protocol::chart_text` and all 13 update
 4. Header warm-up: pass an actual column (preferring a column with nulls when present) in `operation_header.rs::window()` so `fill-nulls`'s description is fetched during warm-up.
 5. Chart checks, Report navigation, Columns tab, Shelf band capture, and Timeouts:
    - `shipped_protocol_start.rs`: assert zero blocking/advisory diagnostics and `mark_faults`, and assert the sole banner/diagnostic is the documented `ZeroBaseline` check on the log-scaled depth histogram.
-   - `report_view.rs`: update `switching_to_report_over_edited_draft_prompts_close_question` (keep or clarify name) to verify `Leaving::OpenReport`'s Versions-backed contract (refusal banner without history store; seamless transition preserving edits in Versions with history store), and bump worker preview / run wait timeouts to 90 s.
+   - `report_view.rs`: update `switching_to_report_over_edited_draft_prompts_close_question` to verify `Leaving::OpenReport`'s Versions-backed contract (refusal banner without history store; seamless transition preserving edits in Versions with history store), and bump every worker preview or run wait deadline (including 15 s, 20 s, 30 s, and 45 s waits) to 90 s.
    - `managed_csv_typing.rs`: switch right rail to `Inspector` tab before asserting `FINETYPE` and `geography.location.country`.
    - `shelf_band_window.rs`: inspect pixels inside the map pane's top shelf-band strip (44 pt tall) rather than counting incidental pixels across the full window.
-   - `first_launch_onboarding.rs`: replace fixed 80-iteration poll loops with `Duration::from_secs(60)` wall-clock deadlines.
+   - `first_launch_onboarding.rs`: replace every run or worker-open iteration-count poll loop (including 80-, 120-, and 400-iteration loops) with a `Duration::from_secs(60)` wall-clock deadline.
 6. Run verification, commit, run `cargo xtask ci --step comment-citations`, and close roborev commit review.
 
 **Verification:**
@@ -148,4 +150,4 @@ Expected: 0 failures without `UPDATE_SNAPSHOTS`.
 **Steps:**
 1. Delete `docs/superpowers/specs/2026-12-22-shell-and-gpu-test-fixes-design.md` and `docs/superpowers/plans/2026-12-22-shell-and-gpu-test-fixes.md` (and fold any durable doc note if needed — none expected since docs already reflect the settled behaviour).
 2. Re-run the FULL `shell`, `managed`, `managed-edition`, and `gpu` (`--test-threads 1`) suites to prove 0 failures across all ~4,000 shell tests.
-3. Push the branch, open a PR (keeping all private planning refs out of public PR text), run `cargo xtask gate <pr>`, run `roborev review --branch --wait --agent claude-code`, fix/answer any Medium+ findings, re-run gate/review if code changed, wait for `gh pr checks <pr> --watch`, and finish with `orbit finish`.
+3. Push the branch, open a PR (keeping all private planning refs out of public PR text), run `cargo xtask gate <pr>`, run `roborev review --branch --wait --agent claude-code`, fix or answer any Medium+ findings, re-run the gate and branch review if code changed, and wait for `gh pr checks <pr> --watch`.
