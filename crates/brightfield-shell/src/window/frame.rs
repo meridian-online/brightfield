@@ -122,7 +122,7 @@ impl MeridianApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         } else if self.charts.four_square_activity_live {
             self.charts.four_square_activity_live = false;
-            if !self.charts.doc.shelf_page_loading() {
+            if !self.charts.doc.shelf_page_loading() && !self.panel_tile_opening() {
                 self.charts
                     .doc
                     .activity
@@ -276,6 +276,9 @@ impl MeridianApp {
         // A close that waited for those runs, now they have landed.
         self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);
+        // A panel tile opened on a worker thread, before the gallery or chart
+        // pane is laid out so the loaded tile draws on the frame it lands.
+        self.poll_panel_tile_open(&ctx);
         // A Protocol's panel tiles, when its newest run is not the one they
         // were drawn from: for the reason a finished run lands here.
         self.poll_panel_tiles(&ctx);
@@ -2672,7 +2675,7 @@ impl MeridianApp {
             }
             match tile_action {
                 Some(TilesAction::Open(index)) => {
-                    self.open_panel_with_grid(index);
+                    self.open_panel_with_grid_with(index, Some(&ctx));
                 }
                 Some(TilesAction::Run) => {
                     self.run_protocol(&ctx);

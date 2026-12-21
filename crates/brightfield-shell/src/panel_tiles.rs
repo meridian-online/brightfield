@@ -235,6 +235,10 @@ pub struct PanelTiles {
     /// Whether the Protocol is restricted, so each reload opens it from the results it carries,
     /// confined as [`crate::protocol_panels::load_shipped`] confines it.
     confined: bool,
+    /// Whether a reload was cancelled before landing or a panel file was saved
+    /// in place, so returning to the gallery must reload even if the folder's
+    /// timestamps match [`Self::mark`].
+    stale: bool,
     /// The reload running on a worker thread, when one is.
     reloading: Option<PendingReload>,
     /// Each reload worker started and not yet seen to finish, so dropping the
@@ -306,6 +310,7 @@ impl PanelTiles {
             locked_retry: false,
             locked_retry_every: LOCKED_RETRY_EVERY,
             confined: false,
+            stale: false,
             reloading: None,
             workers: Vec::new(),
         }
@@ -344,10 +349,11 @@ impl PanelTiles {
     /// Mark the tile at `index` as the one open as the chart document, or none.
     ///
     /// Opening a tile cancels any background reload so the snapshot the open
-    /// chart reads is not replaced under it.
+    /// chart reads is not replaced under it, and marks the gallery stale so
+    /// returning reloads what was cancelled.
     pub fn select(&mut self, index: Option<usize>) {
-        if index.is_some() {
-            self.reloading = None;
+        if index.is_some() && self.reloading.take().is_some() {
+            self.stale = true;
         }
         self.selected = index;
     }
@@ -360,7 +366,29 @@ impl PanelTiles {
 
     /// Cancel any in-flight background reload without blocking the caller.
     pub fn cancel_reload(&mut self) {
-        self.reloading = None;
+        if self.reloading.take().is_some() {
+            self.stale = true;
+        }
+    }
+
+    /// Mark the gallery's held tiles stale (for example after saving an open
+    /// panel file in place) so returning to the gallery triggers a reload.
+    pub fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+
+    /// Whether the gallery's held tiles are out of date relative to the
+    /// Protocol folder or `mode` and need a background reload on return.
+    #[must_use]
+    pub fn needs_reload(&self, mode: Mode) -> bool {
+        if self.stale
+            || self.locked_retry
+            || self.state.is_err()
+            || self.composed_at.is_none_or(|(_, m)| m != mode)
+        {
+            return true;
+        }
+        FolderMark::of(&self.dir) != self.mark
     }
 
     /// The tiles the last frame drew, in file-name order. Empty while a tile is
@@ -607,6 +635,7 @@ impl PanelTiles {
             return false;
         }
         self.locked_retry = false;
+        self.stale = false;
         self.state = loaded;
         // The rasters were of the tiles that were; the sweep frees their slots.
         self.rasters.clear();

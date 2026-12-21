@@ -34,6 +34,26 @@ const SHELF_REFUSED: &str = "Could not update the chart";
 /// What loading a page hands back: its live session and its composition.
 type LoadedPage = Result<(LiveDashboard, Composed), String>;
 
+/// What keeping a [`ShelfLoad`] records once its worker page lands.
+pub(super) enum ShelfKeep {
+    /// Keeping a column or mark previewed on `plot`.
+    Column { plot: usize },
+    /// Keeping a settings-row edit applied on `plot` through
+    /// [`ChartDoc::set_axis_row`].
+    AxisRow(Box<AxisRowKeep>),
+}
+
+/// Pre-edit state captured by [`ChartDoc::set_axis_row`] so the edit can commit
+/// its undo entry and pending edits once the worker-loaded page lands.
+pub(super) struct AxisRowKeep {
+    plot: usize,
+    path: ComponentPath,
+    before: brightfield_spec::ast::Spec,
+    before_named_chart_paths: Vec<String>,
+    was: String,
+    range_note: String,
+}
+
 /// **A shelf page loading on a worker**, and what it is drawn as once it lands.
 ///
 /// Loading a page opens a DuckDB session over the chart's data and runs every
@@ -48,20 +68,20 @@ pub(super) struct ShelfLoad {
     channel: ShelfChannel,
     /// The column under the list's cursor. Empty where [`Self::row`] is held.
     column: String,
-    /// The settings row whose typed value is drawn, when the preview is a row's.
+    /// The settings row whose value is drawn, when the load is a row's.
     row: Option<&'static str>,
     /// The edits that put it there, onto the kept spec.
     ///
-    /// Nothing replaces the kept page while this loads: every edit to it (a
-    /// switch, a settings row, an undo, another column),
-    /// a version drawn and a document handed over either lets a kept load land
-    /// first or drops a preview's. What may change meanwhile is the page's layout, which the pane
-    /// writes into its spec as it resizes, and a landed page takes the layout
-    /// drawn now.
+    /// Nothing replaces the kept page while this loads: every edit to the kept
+    /// page (a switch, a settings row, an undo, another column), a version
+    /// drawn and a document handed over either lets a kept load land first or
+    /// drops a preview's. What may change meanwhile is the page's layout,
+    /// which the pane writes into its spec as it resizes, and a landed page
+    /// takes the layout drawn now.
     edits: Vec<ChartEdit>,
-    /// The plot to keep it on once it lands, when a keep asked for it before it
+    /// What to keep once the page lands, when a keep asked for it before it
     /// had.
-    pub(super) keep: Option<usize>,
+    pub(super) keep: Option<ShelfKeep>,
     /// Where the worker sends the page.
     answer: std::sync::mpsc::Receiver<LoadedPage>,
 }
@@ -1272,10 +1292,28 @@ impl ChartDoc {
             keep,
             ..
         } = load;
-        let shown = self.show_shelf_page(page, layer, channel, column.clone(), row, edits);
-        if let (true, Some(plot)) = (shown, keep) {
-            if self.keep_standing_preview(plot, layer, channel, &column) {
-                self.shelf_keep_landed = true;
+        match keep {
+            Some(ShelfKeep::AxisRow(axis_keep)) => {
+                // Any standing preview from an earlier typed keystroke is
+                // superseded when the kept page lands; on failure restore the
+                // kept page rather than leaving a stale preview on screen.
+                if page.is_ok() {
+                    self.shelf_preview = None;
+                } else {
+                    self.drop_shelf_preview();
+                }
+                if self.apply_axis_row_page(page, *axis_keep, channel, row.unwrap_or(""), edits) {
+                    self.shelf_keep_landed = true;
+                }
+            }
+            Some(ShelfKeep::Column { plot }) => {
+                let shown = self.show_shelf_page(page, layer, channel, column.clone(), row, edits);
+                if shown && self.keep_standing_preview(plot, layer, channel, &column) {
+                    self.shelf_keep_landed = true;
+                }
+            }
+            None => {
+                self.show_shelf_page(page, layer, channel, column, row, edits);
             }
         }
     }
@@ -1317,7 +1355,7 @@ impl ChartDoc {
             l.layer == layer && l.row.is_none() && l.channel == channel && l.column == column
         }) {
             // Its page is loading on a worker: it is kept when it lands.
-            load.keep = Some(plot);
+            load.keep = Some(ShelfKeep::Column { plot });
             return true;
         }
         self.keep_standing_preview(plot, layer, channel, column)
@@ -1345,7 +1383,7 @@ impl ChartDoc {
                 && l.channel == ShelfChannel::Mark
                 && l.column == wire
         }) {
-            load.keep = Some(plot);
+            load.keep = Some(ShelfKeep::Column { plot });
             return true;
         }
         self.keep_standing_preview(plot, layer, ShelfChannel::Mark, wire)
@@ -1573,9 +1611,9 @@ impl ChartDoc {
         true
     }
 
-    /// **Write one settings row of the plot's `channel` axis and draw the chart
-    /// at once**: a step of `h` `l`, a click on the row's value, a value typed
-    /// into a row, or the `⌫` that puts it back to auto.
+    /// **Write one settings row of the plot's `channel` axis and draw the chart**:
+    /// a step of `h` `l`, a click on the row's value, a value typed into a row,
+    /// or the `⌫` that puts it back to auto.
     ///
     /// The write is the shelf's edit path ([`crate::shelf_edit::put_setting`]):
     /// the value goes in as the type the key takes (a string, a switch, a
@@ -1586,24 +1624,33 @@ impl ChartDoc {
     /// seal the shelf's undo, so a `u` steps over it to the edits before it.
     /// A scale change on the axis puts a range the file set back to auto in the
     /// same edit, so the one `u` takes both back.
-    /// Returns whether the picture changed.
+    ///
+    /// When [`Self::set_shelf_pages_on_a_worker`] is enabled, the DuckDB reload
+    /// and composition run on the shelf worker thread (or promote a matching
+    /// standing or in-flight preview) so the main thread stays responsive.
+    /// Returns whether the edit was accepted (applied immediately or queued on
+    /// the worker).
     pub fn set_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
-        // A column kept while its page loads is on the page this edit is made to.
+        // A column or axis edit kept while its page loads is on the page this
+        // edit is made to.
         self.settle_shelf_keep();
-        self.drop_shelf_preview();
         self.return_to_now();
-        let Some(handle) = self.composed.plots.get(plot) else {
+        let Some((path, before, before_named_chart_paths)) =
+            self.shelf_kept_page().and_then(|(live, composed)| {
+                let handle = composed.plots.get(plot)?;
+                Some((
+                    ComponentPath(handle.path.clone()),
+                    live.spec().clone(),
+                    live.named_chart_paths().to_vec(),
+                ))
+            })
+        else {
             return false;
         };
-        let path = ComponentPath(handle.path.clone());
-        if self.refuse_edit_on_named_chart_path(&path.0) {
+        if self.refuse_edit_on_named_chart_plot(plot) {
+            self.drop_shelf_preview();
             return false;
         }
-        let Some(live) = self.live.as_ref() else {
-            return false;
-        };
-        let before = live.spec().clone();
-        let before_named_chart_paths = live.named_chart_paths().to_vec();
         let (spec, applied) = match Self::axis_row_written(
             &before,
             &path,
@@ -1611,8 +1658,12 @@ impl ChartDoc {
             !before_named_chart_paths.is_empty(),
         ) {
             Ok(Some(written)) => written,
-            Ok(None) => return false,
+            Ok(None) => {
+                self.drop_shelf_preview();
+                return false;
+            }
             Err(refusal) => {
+                self.drop_shelf_preview();
                 self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
                 return false;
             }
@@ -1638,8 +1689,138 @@ impl ChartDoc {
         } else {
             String::new()
         };
+        let paths_unchanged = after_named_chart_paths == before_named_chart_paths;
+        let keep = AxisRowKeep {
+            plot,
+            path,
+            before,
+            before_named_chart_paths,
+            was,
+            range_note,
+        };
+        // Fast path 1: an in-flight preview load already matches this exact
+        // row edit — promote it to a keep without starting a second load.
+        if paths_unchanged
+            && self.shelf_load.as_ref().is_some_and(|l| {
+                l.keep.is_none()
+                    && l.row == Some(edit.row)
+                    && l.channel == edit.channel
+                    && l.edits == applied
+            })
+        {
+            if let Some(load) = self.shelf_load.as_mut() {
+                load.keep = Some(ShelfKeep::AxisRow(Box::new(keep)));
+            }
+            return true;
+        }
+        // Fast path 2: the standing preview already holds this exact page —
+        // keep it directly without re-querying DuckDB.
+        if paths_unchanged
+            && self.shelf_preview.as_ref().is_some_and(|p| {
+                p.row == Some(edit.row) && p.channel == edit.channel && p.edits == applied
+            })
+        {
+            self.cancel_shelf_load();
+            self.shelf_preview = None;
+            if let Some(live) = self.live.take() {
+                let composed = std::mem::replace(&mut self.composed, Composed::empty());
+                return self.apply_axis_row_page(
+                    Ok((live, composed)),
+                    keep,
+                    edit.channel,
+                    edit.row,
+                    applied,
+                );
+            }
+            return false;
+        }
+        self.drop_shelf_preview();
+        if self.shelf_pages_on_a_worker {
+            return self.begin_axis_row_load(
+                spec,
+                after_named_chart_paths,
+                keep,
+                edit.channel,
+                edit.row,
+                applied,
+            );
+        }
+        let page = self.rebuild_with_named_charts(spec, after_named_chart_paths);
+        self.apply_axis_row_page(page, keep, edit.channel, edit.row, applied)
+    }
+
+    /// Dispatch a kept axis-row rebuild onto [`Self::shelf_worker`] so the main
+    /// thread stays unblocked while DuckDB queries and composition run.
+    fn begin_axis_row_load(
+        &mut self,
+        spec: brightfield_spec::ast::Spec,
+        named_chart_paths: Vec<String>,
+        keep: AxisRowKeep,
+        channel: ShelfChannel,
+        row: &'static str,
+        edits: Vec<ChartEdit>,
+    ) -> bool {
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let viewport = live.viewport();
+        let mode = live.mode();
+        let region_columns = live.region_columns().to_vec();
+        let dir = live.base_dir().map(std::path::Path::to_path_buf);
+        let placements = self.opening_placements_for(&spec);
+        let (send, answer) = std::sync::mpsc::channel();
+        let asked = self.shelf_worker.ask(PageRequest {
+            load: PageLoad {
+                spec,
+                dir,
+                viewport,
+                mode,
+                region_columns,
+                placements,
+                named_chart_paths,
+            },
+            send,
+        });
+        if let Err(e) = asked {
+            eprintln!("warning: no thread to load the chart's page on: {e}");
+            self.cancel_shelf_load();
+            return false;
+        }
+        if self.shelf_load.is_none() {
+            self.activity.begin(Activity::EngineQuery);
+        }
+        self.shelf_load = Some(ShelfLoad {
+            layer: 0,
+            channel,
+            column: String::new(),
+            row: Some(row),
+            edits,
+            keep: Some(ShelfKeep::AxisRow(Box::new(keep))),
+            answer,
+        });
+        true
+    }
+
+    /// Commit a loaded page produced for [`Self::set_axis_row`], updating
+    /// `self.live`, `self.composed`, undo history, and `pending_edits`.
+    fn apply_axis_row_page(
+        &mut self,
+        page: LoadedPage,
+        keep: AxisRowKeep,
+        channel: ShelfChannel,
+        row: &'static str,
+        applied: Vec<ChartEdit>,
+    ) -> bool {
+        let AxisRowKeep {
+            plot,
+            path,
+            before,
+            before_named_chart_paths,
+            was,
+            range_note,
+        } = keep;
         let added = applied.len();
-        match self.rebuild_with_named_charts(spec, after_named_chart_paths) {
+        match page {
             Ok((live, composed)) => {
                 // The plot is read where the rebuilt page holds it: a legend
                 // moved below wraps the plot in a `vconcat`, and one moved from
@@ -1648,15 +1829,16 @@ impl ChartDoc {
                     .plots
                     .get(plot)
                     .map_or(path, |h| ComponentPath(h.path.clone()));
-                let now = self.setting_text(plot, live.spec(), &after, edit.channel, edit.row);
+                let now = self.setting_text(plot, live.spec(), &after, channel, row);
                 self.live = Some(live);
                 self.composed = composed;
+                self.interaction_fault = None;
                 self.forget_gestures();
                 self.publish_grid_condition();
                 let words = format!(
                     "{} {}: {was} \u{2192} {now}{range_note}",
-                    edit.channel.word(),
-                    edit.row
+                    channel.word(),
+                    row
                 );
                 self.shelf_undo.push(
                     before,

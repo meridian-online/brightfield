@@ -498,6 +498,15 @@ impl MeridianApp {
             self.notifications
                 .dismiss(NotificationId::new("run-protocol"));
             if kind == asset_gate::RunKind::Panel {
+                if self.panel_tile_opener.cancel()
+                    && !self.charts.doc.shelf_page_loading()
+                    && !self.charts.four_square_activity_live
+                {
+                    self.charts
+                        .doc
+                        .activity
+                        .end(brightfield_workbench::activity::Activity::EngineQuery);
+                }
                 if let Some(tiles) = self.tiles.as_mut() {
                     tiles.cancel_reload();
                 }
@@ -1331,7 +1340,7 @@ impl MeridianApp {
         // Recorded when the panel opened, and not otherwise
         // (`a_start_whose_panel_does_not_open_is_not_recorded_as_landed`).
         if self.tiles.as_ref().and_then(PanelTiles::panels).is_some()
-            && self.open_panel_with_grid(0)
+            && self.open_panel_with_grid_sync(0)
         {
             self.apply_rail_defaults();
             self.record_landed(ctx, landing.id);

@@ -813,3 +813,94 @@ fn a_mark_previewed_over_a_kept_page_keeps_the_cursor_on_the_mark() {
         "the rebind after the keep moved the mark list's cursor off the mark moved onto"
     );
 }
+
+/// **An axis-row edit in worker mode draws frames while loading, lands its
+/// label, and settles cleanly on Save.**
+#[test]
+fn an_axis_row_edit_draws_frames_while_loading_and_saves_cleanly() {
+    use brightfield_shell::shelf::{RowEdit, SettingValue, TITLE_ROW};
+
+    let mut win = Window::open("axis-row-worker");
+    let began = Instant::now();
+    let accepted = win.app.chart_doc_mut().set_axis_row(
+        0,
+        &RowEdit {
+            channel: ShelfChannel::X,
+            row: TITLE_ROW,
+            value: SettingValue::Text("Longitude (deg)".to_string()),
+        },
+    );
+    let first = began.elapsed();
+    assert!(accepted, "set_axis_row must accept the title edit");
+    assert!(
+        win.loading(),
+        "set_axis_row must load off the main thread when worker mode is enabled"
+    );
+    assert!(
+        win.app.chart_doc().has_unsaved_edit(),
+        "worker-backed set_axis_row marks the document unsaved immediately"
+    );
+
+    let driven = win.drive_until_landed(began, first);
+    assert!(
+        driven.frames >= 1,
+        "frames must run while the axis-row page loads on the worker"
+    );
+    assert!(
+        driven.longest < driven.whole,
+        "longest frame ({:?}) must stay below whole edit time ({:?})",
+        driven.longest,
+        driven.whole
+    );
+    win.settle();
+    let spec = win
+        .app
+        .chart_doc()
+        .live_dashboard()
+        .expect("live dashboard")
+        .spec();
+    let hero_path = &win.app.chart_doc().composed.plots[0].path;
+    let plot = brightfield_spec::edit::plot_at_path(spec, hero_path).expect("hero plot");
+    assert_eq!(
+        plot.attributes.get("xLabel"),
+        Some(&brightfield_spec::ast::SpecValue::String(
+            "Longitude (deg)".to_string()
+        )),
+        "landed axis-row edit must update xLabel on the live spec"
+    );
+
+    // A second axis-row edit saved immediately while loading must settle and
+    // persist the new title to disk.
+    let second = win.app.chart_doc_mut().set_axis_row(
+        0,
+        &RowEdit {
+            channel: ShelfChannel::X,
+            row: TITLE_ROW,
+            value: SettingValue::Text("Saved Longitude".to_string()),
+        },
+    );
+    assert!(second);
+    assert!(
+        win.loading(),
+        "second axis-row edit must queue onto the worker"
+    );
+    let ctx = win.ctx.clone();
+    let saved = win
+        .app
+        .save_protocol(&ctx)
+        .expect("a data file's window has a Protocol to save")
+        .expect("the Protocol saves");
+    let text = std::fs::read_to_string(&saved)
+        .ok()
+        .filter(|t| t.contains("Saved Longitude"))
+        .or_else(|| {
+            walk_yaml(&win.folder)
+                .into_iter()
+                .find(|t| t.contains("Saved Longitude"))
+        })
+        .unwrap_or_default();
+    assert!(
+        text.contains("Saved Longitude"),
+        "Save while an axis-row edit is loading must settle and write the new title:\n{text}"
+    );
+}

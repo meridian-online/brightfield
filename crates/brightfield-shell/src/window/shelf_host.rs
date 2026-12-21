@@ -551,20 +551,33 @@ impl MeridianApp {
     /// replaced on screen. The list's cursor goes to the column kept if it
     /// rested on the column held before; one the reader moved stays.
     pub(super) fn rebind_shelf_after_keep(&mut self) {
-        let (table_profiles, _) = self.active_layer_profiles();
-        let layer = self.charts.shelf.active_layer;
-        let Some((live, composed)) = self.charts.doc.shelf_kept_page() else {
+        let list_open = self.protocol.doc.model.column_list().is_some();
+        if self.charts.shelf.band.is_none() && !list_open {
             return;
+        }
+        let layer = self.charts.shelf.active_layer;
+        let channels = {
+            let Some((live, composed)) = self.charts.doc.shelf_kept_page() else {
+                return;
+            };
+            let Some(channels) = page_shelf_channels_for_layer(live, composed, layer) else {
+                return;
+            };
+            channels
         };
-        let Some(channels) = page_shelf_channels_for_layer(live, composed, layer) else {
+        if let Some(band) = self.charts.shelf.band.as_mut() {
+            band.set_channels(channels.clone());
+        }
+        if !list_open {
+            return;
+        }
+        let (table_profiles, _) = self.active_layer_profiles();
+        let Some((live, composed)) = self.charts.doc.shelf_kept_page() else {
             return;
         };
         let settings =
             page_axis_settings(&self.charts.doc, live, composed, &channels, &table_profiles);
         let marks = page_offered_marks_for_layer(live, composed, layer, &table_profiles);
-        if let Some(band) = self.charts.shelf.band.as_mut() {
-            band.set_channels(channels.clone());
-        }
         self.protocol
             .doc
             .model
@@ -584,21 +597,25 @@ impl MeridianApp {
             self.charts.shelf.active_layer = 0;
         }
         let layer = self.charts.shelf.active_layer;
-        let (table_profiles, _) = self.active_layer_profiles();
-        if let Some(channels) = hero_shelf_channels_for_layer(&self.charts.doc, layer) {
-            if let Some(band) = self.charts.shelf.band.as_mut() {
-                band.set_channels(channels.clone());
-            }
-            let settings = hero_axis_settings(&self.charts.doc, &channels, &table_profiles);
-            let marks = hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
-            if let Some(settings) = settings {
-                self.protocol.doc.model.set_column_list_settings(settings);
-            }
-            if let Some(marks) = marks {
-                self.protocol.doc.model.set_column_list_marks(marks);
-            }
-            self.protocol.doc.model.rebind_column_list(channels);
+        let Some(channels) = hero_shelf_channels_for_layer(&self.charts.doc, layer) else {
+            return;
+        };
+        if let Some(band) = self.charts.shelf.band.as_mut() {
+            band.set_channels(channels.clone());
         }
+        if self.protocol.doc.model.column_list().is_none() {
+            return;
+        }
+        let (table_profiles, _) = self.active_layer_profiles();
+        let settings = hero_axis_settings(&self.charts.doc, &channels, &table_profiles);
+        let marks = hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
+        if let Some(settings) = settings {
+            self.protocol.doc.model.set_column_list_settings(settings);
+        }
+        if let Some(marks) = marks {
+            self.protocol.doc.model.set_column_list_marks(marks);
+        }
+        self.protocol.doc.model.rebind_column_list(channels);
     }
 
     /// Whether the hero's pane is the focused one — the pane the shelf band

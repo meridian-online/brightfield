@@ -24,7 +24,7 @@
 //! 3. Tile focus and return: switching between all panels / all tiles and a single
 //!    focused tile and returning.
 //! 4. In-dashboard shelf and axis edits: worker-backed `bench_install_shelf_preview`
-//!    beside synchronous `ChartDoc::set_axis_row`, separating `main_thread_stall_ms`
+//!    beside worker-backed `ChartDoc::set_axis_row`, separating `main_thread_stall_ms`
 //!    from `settle_ms`.
 //! 5. Protocol run + dashboard open (for Protocol-backed dashboards): embedded `arc`
 //!    subprocess execution (`arc_run_ms`) reported separately from
@@ -580,7 +580,7 @@ fn methodology() -> Vec<String> {
         "Dashboard open runs LiveDashboard::load_str + LiveDashboard::present end to end. Because LiveDashboard::present currently executes and composes every tile synchronously before returning one scene, first_tile_ms is reported honestly equal to all_tiles_ms alongside internal per-tile timings (tile_0_internal_ms, worst_tile_ms, worst_tile_id).".to_string(),
         "Bare DuckDB SQL floor executes the exact brightfield-sql-emitted SQL for every mark on raw duckdb::Connection instances (both serially on one connection and in parallel across one connection per tile synchronised on a start barrier), draining all Arrow batches.".to_string(),
         "Every dashboard workload renders through VelloRenderer::frame_ink before timing and fails loudly if the target reads back blank. Every crossfilter run asserts that sibling tile row count strictly decreases under the active selection and at least one mark re-queries.".to_string(),
-        "Shelf preview timing enables MeridianApp's background worker and measures bench_install_shelf_preview through bench_frames_until_settled so main_thread_stall_ms (longest frame) is separated from settle_ms (wall time until the preview lands). Synchronous ChartDoc::set_axis_row edits are timed through the same harness to surface main-thread blocking directly.".to_string(),
+        "Shelf preview and axis-row edit timing both enable MeridianApp's background worker and run through bench_frames_until_settled_prepared so main_thread_stall_ms (longest frame) is separated from settle_ms (wall time until the edit lands).".to_string(),
         "Protocol-backed workloads copy the Protocol into an isolated temporary directory and invoke the embedded arc runner subprocess (BRIGHTFIELD_RUN_AS_ARC=1) when neither arcform.yaml nor models/*.sql references http_fetch or http(s):// URLs, reporting arc_run_ms separately from dashboard_open_ms. dashboard_open_ms measures the app's full Boot::open path across both panels/ and dashboards/ Protocols (including protocol load, table snapshots, and initial dashboard composition). Staged Protocols carrying network references reuse their pre-built local database with zero network access.".to_string(),
     ]
 }
@@ -1047,7 +1047,7 @@ fn measure_spec_workload(input: SpecWorkloadInput<'_>) -> Result<DashboardWorklo
     } else {
         let ts = measure_tile_switch(spec_path, protocol_manifest, opts.frame_scale)?;
         let se = measure_worker_shelf_edit(spec_path, opts.frame_scale)?;
-        let ae = measure_sync_axis_edit(spec_path, opts.frame_scale)?;
+        let ae = measure_axis_edit(spec_path, opts.frame_scale)?;
         (Some(ts), Some(se), Some(ae))
     };
 
@@ -1471,20 +1471,26 @@ fn measure_tile_switch(
     if let Some(manifest) = protocol_manifest {
         let manifest_str = manifest.to_str().ok_or("manifest path is not UTF-8")?;
 
-        // Focus: All panels -> panel 0 live beside its grid.
+        // Focus: All panels -> panel 0 live beside its grid, on a worker thread
+        // as the live window runs.
         let boot_focus = Boot::open(manifest_str, Flow::default(), None)?;
         let focused = Arc::new(AtomicBool::new(false));
         let focused_trigger = Arc::clone(&focused);
-        let focus_stats = bench_frames_until_settled(
+        let focus_stats = bench_frames_until_settled_prepared(
             boot_focus,
             Mode::Light,
             scale,
             200,
+            |app| {
+                app.set_opening_protocols_on_a_worker(true);
+            },
             move |app| {
                 let ok = app.open_panel_with_grid(0);
                 focused_trigger.store(ok, Ordering::SeqCst);
             },
-            |app| app.panel_tiles().and_then(|t| t.selected()) == Some(0),
+            |app| {
+                !app.panel_tile_opening() && app.panel_tiles().and_then(|t| t.selected()) == Some(0)
+            },
         )?;
         if !focused.load(Ordering::SeqCst) {
             return Err(format!(
@@ -1493,7 +1499,7 @@ fn measure_tile_switch(
             ));
         }
 
-        // Return: focused panel 0 -> All panels (waits for PanelTiles reload to finish).
+        // Return: focused panel 0 -> All panels (waits for any PanelTiles reload to finish).
         let boot_return = Boot::open(manifest_str, Flow::default(), None)?;
         let returned = Arc::new(AtomicBool::new(false));
         let returned_trigger = Arc::clone(&returned);
@@ -1504,6 +1510,7 @@ fn measure_tile_switch(
             400,
             |app| {
                 let _ = app.open_panel_with_grid(0);
+                app.set_opening_protocols_on_a_worker(true);
             },
             move |app| {
                 let ok = app.back_to_panel_tiles();
@@ -1680,17 +1687,21 @@ fn measure_worker_shelf_edit(spec_path: &Path, scale: f32) -> Result<EditBenchRe
     })
 }
 
-fn measure_sync_axis_edit(spec_path: &Path, scale: f32) -> Result<EditBenchResult, String> {
+fn measure_axis_edit(spec_path: &Path, scale: f32) -> Result<EditBenchResult, String> {
     let spec_str = spec_path.to_str().ok_or("spec path is not UTF-8")?;
     let boot = Boot::open(spec_str, Flow::default(), None)?;
     let applied = Arc::new(AtomicBool::new(false));
     let applied_trigger = Arc::clone(&applied);
 
-    let stats = bench_frames_until_settled(
+    let stats = bench_frames_until_settled_prepared(
         boot,
         Mode::Light,
         scale,
-        30,
+        500,
+        |app| {
+            app.set_loading_shelf_pages_on_a_worker(true);
+            app.chart_doc_mut().set_shelf_pages_on_a_worker(true);
+        },
         move |app| {
             let ok = app.chart_doc_mut().set_axis_row(
                 0,
@@ -1702,20 +1713,20 @@ fn measure_sync_axis_edit(spec_path: &Path, scale: f32) -> Result<EditBenchResul
             );
             applied_trigger.store(ok, Ordering::SeqCst);
         },
-        |app| app.chart_doc().has_unsaved_edit(),
+        |app| !app.chart_doc().shelf_page_loading() && app.chart_doc().has_unsaved_edit(),
     )?;
 
     if !applied.load(Ordering::SeqCst) {
         return Err(format!(
-            "synchronous set_axis_row was refused on {}",
+            "worker set_axis_row was refused on {}",
             spec_path.display()
         ));
     }
 
     let frames = Stats::from_durations(&stats.frame_durations)
-        .ok_or_else(|| "synchronous axis edit recorded 0 frames".to_string())?;
+        .ok_or_else(|| "axis edit recorded 0 frames".to_string())?;
     Ok(EditBenchResult {
-        mode: "synchronous",
+        mode: "worker",
         main_thread_stall_ms: round3(stats.main_thread_stall_ms),
         settle_ms: round3(stats.settle_ms),
         frames_elapsed: stats.frames_elapsed,
@@ -1874,7 +1885,7 @@ fn render_markdown(record: &DashboardsRecord) -> String {
     let _ = writeln!(out, "\n## Tile Switch, Edits & Protocol Run\n");
     let _ = writeln!(
         out,
-        "| Workload | Tile focus/return (ms) | Worker shelf stall/settle (ms) | Sync axis stall/settle (ms) | arc run (ms) | Protocol open (ms) |"
+        "| Workload | Tile focus/return (ms) | Worker shelf stall/settle (ms) | Axis edit stall/settle (ms) | arc run (ms) | Protocol open (ms) |"
     );
     let _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | ---: |");
     for w in &record.workloads {
