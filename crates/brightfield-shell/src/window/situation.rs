@@ -694,15 +694,17 @@ impl MeridianApp {
         let rails = (self.collapsed.clone(), self.inspector_open.clone());
         match self.own_protocol.clone() {
             None => self.open_keeping_grid(ctx, file),
-            Some(protocol) => match crate::data_file::open_grid_copy(file, &protocol) {
-                Ok(opened) => self.keeping_grid(|app| {
-                    app.adopt_one_source_reloading(ctx, opened, protocol);
-                }),
-                Err(e) => {
-                    self.say_protocol_open_failed(ctx, &file.to_string_lossy(), e);
-                    return;
+            Some(protocol) => {
+                match crate::data_file::open_grid_copy_in_mode(file, &protocol, self.mode) {
+                    Ok(opened) => self.keeping_grid(|app| {
+                        app.adopt_one_source_reloading(ctx, opened, protocol);
+                    }),
+                    Err(e) => {
+                        self.say_protocol_open_failed(ctx, &file.to_string_lossy(), e);
+                        return;
+                    }
                 }
-            },
+            }
         }
         (self.collapsed, self.inspector_open) = rails;
     }

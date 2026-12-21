@@ -187,7 +187,13 @@ fn main() -> ExitCode {
         None => Vec::new(),
     };
 
-    let boot = match Boot::open_sampled(spec, args.flow, args.focus.clone(), args.force_sample) {
+    let boot = match Boot::open_sampled_in_mode(
+        spec,
+        args.flow,
+        args.focus.clone(),
+        args.force_sample,
+        args.mode,
+    ) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("error: {e}");
