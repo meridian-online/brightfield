@@ -330,6 +330,9 @@ pub struct Seam {
     pub group: Option<String>,
     /// Deduplicated short tags attached to the step.
     pub tags: Vec<String>,
+    /// Canonical id of the asset guarded by a `finetype_validate` gate,
+    /// resolved when building the graph or contract view.
+    pub gate_target: Option<AssetId>,
 }
 
 /// A lineage edge between two assets.
@@ -859,6 +862,7 @@ fn decode_step(
             stage_authored,
             group: step.group.clone(),
             tags: step.tags.clone(),
+            gate_target: None,
         },
     }
 }
@@ -1138,6 +1142,7 @@ fn decode_step_from_reading(
             stage_authored,
             group,
             tags,
+            gate_target: None,
         },
     }
 }
@@ -1524,7 +1529,7 @@ fn badge_marks(graph: &mut AssetGraph, marks: &BTreeMap<String, Vec<crate::marks
     }
 }
 
-fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
+fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
     let rels = classify_relations(&proto, &irs);
 
     let mut b = Builder {
@@ -1923,8 +1928,8 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
         }
     }
 
-    // Gates: shield the edge into the guarded asset.
-    for ir in &irs {
+    // Gates: shield the edge into the guarded asset and record its resolved id.
+    for ir in &mut irs {
         if !ir.seam.gate {
             continue;
         }
@@ -1941,6 +1946,7 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                     edge.shield = true;
                 }
             }
+            ir.seam.gate_target = Some(target);
         }
     }
 

@@ -372,6 +372,23 @@ fn add_sql_reader_badges(sql: &str, out: &mut BTreeSet<KindBadge>) {
     }
 }
 
+fn is_shared_outside(
+    node_id: &AssetId,
+    allowed_steps: &BTreeSet<StepId>,
+    outgoing_by_node: &BTreeMap<AssetId, Vec<&Edge>>,
+) -> bool {
+    outgoing_by_node
+        .get(node_id)
+        .into_iter()
+        .flatten()
+        .any(|out_edge| {
+            out_edge
+                .via
+                .as_ref()
+                .is_some_and(|via| !allowed_steps.contains(via))
+        })
+}
+
 fn detect_ingest_drawers(
     graph: &AssetGraph,
     input: &ClassificationInput<'_>,
@@ -416,7 +433,6 @@ fn detect_ingest_drawers(
                     .entry(table.to_ascii_lowercase())
                     .or_default()
                     .insert(step_id.clone());
-                continue;
             }
         }
 
@@ -526,7 +542,7 @@ fn detect_ingest_drawers(
 
         let mut hidden_nodes: BTreeSet<AssetId> = produced_nodes
             .into_iter()
-            .filter(|id| *id != anchor)
+            .filter(|id| *id != anchor && !is_shared_outside(id, &steps, outgoing_by_node))
             .collect();
 
         // Hide upstream source/file inputs only when nothing outside this drawer reads them.
@@ -541,18 +557,7 @@ fn detect_ingest_drawers(
                 if !matches!(node.kind, AssetKind::File | AssetKind::Source) {
                     continue;
                 }
-                let shared_outside =
-                    outgoing_by_node
-                        .get(&edge.from)
-                        .into_iter()
-                        .flatten()
-                        .any(|out_edge| {
-                            out_edge
-                                .via
-                                .as_ref()
-                                .is_some_and(|via| !steps.contains(via))
-                        });
-                if !shared_outside {
+                if !is_shared_outside(&edge.from, &steps, outgoing_by_node) {
                     hidden_nodes.insert(edge.from.clone());
                 }
             }
@@ -729,6 +734,8 @@ fn attach_pre_join_drawers(
         .collect();
 
     let mut attached = BTreeSet::new();
+    let mut pre_join_candidates: BTreeMap<AssetId, (BTreeSet<StepId>, BTreeSet<AssetId>)> =
+        BTreeMap::new();
     for step_id in &pre_join_steps {
         let Some(produced) = produced_by_step.get(step_id) else {
             continue;
@@ -763,12 +770,26 @@ fn attach_pre_join_drawers(
                 hidden_nodes: BTreeSet::new(),
             });
         drawer.steps.insert(step_id.clone());
+        let (join_steps, candidates) = pre_join_candidates.entry(anchor.clone()).or_default();
+        join_steps.insert(join_step.clone());
         for node_id in produced {
             if *node_id != anchor {
-                drawer.hidden_nodes.insert(node_id.clone());
+                candidates.insert(node_id.clone());
             }
         }
         attached.insert(step_id.clone());
+    }
+    for (anchor, (join_steps, candidates)) in pre_join_candidates {
+        let Some(drawer) = drawers.get_mut(&anchor) else {
+            continue;
+        };
+        let mut allowed_steps = drawer.steps.clone();
+        allowed_steps.extend(join_steps);
+        for node_id in candidates {
+            if !is_shared_outside(&node_id, &allowed_steps, outgoing_by_node) {
+                drawer.hidden_nodes.insert(node_id);
+            }
+        }
     }
     attached
 }
@@ -828,15 +849,9 @@ fn attach_publish_gate_drawers(
     }
 
     let mut shielded_datasets: BTreeSet<AssetId> = BTreeSet::new();
-    let mut shielded_non_datasets: BTreeSet<AssetId> = BTreeSet::new();
     for edge in &graph.edges {
-        if !edge.shield {
-            continue;
-        }
-        if datasets.contains(&edge.to) {
+        if edge.shield && datasets.contains(&edge.to) {
             shielded_datasets.insert(edge.to.clone());
-        } else {
-            shielded_non_datasets.insert(edge.to.clone());
         }
     }
 
@@ -855,12 +870,10 @@ fn attach_publish_gate_drawers(
         }
 
         let target = if op_name == GATE_OP {
-            if let Some(ds) = shielded_datasets.iter().next() {
-                Some(ds.clone())
-            } else if !shielded_non_datasets.is_empty() {
-                None
-            } else if datasets.len() == 1 {
-                datasets.iter().next().cloned()
+            if let Some(explicit) = &seam.gate_target {
+                datasets.contains(explicit).then(|| explicit.clone())
+            } else if shielded_datasets.len() == 1 {
+                shielded_datasets.iter().next().cloned()
             } else {
                 None
             }
@@ -1001,13 +1014,15 @@ fn derive_badges(
             },
             SeamKind::Sql { .. } => {
                 badges.insert(KindBadge::Sql);
-                if let Some(sql) = input.sql_sources.get(step_id) {
-                    if is_join_sql(sql) {
-                        badges.insert(KindBadge::Join);
-                    }
+                let sql = input.sql_sources.get(step_id).map(String::as_str);
+                if let Some(sql) = sql {
                     add_sql_reader_badges(sql, &mut badges);
-                } else if step_stages.get(step_id) == Some(&ResolvedStage::Join)
-                    && !has_tag(seam, "pre-join")
+                }
+                let is_clean_keys = sql.is_some_and(is_clean_keys_sql);
+                if sql.is_some_and(is_join_sql)
+                    || (step_stages.get(step_id) == Some(&ResolvedStage::Join)
+                        && !has_tag(seam, "pre-join")
+                        && !is_clean_keys)
                 {
                     badges.insert(KindBadge::Join);
                 }
@@ -1105,15 +1120,10 @@ pub fn rollup_kinds(
 #[must_use]
 pub fn classify_graph(graph: &AssetGraph, input: &ClassificationInput<'_>) -> GraphClassification {
     let mut produced_by_step: BTreeMap<StepId, BTreeSet<AssetId>> = BTreeMap::new();
-    for (id, node) in &graph.nodes {
+    for id in graph.nodes.keys() {
         if let Some(step) = graph.earliest_producer(id) {
             produced_by_step
                 .entry(step.to_string())
-                .or_default()
-                .insert(id.clone());
-        } else if let Some(step) = &node.step {
-            produced_by_step
-                .entry(step.clone())
                 .or_default()
                 .insert(id.clone());
         }
@@ -1305,6 +1315,7 @@ mod tests {
             stage_authored: false,
             group: None,
             tags: Vec::new(),
+            gate_target: None,
         }
     }
 
@@ -2487,5 +2498,546 @@ steps:
         assert!(class.step_kinds["s_sql"].contains(&KindBadge::Sql));
         assert!(class.step_kinds["s_join"].contains(&KindBadge::Join));
         assert!(class.step_kinds["s_cmd"].contains(&KindBadge::Shell));
+    }
+
+    #[test]
+    fn multiple_dataset_and_file_finetype_gates_attribute_exactly() {
+        let yaml = r"
+name: multi
+engine: duckdb
+steps:
+  - name: build_a
+    sql: models/a.sql
+    produces: [tbl_a]
+  - name: export_a
+    op: parquet_export@1
+    with:
+      input: tbl_a
+      dest: build/a.parquet
+  - name: validate_a
+    op: finetype_validate@1
+    with:
+      parquet: build/a.parquet
+      schema: schema_a.finetype.json
+  - name: build_mid
+    sql: models/mid.sql
+    produces: [tbl_mid]
+  - name: export_mid
+    op: parquet_export@1
+    with:
+      input: tbl_mid
+      dest: build/mid.parquet
+  - name: validate_mid
+    op: finetype_validate@1
+    with:
+      parquet: build/mid.parquet
+      schema: schema_mid.finetype.json
+  - name: build_b
+    sql: models/b.sql
+    depends_on: [build/mid.parquet]
+    produces: [tbl_b]
+  - name: export_b
+    op: parquet_export@1
+    with:
+      input: tbl_b
+      dest: build/b.parquet
+  - name: validate_b
+    op: finetype_validate@1
+    with:
+      parquet: build/b.parquet
+      schema: schema_b.finetype.json
+";
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let mut loaded = BTreeMap::new();
+        loaded.insert(
+            "build_a".to_string(),
+            Ok("CREATE OR REPLACE TABLE tbl_a AS SELECT 1 AS id;".to_string()),
+        );
+        loaded.insert(
+            "build_mid".to_string(),
+            Ok("CREATE OR REPLACE TABLE tbl_mid AS SELECT 1 AS id;".to_string()),
+        );
+        loaded.insert(
+            "build_b".to_string(),
+            Ok("CREATE OR REPLACE TABLE tbl_b AS SELECT 1 AS id;".to_string()),
+        );
+        let m_graph = build_graph(&manifest, &loaded);
+        let ds_a = "file.multi.build/a.parquet".to_string();
+        let ds_b = "file.multi.build/b.parquet".to_string();
+        let mid_file = "file.multi.build/mid.parquet".to_string();
+        assert_eq!(m_graph.nodes[&ds_a].kind, AssetKind::Dataset);
+        assert_eq!(m_graph.nodes[&ds_b].kind, AssetKind::Dataset);
+        assert_eq!(m_graph.nodes[&mid_file].kind, AssetKind::File);
+        assert_eq!(
+            m_graph.seams["validate_a"].gate_target.as_ref(),
+            Some(&ds_a)
+        );
+        assert_eq!(
+            m_graph.seams["validate_b"].gate_target.as_ref(),
+            Some(&ds_b)
+        );
+        assert_eq!(
+            m_graph.seams["validate_mid"].gate_target.as_ref(),
+            Some(&mid_file)
+        );
+
+        let sql_sources = BTreeMap::new();
+        let source_steps = BTreeSet::new();
+        let m_class = classify_graph(&m_graph, &empty_input(&sql_sources, &source_steps));
+        assert_eq!(m_class.drawers.len(), 2);
+        assert_eq!(m_class.drawers[&ds_a].label, "1 publish gate");
+        assert_eq!(m_class.drawers[&ds_a].steps, vec!["validate_a".to_string()]);
+        assert_eq!(m_class.drawers[&ds_b].label, "1 publish gate");
+        assert_eq!(m_class.drawers[&ds_b].steps, vec!["validate_b".to_string()]);
+        assert!(!m_class.step_to_drawer_anchor.contains_key("validate_mid"));
+
+        let contract_json = r#"{
+          "contract_version": "b5/1",
+          "run": { "run_id": "r1", "protocol": { "name": "multi" }, "outcome": "success" },
+          "assets": [
+            { "id": "table:tbl_a", "kind": "table", "name": "tbl_a",
+              "produced_by": "build_a", "consumed_by": ["export_a"] },
+            { "id": "file:build/a.parquet", "kind": "file", "name": "a.parquet",
+              "produced_by": "export_a", "consumed_by": ["validate_a"] },
+            { "id": "table:tbl_mid", "kind": "table", "name": "tbl_mid",
+              "produced_by": "build_mid", "consumed_by": ["export_mid"] },
+            { "id": "file:build/mid.parquet", "kind": "file", "name": "mid.parquet",
+              "produced_by": "export_mid", "consumed_by": ["validate_mid", "build_b"] },
+            { "id": "table:tbl_b", "kind": "table", "name": "tbl_b",
+              "produced_by": "build_b", "consumed_by": ["export_b"] },
+            { "id": "file:build/b.parquet", "kind": "file", "name": "b.parquet",
+              "produced_by": "export_b", "consumed_by": ["validate_b"] }
+          ],
+          "steps": [
+            { "name": "build_a", "kind": "sql", "status": { "state": "success" } },
+            { "name": "export_a", "kind": "op",
+              "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+              "status": { "state": "success" } },
+            { "name": "validate_a", "kind": "op",
+              "op_ref": { "name": "finetype_validate", "version_resolved": "1" },
+              "status": { "state": "success" } },
+            { "name": "build_mid", "kind": "sql", "status": { "state": "success" } },
+            { "name": "export_mid", "kind": "op",
+              "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+              "status": { "state": "success" } },
+            { "name": "validate_mid", "kind": "op",
+              "op_ref": { "name": "finetype_validate", "version_resolved": "1" },
+              "status": { "state": "success" } },
+            { "name": "build_b", "kind": "sql", "status": { "state": "success" } },
+            { "name": "export_b", "kind": "op",
+              "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+              "status": { "state": "success" } },
+            { "name": "validate_b", "kind": "op",
+              "op_ref": { "name": "finetype_validate", "version_resolved": "1" },
+              "status": { "state": "success" } }
+          ]
+        }"#;
+        let view = build_contract_view(&parse_contract(contract_json.as_bytes()).expect("parse"));
+        assert_eq!(
+            view.graph.seams["validate_a"].gate_target.as_ref(),
+            Some(&ds_a)
+        );
+        assert_eq!(
+            view.graph.seams["validate_b"].gate_target.as_ref(),
+            Some(&ds_b)
+        );
+        assert_eq!(
+            view.graph.seams["validate_mid"].gate_target.as_ref(),
+            Some(&mid_file)
+        );
+        let c_class = classify_graph(&view.graph, &empty_input(&sql_sources, &source_steps));
+        assert_eq!(c_class.drawers.len(), 2);
+        assert_eq!(c_class.drawers[&ds_a].steps, vec!["validate_a".to_string()]);
+        assert_eq!(c_class.drawers[&ds_b].steps, vec!["validate_b".to_string()]);
+        assert!(!c_class.step_to_drawer_anchor.contains_key("validate_mid"));
+    }
+
+    #[test]
+    fn source_steps_full_and_load_only_fold_untagged_legacy_chains() {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "file.p.data/countries.csv".to_string(),
+            simple_node(
+                "file.p.data/countries.csv",
+                AssetKind::File,
+                "data/countries.csv",
+                None,
+            ),
+        );
+        nodes.insert(
+            "asset.p.raw_countries".to_string(),
+            simple_node(
+                "asset.p.raw_countries",
+                AssetKind::Table,
+                "raw_countries",
+                Some("load_countries"),
+            ),
+        );
+        nodes.insert(
+            "asset.p.countries".to_string(),
+            simple_node(
+                "asset.p.countries",
+                AssetKind::Table,
+                "countries",
+                Some("silver_countries"),
+            ),
+        );
+        nodes.insert(
+            "asset.p.countries__failed".to_string(),
+            simple_node(
+                "asset.p.countries__failed",
+                AssetKind::Table,
+                "countries__failed",
+                Some("failed_countries"),
+            ),
+        );
+        let mut seams = BTreeMap::new();
+        seams.insert(
+            "load_countries".to_string(),
+            simple_seam(
+                "load_countries",
+                0,
+                SeamKind::Sql {
+                    model: "models/01_load_countries.sql".to_string(),
+                },
+            ),
+        );
+        seams.insert(
+            "silver_countries".to_string(),
+            simple_seam(
+                "silver_countries",
+                1,
+                SeamKind::Sql {
+                    model: "models/02_silver_countries.sql".to_string(),
+                },
+            ),
+        );
+        seams.insert(
+            "failed_countries".to_string(),
+            simple_seam(
+                "failed_countries",
+                2,
+                SeamKind::Sql {
+                    model: "models/03_failed_countries.sql".to_string(),
+                },
+            ),
+        );
+        let graph = AssetGraph {
+            protocol: "p".to_string(),
+            nodes,
+            seams,
+            edges: vec![
+                Edge {
+                    from: "file.p.data/countries.csv".to_string(),
+                    to: "asset.p.raw_countries".to_string(),
+                    via: Some("load_countries".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "asset.p.raw_countries".to_string(),
+                    to: "asset.p.countries".to_string(),
+                    via: Some("silver_countries".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "asset.p.raw_countries".to_string(),
+                    to: "asset.p.countries__failed".to_string(),
+                    via: Some("failed_countries".to_string()),
+                    shield: false,
+                },
+            ],
+            first_producers: BTreeMap::new(),
+        };
+        let sql_sources = BTreeMap::new();
+        let anchor = "asset.p.countries".to_string();
+
+        // Load-only source_steps (like load_step_names) still pairs silver_* and failed_*.
+        let load_only: BTreeSet<StepId> = ["load_countries".to_string()].into_iter().collect();
+        let load_only_class = classify_graph(&graph, &empty_input(&sql_sources, &load_only));
+        assert_eq!(load_only_class.drawers[&anchor].label, "3 ingest steps");
+        assert_eq!(
+            load_only_class.drawers[&anchor].steps,
+            vec![
+                "load_countries".to_string(),
+                "silver_countries".to_string(),
+                "failed_countries".to_string(),
+            ]
+        );
+
+        // Full source_steps set (like folder_made_with_steps) folds all three cleanly.
+        let full_set: BTreeSet<StepId> = [
+            "load_countries".to_string(),
+            "silver_countries".to_string(),
+            "failed_countries".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let full_class = classify_graph(&graph, &empty_input(&sql_sources, &full_set));
+        assert_eq!(full_class.drawers[&anchor].label, "3 ingest steps");
+        assert_eq!(
+            full_class.drawers[&anchor].steps,
+            vec![
+                "load_countries".to_string(),
+                "silver_countries".to_string(),
+                "failed_countries".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn shared_produced_intermediates_stay_visible() {
+        // Ingest chain where raw_countries is also read by an outside step.
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "asset.p.raw_countries".to_string(),
+            simple_node(
+                "asset.p.raw_countries",
+                AssetKind::Table,
+                "raw_countries",
+                Some("load_countries"),
+            ),
+        );
+        nodes.insert(
+            "asset.p.countries".to_string(),
+            simple_node(
+                "asset.p.countries",
+                AssetKind::Table,
+                "countries",
+                Some("silver_countries"),
+            ),
+        );
+        nodes.insert(
+            "asset.p.countries__failed".to_string(),
+            simple_node(
+                "asset.p.countries__failed",
+                AssetKind::Table,
+                "countries__failed",
+                Some("failed_countries"),
+            ),
+        );
+        nodes.insert(
+            "asset.p.raw_audit".to_string(),
+            simple_node(
+                "asset.p.raw_audit",
+                AssetKind::Table,
+                "raw_audit",
+                Some("audit_raw"),
+            ),
+        );
+        let mut seams = BTreeMap::new();
+        for (idx, name) in [
+            "load_countries",
+            "silver_countries",
+            "failed_countries",
+            "audit_raw",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            seams.insert(
+                name.to_string(),
+                simple_seam(
+                    name,
+                    idx,
+                    SeamKind::Sql {
+                        model: format!("models/{name}.sql"),
+                    },
+                ),
+            );
+        }
+        let ingest_graph = AssetGraph {
+            protocol: "p".to_string(),
+            nodes,
+            seams,
+            edges: vec![
+                Edge {
+                    from: "asset.p.raw_countries".to_string(),
+                    to: "asset.p.countries".to_string(),
+                    via: Some("silver_countries".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "asset.p.raw_countries".to_string(),
+                    to: "asset.p.countries__failed".to_string(),
+                    via: Some("failed_countries".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "asset.p.raw_countries".to_string(),
+                    to: "asset.p.raw_audit".to_string(),
+                    via: Some("audit_raw".to_string()),
+                    shield: false,
+                },
+            ],
+            first_producers: BTreeMap::new(),
+        };
+        let empty_sql = BTreeMap::new();
+        let empty_steps = BTreeSet::new();
+        let ingest_class = classify_graph(&ingest_graph, &empty_input(&empty_sql, &empty_steps));
+        let ingest_drawer = &ingest_class.drawers["asset.p.countries"];
+        assert!(
+            !ingest_drawer
+                .hidden_nodes
+                .contains(&"asset.p.raw_countries".to_string()),
+            "raw_countries read outside the drawer must stay visible"
+        );
+        assert!(ingest_drawer
+            .hidden_nodes
+            .contains(&"asset.p.countries__failed".to_string()));
+
+        // Pre-join clean step where orders_clean_keys is also read by an outside step.
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "asset.p.orders".to_string(),
+            simple_node("asset.p.orders", AssetKind::Table, "orders", None),
+        );
+        nodes.insert(
+            "asset.p.orders_clean_keys".to_string(),
+            simple_node(
+                "asset.p.orders_clean_keys",
+                AssetKind::Table,
+                "orders_clean_keys",
+                Some("clean_orders_key"),
+            ),
+        );
+        nodes.insert(
+            "asset.p.orders_joined".to_string(),
+            simple_node(
+                "asset.p.orders_joined",
+                AssetKind::Table,
+                "orders_joined",
+                Some("join_orders"),
+            ),
+        );
+        nodes.insert(
+            "asset.p.key_audit".to_string(),
+            simple_node(
+                "asset.p.key_audit",
+                AssetKind::Table,
+                "key_audit",
+                Some("audit_keys"),
+            ),
+        );
+        let mut seams = BTreeMap::new();
+        for (idx, name) in ["clean_orders_key", "join_orders", "audit_keys"]
+            .into_iter()
+            .enumerate()
+        {
+            seams.insert(
+                name.to_string(),
+                simple_seam(
+                    name,
+                    idx,
+                    SeamKind::Sql {
+                        model: format!("models/{name}.sql"),
+                    },
+                ),
+            );
+        }
+        let mut sql_sources = BTreeMap::new();
+        sql_sources.insert(
+            "clean_orders_key".to_string(),
+            "-- brightfield-clean-keys: {\"source_table\":\"orders\",\"side\":\"left\",\"key_columns\":[\"id\"]}\nCREATE TABLE orders_clean_keys AS SELECT * FROM orders;".to_string(),
+        );
+        sql_sources.insert(
+            "join_orders".to_string(),
+            "-- brightfield-join: {\"left_table\":\"orders\",\"right_table\":\"customers\",\"kind\":\"left\"}\nCREATE TABLE orders_joined AS SELECT * FROM orders_clean_keys;".to_string(),
+        );
+        let pre_join_graph = AssetGraph {
+            protocol: "p".to_string(),
+            nodes,
+            seams,
+            edges: vec![
+                Edge {
+                    from: "asset.p.orders".to_string(),
+                    to: "asset.p.orders_clean_keys".to_string(),
+                    via: Some("clean_orders_key".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "asset.p.orders_clean_keys".to_string(),
+                    to: "asset.p.orders_joined".to_string(),
+                    via: Some("join_orders".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "asset.p.orders_clean_keys".to_string(),
+                    to: "asset.p.key_audit".to_string(),
+                    via: Some("audit_keys".to_string()),
+                    shield: false,
+                },
+            ],
+            first_producers: BTreeMap::new(),
+        };
+        let pre_join_class =
+            classify_graph(&pre_join_graph, &empty_input(&sql_sources, &empty_steps));
+        let pre_join_drawer = &pre_join_class.drawers["asset.p.orders_joined"];
+        assert_eq!(pre_join_drawer.steps, vec!["clean_orders_key".to_string()]);
+        assert!(
+            !pre_join_drawer
+                .hidden_nodes
+                .contains(&"asset.p.orders_clean_keys".to_string()),
+            "orders_clean_keys read outside the drawer must stay visible"
+        );
+    }
+
+    #[test]
+    fn authored_join_sql_gets_join_badge_with_or_without_sql_sources() {
+        let mut seams = BTreeMap::new();
+        let mut tier = simple_seam(
+            "tier",
+            0,
+            SeamKind::Sql {
+                model: "models/tier.sql".to_string(),
+            },
+        );
+        tier.stage = Some("join".to_string());
+        tier.stage_authored = true;
+        seams.insert("tier".to_string(), tier);
+        seams.insert(
+            "clean_keys".to_string(),
+            simple_seam(
+                "clean_keys",
+                1,
+                SeamKind::Sql {
+                    model: "models/clean.sql".to_string(),
+                },
+            ),
+        );
+        let graph = AssetGraph {
+            protocol: "p".to_string(),
+            nodes: BTreeMap::new(),
+            seams,
+            edges: Vec::new(),
+            first_producers: BTreeMap::new(),
+        };
+        let empty_steps = BTreeSet::new();
+
+        // Without SQL loaded, authored stage: join still derives KindBadge::Join.
+        let without_sql = classify_graph(&graph, &empty_input(&BTreeMap::new(), &empty_steps));
+        assert!(without_sql.step_kinds["tier"].contains(&KindBadge::Join));
+        assert!(without_sql.step_kinds["tier"].contains(&KindBadge::Sql));
+
+        // With SQL loaded (no -- brightfield-join: header), tier still gets KindBadge::Join,
+        // while -- brightfield-clean-keys: stays KindBadge::Sql only.
+        let mut sql_sources = BTreeMap::new();
+        sql_sources.insert(
+            "tier".to_string(),
+            "CREATE OR REPLACE TABLE crosswalk_edges AS SELECT 1;".to_string(),
+        );
+        sql_sources.insert(
+            "clean_keys".to_string(),
+            "-- brightfield-clean-keys: {\"source_table\":\"a\",\"side\":\"left\",\"key_columns\":[\"k\"]}\nCREATE TABLE c AS SELECT 1;".to_string(),
+        );
+        let with_sql = classify_graph(&graph, &empty_input(&sql_sources, &empty_steps));
+        assert!(with_sql.step_kinds["tier"].contains(&KindBadge::Join));
+        assert!(with_sql.step_kinds["tier"].contains(&KindBadge::Sql));
+        assert!(!with_sql.step_kinds["clean_keys"].contains(&KindBadge::Join));
+        assert!(with_sql.step_kinds["clean_keys"].contains(&KindBadge::Sql));
+
+        // edgar_gleif's authored `stage: join` tier step gets KindBadge::Join with SQL loaded.
+        let (edgar_graph, edgar_sql) = load_start_graph("examples/protocol/edgar_gleif");
+        let edgar_class = classify_graph(&edgar_graph, &empty_input(&edgar_sql, &empty_steps));
+        assert!(edgar_class.step_kinds["tier"].contains(&KindBadge::Join));
     }
 }

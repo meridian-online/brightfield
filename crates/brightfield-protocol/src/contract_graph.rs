@@ -544,6 +544,7 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 stage_authored: narrative.is_some_and(|n| n.stage_authored),
                 group: narrative.and_then(|n| n.group.clone()),
                 tags: narrative.map(|n| n.tags.clone()).unwrap_or_default(),
+                gate_target: None,
             },
         );
     }
@@ -607,7 +608,8 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         }
     }
 
-    // Gates: shield every edge into a guarded (gate-consumed) asset.
+    // Gates: shield every edge into a guarded (gate-consumed) asset and record
+    // the resolved target id on the gate seam.
     for step in &contract.steps {
         if !seams[&step.name].gate {
             continue;
@@ -618,6 +620,9 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
             .filter(|a| a.consumed_by.contains(&step.name))
             .map(|a| id_of[a.id.as_str()].clone())
             .collect();
+        if let Some(seam) = seams.get_mut(&step.name) {
+            seam.gate_target = guarded.iter().next().cloned();
+        }
         for edge in &mut edges {
             if guarded.contains(&edge.to) {
                 edge.shield = true;
