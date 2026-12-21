@@ -385,8 +385,8 @@ fn a_reload_under_a_runs_lock_keeps_the_tiles_and_tries_again() {
 }
 
 /// **A stale gallery reload that meets a database lock clears `stale` and
-/// honours `locked_retry_every`** instead of starting back-to-back reloads on
-/// every frame while another process holds the database.
+/// honours `locked_retry_every`** instead of starting back-to-back reloads
+/// while another process holds the database.
 #[test]
 fn a_stale_reload_under_a_runs_lock_respects_locked_retry_every() {
     use brightfield_shell::panel_tiles::{PanelTiles, RUN_CHECK_EVERY};

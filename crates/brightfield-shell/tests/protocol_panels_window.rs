@@ -2040,9 +2040,9 @@ fn switching_to_graph_while_panel_tile_opens_drops_the_pending_open() {
         "clicking the graph chip again must return to the panel gallery"
     );
     let first_run = win.panels().run_id.clone();
-    // Run the Protocol outside the window without editing any panel file so
-    // only the run-records folder changes (`reload_due` updates `self.mark`
-    // before starting the reload).
+    // Run the Protocol outside the window without editing a panel file so the
+    // run-records folder moves (`reload_due` updates `self.mark` before
+    // starting the reload).
     run_protocol(&dir);
     let start_deadline = Instant::now() + Duration::from_secs(30);
     while !win.app.panel_tiles_reloading() {
