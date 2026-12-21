@@ -321,6 +321,15 @@ pub struct Seam {
     /// draws it when the step is picked. `None` for a step whose description
     /// is absent or blank, and for a family tile, which stands for several.
     pub description: Option<String>,
+    /// Analytical stage for the step (canonical stages lower-cased, custom names
+    /// kept as written), or the operator's default stage when unset.
+    pub stage: Option<String>,
+    /// `true` when `stage` was explicitly authored rather than defaulted from the operator.
+    pub stage_authored: bool,
+    /// Optional group name bundling related steps inside a stage.
+    pub group: Option<String>,
+    /// Deduplicated short tags attached to the step.
+    pub tags: Vec<String>,
 }
 
 /// A lineage edge between two assets.
@@ -742,6 +751,27 @@ pub fn operator_step_assets(
     })
 }
 
+fn resolve_step_stage(step: &Step) -> (Option<String>, bool) {
+    if let Some(raw) = step.stage.as_deref() {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let canonical = ["acquire", "shape", "join", "model", "publish"]
+                .into_iter()
+                .find(|c| c.eq_ignore_ascii_case(trimmed));
+            return (
+                Some(canonical.map_or_else(|| trimmed.to_string(), str::to_string)),
+                true,
+            );
+        }
+    }
+    let default = step
+        .op
+        .as_deref()
+        .and_then(arc::spec::default_stage_for_operator)
+        .map(str::to_string);
+    (default, false)
+}
+
 fn decode_step(
     step: &Step,
     index: usize,
@@ -794,6 +824,7 @@ fn decode_step(
         }
     }
 
+    let (stage, stage_authored) = resolve_step_stage(step);
     StepIr {
         name: step.name.clone(),
         index,
@@ -824,6 +855,10 @@ fn decode_step(
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
                 .map(str::to_string),
+            stage,
+            stage_authored,
+            group: step.group.clone(),
+            tags: step.tags.clone(),
         },
     }
 }
@@ -1058,6 +1093,17 @@ fn decode_step_from_reading(
         depends.clone_from(&step.depends_on);
     }
 
+    let (stage, stage_authored, group, tags) = if let Some(sr) = step_reading {
+        (
+            sr.stage.clone(),
+            sr.stage_authored,
+            sr.group.clone(),
+            sr.tags.clone(),
+        )
+    } else {
+        let (stage, stage_authored) = resolve_step_stage(step);
+        (stage, stage_authored, step.group.clone(), step.tags.clone())
+    };
     StepIr {
         name: step.name.clone(),
         index,
@@ -1088,6 +1134,10 @@ fn decode_step_from_reading(
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
                 .map(str::to_string),
+            stage,
+            stage_authored,
+            group,
+            tags,
         },
     }
 }
@@ -2875,6 +2925,10 @@ steps:
             depends_on: arc::spec::Declared::Absent,
             produces: arc::spec::Declared::Absent,
             connection: None,
+            stage: None,
+            stage_authored: false,
+            group: None,
+            tags: Vec::new(),
         }
     }
 
@@ -3806,5 +3860,97 @@ steps:
                 && e.to == "file.fetched.build/items.jsonl"
                 && e.via.as_deref() == Some("fetch_api")
         }));
+    }
+
+    #[test]
+    fn seam_carries_authored_stage_group_and_tags_from_reading() {
+        let yaml = r#"
+name: staged
+steps:
+  - name: fetch_raw
+    op: http_fetch@1
+    with:
+      url: https://example.org/raw.csv
+      out: build/raw.csv
+  - name: prep_join
+    sql: models/prep_join.sql
+    stage: join
+    group: sec_entities
+    tags: [plumbing, pre-join]
+  - name: audit_step
+    sql: models/audit.sql
+    stage: Audit
+"#;
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut fetch_reading = reading_step(
+            "fetch_raw",
+            arc::spec::StepKind::Op,
+            Vec::new(),
+            &[],
+            &["build/raw.csv"],
+            &[],
+        );
+        fetch_reading.stage = Some("acquire".to_string());
+        let mut prep_reading = reading_step(
+            "prep_join",
+            arc::spec::StepKind::Sql,
+            Vec::new(),
+            &[],
+            &["prep_join"],
+            &[],
+        );
+        prep_reading.stage = Some("join".to_string());
+        prep_reading.stage_authored = true;
+        prep_reading.group = Some("sec_entities".to_string());
+        prep_reading.tags = vec!["plumbing".to_string(), "pre-join".to_string()];
+        let mut audit_reading = reading_step(
+            "audit_step",
+            arc::spec::StepKind::Sql,
+            Vec::new(),
+            &[],
+            &["audit_step"],
+            &[],
+        );
+        audit_reading.stage = Some("Audit".to_string());
+        audit_reading.stage_authored = true;
+        let reading = arc::spec::ProtocolReading {
+            name: "staged".to_string(),
+            steps: vec![fetch_reading, prep_reading, audit_reading],
+            assets: vec![
+                reading_asset("build/raw.csv", "file", &["fetch_raw"], &[]),
+                reading_asset("prep_join", "table", &["prep_join"], &[]),
+                reading_asset("audit_step", "table", &["audit_step"], &[]),
+            ],
+            warnings: Vec::new(),
+            connections: Vec::new(),
+        };
+
+        for (label, g) in [
+            ("build_graph", build_graph(&manifest, &BTreeMap::new())),
+            (
+                "build_graph_from_reading",
+                build_graph_from_reading(&manifest, &reading),
+            ),
+        ] {
+            let fetch = &g.seams["fetch_raw"];
+            assert_eq!(fetch.stage.as_deref(), Some("acquire"), "{label}");
+            assert!(!fetch.stage_authored, "{label}");
+            assert_eq!(fetch.group, None, "{label}");
+            assert!(fetch.tags.is_empty(), "{label}");
+
+            let prep = &g.seams["prep_join"];
+            assert_eq!(prep.stage.as_deref(), Some("join"), "{label}");
+            assert!(prep.stage_authored, "{label}");
+            assert_eq!(prep.group.as_deref(), Some("sec_entities"), "{label}");
+            assert_eq!(
+                prep.tags,
+                vec!["plumbing".to_string(), "pre-join".to_string()],
+                "{label}"
+            );
+
+            let audit = &g.seams["audit_step"];
+            assert_eq!(audit.stage.as_deref(), Some("Audit"), "{label}");
+            assert!(audit.stage_authored, "{label}");
+        }
     }
 }

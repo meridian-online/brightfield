@@ -128,6 +128,14 @@ pub struct StepView {
     /// What the step measured: a measure step's columns, and the built-in
     /// `table:<t>.row_count` and `table:<t>.bytes` of each table it made.
     pub measure: Option<MeasureSection>,
+    /// Analytical stage for the step from `narrative.stage`, when present.
+    pub stage: Option<String>,
+    /// Whether `stage` was explicitly authored rather than defaulted from the operator.
+    pub stage_authored: bool,
+    /// Optional group name bundling related steps inside a stage.
+    pub group: Option<String>,
+    /// Short labels attached to the step.
+    pub tags: Vec<String>,
 }
 
 /// A recorded number of seconds as whole milliseconds: `None` for a missing,
@@ -519,6 +527,7 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
     // Seams — one per step, in contract order (collapse needs the order).
     let mut seams: BTreeMap<StepId, Seam> = BTreeMap::new();
     for (index, step) in contract.steps.iter().enumerate() {
+        let narrative = step.narrative.as_ref();
         seams.insert(
             step.name.clone(),
             Seam {
@@ -526,13 +535,15 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 index,
                 kind: seam_kind(step),
                 gate: step.op_name() == Some(GATE_OP),
-                description: step
-                    .narrative
-                    .as_ref()
+                description: narrative
                     .and_then(|n| n.doc.as_deref())
                     .map(str::trim)
                     .filter(|d| !d.is_empty())
                     .map(str::to_string),
+                stage: narrative.and_then(|n| n.stage.clone()),
+                stage_authored: narrative.is_some_and(|n| n.stage_authored),
+                group: narrative.and_then(|n| n.group.clone()),
+                tags: narrative.map(|n| n.tags.clone()).unwrap_or_default(),
             },
         );
     }
@@ -708,6 +719,14 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                         .collect(),
                     check: step.check.clone(),
                     measure: step.measure.clone(),
+                    stage: step.narrative.as_ref().and_then(|n| n.stage.clone()),
+                    stage_authored: step.narrative.as_ref().is_some_and(|n| n.stage_authored),
+                    group: step.narrative.as_ref().and_then(|n| n.group.clone()),
+                    tags: step
+                        .narrative
+                        .as_ref()
+                        .map(|n| n.tags.clone())
+                        .unwrap_or_default(),
                 },
             )
         })
@@ -920,6 +939,9 @@ mod tests {
             Some(crate::contract::Narrative {
                 label: None,
                 stage: None,
+                stage_authored: false,
+                group: None,
+                tags: Vec::new(),
                 doc: Some(text.to_string()),
             })
         };
@@ -1045,5 +1067,69 @@ mod tests {
             "a record from before start_sec"
         );
         assert_eq!(view.steps["older"].duration_ms, Some(1000));
+    }
+
+    #[test]
+    fn contract_view_propagates_narrative_stage_group_and_tags() {
+        let json = r#"{ "contract_version": "b5/1",
+            "run": { "run_id": "r1", "protocol": { "name": "staged" }, "outcome": "success" },
+            "assets": [],
+            "steps": [
+              { "name": "prep_join", "kind": "sql", "status": { "state": "success" },
+                "narrative": {
+                  "label": "Prep",
+                  "stage": "join",
+                  "stage_authored": true,
+                  "group": "sec_entities",
+                  "tags": ["plumbing", "pre-join"],
+                  "doc": "Combines keys"
+                } },
+              { "name": "fetch_raw", "kind": "op", "status": { "state": "success" },
+                "narrative": {
+                  "label": "Fetch",
+                  "stage": "acquire"
+                } },
+              { "name": "plain", "kind": "sql", "status": { "state": "success" } }
+            ] }"#;
+        let view = build_contract_view(&parse_contract(json.as_bytes()).expect("parses"));
+
+        let prep_seam = &view.graph.seams["prep_join"];
+        let prep_step = &view.steps["prep_join"];
+        assert_eq!(prep_seam.stage.as_deref(), Some("join"));
+        assert!(prep_seam.stage_authored);
+        assert_eq!(prep_seam.group.as_deref(), Some("sec_entities"));
+        assert_eq!(
+            prep_seam.tags,
+            vec!["plumbing".to_string(), "pre-join".to_string()]
+        );
+        assert_eq!(prep_step.stage.as_deref(), Some("join"));
+        assert!(prep_step.stage_authored);
+        assert_eq!(prep_step.group.as_deref(), Some("sec_entities"));
+        assert_eq!(
+            prep_step.tags,
+            vec!["plumbing".to_string(), "pre-join".to_string()]
+        );
+
+        let fetch_seam = &view.graph.seams["fetch_raw"];
+        let fetch_step = &view.steps["fetch_raw"];
+        assert_eq!(fetch_seam.stage.as_deref(), Some("acquire"));
+        assert!(!fetch_seam.stage_authored);
+        assert_eq!(fetch_seam.group, None);
+        assert!(fetch_seam.tags.is_empty());
+        assert_eq!(fetch_step.stage.as_deref(), Some("acquire"));
+        assert!(!fetch_step.stage_authored);
+        assert_eq!(fetch_step.group, None);
+        assert!(fetch_step.tags.is_empty());
+
+        let plain_seam = &view.graph.seams["plain"];
+        let plain_step = &view.steps["plain"];
+        assert_eq!(plain_seam.stage, None);
+        assert!(!plain_seam.stage_authored);
+        assert_eq!(plain_seam.group, None);
+        assert!(plain_seam.tags.is_empty());
+        assert_eq!(plain_step.stage, None);
+        assert!(!plain_step.stage_authored);
+        assert_eq!(plain_step.group, None);
+        assert!(plain_step.tags.is_empty());
     }
 }

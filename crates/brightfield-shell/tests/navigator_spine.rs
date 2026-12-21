@@ -737,6 +737,10 @@ fn housing_with_a_timed_load(status: SeamStatus) -> Boot {
             reads: std::collections::BTreeSet::new(),
             check: None,
             measure: None,
+            stage: None,
+            stage_authored: false,
+            group: None,
+            tags: Vec::new(),
         },
     );
     boot

@@ -389,6 +389,32 @@ fn inline_key_cleaning_normalises_maps_excludes_null_safely_and_strips_helper_co
             "expected recorded step {expected} in manifest: {step_names:?}"
         );
     }
+    for clean_name in ["world_cities_clean_keys", "countries_clean_keys"] {
+        let step = manifest
+            .steps
+            .iter()
+            .find(|s| s.name == clean_name)
+            .expect("clean step present");
+        assert_eq!(step.stage.as_deref(), Some("join"), "{clean_name}");
+        assert_eq!(
+            step.group.as_deref(),
+            Some("join/world_cities_joined_countries"),
+            "{clean_name}"
+        );
+        assert_eq!(
+            step.tags,
+            vec!["plumbing".to_string(), "pre-join".to_string()],
+            "{clean_name}"
+        );
+    }
+    let join_step = manifest
+        .steps
+        .iter()
+        .find(|s| s.name == "world_cities_joined_countries")
+        .expect("join step present");
+    assert_eq!(join_step.stage.as_deref(), Some("join"));
+    assert_eq!(join_step.group, None);
+    assert!(join_step.tags.is_empty());
 
     // 5. Inspect DuckDB output:
     //    - ZERO `__join_key_*` columns
@@ -565,11 +591,11 @@ fn single_file_protocol_reopen_restores_join_profile_and_key_cleaning() {
         !app.front_door_is_live() && app.model_pane().is_none()
     });
     assert!(loaded, "reopened single-file Protocol loaded");
-    // Click the `grid` view row under `world_cities_joined_countries` on the Spine.
+    // Click the `world_cities_joined_countries` asset row on the Spine to open its Grid.
     let rows = reopened.app.spine_rows().to_vec();
-    let at = rows
+    let asset_row = rows
         .iter()
-        .position(|r| {
+        .find(|r| {
             r.role == brightfield_shell::protocol::SpineRole::Asset
                 && r.label == "world_cities_joined_countries"
         })
@@ -580,11 +606,7 @@ fn single_file_protocol_reopen_restores_join_profile_and_key_cleaning() {
                 reopened.app.canvas_holds(),
             )
         });
-    let grid_row = rows
-        .get(at + 1)
-        .filter(|r| r.role == brightfield_shell::protocol::SpineRole::View && r.label == "grid")
-        .expect("expected `grid` view row under world_cities_joined_countries");
-    reopened.click(grid_row.rect.center());
+    reopened.click(asset_row.rect.center());
     reopened.frame(Vec::new());
 
     // Clean 100%-matched join starts collapsed on its 1-line strip; expand it

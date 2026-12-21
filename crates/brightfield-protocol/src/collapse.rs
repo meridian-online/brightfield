@@ -240,6 +240,10 @@ pub fn collapse_families_except(graph: &AssetGraph, open: &BTreeSet<String>) -> 
                 kind: SeamKind::Opaque,
                 gate: false,
                 description: None,
+                stage: None,
+                stage_authored: false,
+                group: None,
+                tags: Vec::new(),
             },
         );
     }
