@@ -177,10 +177,10 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("encrypt_column", None),
 ];
 
-/// Operators that arc keeps in its catalog in every build for manifest parsing and graph reading,
-/// but whose runtime transport feature Brightfield does not build with. Every edition refuses to
-/// run them as [`Reason::UnknownOperator`] so the Protocol opens restricted while its graph edges
-/// still read natively through arc.
+/// Operators that arc keeps in its catalog for manifest parsing and graph reading, but whose
+/// runtime transport feature Brightfield does not build with. Both editions refuse to run them
+/// as [`Reason::UnknownOperator`] (`operator_step_checks_edition_and_unknown_operators`) so the
+/// Protocol opens restricted while its graph edges still read natively through arc.
 const UNRUNNABLE_OPERATORS: &[&str] = &["opendal_fetch"];
 
 /// The operator keys that name a DuckDB extension file the step loads.
