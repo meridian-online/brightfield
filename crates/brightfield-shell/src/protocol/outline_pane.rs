@@ -1043,7 +1043,9 @@ pub const GRAPH_CHIP_HINT: &str =
 /// - The join curves stay Brightfield's, in `gutter` of room left of the row.
 ///
 /// `timed` says whether any step of the spine has a timing: a spine with none
-/// draws no timeline column on any row, so the names take its room.
+/// draws no timeline column on any row, and table or file rows never reserve
+/// an empty timeline column since they carry no bar or duration, so their
+/// names keep the row's width after a run.
 fn spine_row(
     ui: &mut egui::Ui,
     row: &SpineRow,
@@ -1094,7 +1096,7 @@ fn spine_row(
         .cursor(row.selected)
         .inert(!senses_click)
         .struck(row.struck)
-        .timeline_column(timed);
+        .timeline_column(timed && entry == StepEntry::Step);
         if let Some(output) = output {
             config = config.output(output);
         }

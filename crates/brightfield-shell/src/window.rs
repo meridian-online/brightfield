@@ -1164,6 +1164,18 @@ pub struct MeridianApp {
     /// Where the last frame drew a row dropped from a collapsed ribbon, over
     /// the top of the canvas.
     ribbon_dropdown_rect: Option<egui::Rect>,
+    /// The ribbon tab whose `More (N)` overflow menu is currently open, or
+    /// `None` while closed. Switching tabs, collapsing/closing the ribbon, or
+    /// swapping documents clears it automatically.
+    ribbon_overflow_tab: Option<crate::ribbon::RibbonPick>,
+    /// Where the last frame drew the ribbon's `More (N)` overflow button, if
+    /// the selected tab overflowed the band width.
+    ribbon_overflow_rect: Option<egui::Rect>,
+    /// Where the last frame drew the open ribbon overflow menu popover, if any.
+    ribbon_overflow_menu_rect: Option<egui::Rect>,
+    /// How many commands `meridian_egui::ribbon_row` drew without labels on the
+    /// last frame (expected `0` once overflow moves excess commands to `More`).
+    ribbon_icon_only_count: usize,
     /// What the tabs said and how wide they drew, on the frame that last drew them: the
     /// title band lays out the rest of its controls against that width.
     ribbon_tabs_width: Option<(String, f32)>,
@@ -1983,6 +1995,10 @@ impl MeridianApp {
             ribbon_tab_rects: Vec::new(),
             ribbon_command_rects: Vec::new(),
             ribbon_dropdown_rect: None,
+            ribbon_overflow_tab: None,
+            ribbon_overflow_rect: None,
+            ribbon_overflow_menu_rect: None,
+            ribbon_icon_only_count: 0,
             ribbon_tabs_width: None,
             key_tips: false,
             ribbon_reason_rect: None,
@@ -2339,6 +2355,7 @@ impl MeridianApp {
 
     fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
         self.step_sql_read = None;
+        self.ribbon_overflow_tab = None;
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
         // rather than at each opener, because a latch cleared at a list of call
@@ -3762,7 +3779,7 @@ use rails::{
     RailBeforeAsk,
 };
 use recents::{now_secs, remembered_id};
-use ribbon::{ribbon_row_ui, RibbonRowDrawn};
+use ribbon::{ribbon_overflow_menu_ui, ribbon_row_ui, RibbonRowDrawn};
 pub use run::edit_waits_for_run;
 pub(crate) use run::error_words;
 use run::{classify_protocol_run_outcome, fetch_urls_in, PendingRun};
