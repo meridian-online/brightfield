@@ -50,6 +50,7 @@ pub mod report_file;
 pub mod sheet;
 pub mod silver;
 pub mod sql_assets;
+pub mod stage;
 pub mod stream;
 
 use std::fs;
@@ -86,6 +87,10 @@ pub use panel::{
     OutlineRow, StepFacts,
 };
 pub use sheet::{StepRow, StepsSheet, UP_TO_DATE};
+pub use stage::{
+    classify_graph, rollup_kinds, ClassificationInput, GraphClassification, KindBadge,
+    PlumbingDrawer, PlumbingKind, ResolvedStage,
+};
 pub use stream::{fold_stream, StreamReader, StreamState};
 
 /// Build a [`ContractView`] from raw Protocol+Run contract bytes — the default
