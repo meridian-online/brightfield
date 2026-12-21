@@ -1116,4 +1116,77 @@ fn focus_jump_is_unavailable_and_slash_is_ignored_on_step_and_report_canvases() 
         !report_win.app.protocol_model().filter_search_focused,
         "/ must not focus hidden filter search on Report pane"
     );
+
+    // 3. Steps sheet open while `canvas_holds()` is still `CanvasHolds::Graph`:
+    //    `graph_filter_header_visible()` is false, so `focus-jump` is unavailable
+    //    and pressing `/` leaves `filter_search_focused == false`.
+    let mut sheet_win = Live::crosswalk();
+    sheet_win.app.protocol_model_mut().filter_search_focused = true;
+    sheet_win.app.protocol_model_mut().set_show_sheet(true);
+    sheet_win.settle();
+    assert_eq!(
+        sheet_win.app.canvas_holds(),
+        &CanvasHolds::Graph,
+        "Steps sheet keeps canvas_holds == CanvasHolds::Graph"
+    );
+    assert!(sheet_win.app.protocol_model().show_sheet());
+    assert!(
+        sheet_win.app.graph_filter_bar().is_none(),
+        "Graph filter header must not render while Steps sheet is open"
+    );
+    assert!(
+        matches!(
+            sheet_win.app.availability_of("focus-jump"),
+            Some(brightfield_keys::Availability::Missing(_))
+        ),
+        "focus-jump must be unavailable while Steps sheet is open: {:?}",
+        sheet_win.app.availability_of("focus-jump")
+    );
+    assert!(
+        !sheet_win.app.protocol_model().filter_search_focused,
+        "Steps sheet frame must clear filter_search_focused while canvas_holds == Graph"
+    );
+    sheet_win.run(vec![
+        vec![
+            key_down(egui::Key::Slash),
+            egui::Event::Text("/".to_owned()),
+        ],
+        Vec::new(),
+    ]);
+    assert!(
+        !sheet_win.app.protocol_model().filter_search_focused,
+        "/ must not focus hidden filter search while Steps sheet is open"
+    );
+
+    // 4. Empty Protocol (`empty_protocol().is_some()`): filter header hidden,
+    //    `focus-jump` unavailable, and `/` ignored.
+    let empty_dir = tempfile::tempdir().expect("temp empty protocol parent");
+    let mut empty_win = Live::open(Boot::empty());
+    let ctx = empty_win.ctx.clone();
+    empty_win.app.make_new_protocol_in(&ctx, empty_dir.path());
+    empty_win.settle();
+    assert!(empty_win.app.empty_protocol().is_some());
+    assert!(
+        empty_win.app.graph_filter_bar().is_none(),
+        "Graph filter header must not render on an empty Protocol"
+    );
+    assert!(
+        matches!(
+            empty_win.app.availability_of("focus-jump"),
+            Some(brightfield_keys::Availability::Missing(_))
+        ),
+        "focus-jump must be unavailable on an empty Protocol: {:?}",
+        empty_win.app.availability_of("focus-jump")
+    );
+    empty_win.run(vec![
+        vec![
+            key_down(egui::Key::Slash),
+            egui::Event::Text("/".to_owned()),
+        ],
+        Vec::new(),
+    ]);
+    assert!(
+        !empty_win.app.protocol_model().filter_search_focused,
+        "/ must not focus hidden filter search on an empty Protocol"
+    );
 }

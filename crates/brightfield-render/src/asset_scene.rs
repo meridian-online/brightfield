@@ -3347,30 +3347,43 @@ steps:
             false,
         );
 
+        // Verify the drawer anchor's own rect gains the `"1 match"` pill glyph run.
+        let anchor_rect = &layout.positions["asset.demo.orders"];
+        let runs_in =
+            |scene: &Scene, bounds: &brightfield_protocol::layout::Rect| -> Vec<(f64, f64)> {
+                scene
+                    .encoding()
+                    .resources
+                    .glyph_runs
+                    .iter()
+                    .map(|run| {
+                        let t = run.transform.translation;
+                        (f64::from(t[0]), f64::from(t[1]))
+                    })
+                    .filter(|(x, y)| {
+                        *x >= bounds.x
+                            && *x <= bounds.x + bounds.width
+                            && *y >= bounds.y
+                            && *y <= bounds.y + bounds.height
+                    })
+                    .collect()
+            };
+        let base_anchor_runs = runs_in(&base, anchor_rect);
+        let pill_anchor_runs = runs_in(&with_pills, anchor_rect);
+        assert_eq!(
+            pill_anchor_runs.len(),
+            base_anchor_runs.len() + 1,
+            "filtered drawer anchor must add its hidden_matches pill run: {} vs {}",
+            pill_anchor_runs.len(),
+            base_anchor_runs.len()
+        );
+
         // Read rendered glyph-run baselines directly off the Vello scene to
         // verify the Family tile's eyebrow (`×4` + `3 matches` pill) and label
         // sit on distinct non-overlapping vertical bands with horizontal separation.
         let fam_rect = &layout.positions["family.demo.fetch_ncen"];
-        let fam_runs = |scene: &Scene| -> Vec<(f64, f64)> {
-            scene
-                .encoding()
-                .resources
-                .glyph_runs
-                .iter()
-                .map(|run| {
-                    let t = run.transform.translation;
-                    (f64::from(t[0]), f64::from(t[1]))
-                })
-                .filter(|(x, y)| {
-                    *x >= fam_rect.x
-                        && *x <= fam_rect.x + fam_rect.width
-                        && *y >= fam_rect.y
-                        && *y <= fam_rect.y + fam_rect.height
-                })
-                .collect()
-        };
-        let base_fam_runs = fam_runs(&base);
-        let pill_fam_runs = fam_runs(&with_pills);
+        let base_fam_runs = runs_in(&base, fam_rect);
+        let pill_fam_runs = runs_in(&with_pills, fam_rect);
         assert_eq!(
             base_fam_runs.len(),
             2,
