@@ -50,10 +50,10 @@ Every event carries top-level `event`, `uuid` (UUID v7), `distinct_id` (the rand
 | `arch` | Target CPU architecture (for example `"aarch64"` or `"x86_64"`). |
 | `region` | Two-letter ISO region code from macOS locale settings (`NSLocale.currentLocale`, with `LC_ALL`/`LC_CTYPE`/`LANG` fallback), omitted if unavailable. Never derived from IP address. |
 | `$geoip_disable` | Always `true`. |
-| `$os` | Operating system name set by the PostHog SDK (for example `"Mac OS"`). |
-| `$os_version` | Major OS version only (trimmed in `before_send`, for example `"15"`). |
-| `$lib` | PostHog SDK name (`"posthog-rs"`). |
-| `$lib_version` | PostHog SDK version string (split major/minor/patch helper keys are stripped in `before_send`). |
+| `$os` | Operating system name (for example `"Mac OS"`). |
+| `$os_version` | Major OS version only (for example `"15"`, read from `NSProcessInfo` on macOS). |
+| `$lib` | Telemetry sender name (`"brightfield"`). |
+| `$lib_version` | Brightfield crate version string (for example `"0.1.10"`). |
 
 ## Shipped events
 
@@ -100,9 +100,9 @@ Independently of telemetry consent, Brightfield sets the HTTP User-Agent `bright
 | Consent state and crash sentinels | `crates/brightfield-shell/src/telemetry/state.rs` | `preferences.json` persistence (`telemetry_consent`, `telemetry_install_id`), managed-preference resolution, and lock-backed per-window crash sentinels. |
 | Transparency log | `crates/brightfield-shell/src/telemetry/log.rs` | `# sent or waiting to send` append-only JSONL log with 1 MiB compaction and opt-out marker. |
 | Offline disk queue | `crates/brightfield-shell/src/telemetry/queue.rs` | Atomic UUID v7 FIFO queue in `<config_dir>/telemetry/queue/` with 500-event cap and cross-process drain lock. |
-| Background PostHog sender | `crates/brightfield-shell/src/telemetry/sender.rs` | Runs `posthog` 1.9.1 (`default-features = false, features = ["tls"]`) `capture_batch_immediate` on a background thread, trimming `$os_version` to major version and stripping split SDK version properties in `before_send`. |
+| Background PostHog sender | `crates/brightfield-shell/src/telemetry/sender.rs` | Posts PostHog Capture V1 batches (`/i/v1/analytics/events`) from `telemetry/queue/` on a background thread over `ureq` using Brightfield's User-Agent, with exponential backoff on transient failures and terminal drops on 4xx rejections. |
 | Telemetry controller | `crates/brightfield-shell/src/telemetry/mod.rs` | Public API used by the window (`window.rs` and the modules under `window/`) and `main.rs`, caching consent state and log presence off the UI hot path, burst-capping `command_refused`, and stopping the sender non-blockingly on opt-out and exit. |
-| macOS defaults and locale | `crates/brightfield-shell/src/mac_prefs.rs` | Safe `objc2-foundation` reads of forced `DisableTelemetry` and `NSLocale` region code. |
+| macOS defaults, locale, and OS version | `crates/brightfield-shell/src/mac_prefs.rs` | Safe `objc2-foundation` reads of forced `DisableTelemetry`, `NSLocale` region code, and `NSProcessInfo` major OS version. |
 | Front-door card and Preferences | `crates/brightfield-shell/src/telemetry/ui.rs`, `crates/brightfield-shell/src/preferences.rs` | Non-blocking front-door opt-in card and Preferences **Usage** section. |
 | User-Agent | `crates/brightfield-shell/src/user_agent.rs`, `crates/brightfield-engine/src/lib.rs` | Builds `brightfield/<version> (<os>-<arch>)` and passes it to `ureq` agents and DuckDB `custom_user_agent` config. |
 
@@ -114,6 +114,6 @@ Independently of telemetry consent, Brightfield sets the HTTP User-Agent `bright
 
 ## Reversible implementation defaults
 
-- `posthog` 1.9.1's `stateful` disk-store module is crate-private (`pub(crate)`), so Brightfield pairs `posthog::Client::capture_batch_immediate` with its own atomic disk queue under `telemetry/queue/`. When `posthog` exposes a public stateful client API, only `telemetry/sender.rs` and `telemetry/queue.rs` need to change. Verified from `posthog` 1.9.1 source that the crate keeps no persistent identifier of its own.
+- `telemetry/sender.rs` posts PostHog Capture V1 batches (`/i/v1/analytics/events`) directly over `ureq` (the same blocking HTTP/TLS stack used by remote fetches, Protocol archive downloads, and `arc`), paired with Brightfield's atomic disk queue under `telemetry/queue/`. Keeping delivery on `ureq` avoids shipping a second HTTP/TLS stack (`reqwest`, `hyper`, `rustls-platform-verifier`, `aws-lc-rs`) solely for telemetry while preserving the Capture V1 wire contract and per-event retry semantics.
 - The front-door opt-in card sits beside the Welcome and Start controls on wide windows (and beneath Start on narrow windows), above Datasets and Protocols, so first-launch explorers see it without scrolling while keeping **Open…** primary and keeping the Protocols section visible.
 - The macOS managed preference key is `DisableTelemetry`, the transparency log cap is 1 MiB, the offline queue cap is 500 events, the `command_refused` burst cap is 1 second per `(command_id, context)`, and file size bands split at 1 MiB, 10 MiB, 100 MiB, and 1 GiB.
