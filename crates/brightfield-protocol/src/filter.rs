@@ -141,12 +141,34 @@ fn step_has_warning(step: &str, signals: &FilterSignals<'_>) -> bool {
     signals.statuses.get(step) == Some(&SeamStatus::Failed) || signals.warning_steps.contains(step)
 }
 
-fn matches_query(graph_full: &AssetGraph, node_id: &AssetId, query: &str) -> bool {
-    let Some(node) = graph_full.nodes.get(node_id) else {
+fn matches_query(
+    eval_graph: &AssetGraph,
+    folded: &FoldedGraph,
+    node_id: &AssetId,
+    query: &str,
+) -> bool {
+    let Some(node) = eval_graph.nodes.get(node_id) else {
         return false;
     };
-    if node.label.to_ascii_lowercase().contains(query)
-        || node.id.to_ascii_lowercase().contains(query)
+    if node.label.to_ascii_lowercase().contains(query) {
+        return true;
+    }
+    if folded
+        .classification
+        .node_stages
+        .get(node_id)
+        .is_some_and(|s| s.display_label().to_ascii_lowercase().contains(query))
+    {
+        return true;
+    }
+    if folded
+        .classification
+        .node_kinds
+        .get(node_id)
+        .is_some_and(|ks| {
+            ks.iter()
+                .any(|k| k.label().to_ascii_lowercase().contains(query))
+        })
     {
         return true;
     }
@@ -154,7 +176,18 @@ fn matches_query(graph_full: &AssetGraph, node_id: &AssetId, query: &str) -> boo
         if step.to_ascii_lowercase().contains(query) {
             return true;
         }
-        let Some(seam) = graph_full.seams.get(step) else {
+        if folded
+            .classification
+            .step_kinds
+            .get(step)
+            .is_some_and(|ks| {
+                ks.iter()
+                    .any(|k| k.label().to_ascii_lowercase().contains(query))
+            })
+        {
+            return true;
+        }
+        let Some(seam) = eval_graph.seams.get(step) else {
             return false;
         };
         if seam
@@ -182,13 +215,14 @@ fn matches_query(graph_full: &AssetGraph, node_id: &AssetId, query: &str) -> boo
     if node.step.as_deref().is_some_and(step_matches) {
         return true;
     }
-    graph_full
+    eval_graph
         .earliest_producer(node_id)
         .is_some_and(step_matches)
 }
 
-/// Evaluate `filter` over the uncollapsed `graph_full` and project matches onto
-/// `folded`'s visible nodes and collapsed tiles.
+/// Evaluate `filter` over the uncollapsed `graph_full` (including any CTE nodes
+/// expanded in `folded`) and project matches onto `folded`'s visible nodes and
+/// collapsed tiles.
 #[must_use]
 pub fn evaluate_filter(
     graph_full: &AssetGraph,
@@ -209,9 +243,11 @@ pub fn evaluate_filter(
         return FilterMatches::default();
     }
 
+    let eval_graph = folded.cte_working_graph.as_ref().unwrap_or(graph_full);
+
     let lineage_set = filter.lineage_anchor.as_ref().map(|anchor| {
         compute_lineage_set(
-            graph_full,
+            eval_graph,
             folded,
             anchor,
             filter.lineage_dir.unwrap_or(LineageDirection::Both),
@@ -223,15 +259,15 @@ pub fn evaluate_filter(
     let mut nodeless_warning_targets: BTreeSet<AssetId> = BTreeSet::new();
     if filter.warnings_only {
         let mut steps_with_nodes: BTreeSet<&str> = BTreeSet::new();
-        for (id, node) in &graph_full.nodes {
+        for (id, node) in &eval_graph.nodes {
             if let Some(step) = node.step.as_deref() {
                 steps_with_nodes.insert(step);
             }
-            if let Some(step) = graph_full.earliest_producer(id) {
+            if let Some(step) = eval_graph.earliest_producer(id) {
                 steps_with_nodes.insert(step);
             }
         }
-        for (step_id, seam) in &graph_full.seams {
+        for (step_id, seam) in &eval_graph.seams {
             if !step_has_warning(step_id, signals) || steps_with_nodes.contains(step_id.as_str()) {
                 continue;
             }
@@ -240,7 +276,7 @@ pub fn evaluate_filter(
             } else if let Some(anchor) = folded.classification.step_to_drawer_anchor.get(step_id) {
                 nodeless_warning_targets.insert(anchor.clone());
             } else {
-                for edge in &graph_full.edges {
+                for edge in &eval_graph.edges {
                     if edge.via.as_deref() == Some(step_id.as_str()) {
                         nodeless_warning_targets.insert(edge.from.clone());
                     }
@@ -250,13 +286,13 @@ pub fn evaluate_filter(
     }
 
     let mut matched_full_nodes = BTreeSet::new();
-    for (id, node) in &graph_full.nodes {
+    for (id, node) in &eval_graph.nodes {
         if let Some(ref set) = lineage_set {
             if !set.contains(id) {
                 continue;
             }
         }
-        if has_query && !matches_query(graph_full, id, &query) {
+        if has_query && !matches_query(eval_graph, folded, id, &query) {
             continue;
         }
         if let Some(ref target_stage) = filter.stage {
@@ -275,7 +311,7 @@ pub fn evaluate_filter(
                 .as_deref()
                 .and_then(|s| folded.classification.step_kinds.get(s))
                 .is_some_and(|ks| ks.contains(&target_kind))
-                || graph_full
+                || eval_graph
                     .earliest_producer(id)
                     .and_then(|s| folded.classification.step_kinds.get(s))
                     .is_some_and(|ks| ks.contains(&target_kind));
@@ -288,7 +324,7 @@ pub fn evaluate_filter(
                 .step
                 .as_deref()
                 .is_some_and(|s| step_has_warning(s, signals))
-                || graph_full
+                || eval_graph
                     .earliest_producer(id)
                     .is_some_and(|s| step_has_warning(s, signals));
             let quarantine_warn = signals
@@ -601,5 +637,163 @@ steps:
         assert!(!matches
             .visible_matches
             .contains("asset.warn_demo.good_summary"));
+    }
+
+    #[test]
+    fn filter_query_ignores_protocol_namespace_prefix() {
+        let (full, sql) = edgar_gleif_fixture();
+        let source_steps = BTreeSet::new();
+        let input = ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+        let resting = fold_graph(&full, &input, &FoldState::default_for(&full, &input));
+        let expanded = fold_graph(&full, &input, &FoldState::expand_all(&resting));
+
+        let statuses = BTreeMap::new();
+        let quarantine_rows = BTreeMap::new();
+        let warning_steps = BTreeSet::new();
+        let signals = FilterSignals {
+            statuses: &statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warning_steps,
+        };
+
+        // Searching a fragment of the protocol name ("gleif") must match only
+        // nodes carrying "gleif" in label/step/group/tag/kind, not every node
+        // via its `<kind>.edgar_gleif.*` id prefix.
+        let matches = evaluate_filter(
+            &full,
+            &expanded,
+            &signals,
+            &FilterState {
+                query: "gleif".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert!(matches.active);
+        assert!(matches
+            .visible_matches
+            .contains("file.edgar_gleif.build/gleif.parquet"));
+        assert!(matches
+            .visible_matches
+            .contains("file.edgar_gleif.build/edgar_gleif.parquet"));
+        assert!(!matches
+            .visible_matches
+            .contains("file.edgar_gleif.build/edgar.parquet"));
+        assert!(!matches
+            .visible_matches
+            .contains("file.edgar_gleif.build/resolved.parquet"));
+        assert!(!matches
+            .visible_matches
+            .contains("asset.edgar_gleif.crosswalk_edges"));
+        assert!(!matches
+            .visible_matches
+            .contains("file.edgar_gleif.datapackage.json"));
+
+        // Searching "file" must not match unrelated `file.<proto>.*` nodes via their id prefix.
+        let file_matches = evaluate_filter(
+            &full,
+            &expanded,
+            &signals,
+            &FilterState {
+                query: "file".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert!(!file_matches
+            .visible_matches
+            .contains("file.edgar_gleif.build/resolved.parquet"));
+    }
+
+    #[test]
+    fn filter_includes_cte_expanded_nodes_in_search_and_lineage() {
+        let yaml = r"
+name: cte_filt
+steps:
+  - name: seed_a
+    stage: acquire
+    sql: models/seed_a.sql
+  - name: seed_b
+    stage: acquire
+    sql: models/seed_b.sql
+  - name: build_model
+    stage: shape
+    sql: models/build_model.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "seed_a".to_string(),
+            Ok("CREATE TABLE raw_a AS SELECT 1 AS id;".to_string()),
+        );
+        raw.insert(
+            "seed_b".to_string(),
+            Ok("CREATE TABLE unrelated_b AS SELECT 2 AS id;".to_string()),
+        );
+        raw.insert(
+            "build_model".to_string(),
+            Ok(
+                "CREATE TABLE final_tbl AS WITH my_cte AS (SELECT id FROM raw_a) SELECT id FROM my_cte;"
+                    .to_string(),
+            ),
+        );
+        let full = build_graph(&manifest, &raw);
+        let sql = manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+
+        let mut state = FoldState::default_for(&full, &input);
+        assert!(state.toggle_cte("build_model"));
+        let folded = fold_graph(&full, &input, &state);
+        let cte_node = crate::cte::cte_id("cte_filt", "final_tbl", "my_cte");
+        assert!(folded.graph.nodes.contains_key(&cte_node));
+
+        let statuses = BTreeMap::new();
+        let quarantine_rows = BTreeMap::new();
+        let warning_steps = BTreeSet::new();
+        let signals = FilterSignals {
+            statuses: &statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warning_steps,
+        };
+
+        // Substring query on the CTE name matches the visible CTE node and dims unrelated nodes.
+        let search = evaluate_filter(
+            &full,
+            &folded,
+            &signals,
+            &FilterState {
+                query: "my_cte".to_string(),
+                ..FilterState::default()
+            },
+        );
+        assert!(search.active);
+        assert!(search.visible_matches.contains(&cte_node));
+        assert!(!search
+            .visible_matches
+            .contains("asset.cte_filt.unrelated_b"));
+
+        // Lineage anchored on the CTE node traverses both upstream and downstream.
+        let lineage = evaluate_filter(
+            &full,
+            &folded,
+            &signals,
+            &FilterState {
+                lineage_anchor: Some(cte_node.clone()),
+                lineage_dir: Some(LineageDirection::Both),
+                ..FilterState::default()
+            },
+        );
+        assert!(lineage.active);
+        assert!(lineage.visible_matches.contains(&cte_node));
+        assert!(lineage.visible_matches.contains("asset.cte_filt.raw_a"));
+        assert!(lineage.visible_matches.contains("asset.cte_filt.final_tbl"));
+        assert!(!lineage
+            .visible_matches
+            .contains("asset.cte_filt.unrelated_b"));
     }
 }

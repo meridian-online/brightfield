@@ -79,6 +79,14 @@ pub struct FoldedGraph {
     pub step_to_visible: BTreeMap<StepId, AssetId>,
     /// Count of steps not folded into a plumbing drawer.
     pub non_plumbing_step_count: usize,
+    /// All stage band ids across both the current fold and the fully unfolded graph.
+    pub(crate) all_stage_ids: BTreeSet<String>,
+    /// All group band ids across both the current fold and the fully unfolded graph.
+    pub(crate) all_group_ids: BTreeSet<String>,
+    /// All non-plumbing family tile ids on the working graph.
+    pub(crate) all_family_ids: BTreeSet<String>,
+    /// Pre-fold working graph when CTEs were expanded, so filtering evaluates CTE nodes too.
+    pub(crate) cte_working_graph: Option<AssetGraph>,
 }
 
 /// A detected name-cycle is only a genuine parameterised family when its
@@ -447,9 +455,14 @@ fn node_group_of(
 fn collect_steps_for_nodes(graph: &AssetGraph, node_ids: &[AssetId]) -> Vec<StepId> {
     let mut seen: BTreeSet<StepId> = BTreeSet::new();
     let mut ordered: Vec<(usize, usize, StepId)> = Vec::new();
-    let mut push_step = |step: &StepId| {
+    let mut push_step = |step: &StepId, fallback_idx: Option<usize>| {
         if seen.insert(step.clone()) {
-            let manifest_idx = graph.seams.get(step).map_or(usize::MAX, |s| s.index);
+            let manifest_idx = graph
+                .seams
+                .get(step)
+                .map(|s| s.index)
+                .or(fallback_idx)
+                .unwrap_or(usize::MAX);
             let seq = ordered.len();
             ordered.push((manifest_idx, seq, step.clone()));
         }
@@ -459,18 +472,19 @@ fn collect_steps_for_nodes(graph: &AssetGraph, node_ids: &[AssetId]) -> Vec<Step
         let Some(node) = graph.nodes.get(node_id) else {
             continue;
         };
+        let tile_idx = graph.seams.get(node_id).map(|s| s.index);
         if !node.tile_steps.is_empty() {
             for step in &node.tile_steps {
-                push_step(step);
+                push_step(step, tile_idx);
             }
         }
         if let Some(drawer) = &node.plumbing_drawer {
             for step in &drawer.steps {
-                push_step(step);
+                push_step(step, tile_idx);
             }
         }
         if let Some(step) = &node.step {
-            push_step(step);
+            push_step(step, tile_idx);
         }
     }
 
@@ -527,6 +541,7 @@ pub fn topological_stage_bands(
     let mut visited: BTreeSet<AssetId> = BTreeSet::new();
     let mut remaining = graph.nodes.len();
     let mut bands: Vec<StageBand> = Vec::new();
+    let mut stage_occurrences: BTreeMap<ResolvedStage, usize> = BTreeMap::new();
 
     while remaining > 0 {
         if ready.is_empty() {
@@ -596,11 +611,17 @@ pub fn topological_stage_bands(
         }
 
         let ordinal = bands.len();
+        let occurrence = {
+            let entry = stage_occurrences.entry(chosen_stage.clone()).or_insert(0);
+            let occ = *entry;
+            *entry += 1;
+            occ
+        };
         let stage_band_id = format!(
             "stage.{}.{}.{}",
             graph.protocol,
             chosen_stage.palette_key(),
-            ordinal
+            occurrence
         );
 
         let mut by_group: BTreeMap<String, Vec<AssetId>> = BTreeMap::new();
@@ -619,16 +640,11 @@ pub fn topological_stage_bands(
                 let step_ids = collect_steps_for_nodes(graph, &node_ids);
                 let earliest_idx = step_ids
                     .iter()
-                    .filter_map(|s| graph.seams.get(s).map(|seam| seam.index))
+                    .chain(node_ids.iter())
+                    .filter_map(|id| graph.seams.get(id).map(|seam| seam.index))
                     .min()
                     .unwrap_or(usize::MAX);
-                let id = format!(
-                    "group.{}.{}.{}.{}",
-                    graph.protocol,
-                    chosen_stage.palette_key(),
-                    ordinal,
-                    name
-                );
+                let id = format!("group.{stage_band_id}.{name}");
                 let band = GroupBand {
                     id,
                     name: name.clone(),
@@ -1334,57 +1350,18 @@ impl FoldState {
     }
 
     /// Return a fold state that expands every stage, group, family, and drawer
-    /// present in `folded`.
+    /// present in `folded` or revealed when cross-stage families and drawers
+    /// open (checked by
+    /// `expand_all_leaves_zero_tiles_or_drawers_with_cross_stage_family_and_mixed_groups`).
     #[must_use]
     pub fn expand_all(folded: &FoldedGraph) -> Self {
-        let mut state = Self::default();
-        let family_prefix = format!("family.{}.", folded.graph.protocol);
-        let all_group_names: BTreeSet<&str> = folded
-            .bands
-            .iter()
-            .flat_map(|b| b.groups.iter().map(|g| g.name.as_str()))
-            .collect();
-        for band in &folded.bands {
-            state.open_stages.insert(band.id.clone());
-            for group in &band.groups {
-                state.open_groups.insert(group.id.clone());
-            }
-            // Opening a cross-stage Family tile can reveal members carrying its
-            // group name inside another stage band; pre-open that group across
-            // every band so expand_all leaves zero GroupTiles behind.
-            for name in &all_group_names {
-                state.open_groups.insert(format!(
-                    "group.{}.{}.{}.{}",
-                    folded.graph.protocol,
-                    band.stage.palette_key(),
-                    band.ordinal,
-                    name
-                ));
-            }
-            for nid in &band.node_ids {
-                if nid.starts_with(&family_prefix) {
-                    state.open_families.insert(nid.clone());
-                }
-            }
+        Self {
+            open_stages: folded.all_stage_ids.clone(),
+            open_groups: folded.all_group_ids.clone(),
+            open_families: folded.all_family_ids.clone(),
+            open_drawers: folded.classification.drawers.keys().cloned().collect(),
+            cte_expanded: BTreeSet::new(),
         }
-        for (id, node) in &folded.graph.nodes {
-            if node.kind == AssetKind::Family {
-                state.open_families.insert(id.clone());
-            }
-        }
-        for fam in families(&folded.graph) {
-            if !fam
-                .members
-                .iter()
-                .any(|m| folded.classification.step_to_drawer_anchor.contains_key(m))
-            {
-                state.open_families.insert(fam.id);
-            }
-        }
-        for anchor in folded.classification.drawers.keys() {
-            state.open_drawers.insert(anchor.clone());
-        }
-        state
     }
 
     /// Return the default compact resting fold state for `graph_full`.
@@ -1523,6 +1500,39 @@ pub fn fold_graph(
         }
     }
 
+    let mut all_stage_ids = BTreeSet::new();
+    let mut all_group_ids = BTreeSet::new();
+    for band in &bands {
+        all_stage_ids.insert(band.id.clone());
+        for group in &band.groups {
+            all_group_ids.insert(group.id.clone());
+        }
+    }
+    let unfolded_bands = topological_stage_bands(&working, &classification);
+    for band in &unfolded_bands {
+        all_stage_ids.insert(band.id.clone());
+        for group in &band.groups {
+            all_group_ids.insert(group.id.clone());
+        }
+    }
+
+    let mut all_family_ids: BTreeSet<String> = parameter_families(&working)
+        .into_iter()
+        .filter(|(_, fam)| {
+            !fam.members
+                .iter()
+                .any(|m| classification.step_to_drawer_anchor.contains_key(m))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for (id, node) in &working.nodes {
+        if node.kind == AssetKind::Family {
+            all_family_ids.insert(id.clone());
+        }
+    }
+
+    let cte_working_graph = (!state.cte_expanded.is_empty()).then_some(working);
+
     FoldedGraph {
         graph: g3,
         bands,
@@ -1530,6 +1540,10 @@ pub fn fold_graph(
         full_to_visible,
         step_to_visible,
         non_plumbing_step_count,
+        all_stage_ids,
+        all_group_ids,
+        all_family_ids,
+        cte_working_graph,
     }
 }
 
@@ -2327,5 +2341,305 @@ steps:
             refolded.graph, first.graph,
             "idempotent: re-folding folded graph does not duplicate tiles or edges"
         );
+    }
+
+    #[test]
+    fn opening_cross_stage_family_inserting_shape_band_keeps_downstream_join_open() {
+        // Cross-stage family is the SOLE Shape producer in a >8-step protocol.
+        // At rest, bands are [Acquire, Join, Publish] with Join and Publish open.
+        // Opening the family introduces a new Shape band before Join; Join and
+        // Publish must keep their fold-stable IDs and stay open.
+        let yaml = r"
+name: stable_ids
+steps:
+  - name: fetch_p_q1
+    stage: acquire
+    group: g_fam
+    op: http_fetch@1
+    with: { url: 'https://h.example/q1.zip', out: build/z/q1.zip }
+  - name: extract_p_q1
+    stage: shape
+    group: g_fam
+    op: archive_extract@1
+    with: { archive: build/z/q1.zip, dest: build/p/q1, members: [d.tsv] }
+  - name: fetch_p_q2
+    stage: acquire
+    group: g_fam
+    op: http_fetch@1
+    with: { url: 'https://h.example/q2.zip', out: build/z/q2.zip }
+  - name: extract_p_q2
+    stage: shape
+    group: g_fam
+    op: archive_extract@1
+    with: { archive: build/z/q2.zip, dest: build/p/q2, members: [d.tsv] }
+  - name: a1
+    stage: acquire
+    sql: models/a1.sql
+  - name: a2
+    stage: acquire
+    sql: models/a2.sql
+  - name: j1
+    stage: join
+    sql: models/j1.sql
+    depends_on: [build/p/q1/d.tsv, build/p/q2/d.tsv]
+  - name: j2
+    stage: join
+    sql: models/j2.sql
+  - name: p1
+    stage: publish
+    sql: models/p1.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "a1".to_string(),
+            Ok("CREATE TABLE ta1 AS SELECT 1;".to_string()),
+        );
+        raw.insert(
+            "a2".to_string(),
+            Ok("CREATE TABLE ta2 AS SELECT 1;".to_string()),
+        );
+        raw.insert(
+            "j1".to_string(),
+            Ok("CREATE TABLE tj1 AS SELECT * FROM ta1 JOIN ta2 ON true;".to_string()),
+        );
+        raw.insert(
+            "j2".to_string(),
+            Ok("CREATE TABLE tj2 AS SELECT * FROM tj1;".to_string()),
+        );
+        raw.insert(
+            "p1".to_string(),
+            Ok("CREATE TABLE tp1 AS SELECT * FROM tj2;".to_string()),
+        );
+        let full = build_graph(&manifest, &raw);
+        let sql = crate::cte::manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+
+        let mut state = FoldState::default_for(&full, &input);
+        let resting = fold_graph(&full, &input, &state);
+        assert!(resting.non_plumbing_step_count > AUTO_FOLD_STEP_THRESHOLD);
+        assert!(!resting
+            .bands
+            .iter()
+            .any(|b| b.stage == crate::stage::ResolvedStage::Shape));
+        assert!(resting.graph.nodes.contains_key("asset.stable_ids.tj1"));
+        assert!(resting.graph.nodes.contains_key("asset.stable_ids.tp1"));
+
+        // Open Acquire, its group, and the cross-stage family -> Shape band appears ahead of Join.
+        let acq_id = resting
+            .bands
+            .iter()
+            .find(|b| b.stage == crate::stage::ResolvedStage::Acquire)
+            .unwrap()
+            .id
+            .clone();
+        state.toggle_stage(&acq_id);
+        let after_acq = fold_graph(&full, &input, &state);
+        let fam_group_id = after_acq
+            .graph
+            .nodes
+            .values()
+            .find(|n| n.kind == AssetKind::GroupTile && n.label == "g_fam")
+            .unwrap()
+            .id
+            .clone();
+        state.toggle_group(&fam_group_id);
+        state.toggle_family("family.stable_ids.fetch_p+extract_p");
+
+        let after_fam = fold_graph(&full, &input, &state);
+        assert!(after_fam
+            .bands
+            .iter()
+            .any(|b| b.stage == crate::stage::ResolvedStage::Shape));
+        // Join and Publish must remain open rather than re-collapsing.
+        assert!(after_fam.graph.nodes.contains_key("asset.stable_ids.tj1"));
+        assert!(after_fam.graph.nodes.contains_key("asset.stable_ids.tj2"));
+        assert!(after_fam.graph.nodes.contains_key("asset.stable_ids.tp1"));
+        assert!(!after_fam.graph.nodes.values().any(|n| {
+            n.kind == AssetKind::StageTile
+                && matches!(
+                    n.stage,
+                    Some(crate::stage::ResolvedStage::Join | crate::stage::ResolvedStage::Publish)
+                )
+        }));
+    }
+
+    #[test]
+    fn expand_all_leaves_zero_tiles_or_drawers_with_cross_stage_family_and_mixed_groups() {
+        // Cross-stage family is the sole Shape producer AND its members carry
+        // distinct authored groups (`g_fetch` vs `g_extract`), plus an ingest
+        // plumbing drawer. Resting FoldedGraph has neither the Shape band nor
+        // `g_fetch`/`g_extract` in `resting.bands`, yet expand_all must open all.
+        let yaml = r"
+name: expand_mix
+steps:
+  - name: load_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: models/load_orders.sql
+  - name: silver_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: models/silver_orders.sql
+  - name: fetch_p_q1
+    stage: acquire
+    group: g_fetch
+    op: http_fetch@1
+    with: { url: 'https://h.example/q1.zip', out: build/z/q1.zip }
+  - name: extract_p_q1
+    stage: shape
+    group: g_extract
+    op: archive_extract@1
+    with: { archive: build/z/q1.zip, dest: build/p/q1, members: [d.tsv] }
+  - name: fetch_p_q2
+    stage: acquire
+    group: g_fetch
+    op: http_fetch@1
+    with: { url: 'https://h.example/q2.zip', out: build/z/q2.zip }
+  - name: extract_p_q2
+    stage: shape
+    group: g_extract
+    op: archive_extract@1
+    with: { archive: build/z/q2.zip, dest: build/p/q2, members: [d.tsv] }
+  - name: j1
+    stage: join
+    sql: models/j1.sql
+    depends_on: [build/p/q1/d.tsv, build/p/q2/d.tsv]
+  - name: j2
+    stage: join
+    sql: models/j2.sql
+  - name: m1
+    stage: model
+    sql: models/m1.sql
+  - name: m2
+    stage: model
+    sql: models/m2.sql
+  - name: p1
+    stage: publish
+    sql: models/p1.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "load_orders".to_string(),
+            Ok("CREATE TABLE raw_orders AS SELECT * FROM read_csv('data/orders.csv');".to_string()),
+        );
+        raw.insert(
+            "silver_orders".to_string(),
+            Ok("CREATE TABLE orders AS SELECT * FROM raw_orders;".to_string()),
+        );
+        raw.insert(
+            "j1".to_string(),
+            Ok("CREATE TABLE tj1 AS SELECT * FROM orders;".to_string()),
+        );
+        raw.insert(
+            "j2".to_string(),
+            Ok("CREATE TABLE tj2 AS SELECT * FROM tj1;".to_string()),
+        );
+        raw.insert(
+            "m1".to_string(),
+            Ok("CREATE TABLE tm1 AS SELECT * FROM tj2;".to_string()),
+        );
+        raw.insert(
+            "m2".to_string(),
+            Ok("CREATE TABLE tm2 AS SELECT * FROM tm1;".to_string()),
+        );
+        raw.insert(
+            "p1".to_string(),
+            Ok("CREATE TABLE tp1 AS SELECT * FROM tm2;".to_string()),
+        );
+        let full = build_graph(&manifest, &raw);
+        let sql = crate::cte::manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+
+        let resting_state = FoldState::default_for(&full, &input);
+        let resting = fold_graph(&full, &input, &resting_state);
+        assert!(resting.non_plumbing_step_count > AUTO_FOLD_STEP_THRESHOLD);
+
+        let all_open_state = FoldState::expand_all(&resting);
+        let expanded = fold_graph(&full, &input, &all_open_state);
+        assert!(
+            !expanded.graph.nodes.values().any(|n| matches!(
+                n.kind,
+                AssetKind::StageTile | AssetKind::GroupTile | AssetKind::Family
+            )),
+            "expand_all must leave zero collapsed tiles"
+        );
+        assert!(
+            !expanded
+                .graph
+                .nodes
+                .values()
+                .any(|n| n.plumbing_drawer.is_some()),
+            "expand_all must leave zero collapsed plumbing drawers"
+        );
+        assert!(expanded
+            .graph
+            .nodes
+            .contains_key("asset.expand_mix.raw_orders"));
+        assert!(expanded
+            .graph
+            .nodes
+            .contains_key("file.expand_mix.build/p/q1"));
+    }
+
+    #[test]
+    fn family_only_group_preserves_manifest_order_before_later_groups() {
+        let yaml = r"
+name: fam_order
+steps:
+  - name: fetch_z_q1
+    stage: acquire
+    group: z_family_first
+    op: http_fetch@1
+    with: { url: 'https://h.example/q1.zip', out: build/z/q1.zip }
+  - name: extract_z_q1
+    stage: acquire
+    group: z_family_first
+    op: archive_extract@1
+    with: { archive: build/z/q1.zip, dest: build/z/q1, members: [p.tsv] }
+  - name: fetch_z_q2
+    stage: acquire
+    group: z_family_first
+    op: http_fetch@1
+    with: { url: 'https://h.example/q2.zip', out: build/z/q2.zip }
+  - name: extract_z_q2
+    stage: acquire
+    group: z_family_first
+    op: archive_extract@1
+    with: { archive: build/z/q2.zip, dest: build/z/q2, members: [p.tsv] }
+  - name: fetch_a_later
+    stage: acquire
+    group: a_regular_second
+    op: http_fetch@1
+    with: { url: 'https://other.example/a.csv', out: build/a.csv }
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let full = build_graph(&manifest, &BTreeMap::new());
+        let sql = BTreeMap::new();
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+        let state = FoldState::default_for(&full, &input);
+        let folded = fold_graph(&full, &input, &state);
+        let acq = folded
+            .bands
+            .iter()
+            .find(|b| b.stage == crate::stage::ResolvedStage::Acquire)
+            .expect("Acquire band");
+        let group_names: Vec<&str> = acq.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(group_names, vec!["z_family_first", "a_regular_second"]);
     }
 }
