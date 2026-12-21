@@ -93,4 +93,6 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/source-layout.md` says how a source file over 5,000 lines is split into child modules by pure moves and how a move is checked, the rules for a parameter struct in place of a long argument list, and what each module under `crates/brightfield-shell/src/{window,protocol,app,pipeline,shelf,column_explorer}/`, `crates/brightfield-render/src/{mark,scale}/`, `crates/brightfield-engine/src/`, and `crates/brightfield-spec/src/{layout,parse}/` holds; read it before splitting a source file, adding or moving code in those module families, or adding a function with many arguments.
 
+`docs/clip.md` says how `brightfield-shot --clip` records the first hour over a data file as a video, its four beats and how each is checked, what it needs, and why it is no measure of speed; read it before changing `clip.rs`, the beats, or how a clip is cut at a release.
+
 `docs/shell-tests.md` says how `brightfield-shell`'s end-to-end tests build as three suites (`shell`, `gpu`, `managed`) and why, how to run one file's tests, where a new test file is declared, and what the files share; read it before adding or moving a test file in `crates/brightfield-shell/tests/`, changing a suite's root or the manifest's test targets, or changing how the gate's test steps name them.

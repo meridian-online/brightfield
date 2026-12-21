@@ -11,6 +11,7 @@ use brightfield_sql::ir::SampleRate;
 use brightfield_workbench::{arrangement, chrome, WindowGeometry};
 use meridian_design::spacing;
 
+use crate::design::Mode;
 use crate::pipeline::Composed;
 use crate::protocol::{
     load_protocol_offline, NodeView, ProtocolInputs, ProtocolModel, SpineRole, SpineRow,
@@ -875,7 +876,16 @@ impl Boot {
     /// reopens a remembered Protocol start once its folder has run, and a
     /// caller with a runner to give boots through [`Boot::start_running`].
     pub fn start(id: &str, flow: Flow) -> Result<Self, String> {
-        Self::start_running(id, flow, None)
+        Self::start_running_in_mode(id, flow, None, Mode::Light)
+    }
+
+    /// [`Boot::start`], composing the start's first chart scene directly in `mode`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Boot::start`].
+    pub fn start_in_mode(id: &str, flow: Flow, mode: Mode) -> Result<Self, String> {
+        Self::start_running_in_mode(id, flow, None, mode)
     }
 
     /// [`Boot::start`] with the runner a Protocol start that has not run is
@@ -890,7 +900,27 @@ impl Boot {
         flow: Flow,
         runner: Option<&crate::run::Runner>,
     ) -> Result<Self, String> {
-        Self::from_start(id, crate::starts::load(id)?, flow, runner)
+        Self::start_running_in_mode(id, flow, runner, Mode::Light)
+    }
+
+    /// [`Boot::start_running`], composing the first chart scene directly in `mode`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Boot::start_running`].
+    pub fn start_running_in_mode(
+        id: &str,
+        flow: Flow,
+        runner: Option<&crate::run::Runner>,
+        mode: Mode,
+    ) -> Result<Self, String> {
+        Self::from_start(
+            id,
+            crate::starts::load_in_mode(id, mode)?,
+            flow,
+            runner,
+            mode,
+        )
     }
 
     /// [`Boot::start`] over `protocol` in place of the start's own: its folder
@@ -908,8 +938,23 @@ impl Boot {
         flow: Flow,
         runner: Option<&crate::run::Runner>,
     ) -> Result<Self, String> {
+        Self::shipped_protocol_in_mode(id, protocol, flow, runner, Mode::Light)
+    }
+
+    /// [`Boot::shipped_protocol`], composing the panels directly in `mode`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Boot::shipped_protocol`].
+    pub fn shipped_protocol_in_mode(
+        id: &str,
+        protocol: &crate::starts::ShippedProtocol,
+        flow: Flow,
+        runner: Option<&crate::run::Runner>,
+        mode: Mode,
+    ) -> Result<Self, String> {
         let dir = crate::starts::write_protocol(protocol)?;
-        Self::from_start(id, crate::starts::Opened::Panels(dir), flow, runner)
+        Self::from_start(id, crate::starts::Opened::Panels(dir), flow, runner, mode)
     }
 
     /// [`Boot::start`] over sources already on disk: the chart start `id`,
@@ -924,7 +969,27 @@ impl Boot {
         fetched: crate::remote::Fetched,
         flow: Flow,
     ) -> Result<Self, String> {
-        Self::from_start(id, crate::starts::load_with(id, fetched)?, flow, None)
+        Self::start_with_in_mode(id, fetched, flow, Mode::Light)
+    }
+
+    /// [`Boot::start_with`], composing the first chart scene directly in `mode`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Boot::start_with`].
+    pub fn start_with_in_mode(
+        id: &str,
+        fetched: crate::remote::Fetched,
+        flow: Flow,
+        mode: Mode,
+    ) -> Result<Self, String> {
+        Self::from_start(
+            id,
+            crate::starts::load_with_in_mode(id, fetched, mode)?,
+            flow,
+            None,
+            mode,
+        )
     }
 
     /// The boot over what a start opened, remembered under `id`.
@@ -933,6 +998,7 @@ impl Boot {
         opened: crate::starts::Opened,
         flow: Flow,
         runner: Option<&crate::run::Runner>,
+        mode: Mode,
     ) -> Result<Self, String> {
         let boot = match opened {
             // The session comes with it, so the pane can re-composite into the
@@ -947,11 +1013,13 @@ impl Boot {
             // this is the same call a launch naming that path on the command
             // line makes. See [`crate::starts::Opened::File`] for why the
             // route is shared rather than duplicated.
-            crate::starts::Opened::File(path) => Self::data_file(&path.to_string_lossy())?,
+            crate::starts::Opened::File(path) => {
+                Self::data_file_in_mode(&path.to_string_lossy(), mode)?
+            }
             // A Protocol folder is run to completion before it composes, so a
             // boot of a start that has not run draws its panels rather than
             // the not-run state; a run that fails is this boot's error.
-            crate::starts::Opened::Panels(dir) => Self::ran_panels(&dir, flow, runner)?,
+            crate::starts::Opened::Panels(dir) => Self::ran_panels(&dir, flow, runner, mode)?,
         };
         Ok(Self {
             opened_id: Some(id.to_string()),
@@ -965,6 +1033,7 @@ impl Boot {
         dir: &std::path::Path,
         flow: Flow,
         runner: Option<&crate::run::Runner>,
+        mode: Mode,
     ) -> Result<Self, String> {
         if crate::starts::needs_run(dir) {
             let Some(runner) = runner else {
@@ -977,7 +1046,7 @@ impl Boot {
             crate::starts::settle_run(dir, &finished)?;
         }
         let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
-        let boot = Self::open(&manifest.to_string_lossy(), flow, None)?;
+        let boot = Self::open_in_mode(&manifest.to_string_lossy(), flow, None, mode)?;
         if boot.panels.is_none() {
             return Err(match &boot.panels_problem {
                 Some((_, problem)) => problem.message(),
@@ -1057,7 +1126,19 @@ impl Boot {
     /// resolve as a glob, a file DuckDB will not read, or a table no column of
     /// which admits a picture. Each carries the path and the reason.
     pub fn data_file(chosen: &str) -> Result<Self, String> {
-        Ok(Self::of_opened_file(crate::data_file::open(chosen)?))
+        Self::data_file_in_mode(chosen, Mode::Light)
+    }
+
+    /// [`Boot::data_file`], composing the first chart scene directly in `mode`
+    /// so a dark-mode launch does not compose once in light and again in dark.
+    ///
+    /// # Errors
+    ///
+    /// As [`Boot::data_file`].
+    pub fn data_file_in_mode(chosen: &str, mode: Mode) -> Result<Self, String> {
+        Ok(Self::of_opened_file(crate::data_file::open_in_mode(
+            chosen, mode,
+        )?))
     }
 
     /// [`Boot::data_file`], with the open's options named rather than taken
@@ -1105,8 +1186,8 @@ impl Boot {
     /// # Errors
     ///
     /// As [`Boot::data_file`], plus a chart file that will not parse or load.
-    fn saved_protocol(chosen: &str) -> Result<(Self, Option<String>), String> {
-        Self::with_saved_chart_bound(crate::data_file::open(chosen)?)
+    fn saved_protocol(chosen: &str, mode: Mode) -> Result<(Self, Option<String>), String> {
+        Self::with_saved_chart_bound(crate::data_file::open_in_mode(chosen, mode)?, mode)
     }
 
     /// `opened`, with the chart Save wrote under its Protocol's `dashboards/` (or, saved before
@@ -1115,14 +1196,15 @@ impl Boot {
     /// # Errors
     ///
     /// A chart file that will not parse or load.
-    fn with_saved_chart(opened: crate::data_file::OpenedFile) -> Result<Self, String> {
-        Self::with_saved_chart_bound(opened).map(|(boot, _)| boot)
+    fn with_saved_chart(opened: crate::data_file::OpenedFile, mode: Mode) -> Result<Self, String> {
+        Self::with_saved_chart_bound(opened, mode).map(|(boot, _)| boot)
     }
 
     fn with_saved_chart_bound(
         mut opened: crate::data_file::OpenedFile,
+        mode: Mode,
     ) -> Result<(Self, Option<String>), String> {
-        let saved_spec = Self::read_saved_chart_bound(&mut opened)?;
+        let saved_spec = Self::read_saved_chart_bound(&mut opened, mode)?;
         let mut boot = Self::of_opened_file(opened);
         if saved_spec.is_some() {
             boot.opening = OpeningSurface::AuthoredDashboard;
@@ -1141,6 +1223,7 @@ impl Boot {
         opened: crate::data_file::OpenedFile,
         protocol: crate::own_files::OwnProtocol,
         refused: Option<PathBuf>,
+        mode: Mode,
     ) -> Result<OneSourceRead, String> {
         // Report the explorer's original source file (not the internal `.grid/*.parquet` copy).
         let source_path = protocol
@@ -1150,7 +1233,7 @@ impl Boot {
             .map(|t| t.file.clone())
             .unwrap_or_else(|| opened.protocol.data.clone());
         Ok(OneSourceRead {
-            boot: Self::with_saved_chart(opened)?,
+            boot: Self::with_saved_chart(opened, mode)?,
             protocol,
             source_path,
             refused,
@@ -1168,17 +1251,20 @@ impl Boot {
     pub(super) fn make_protocol_of(
         paths: &[PathBuf],
         runner: &crate::run::Runner,
+        mode: Mode,
     ) -> Result<MadeRead, String> {
-        Ok(match crate::data_file::open_all(paths, runner)? {
-            crate::data_file::Opened::OneTable(opened, protocol) => {
-                let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
-                MadeRead::OneTable(
-                    Box::new(Self::of_one_source(opened, protocol, None)?),
-                    skipped,
-                )
-            }
-            crate::data_file::Opened::Model(protocol) => MadeRead::Model(protocol),
-        })
+        Ok(
+            match crate::data_file::open_all_in_mode(paths, runner, mode)? {
+                crate::data_file::Opened::OneTable(opened, protocol) => {
+                    let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
+                    MadeRead::OneTable(
+                        Box::new(Self::of_one_source(opened, protocol, None, mode)?),
+                        skipped,
+                    )
+                }
+                crate::data_file::Opened::Model(protocol) => MadeRead::Model(protocol),
+            },
+        )
     }
 
     /// The own-files Protocol of one source in `dir` opened again where it is, as far as it goes
@@ -1192,11 +1278,12 @@ impl Boot {
     pub(super) fn reopen_one_source(
         dir: &std::path::Path,
         runner: &crate::run::Runner,
+        mode: Mode,
     ) -> Result<OneSourceRead, String> {
         let _reopening = crate::own_files::reopen_lock(dir);
         let reopened = crate::own_files::reopen_one_source(dir, runner)?;
-        let opened = crate::data_file::open_one_table(&reopened.protocol)?;
-        Self::of_one_source(opened, reopened.protocol, reopened.refused)
+        let opened = crate::data_file::open_one_table_in_mode(&reopened.protocol, mode)?;
+        Self::of_one_source(opened, reopened.protocol, reopened.refused, mode)
     }
 
     /// Put the chart Save wrote under `opened`'s Protocol's `dashboards/` (or, saved before that,
@@ -1204,8 +1291,9 @@ impl Boot {
     /// bound YAML text when a saved chart file was loaded, or `None` when the file is absent.
     fn read_saved_chart_bound(
         opened: &mut crate::data_file::OpenedFile,
+        mode: Mode,
     ) -> Result<Option<String>, String> {
-        Self::read_saved_chart_tried_with_fallbacks_bound(opened, &[])
+        Self::read_saved_chart_tried_with_fallbacks_bound(opened, &[], mode)
             .map_err(|(_, refusal)| refusal)
     }
 
@@ -1213,21 +1301,24 @@ impl Boot {
     /// which is the older `panels/` file when no `dashboards/` file is there.
     pub(super) fn read_saved_chart_tried(
         opened: &mut crate::data_file::OpenedFile,
+        mode: Mode,
     ) -> Result<bool, (std::path::PathBuf, String)> {
-        Self::read_saved_chart_tried_with_fallbacks(opened, &[])
+        Self::read_saved_chart_tried_with_fallbacks(opened, &[], mode)
     }
 
     pub(super) fn read_saved_chart_tried_with_fallbacks(
         opened: &mut crate::data_file::OpenedFile,
         fallbacks: &[std::path::PathBuf],
+        mode: Mode,
     ) -> Result<bool, (std::path::PathBuf, String)> {
-        Self::read_saved_chart_tried_with_fallbacks_bound(opened, fallbacks)
+        Self::read_saved_chart_tried_with_fallbacks_bound(opened, fallbacks, mode)
             .map(|bound| bound.is_some())
     }
 
     fn read_saved_chart_tried_with_fallbacks_bound(
         opened: &mut crate::data_file::OpenedFile,
         fallbacks: &[std::path::PathBuf],
+        mode: Mode,
     ) -> Result<Option<String>, (std::path::PathBuf, String)> {
         // Where Save writes, then where a Protocol saved before it did kept the chart,
         // then any caller-supplied legacy fallbacks (such as `dashboards/joins/<rel>.yaml`).
@@ -1248,7 +1339,7 @@ impl Boot {
                 .dir
                 .join(brightfield_model::panel_capture::CHARTS_DIR);
             let (live, composed, bound_text) =
-                load_saved_chart(&chart, &opened.protocol.data, &charts)
+                load_saved_chart(&chart, &opened.protocol.data, &charts, mode)
                     .map_err(|refusal| (chart.clone(), refusal))?;
             opened.live = live;
             opened.composed = composed;
@@ -1359,7 +1450,21 @@ impl Boot {
     /// or arc refuses it; or if the pipeline rejects a chart spec. A data file,
     /// and a one-step Protocol resolved to one, refuse through [`Boot::data_file`].
     pub fn open(spec: &str, flow: Flow, focus: Option<String>) -> Result<Self, String> {
-        Self::open_sampled(spec, flow, focus, None)
+        Self::open_sampled_in_mode(spec, flow, focus, None, Mode::Light)
+    }
+
+    /// [`Boot::open`], composing the first chart scene directly in `mode`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Boot::open`].
+    pub fn open_in_mode(
+        spec: &str,
+        flow: Flow,
+        focus: Option<String>,
+        mode: Mode,
+    ) -> Result<Self, String> {
+        Self::open_sampled_in_mode(spec, flow, focus, None, mode)
     }
 
     /// [`Boot::open`] at an explicit pushed-down sample rate.
@@ -1383,7 +1488,24 @@ impl Boot {
         focus: Option<String>,
         sample: Option<SampleRate>,
     ) -> Result<Self, String> {
-        Self::open_inner(spec, flow, focus, sample, false).map(|(boot, _)| boot)
+        Self::open_sampled_in_mode(spec, flow, focus, sample, Mode::Light)
+    }
+
+    /// [`Boot::open_sampled`], composing the first chart scene directly in
+    /// `mode` so a dark-mode launch does not compose once in light and again
+    /// on the first frame.
+    ///
+    /// # Errors
+    ///
+    /// As [`Boot::open_sampled`].
+    pub fn open_sampled_in_mode(
+        spec: &str,
+        flow: Flow,
+        focus: Option<String>,
+        sample: Option<SampleRate>,
+        mode: Mode,
+    ) -> Result<Self, String> {
+        Self::open_inner(spec, flow, focus, sample, false, mode).map(|(boot, _)| boot)
     }
 
     /// Open a Protocol manifest through the app's own [`Boot::open`] dispatch
@@ -1396,7 +1518,8 @@ impl Boot {
     /// As [`Boot::open`].
     #[cfg(feature = "bench-hooks")]
     pub fn open_for_bench(spec: &str) -> Result<BenchProtocolBoot, String> {
-        let (boot, saved_spec_text) = Self::open_inner(spec, Flow::default(), None, None, true)?;
+        let (boot, saved_spec_text) =
+            Self::open_inner(spec, Flow::default(), None, None, true, Mode::Light)?;
         Ok(BenchProtocolBoot {
             boot,
             saved_spec_text,
@@ -1409,6 +1532,7 @@ impl Boot {
         focus: Option<String>,
         sample: Option<SampleRate>,
         prefer_richest_dashboard: bool,
+        mode: Mode,
     ) -> Result<(Self, Option<String>), String> {
         // An own-files Protocol, or a folder, workbook or database file, opens through the front
         // door's own open once the window exists: it runs its Protocol with the window's runner,
@@ -1442,7 +1566,7 @@ impl Boot {
                      without the flag."
                 ));
             }
-            return Self::data_file(spec).map(|boot| {
+            return Self::data_file_in_mode(spec, mode).map(|boot| {
                 (
                     Self {
                         opened_id: Some(remembered_id(spec)),
@@ -1493,8 +1617,12 @@ impl Boot {
             }
             let body = boot_tile_body(crate::protocol_panels::panel_count(&dir));
             let inputs = agent_protocol_inputs(&dir);
-            let boot = match crate::protocol_panels::load(&dir, crate::panel_tiles::viewport(body))
-            {
+            let boot = match crate::protocol_panels::load_in(
+                &dir,
+                crate::panel_tiles::viewport(body),
+                mode,
+                &crate::protocol_panels::ReloadCancel::default(),
+            ) {
                 Ok(panels) => {
                     for tile in &panels.tiles {
                         if let Err(problems) = &tile.outcome {
@@ -1541,15 +1669,17 @@ impl Boot {
             // string or the two routes would restore two different layouts
             // for one document. Made absolute, as Save remembers it: see
             // `remembered_id`.
-            return Self::saved_protocol(&data.to_string_lossy()).map(|(boot, saved_spec)| {
-                (
-                    Self {
-                        opened_id: Some(remembered_id(spec)),
-                        ..boot
-                    },
-                    saved_spec,
-                )
-            });
+            return Self::saved_protocol(&data.to_string_lossy(), mode).map(
+                |(boot, saved_spec)| {
+                    (
+                        Self {
+                            opened_id: Some(remembered_id(spec)),
+                            ..boot
+                        },
+                        saved_spec,
+                    )
+                },
+            );
         }
         // A folder holding a data-file load and then steps arc generated opens
         // the same way, through the data file, and its steps are laid out from
@@ -1568,7 +1698,7 @@ impl Boot {
                      without the flag."
                 ));
             }
-            return Self::saved_protocol(&generated.data.to_string_lossy()).map(
+            return Self::saved_protocol(&generated.data.to_string_lossy(), mode).map(
                 |(boot, saved_spec)| {
                     (
                         Self {
@@ -1612,7 +1742,13 @@ impl Boot {
                 eprintln!("{spec}: {line}");
             }
             let boot = if !crate::protocol::offline_optin() && focus.is_none() && sample.is_none() {
-                Self::open_agent_chart_or_graph_with(&dir, inputs, flow, prefer_richest_dashboard)
+                Self::open_agent_chart_or_graph_with(
+                    &dir,
+                    inputs,
+                    flow,
+                    prefer_richest_dashboard,
+                    mode,
+                )
             } else {
                 Self::protocol(inputs, flow, focus)
             };
@@ -1629,7 +1765,7 @@ impl Boot {
         // resolves to a pushed predicate and a re-query rather than a still
         // frame. The capture tiers build their boots through [`Boot::charts`]
         // and stay one-shot, which is what keeps a baseline a baseline.
-        let (live, composed) = crate::pipeline::live_spec_sampled(spec, sample)?;
+        let (live, composed) = crate::pipeline::live_spec_sampled_in_mode(spec, sample, mode)?;
         // The command-line surface for the same diagnostics the window raises
         // as banners. Both, not either: a headless capture never draws a
         // banner, and `brightfield-shot` rendering a chart with a mark
@@ -1719,6 +1855,7 @@ impl Boot {
         mut inputs: ProtocolInputs,
         flow: Flow,
         prefer_richest: bool,
+        mode: Mode,
     ) -> Self {
         use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
         use brightfield_protocol::graph::AssetKind;
@@ -1808,7 +1945,8 @@ impl Boot {
                 }
                 Ok(crate::node_rows::NodeRows::NotReached { .. }) | Err(_) => continue,
             };
-            let Ok(mut opened) = crate::data_file::open(&rows_file.to_string_lossy()) else {
+            let Ok(mut opened) = crate::data_file::open_in_mode(&rows_file.to_string_lossy(), mode)
+            else {
                 continue;
             };
             if !opened.protocol.name.eq_ignore_ascii_case(&table_label) {
@@ -1820,10 +1958,13 @@ impl Boot {
             let built = super::chart_choice::compose_chart_file(
                 dir,
                 file.clone(),
-                &table_label,
-                &rows_file,
-                &opened.protocol.profiles,
-                &known_tables,
+                &super::chart_choice::HeldTableContext {
+                    label: &table_label,
+                    rows: &rows_file,
+                    profiles: &opened.protocol.profiles,
+                    known_tables: &known_tables,
+                },
+                mode,
                 |others| {
                     if others.is_empty() {
                         return Ok(Vec::new());
@@ -2092,6 +2233,7 @@ fn load_saved_chart(
     chart: &std::path::Path,
     data: &std::path::Path,
     charts: &std::path::Path,
+    mode: Mode,
 ) -> Result<(crate::pipeline::LiveDashboard, Composed, String), String> {
     // The file is read as `parse_spec_path` reads it, but a layout entry that
     // names a chart is replaced by that chart first, so the parser sees one
@@ -2178,6 +2320,7 @@ fn load_saved_chart(
     }
     let mut live = loaded.sampled();
     live.set_named_chart_paths(resolved.named_chart_paths);
+    let _ = live.set_mode(mode);
     let composed = live.present()?;
     // The command line's copy of the diagnostics the window raises as banners,
     // as the chart route prints them.

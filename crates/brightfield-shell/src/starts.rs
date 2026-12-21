@@ -1181,6 +1181,15 @@ const CROSSWALK_MODELS: &[(&str, &str)] = &[
 /// answer: an error naming the network and the URL, which the caller raises
 /// as a banner rather than swallowing.
 pub fn load(id: &str) -> Result<Opened, String> {
+    load_in_mode(id, Mode::Light)
+}
+
+/// [`load`], with a chart start's first composition inked directly for `mode`.
+///
+/// # Errors
+///
+/// As [`load`].
+pub fn load_in_mode(id: &str, mode: Mode) -> Result<Opened, String> {
     let Some(start) = find(id) else {
         return Err(format!("no shipped starting point named {id:?}"));
     };
@@ -1222,10 +1231,10 @@ pub fn load(id: &str) -> Result<Opened, String> {
         // restoring a recorded start — have no frame to keep drawing.
         let sources = crate::remote::remote_sources(spec)?;
         if sources.is_empty() {
-            return compose(spec, None);
+            return compose_in_mode(spec, None, mode);
         }
         let fetched = crate::remote::Fetch::begin(sources, || {}).wait()?;
-        return compose(spec, Some(fetched));
+        return compose_in_mode(spec, Some(fetched), mode);
     }
     match id {
         CROSSWALK => load_protocol_str(CROSSWALK_MANIFEST, CROSSWALK_MODELS)
@@ -1260,6 +1269,19 @@ pub fn load(id: &str) -> Result<Opened, String> {
 /// parse, or `fetched` does not stand in for every source it reads over the
 /// network — composing with one left over would reach the network after all.
 pub fn load_with(id: &str, fetched: crate::remote::Fetched) -> Result<Opened, String> {
+    load_with_in_mode(id, fetched, Mode::Light)
+}
+
+/// [`load_with`], with a chart start's first composition inked directly for `mode`.
+///
+/// # Errors
+///
+/// As [`load_with`].
+pub fn load_with_in_mode(
+    id: &str,
+    fetched: crate::remote::Fetched,
+    mode: Mode,
+) -> Result<Opened, String> {
     let Some(start) = find(id) else {
         return Err(format!("no shipped starting point named {id:?}"));
     };
@@ -1279,7 +1301,7 @@ pub fn load_with(id: &str, fetched: crate::remote::Fetched) -> Result<Opened, St
             missing.join(", ")
         ));
     }
-    compose(spec, Some(fetched))
+    compose_in_mode(spec, Some(fetched), mode)
 }
 
 /// One chart start, loaded live and composed once — the shape every entry in
@@ -1295,6 +1317,19 @@ pub fn load_with(id: &str, fetched: crate::remote::Fetched) -> Result<Opened, St
 /// the network-gated test opens and what a click opens are composed by one
 /// function rather than by two that agree today.
 pub fn compose(spec: &str, fetched: Option<crate::remote::Fetched>) -> Result<Opened, String> {
+    compose_in_mode(spec, fetched, Mode::Light)
+}
+
+/// [`compose`], with the first composition inked directly for `mode`.
+///
+/// # Errors
+///
+/// As [`compose`].
+pub fn compose_in_mode(
+    spec: &str,
+    fetched: Option<crate::remote::Fetched>,
+    mode: Mode,
+) -> Result<Opened, String> {
     let mut live = match &fetched {
         Some(files) => {
             let parsed = crate::remote::repointed(spec, files)?;
@@ -1302,6 +1337,7 @@ pub fn compose(spec: &str, fetched: Option<crate::remote::Fetched>) -> Result<Op
         }
         None => LiveDashboard::load_str(spec, None)?,
     };
+    let _ = live.set_mode(mode);
     let composed = live.present()?;
     Ok(Opened::Charts(Box::new(OpenedChart {
         live,

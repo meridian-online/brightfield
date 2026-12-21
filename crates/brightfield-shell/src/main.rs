@@ -46,7 +46,7 @@
 //!         [--flow vertical|horizontal] [--help] [--version]`
 //!
 //! Exports, with no window: `brightfield-shell export-pdf <PROTOCOL> [--out PATH] [--allow-failed-guards]`,
-//! `brightfield-shell export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]` and
+//! `brightfield-shell export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N] [--theme light|dark]` and
 //! `brightfield-shell export-data <PROTOCOL> <PANEL> [--format csv|parquet|xlsx] [--out PATH]`.
 
 use std::path::PathBuf;
@@ -134,7 +134,7 @@ brightfield — the Meridian live chart and Protocol window.
 
 Usage: brightfield [FILE] [OPTIONS]
        brightfield export-pdf <PROTOCOL> [--out PATH] [--allow-failed-guards]
-       brightfield export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]
+       brightfield export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N] [--theme light|dark]
        brightfield export-data <PROTOCOL> <PANEL> [--format csv|parquet|xlsx] [--out PATH]
 
 Arguments:
@@ -191,7 +191,8 @@ Protocol must have run):
                                   (<PANEL> may also be charts/x or
                                   dashboards/x, and a bare x is looked for in
                                   all three folders; default:
-                                  <PROTOCOL>/exports/<x>.png, at --scale 2).
+                                  <PROTOCOL>/exports/<x>.png, at --scale 2 and
+                                  --theme light).
   export-data                     The rows a panel reads from the database, one
                                   file per table (default:
                                   <PROTOCOL>/exports/<table>.csv). --out is a
@@ -1636,11 +1637,18 @@ fn main() -> Result<(), String> {
     }
     eprintln!("layout: {}", outcome.reason());
 
-    let boot = startup::opening_boot(
+    let appearance = args
+        .appearance
+        .unwrap_or_else(brightfield_shell::appearance::load);
+    let initial_system_mode = brightfield_shell::appearance::system_mode();
+    let initial_mode = appearance.resolve(initial_system_mode);
+
+    let boot = startup::opening_boot_in_mode(
         args.spec.as_deref(),
         layout.opened.as_deref(),
         args.flow,
         args.force_sample,
+        initial_mode,
     )?;
     if let Some(trace) = startup_trace.as_mut() {
         trace.mark_boot_resolved();
@@ -1749,11 +1757,6 @@ fn main() -> Result<(), String> {
         },
         ..Default::default()
     };
-    let appearance = args
-        .appearance
-        .unwrap_or_else(brightfield_shell::appearance::load);
-    let initial_system_mode = brightfield_shell::appearance::system_mode();
-    let initial_mode = appearance.resolve(initial_system_mode);
     let spec = args.spec.clone();
     let shot_out = args.shot_out.clone();
     let shot_after = args.shot_after;

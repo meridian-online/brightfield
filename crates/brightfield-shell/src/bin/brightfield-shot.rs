@@ -24,7 +24,17 @@
 //!                  [--crop WxH+X+Y]
 //! brightfield-shot --gallery <component-id> --out out.png
 //!                  [--size WxH] [--scale N] [--theme system|light|dark]
+//! brightfield-shot --clip <data file> --out out.mp4|out.webm
+//!                  [--size WxH] [--scale N] [--theme system|light|dark]
 //! ```
+//!
+//! `--clip` records a video of the first hour over one data file: the file
+//! dropped on the front door, its dashboard, a brush, the chart copied
+//! ([`brightfield_shell::clip`]). The window is the size `--spec` photographs
+//! that file at, so the still fits the clip as its poster. It needs `ffmpeg`,
+//! the `brightfield-shell` binary built beside this one, which makes the
+//! file's Protocol, and the FineType bundle, without which no column names its
+//! type. What the window writes goes to a temporary folder, removed after.
 //!
 //! `--flow` / `--focus` apply to the Protocol panel: the reading axis (vertical
 //! by default) and the boot selection (the dotted asset id a click would target,
@@ -115,7 +125,7 @@
 //! and only a smaller window makes its text larger beside the whole. It sizes a
 //! window, so `--vello-only`, which draws none, refuses it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use brightfield_protocol::layout::Flow;
@@ -123,13 +133,19 @@ use brightfield_shell::capture::{
     capture_component, capture_png_at, capture_vello_only, crop_captured_png, parse_crop,
     parse_script, Crop, DEFAULT_SCALE,
 };
+use brightfield_shell::clip::{
+    own_folders, record_first_hour, ClipCapture, VideoWriter, FRAMES_PER_SECOND,
+};
 use brightfield_shell::design::Mode;
+use brightfield_shell::run::Runner;
 use brightfield_shell::window::Boot;
 use brightfield_sql::ir::SampleRate;
 
 struct Args {
     spec: Option<String>,
     gallery: Option<String>,
+    /// `--clip <data file>`: record the first hour over it as a video.
+    clip: Option<PathBuf>,
     out: PathBuf,
     scale: f32,
     mode: Mode,
@@ -159,6 +175,8 @@ fn main() -> ExitCode {
                  [--size WxH] [--force-sample N] [--flow vertical|horizontal] \
                  [--focus <dotted-id>] [--crop WxH+X+Y]\n\
                  \x20      brightfield-shot --gallery <component-id> --out O.png \
+                 [--scale N] [--theme system|light|dark] [--size WxH]\n\
+                 \x20      brightfield-shot --clip <data file> --out O.mp4|O.webm \
                  [--scale N] [--theme system|light|dark] [--size WxH]"
             );
             return ExitCode::from(2);
@@ -176,11 +194,20 @@ fn main() -> ExitCode {
             .and_then(|dims| crop_or_keep(&args.out, args.crop, dims));
         return report(result, &args.out);
     }
-    // `parse_args` guarantees one of the two modes is present.
+    if let Some(file) = &args.clip {
+        return match record_clip(file, &args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("clip error: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    // `parse_args` guarantees one of the modes is present.
     let spec = args
         .spec
         .as_deref()
-        .expect("--spec or --gallery is present");
+        .expect("--spec, --gallery or --clip is present");
 
     let script = match &args.script {
         Some(p) => match parse_script(p) {
@@ -193,7 +220,13 @@ fn main() -> ExitCode {
         None => Vec::new(),
     };
 
-    let boot = match Boot::open_sampled(spec, args.flow, args.focus.clone(), args.force_sample) {
+    let boot = match Boot::open_sampled_in_mode(
+        spec,
+        args.flow,
+        args.focus.clone(),
+        args.force_sample,
+        args.mode,
+    ) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("error: {e}");
@@ -243,6 +276,95 @@ fn main() -> ExitCode {
     ExitCode::from(brightfield_shell::refusal::EXIT_REFUSED)
 }
 
+/// The folder a clip's window writes into, removed when the clip is done.
+struct ScratchHome(PathBuf);
+
+impl ScratchHome {
+    fn new() -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!("brightfield-clip-{}", std::process::id()));
+        std::fs::create_dir(&dir).map_err(|e| format!("make {}: {e}", dir.display()))?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for ScratchHome {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// Record the first hour over `file` into `args.out`, in a Protocols folder and
+/// a set of folders of the clip's own.
+fn record_clip(file: &Path, args: &Args) -> Result<(), String> {
+    let file = std::fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let exe = std::env::current_exe().map_err(|e| format!("where this binary is: {e}"))?;
+    let runner = exe.with_file_name("brightfield-shell");
+    if !runner.is_file() {
+        return Err(format!(
+            "{} is not built, and the window makes a file's Protocol with it. Run `cargo build \
+             -p brightfield-shell` with this build's profile",
+            runner.display()
+        ));
+    }
+    if brightfield_engine::semantic::bundle_beside(&exe).is_none() {
+        return Err(
+            "there is no FineType bundle beside this binary, so no column would name its type. \
+             Run `scripts/stage-finetype-bundle-for-source-run.sh`, with `release` for a \
+             --release build"
+                .to_string(),
+        );
+    }
+
+    let home = ScratchHome::new()?;
+    // Set before any window or worker starts, so nothing reads them as they change.
+    for (name, folder) in own_folders(&home.0) {
+        std::env::set_var(name, folder);
+    }
+
+    let size = match args.size {
+        #[allow(clippy::cast_precision_loss)]
+        Some((w, h)) => (w as f32, h as f32),
+        // The size `--spec` photographs the file at.
+        None => Boot::data_file(&file.to_string_lossy())?.window_size(),
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let px = |points: f32| ((points * args.scale).round() as u32).max(1);
+    let size_px = (px(size.0), px(size.1));
+    let mut video = VideoWriter::create(&args.out, size_px)?;
+    let report = record_first_hour(
+        ClipCapture {
+            file: &file,
+            mode: args.mode,
+            scale: args.scale,
+            size,
+            runner: Runner::at(runner),
+            home: home.0.clone(),
+        },
+        |frame| video.frame(frame),
+    )?;
+    if report.typed_columns == 0 {
+        return Err("FineType named no column's type".to_string());
+    }
+    video.finish()?;
+    #[allow(clippy::cast_precision_loss)]
+    let seconds = |frame: usize| frame as f64 / f64::from(FRAMES_PER_SECOND);
+    for (beat, frame) in &report.beats {
+        eprintln!("  {:>5.2}s {}", seconds(*frame), beat.name());
+    }
+    eprintln!(
+        "wrote {} ({}x{} device px, {:.1}s; {} columns typed, {} charts, {} of {} rows brushed)",
+        args.out.display(),
+        size_px.0,
+        size_px.1,
+        seconds(report.frames),
+        report.typed_columns,
+        report.plots,
+        report.rows.1,
+        report.rows.0,
+    );
+    Ok(())
+}
+
 /// Apply `crop` to the file just written at `out` if one was asked for,
 /// otherwise pass `dims` — the capture's own result — straight through. The
 /// one place the `--spec`, `--gallery` and `--vello-only` branches each route
@@ -275,6 +397,7 @@ fn report(result: Result<(u32, u32), String>, out: &std::path::Path) -> ExitCode
 fn parse_args() -> Result<Args, String> {
     let mut spec: Option<String> = None;
     let mut gallery: Option<String> = None;
+    let mut clip: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut scale = DEFAULT_SCALE;
     let mut mode = Mode::Light;
@@ -291,6 +414,7 @@ fn parse_args() -> Result<Args, String> {
         match a.as_str() {
             "--spec" => spec = Some(next()?),
             "--gallery" => gallery = Some(next()?),
+            "--clip" => clip = Some(PathBuf::from(next()?)),
             "--out" => out = Some(PathBuf::from(next()?)),
             "--scale" => {
                 scale = next()?
@@ -340,14 +464,20 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown arg: {other}")),
         }
     }
-    if spec.is_none() && gallery.is_none() {
-        return Err("one of --spec or --gallery is required".to_string());
-    }
-    if spec.is_some() && gallery.is_some() {
-        return Err(
-            "--spec and --gallery are exclusive: a shot is of a document or of a component"
-                .to_string(),
-        );
+    match [spec.is_some(), gallery.is_some(), clip.is_some()]
+        .iter()
+        .filter(|given| **given)
+        .count()
+    {
+        0 => return Err("one of --spec, --gallery or --clip is required".to_string()),
+        1 => {}
+        _ => {
+            return Err(
+                "--spec, --gallery and --clip are exclusive: a capture is of a document, of a \
+                 component or of the first hour"
+                    .to_string(),
+            )
+        }
     }
     if vello_only && size.is_some() {
         return Err(
@@ -362,6 +492,7 @@ fn parse_args() -> Result<Args, String> {
     Ok(Args {
         spec,
         gallery,
+        clip,
         out: out.ok_or("--out is required")?,
         scale: if scale > 0.0 { scale } else { 1.0 },
         mode,

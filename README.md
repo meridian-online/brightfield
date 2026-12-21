@@ -31,7 +31,7 @@ brightfield export-png path/to/protocol <name>
 brightfield export-data path/to/protocol <panel> --format parquet
 ```
 
-`brightfield --help` lists their options. `--out` names the file to write; for `export-data`, a path that is a folder, or ends in `/`, is a folder to write one file per table into. `export-png` and `export-pdf` print what a chart or panel's load has to say (an option nothing draws, colours that repeat, a mark that drew nothing) on stderr, one line per note naming the file, and still write their file; `export-pdf` also exits non-zero when a guarded `check:` premise fails or did not run unless `--allow-failed-guards` is passed. None of them needs the network; the PDF and PNG exports draw on the machine's GPU.
+`brightfield --help` lists their options. `--out` names the file to write; for `export-data`, a path that is a folder, or ends in `/`, is a folder to write one file per table into. `export-png --theme dark` draws in the dark theme (light when not given) and writes to the same default path, so give each theme its own `--out` to keep both. `export-png` and `export-pdf` print what a chart or panel's load has to say (an option nothing draws, colours that repeat, a mark that drew nothing) on stderr, one line per note naming the file, and still write their file; `export-pdf` also exits non-zero when a guarded `check:` premise fails or did not run unless `--allow-failed-guards` is passed. None of them needs the network; the PDF and PNG exports draw on the machine's GPU.
 
 To build from source instead, Brightfield needs a recent Rust toolchain (1.95+, matching the CI pin). From a clone of the repo, render the self-contained example spec:
 
@@ -508,6 +508,10 @@ The script opens the file in a 1320x814 point window (`--size`), clicks its way 
 dashboard and crops away the run log and status bands. Its clicks are fixed positions, so look at
 both pictures before publishing them: a changed layout can send a click astray without an error.
 `--size` is what makes the text larger on the page; `--scale` only makes it sharper.
+
+### Recording the first hour as a clip
+
+`brightfield-shot --clip <data file> --out clip.mp4` records the real window opening a file, drawing its dashboard, brushing a chart and copying it. [`docs/clip.md`](docs/clip.md) says what it needs and what it shows.
 
 ### The arcform dependency (`arc`)
 

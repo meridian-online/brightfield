@@ -1127,7 +1127,7 @@ impl MeridianApp {
             model
                 .doc
                 .grid_snapshot(&selection)
-                .and_then(|path| crate::data_file::open(&path.to_string_lossy()))
+                .and_then(|path| crate::data_file::open_in_mode(&path.to_string_lossy(), self.mode))
                 .map(|opened| (table_name, opened))
         });
         match opened {
@@ -1161,6 +1161,7 @@ impl MeridianApp {
                 let (has_saved_chart, unread) = match Boot::read_saved_chart_tried_with_fallbacks(
                     &mut opened,
                     &legacy_join_charts,
+                    self.mode,
                 ) {
                     Ok(saved) => (saved, None),
                     Err(err) => (false, Some(err)),

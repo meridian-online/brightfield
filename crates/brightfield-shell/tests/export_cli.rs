@@ -10,7 +10,9 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use agent_protocol::{copied_fixture, ran_fixture, run_protocol};
+use brightfield_render::ink::ChartInk;
 use brightfield_shell::capture::render_export;
+use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{right_blocks, LegendSpec};
 use brightfield_shell::protocol_panels::load;
 use brightfield_spec::layout::Rect;
@@ -315,6 +317,94 @@ fn png_of_a_dashboard_draws_the_charts_it_names() {
         dashboard.width(),
         line.width()
     );
+}
+
+/// The chart surface `--theme dark` or `--theme light` draws on.
+fn surface(dark: bool) -> image::Rgba<u8> {
+    let c = ChartInk::for_mode(dark).background.to_rgba8();
+    image::Rgba([c.r, c.g, c.b, c.a])
+}
+
+/// Run `export-png` on `name` with `theme`'s arguments, into a file of its own.
+fn png_in_theme(dir: &Path, name: &str, theme: &[&str]) -> image::RgbaImage {
+    let file = format!("{}-{}.png", name.replace('/', "-"), theme.join(""));
+    let to = dir.join(file);
+    let mut args = vec!["export-png", path_arg(dir), name, "--out", path_arg(&to)];
+    args.extend_from_slice(theme);
+    let out = export(&args);
+    assert_eq!(code(&out), 0, "{name} {theme:?}: {}", stderr(&out));
+    image::open(&to).expect("a PNG").to_rgba8()
+}
+
+#[test]
+fn png_of_a_panel_in_the_dark_theme_is_the_window_s_dark_panel() {
+    let ran = ran_fixture("co2-per-capita");
+    let mut panels = load(&ran.dir, Rect::zero()).expect("the Protocol opens");
+    panels.compose_tiles_at(Rect::zero(), Mode::Dark);
+    let index = panels
+        .tiles
+        .iter()
+        .position(|t| t.file == Path::new(&format!("panels/{LINE}.yaml")))
+        .expect("the line panel");
+    let composed = panels.tiles.remove(index).outcome.expect("it draws");
+    assert_eq!(composed.mode, Mode::Dark);
+    let want = render_export(&composed, 2.0).expect("renders");
+
+    let got = png_in_theme(&ran.dir, LINE, &["--theme", "dark"]);
+    assert_eq!(got.dimensions(), want.dimensions());
+    assert!(got.as_raw() == want.as_raw(), "the pixels differ");
+}
+
+#[test]
+fn png_of_each_kind_draws_in_the_theme_asked_for_and_light_by_default() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, "change");
+    panel_as_chart(&ran.dir, LINE, "line");
+    std::fs::create_dir_all(ran.dir.join("dashboards")).expect("a dashboards folder");
+    std::fs::write(
+        ran.dir.join("dashboards/overview.yaml"),
+        "title: Overview\nhconcat:\n  - chart: change\n  - chart: line\n",
+    )
+    .expect("the dashboard");
+    assert_ne!(surface(true), surface(false));
+
+    let panel = format!("panels/{LINE}");
+    for name in [panel.as_str(), "charts/line", "dashboards/overview"] {
+        let dark = png_in_theme(&ran.dir, name, &["--theme", "dark"]);
+        let light = png_in_theme(&ran.dir, name, &["--theme", "light"]);
+        let default = png_in_theme(&ran.dir, name, &[]);
+        assert!(default == light, "{name}: the default is light");
+        assert_eq!(dark.dimensions(), light.dimensions(), "{name}");
+        let count = |image: &image::RgbaImage, of: image::Rgba<u8>| {
+            image.pixels().filter(|p| **p == of).count()
+        };
+        let half = (dark.width() * dark.height()) as usize / 2;
+        assert!(count(&dark, surface(true)) > half, "{name}: a dark surface");
+        assert_eq!(count(&dark, surface(false)), 0, "{name}: no light surface");
+        assert!(count(&light, surface(false)) > half, "{name}: a light one");
+    }
+}
+
+#[test]
+fn a_theme_that_is_not_light_or_dark_is_a_usage_error() {
+    for (args, says) in [
+        (
+            vec!["export-png", "proto", "x", "--theme", "system"],
+            "--theme is light or dark, not system",
+        ),
+        (
+            vec!["export-png", "proto", "x", "--theme"],
+            "--theme needs light or dark",
+        ),
+        (
+            vec!["export-data", "proto", "x", "--theme", "dark"],
+            "unknown option --theme",
+        ),
+    ] {
+        let out = export(&args);
+        assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains(says), "{args:?}: {}", stderr(&out));
+    }
 }
 
 #[test]
