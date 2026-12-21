@@ -73,12 +73,26 @@ pub fn serve_as_dovetail_if_asked() {
 #[cfg(unix)]
 fn end_with_the_parent() {
     let parent = std::os::unix::process::parent_id();
-    std::thread::spawn(move || loop {
+    std::thread::spawn(move || end_once(|| std::os::unix::process::parent_id() != parent));
+}
+
+/// Look each [`PARENT_POLL`] whether `gone` holds, and end this process with SIGKILL when it does.
+///
+/// Not `std::process::exit`: that runs the C and C++ exit handlers on this thread, which free
+/// DuckDB's static tables while the main thread is still querying, and the child crashes. SIGKILL
+/// runs no handler and leaves no crash report. The child's own files are left as they stand, for
+/// [`remove_orphaned_runs`] to clear before the next pass.
+#[cfg(unix)]
+fn end_once(gone: impl Fn() -> bool) {
+    loop {
         std::thread::sleep(PARENT_POLL);
-        if std::os::unix::process::parent_id() != parent {
-            std::process::exit(1);
+        if gone() {
+            let _ = rustix::process::kill_process(
+                rustix::process::getpid(),
+                rustix::process::Signal::KILL,
+            );
         }
-    });
+    }
 }
 
 /// How often a dovetail child looks to see whether its parent has gone.
@@ -753,4 +767,66 @@ pub fn discover_with(discovery: &dyn Discovery, protocol: &OwnProtocol) -> Resul
     let after_sample = sample_pass(discovery, protocol, None)?;
     let full = discovery.discover(protocol, Pass::Full)?;
     Ok(merge_discovery(&after_sample, &full))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    use super::*;
+
+    /// Set on the copy of this test binary that
+    /// `the_watchdog_ends_a_process_busy_in_duckdb_without_exit_handlers` starts.
+    const BUSY_CHILD_ENV: &str = "BRIGHTFIELD_TEST_WATCHDOG_BUSY_CHILD";
+
+    /// SIGKILL's number, the same on every Unix.
+    const SIGKILL: i32 = 9;
+
+    /// Query DuckDB without a pause while the watchdog ends the process under it.
+    fn be_the_busy_child() -> ! {
+        let conn = duckdb::Connection::open_in_memory().expect("DuckDB opens");
+        let querying = Arc::new(AtomicBool::new(false));
+        let gone = Arc::clone(&querying);
+        std::thread::spawn(move || end_once(|| gone.load(Ordering::SeqCst)));
+        loop {
+            conn.query_row("SELECT count(*) FROM range(1000)", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect("DuckDB answers");
+            querying.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The watchdog ends the process by SIGKILL, which runs no exit handler. `exit` would run
+    /// them, DuckDB's among them, and end with a code or, when they race the query, a crash.
+    #[test]
+    fn the_watchdog_ends_a_process_busy_in_duckdb_without_exit_handlers() {
+        if std::env::var_os(BUSY_CHILD_ENV).is_some() {
+            be_the_busy_child();
+        }
+        let mut child = Command::new(std::env::current_exe().expect("this test binary's path"))
+            .args([
+                "--exact",
+                "discovery::tests::the_watchdog_ends_a_process_busy_in_duckdb_without_exit_handlers",
+            ])
+            .env(BUSY_CHILD_ENV, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the test binary starts");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("the child can be asked") {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the watchdog did not end the busy child within 60 s");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.signal(), Some(SIGKILL), "the child ended: {status}");
+    }
 }
