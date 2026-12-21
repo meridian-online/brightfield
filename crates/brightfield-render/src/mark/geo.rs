@@ -12,7 +12,7 @@ use crate::scale::{merge_linear_scale, ColourScale, Scale, ScaleSet, SequentialS
 use super::dot::number_ramp_for;
 use super::projection::Projection;
 use super::{
-    column_as_f64, column_as_string, resolve_colour, HighlightState, MarkOpacity, MarkRenderer,
+    column_as_f64, column_as_string, FillColour, HighlightState, MarkOpacity, MarkRenderer,
 };
 
 /// The geographic rectangle a projected mark is showing, in DEGREES.
@@ -725,6 +725,7 @@ impl MarkRenderer for GeoRenderer {
         };
         let stroke = kurbo::Stroke::new(channel_map.stroke_width().unwrap_or(GEO_STROKE_WIDTH));
         let opacity = MarkOpacity::of(channel_map, batch);
+        let fill_colour = FillColour::of(scales, channel_map, batch);
 
         for (row, geom) in geoms.iter().enumerate() {
             let Some(path) = geom
@@ -740,7 +741,7 @@ impl MarkRenderer for GeoRenderer {
                     // ink — a warm gray no ramp value produces — instead of
                     // impersonating a high value (the NULL-reads-as-high bug).
                     (Some(_), None) if fill_vals.is_some() => scales.ink().null,
-                    _ => resolve_colour(scales, channel_map, batch, row),
+                    _ => fill_colour.resolve(row),
                 };
                 let colour = opacity.apply(colour, row);
                 scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);

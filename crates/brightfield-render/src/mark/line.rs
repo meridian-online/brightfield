@@ -10,8 +10,7 @@ use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
 use super::{
     column_as_f64, column_as_labels, column_as_string, constant_ink, position_keys,
-    resolve_position, resolve_stroke_colour, HighlightState, MarkOpacity, MarkRenderer,
-    LINE_STROKE_WIDTH,
+    resolve_position, HighlightState, MarkOpacity, MarkRenderer, StrokeColour, LINE_STROKE_WIDTH,
 };
 
 /// Which axis a line mark is ordered along.
@@ -169,6 +168,9 @@ impl MarkRenderer for LineRenderer {
         }
 
         let opacity = MarkOpacity::of(channel_map, batch);
+        let stroke_colour = groups
+            .is_some()
+            .then(|| StrokeColour::of(scales, channel_map, batch));
         let stroke = kurbo::Stroke::new(LINE_STROKE_WIDTH);
         for (first_row, mut points) in series {
             // Sort along the position axis (pixel order matches data order
@@ -184,7 +186,7 @@ impl MarkRenderer for LineRenderer {
             }
 
             // Draw connected line segments.
-            let colour = if groups.is_some() {
+            let colour = if let Some(stroke_colour) = &stroke_colour {
                 // A number on the stroke ramp `augment_scales` built takes
                 // its colour by value; anything else resolves as before.
                 let on_ramp = scales.get(Channel::Stroke).filter(|scale| {
@@ -205,7 +207,7 @@ impl MarkRenderer for LineRenderer {
                     .filter(|v| v.is_finite());
                 match (on_ramp, value) {
                     (Some(ramp), Some(value)) => Color::new(ramp.map_continuous(value)),
-                    _ => resolve_stroke_colour(scales, channel_map, batch, first_row),
+                    _ => stroke_colour.resolve(first_row),
                 }
             } else {
                 constant_ink(channel_map, scales.ink())
@@ -235,9 +237,7 @@ mod tests {
     use crate::channel::{Channel, ChannelMap};
     use crate::scale::{infer_scales, Scale};
 
-    use super::super::{
-        count_scene_paths, default_renderers, find_renderer, resolve_stroke_colour,
-    };
+    use super::super::{count_scene_paths, default_renderers, find_renderer, StrokeColour};
     use super::{LineAxis, LineRenderer, MarkRenderer};
 
     #[test]
@@ -496,7 +496,7 @@ mod tests {
         renderer.augment_scales(&mut scales, &nan, &cm, x_range, y_range);
         let mut scene = Scene::new();
         renderer.render(&mut scene, &nan, &cm, &scales, None);
-        let fallback = resolve_stroke_colour(&scales, &cm, &nan, 0);
+        let fallback = StrokeColour::of(&scales, &cm, &nan).resolve(0);
         assert!(
             fallback.components.iter().all(|c| c.is_finite()),
             "{fallback:?}"

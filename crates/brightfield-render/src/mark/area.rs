@@ -8,7 +8,7 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::{Scale, ScaleSet};
 
-use super::{column_as_f64, resolve_colour, HighlightState, MarkOpacity, MarkRenderer};
+use super::{column_as_f64, FillColour, HighlightState, MarkOpacity, MarkRenderer};
 
 /// Fill alpha for area marks, so an overlaid line or dots stay legible.
 const AREA_FILL_ALPHA: f32 = 0.75;
@@ -113,7 +113,9 @@ impl MarkRenderer for AreaRenderer {
         path.close_path();
 
         let opacity = MarkOpacity::of(channel_map, batch);
-        let [r, g, b, a] = resolve_colour(scales, channel_map, batch, 0).components;
+        let [r, g, b, a] = FillColour::of(scales, channel_map, batch)
+            .resolve(0)
+            .components;
         let colour = opacity.apply_uniform(Color::new([r, g, b, a * AREA_FILL_ALPHA]));
         scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
     }

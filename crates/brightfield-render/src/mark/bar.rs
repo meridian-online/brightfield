@@ -10,8 +10,8 @@ use crate::scale::ScaleSet;
 use crate::text::{draw_text, TextAnchor};
 
 use super::{
-    apply_highlight, column_as_f64, inset_rect, position_keys, remainder_ink, resolve_colour,
-    selected_counts, selected_fraction_of, selected_tip, HighlightState, MarkOpacity, MarkRenderer,
+    apply_highlight, column_as_f64, inset_rect, position_keys, remainder_ink, selected_counts,
+    selected_fraction_of, selected_tip, FillColour, HighlightState, MarkOpacity, MarkRenderer,
 };
 
 /// Which axis a bar mark is oriented along.
@@ -155,6 +155,7 @@ pub fn plan_bar_x_labels(
     let drawn_total = (label_form == LabelForm::Percent)
         .then(|| value_f64.iter().filter_map(|v| *v).sum::<f64>());
     let opacity = MarkOpacity::of(channel_map, batch);
+    let fill_colour = FillColour::of(scales, channel_map, batch);
     let size = bar_x_label_size(band_step);
     let centre_offset = label_baseline_offset(size);
 
@@ -177,7 +178,7 @@ pub fn plan_bar_x_labels(
             continue;
         };
         let width = crate::text::measure_width(&text, size);
-        let ink = resolve_colour(scales, channel_map, batch, i);
+        let ink = fill_colour.resolve(i);
         let row_deemphasised = highlight.is_some_and(|hs| !(hs.predicate)(i));
         let knockout = if label_sits_on_deemphasised_fill(
             BarAxis::X,
@@ -430,6 +431,7 @@ impl MarkRenderer for BarRenderer {
             .then(|| value_f64.iter().filter_map(|v| *v).sum::<f64>());
         let inset = channel_map.inset().unwrap_or(0.0);
         let opacity = MarkOpacity::of(channel_map, batch);
+        let fill_colour = FillColour::of(scales, channel_map, batch);
 
         let n = batch.num_rows();
         for i in 0..n {
@@ -458,7 +460,7 @@ impl MarkRenderer for BarRenderer {
                 (baseline, tip)
             };
 
-            let ink = resolve_colour(scales, channel_map, batch, i);
+            let ink = fill_colour.resolve(i);
             // The whole bar. Deemphasised when this mark carries per-group
             // selected counts — it is about to become the denominator behind a
             // part — and otherwise exactly as before. Identical to

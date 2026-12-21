@@ -9,7 +9,7 @@ use crate::channel::{Channel, ChannelMap};
 use crate::scale::{merge_linear_scale, ScaleSet};
 
 use super::{
-    column_as_f64, dash_polyline, resolve_stroke_colour, HighlightState, MarkOpacity, MarkRenderer,
+    column_as_f64, dash_polyline, HighlightState, MarkOpacity, MarkRenderer, StrokeColour,
     BAND_ALPHA, BEYOND_FRAME_DASH, BEYOND_FRAME_GAP, LINE_STROKE_WIDTH,
 };
 
@@ -195,6 +195,7 @@ impl RegressionRenderer {
 
         const SAMPLES: usize = 32;
         let opacity = MarkOpacity::of(channel_map, batch);
+        let stroke_colour = StrokeColour::of(scales, channel_map, batch);
 
         // Stroke colour resolution: one row per group (if any), else default.
         for row in 0..batch.num_rows() {
@@ -229,7 +230,7 @@ impl RegressionRenderer {
             };
             let s = s_sq.max(0.0).sqrt();
 
-            let base_colour = resolve_stroke_colour(scales, channel_map, batch, row);
+            let base_colour = stroke_colour.resolve(row);
             let colour = opacity.apply(base_colour, row);
 
             // Sample CI band points.

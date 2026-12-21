@@ -9,8 +9,7 @@ use crate::channel::{Channel, ChannelMap};
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
 use super::{
-    column_as_f64, inset_rect, position_keys, resolve_colour, HighlightState, MarkOpacity,
-    MarkRenderer,
+    column_as_f64, inset_rect, position_keys, FillColour, HighlightState, MarkOpacity, MarkRenderer,
 };
 
 /// Renders one filled rect per (x category, y category) pair — a
@@ -23,7 +22,7 @@ use super::{
 /// A NUMERIC fill maps through the Fill [`Scale::Sequential`] built in
 /// [`Self::augment_scales`] — generic column inference types a numeric fill
 /// Linear, so the ramp must be built here. A Utf8 fill keeps the existing
-/// categorical Colour path (`resolve_colour`) untouched. Self-aggregating
+/// categorical Colour path (`FillColour`) untouched. Self-aggregating
 /// `fill: count`/`avg` (a CellLowerer) is deferred with hexbin.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CellRenderer {
@@ -64,7 +63,7 @@ impl MarkRenderer for CellRenderer {
         };
 
         // Numeric fill values (None for a Utf8 / absent fill — those take the
-        // categorical resolve_colour path below).
+        // categorical FillColour path below).
         let fill_vals = channel_map
             .get(Channel::Fill)
             .and_then(|c| column_as_f64(batch, c));
@@ -72,6 +71,7 @@ impl MarkRenderer for CellRenderer {
             Some(scale @ Scale::Sequential { .. }) => Some(scale),
             _ => None,
         };
+        let fill_colour = FillColour::of(scales, channel_map, batch);
 
         let inset = channel_map.inset().unwrap_or(0.0);
         let opacity = MarkOpacity::of(channel_map, batch);
@@ -89,7 +89,7 @@ impl MarkRenderer for CellRenderer {
                 // genuinely NULL — render NULL ink, never a colour a scheme
                 // value could produce (the NULL-reads-as-high bug).
                 (Some(_), None) if fill_vals.is_some() => scales.ink().null,
-                _ => resolve_colour(scales, channel_map, batch, i),
+                _ => fill_colour.resolve(i),
             };
             let colour = opacity.apply(colour, i);
             let Some(cell) = inset_rect(
@@ -387,7 +387,7 @@ mod tests {
 
     // a Utf8 fill keeps the existing categorical Colour behaviour —
     // augment_scales leaves the inferred Colour scale alone and the rects draw
-    // in palette colours through resolve_colour, exactly as before.
+    // in palette colours through FillColour, exactly as before.
     #[test]
     fn cell_utf8_fill_keeps_colour_path() {
         let batch = cell_batch();

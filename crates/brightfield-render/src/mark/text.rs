@@ -10,8 +10,8 @@ use crate::scale::ScaleSet;
 use crate::text::{draw_text, TextAnchor};
 
 use super::{
-    apply_highlight, column_as_f64, column_as_string, position_keys, resolve_colour,
-    resolve_position, HighlightState, MarkOpacity, MarkRenderer,
+    apply_highlight, column_as_f64, column_as_string, position_keys, resolve_position, FillColour,
+    HighlightState, MarkOpacity, MarkRenderer,
 };
 
 /// Font size for text-mark labels, in logical pixels.
@@ -66,6 +66,7 @@ impl MarkRenderer for TextRenderer {
         let dy = channel_map.dy().unwrap_or(0.0);
         let font_size = channel_map.font_size().unwrap_or(TEXT_MARK_SIZE);
         let opacity = MarkOpacity::of(channel_map, batch);
+        let fill_colour = FillColour::of(scales, channel_map, batch);
 
         for i in 0..batch.num_rows() {
             let label = match labels.get(i).and_then(|o| o.as_deref()) {
@@ -88,10 +89,7 @@ impl MarkRenderer for TextRenderer {
                 Some(p) => p,
                 None => continue,
             };
-            let colour = opacity.apply(
-                apply_highlight(resolve_colour(scales, channel_map, batch, i), i, highlight),
-                i,
-            );
+            let colour = opacity.apply(apply_highlight(fill_colour.resolve(i), i, highlight), i);
             draw_text(
                 scene,
                 label,
