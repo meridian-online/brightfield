@@ -91,7 +91,7 @@ fn ribbon_button_width(ui: &egui::Ui, view: &crate::ribbon::CommandView) -> f32 
     lead + parts_w + gaps + trailing
 }
 
-/// Total width `meridian_egui::ribbon_row` needs to draw `groups` with every
+/// Total width `meridian_egui::ribbon_row` needs to draw `groups` with each
 /// button keeping its full label (including band leading and trailing insets).
 fn ribbon_groups_width(ui: &egui::Ui, groups: &[Vec<crate::ribbon::CommandView>]) -> f32 {
     use meridian_egui::MeridianUi;
@@ -143,9 +143,10 @@ fn overflow_slot_width(ui: &egui::Ui, label: &str) -> f32 {
     (2.0 * t.space[3] + 1.0) + btn_w + t.space[4]
 }
 
-/// Partition `views` into `(visible_groups, overflow_groups)` so every command
-/// passed to `meridian_egui::ribbon_row` fits with its full label and keycap
-/// inside `available_width`, moving excess commands to the `More (N)` menu.
+/// Partition `views` into `(visible_groups, overflow_groups)` so commands
+/// passed to `meridian_egui::ribbon_row` fit with their full labels and keycaps
+/// inside `available_width`, moving excess commands to the `More (N)` menu
+/// (`shape_and_model_ribbons_keep_every_visible_command_labelled_at_1440x900`).
 ///
 /// When `views` has multiple groups (such as a stage's operation forms in
 /// group 0 followed by compact stage taxonomy commands in groups 1..), keep
