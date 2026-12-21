@@ -1,10 +1,11 @@
 //! Graph canvas quick-chip filter header, 1-click contextual lineage strip, and
 //! compact Spine filter strip (when the canvas holds a view other than Graph).
 //!
-//! All colours, radii, heights, and gaps come from `meridian_design::semantic`
+//! Colours, radii, heights, and gaps come from `meridian_design::semantic`
 //! (`StagePalette`, `Role::Warning`, `surfaces`, `borders`, `text`, `tabs`) and
-//! the spacing/control ladders. Layouts wrap cleanly within their available
-//! width and never register off-screen hit rects.
+//! the spacing/control ladders. Layouts stay bounded within their available
+//! width without registering off-screen hit rects
+//! (`narrow_viewports_bound_filter_bar_and_spine_filter_strip_without_overflow`).
 
 use std::collections::BTreeSet;
 
@@ -337,7 +338,8 @@ fn measure_text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 
 /// Draw a single non-wrapping horizontal row of chips inside `row_rect`,
 /// scrolling horizontally if the chips exceed `row_rect.width()` so the header
-/// height stays constant and never clips off-screen hit rects.
+/// height stays constant and clipped chips register no off-screen hit rects
+/// (`narrow_viewports_bound_filter_bar_and_spine_filter_strip_without_overflow`).
 fn horizontal_chip_band(
     ui: &mut egui::Ui,
     id_salt: &str,

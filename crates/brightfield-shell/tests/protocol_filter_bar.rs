@@ -154,7 +154,7 @@ steps:
 
 #[test]
 fn filter_bar_shows_present_stages_and_hides_kind_row_on_single_kind_protocol() {
-    // Single-kind SQL Protocol: only present stages (`Shape`, `Publish`) appear;
+    // Single-kind SQL Protocol: present stages (`Shape`, `Publish`) appear;
     // Row 2 (`Kind` chips) is hidden because there is <= 1 distinct KindBadge.
     let single = single_kind_sql_protocol();
     let bar = single

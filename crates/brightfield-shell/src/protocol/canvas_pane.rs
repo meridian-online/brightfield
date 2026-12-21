@@ -279,7 +279,10 @@ fn inside(r: &Rect, lx: f64, ly: f64) -> bool {
 /// **Chips and drawer footers before cards, and the order is the whole of it.**
 /// View chips sit strictly above an anchor's drawer footer strip, and both sit
 /// inside the anchor's card rectangle; checking both before `positions` ensures
-/// clicks on either control are never shadowed by `CanvasHit::Node`.
+/// clicks on either control resolve to `CanvasHit::Chip` or `CanvasHit::Drawer`
+/// rather than `CanvasHit::Node`
+/// (`clicking_a_view_chip_on_the_graph_puts_that_view_on_the_canvas` and
+/// `graph_canvas_click_toggles_stage_group_tile_and_drawer_footer`).
 ///
 /// Cards are id-descending, as they were, so the topmost of two overlapping
 /// cards wins.
