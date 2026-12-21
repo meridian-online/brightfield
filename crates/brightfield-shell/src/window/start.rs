@@ -234,7 +234,7 @@ impl MeridianApp {
             self.open_shipped_protocol(ctx, id, protocol);
             return;
         }
-        let opened = match crate::starts::load(id) {
+        let opened = match crate::starts::load_in_mode(id, self.mode) {
             Ok(opened) => opened,
             Err(e) => {
                 self.refuse_start(ctx, id, &e);
@@ -443,7 +443,7 @@ impl MeridianApp {
             // file that will not read, reported as this start's banner: the
             // window stays up on whatever it was showing.
             crate::starts::Opened::File(path) => {
-                let boot = match Boot::data_file(&path.to_string_lossy()) {
+                let boot = match Boot::data_file_in_mode(&path.to_string_lossy(), self.mode) {
                     Ok(boot) => boot,
                     Err(e) => {
                         self.refuse_start(ctx, id, &e);
@@ -505,10 +505,11 @@ impl MeridianApp {
         }
         let needs_run = crate::starts::needs_run(dir);
         let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
-        let boot = match Boot::open(
+        let boot = match Boot::open_in_mode(
             &manifest.to_string_lossy(),
             self.protocol.doc.model.flow(),
             None,
+            self.mode,
         ) {
             Ok(boot) => boot,
             Err(e) => {
@@ -683,7 +684,7 @@ impl MeridianApp {
             return;
         };
         let opened = result.and_then(|files| match then {
-            Landing::Compose(spec) => crate::starts::compose(&spec, Some(files)),
+            Landing::Compose(spec) => crate::starts::compose_in_mode(&spec, Some(files), self.mode),
             // The archive is unpacked here, on the UI thread, over the file
             // the worker wrote; the fetched copy is dropped, directory and
             // all, once the data file is written.

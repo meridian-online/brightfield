@@ -390,7 +390,12 @@ impl MeridianApp {
         let count = crate::protocol_panels::panel_count(&dir);
         let boot = if count > 0 {
             let viewport = crate::panel_tiles::viewport(boot_tile_body(count));
-            match crate::protocol_panels::load_shipped(&dir, viewport) {
+            match crate::protocol_panels::load_shipped_in(
+                &dir,
+                viewport,
+                self.mode,
+                &crate::protocol_panels::ReloadCancel::default(),
+            ) {
                 Ok(panels) => Boot {
                     protocol: inputs,
                     ..Boot::agent_protocol(panels, flow)

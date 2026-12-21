@@ -260,7 +260,8 @@ impl PanelTiles {
         let dir = panels.dir.clone();
         let name = panels.name.clone();
         let confined = panels.confined;
-        let mut tiles = Self::over(dir, name, Ok(panels), Some((body, Mode::Light)));
+        let mode = panels.mode;
+        let mut tiles = Self::over(dir, name, Ok(panels), Some((body, mode)));
         tiles.confined = confined;
         tiles
     }
