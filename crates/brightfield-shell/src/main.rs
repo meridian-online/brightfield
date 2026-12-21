@@ -46,7 +46,7 @@
 //!         [--flow vertical|horizontal] [--help] [--version]`
 //!
 //! Exports, with no window: `brightfield-shell export-pdf <PROTOCOL> [--out PATH] [--allow-failed-guards]`,
-//! `brightfield-shell export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]` and
+//! `brightfield-shell export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N] [--theme light|dark]` and
 //! `brightfield-shell export-data <PROTOCOL> <PANEL> [--format csv|parquet|xlsx] [--out PATH]`.
 
 use std::path::PathBuf;
@@ -134,7 +134,7 @@ brightfield — the Meridian live chart and Protocol window.
 
 Usage: brightfield [FILE] [OPTIONS]
        brightfield export-pdf <PROTOCOL> [--out PATH] [--allow-failed-guards]
-       brightfield export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]
+       brightfield export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N] [--theme light|dark]
        brightfield export-data <PROTOCOL> <PANEL> [--format csv|parquet|xlsx] [--out PATH]
 
 Arguments:
@@ -191,7 +191,8 @@ Protocol must have run):
                                   (<PANEL> may also be charts/x or
                                   dashboards/x, and a bare x is looked for in
                                   all three folders; default:
-                                  <PROTOCOL>/exports/<x>.png, at --scale 2).
+                                  <PROTOCOL>/exports/<x>.png, at --scale 2 and
+                                  --theme light).
   export-data                     The rows a panel reads from the database, one
                                   file per table (default:
                                   <PROTOCOL>/exports/<table>.csv). --out is a
