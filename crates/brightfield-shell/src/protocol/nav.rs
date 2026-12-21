@@ -301,6 +301,7 @@ impl ProtocolModel {
     pub fn reset_for_document_swap(&mut self) {
         self.filter = FilterState::default();
         self.filter_search_focused = false;
+        self.spine_filter_open = false;
         self.reset_compact();
     }
 

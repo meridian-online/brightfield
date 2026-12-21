@@ -45,6 +45,7 @@
 
 mod canvas_pane;
 mod console_panes;
+mod filter_bar;
 mod inspector_pane;
 mod load;
 mod nav;
@@ -78,6 +79,10 @@ use crate::one_step::{ColumnFacts, OneStepProtocol};
 use crate::shelf::{ColumnList, ListReport};
 
 pub(crate) use canvas_pane::graph_grammar_line;
+pub(crate) use filter_bar::{
+    draw_graph_filter_header, draw_spine_filter_strip, graph_filter_search_id,
+};
+pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
 pub use inspector_pane::{
     ASKING_STEP_VALUES, CHECKS_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL,
 };
@@ -177,6 +182,9 @@ pub struct ProtocolModel {
     pub filter_matches: FilterMatches,
     /// Whether the Protocol search/filter input currently holds keyboard focus.
     pub filter_search_focused: bool,
+    /// Whether the compact Spine filter strip is currently expanded (used when
+    /// the canvas holds a view other than Graph).
+    pub spine_filter_open: bool,
     statuses: BTreeMap<StepId, SeamStatus>,
     assets: BTreeMap<AssetId, AssetMeta>,
     steps: BTreeMap<StepId, StepView>,
@@ -380,6 +388,7 @@ impl ProtocolModel {
             filter: FilterState::default(),
             filter_matches: FilterMatches::default(),
             filter_search_focused: false,
+            spine_filter_open: false,
             statuses: inputs.statuses,
             assets: inputs.assets,
             steps: inputs.steps,
@@ -801,6 +810,13 @@ pub struct ProtocolDoc {
     /// again would be comparing the arithmetic with itself and would stay green
     /// through a canvas that drew none of it. Cleared per frame by the window.
     pub canvas_chips: Vec<CanvasChipDrawn>,
+    /// Where the DAG canvas drew each collapsed plumbing drawer footer strip in
+    /// the last frame, in screen coordinates.
+    pub canvas_drawers: Vec<CanvasDrawerDrawn>,
+    /// Drawn geometry and controls of the Graph canvas filter header on the last frame.
+    pub filter_bar_drawn: Option<FilterBarDrawn>,
+    /// Drawn geometry and controls of the compact Spine filter toggle/strip on the last frame.
+    pub spine_filter_drawn: Option<SpineFilterDrawn>,
     /// What the Step section draws below the node's facts when the producing
     /// step is an operator step. Written by the window each frame from
     /// [`crate::operation::StepDescriptions`]; `None` for non-operator steps or
@@ -890,6 +906,7 @@ struct RailGraphKey {
     generation: u64,
     filter_gen: u64,
     marks_hash: u64,
+    metadata_hash: u64,
     picked_step_hash: u64,
     override_hash: u64,
     dev_width: u32,
@@ -933,6 +950,34 @@ fn hash_step_marks(marks: &BTreeMap<StepId, meridian_egui::StepMark>) -> u64 {
         };
         h ^= u64::from(tag);
         h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Deterministic FNV-1a digest of optional Graph metadata (`row_counts` and
+/// `warning_badges`) so [`CanvasKey`] and [`RailGraphKey`] stay `Copy` and
+/// invalidate whenever row counts or warning badges change.
+fn hash_graph_metadata(
+    row_counts: &BTreeMap<AssetId, u64>,
+    warning_badges: &BTreeMap<AssetId, String>,
+) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    for (id, count) in row_counts {
+        mix(id.as_bytes());
+        mix(&count.to_le_bytes());
+    }
+    mix(&[0xfe]);
+    for (id, badge) in warning_badges {
+        mix(id.as_bytes());
+        mix(badge.as_bytes());
     }
     h
 }
@@ -1006,6 +1051,16 @@ pub struct CanvasChipDrawn {
     pub rect: egui::Rect,
 }
 
+/// One **collapsed plumbing drawer footer strip** on the DAG canvas, in screen
+/// coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasDrawerDrawn {
+    /// The outcome anchor node carrying this collapsed plumbing drawer.
+    pub anchor: AssetId,
+    /// Where the drawer footer strip landed on screen.
+    pub rect: egui::Rect,
+}
+
 /// One row of the Protocol pane **as it was drawn** — the content and the
 /// geometry, together, off one frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -1072,6 +1127,8 @@ pub struct SpineRowDrawn {
     /// Whether the row was drawn faded: while the spine picks a table for an
     /// operation, a row that is not a table and a table the pick dims.
     pub muted: bool,
+    /// Whether the row was dimmed by an active non-destructive Protocol filter.
+    pub dimmed: bool,
 }
 
 /// The graph chip in the spine's head **as it was drawn**.
@@ -1113,6 +1170,7 @@ pub struct CanvasKey {
     generation: u64,
     filter_gen: u64,
     marks_hash: u64,
+    metadata_hash: u64,
     picked_step_hash: u64,
     dev_width: u32,
     dev_height: u32,
@@ -1354,6 +1412,9 @@ impl ProtocolDoc {
             spine_pick_took_on_click: false,
             returns_to: None,
             canvas_chips: Vec::new(),
+            canvas_drawers: Vec::new(),
+            filter_bar_drawn: None,
+            spine_filter_drawn: None,
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
             pending_steps: Vec::new(),
@@ -1398,6 +1459,9 @@ impl ProtocolDoc {
             spine_pick_took_on_click: false,
             returns_to: None,
             canvas_chips: Vec::new(),
+            canvas_drawers: Vec::new(),
+            filter_bar_drawn: None,
+            spine_filter_drawn: None,
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
             pending_steps: Vec::new(),
@@ -1480,6 +1544,9 @@ impl ProtocolDoc {
         self.model = ProtocolModel::new(inputs, self.model.flow());
         self.canvas.invalidate();
         self.invalidate_rail_graph();
+        self.filter_bar_drawn = None;
+        self.spine_filter_drawn = None;
+        self.canvas_drawers.clear();
         self.step_values = None;
     }
 
@@ -1512,6 +1579,9 @@ impl ProtocolDoc {
         }
         self.canvas.invalidate();
         self.invalidate_rail_graph();
+        self.filter_bar_drawn = None;
+        self.spine_filter_drawn = None;
+        self.canvas_drawers.clear();
         self.step_values = None;
     }
 
@@ -1576,10 +1646,20 @@ impl ProtocolDoc {
         };
         let marks_hash = hash_step_marks(input.marks);
         let picked_step_hash = hash_opt_step(input.picked_step);
+        let (row_counts, warning_badges) = if input.override_hash == 0 {
+            (
+                self.model.graph_row_counts(),
+                self.model.graph_warning_badges(),
+            )
+        } else {
+            (BTreeMap::new(), BTreeMap::new())
+        };
+        let metadata_hash = hash_graph_metadata(&row_counts, &warning_badges);
         let key = RailGraphKey {
             generation,
             filter_gen,
             marks_hash,
+            metadata_hash,
             picked_step_hash,
             override_hash: input.override_hash,
             dev_width: dev.width,
@@ -1600,9 +1680,10 @@ impl ProtocolDoc {
                 marks: input.marks,
                 showing: None,
                 picked_step: input.picked_step,
-                filter_matches: None,
-                row_counts: None,
-                warning_badges: None,
+                filter_matches: (input.override_hash == 0 && self.model.filter_matches.active)
+                    .then_some(&self.model.filter_matches),
+                row_counts: (input.override_hash == 0).then_some(&row_counts),
+                warning_badges: (input.override_hash == 0).then_some(&warning_badges),
             };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,
@@ -1798,6 +1879,7 @@ impl ProtocolDoc {
         self.compact_chip = None;
         self.expand_all_chip = None;
         self.new_chart_chip = None;
+        self.spine_filter_drawn = None;
         self.places_drawn.clear();
         let Some(idx) = clicked_idx else {
             return false;
@@ -1868,14 +1950,19 @@ impl ProtocolDoc {
     }
 
     /// The identity of the raster this document would present right now.
-    fn canvas_key(&self, ppp: f32, mode: Mode) -> (CanvasKey, PixelSize) {
+    fn canvas_key(
+        &self,
+        ppp: f32,
+        mode: Mode,
+        marks_hash: u64,
+        metadata_hash: u64,
+    ) -> (CanvasKey, PixelSize) {
         let (_, flow) = self.model.layout_key();
         let l = self.model.layout();
         let dev = PixelSize {
             width: ((l.width as f32) * ppp).round().max(1.0) as u32,
             height: ((l.height as f32) * ppp).round().max(1.0) as u32,
         };
-        let marks_hash = hash_step_marks(&self.model.step_marks());
         let picked_step_hash = hash_opt_step(self.model.picked_step());
         (
             CanvasKey {
@@ -1883,6 +1970,7 @@ impl ProtocolDoc {
                 generation: self.model.layout_gen(),
                 filter_gen: self.model.filter_gen(),
                 marks_hash,
+                metadata_hash,
                 picked_step_hash,
                 dev_width: dev.width,
                 dev_height: dev.height,
@@ -1903,6 +1991,15 @@ impl ProtocolDoc {
         )
     }
 
+    #[cfg(test)]
+    fn canvas_key_now(&self, ppp: f32, mode: Mode) -> (CanvasKey, PixelSize) {
+        let marks_hash = hash_step_marks(&self.model.step_marks());
+        let row_counts = self.model.graph_row_counts();
+        let warning_badges = self.model.graph_warning_badges();
+        let metadata_hash = hash_graph_metadata(&row_counts, &warning_badges);
+        self.canvas_key(ppp, mode, marks_hash, metadata_hash)
+    }
+
     /// Declare which panes the frame laid out, so the host can free the canvas
     /// slot of any pane that has gone. See [`crate::window::MeridianApp`]'s
     /// sweep, which is the only caller and which explains what it hands in.
@@ -1915,11 +2012,15 @@ impl ProtocolDoc {
     /// Re-raster the DAG through the host only when [`CanvasKey`] changed, and
     /// hand the canvas pane the texture to paint.
     pub(crate) fn present(&mut self, ppp: f32, mode: Mode) {
-        let (key, dev) = self.canvas_key(ppp, mode);
+        let marks = self.model.step_marks();
+        let row_counts = self.model.graph_row_counts();
+        let warning_badges = self.model.graph_warning_badges();
+        let marks_hash = hash_step_marks(&marks);
+        let metadata_hash = hash_graph_metadata(&row_counts, &warning_badges);
+        let (key, dev) = self.canvas_key(ppp, mode, marks_hash, metadata_hash);
         if self.canvas.presented(&key) {
             return;
         }
-        let marks = self.model.step_marks();
         let Some(host) = self.canvas.host_mut() else {
             return;
         };
@@ -1947,8 +2048,8 @@ impl ProtocolDoc {
                     .filter_matches
                     .active
                     .then_some(&self.model.filter_matches),
-                row_counts: None,
-                warning_badges: None,
+                row_counts: Some(&row_counts),
+                warning_badges: Some(&warning_badges),
             };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,
@@ -2152,8 +2253,8 @@ mod tests {
     #[test]
     fn a_theme_switch_changes_the_canvas_key_and_nothing_else() {
         let doc = ProtocolDoc::headless(model());
-        let (light, light_dev) = doc.canvas_key(2.0, Mode::Light);
-        let (dark, dark_dev) = doc.canvas_key(2.0, Mode::Dark);
+        let (light, light_dev) = doc.canvas_key_now(2.0, Mode::Light);
+        let (dark, dark_dev) = doc.canvas_key_now(2.0, Mode::Dark);
         assert_ne!(light, dark, "a theme switch left the raster key unchanged");
         assert!(
             light.differs_only_by_mode(dark),
@@ -2165,7 +2266,7 @@ mod tests {
         );
         // The other components still bite — a key that only ever varied by mode
         // would pass the assertions above and cache a stale layout instead.
-        let (finer, _) = doc.canvas_key(3.0, Mode::Light);
+        let (finer, _) = doc.canvas_key_now(3.0, Mode::Light);
         assert_ne!(light, finer, "a scale change must re-raster too");
     }
 
@@ -2192,19 +2293,19 @@ mod tests {
             node: first.clone(),
             table: first.clone(),
         });
-        let (dashboard_showing, _) = doc.canvas_key(2.0, Mode::Light);
+        let (dashboard_showing, _) = doc.canvas_key_now(2.0, Mode::Light);
 
         doc.returns_to = Some(crate::window::CanvasHolds::View {
             node: first,
             view: NodeView::Grid,
         });
-        let (first_grid, _) = doc.canvas_key(2.0, Mode::Light);
+        let (first_grid, _) = doc.canvas_key_now(2.0, Mode::Light);
 
         doc.returns_to = Some(crate::window::CanvasHolds::View {
             node: second,
             view: NodeView::Grid,
         });
-        let (second_grid, _) = doc.canvas_key(2.0, Mode::Light);
+        let (second_grid, _) = doc.canvas_key_now(2.0, Mode::Light);
 
         assert_ne!(
             dashboard_showing, first_grid,

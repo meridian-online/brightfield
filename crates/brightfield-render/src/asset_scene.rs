@@ -761,6 +761,37 @@ fn draw_step_mark(scene: &mut Scene, cx: f64, cy: f64, g: meridian_design::marks
     }
 }
 
+fn draw_hidden_matches_pill(
+    scene: &mut Scene,
+    right_x: f64,
+    y: f64,
+    hidden_matches: usize,
+    palette: AssetInk,
+) -> Option<f64> {
+    if hidden_matches == 0 {
+        return None;
+    }
+    let match_label = if hidden_matches == 1 {
+        "1 match".to_string()
+    } else {
+        format!("{hidden_matches} matches")
+    };
+    let mw = pill_width(&match_label);
+    let mx = right_x - mw;
+    draw_pill(
+        scene,
+        (mx, y, mw),
+        &match_label,
+        PillStyle {
+            fill: palette.chip_active_fill,
+            border: Some(palette.chip_active_border),
+            fg: palette.chip_active_label,
+            radius: PILL_HEIGHT / 2.0,
+        },
+    );
+    Some(mx)
+}
+
 fn draw_folded_tile(
     scene: &mut Scene,
     node: &AssetNode,
@@ -869,28 +900,16 @@ fn draw_folded_tile(
     );
 
     let meta_y = title_y + CARD_TITLE_HEIGHT + CARD_META_GAP;
-    let mut summary_max_x = x + fw - CARD_PAD_X;
-    if visual.hidden_matches > 0 {
-        let match_label = if visual.hidden_matches == 1 {
-            "1 match".to_string()
-        } else {
-            format!("{} matches", visual.hidden_matches)
-        };
-        let mw = pill_width(&match_label);
-        let mx = x + fw - CARD_PAD_X - mw;
-        draw_pill(
-            scene,
-            (mx, meta_y - 1.0, mw),
-            &match_label,
-            PillStyle {
-                fill: palette.chip_active_fill,
-                border: Some(palette.chip_active_border),
-                fg: palette.chip_active_label,
-                radius: PILL_HEIGHT / 2.0,
-            },
-        );
-        summary_max_x = (mx - PILL_GAP).max(x + CARD_PAD_X);
-    }
+    let summary_max_x = draw_hidden_matches_pill(
+        scene,
+        x + fw - CARD_PAD_X,
+        meta_y - 1.0,
+        visual.hidden_matches,
+        palette,
+    )
+    .map_or(x + fw - CARD_PAD_X, |mx| {
+        (mx - PILL_GAP).max(x + CARD_PAD_X)
+    });
     let summary = fit_text(
         &tile_summary(node),
         (summary_max_x - (x + CARD_PAD_X) + 12.0).max(16.0),
@@ -1087,10 +1106,18 @@ fn draw_open_card(
     );
 
     let meta_y = title_y + CARD_TITLE_HEIGHT + CARD_META_GAP;
+    let meta_max_x = draw_hidden_matches_pill(
+        scene,
+        x + w - CARD_PAD_X,
+        meta_y - 1.0,
+        visual.hidden_matches,
+        palette,
+    )
+    .map_or(x + w - CARD_PAD_X, |mx| (mx - PILL_GAP).max(x + CARD_PAD_X));
     if let Some(rows) = visual.row_count {
         let meta = fit_text(
             &format_row_count(rows),
-            (w - 2.0 * CARD_PAD_X + 12.0).max(20.0),
+            (meta_max_x - (x + CARD_PAD_X) + 12.0).max(20.0),
             PILL_PX_PER_CHAR,
         );
         draw_text(
@@ -1141,6 +1168,7 @@ fn draw_node(
         showing,
         mark,
         in_part,
+        hidden_matches,
         ..
     } = visual;
     let fill_for = |base: Color| {
@@ -1337,6 +1365,13 @@ fn draw_node(
                     TextAnchor::End,
                 );
             }
+            let _ = draw_hidden_matches_pill(
+                scene,
+                x + w - 4.0 - CARD_PAD_X,
+                y + 3.0,
+                hidden_matches,
+                palette,
+            );
             let mark_pad = if let Some(mark) = mark {
                 let mx = x + f64::from(meridian_design::control::STEP_MARK_CELL) / 2.0;
                 draw_step_mark(scene, mx, cy - 2.0, mark);
@@ -3187,5 +3222,126 @@ steps:
                 "dark={dark}: unfiltered render emits no dimmed layer"
             );
         }
+    }
+
+    #[test]
+    fn hidden_match_pill_renders_on_drawer_anchor_and_family_tile() {
+        use brightfield_protocol::stage::{PlumbingDrawer, PlumbingKind};
+
+        let anchor_id = "asset.demo.orders".to_string();
+        let family_id = "family.demo.fetch_ncen".to_string();
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            anchor_id.clone(),
+            AssetNode {
+                id: anchor_id.clone(),
+                kind: AssetKind::Table,
+                label: "orders".to_string(),
+                step: Some("silver_orders".to_string()),
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Shape),
+                group: None,
+                kinds: vec![KindBadge::Csv, KindBadge::Sql],
+                plumbing_drawer: Some(PlumbingDrawer {
+                    anchor: anchor_id.clone(),
+                    kind: PlumbingKind::Ingest,
+                    label: "3 ingest steps".to_string(),
+                    steps: vec![
+                        "load_orders".to_string(),
+                        "silver_orders".to_string(),
+                        "failed_orders".to_string(),
+                    ],
+                    hidden_nodes: vec!["asset.demo.raw_orders".to_string()],
+                    kinds: vec![KindBadge::Csv, KindBadge::Sql],
+                }),
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        nodes.insert(
+            family_id.clone(),
+            AssetNode {
+                id: family_id.clone(),
+                kind: AssetKind::Family,
+                label: "ncen_{year}".to_string(),
+                step: None,
+                family_count: Some(4),
+                issue: None,
+                stage: Some(ResolvedStage::Acquire),
+                group: None,
+                kinds: vec![KindBadge::Http],
+                plumbing_drawer: None,
+                tile_steps: vec!["fetch_ncen_2022".to_string(), "fetch_ncen_2023".to_string()],
+                tile_group_count: None,
+            },
+        );
+        let graph = AssetGraph {
+            protocol: "demo".to_string(),
+            nodes,
+            seams: BTreeMap::new(),
+            edges: Vec::new(),
+            first_producers: BTreeMap::new(),
+        };
+        let layout = compute_layout(&graph, &LayoutConfig::default());
+        let status = BTreeMap::new();
+        let step_marks = BTreeMap::new();
+
+        let mut visible_matches = BTreeSet::new();
+        visible_matches.insert(anchor_id.clone());
+        visible_matches.insert(family_id.clone());
+        let mut hidden_match_counts = BTreeMap::new();
+        hidden_match_counts.insert(anchor_id, 1);
+        hidden_match_counts.insert(family_id, 3);
+        let filter = FilterMatches {
+            active: true,
+            matched_full_nodes: BTreeSet::new(),
+            visible_matches,
+            hidden_match_counts,
+            lineage_nodes: None,
+        };
+
+        let mut base = Scene::new();
+        render_asset_graph_with_marks(
+            &mut base,
+            &layout,
+            &graph,
+            &GraphMarks {
+                status: &status,
+                marks: &step_marks,
+                showing: None,
+                picked_step: None,
+                filter_matches: None,
+                row_counts: None,
+                warning_badges: None,
+            },
+            false,
+        );
+
+        let mut with_pills = Scene::new();
+        render_asset_graph_with_marks(
+            &mut with_pills,
+            &layout,
+            &graph,
+            &GraphMarks {
+                status: &status,
+                marks: &step_marks,
+                showing: None,
+                picked_step: None,
+                filter_matches: Some(&filter),
+                row_counts: None,
+                warning_badges: None,
+            },
+            false,
+        );
+
+        // Both the drawer anchor ("1 match") and the Family tile ("3 matches") add glyph runs.
+        assert!(
+            with_pills.encoding().resources.glyph_runs.len()
+                >= base.encoding().resources.glyph_runs.len() + 2,
+            "expected hidden match pills on both drawer anchor and Family tile: {} vs {}",
+            with_pills.encoding().resources.glyph_runs.len(),
+            base.encoding().resources.glyph_runs.len()
+        );
     }
 }

@@ -1114,11 +1114,6 @@ fn activity_keycap(verb: &'static str) -> Option<String> {
     })
 }
 
-/// Stable egui widget id for the Protocol graph search input in [`canvas_head`].
-pub(super) fn graph_filter_search_id() -> egui::Id {
-    egui::Id::new("protocol-graph-filter-search")
-}
-
 /// The **graph** canvas's head band: what is on the canvas at its left, the
 /// graph's own counts at its right, and a rule under it.
 ///
@@ -1139,7 +1134,6 @@ pub(super) fn canvas_head(
     head: egui::Rect,
     name: &str,
     counts: Option<&str>,
-    model: &mut crate::protocol::ProtocolModel,
     mode: Mode,
 ) {
     let sem = semantic(mode.is_dark());
@@ -1148,7 +1142,6 @@ pub(super) fn canvas_head(
     let galley =
         ui.painter()
             .layout_no_wrap(name.to_owned(), ui_font(), chrome::colour(sem.text.primary));
-    let name_right = head.left() + spacing::SPACE_4 + galley.size().x;
     ui.painter().galley(
         egui::pos2(
             head.left() + spacing::SPACE_4,
@@ -1157,68 +1150,20 @@ pub(super) fn canvas_head(
         galley,
         chrome::colour(sem.text.primary),
     );
-    let counts_left = if let Some(counts) = counts {
+    if let Some(counts) = counts {
         let galley = ui.painter().layout_no_wrap(
             counts.to_owned(),
             egui::FontId::monospace(meridian_design::typography::UI_SIZE - 1.0),
             chrome::colour(sem.text.muted),
         );
-        let left = head.right() - spacing::SPACE_4 - galley.size().x;
         ui.painter().galley(
-            egui::pos2(left, head.center().y - galley.size().y / 2.0),
+            egui::pos2(
+                head.right() - spacing::SPACE_4 - galley.size().x,
+                head.center().y - galley.size().y / 2.0,
+            ),
             galley,
             chrome::colour(sem.text.muted),
         );
-        left
-    } else {
-        head.right()
-    };
-    let search_id = graph_filter_search_id();
-    if model.filter_search_focused || !model.filter.query.is_empty() {
-        let slot_left = name_right + spacing::SPACE_4;
-        let slot_right = counts_left - spacing::SPACE_4;
-        let avail = (slot_right - slot_left).max(0.0);
-        if avail >= 60.0 {
-            let width = avail.min(240.0);
-            let height = (head.height() - spacing::SPACE_2).max(18.0);
-            let search_rect = egui::Rect::from_min_size(
-                egui::pos2(slot_right - width, head.center().y - height / 2.0),
-                egui::vec2(width, height),
-            );
-            let mut query = model.filter.query.clone();
-            let mut child = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(search_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            child.set_clip_rect(search_rect.intersect(ui.clip_rect()));
-            let resp = child.add(
-                egui::TextEdit::singleline(&mut query)
-                    .id(search_id)
-                    .hint_text("Find step or table...")
-                    .desired_width(width),
-            );
-            if resp.lost_focus() {
-                model.filter_search_focused = false;
-            } else if resp.gained_focus() {
-                model.filter_search_focused = true;
-            } else if model.filter_search_focused && !resp.has_focus() {
-                resp.request_focus();
-            } else if !model.filter_search_focused && resp.has_focus() {
-                resp.surrender_focus();
-            }
-            if resp.changed() {
-                model.set_filter_query(query);
-                ui.ctx().request_repaint();
-            }
-        } else {
-            model.filter_search_focused = false;
-            if ui.ctx().memory(|m| m.has_focus(search_id)) {
-                ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
-            }
-        }
-    } else if ui.ctx().memory(|m| m.has_focus(search_id)) {
-        ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
     }
     ui.painter().line_segment(
         [head.left_bottom(), head.right_bottom()],

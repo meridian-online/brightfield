@@ -2941,6 +2941,27 @@ impl MeridianApp {
         self.protocol.doc.expand_all_chip
     }
 
+    /// Drawn geometry and controls of the Graph canvas filter header on the
+    /// last frame, when drawn.
+    #[must_use]
+    pub fn graph_filter_bar(&self) -> Option<&crate::protocol::FilterBarDrawn> {
+        self.protocol.doc.filter_bar_drawn.as_ref()
+    }
+
+    /// Drawn geometry and controls of the compact Spine filter toggle/strip on
+    /// the last frame, when drawn.
+    #[must_use]
+    pub fn spine_filter_bar(&self) -> Option<&crate::protocol::SpineFilterDrawn> {
+        self.protocol.doc.spine_filter_drawn.as_ref()
+    }
+
+    /// Collapsed plumbing drawer footer rects drawn on the DAG canvas on the
+    /// last frame, in screen coordinates.
+    #[must_use]
+    pub fn canvas_drawers(&self) -> &[crate::protocol::CanvasDrawerDrawn] {
+        &self.protocol.doc.canvas_drawers
+    }
+
     /// **The controls the last frame drew, each with the name a stranger
     /// reads for it** — in its label, or in its hover text, as
     /// [`chrome::NamedControl::by`] says.
@@ -3403,6 +3424,12 @@ impl MeridianApp {
         }
         if let Some(chip) = self.protocol.doc.new_chart_chip {
             controls.push(chrome::NamedControl::labelled(chip, NEW_CHART_LABEL));
+        }
+        if let Some(bar) = &self.protocol.doc.filter_bar_drawn {
+            controls.extend(bar.controls.iter().cloned());
+        }
+        if let Some(strip) = &self.protocol.doc.spine_filter_drawn {
+            controls.extend(strip.controls.iter().cloned());
         }
         for chip in &self.protocol.doc.canvas_chips {
             controls.push(chrome::NamedControl::labelled(chip.rect, chip.view.label()));

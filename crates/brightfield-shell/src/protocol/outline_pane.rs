@@ -66,6 +66,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             doc.new_chart_chip = None;
             doc.compact_chip = None;
             doc.expand_all_chip = None;
+            doc.spine_filter_drawn = None;
             doc.thin_marks.clear();
             let overridden = doc.spine_override.clone();
             if let Some(o) = overridden {
@@ -228,7 +229,6 @@ impl Item<ProtocolDoc> for OutlinePane {
         }
         let spine = spine;
         let mut pick_clicked: Option<String> = None;
-        let mut row_clicked = false;
         let second_press = doc.spine_pick_took_on_click
             && picking.is_none()
             && ui.input(|i| {
@@ -240,7 +240,6 @@ impl Item<ProtocolDoc> for OutlinePane {
             Some(o) => o.caption.clone(),
             None => doc.model.spine_caption(),
         };
-        let mut drawn: Vec<SpineRowDrawn> = Vec::new();
         let mut clicked: Option<AssetId> = None;
         let mut step_picked: Option<brightfield_protocol::graph::StepId> = None;
         let mut pick: Option<crate::window::CanvasHolds> = None;
@@ -261,13 +260,6 @@ impl Item<ProtocolDoc> for OutlinePane {
                     .collect()
             })
             .unwrap_or_default();
-        let mut graph_picked = false;
-        let mut compact_picked = false;
-        let mut expand_all_picked = false;
-        let mut compact_chip = None;
-        let mut expand_all_chip = None;
-        let mut new_chart_picked = false;
-        let mut new_chart_chip = None;
         let mut fold_target: Option<SpineFold> = None;
         let holds_graph =
             overridden.is_none() && matches!(holds, crate::window::CanvasHolds::Graph);
@@ -282,7 +274,6 @@ impl Item<ProtocolDoc> for OutlinePane {
             .filter(|step| doc.model.is_saved_operator_step(step))
             .map(str::to_string)
             .collect();
-        let mut edit_asked: Option<String> = None;
         if doc.places.is_empty() {
             doc.spine_body = Some(ui.max_rect());
             doc.places_drawn.clear();
@@ -295,132 +286,142 @@ impl Item<ProtocolDoc> for OutlinePane {
                 cx.request_repaint();
             }
         }
-        let mut draw_spine = |ui: &mut egui::Ui, drawn: &mut Vec<SpineRowDrawn>| {
-            ui.add_space(spacing::SPACE_1);
-            let new_chart = doc
-                .new_chart_offer
-                .as_deref()
-                .filter(|_| overridden.is_none() && picking.is_none());
-            let style = SpineListStyle {
-                caption: &spine_caption,
-                holds_graph,
-                chip_live,
-                new_chart,
-                shows: &|row| match &overridden {
-                    Some(o) => o.tables.table(row) == Some(o.selected_table.as_str()),
-                    None => holds.shows(row),
-                },
-                senses_click: &|row| match &overridden {
-                    _ if picking.is_some() => pick_table(row).is_some_and(|table| {
-                        picking
-                            .as_ref()
-                            .is_some_and(|pick| pick.candidate(&table).is_some())
-                    }),
-                    Some(o) => {
-                        row.role == SpineRole::Model
-                            || (row.role == SpineRole::Step && override_steps.contains(&row.label))
-                            || o.tables
-                                .table(row)
-                                .is_some_and(|table| table != o.selected_table)
-                    }
-                    None => default_senses_click(row),
-                },
-                muted: &|row| {
-                    picking.as_ref().is_some_and(|pick| {
-                        pick_table(row).is_none_or(|table| {
-                            pick.dimmed.iter().any(|d| d.eq_ignore_ascii_case(&table))
-                        })
+        let show_spine_filter = !holds_graph && overridden.is_none() && picking.is_none();
+        if !show_spine_filter {
+            doc.spine_filter_drawn = None;
+        }
+        let mut spine_filter_changed = false;
+        let new_chart_offer = doc
+            .new_chart_offer
+            .clone()
+            .filter(|_| overridden.is_none() && picking.is_none());
+        let style = SpineListStyle {
+            caption: &spine_caption,
+            holds_graph,
+            chip_live,
+            new_chart: new_chart_offer.as_deref(),
+            shows: &|row| match &overridden {
+                Some(o) => o.tables.table(row) == Some(o.selected_table.as_str()),
+                None => holds.shows(row),
+            },
+            senses_click: &|row| match &overridden {
+                _ if picking.is_some() => pick_table(row).is_some_and(|table| {
+                    picking
+                        .as_ref()
+                        .is_some_and(|pick| pick.candidate(&table).is_some())
+                }),
+                Some(o) => {
+                    row.role == SpineRole::Model
+                        || (row.role == SpineRole::Step && override_steps.contains(&row.label))
+                        || o.tables
+                            .table(row)
+                            .is_some_and(|table| table != o.selected_table)
+                }
+                None => default_senses_click(row),
+            },
+            muted: &|row| {
+                picking.as_ref().is_some_and(|pick| {
+                    pick_table(row).is_none_or(|table| {
+                        pick.dimmed.iter().any(|d| d.eq_ignore_ascii_case(&table))
                     })
-                },
-                // Keep folds interactive on both normal Protocol views and
-                // Model overrides; only disable while picking a join candidate.
-                folds: picking.is_none(),
-                edits_step: &|row| {
-                    overridden.is_none()
-                        && picking.is_none()
-                        && row.step_id().is_some_and(|step| saved_ops.contains(step))
-                },
-                edit_refusal: edit_refusal.as_deref(),
-            };
-            let listed = spine_list_ui(ui, &spine, &style, cx.mode);
-            graph_picked = listed.graph_picked;
-            compact_picked = listed.compact_picked;
-            expand_all_picked = listed.expand_all_picked;
-            compact_chip = listed.compact_chip;
-            expand_all_chip = listed.expand_all_chip;
-            edit_asked = listed
-                .edit_asked
-                .and_then(|i| spine.rows.get(i))
-                .and_then(SpineRow::step_id)
-                .map(str::to_string);
-            new_chart_picked = listed.new_chart_picked;
-            new_chart_chip = listed.new_chart_chip;
-            if style.folds {
-                fold_target = listed
-                    .fold_clicked
-                    .and_then(|i| spine.rows.get(i))
-                    .and_then(|row| row.fold.clone());
-            }
-            *drawn = listed.rows;
-            row_clicked = listed.clicked.is_some();
-            if second_press {
-                // Answered by the first press.
-            } else if let Some(pick) = &picking {
-                pick_clicked = listed
-                    .clicked
-                    .and_then(|i| spine.rows.get(i))
-                    .and_then(&pick_table)
-                    .and_then(|table| pick.candidate(&table).map(|(name, _)| name.clone()));
-            } else if overridden.is_some() {
-                if let (Some(row), Some(o)) =
-                    (listed.clicked.and_then(|i| spine.rows.get(i)), &overridden)
-                {
-                    ask = match row.role {
-                        SpineRole::Model => Some(SpineAsk::Model),
-                        SpineRole::Step => listed
-                            .clicked
-                            .and_then(|i| step_target_table(&spine, i, &o.tables))
-                            .filter(|t| t != &o.selected_table)
-                            .map(SpineAsk::Table),
-                        _ => o.tables.table(row).map(|t| SpineAsk::Table(t.to_string())),
-                    };
-                }
-            } else if let Some(row) = listed.clicked.and_then(|i| spine.rows.get(i)) {
-                match (row.role, row.id.as_ref()) {
-                    (SpineRole::Asset, Some(id)) if pages.iter().any(|(d, _)| d == id) => {
-                        if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {
-                            clicked = Some(node.clone());
-                            pick = Some(crate::window::CanvasHolds::Dashboard {
-                                node: node.clone(),
-                                table: table.clone(),
-                            });
-                        }
-                    }
-                    (SpineRole::Asset, Some(id)) if doc.model.is_report_node(id) => {
-                        clicked = Some(id.clone());
-                        pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
-                    }
-                    (SpineRole::Asset, Some(id)) => {
-                        clicked = Some(id.clone());
-                        if doc.model.has_views() && doc.model.is_tabular_node(id) {
-                            pick = Some(crate::window::CanvasHolds::View {
-                                node: id.clone(),
-                                view: super::NodeView::Grid,
-                            });
-                        }
-                    }
-                    (SpineRole::Step | SpineRole::DrawerStep, _) => {
-                        step_picked = Some(row.label.clone());
-                    }
-                    _ => {}
-                }
-            }
+                })
+            },
+            // Keep folds interactive on both normal Protocol views and
+            // Model overrides; only disable while picking a join candidate.
+            folds: picking.is_none(),
+            edits_step: &|row| {
+                overridden.is_none()
+                    && picking.is_none()
+                    && row.step_id().is_some_and(|step| saved_ops.contains(step))
+            },
+            edit_refusal: edit_refusal.as_deref(),
         };
-        egui::ScrollArea::vertical()
+        let listed = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                draw_spine(ui, &mut drawn);
-            });
+                ui.add_space(spacing::SPACE_1);
+                spine_list_ui_with_filter(ui, &spine, &style, cx.mode, |ui| {
+                    if show_spine_filter {
+                        spine_filter_changed = super::draw_spine_filter_strip(ui, doc, cx.mode);
+                    }
+                })
+            })
+            .inner;
+        let graph_picked = listed.graph_picked;
+        let compact_picked = listed.compact_picked;
+        let expand_all_picked = listed.expand_all_picked;
+        let compact_chip = listed.compact_chip;
+        let expand_all_chip = listed.expand_all_chip;
+        let edit_asked = listed
+            .edit_asked
+            .and_then(|i| spine.rows.get(i))
+            .and_then(SpineRow::step_id)
+            .map(str::to_string);
+        let new_chart_picked = listed.new_chart_picked;
+        let new_chart_chip = listed.new_chart_chip;
+        if style.folds {
+            fold_target = listed
+                .fold_clicked
+                .and_then(|i| spine.rows.get(i))
+                .and_then(|row| row.fold.clone());
+        }
+        let drawn = listed.rows;
+        let row_clicked = listed.clicked.is_some();
+        if second_press {
+            // Answered by the first press.
+        } else if let Some(pick) = &picking {
+            pick_clicked = listed
+                .clicked
+                .and_then(|i| spine.rows.get(i))
+                .and_then(&pick_table)
+                .and_then(|table| pick.candidate(&table).map(|(name, _)| name.clone()));
+        } else if overridden.is_some() {
+            if let (Some(row), Some(o)) =
+                (listed.clicked.and_then(|i| spine.rows.get(i)), &overridden)
+            {
+                ask = match row.role {
+                    SpineRole::Model => Some(SpineAsk::Model),
+                    SpineRole::Step => listed
+                        .clicked
+                        .and_then(|i| step_target_table(&spine, i, &o.tables))
+                        .filter(|t| t != &o.selected_table)
+                        .map(SpineAsk::Table),
+                    _ => o.tables.table(row).map(|t| SpineAsk::Table(t.to_string())),
+                };
+            }
+        } else if let Some(row) = listed.clicked.and_then(|i| spine.rows.get(i)) {
+            match (row.role, row.id.as_ref()) {
+                (SpineRole::Asset, Some(id)) if pages.iter().any(|(d, _)| d == id) => {
+                    if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {
+                        clicked = Some(node.clone());
+                        pick = Some(crate::window::CanvasHolds::Dashboard {
+                            node: node.clone(),
+                            table: table.clone(),
+                        });
+                    }
+                }
+                (SpineRole::Asset, Some(id)) if doc.model.is_report_node(id) => {
+                    clicked = Some(id.clone());
+                    pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
+                }
+                (SpineRole::Asset, Some(id)) => {
+                    clicked = Some(id.clone());
+                    if doc.model.has_views() && doc.model.is_tabular_node(id) {
+                        pick = Some(crate::window::CanvasHolds::View {
+                            node: id.clone(),
+                            view: super::NodeView::Grid,
+                        });
+                    }
+                }
+                (SpineRole::Step | SpineRole::DrawerStep, _) => {
+                    step_picked = Some(row.label.clone());
+                }
+                _ => {}
+            }
+        }
+        if spine_filter_changed {
+            cx.request_repaint();
+        }
         doc.spine_drawn = drawn;
         doc.compact_chip = compact_chip;
         doc.expand_all_chip = expand_all_chip;
@@ -675,6 +676,18 @@ pub(crate) fn spine_list_ui(
     style: &SpineListStyle<'_>,
     mode: Mode,
 ) -> SpineListDrawn {
+    spine_list_ui_with_filter(ui, spine, style, mode, |_| {})
+}
+
+/// [`spine_list_ui`] with an optional compact filter strip slot rendered
+/// directly under the `Compact` / `Expand all` fold controls row.
+fn spine_list_ui_with_filter(
+    ui: &mut egui::Ui,
+    spine: &Spine,
+    style: &SpineListStyle<'_>,
+    mode: Mode,
+    mut draw_filter: impl FnMut(&mut egui::Ui),
+) -> SpineListDrawn {
     let mut rows: Vec<SpineRowDrawn> = Vec::with_capacity(spine.rows.len() + 1);
     let mut clicked = None;
     let mut fold_clicked = None;
@@ -707,6 +720,7 @@ pub(crate) fn spine_list_ui(
     } else {
         (None, None, false, false)
     };
+    draw_filter(ui);
     let (new_chart_chip, new_chart_picked) = style
         .new_chart
         .map_or((None, false), |hint| new_chart_row(ui, hint, mode));
@@ -879,6 +893,7 @@ fn spine_head_row(
             control: false,
             struck: false,
             muted: false,
+            dimmed: false,
         },
         response.clicked(),
     )
@@ -1322,6 +1337,7 @@ fn stage_header_row(
             control: false,
             struck: false,
             muted,
+            dimmed: row.dimmed,
         },
         interactive && response.clicked(),
     )
@@ -1492,6 +1508,7 @@ fn group_header_row(
             control: false,
             struck: false,
             muted,
+            dimmed: row.dimmed,
         },
         interactive && response.clicked(),
     )
@@ -1640,6 +1657,7 @@ fn plumbing_drawer_row(
             control: false,
             struck: false,
             muted,
+            dimmed: row.dimmed,
         },
         interactive && response.clicked(),
     )
@@ -1772,6 +1790,7 @@ fn drawer_step_row(
             control: visible_control,
             struck: row.struck,
             muted,
+            dimmed: row.dimmed,
         },
         visible_control && response.clicked(),
     )
@@ -1984,6 +2003,7 @@ fn spine_row(
             control: visible_control,
             struck: row.struck,
             muted,
+            dimmed: row.dimmed,
         },
         SpineRowClicks {
             row: drawn.clicked,
@@ -2502,6 +2522,7 @@ fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, mode: Mode) -> SpineRowD
         control: false,
         struck: false,
         muted: false,
+        dimmed: false,
     }
 }
 

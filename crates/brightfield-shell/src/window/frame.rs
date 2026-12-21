@@ -434,6 +434,8 @@ impl MeridianApp {
         self.protocol.doc.expand_all_chip = None;
         self.protocol.doc.new_chart_chip = None;
         self.protocol.doc.spine_body = None;
+        self.protocol.doc.filter_bar_drawn = None;
+        self.protocol.doc.spine_filter_drawn = None;
         self.charts.shelf.opened_this_frame = false;
         self.charts.shelf.can_add_layer = self.can_add_layer();
         self.protocol.doc.thin_marks.clear();
@@ -443,8 +445,9 @@ impl MeridianApp {
         self.protocol.doc.spine_width = self.spine_width;
         self.protocol.doc.pending_steps = self.pending_spine_steps();
         self.protocol.doc.dirty_steps = self.dirty_step_sql_names();
-        // …and the canvas's record of the chips it drew, for the same reason.
+        // …and the canvas's record of the chips and drawers it drew, for the same reason.
         self.protocol.doc.canvas_chips.clear();
+        self.protocol.doc.canvas_drawers.clear();
         // …and the chart pane's record of its controls and the grid pane's two
         // switches, which a frame with the graph or the front door on the
         // canvas does not draw.
@@ -658,9 +661,7 @@ impl MeridianApp {
             self.graph_yank = None;
             if self.protocol.doc.model.filter_search_focused {
                 self.protocol.doc.model.filter_search_focused = false;
-                ctx.memory_mut(|m| {
-                    m.surrender_focus(super::canvas_panes::graph_filter_search_id())
-                });
+                ctx.memory_mut(|m| m.surrender_focus(crate::protocol::graph_filter_search_id()));
             }
         }
 
@@ -2193,14 +2194,34 @@ impl MeridianApp {
                                 // looks like.
                                 charts.doc.grid_density = None;
                                 let (head, body) = chrome::rail_split(ui.max_rect());
-                                canvas_head(
-                                    ui,
-                                    head,
-                                    &canvas_name,
-                                    graph_counts.as_deref(),
-                                    &mut protocol.doc.model,
-                                    mode,
-                                );
+                                canvas_head(ui, head, &canvas_name, graph_counts.as_deref(), mode);
+                                let body = if !protocol.doc.model.show_sheet() {
+                                    let mut header_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(body)
+                                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                                    );
+                                    header_ui.shrink_clip_rect(body);
+                                    let used_h = crate::protocol::draw_graph_filter_header(
+                                        &mut header_ui,
+                                        &mut protocol.doc,
+                                        mode,
+                                    );
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(
+                                            body.min.x,
+                                            (body.min.y + used_h).min(body.max.y),
+                                        ),
+                                        body.max,
+                                    )
+                                } else {
+                                    protocol.doc.filter_bar_drawn = None;
+                                    let search_id = crate::protocol::graph_filter_search_id();
+                                    if ui.ctx().memory(|m| m.has_focus(search_id)) {
+                                        ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
+                                    }
+                                    body
+                                };
                                 let canvas_item = if protocol.doc.model.show_sheet() {
                                     STEPS
                                 } else {

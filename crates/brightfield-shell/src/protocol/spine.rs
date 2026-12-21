@@ -1825,6 +1825,62 @@ impl ProtocolModel {
         }
     }
 
+    /// Row counts keyed by visible asset id for Graph card metadata rows.
+    pub(crate) fn graph_row_counts(&self) -> BTreeMap<AssetId, u64> {
+        let mut counts = BTreeMap::new();
+        for (id, node) in &self.folded.graph.nodes {
+            if matches!(
+                node.kind,
+                AssetKind::StageTile | AssetKind::GroupTile | AssetKind::Family | AssetKind::Report
+            ) {
+                continue;
+            }
+            let typed_rows = node
+                .step
+                .as_ref()
+                .and_then(|step| self.typed.get(step))
+                .and_then(|rows| *rows);
+            let rows = typed_rows.or_else(|| self.assets.get(id).and_then(|meta| meta.row_count));
+            if let Some(n) = rows {
+                counts.insert(id.clone(), n);
+            }
+        }
+        counts
+    }
+
+    /// Trailing amber warning or quarantine badges keyed by visible asset id
+    /// for open Graph cards and folded tiles.
+    pub(crate) fn graph_warning_badges(&self) -> BTreeMap<AssetId, String> {
+        let mut badges = BTreeMap::new();
+        for (id, node) in &self.folded.graph.nodes {
+            let badge = match node.kind {
+                AssetKind::StageTile => self
+                    .folded
+                    .bands
+                    .iter()
+                    .find(|band| band.id == *id)
+                    .and_then(|band| self.rolled_up_badge(&band.step_ids, &band.node_ids)),
+                AssetKind::GroupTile => self
+                    .folded
+                    .bands
+                    .iter()
+                    .flat_map(|band| band.groups.iter())
+                    .find(|group| group.id == *id)
+                    .and_then(|group| self.rolled_up_badge(&group.step_ids, &group.node_ids)),
+                AssetKind::Family => self.rolled_up_badge(&node.tile_steps, &[]),
+                _ => {
+                    let step_slice: Vec<StepId> = node.step.iter().cloned().collect();
+                    let node_slice = [id.clone()];
+                    self.rolled_up_badge(&step_slice, &node_slice)
+                }
+            };
+            if let Some(label) = badge {
+                badges.insert(id.clone(), label);
+            }
+        }
+        badges
+    }
+
     fn rolled_up_badge(&self, step_ids: &[StepId], node_ids: &[AssetId]) -> Option<String> {
         let mut checked_nodes: BTreeSet<&str> = BTreeSet::new();
         let mut checked_steps: BTreeSet<&str> = BTreeSet::new();

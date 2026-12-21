@@ -264,9 +264,6 @@ const OPEN_CARD_MAX_WIDTH: f64 = 280.0;
 const TILE_MIN_WIDTH: f64 = 180.0;
 const TILE_MAX_WIDTH: f64 = 280.0;
 
-/// Space reserved for a quiet `N matches` pill beside a tile summary line.
-const MATCH_PILL_RESERVE: f64 = 62.0;
-
 /// Whether `node` renders as a stage-aware open card rather than a compact
 /// unclassified silhouette or a stacked tile.
 #[must_use]
@@ -351,7 +348,7 @@ fn node_width(node: &AssetNode, chips: &[String]) -> f64 {
         let summary_w = 2.0 * CARD_PAD_X
             + summary.chars().count() as f64 * PILL_PX_PER_CHAR
             + PILL_GAP
-            + MATCH_PILL_RESERVE;
+            + pill_width("999 matches");
         let kinds_w = 2.0 * CARD_PAD_X + kind_pill_row_width(&node.kinds);
         let front_w = eyebrow_w
             .max(title_w)
@@ -1409,6 +1406,82 @@ steps:
         );
         for v in [drawer.x, drawer.y, drawer.width, drawer.height] {
             assert_eq!(v.fract(), 0.0, "drawer rect whole pixels: {drawer:?}");
+        }
+    }
+
+    #[test]
+    fn layout_places_view_chips_strictly_above_plumbing_drawer_footer() {
+        use crate::stage::{KindBadge, PlumbingDrawer, PlumbingKind, ResolvedStage};
+
+        let anchor_id = "asset.demo.orders".to_string();
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            anchor_id.clone(),
+            AssetNode {
+                id: anchor_id.clone(),
+                kind: AssetKind::Table,
+                label: "orders".to_string(),
+                step: Some("silver_orders".to_string()),
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Shape),
+                group: None,
+                kinds: vec![KindBadge::Csv, KindBadge::Sql],
+                plumbing_drawer: Some(PlumbingDrawer {
+                    anchor: anchor_id.clone(),
+                    kind: PlumbingKind::Ingest,
+                    label: "3 ingest steps".to_string(),
+                    steps: vec![
+                        "load_orders".to_string(),
+                        "silver_orders".to_string(),
+                        "failed_orders".to_string(),
+                    ],
+                    hidden_nodes: vec!["asset.demo.raw_orders".to_string()],
+                    kinds: vec![KindBadge::Csv, KindBadge::Sql],
+                }),
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        let graph = AssetGraph {
+            protocol: "demo".to_string(),
+            nodes,
+            seams: BTreeMap::new(),
+            edges: Vec::new(),
+            first_producers: BTreeMap::new(),
+        };
+
+        for flow in [Flow::Horizontal, Flow::Vertical] {
+            let mut view_chips = BTreeMap::new();
+            view_chips.insert(
+                anchor_id.clone(),
+                vec!["grid".to_string(), "chart".to_string()],
+            );
+            let cfg = LayoutConfig {
+                flow,
+                view_chips,
+                ..LayoutConfig::default()
+            };
+            let l = layout(&graph, &cfg);
+            let anchor = &l.positions[&anchor_id];
+            let drawer = &l.drawer_rects[&anchor_id];
+            let chips = &l.view_chips[&anchor_id];
+            assert_eq!(chips.len(), 2, "{flow:?}: expected two view chips");
+            for chip in chips {
+                assert!(
+                    chip.rect.x >= anchor.x
+                        && chip.rect.x + chip.rect.width <= anchor.x + anchor.width
+                        && chip.rect.y >= anchor.y
+                        && chip.rect.y + chip.rect.height <= anchor.y + anchor.height,
+                    "{flow:?}: chip {:?} must lie inside anchor rect {anchor:?}",
+                    chip.rect
+                );
+                assert!(
+                    chip.rect.y + chip.rect.height <= drawer.y,
+                    "{flow:?}: chip {:?} must sit strictly above drawer footer {drawer:?}",
+                    chip.rect
+                );
+            }
         }
     }
 }

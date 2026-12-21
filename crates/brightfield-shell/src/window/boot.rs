@@ -1628,7 +1628,8 @@ impl Boot {
             // `ProtocolModel::boot_extent`, which also names the two states
             // the envelope deliberately leaves to scroll.
             let (w, h) = ProtocolModel::boot_extent(&self.protocol, self.flow);
-            protocol_window_size_for(w as f32, h as f32)
+            let filter_h = crate::protocol::graph_filter_header_boot_height(&self.protocol);
+            protocol_window_size_for(w as f32, h as f32 + filter_h)
         } else if self.stacked_tiles.is_some() && self.drawn_over.is_none() {
             // A generated hero-and-column dashboard: the hero's pane and the
             // grid's beside it. See `generated_window_size`.

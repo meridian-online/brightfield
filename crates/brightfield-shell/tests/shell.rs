@@ -254,6 +254,7 @@ mod point_map_kind;
 mod predicate_readout;
 mod preferences;
 mod protocol_contract;
+mod protocol_filter_bar;
 mod protocol_panels;
 mod protocol_panels_window;
 mod protocol_run_start;

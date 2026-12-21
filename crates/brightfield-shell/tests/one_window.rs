@@ -428,7 +428,8 @@ fn the_protocol_window_it_asks_for_fits_the_states_it_is_sized_for() {
         env_w > 0.0 && env_h > 0.0,
         "the fixture laid out nothing, so this test proves nothing"
     );
-    let (w, h) = protocol_window_size_for(env_w, env_h);
+    let filter_h = brightfield_shell::protocol::graph_filter_header_boot_height(&inputs);
+    let (w, h) = protocol_window_size_for(env_w, env_h + filter_h);
 
     let mut win = Window::open(Boot::protocol(inputs, Flow::Vertical, None), Mode::Light);
     assert_eq!(
