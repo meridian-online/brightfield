@@ -89,8 +89,8 @@ pub struct ClipCapture<'a> {
     pub size: (f32, f32),
     /// The arc the window makes the file's Protocol with.
     pub runner: Runner,
-    /// The folder everything the window and arc write goes under, which
-    /// [`own_folders`] names the parts of.
+    /// The folder the window and arc write under, whose parts
+    /// [`own_folders`] names.
     pub home: PathBuf,
 }
 
@@ -594,11 +594,17 @@ impl VideoWriter {
     /// Returns a message for any other extension, or when `ffmpeg` is not
     /// installed.
     pub fn create(out: &Path, size: (u32, u32)) -> Result<Self, String> {
+        Self::create_with(Path::new("ffmpeg"), out, size)
+    }
+
+    /// [`Self::create`] with `encoder` run in `ffmpeg`'s place, so a test of
+    /// where the file goes needs no `ffmpeg`.
+    fn create_with(encoder: &Path, out: &Path, size: (u32, u32)) -> Result<Self, String> {
         let args = ffmpeg_args(out, size)?;
         // The extension stays last, since ffmpeg picks the container by it.
         let name = out.file_name().unwrap_or_default().to_string_lossy();
         let part = out.with_file_name(format!(".part-{}-{name}", std::process::id()));
-        let child = Command::new("ffmpeg")
+        let child = Command::new(encoder)
             .args(args)
             .arg(&part)
             .stdin(Stdio::piped())
@@ -731,5 +737,36 @@ mod tests {
         assert_eq!(codec("clip.webm"), "libvpx-vp9");
         let refused = ffmpeg_args(Path::new("clip.gif"), (640, 480)).expect_err("not a clip");
         assert!(refused.contains("clip.gif"), "{refused}");
+    }
+
+    /// The stub writes its input to the path `ffmpeg` is given last.
+    #[cfg(unix)]
+    #[test]
+    fn an_unfinished_encode_leaves_the_clip_that_was_there() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().expect("a folder");
+        let encoder = home.path().join("encoder");
+        std::fs::write(&encoder, "#!/bin/sh\nfor out; do :; done\ncat > \"$out\"\n")
+            .expect("the stub writes");
+        std::fs::set_permissions(&encoder, std::fs::Permissions::from_mode(0o755))
+            .expect("the stub runs");
+        let clips = home.path().join("clips");
+        std::fs::create_dir(&clips).expect("a folder for clips");
+        let out = clips.join("clip.mp4");
+        std::fs::write(&out, "the last good clip").expect("the earlier clip writes");
+        let frame = image::RgbaImage::from_pixel(2, 2, image::Rgba([7; 4]));
+        let start = || VideoWriter::create_with(&encoder, &out, (2, 2)).expect("the stub starts");
+
+        let mut stopped = start();
+        stopped.frame(&frame).expect("a frame is taken");
+        drop(stopped);
+        assert_eq!(std::fs::read(&out).expect("reads"), b"the last good clip");
+
+        let mut finished = start();
+        finished.frame(&frame).expect("a frame is taken");
+        finished.finish().expect("the clip is moved into place");
+        assert_eq!(std::fs::read(&out).expect("reads"), [7; 16]);
+        let left = std::fs::read_dir(&clips).expect("lists").count();
+        assert_eq!(left, 1, "a part-written file stayed behind");
     }
 }

@@ -5,8 +5,8 @@
 //! The recording checks its own beats and stops with an error when one did not
 //! happen, so what is held here is that every beat happens today, that the
 //! frames are pictures that change from beat to beat, and that a file nothing
-//! can open is an error and not a clip. The frames go to a sink; the
-//! encoder is held apart, over frames of its own.
+//! can open is an error and not a clip. The frames go to a sink and no video
+//! is encoded, so this needs a GPU and no `ffmpeg`.
 //!
 //! No FineType bundle sits beside a test binary, so the columns name no types
 //! here; `brightfield-shot --clip` refuses to record without one.
@@ -14,9 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::support::harness::{housing, runner};
-use brightfield_shell::clip::{
-    own_folders, record_first_hour, Beat, ClipCapture, ClipReport, VideoWriter,
-};
+use brightfield_shell::clip::{own_folders, record_first_hour, Beat, ClipCapture, ClipReport};
 use brightfield_shell::design::Mode;
 
 /// A folder of this test's own for everything a recording writes. Each test
@@ -106,29 +104,4 @@ fn a_file_that_does_not_open_is_an_error_naming_the_beat() {
     let refused = record(&home.join("absent.csv"), &home, |_| Ok(()))
         .expect_err("a clip was recorded of a file that is not there");
     assert!(refused.contains("open beat"), "{refused}");
-}
-
-/// Needs `ffmpeg`, which the machines that run this suite have.
-#[test]
-fn an_unfinished_encode_leaves_the_clip_that_was_there() {
-    let home = own_home("unfinished");
-    let out = home.join("clip.mp4");
-    std::fs::write(&out, "the last good clip").expect("the earlier clip writes");
-    let frame = image::RgbaImage::new(64, 48);
-
-    let mut stopped = VideoWriter::create(&out, (64, 48)).expect("ffmpeg starts");
-    stopped.frame(&frame).expect("a frame is taken");
-    drop(stopped);
-    assert_eq!(std::fs::read(&out).expect("reads"), b"the last good clip");
-
-    let mut finished = VideoWriter::create(&out, (64, 48)).expect("ffmpeg starts");
-    finished.frame(&frame).expect("a frame is taken");
-    finished.finish().expect("the clip is written");
-    let written = std::fs::read(&out).expect("reads");
-    assert_eq!(&written[4..8], b"ftyp", "the clip is not an MP4");
-    let left: Vec<_> = std::fs::read_dir(&home)
-        .expect("lists")
-        .map(|entry| entry.expect("an entry").file_name())
-        .collect();
-    assert_eq!(left, ["clip.mp4"], "a part-written file stayed behind");
 }
