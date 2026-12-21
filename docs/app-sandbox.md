@@ -220,3 +220,22 @@ On 2026-12-14, the ad-hoc Store package (`online.meridian.brightfield`, `LSAppli
 | Running the full edition beside the Store edition | Both processes ran concurrently with isolated state directories (`~/Library/Containers/online.meridian.brightfield/Data/Library/Application Support/Brightfield/` versus `~/Library/Application Support/Brightfield/`). |
 
 Because macOS virtual machines cannot sign into Apple Accounts, iCloud Drive and installing the signed `.pkg` through TestFlight remain physical-Mac checks before submitting to App Review.
+
+## The signed 0.1.10 build, by hand
+
+On 2026-12-21 the signed Store package 0.1.10, installed through TestFlight (internal group `Meridian`, build processed as valid), was run by hand on an M1 Pro MacBook Pro (14-inch, 16 GB, macOS 26.1), beside the direct-download 0.1.10 (`online.meridian.brightfield.direct`). This is the physical-Mac check the VM re-check above left open.
+
+| Case | Result |
+| --- | --- |
+| First launch and opt-in telemetry, after clearing the container's preferences | The front-door card offered **Send usage** and **Don't send**, with sending off by default. Preferences showed the usage controls and the link to the local usage log. |
+| A CSV in iCloud Drive (`~/Library/Mobile Documents/com~apple~CloudDocs`) | `titanic.csv` opened, made a Protocol, ran, typed its columns and drew the grid. |
+| A CSV in `~/Downloads` added as a source inside an existing Protocol (**Add sources**) | After macOS's one-time Downloads prompt (Allow), `runways.csv` previewed and was added to the existing Protocol's spine with `a`, with no open-panel grant. |
+| Finder's Open With on a CSV, both editions installed | Listed `Brightfield` (Store) and `Brightfield Studio` (direct) as separate entries. Finder offers no Open With on a plain folder, even with `public.folder` declared. |
+| Brightfield as the default app for CSV | Double-clicking a CSV opened it in Brightfield once it was the default, set from Finder. Accepting the in-app default-app prompt failed under the sandbox with "The file couldn't be opened" for CSV, Parquet and DuckDB files; that failure is still open. |
+| Share after a run | Offered `Save rows as Excel (.xlsx)...`, `Save rows as CSV (.csv)...` and `Save a copy (.zip)...`. |
+
+What it showed:
+
+- **The shared-identifier fix holds on real hardware.** With the bundle identifiers split, Finder lists the two editions as two apps, as the first TestFlight run said it must.
+- **A folder has no Open With in Finder.** The folder case in the hand list is covered by opening it from the window (Cmd+O) rather than from Finder.
+- **The in-app default-app prompt does not work in the Store edition.** Setting the default from Finder does.
