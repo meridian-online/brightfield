@@ -755,18 +755,20 @@ mod tests {
         let out = clips.join("clip.mp4");
         std::fs::write(&out, "the last good clip").expect("the earlier clip writes");
         let frame = image::RgbaImage::from_pixel(2, 2, image::Rgba([7; 4]));
+        let files = || std::fs::read_dir(&clips).expect("lists").count();
         let start = || VideoWriter::create_with(&encoder, &out, (2, 2)).expect("the stub starts");
 
         let mut stopped = start();
         stopped.frame(&frame).expect("a frame is taken");
         drop(stopped);
+        // Before the next encode, which would write over what this one left.
+        assert_eq!(files(), 1, "a part-written file stayed behind");
         assert_eq!(std::fs::read(&out).expect("reads"), b"the last good clip");
 
         let mut finished = start();
         finished.frame(&frame).expect("a frame is taken");
         finished.finish().expect("the clip is moved into place");
         assert_eq!(std::fs::read(&out).expect("reads"), [7; 16]);
-        let left = std::fs::read_dir(&clips).expect("lists").count();
-        assert_eq!(left, 1, "a part-written file stayed behind");
+        assert_eq!(files(), 1, "a part-written file stayed behind");
     }
 }
