@@ -116,10 +116,10 @@ fn present_kinds(doc: &ProtocolDoc) -> Vec<KindBadge> {
     set.into_iter().collect()
 }
 
-/// Exact count of distinct items highlighted when the `Warnings` filter is
-/// enabled: every matched full-graph asset node (which includes nodeless
-/// warning steps mapped onto their target node or drawer anchor) plus any
-/// remaining unmapped nodeless warning or failed steps, without double-counting.
+/// Count of distinct items highlighted when the `Warnings` filter is enabled:
+/// matched full-graph asset nodes (which include nodeless warning steps mapped
+/// onto their target node or drawer anchor) plus any remaining unmapped
+/// nodeless warning or failed steps, without double-counting.
 fn warning_count(doc: &ProtocolDoc) -> usize {
     let (quarantine_rows, warning_steps) = doc.model.filter_signal_maps();
     let signals = FilterSignals {
