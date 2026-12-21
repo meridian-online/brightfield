@@ -1178,6 +1178,13 @@ pub fn classify_graph(graph: &AssetGraph, input: &ClassificationInput<'_>) -> Gr
         if step_stages.contains_key(step_id) {
             continue;
         }
+        let target_stage = seam.gate_target.as_ref().and_then(|id| {
+            prelim_node_stages.get(id).cloned().or_else(|| {
+                graph
+                    .earliest_producer(id)
+                    .and_then(|producer| step_stages.get(producer).cloned())
+            })
+        });
         let mut upstream: Vec<&AssetId> = incoming_by_step
             .get(step_id)
             .into_iter()
@@ -1185,9 +1192,12 @@ pub fn classify_graph(graph: &AssetGraph, input: &ClassificationInput<'_>) -> Gr
             .map(|e| &e.from)
             .collect();
         upstream.sort();
-        let stage = upstream
-            .into_iter()
-            .find_map(|id| prelim_node_stages.get(id).cloned())
+        let stage = target_stage
+            .or_else(|| {
+                upstream
+                    .into_iter()
+                    .find_map(|id| prelim_node_stages.get(id).cloned())
+            })
             .unwrap_or(ResolvedStage::Publish);
         debug_assert!(matches!(
             seam.kind,

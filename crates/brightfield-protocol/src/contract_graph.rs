@@ -615,23 +615,44 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
     }
 
     // Gates: shield every edge into a guarded (gate-consumed) asset and record
-    // the resolved target id on the gate seam.
+    // the resolved target id on the gate seam. Also record the target tabular
+    // asset for nodeless check/measure seams to match the manifest graph path.
     for step in &contract.steps {
-        if !seams[&step.name].gate {
-            continue;
-        }
-        let guarded: BTreeSet<AssetId> = contract
-            .assets
-            .iter()
-            .filter(|a| a.consumed_by.contains(&step.name))
-            .map(|a| id_of[a.id.as_str()].clone())
-            .collect();
-        if let Some(seam) = seams.get_mut(&step.name) {
-            seam.gate_target = guarded.iter().next().cloned();
-        }
-        for edge in &mut edges {
-            if guarded.contains(&edge.to) {
-                edge.shield = true;
+        if seams[&step.name].gate {
+            let guarded: BTreeSet<AssetId> = contract
+                .assets
+                .iter()
+                .filter(|a| a.consumed_by.contains(&step.name))
+                .map(|a| id_of[a.id.as_str()].clone())
+                .collect();
+            if let Some(seam) = seams.get_mut(&step.name) {
+                seam.gate_target = guarded.iter().next().cloned();
+            }
+            for edge in &mut edges {
+                if guarded.contains(&edge.to) {
+                    edge.shield = true;
+                }
+            }
+        } else if matches!(step.kind, StepKind::Check | StepKind::Measure) {
+            let target = contract
+                .assets
+                .iter()
+                .filter(|a| a.consumed_by.contains(&step.name))
+                .map(|a| id_of[a.id.as_str()].clone())
+                .find(|id| nodes.get(id).is_some_and(|n| n.kind.is_tabular()))
+                .or_else(|| {
+                    step.sql.as_ref().and_then(|sql| {
+                        sql.statements
+                            .iter()
+                            .flat_map(|stmt| stmt.reads.iter())
+                            .find_map(|read| {
+                                resolve_read(&id_of_name, &nodes, &proto, read)
+                                    .filter(|id| nodes.get(id).is_some_and(|n| n.kind.is_tabular()))
+                            })
+                    })
+                });
+            if let Some(seam) = seams.get_mut(&step.name) {
+                seam.gate_target = target;
             }
         }
     }

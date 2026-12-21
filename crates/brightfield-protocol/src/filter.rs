@@ -908,57 +908,65 @@ steps:
 
     #[test]
     fn step_matches_filter_covers_nodeless_drawer_gates_and_checks_across_predicates() {
+        use crate::contract::parse_contract;
+        use crate::contract_graph::build_contract_view;
         use crate::filter::step_matches_filter;
 
-        let yaml = r#"
-name: gate_check_filter
-steps:
-  - name: load_orders
-    sql: models/load_orders.sql
-  - name: load_other
-    sql: models/load_other.sql
-  - name: check_amount
-    check: checks/check_amount.sql
-    risk: negative amounts fail review
-    depends_on: [load_orders]
-  - name: export_orders
-    op: parquet_export@1
-    depends_on: [load_orders]
-    with:
-      input: orders
-      dest: build/orders.parquet
-  - name: validate_orders
-    op: finetype_validate@1
-    with:
-      parquet: build/orders.parquet
-      schema: schemas/orders.finetype.json
-  - name: describe_orders
-    op: datapackage_describe@1
-    with:
-      parquet: build/orders.parquet
-      overrides: schemas/orders.overrides.json
-      out: build/datapackage.json
-  - name: schema_gate
-    op: frictionless_validate@1
-    with:
-      descriptor: build/datapackage.json
-"#;
-        let manifest = parse_manifest_str(yaml).expect("parse manifest");
-        let mut raw = BTreeMap::new();
-        raw.insert(
+        let contract_json = r#"{
+          "contract_version": "b5/1",
+          "run": { "run_id": "r1", "protocol": { "name": "gate_check_filter" }, "outcome": "failed" },
+          "assets": [
+            { "id": "table:orders", "kind": "table", "name": "orders",
+              "produced_by": "load_orders", "consumed_by": ["check_amount", "export_orders"] },
+            { "id": "table:other_tbl", "kind": "table", "name": "other_tbl",
+              "produced_by": "load_other", "consumed_by": [] },
+            { "id": "file:build/orders.parquet", "kind": "file", "name": "orders.parquet",
+              "produced_by": "export_orders", "consumed_by": ["validate_orders", "describe_orders"] },
+            { "id": "file:build/datapackage.json", "kind": "file", "name": "datapackage.json",
+              "produced_by": "describe_orders", "consumed_by": ["schema_gate"] }
+          ],
+          "steps": [
+            { "name": "load_orders", "kind": "sql", "status": { "state": "success" } },
+            { "name": "load_other", "kind": "sql", "status": { "state": "success" } },
+            { "name": "check_amount", "kind": "check", "status": { "state": "success" } },
+            { "name": "export_orders", "kind": "op",
+              "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+              "status": { "state": "success" } },
+            { "name": "validate_orders", "kind": "op",
+              "op_ref": { "name": "finetype_validate", "version_resolved": "1" },
+              "status": { "state": "failed" } },
+            { "name": "describe_orders", "kind": "op",
+              "op_ref": { "name": "datapackage_describe", "version_resolved": "1" },
+              "status": { "state": "success" } },
+            { "name": "schema_gate", "kind": "op",
+              "op_ref": { "name": "frictionless_validate", "version_resolved": "1" },
+              "status": { "state": "unknown" } }
+          ]
+        }"#;
+        let view = build_contract_view(&parse_contract(contract_json.as_bytes()).expect("parse"));
+        let full = view.graph;
+        for nodeless in ["validate_orders", "schema_gate", "check_amount"] {
+            assert!(
+                full.nodes
+                    .values()
+                    .all(|n| n.step.as_deref() != Some(nodeless)),
+                "{nodeless} must be nodeless so the test exercises the nodeless filter branch"
+            );
+        }
+
+        let mut sql = BTreeMap::new();
+        sql.insert(
             "load_orders".to_string(),
-            Ok("CREATE TABLE orders AS SELECT 1 AS id, 10 AS amount;".to_string()),
+            "CREATE TABLE orders AS SELECT 1 AS id, 10 AS amount;".to_string(),
         );
-        raw.insert(
+        sql.insert(
             "load_other".to_string(),
-            Ok("CREATE TABLE other_tbl AS SELECT 2 AS id;".to_string()),
+            "CREATE TABLE other_tbl AS SELECT 2 AS id;".to_string(),
         );
-        raw.insert(
+        sql.insert(
             "check_amount".to_string(),
-            Ok("SELECT * FROM orders WHERE amount < 0;".to_string()),
+            "SELECT * FROM orders WHERE amount < 0;".to_string(),
         );
-        let full = build_graph(&manifest, &raw);
-        let sql = manifest_sql(&raw);
         let source_steps = BTreeSet::new();
         let input = ClassificationInput {
             sql_sources: &sql,
@@ -969,6 +977,26 @@ steps:
 
         let orders_id = "asset.gate_check_filter.orders".to_string();
         let other_id = "asset.gate_check_filter.other_tbl".to_string();
+
+        // Confirm `check_amount` resolves to the exact stage of the `StageBand`
+        // holding it (`orders`'s `Shape` stage, not `Publish`).
+        let orders_stage = folded
+            .classification
+            .node_stages
+            .get(&orders_id)
+            .expect("orders stage");
+        assert_eq!(orders_stage, &ResolvedStage::Shape);
+        let check_band = folded
+            .bands
+            .iter()
+            .find(|b| b.step_ids.iter().any(|s| s == "check_amount"))
+            .expect("StageBand holding check_amount");
+        assert_eq!(&check_band.stage, orders_stage);
+        assert_eq!(
+            folded.classification.step_stages.get("check_amount"),
+            Some(&check_band.stage),
+            "check_amount stage must match its target table's StageBand"
+        );
 
         let mut statuses = BTreeMap::new();
         statuses.insert("load_orders".to_string(), SeamStatus::Ok);
@@ -1029,7 +1057,8 @@ steps:
             "validate_orders"
         ));
 
-        // 2. Stage chip match / non-match.
+        // 2. Stage chip match / non-match (`Publish` for publish gates,
+        // `Shape` matching `orders` for `check_amount`).
         let stage_pub = FilterState {
             stage: Some(ResolvedStage::Publish),
             ..FilterState::default()
@@ -1049,7 +1078,36 @@ steps:
             &signals,
             &stage_pub,
             &m_stage_pub,
+            "schema_gate"
+        ));
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &stage_pub,
+            &m_stage_pub,
             "check_amount"
+        ));
+        let stage_shape = FilterState {
+            stage: Some(ResolvedStage::Shape),
+            ..FilterState::default()
+        };
+        let m_stage_shape = evaluate_filter(&full, &folded, &signals, &stage_shape);
+        assert!(step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &stage_shape,
+            &m_stage_shape,
+            "check_amount"
+        ));
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &stage_shape,
+            &m_stage_shape,
+            "validate_orders"
         ));
         let stage_acq = FilterState {
             stage: Some(ResolvedStage::Acquire),
@@ -1063,6 +1121,14 @@ steps:
             &stage_acq,
             &m_stage_acq,
             "validate_orders"
+        ));
+        assert!(!step_matches_filter(
+            &full,
+            &folded,
+            &signals,
+            &stage_acq,
+            &m_stage_acq,
+            "check_amount"
         ));
 
         // 3. Kind chip match / non-match (`Check` for SQL checks, `FineType`

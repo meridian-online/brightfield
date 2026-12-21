@@ -226,8 +226,8 @@ impl ProtocolModel {
         self.recompute_layout();
     }
 
-    /// Re-evaluate [`Self::filter_matches`] from [`Self::filter`] and current
-    /// run/warning signals without re-laying-out the graph.
+    /// Collect per-asset quarantine row counts and per-step warning flags used
+    /// by graph and Spine filter evaluation.
     pub(super) fn filter_signal_maps(&self) -> (BTreeMap<AssetId, u64>, BTreeSet<StepId>) {
         let mut quarantine_rows = BTreeMap::new();
         for (id, node) in &self.graph_full.nodes {
@@ -261,6 +261,8 @@ impl ProtocolModel {
         (quarantine_rows, warning_steps)
     }
 
+    /// Re-evaluate [`Self::filter_matches`] from [`Self::filter`] and current
+    /// run/warning signals without re-laying-out the graph.
     pub(super) fn recompute_filter_matches(&mut self) {
         let (quarantine_rows, warning_steps) = self.filter_signal_maps();
         let signals = FilterSignals {

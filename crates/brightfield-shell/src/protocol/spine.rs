@@ -10,6 +10,7 @@ use brightfield_protocol::checks::CheckOutcome;
 use brightfield_protocol::collapse::{fold_graph, FoldState, FoldedGraph, GroupBand, StageBand};
 use brightfield_protocol::contract::StepKind;
 use brightfield_protocol::contract_graph::{SeamStatus, StepView};
+use brightfield_protocol::filter::FilterSignals;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::panel::{kind_label, outline_rows, OutlineRow};
@@ -675,6 +676,7 @@ struct SpineEmitCtx<'a> {
     folded: &'a FoldedGraph,
     open_drawer_hidden: &'a BTreeSet<AssetId>,
     timings: &'a BTreeMap<String, Timing>,
+    filter_signals: FilterSignals<'a>,
     emitted_nodes: BTreeSet<AssetId>,
     emitted_steps: BTreeSet<StepId>,
     rows: Vec<SpineRow>,
@@ -795,11 +797,23 @@ impl ProtocolModel {
             }
         }
 
+        let (quarantine_rows, warning_steps) = if self.filter_matches.active {
+            self.filter_signal_maps()
+        } else {
+            (BTreeMap::new(), BTreeSet::new())
+        };
+        let filter_signals = FilterSignals {
+            statuses: &self.statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warning_steps,
+        };
+
         let mut ctx = SpineEmitCtx {
             fold_state,
             folded,
             open_drawer_hidden: &open_drawer_hidden,
             timings: &timings,
+            filter_signals,
             emitted_nodes: BTreeSet::new(),
             emitted_steps: BTreeSet::new(),
             rows: Vec::new(),
@@ -890,13 +904,15 @@ impl ProtocolModel {
             header.stage = Some(stage.clone());
             header.state = Some(state);
             header.count_badge = Some(step_ids.len());
-            header.dimmed =
-                self.filter_matches.active && !step_ids.iter().any(|s| self.step_matches_filter(s));
+            header.dimmed = self.filter_matches.active
+                && !step_ids
+                    .iter()
+                    .any(|s| self.step_matches_filter(s, &ctx.filter_signals));
             ctx.rows.push(header);
             for step_id in step_ids {
                 ctx.emitted_steps.insert(step_id.clone());
-                ctx.rows
-                    .push(self.build_standalone_step_row(&step_id, &stage, 1, ctx.timings));
+                let row = self.build_standalone_step_row(&step_id, &stage, 1, &ctx);
+                ctx.rows.push(row);
             }
         }
 
@@ -1005,12 +1021,12 @@ impl ProtocolModel {
                         .classification
                         .drawers
                         .get(nid)
-                        .is_some_and(|drawer| self.drawer_has_match(drawer))
+                        .is_some_and(|drawer| self.drawer_has_match(drawer, &ctx.filter_signals))
             })
             || band
                 .step_ids
                 .iter()
-                .any(|sid| self.step_matches_filter(sid));
+                .any(|sid| self.step_matches_filter(sid, &ctx.filter_signals));
         let dimmed = if self.filter_matches.active {
             if band_open {
                 !band_has_visible
@@ -1118,8 +1134,8 @@ impl ProtocolModel {
                 continue;
             }
             ctx.emitted_steps.insert(step_id.clone());
-            ctx.rows
-                .push(self.build_standalone_step_row(step_id, &band.stage, 1, ctx.timings));
+            let row = self.build_standalone_step_row(step_id, &band.stage, 1, ctx);
+            ctx.rows.push(row);
         }
 
         if attach_model {
@@ -1168,11 +1184,11 @@ impl ProtocolModel {
                     .classification
                     .drawers
                     .get(nid)
-                    .is_some_and(|drawer| self.drawer_has_match(drawer))
+                    .is_some_and(|drawer| self.drawer_has_match(drawer, &ctx.filter_signals))
         }) || group
             .step_ids
             .iter()
-            .any(|sid| self.step_matches_filter(sid));
+            .any(|sid| self.step_matches_filter(sid, &ctx.filter_signals));
         let dimmed = if self.filter_matches.active {
             if group_open {
                 !group_has_visible
@@ -1238,8 +1254,8 @@ impl ProtocolModel {
                 continue;
             }
             ctx.emitted_steps.insert(step_id.clone());
-            ctx.rows
-                .push(self.build_standalone_step_row(step_id, &band.stage, 2, ctx.timings));
+            let row = self.build_standalone_step_row(step_id, &band.stage, 2, ctx);
+            ctx.rows.push(row);
         }
     }
 
@@ -1296,8 +1312,7 @@ impl ProtocolModel {
             if let Some(outputs) = step_outputs.get(step) {
                 if outputs.len() >= 2 && !ctx.emitted_steps.contains(step) {
                     ctx.emitted_steps.insert(step.clone());
-                    let mut parent =
-                        self.build_standalone_step_row(step, stage, base_depth, ctx.timings);
+                    let mut parent = self.build_standalone_step_row(step, stage, base_depth, ctx);
                     let any_child_match = outputs
                         .iter()
                         .any(|oid| self.filter_matches.visible_matches.contains(oid));
@@ -1363,7 +1378,7 @@ impl ProtocolModel {
         };
         let dimmed = if self.filter_matches.active {
             if drawer_open {
-                !self.drawer_has_match(drawer)
+                !self.drawer_has_match(drawer, &ctx.filter_signals)
             } else {
                 !self.filter_matches.visible_matches.contains(anchor) && hidden_matches == 0
             }
@@ -1438,7 +1453,7 @@ impl ProtocolModel {
             let mut step_row =
                 self.build_drawer_step_row(step_id, drawer, stage, depth + 1, ctx.timings);
             if self.filter_matches.active {
-                let matched = self.step_matches_filter(step_id);
+                let matched = self.step_matches_filter(step_id, &ctx.filter_signals);
                 step_row.dimmed = !matched;
             }
             ctx.rows.push(step_row);
@@ -1512,7 +1527,7 @@ impl ProtocolModel {
         step_id: &StepId,
         stage: &ResolvedStage,
         depth: u8,
-        timings: &BTreeMap<String, Timing>,
+        ctx: &SpineEmitCtx<'_>,
     ) -> SpineRow {
         let status = self
             .statuses
@@ -1521,7 +1536,14 @@ impl ProtocolModel {
             .unwrap_or(SeamStatus::NotRun);
         let typed = self.typed.get(step_id);
         let struck = self.removing.contains(step_id);
-        let mut row = self.make_step_row(&self.graph_full, timings, step_id, status, typed, struck);
+        let mut row = self.make_step_row(
+            &self.graph_full,
+            ctx.timings,
+            step_id,
+            status,
+            typed,
+            struck,
+        );
         row.depth = depth;
         row.stage = Some(stage.clone());
         row.kind_badge = self
@@ -1542,7 +1564,7 @@ impl ProtocolModel {
             row.badge_text = Some("1 warn".to_string());
         }
         if self.filter_matches.active {
-            row.dimmed = !self.step_matches_filter(step_id);
+            row.dimmed = !self.step_matches_filter(step_id, &ctx.filter_signals);
         }
         row
     }
@@ -1879,26 +1901,23 @@ impl ProtocolModel {
         kinds.into_iter().collect()
     }
 
-    fn drawer_has_match(&self, drawer: &PlumbingDrawer) -> bool {
+    fn drawer_has_match(&self, drawer: &PlumbingDrawer, signals: &FilterSignals<'_>) -> bool {
         self.filter_matches.visible_matches.contains(&drawer.anchor)
             || drawer
                 .hidden_nodes
                 .iter()
                 .any(|nid| self.filter_matches.matched_full_nodes.contains(nid))
-            || drawer.steps.iter().any(|s| self.step_matches_filter(s))
+            || drawer
+                .steps
+                .iter()
+                .any(|s| self.step_matches_filter(s, signals))
     }
 
-    fn step_matches_filter(&self, step_id: &str) -> bool {
-        let (quarantine_rows, warning_steps) = self.filter_signal_maps();
-        let signals = brightfield_protocol::filter::FilterSignals {
-            statuses: &self.statuses,
-            quarantine_rows: &quarantine_rows,
-            warning_steps: &warning_steps,
-        };
+    fn step_matches_filter(&self, step_id: &str, signals: &FilterSignals<'_>) -> bool {
         brightfield_protocol::filter::step_matches_filter(
             &self.graph_full,
             &self.folded,
-            &signals,
+            signals,
             &self.filter,
             &self.filter_matches,
             step_id,
