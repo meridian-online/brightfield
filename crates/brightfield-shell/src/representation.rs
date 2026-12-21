@@ -640,6 +640,7 @@ fn format_edge_with_axis(
     if clean_step > 0.0 {
         format
             .widened_for_step(clean_step)
+            .unwrap_or(format)
             .tick_format(low, high, clean_step)
             .format(edge)
     } else {
@@ -1728,12 +1729,12 @@ mod tests {
             "1.0\u{a0}GiB\u{2013}1.5\u{a0}GiB"
         );
 
-        // A whole-number axis format keeps the decimals a fractional bin needs,
-        // as its ticks do, rather than printing 2–3 or 0–0.
+        // A whole-number axis format keeps the decimals a fractional bin needs
+        // rather than printing 2–3, and both edges print the same number of them.
         let whole = NumberFormat::parse(",d").expect("valid");
         assert_eq!(
             format_bin_range(None, Some(&whole), false, false, 2.0, 2.5, 0.5),
-            "2–2.5"
+            "2.0–2.5"
         );
         assert_eq!(
             format_bin_range(None, Some(&whole), false, false, 1000.0, 1500.0, 500.0),

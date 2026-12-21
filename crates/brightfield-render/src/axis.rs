@@ -692,6 +692,37 @@ fn symlog_tick_values(lo: f64, hi: f64) -> Vec<f64> {
     out
 }
 
+/// `format` as a linear axis stepping by `step` prints it: a whole-number format
+/// takes the decimals a fractional step needs, trimmed so a whole tick prints
+/// whole, and any other is left as it is.
+fn widened(format: NumberFormat, step: f64) -> NumberFormat {
+    format
+        .widened_for_step(step)
+        .map_or(format, NumberFormat::trimmed)
+}
+
+/// The tick format the axis `scale` draws with when a plot asked for `format`
+/// and `target_count` ticks, so a readout beside the axis prints a value the way
+/// its ticks do. It differs from `format` only where a linear axis widens a
+/// whole-number format over a fractional step.
+#[must_use]
+pub fn tick_format_as_drawn(scale: &Scale, target_count: usize, format: &AxisFormat) -> AxisFormat {
+    match (scale, format) {
+        (
+            Scale::Linear {
+                domain_min,
+                domain_max,
+                ..
+            },
+            AxisFormat::Number(number),
+        ) if domain_max > domain_min && target_count > 0 => AxisFormat::Number(widened(
+            *number,
+            nice_step(domain_max - domain_min, target_count),
+        )),
+        _ => format.clone(),
+    }
+}
+
 fn compute_linear_ticks(
     domain_min: f64,
     domain_max: f64,
@@ -712,10 +743,9 @@ fn compute_linear_ticks(
     // (`,~f`) carries as many decimals as `step` needs so fine steps below 0.1
     // do not round adjacent ticks to the same label. A whole-number format is
     // widened for the same reason.
-    let text = format
-        .unwrap_or_else(|| NumberFormat::parse(",~f").expect("a grouping specifier parses"))
-        .widened_for_step(step)
-        .tick_format(domain_min, domain_max, step);
+    let format =
+        format.unwrap_or_else(|| NumberFormat::parse(",~f").expect("a grouping specifier parses"));
+    let text = widened(format, step).tick_format(domain_min, domain_max, step);
     let first = (domain_min / step).ceil() * step;
 
     let mut ticks = Vec::new();
