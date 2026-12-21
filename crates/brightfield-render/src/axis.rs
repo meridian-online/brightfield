@@ -710,9 +710,11 @@ fn compute_linear_ticks(
     // never carry a digit the ticks do not differ by, nor lose one they do.
     // With no explicit format, fixed-point grouping with trailing zeros trimmed
     // (`,~f`) carries as many decimals as `step` needs so fine steps below 0.1
-    // do not round adjacent ticks to the same label.
+    // do not round adjacent ticks to the same label. A whole-number format is
+    // widened for the same reason.
     let text = format
         .unwrap_or_else(|| NumberFormat::parse(",~f").expect("a grouping specifier parses"))
+        .widened_for_step(step)
         .tick_format(domain_min, domain_max, step);
     let first = (domain_min / step).ceil() * step;
 
@@ -2036,6 +2038,32 @@ mod tests {
         assert_eq!(
             labels_under(&linear(0.0, 1.0), Some(".0%")),
             ["0%", "20%", "40%", "60%", "80%", "100%"]
+        );
+    }
+
+    /// A whole-number format over a range narrow enough to step by fractions
+    /// carries the decimals the step needs, so no two ticks read alike, and a
+    /// tick on a whole number still prints as one.
+    #[test]
+    fn a_whole_number_format_over_a_narrow_range_repeats_no_label() {
+        assert_eq!(
+            labels_under(&linear(1000.0, 1002.0), Some(",d")),
+            ["1,000", "1,000.5", "1,001", "1,001.5", "1,002"]
+        );
+        assert_eq!(
+            labels_under(&linear(2020.0, 2021.0), Some("d")),
+            ["2020", "2020.2", "2020.4", "2020.6", "2020.8", "2021"]
+        );
+        // d3-format ignores a precision on `d`, so one does not bring the
+        // repeats back.
+        assert_eq!(
+            labels_under(&linear(0.0, 2.0), Some(".0d")),
+            ["0", "0.5", "1", "1.5", "2"]
+        );
+        // A step of one or more leaves the format as written.
+        assert_eq!(
+            labels_under(&linear(1000.0, 1005.0), Some(",d")),
+            ["1,000", "1,001", "1,002", "1,003", "1,004", "1,005"]
         );
     }
 

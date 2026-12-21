@@ -638,7 +638,10 @@ fn format_edge_with_axis(
     edge: f64,
 ) -> String {
     if clean_step > 0.0 {
-        format.tick_format(low, high, clean_step).format(edge)
+        format
+            .widened_for_step(clean_step)
+            .tick_format(low, high, clean_step)
+            .format(edge)
     } else {
         format.format(edge)
     }
@@ -1723,6 +1726,18 @@ mod tests {
         assert_eq!(
             format_bin_range(Some(&bytes), Some(&bytes_axis), true, false, 1.0, 1.5, 0.5),
             "1.0\u{a0}GiB\u{2013}1.5\u{a0}GiB"
+        );
+
+        // A whole-number axis format keeps the decimals a fractional bin needs,
+        // as its ticks do, rather than printing 2–3 or 0–0.
+        let whole = NumberFormat::parse(",d").expect("valid");
+        assert_eq!(
+            format_bin_range(None, Some(&whole), false, false, 2.0, 2.5, 0.5),
+            "2–2.5"
+        );
+        assert_eq!(
+            format_bin_range(None, Some(&whole), false, false, 1000.0, 1500.0, 500.0),
+            "1,000–1,500"
         );
 
         // Unlabelled column with float subtraction dust (0.6 - 0.5 = 0.09999999999999998).

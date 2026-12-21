@@ -249,6 +249,24 @@ impl NumberFormat {
         self.format_with_suffix(value, "")
     }
 
+    /// This format as an axis stepping by `step` draws it: a whole-number format
+    /// (`d`) over a fractional step becomes `~f`, which [`Self::tick_format`]
+    /// gives the decimals the step needs, so 0 to 2 by 0.5 reads `0`, `0.5`, `1`,
+    /// `1.5` and `2`. Every other format and step comes back unchanged.
+    ///
+    /// d3-scale rounds each of those ticks and prints two alike, and
+    /// [`Self::tick_format`] stays a port of it, so an axis asks for this first.
+    /// A precision on `d` is dropped, since d3-format ignores one there.
+    #[must_use]
+    pub fn widened_for_step(mut self, step: f64) -> Self {
+        if self.ty == Some('d') && precision_fixed(step).is_some_and(|decimals| decimals > 0) {
+            self.ty = Some('f');
+            self.precision = None;
+            self.trim = true;
+        }
+        self
+    }
+
     /// The format for the ticks of a linear axis running from `start` to `stop`
     /// with `step` between ticks, as d3-scale's `tickFormat` builds it.
     ///
