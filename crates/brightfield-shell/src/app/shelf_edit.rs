@@ -85,14 +85,18 @@ pub(super) struct ShelfLoad {
     column: String,
     /// The settings row whose value is drawn, when the load is a row's.
     row: Option<&'static str>,
-    /// The edits that put it there, onto the kept spec.
+    /// The edits that put a column, mark, or preview load there, onto the kept
+    /// spec. Kept axis-row loads read their edits from `AxisRowKeep::steps`
+    /// rather than this field.
     ///
-    /// Nothing replaces the kept page while this loads: every edit to the kept
-    /// page (a switch, a settings row, an undo, another column), a version
-    /// drawn and a document handed over either lets a kept load land first or
-    /// drops a preview's. What may change meanwhile is the page's layout,
-    /// which the pane writes into its spec as it resizes, and a landed page
-    /// takes the layout drawn now.
+    /// While this loads, a settings-row step on the same plot stacks onto a
+    /// pending `AxisRowKeep` without settling it first
+    /// (`two_rapid_axis_row_steps_in_worker_mode_advance_two_steps`); other
+    /// edits to the kept page (a switch, an undo, another column, or a
+    /// settings row over a column load), a version drawn, and a document handed
+    /// over let a kept load land first or drop a preview's. What may change
+    /// meanwhile is the page's layout, which the pane writes into its spec as
+    /// it resizes, and a landed page takes the layout drawn now.
     edits: Vec<ChartEdit>,
     /// What to keep once the page lands, when a keep asked for it before it
     /// had.
@@ -1799,8 +1803,9 @@ impl ChartDoc {
             return false;
         };
         // `self.shelf_load` was just taken while `Activity::EngineQuery` is
-        // still active for it; enqueue before mutating `prev_keep` so a failed
-        // thread dispatch restores the previous load untouched.
+        // still active for it; enqueue the stacked spec on the worker, or fall
+        // back to rebuilding synchronously if thread dispatch fails so kept
+        // steps apply instead of dropping.
         if let Some(answer) =
             self.enqueue_axis_row_worker(spec.clone(), after_named_chart_paths.clone())
         {
@@ -1819,9 +1824,18 @@ impl ChartDoc {
             });
             true
         } else {
-            prev_load.keep = Some(ShelfKeep::AxisRow(prev_keep));
-            self.shelf_load = Some(prev_load);
-            false
+            self.activity.end(Activity::EngineQuery);
+            self.shelf_worker.withdraw();
+            prev_keep.spec = spec.clone();
+            prev_keep.current_path = current_path;
+            prev_keep.after_named_chart_paths = after_named_chart_paths.clone();
+            prev_keep.steps.push(step);
+            let page = self.rebuild_with_named_charts(spec, after_named_chart_paths);
+            let applied = self.apply_axis_row_page(page, *prev_keep);
+            if applied {
+                self.shelf_keep_landed = true;
+            }
+            applied
         }
     }
 
@@ -1935,9 +1949,11 @@ impl ChartDoc {
         channel: ShelfChannel,
         row: &'static str,
     ) -> bool {
-        let Some(answer) = self.enqueue_axis_row_worker(spec, named_chart_paths) else {
+        let Some(answer) = self.enqueue_axis_row_worker(spec.clone(), named_chart_paths.clone())
+        else {
             self.cancel_shelf_load();
-            return false;
+            let page = self.rebuild_with_named_charts(spec, named_chart_paths);
+            return self.apply_axis_row_page(page, keep);
         };
         if self.shelf_load.is_none() {
             self.activity.begin(Activity::EngineQuery);
