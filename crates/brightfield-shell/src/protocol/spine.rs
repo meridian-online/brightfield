@@ -2241,8 +2241,8 @@ steps:
             .expect("validate_orders drawer anchor");
         model.toggle_drawer_fold(&parquet_anchor);
 
-        // Combined lineage focus on `orders` + query matching only the nodeless
-        // standalone check: `check_amount` and its Publish header stay undimmed
+        // Combined lineage focus on `orders` + query matching the nodeless
+        // standalone check: `check_amount` and its stage header stay undimmed
         // while `validate_orders` and `orders` dim.
         model.filter = FilterState {
             query: "check_amount".to_string(),

@@ -1154,8 +1154,8 @@ steps:
             "schema_gate"
         ));
 
-        // 5. Combined lineage_anchor + query matching only the nodeless step
-        // name: `orders` itself does not match `"check_amount"` (so
+        // 5. Combined lineage_anchor + query matching the nodeless step name:
+        // `orders` itself does not match `"check_amount"` (so
         // `matched_full_nodes` does not contain `orders`), yet `lineage_nodes`
         // contains `orders`, so `check_amount` matches when anchored on `orders`
         // and does not match when anchored on unrelated `other_tbl`.
