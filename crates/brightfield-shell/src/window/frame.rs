@@ -430,7 +430,8 @@ impl MeridianApp {
         // rail that is not there, which is the defect `canvas_panes` is cleared
         // per frame for.
         self.protocol.doc.spine_drawn.clear();
-        self.protocol.doc.spine_curves.clear();
+        self.protocol.doc.compact_chip = None;
+        self.protocol.doc.expand_all_chip = None;
         self.protocol.doc.new_chart_chip = None;
         self.protocol.doc.spine_body = None;
         self.charts.shelf.opened_this_frame = false;
@@ -861,9 +862,10 @@ impl MeridianApp {
                 } => self.protocol.doc.model.label_of(node).map(str::to_string),
                 _ => None,
             };
+            let fold_state = &mut self.protocol.doc.model.fold_state;
             self.model.as_mut().and_then(|model| {
                 let grid_table = model.grid_table.clone()?;
-                let held = model.spine();
+                let held = model.spine(fold_state);
                 let selected_table = canvas_table
                     .as_deref()
                     .and_then(|label| held.tables.find_table(label))
@@ -876,6 +878,8 @@ impl MeridianApp {
                     graph: held.graph.clone(),
                     statuses: held.statuses.clone(),
                     marks: held.marks.clone(),
+                    compact_fold: held.compact_fold.clone(),
+                    expand_all_fold: held.expand_all_fold.clone(),
                 }))
             })
         } else {

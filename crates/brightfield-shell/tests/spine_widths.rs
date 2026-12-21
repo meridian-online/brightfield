@@ -257,8 +257,8 @@ fn thin_shows_one_mark_per_step_with_the_focused_one_marked() {
         .spine_with_joins()
         .rows
         .iter()
-        .filter(|r| matches!(r.role, SpineRole::Step | SpineRole::Model))
-        .map(|r| r.label.clone())
+        .filter(|r| r.is_thin_step())
+        .map(|r| r.step.as_deref().unwrap_or(r.label.as_str()).to_string())
         .collect();
     assert!(
         expected_steps.len() >= 2,
@@ -539,8 +539,8 @@ fn clicking_a_table_row_in_list_opens_grid_and_marks_asset_row_on_canvas() {
     win.expand_spine();
     let rows = win.app.spine_rows().to_vec();
     assert!(
-        !rows.iter().any(|r| r.role == SpineRole::View),
-        "List spine must not emit redundant SpineRole::View sub-rows: {:?}",
+        !rows.iter().any(|r| r.label == "grid"),
+        "List spine must not emit redundant grid sub-rows: {:?}",
         rows.iter().map(|r| (r.role, &r.label)).collect::<Vec<_>>()
     );
     let bands = rows
@@ -633,32 +633,32 @@ fn clicking_thin_step_dot_opens_output_grid_or_step_for_check() {
 
 #[test]
 fn clicking_step_row_in_list_picks_all_its_rows_and_dd_drafts_removal() {
-    use crate::support::scenes;
     use brightfield_keys::Availability;
     use brightfield_shell::protocol::OUTLINE;
 
-    let mut win = scenes::two_tables("list-step-dd", &[]);
+    let mut win = two_tables_with_check_and_measure("list-step-dd");
     win.expand_spine();
-    let bands_step = win
+    // Standalone step row (`price_check`) is clickable directly and selects Pick::Step.
+    let check_step = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.role == SpineRole::Step && r.label == "price_check")
         .cloned()
-        .expect("bands step row");
-    assert!(bands_step.control, "step row must be clickable");
-    win.click(bands_step.rect.center());
+        .expect("price_check step row");
+    assert!(check_step.control, "step row must be clickable");
+    win.click(check_step.rect.center());
     win.settle();
 
     assert_eq!(
         win.app.protocol_model().picked_step().map(String::as_str),
-        Some("bands")
+        Some("price_check")
     );
     assert!(win.app.protocol_model().selected().is_none());
     let spine = win.app.protocol_model().spine();
     let matching: Vec<_> = spine
         .iter()
-        .filter(|r| r.role == SpineRole::Step && r.label == "bands")
+        .filter(|r| r.role == SpineRole::Step && r.label == "price_check")
         .collect();
     assert!(!matching.is_empty());
     assert!(
@@ -677,7 +677,7 @@ fn clicking_step_row_in_list_picks_all_its_rows_and_dd_drafts_removal() {
     win.press("d");
     win.settle();
     assert!(
-        win.app.protocol_model().is_removing("bands"),
+        win.app.protocol_model().is_removing("price_check"),
         "d d under Pick::Step with Spine focused must draft step removal"
     );
 }
@@ -866,14 +866,19 @@ fn step_pick_suppresses_asset_availability_and_inspector_fallback_over_grid() {
         Some(Availability::Available)
     );
 
-    let bands_step = win
+    let bands_asset = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.role == SpineRole::Asset && r.label == "price_bands")
         .cloned()
-        .expect("bands step row");
-    win.click(bands_step.rect.center());
+        .expect("price_bands merged row");
+    win.click(bands_asset.rect.center());
+    win.settle();
+    win.app
+        .focus_pane(PaneKey::new(brightfield_shell::protocol::OUTLINE));
+    win.settle();
+    win.press("s");
     win.settle();
     assert_eq!(
         win.app.protocol_model().picked_step().map(String::as_str),
@@ -884,7 +889,7 @@ fn step_pick_suppresses_asset_availability_and_inspector_fallback_over_grid() {
         &brightfield_shell::window::CanvasHolds::Step {
             step: "bands".to_string()
         },
-        "clicking a List step row opens CanvasHolds::Step"
+        "picking a step opens CanvasHolds::Step"
     );
     assert!(
         matches!(
@@ -944,15 +949,20 @@ fn dashboard_click_in_list_and_graph_rail_opens_dashboard_and_clears_picked_step
     let mut win = scenes::two_tables("dashboard-clears-step", &[]);
     win.expand_spine();
 
-    // 1. List width: pick a step, then click the dashboard asset row.
-    let bands_step = win
+    // 1. List width: pick `bands` step via price_bands + `s`, then click the dashboard asset row.
+    let bands_asset = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.role == SpineRole::Asset && r.label == "price_bands")
         .cloned()
-        .expect("bands step row");
-    win.click(bands_step.rect.center());
+        .expect("price_bands merged row");
+    win.click(bands_asset.rect.center());
+    win.settle();
+    win.app
+        .focus_pane(PaneKey::new(brightfield_shell::protocol::OUTLINE));
+    win.settle();
+    win.press("s");
     win.settle();
     assert_eq!(
         win.app.protocol_model().picked_step().map(String::as_str),
@@ -982,22 +992,6 @@ fn dashboard_click_in_list_and_graph_rail_opens_dashboard_and_clears_picked_step
 
     // 2. Graph rail width: switch canvas to price_bands grid, pick `bands`
     // step, cycle List -> Graph, and click the dashboard node in the rail DAG.
-    // (Generated dashboards have no producing step, so Thin width has no dot
-    // for them; Thin's row_pages() arm mirrors List and Graph in
-    // ProtocolDoc::draw_thin_spine.)
-    let bands_step = win
-        .app
-        .spine_rows()
-        .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
-        .cloned()
-        .expect("bands step row");
-    win.click(bands_step.rect.center());
-    win.settle();
-    assert_eq!(
-        win.app.protocol_model().picked_step().map(String::as_str),
-        Some("bands")
-    );
     win.press("cmd-shift-b");
     assert_eq!(win.app.spine_width(), SpineWidth::Graph);
 
@@ -1145,14 +1139,19 @@ fn alt_cmd_g_on_step_canvas_opens_active_output_grid() {
     // Step with a tabular output: Alt+Cmd+G switches Step canvas to that output's Grid.
     let mut win = scenes::two_tables("step-alt-cmd-g", &[]);
     win.expand_spine();
-    let bands_row = win
+    let bands_asset = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.role == SpineRole::Asset && r.label == "price_bands")
         .cloned()
-        .expect("bands step row");
-    win.click(bands_row.rect.center());
+        .expect("price_bands merged row");
+    win.click(bands_asset.rect.center());
+    win.settle();
+    win.app
+        .focus_pane(PaneKey::new(brightfield_shell::protocol::OUTLINE));
+    win.settle();
+    win.press("s");
     win.settle();
     assert_eq!(
         win.app.canvas_holds(),

@@ -236,7 +236,13 @@ fn the_spine_marks_the_table_in_front_and_starts_on_the_best_candidate() {
         let table = row.role == SpineRole::Asset && tables.contains(&row.label.as_str());
         let listed = matches!(
             row.role,
-            SpineRole::Asset | SpineRole::Step | SpineRole::View | SpineRole::Model
+            SpineRole::Asset
+                | SpineRole::Step
+                | SpineRole::DrawerStep
+                | SpineRole::StageHeader
+                | SpineRole::GroupHeader
+                | SpineRole::PlumbingDrawer
+                | SpineRole::Model
         );
         if table {
             assert!(!row.muted, "the table {} is muted", row.label);

@@ -1,7 +1,7 @@
 //! The model pane holds its Protocol's spine, built again on a frame when the model's generation
-//! moves, and the navigator rail draws it beside the pane and beside a table's grid. Windows are
-//! headless, as in the model pane's own tests. A test reads the spine the window holds through
-//! `model_spine_rows`, and what the rail drew through `spine_rows` and `spine_curves`.
+//! or shared fold state moves, and the navigator rail draws it beside the pane and beside a
+//! table's grid. Windows are headless, as in the model pane's own tests. A test reads the spine
+//! the window holds through `model_spine_rows`, and what the rail drew through `spine_rows`.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -162,9 +162,10 @@ fn the_model_pane_holds_its_protocols_spine_model_first(win: &Window) {
             "no row for {table} in {rows:?}"
         );
     }
-    // The joined tables lead, ahead of the model's step.
+    // Uniform left stage headers place Acquire tables before the Model stage band.
     let at = |label: &str| rows.iter().position(|r| r.label == label).unwrap();
-    assert!(at("customers") < at(MODEL_STEP) && at("loyalty_visits") < at(MODEL_STEP));
+    assert!(at("Acquire") < at("customers") && at("customers") < at("Model"));
+    assert!(at("Model") < at(MODEL_STEP));
 }
 
 #[test]
@@ -176,31 +177,22 @@ fn the_spine_follows_the_model_when_a_join_changes() {
             .find(|r| r.role == SpineRole::Model)
             .map(|r| r.kind.clone())
     };
-    let drawn = |win: &Window| -> Vec<String> {
-        win.app
-            .spine_rows()
-            .iter()
-            .map(|r| r.label.clone())
-            .collect()
-    };
-    let drawn_before = drawn(&win);
-    let curves_before = win.app.spine_curves().len();
-    let at = |labels: &[String], label: &str| labels.iter().position(|l| l == label).unwrap();
-    assert!(at(&drawn_before, PROPOSED_TABLE) > at(&drawn_before, MODEL_STEP));
     win.app
         .perform_model_action(&win.ctx, ModelAction::Keep(PROPOSED_JOIN.to_string()));
     win.frame(Vec::new());
     let after = win.rows();
     assert_ne!(before, after, "the spine did not follow the kept join");
     assert_ne!(joins(&before), joins(&after), "the model row's kind held");
-    // What the next frame drew: one curve more, and the table the join reaches moved up among
-    // the joined tables, ahead of the model's row.
-    let drawn_after = drawn(&win);
-    assert_eq!(win.app.spine_curves().len(), curves_before + 1);
-    assert_ne!(drawn_before, drawn_after, "the drawn rows did not move");
+    let model_after = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Model)
+        .expect("model row drawn after join kept");
     assert!(
-        at(&drawn_after, PROPOSED_TABLE) < at(&drawn_after, MODEL_STEP),
-        "{PROPOSED_TABLE} is not among the joined tables: {drawn_after:?}"
+        model_after.kind.contains("join"),
+        "model row reflects updated join count: {:?}",
+        model_after.kind
     );
 }
 
@@ -238,7 +230,9 @@ fn a_manifest_change_rebuilds_the_spine() {
         .unwrap();
     win.frame(Vec::new());
     assert!(
-        win.rows().iter().any(|r| r.label == "extra_step"),
+        win.rows()
+            .iter()
+            .any(|r| r.step_id() == Some("extra_step") || r.label == "extra_table"),
         "the new step is not in {:?}",
         win.rows()
     );
@@ -297,17 +291,25 @@ fn a_protocol_of_several_sources_draws_its_spine_beside_the_model(win: &Window) 
     let model = &drawn[at(MODEL_STEP)];
     assert_eq!(model.role, SpineRole::Model);
     assert!(model.washed, "the model's row is not the selected one");
-    // The retail model joins no table to `customer_segments` until its proposal is kept, so the
-    // heading over the sources with no join is drawn, after the model's row.
-    let heading = drawn
-        .iter()
-        .position(|r| r.role == SpineRole::Unjoined)
-        .unwrap_or_else(|| panic!("no heading over the sources with no join in {drawn:?}"));
-    assert!(drawn[heading]
-        .label
-        .starts_with(brightfield_shell::protocol::UNJOINED_HEADING));
-    assert!(heading > at(MODEL_STEP), "the heading leads the model row");
-    assert!(at(PROPOSED_TABLE) > heading);
+    // Uniform left stage headers replace the retired NO JOIN heading:
+    // `customer_segments` appears in the Acquire stage alongside the other tables.
+    assert!(
+        drawn.iter().all(|r| !r.label.starts_with("NO JOIN")),
+        "retired NO JOIN heading must not draw: {drawn:?}"
+    );
+    assert!(
+        drawn
+            .iter()
+            .any(|r| r.role == SpineRole::StageHeader && r.label == "Acquire"),
+        "Acquire stage header must draw: {drawn:?}"
+    );
+    assert!(
+        drawn
+            .iter()
+            .any(|r| r.role == SpineRole::StageHeader && r.label == "Model"),
+        "Model stage header must draw: {drawn:?}"
+    );
+    assert!(at(PROPOSED_TABLE) < at(MODEL_STEP));
     let canvas = win
         .app
         .region_rect(arrangement::CANVAS)
@@ -320,23 +322,6 @@ fn a_protocol_of_several_sources_draws_its_spine_beside_the_model(win: &Window) 
             row.rect
         );
     }
-    // One curve for each non-proposal join between two tables the spine lists.
-    let rows = win.rows();
-    let listed: Vec<&str> = rows
-        .iter()
-        .filter(|r| r.role == SpineRole::Asset)
-        .map(|r| r.label.as_str())
-        .collect();
-    let expected = win
-        .pane()
-        .model
-        .relationships
-        .iter()
-        .filter(|r| !brightfield_ossie::is_proposal(r))
-        .filter(|r| listed.contains(&r.from.as_str()) && listed.contains(&r.to.as_str()))
-        .count();
-    assert_eq!(win.app.spine_curves().len(), expected);
-    assert!(expected > 0);
 }
 
 /// The labels of the spine's rows as drawn, the head row first.
@@ -1483,4 +1468,182 @@ fn a_joins_rows_opened_from_the_model_are_a_place_and_its_tab_reopens_them() {
         "the materialised join step's rows opened"
     );
     assert_eq!(places(&win), Some(listed), "a place was added twice");
+}
+
+#[test]
+fn multi_table_csv_drop_stays_folded_in_model_view() {
+    let dir = scratch().join("two-csv-folded-model");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch two-csv dir");
+    let mut orders = String::from("order_id,customer_id,amount\n");
+    for i in 1..=20 {
+        orders.push_str(&format!("{i},{},{}\n", (i % 4) + 1, i * 10));
+    }
+    std::fs::write(dir.join("orders.csv"), orders).expect("write orders.csv");
+    std::fs::write(
+        dir.join("customers.csv"),
+        "customer_id,name\n1,Alice\n2,Bob\n3,Carol\n4,Dan\n",
+    )
+    .expect("write customers.csv");
+
+    let mut win = Window::open(&dir, false);
+    assert!(win.app.model_pane().is_some(), "Model view is active");
+
+    // Populate `orders__failed` with 12 quarantined rows and run the Protocol so
+    // the collapsed ingest drawer reflects a real 12-row quarantine run.
+    let proto_dir = win.pane().protocol.dir.clone();
+    let failed_sql = std::fs::read_dir(proto_dir.join("models"))
+        .expect("models dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains("failed_orders"))
+        })
+        .expect("failed_orders sql file");
+    std::fs::write(
+        &failed_sql,
+        "CREATE OR REPLACE TABLE \"orders__failed\" AS \
+         SELECT 'orders.csv' AS \"__source_file\", NULL::VARCHAR AS \"__source_part\", \
+         (i + 1)::BIGINT AS \"__source_row\", 'amount' AS \"column\", 'bad_num' AS \"value\" \
+         FROM range(12) t(i);\n",
+    )
+    .expect("write 12 failed rows sql");
+    let run_out = brightfield_shell::run::arc_with_args(&runner(), &proto_dir, &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run with 12 failed rows failed:\n{}\n{}",
+        run_out.stdout, run_out.stderr
+    );
+    let runs_dir = brightfield_shell::run::runs_dir(&proto_dir);
+    if let Ok(meta) = std::fs::metadata(&runs_dir) {
+        let _ = meta;
+    }
+    let manifest = proto_dir.join("arcform.yaml");
+    if let Ok(file) = std::fs::File::options().write(true).open(&manifest) {
+        let _ =
+            file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10));
+    }
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+
+    let rows = win.rows();
+    // Uniform left stage headers: Acquire + Model.
+    assert!(
+        rows.iter()
+            .any(|r| r.role == SpineRole::StageHeader && r.label == "Acquire"),
+        "expected Acquire stage header in {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.role == SpineRole::StageHeader && r.label == "Model"),
+        "expected Model stage header in {rows:?}"
+    );
+    // `model` sits inside the Model stage band.
+    let model_header = rows
+        .iter()
+        .position(|r| r.role == SpineRole::StageHeader && r.label == "Model")
+        .expect("Model stage header");
+    let model_row = rows
+        .iter()
+        .position(|r| r.role == SpineRole::Model && r.label == MODEL_STEP)
+        .expect("model row");
+    assert!(
+        model_row > model_header,
+        "model row must sit under the Model stage header"
+    );
+
+    // Plumbing steps/nodes (`load_*`, `raw_*`, `silver_*`, `failed_*`) stay hidden
+    // inside collapsed PlumbingDrawers at rest.
+    for hidden in [
+        "load_orders",
+        "raw_orders",
+        "silver_orders",
+        "failed_orders",
+        "load_customers",
+        "raw_customers",
+        "silver_customers",
+        "failed_customers",
+    ] {
+        assert!(
+            !rows.iter().any(|r| r.label == hidden),
+            "{hidden} leaked out of its collapsed plumbing drawer: {rows:?}"
+        );
+    }
+
+    // Both silver tables are visible outcomes with collapsed plumbing drawers beneath them.
+    assert!(rows
+        .iter()
+        .any(|r| r.role == SpineRole::Asset && r.label == "orders"));
+    assert!(rows
+        .iter()
+        .any(|r| r.role == SpineRole::Asset && r.label == "customers"));
+
+    let orders_idx = rows
+        .iter()
+        .position(|r| r.role == SpineRole::Asset && r.label == "orders")
+        .expect("orders row");
+    let orders_drawer = rows
+        .get(orders_idx + 1)
+        .filter(|r| r.role == SpineRole::PlumbingDrawer)
+        .expect("collapsed plumbing drawer directly beneath orders");
+    assert_eq!(
+        orders_drawer.badge_text.as_deref(),
+        Some("12 failed"),
+        "collapsed ingest drawer must surface 12 failed quarantine badge: {orders_drawer:?}"
+    );
+
+    // Shared FoldState: clicking the drawer in Spine expands it in both Spine and Graph.
+    let drawn_drawer = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 failed")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "orders plumbing drawer with 12 failed badge not drawn in {:?}",
+                win.app.spine_rows()
+            )
+        });
+    let click_at = drawn_drawer.fold_rect.unwrap_or(drawn_drawer.rect).center();
+    win.click(click_at);
+
+    let after = win.rows();
+    assert!(
+        after
+            .iter()
+            .any(|r| r.role == SpineRole::DrawerStep && r.label == "load_orders"),
+        "clicking orders drawer must reveal load_orders in Spine: {after:?}"
+    );
+    assert!(
+        !win.app.protocol_model().fold_state.open_drawers.is_empty(),
+        "clicking drawer in Model view must mutate shared ProtocolDoc FoldState"
+    );
+
+    // Switch navigator to Graph width and verify the expanded drawer's nodes are visible there too.
+    win.frame(vec![egui::Event::Key {
+        key: egui::Key::B,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            command: true,
+            shift: true,
+            ..Default::default()
+        },
+    }]);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    let graph_labels: Vec<String> = win
+        .app
+        .rail_graph_nodes()
+        .iter()
+        .map(|n| n.label.clone())
+        .collect();
+    assert!(
+        graph_labels.iter().any(|l| l == "raw_orders"),
+        "expanded drawer must stay synced into Graph width: {graph_labels:?}"
+    );
 }

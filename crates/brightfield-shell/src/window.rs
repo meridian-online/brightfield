@@ -2927,13 +2927,18 @@ impl MeridianApp {
         self.protocol.doc.new_chart_chip
     }
 
-    /// **The join curves the navigator rail's spine drew in its gutter in the
-    /// last frame**, one per join its model makes, read off the frame for the
-    /// reason [`Self::spine_rows`] is. Empty on a Protocol whose model joins no
-    /// two of its tables, and on a frame that drew no spine.
+    /// Where the Spine header's `Compact` fold-reset chip was drawn on the last
+    /// frame, when visible.
     #[must_use]
-    pub fn spine_curves(&self) -> &[crate::protocol::SpineCurveDrawn] {
-        &self.protocol.doc.spine_curves
+    pub fn compact_chip(&self) -> Option<egui::Rect> {
+        self.protocol.doc.compact_chip
+    }
+
+    /// Where the Spine header's `Expand all` chip was drawn on the last frame,
+    /// when visible.
+    #[must_use]
+    pub fn expand_all_chip(&self) -> Option<egui::Rect> {
+        self.protocol.doc.expand_all_chip
     }
 
     /// **The controls the last frame drew, each with the name a stranger
@@ -3383,6 +3388,18 @@ impl MeridianApp {
             if let Some(chip) = row.chip {
                 controls.push(chrome::NamedControl::hovered(chip.rect, chip.hint));
             }
+        }
+        if let Some(chip) = self.protocol.doc.compact_chip {
+            controls.push(chrome::NamedControl::labelled(
+                chip,
+                crate::protocol::COMPACT_CHIP,
+            ));
+        }
+        if let Some(chip) = self.protocol.doc.expand_all_chip {
+            controls.push(chrome::NamedControl::labelled(
+                chip,
+                crate::protocol::EXPAND_ALL_CHIP,
+            ));
         }
         if let Some(chip) = self.protocol.doc.new_chart_chip {
             controls.push(chrome::NamedControl::labelled(chip, NEW_CHART_LABEL));

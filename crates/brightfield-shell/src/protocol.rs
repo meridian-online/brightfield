@@ -91,11 +91,12 @@ pub use nav::{
     put_column_channel, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP, PUT_COLUMN_VERBS,
     REMOVE_STEP,
 };
-pub(crate) use outline_pane::{caption_font, spine_list_ui, step_target_table};
+pub(crate) use outline_pane::{
+    apply_fold_to_state, caption_font, spine_list_ui, step_target_table,
+};
 pub use outline_pane::{
-    places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineCurveDrawn,
-    SpineListDrawn, SpineListStyle, GRAPH_CHIP_HINT, PLACES_MAX_SHARE, SPINE_GUTTER_MAX,
-    SPINE_LANE,
+    places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineListDrawn,
+    SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, GRAPH_CHIP_HINT, PLACES_MAX_SHARE,
 };
 pub use queries::readers_in;
 pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
@@ -104,10 +105,9 @@ pub use run_state::{
     check_message, format_step_line, run_state_recorded, EditOverlay, Problem, NO_MESSAGE,
     NO_PROBLEMS, NO_RECORD, NO_RECORD_HEADING,
 };
-pub(crate) use spine::{caption, model_step_row, with_dirty_steps, with_pending_steps};
+pub(crate) use spine::{caption, with_dirty_steps, with_pending_steps};
 pub use spine::{
     ModelJoins, NodeView, PreviewedColumn, Spine, SpineMarker, SpineRole, SpineRow, MODEL_STEP,
-    UNJOINED_HEADING,
 };
 
 use canvas_pane::{hit_test, CanvasHit, CanvasPane};
@@ -712,8 +712,8 @@ pub struct ProtocolDoc {
     /// [`crate::window::graph_takes_the_canvas`] exists to prevent one level up.
     pub canvas_holds: crate::window::CanvasHolds,
     /// The rows the Protocol pane drew in the last frame this document was
-    /// drawn in, in draw order — captions, spine rows and, while a shelf
-    /// cell's list is open, its column rows alike.
+    /// drawn in, in draw order — captions, stage headers, group headers,
+    /// plumbing drawers, and spine rows.
     ///
     /// Recorded rather than re-derived, for the reason
     /// [`crate::window::MeridianApp::region_rect`] is recorded: a claim about
@@ -721,9 +721,10 @@ pub struct ProtocolDoc {
     /// and a test that asked [`ProtocolModel::spine`] again would be comparing
     /// the derivation with itself.
     pub spine_drawn: Vec<SpineRowDrawn>,
-    /// The join curves the Protocol pane drew in its gutter in the last frame,
-    /// one per join, recorded for the reason [`ProtocolDoc::spine_drawn`] is.
-    pub spine_curves: Vec<SpineCurveDrawn>,
+    /// Where the Spine header's `Compact` chip was drawn on the last frame.
+    pub compact_chip: Option<egui::Rect>,
+    /// Where the Spine header's `Expand all` chip was drawn on the last frame.
+    pub expand_all_chip: Option<egui::Rect>,
     /// The content box the Protocol pane was last handed — what the first
     /// caption row's `SPACE_1` of clearance is measured from. `None` until a
     /// frame has laid the pane out.
@@ -1157,6 +1158,12 @@ pub struct SpineOverride {
     pub statuses: BTreeMap<StepId, SeamStatus>,
     /// Per-step marks for [`Self::graph`].
     pub marks: BTreeMap<StepId, meridian_egui::StepMark>,
+    /// Resting compact fold state for the overridden Protocol (applied when
+    /// `Compact` is clicked in the Spine header).
+    pub compact_fold: FoldState,
+    /// Fully expanded fold state for the overridden Protocol (applied when
+    /// `Expand all` is clicked in the Spine header).
+    pub expand_all_fold: FoldState,
 }
 
 /// **Which row of a Protocol's spine stands for each table of its model**, the row a click on
@@ -1258,6 +1265,7 @@ impl SpinePickRows {
 
     /// Dress `row`, which stands for `table`, for the pick.
     fn dress(&self, row: &mut SpineRow, table: &str) {
+        row.kind_badge = None;
         if table.eq_ignore_ascii_case(&self.in_front) {
             row.output = Some(IN_FRONT.to_string());
             row.selected = false;
@@ -1318,7 +1326,8 @@ impl ProtocolDoc {
             viewport: None,
             canvas_holds: crate::window::CanvasHolds::Graph,
             spine_drawn: Vec::new(),
-            spine_curves: Vec::new(),
+            compact_chip: None,
+            expand_all_chip: None,
             spine_body: None,
             canvas_pick: None,
             step_pick: None,
@@ -1361,7 +1370,8 @@ impl ProtocolDoc {
             viewport: None,
             canvas_holds: crate::window::CanvasHolds::Graph,
             spine_drawn: Vec::new(),
-            spine_curves: Vec::new(),
+            compact_chip: None,
+            expand_all_chip: None,
             spine_body: None,
             canvas_pick: None,
             step_pick: None,
@@ -1672,9 +1682,16 @@ impl ProtocolDoc {
     fn focused_thin_step(&self, spine: &Spine) -> Option<usize> {
         let mut current_step: Option<usize> = None;
         for (idx, row) in spine.rows.iter().enumerate() {
-            if matches!(row.role, SpineRole::Step | SpineRole::Model) {
+            if let Some((_, q_asset, ..)) = &row.quarantine_step {
+                if self.canvas_holds.node() == Some(q_asset)
+                    || self.model.selected() == Some(q_asset)
+                {
+                    return Some(idx);
+                }
+            }
+            if row.is_thin_step() {
                 current_step = Some(idx);
-                if row.selected {
+                if row.selected || self.canvas_holds.shows(row) {
                     return Some(idx);
                 }
             } else if row.selected || self.canvas_holds.shows(row) {
@@ -1685,7 +1702,7 @@ impl ProtocolDoc {
         }
         let find_step = |step: &str| {
             spine.rows.iter().position(|r| {
-                matches!(r.role, SpineRole::Step | SpineRole::Model) && r.label == step
+                r.is_thin_step() && r.step.as_deref().unwrap_or(r.label.as_str()) == step
             })
         };
         if let Some(step) = self.model.picked_step() {
@@ -1737,7 +1754,7 @@ impl ProtocolDoc {
                 .spine
                 .rows
                 .iter()
-                .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model));
+                .any(|r| r.is_thin_step() || r.has_thin_quarantine());
         }
         !self.pending_steps.is_empty()
             || self
@@ -1745,7 +1762,7 @@ impl ProtocolDoc {
                 .spine_with_joins()
                 .rows
                 .iter()
-                .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model))
+                .any(|r| r.is_thin_step() || r.has_thin_quarantine())
     }
 
     /// Draw the thin column of step marks in `ui` (dock branch: either the
@@ -1772,7 +1789,8 @@ impl ProtocolDoc {
         let (marks, clicked_idx) = spine_thin_ui(ui, &spine, focused_step, pending, mode);
         self.thin_marks = marks;
         self.spine_drawn.clear();
-        self.spine_curves.clear();
+        self.compact_chip = None;
+        self.expand_all_chip = None;
         self.new_chart_chip = None;
         self.places_drawn.clear();
         let Some(idx) = clicked_idx else {
@@ -1793,6 +1811,17 @@ impl ProtocolDoc {
                 }
             }
             return false;
+        }
+        if let Some((_, q_asset, ..)) = &row.quarantine_step {
+            let asset_id = q_asset.clone();
+            if self.model.has_views() {
+                self.canvas_pick = Some(crate::window::CanvasHolds::View {
+                    node: asset_id.clone(),
+                    view: NodeView::Grid,
+                });
+            }
+            self.model.select_id(asset_id);
+            return true;
         }
         let graph = self.model.spine_graph();
         if let Some(asset_id) = step_target_asset(&spine, idx, graph) {

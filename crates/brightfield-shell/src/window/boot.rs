@@ -569,7 +569,7 @@ impl CanvasHolds {
             Self::View { node, .. } | Self::Dashboard { node, .. } | Self::Report { node } => {
                 row.role == SpineRole::Asset && row.id.as_ref() == Some(node)
             }
-            Self::Step { step } => row.role == SpineRole::Step && row.label == *step,
+            Self::Step { step } => row.step_id() == Some(step.as_str()),
             // A draft is no node of the graph, so no row of the spine is its.
             Self::Draft { .. } | Self::Graph | Self::Chart => false,
         }
