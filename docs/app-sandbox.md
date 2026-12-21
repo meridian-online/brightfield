@@ -171,7 +171,7 @@ These need the open panel, Finder or the Run control, which a script cannot driv
 - make Brightfield the default app for CSV;
 - install the managed edition beside the full edition under one bundle identifier.
 
-The default-app and shared-identifier cases change the Mac's own settings, so they were left for the TestFlight build, below. That run also covered opening files through the panel, saving, relaunching and running. The fresh macOS VM run below covered opening a Downloads CSV, opening `arcform.yaml` alone, proposing joins on a folder of tables, and confirming Launch Services (`NSWorkspace.shared.urlsForApplications(toOpen:)`) lists both editions under their separate bundle identifiers; adding a Downloads CSV as a source inside an existing Protocol and invoking Finder's Open With menu by hand on a folder remain to be checked on a signed TestFlight build.
+The default-app and shared-identifier cases change the Mac's own settings, so they were left for the TestFlight build, below. That run also covered opening files through the panel, saving, relaunching and running. The fresh macOS VM run below covered opening a Downloads CSV, opening `arcform.yaml` alone, proposing joins on a folder of tables, and confirming Launch Services (`NSWorkspace.shared.urlsForApplications(toOpen:)`) lists both editions under their separate bundle identifiers; adding a Downloads CSV as a source inside an existing Protocol and Finder's Open With were checked by hand on the signed 0.1.10 TestFlight build, in the section below (Finder offers no Open With on a folder, so a folder opens from Cmd+O).
 
 ## The first TestFlight build, by hand
 
@@ -219,7 +219,7 @@ On 2026-12-14, the ad-hoc Store package (`online.meridian.brightfield`, `LSAppli
 | Opening `arcform.yaml` alone (`edgar_gleif`) | Opened the grant sheet for the enclosing folder rather than the file alone; confirming Open opened `edgar_gleif` restricted, naming `fetch_gleif_sec_registrations` as the step this edition cannot run. |
 | Running the full edition beside the Store edition | Both processes ran concurrently with isolated state directories (`~/Library/Containers/online.meridian.brightfield/Data/Library/Application Support/Brightfield/` versus `~/Library/Application Support/Brightfield/`). |
 
-Because macOS virtual machines cannot sign into Apple Accounts, iCloud Drive and installing the signed `.pkg` through TestFlight remain physical-Mac checks before submitting to App Review.
+Because macOS virtual machines cannot sign into Apple Accounts, iCloud Drive and installing the signed `.pkg` through TestFlight were physical-Mac checks before submitting to App Review; the next section records them.
 
 ## The signed 0.1.10 build, by hand
 
@@ -230,7 +230,7 @@ On 2026-12-21 the signed Store package 0.1.10, installed through TestFlight (int
 | First launch and opt-in telemetry, after clearing the container's preferences | The front-door card offered **Send usage** and **Don't send**, with sending off by default. Preferences showed the usage controls and the link to the local usage log. |
 | A CSV in iCloud Drive (`~/Library/Mobile Documents/com~apple~CloudDocs`) | `titanic.csv` opened, made a Protocol, ran, typed its columns and drew the grid. |
 | A CSV in `~/Downloads` added as a source inside an existing Protocol (**Add sources**) | After macOS's one-time Downloads prompt (Allow), `runways.csv` previewed and was added to the existing Protocol's spine with `a`, with no open-panel grant. |
-| Finder's Open With on a CSV, both editions installed | Listed `Brightfield` (Store) and `Brightfield Studio` (direct) as separate entries. Finder offers no Open With on a plain folder, even with `public.folder` declared. |
+| Finder's Open With on a CSV, both editions installed | Listed two entries, as Finder labelled them: `Brightfield` (the Store edition, marked default) and `Brightfield Studio` (the direct edition). Finder offers no Open With on a plain folder, even with `public.folder` declared. |
 | Brightfield as the default app for CSV | Double-clicking a CSV opened it in Brightfield once it was the default, set from Finder. Accepting the in-app default-app prompt failed under the sandbox with "The file couldn't be opened" for CSV, Parquet and DuckDB files; that failure is still open. |
 | Share after a run | Offered `Save rows as Excel (.xlsx)...`, `Save rows as CSV (.csv)...` and `Save a copy (.zip)...`. |
 
