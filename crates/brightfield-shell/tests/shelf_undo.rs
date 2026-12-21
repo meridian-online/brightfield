@@ -334,9 +334,18 @@ fn assert_the_map(win: &Window, when: &str) {
 }
 
 /// The generated text with `median_income` placed on x by the writer Save
-/// calls: each layer's `x:` reads it and the projection line is gone.
+/// calls: the leading countries backdrop and projection line are gone, and each
+/// dot layer's `x:` reads `median_income`.
 fn with_income_on_x(generated: &str) -> String {
+    let backdrop = concat!(
+        "      - mark: geo\n",
+        "        data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }\n",
+        "        fill: \"#7f7a7530\"\n",
+        "        stroke: \"var(--plot-background)\"\n",
+        "        strokeWidth: 0.5\n",
+    );
     generated
+        .replace(backdrop, "")
         .replace("        x: 'longitude'\n", "        x: 'median_income'\n")
         .replace("      projectionType: equirectangular\n", "")
 }

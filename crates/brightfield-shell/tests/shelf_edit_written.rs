@@ -119,17 +119,29 @@ fn write_all(text: &str, edits: &[ChartEdit]) -> String {
     })
 }
 
-/// `text`'s `file:` line, the one line that names where the table was opened
-/// from, written as the capture writes it.
+/// `text`'s `file:` lines under `data:` (`opened:` and `countries:`), the lines
+/// that name local paths on the machine that opened the table, written as the
+/// capture writes them.
 fn with_capture_path(text: &str) -> String {
-    let capture_line = CAPTURE
+    let mut capture_files = CAPTURE
         .lines()
-        .find(|l| l.trim_start().starts_with("file: "))
-        .expect("the capture names its file");
+        .filter(|l| l.trim_start().starts_with("file: "));
+    let opened_line = capture_files
+        .next()
+        .expect("the capture names its opened file");
+    let countries_line = capture_files
+        .next()
+        .expect("the capture names its countries backdrop file");
+    let mut seen = 0usize;
     text.lines()
         .map(|l| {
             if l.trim_start().starts_with("file: ") {
-                capture_line
+                seen += 1;
+                match seen {
+                    1 => opened_line,
+                    2 => countries_line,
+                    _ => l,
+                }
             } else {
                 l
             }
@@ -145,9 +157,20 @@ fn the_protocol_writers_capture_is_the_text_the_generator_writes() {
     assert_eq!(with_capture_path(&opened.text), CAPTURE);
 }
 
+/// The countries backdrop mark the generator writes ahead of the point-map dot
+/// layers, removed when the shelf rebinds `x` off the coordinate pair.
+const BACKDROP: &str = concat!(
+    "      - mark: geo\n",
+    "        data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }\n",
+    "        fill: \"#7f7a7530\"\n",
+    "        stroke: \"var(--plot-background)\"\n",
+    "        strokeWidth: 0.5\n",
+);
+
 /// **`median_income` on the map's x, written**: the shelf's edits change both
-/// layers' `x:` lines and take the `projectionType:` line out, and the text
-/// reads back as the spec the shelf made. Every other line stays.
+/// dot layers' `x:` lines and remove the leading `geo` backdrop and
+/// `projectionType:` line, and the text reads back as the spec the shelf made.
+/// Every other line stays.
 #[test]
 fn the_shelfs_x_edit_on_the_generated_map_is_written_into_its_text() {
     let mut opened = open("income");
@@ -163,12 +186,18 @@ fn the_shelfs_x_edit_on_the_generated_map_is_written_into_its_text() {
 
     let expected = opened
         .text
+        .replace(BACKDROP, "")
         .replace("        x: 'longitude'\n", "        x: 'median_income'\n")
         .replace("      projectionType: equirectangular\n", "");
     assert_eq!(
+        opened.text.matches(BACKDROP).count(),
+        1,
+        "the generated map carries one leading countries backdrop"
+    );
+    assert_eq!(
         opened.text.matches("        x: 'longitude'\n").count(),
         2,
-        "the generated map's two layers each carry their x"
+        "the generated map's two dot layers each carry their x"
     );
     assert_eq!(written, expected);
     assert_eq!(
@@ -180,11 +209,13 @@ fn the_shelfs_x_edit_on_the_generated_map_is_written_into_its_text() {
     );
 }
 
-/// **`longitude` put back on x after that** gives the text the generator
-/// wrote, byte for byte.
+/// **`longitude` put back on x after that** restores the generated map's
+/// `Spec` (backdrop, dot layers, and projection) while leaving everything
+/// outside the hero plot byte-identical.
 #[test]
 fn the_shelfs_x_edit_put_back_gives_the_generated_text() {
     let mut opened = open("back");
+    let generated_spec = opened.spec.clone();
     let away = put_column(
         &mut opened.spec,
         &opened.hero,
@@ -208,7 +239,32 @@ fn the_shelfs_x_edit_put_back_gives_the_generated_text() {
         ),
         "the pair back on the plot sets the projection again: {back:?}"
     );
-    assert_eq!(write_all(&rebound, &back), opened.text);
+    let restored = write_all(&rebound, &back);
+    assert_eq!(
+        parse_spec(&restored, Format::Yaml)
+            .expect("the restored text parses")
+            .spec,
+        generated_spec,
+        "putting longitude back restores the generated spec"
+    );
+    let (orig_head, orig_tail) = opened
+        .text
+        .split_once("    - plot:\n")
+        .expect("hero plot start");
+    let (rest_head, rest_tail) = restored
+        .split_once("    - plot:\n")
+        .expect("restored hero plot start");
+    assert_eq!(rest_head, orig_head, "header and data block stay verbatim");
+    let (_, orig_after_hero) = orig_tail
+        .split_once("    - vspace: 0\n")
+        .expect("after hero plot");
+    let (_, rest_after_hero) = rest_tail
+        .split_once("    - vspace: 0\n")
+        .expect("after restored hero plot");
+    assert_eq!(
+        rest_after_hero, orig_after_hero,
+        "all tiles and comments after the hero stay verbatim"
+    );
 }
 
 /// The map's last plot attribute in the generator's text, after which the

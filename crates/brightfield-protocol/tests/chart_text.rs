@@ -832,23 +832,23 @@ fn text_that_reads_back_as_another_chart_is_refused() {
 // ------------------------------------------------ the shelf's edits, written
 
 /// What the shelf's edit returns for `median_income` put on the generated
-/// map's x: a set channel on each of its two layers, then the projection taken
-/// out, in that order.
+/// map's x (after mark 0, the countries backdrop): a set channel on each of its
+/// two dot layers, then the projection taken out, in that order.
 fn income_on_x() -> Vec<ChartEdit> {
     vec![
-        channel(HERO, 0, "x", "median_income"),
         channel(HERO, 1, "x", "median_income"),
+        channel(HERO, 2, "x", "median_income"),
         remove(HERO, "projectionType"),
     ]
 }
 
 /// What the shelf's edit returns for `longitude` put back on the map's x: a
-/// set channel on each layer, then the projection set, since the plot holds
+/// set channel on each dot layer, then the projection set, since the plot holds
 /// the coordinate pair again.
 fn longitude_on_x() -> Vec<ChartEdit> {
     vec![
-        channel(HERO, 0, "x", "longitude"),
         channel(HERO, 1, "x", "longitude"),
+        channel(HERO, 2, "x", "longitude"),
         set(HERO, "projectionType", "equirectangular"),
     ]
 }
@@ -905,7 +905,7 @@ fn putting_longitude_back_on_x_gives_the_text_the_generator_wrote() {
 /// through the selection, and changes no other line.
 #[test]
 fn a_column_on_the_maps_colour_adds_one_fill_line_to_the_highlighted_layer() {
-    let edit = channel(HERO, 1, "fill", "median_house_value");
+    let edit = channel(HERO, 2, "fill", "median_house_value");
     let written = write_chart_edit(GENERATED, &edit).expect("the edit is written");
 
     assert_eq!(

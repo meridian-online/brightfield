@@ -432,8 +432,13 @@ fn filter_from_the_cursor_end_to_end() {
     let (mut win, folder) = Window::housing(&root);
     let charts = win.chart_sources();
     assert!(
-        charts.len() == 1 && charts[0].1.contains(starts::HOUSING_FILE),
-        "the chart does not read the load's file: {charts:?}"
+        charts
+            .iter()
+            .any(|(name, file)| name == "opened" && file.contains(starts::HOUSING_FILE))
+            && charts
+                .iter()
+                .all(|(name, _)| name == "opened" || name == "countries"),
+        "the chart does not read the load's file (plus optional countries backdrop): {charts:?}"
     );
     let total = win.grid_rows();
     assert_eq!(total, win.engine_count("true"));
@@ -597,8 +602,12 @@ fn filter_from_the_cursor_end_to_end() {
     //    Save wrote still reads the load.
     let ran = win.chart_sources();
     assert!(
-        ran.len() == 1 && ran[0].1.contains(&format!("{FILTER_STEP}.parquet")),
-        "the chart beside the ran step does not read its run's table: {ran:?}"
+        ran.iter()
+            .any(|(name, file)| name == "opened" && file.contains(&format!("{FILTER_STEP}.parquet")))
+            && ran
+                .iter()
+                .all(|(name, _)| name == "opened" || name == "countries"),
+        "the chart beside the ran step does not read its run's table (plus optional countries backdrop): {ran:?}"
     );
     assert_eq!(
         manifest_steps(&folder),
