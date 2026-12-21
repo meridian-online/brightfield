@@ -3347,20 +3347,56 @@ steps:
             false,
         );
 
-        // Both the drawer anchor ("1 match") and the Family tile ("3 matches") add glyph runs,
-        // and the Family tile's pill sits strictly above its label band without overlapping.
-        assert!(
-            with_pills.encoding().resources.glyph_runs.len()
-                >= base.encoding().resources.glyph_runs.len() + 2,
-            "expected hidden match pills on both drawer anchor and Family tile: {} vs {}",
-            with_pills.encoding().resources.glyph_runs.len(),
-            base.encoding().resources.glyph_runs.len()
-        );
+        // Read rendered glyph-run baselines directly off the Vello scene to
+        // verify the Family tile's eyebrow (`×4` + `3 matches` pill) and label
+        // sit on distinct non-overlapping vertical bands with horizontal separation.
         let fam_rect = &layout.positions["family.demo.fetch_ncen"];
-        let (pill_rect, label_rect) = family_pill_and_label_rects(fam_rect, "3 matches", false);
+        let fam_runs = |scene: &Scene| -> Vec<(f64, f64)> {
+            scene
+                .encoding()
+                .resources
+                .glyph_runs
+                .iter()
+                .map(|run| {
+                    let t = run.transform.translation;
+                    (f64::from(t[0]), f64::from(t[1]))
+                })
+                .filter(|(x, y)| {
+                    *x >= fam_rect.x
+                        && *x <= fam_rect.x + fam_rect.width
+                        && *y >= fam_rect.y
+                        && *y <= fam_rect.y + fam_rect.height
+                })
+                .collect()
+        };
+        let base_fam_runs = fam_runs(&base);
+        let pill_fam_runs = fam_runs(&with_pills);
+        assert_eq!(
+            base_fam_runs.len(),
+            2,
+            "unfiltered Family tile draws count and label: {base_fam_runs:?}"
+        );
+        assert_eq!(
+            pill_fam_runs.len(),
+            3,
+            "filtered Family tile adds hidden_matches pill run: {pill_fam_runs:?}"
+        );
+        let mut by_y = pill_fam_runs.clone();
+        by_y.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.total_cmp(&b.0)));
+        let (eyebrow_left, eyebrow_right, label_run) = (by_y[0], by_y[1], by_y[2]);
         assert!(
-            pill_rect.y + pill_rect.height <= label_rect.y,
-            "Family pill {pill_rect:?} must sit strictly above label {label_rect:?}"
+            (eyebrow_left.1 - eyebrow_right.1).abs() < 1.0,
+            "count and hidden_matches pill share the eyebrow band: {by_y:?}"
+        );
+        assert!(
+            eyebrow_right.0 - eyebrow_left.0 > 12.0,
+            "count and hidden_matches pill are horizontally separated: {by_y:?}"
+        );
+        assert!(
+            label_run.1 - eyebrow_right.1 >= PILL_HEIGHT,
+            "Family label baseline ({}) must sit strictly below eyebrow pill ({}): {by_y:?}",
+            label_run.1,
+            eyebrow_right.1
         );
     }
 }

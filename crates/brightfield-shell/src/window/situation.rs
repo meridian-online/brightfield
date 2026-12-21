@@ -317,7 +317,7 @@ impl MeridianApp {
             Condition::FileToReload,
         );
         when(
-            !door && self.graph_on_canvas() && !protocol.show_sheet(),
+            self.graph_filter_header_visible(),
             Condition::GraphFilterDrawn,
         );
         // The band is drawn where `carve_shelf_band` draws it: in the hero's

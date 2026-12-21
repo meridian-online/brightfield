@@ -985,3 +985,135 @@ fn narrow_viewports_bound_filter_bar_and_spine_filter_strip_without_overflow() {
         );
     }
 }
+
+#[test]
+fn focus_jump_is_unavailable_and_slash_is_ignored_on_step_and_report_canvases() {
+    // 1. `CanvasHolds::Step` via clicking a real multi-output step row in the Spine.
+    let mut win = Live::crosswalk();
+    assert_eq!(
+        win.app.availability_of("focus-jump"),
+        Some(brightfield_keys::Availability::Available)
+    );
+    let shape_band_id = win
+        .app
+        .protocol_model()
+        .folded
+        .bands
+        .iter()
+        .find(|b| b.stage == ResolvedStage::Shape)
+        .expect("Shape band")
+        .id
+        .clone();
+    win.app
+        .protocol_model_mut()
+        .toggle_stage_fold(&shape_band_id);
+    win.settle();
+    let step_row_rect = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Step && r.control)
+        .expect("expanded Shape reveals a clickable step row in Spine")
+        .rect;
+    win.app.protocol_model_mut().filter_search_focused = true;
+    win.click(step_row_rect.center());
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Step { .. }),
+        "clicking a step row must open CanvasHolds::Step, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(
+        !win.app.protocol_model().filter_search_focused,
+        "leaving Graph for Step pane must clear filter_search_focused"
+    );
+    assert!(
+        win.app.graph_filter_bar().is_none(),
+        "Graph filter header must not render on Step pane"
+    );
+    assert!(
+        matches!(
+            win.app.availability_of("focus-jump"),
+            Some(brightfield_keys::Availability::Missing(_))
+        ),
+        "focus-jump must be unavailable on Step pane: {:?}",
+        win.app.availability_of("focus-jump")
+    );
+    win.run(vec![
+        vec![
+            key_down(egui::Key::Slash),
+            egui::Event::Text("/".to_owned()),
+        ],
+        Vec::new(),
+    ]);
+    assert!(
+        !win.app.protocol_model().filter_search_focused,
+        "/ must not focus hidden filter search on Step pane"
+    );
+
+    // 2. `CanvasHolds::Report` via clicking a Report node on a Protocol carrying `report.md`.
+    let dir = tempfile::tempdir().expect("temp report protocol dir");
+    std::fs::create_dir_all(dir.path().join("models")).expect("models dir");
+    std::fs::write(
+        dir.path().join("arcform.yaml"),
+        "name: reported\nengine: duckdb\nsteps:\n  - name: build_items\n    sql: models/items.sql\n",
+    )
+    .expect("write manifest");
+    std::fs::write(
+        dir.path().join("models/items.sql"),
+        "CREATE TABLE items AS SELECT 1 AS id;\n",
+    )
+    .expect("write sql");
+    std::fs::write(
+        dir.path().join("report.md"),
+        "---\ntitle: Items Report\n---\n\n# Items\n",
+    )
+    .expect("write report");
+    let inputs = load_protocol_offline(&dir.path().join("arcform.yaml").to_string_lossy())
+        .expect("load reported protocol");
+    let mut report_win = Live::open(Boot::protocol(inputs, Flow::Vertical, None));
+    assert_eq!(
+        report_win.app.availability_of("focus-jump"),
+        Some(brightfield_keys::Availability::Available)
+    );
+    let report_row_rect = report_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label.to_ascii_lowercase().contains("report"))
+        .expect("Report row in Spine")
+        .rect;
+    report_win.app.protocol_model_mut().filter_search_focused = true;
+    report_win.click(report_row_rect.center());
+    assert!(
+        matches!(report_win.app.canvas_holds(), CanvasHolds::Report { .. }),
+        "clicking Report row must open CanvasHolds::Report, got {:?}",
+        report_win.app.canvas_holds()
+    );
+    assert!(
+        !report_win.app.protocol_model().filter_search_focused,
+        "leaving Graph for Report pane must clear filter_search_focused"
+    );
+    assert!(
+        report_win.app.graph_filter_bar().is_none(),
+        "Graph filter header must not render on Report pane"
+    );
+    assert!(
+        matches!(
+            report_win.app.availability_of("focus-jump"),
+            Some(brightfield_keys::Availability::Missing(_))
+        ),
+        "focus-jump must be unavailable on Report pane: {:?}",
+        report_win.app.availability_of("focus-jump")
+    );
+    report_win.run(vec![
+        vec![
+            key_down(egui::Key::Slash),
+            egui::Event::Text("/".to_owned()),
+        ],
+        Vec::new(),
+    ]);
+    assert!(
+        !report_win.app.protocol_model().filter_search_focused,
+        "/ must not focus hidden filter search on Report pane"
+    );
+}

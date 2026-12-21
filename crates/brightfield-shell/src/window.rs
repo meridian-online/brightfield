@@ -2150,6 +2150,22 @@ impl MeridianApp {
         matches!(self.canvas_holds, CanvasHolds::Graph)
     }
 
+    /// Whether the Graph canvas filter header is currently visible on screen,
+    /// matching the branch in [`Self::draw`] that mounts
+    /// [`crate::protocol::draw_graph_filter_header`].
+    #[must_use]
+    pub(crate) fn graph_filter_header_visible(&self) -> bool {
+        !self.front_door_is_live()
+            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && self.empty_protocol.is_none()
+            && self.graph_on_canvas()
+            && !self.protocol.doc.model.show_sheet()
+            && !matches!(
+                self.canvas_holds,
+                CanvasHolds::Report { .. } | CanvasHolds::Step { .. }
+            )
+    }
+
     /// **What the canvas holds** — the latch, read back.
     ///
     /// A test hook, for the reason [`Self::chart_viewport`] is one: proving

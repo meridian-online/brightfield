@@ -659,9 +659,12 @@ impl MeridianApp {
             self.set_active_tab();
         } else {
             self.graph_yank = None;
-            if self.protocol.doc.model.filter_search_focused {
-                self.protocol.doc.model.filter_search_focused = false;
-                ctx.memory_mut(|m| m.surrender_focus(crate::protocol::graph_filter_search_id()));
+        }
+        if !self.graph_filter_header_visible() {
+            self.protocol.doc.model.filter_search_focused = false;
+            let search_id = crate::protocol::graph_filter_search_id();
+            if ctx.memory(|m| m.has_focus(search_id)) {
+                ctx.memory_mut(|m| m.surrender_focus(search_id));
             }
         }
 

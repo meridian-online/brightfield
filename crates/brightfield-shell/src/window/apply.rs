@@ -142,7 +142,7 @@ impl MeridianApp {
                     self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
                 }
                 Request::Verb(verb) if verb.as_str() == "focus-jump" => {
-                    taken = graph_on_canvas && !self.protocol.doc.model.show_sheet();
+                    taken = self.graph_filter_header_visible();
                     if taken {
                         self.protocol.doc.model.drop_chord();
                         self.protocol.doc.model.filter_search_focused = true;

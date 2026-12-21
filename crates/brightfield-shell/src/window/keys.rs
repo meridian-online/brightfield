@@ -555,10 +555,7 @@ impl MeridianApp {
                 self.answered(QUICK_OPEN);
                 self.open_quick_open();
             }
-        } else if graph_on_canvas
-            && !self.protocol.doc.model.show_sheet()
-            && pressed(self.overlay_keys.jump)
-        {
+        } else if self.graph_filter_header_visible() && pressed(self.overlay_keys.jump) {
             ctx.input_mut(|i| {
                 i.events
                     .retain(|e| !matches!(e, egui::Event::Text(text) if text == "/"));
