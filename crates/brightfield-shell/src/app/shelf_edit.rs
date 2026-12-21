@@ -43,15 +43,30 @@ pub(super) enum ShelfKeep {
     AxisRow(Box<AxisRowKeep>),
 }
 
-/// Pre-edit state captured by [`ChartDoc::set_axis_row`] so the edit can commit
-/// its undo entry and pending edits once the worker-loaded page lands.
-pub(super) struct AxisRowKeep {
-    plot: usize,
-    path: ComponentPath,
+/// One settings-row edit queued on [`AxisRowKeep`] so rapid consecutive steps
+/// (for example pressing `l` twice before the worker finishes) compose without
+/// blocking the UI thread and still record one undo step each.
+struct AxisRowStep {
     before: brightfield_spec::ast::Spec,
     before_named_chart_paths: Vec<String>,
+    channel: ShelfChannel,
+    row: &'static str,
     was: String,
+    now: String,
     range_note: String,
+    applied: Vec<ChartEdit>,
+}
+
+/// Pre-edit and pending-target state captured by [`ChartDoc::set_axis_row`] so
+/// the open shelf reflects the edit immediately, rapid follow-up steps stack
+/// onto the pending spec without blocking, and undo/pending edits commit once
+/// the worker-loaded page lands.
+pub(super) struct AxisRowKeep {
+    plot: usize,
+    spec: brightfield_spec::ast::Spec,
+    current_path: ComponentPath,
+    after_named_chart_paths: Vec<String>,
+    steps: Vec<AxisRowStep>,
 }
 
 /// **A shelf page loading on a worker**, and what it is drawn as once it lands.
@@ -1135,6 +1150,23 @@ impl ChartDoc {
         self.shelf_load.is_some()
     }
 
+    /// The target spec and plot path of an in-flight worker-backed
+    /// [`Self::set_axis_row`] edit on `plot`, when one is pending. Lets the
+    /// shelf band and open settings list reflect the edit immediately so rapid
+    /// `h`/`l` steps stack instead of reading pre-edit values.
+    #[must_use]
+    pub(crate) fn pending_axis_row_spec(
+        &self,
+        plot: usize,
+    ) -> Option<(&brightfield_spec::ast::Spec, &str)> {
+        match self.shelf_load.as_ref()?.keep.as_ref()? {
+            ShelfKeep::AxisRow(keep) if keep.plot == plot => {
+                Some((&keep.spec, keep.current_path.0.as_str()))
+            }
+            _ => None,
+        }
+    }
+
     /// Ask a worker for the page `spec` draws, as the shelf's preview of
     /// `column` (or of `row`) on `channel`. A load already under way is
     /// dropped: the last page asked for is the one drawn.
@@ -1302,9 +1334,11 @@ impl ChartDoc {
                 } else {
                     self.drop_shelf_preview();
                 }
-                if self.apply_axis_row_page(page, *axis_keep, channel, row.unwrap_or(""), edits) {
-                    self.shelf_keep_landed = true;
-                }
+                self.apply_axis_row_page(page, *axis_keep);
+                // Rebind on both success and failure: success updates scales
+                // and marks from the landed page, while failure reverts any
+                // optimistic display of the pending spec in the open list.
+                self.shelf_keep_landed = true;
             }
             Some(ShelfKeep::Column { plot }) => {
                 let shown = self.show_shelf_page(page, layer, channel, column.clone(), row, edits);
@@ -1631,6 +1665,18 @@ impl ChartDoc {
     /// Returns whether the edit was accepted (applied immediately or queued on
     /// the worker).
     pub fn set_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+        // When worker mode is on and an earlier axis-row edit on this same plot
+        // is still loading, stack the new edit directly onto its pending spec
+        // and replace the worker slot so rapid `h`/`l` presses accumulate
+        // without blocking the UI thread in `settle_shelf_keep`.
+        if self.shelf_pages_on_a_worker
+            && matches!(
+                self.shelf_load.as_ref().and_then(|l| l.keep.as_ref()),
+                Some(ShelfKeep::AxisRow(prev)) if prev.plot == plot
+            )
+        {
+            return self.chain_pending_axis_row(plot, edit);
+        }
         // A column or axis edit kept while its page loads is on the page this
         // edit is made to.
         self.settle_shelf_keep();
@@ -1651,53 +1697,13 @@ impl ChartDoc {
             self.drop_shelf_preview();
             return false;
         }
-        let (spec, applied) = match Self::axis_row_written(
-            &before,
-            &path,
-            edit,
-            !before_named_chart_paths.is_empty(),
-        ) {
-            Ok(Some(written)) => written,
-            Ok(None) => {
-                self.drop_shelf_preview();
-                return false;
-            }
-            Err(refusal) => {
-                self.drop_shelf_preview();
-                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
-                return false;
-            }
+        let Some((spec, current_path, after_named_chart_paths, step)) =
+            self.prepare_axis_row_step(plot, &path, before, before_named_chart_paths, edit)
+        else {
+            self.drop_shelf_preview();
+            return false;
         };
-        let mut after_named_chart_paths = before_named_chart_paths.clone();
-        if !after_named_chart_paths.is_empty() {
-            let mut cur_spec = before.clone();
-            for applied_edit in &applied {
-                after_named_chart_paths =
-                    edit::component_paths_after(&cur_spec, applied_edit, &after_named_chart_paths);
-                let _ = edit::apply_for_fresh_load(&mut cur_spec, applied_edit);
-            }
-        }
-        let was = self.setting_text(plot, &before, &path, edit.channel, edit.row);
-        // Only an axis has a range, and a scale change there is the one write of
-        // more than one edit that takes it out; colour's scale writes several
-        // keys and has no range to name.
-        let axis = matches!(edit.channel, ShelfChannel::X | ShelfChannel::Y);
-        let range_note = if axis && applied.len() > 1 {
-            let ends =
-                self.setting_text(plot, &before, &path, edit.channel, crate::shelf::RANGE_ROW);
-            format!(", and its range {ends} \u{2192} auto")
-        } else {
-            String::new()
-        };
-        let paths_unchanged = after_named_chart_paths == before_named_chart_paths;
-        let keep = AxisRowKeep {
-            plot,
-            path,
-            before,
-            before_named_chart_paths,
-            was,
-            range_note,
-        };
+        let paths_unchanged = after_named_chart_paths == step.before_named_chart_paths;
         // Fast path 1: an in-flight preview load already matches this exact
         // row edit — promote it to a keep without starting a second load.
         if paths_unchanged
@@ -1705,9 +1711,16 @@ impl ChartDoc {
                 l.keep.is_none()
                     && l.row == Some(edit.row)
                     && l.channel == edit.channel
-                    && l.edits == applied
+                    && l.edits == step.applied
             })
         {
+            let keep = AxisRowKeep {
+                plot,
+                spec,
+                current_path,
+                after_named_chart_paths,
+                steps: vec![step],
+            };
             if let Some(load) = self.shelf_load.as_mut() {
                 load.keep = Some(ShelfKeep::AxisRow(Box::new(keep)));
             }
@@ -1717,24 +1730,32 @@ impl ChartDoc {
         // keep it directly without re-querying DuckDB.
         if paths_unchanged
             && self.shelf_preview.as_ref().is_some_and(|p| {
-                p.row == Some(edit.row) && p.channel == edit.channel && p.edits == applied
+                p.row == Some(edit.row) && p.channel == edit.channel && p.edits == step.applied
             })
         {
             self.cancel_shelf_load();
             self.shelf_preview = None;
+            let keep = AxisRowKeep {
+                plot,
+                spec,
+                current_path,
+                after_named_chart_paths,
+                steps: vec![step],
+            };
             if let Some(live) = self.live.take() {
                 let composed = std::mem::replace(&mut self.composed, Composed::empty());
-                return self.apply_axis_row_page(
-                    Ok((live, composed)),
-                    keep,
-                    edit.channel,
-                    edit.row,
-                    applied,
-                );
+                return self.apply_axis_row_page(Ok((live, composed)), keep);
             }
             return false;
         }
         self.drop_shelf_preview();
+        let keep = AxisRowKeep {
+            plot,
+            spec: spec.clone(),
+            current_path,
+            after_named_chart_paths: after_named_chart_paths.clone(),
+            steps: vec![step],
+        };
         if self.shelf_pages_on_a_worker {
             return self.begin_axis_row_load(
                 spec,
@@ -1742,11 +1763,165 @@ impl ChartDoc {
                 keep,
                 edit.channel,
                 edit.row,
-                applied,
             );
         }
         let page = self.rebuild_with_named_charts(spec, after_named_chart_paths);
-        self.apply_axis_row_page(page, keep, edit.channel, edit.row, applied)
+        self.apply_axis_row_page(page, keep)
+    }
+
+    /// Apply `edit` onto an already in-flight worker-backed [`AxisRowKeep`]
+    /// for `plot`, replacing the worker request without blocking the UI thread.
+    fn chain_pending_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+        let Some((path, before, before_named_chart_paths)) =
+            self.shelf_load
+                .as_ref()
+                .and_then(|l| match l.keep.as_ref() {
+                    Some(ShelfKeep::AxisRow(prev)) if prev.plot == plot => Some((
+                        prev.current_path.clone(),
+                        prev.spec.clone(),
+                        prev.after_named_chart_paths.clone(),
+                    )),
+                    _ => None,
+                })
+        else {
+            return false;
+        };
+        let Some((spec, current_path, after_named_chart_paths, step)) =
+            self.prepare_axis_row_step(plot, &path, before, before_named_chart_paths, edit)
+        else {
+            return false;
+        };
+        let Some(mut prev_load) = self.shelf_load.take() else {
+            return false;
+        };
+        let Some(ShelfKeep::AxisRow(mut prev_keep)) = prev_load.keep.take() else {
+            self.shelf_load = Some(prev_load);
+            return false;
+        };
+        prev_keep.spec = spec.clone();
+        prev_keep.current_path = current_path;
+        prev_keep.after_named_chart_paths = after_named_chart_paths.clone();
+        prev_keep.steps.push(step);
+        // `self.shelf_load` was just taken while `Activity::EngineQuery` is
+        // still active for it; keep the activity balanced by restoring the
+        // previous load if thread dispatch fails.
+        if let Some(answer) = self.enqueue_axis_row_worker(spec, after_named_chart_paths) {
+            self.shelf_load = Some(ShelfLoad {
+                layer: 0,
+                channel: edit.channel,
+                column: String::new(),
+                row: Some(edit.row),
+                edits: Vec::new(),
+                keep: Some(ShelfKeep::AxisRow(prev_keep)),
+                answer,
+            });
+            true
+        } else {
+            prev_keep.steps.pop();
+            prev_load.keep = Some(ShelfKeep::AxisRow(prev_keep));
+            self.shelf_load = Some(prev_load);
+            false
+        }
+    }
+
+    /// Build the rewritten spec, updated plot path, named-chart paths, and
+    /// [`AxisRowStep`] metadata for one [`RowEdit`] against `before`.
+    fn prepare_axis_row_step(
+        &mut self,
+        plot: usize,
+        path: &ComponentPath,
+        before: brightfield_spec::ast::Spec,
+        before_named_chart_paths: Vec<String>,
+        edit: &RowEdit,
+    ) -> Option<(
+        brightfield_spec::ast::Spec,
+        ComponentPath,
+        Vec<String>,
+        AxisRowStep,
+    )> {
+        let (spec, applied) =
+            match Self::axis_row_written(&before, path, edit, !before_named_chart_paths.is_empty())
+            {
+                Ok(Some(written)) => written,
+                Ok(None) => return None,
+                Err(refusal) => {
+                    self.interaction_fault =
+                        Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
+                    return None;
+                }
+            };
+        let mut after_named_chart_paths = before_named_chart_paths.clone();
+        if !after_named_chart_paths.is_empty() {
+            let mut cur_spec = before.clone();
+            for applied_edit in &applied {
+                after_named_chart_paths =
+                    edit::component_paths_after(&cur_spec, applied_edit, &after_named_chart_paths);
+                let _ = edit::apply_for_fresh_load(&mut cur_spec, applied_edit);
+            }
+        }
+        let current_path = brightfield_spec::layout::collect_plot_nodes(&spec)
+            .get(plot)
+            .map_or_else(|| path.clone(), |(p, _)| ComponentPath(p.clone()));
+        let was = self.setting_text(plot, &before, path, edit.channel, edit.row);
+        let now = self.setting_text(plot, &spec, &current_path, edit.channel, edit.row);
+        // Only an axis has a range, and a scale change there is the one write of
+        // more than one edit that takes it out; colour's scale writes several
+        // keys and has no range to name.
+        let axis = matches!(edit.channel, ShelfChannel::X | ShelfChannel::Y);
+        let range_note = if axis && applied.len() > 1 {
+            let ends =
+                self.setting_text(plot, &before, path, edit.channel, crate::shelf::RANGE_ROW);
+            format!(", and its range {ends} \u{2192} auto")
+        } else {
+            String::new()
+        };
+        Some((
+            spec,
+            current_path,
+            after_named_chart_paths,
+            AxisRowStep {
+                before,
+                before_named_chart_paths,
+                channel: edit.channel,
+                row: edit.row,
+                was,
+                now,
+                range_note,
+                applied,
+            },
+        ))
+    }
+
+    /// Enqueue a page rebuild onto [`Self::shelf_worker`] and return its answer
+    /// channel, or `None` when no live session exists or thread spawn fails.
+    fn enqueue_axis_row_worker(
+        &self,
+        spec: brightfield_spec::ast::Spec,
+        named_chart_paths: Vec<String>,
+    ) -> Option<std::sync::mpsc::Receiver<LoadedPage>> {
+        let live = self.live.as_ref()?;
+        let viewport = live.viewport();
+        let mode = live.mode();
+        let region_columns = live.region_columns().to_vec();
+        let dir = live.base_dir().map(std::path::Path::to_path_buf);
+        let placements = self.opening_placements_for(&spec);
+        let (send, answer) = std::sync::mpsc::channel();
+        if let Err(e) = self.shelf_worker.ask(PageRequest {
+            load: PageLoad {
+                spec,
+                dir,
+                viewport,
+                mode,
+                region_columns,
+                placements,
+                named_chart_paths,
+            },
+            send,
+        }) {
+            eprintln!("warning: no thread to load the chart's page on: {e}");
+            return None;
+        }
+        Some(answer)
     }
 
     /// Dispatch a kept axis-row rebuild onto [`Self::shelf_worker`] so the main
@@ -1758,34 +1933,11 @@ impl ChartDoc {
         keep: AxisRowKeep,
         channel: ShelfChannel,
         row: &'static str,
-        edits: Vec<ChartEdit>,
     ) -> bool {
-        let Some(live) = self.live.as_ref() else {
-            return false;
-        };
-        let viewport = live.viewport();
-        let mode = live.mode();
-        let region_columns = live.region_columns().to_vec();
-        let dir = live.base_dir().map(std::path::Path::to_path_buf);
-        let placements = self.opening_placements_for(&spec);
-        let (send, answer) = std::sync::mpsc::channel();
-        let asked = self.shelf_worker.ask(PageRequest {
-            load: PageLoad {
-                spec,
-                dir,
-                viewport,
-                mode,
-                region_columns,
-                placements,
-                named_chart_paths,
-            },
-            send,
-        });
-        if let Err(e) = asked {
-            eprintln!("warning: no thread to load the chart's page on: {e}");
+        let Some(answer) = self.enqueue_axis_row_worker(spec, named_chart_paths) else {
             self.cancel_shelf_load();
             return false;
-        }
+        };
         if self.shelf_load.is_none() {
             self.activity.begin(Activity::EngineQuery);
         }
@@ -1794,7 +1946,7 @@ impl ChartDoc {
             channel,
             column: String::new(),
             row: Some(row),
-            edits,
+            edits: Vec::new(),
             keep: Some(ShelfKeep::AxisRow(Box::new(keep))),
             answer,
         });
@@ -1803,55 +1955,36 @@ impl ChartDoc {
 
     /// Commit a loaded page produced for [`Self::set_axis_row`], updating
     /// `self.live`, `self.composed`, undo history, and `pending_edits`.
-    fn apply_axis_row_page(
-        &mut self,
-        page: LoadedPage,
-        keep: AxisRowKeep,
-        channel: ShelfChannel,
-        row: &'static str,
-        applied: Vec<ChartEdit>,
-    ) -> bool {
-        let AxisRowKeep {
-            plot,
-            path,
-            before,
-            before_named_chart_paths,
-            was,
-            range_note,
-        } = keep;
-        let added = applied.len();
+    fn apply_axis_row_page(&mut self, page: LoadedPage, keep: AxisRowKeep) -> bool {
         match page {
             Ok((live, composed)) => {
-                // The plot is read where the rebuilt page holds it: a legend
-                // moved below wraps the plot in a `vconcat`, and one moved from
-                // below unwraps it.
-                let after = composed
-                    .plots
-                    .get(plot)
-                    .map_or(path, |h| ComponentPath(h.path.clone()));
-                let now = self.setting_text(plot, live.spec(), &after, channel, row);
                 self.live = Some(live);
                 self.composed = composed;
                 self.interaction_fault = None;
                 self.forget_gestures();
                 self.publish_grid_condition();
-                let words = format!(
-                    "{} {}: {was} \u{2192} {now}{range_note}",
-                    channel.word(),
-                    row
-                );
-                self.shelf_undo.push(
-                    before,
-                    KeptShelfEdit {
-                        words: words.clone(),
-                        added,
-                        unstep: None,
-                        before_named_chart_paths,
-                    },
-                );
-                self.exploratory_moves
-                    .push(super::ExploratoryMove::ChartTweak { summary: words });
-                self.pending_edits.extend(applied);
+                for step in keep.steps {
+                    let words = format!(
+                        "{} {}: {} \u{2192} {}{}",
+                        step.channel.word(),
+                        step.row,
+                        step.was,
+                        step.now,
+                        step.range_note
+                    );
+                    self.shelf_undo.push(
+                        step.before,
+                        KeptShelfEdit {
+                            words: words.clone(),
+                            added: step.applied.len(),
+                            unstep: None,
+                            before_named_chart_paths: step.before_named_chart_paths,
+                        },
+                    );
+                    self.exploratory_moves
+                        .push(super::ExploratoryMove::ChartTweak { summary: words });
+                    self.pending_edits.extend(step.applied);
+                }
                 self.canvas.invalidate();
                 true
             }

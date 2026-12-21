@@ -260,6 +260,18 @@ impl MeridianApp {
         if let Some(index) = self.panel_before_grid {
             match self.open_panel_with_grid_outcome_with(index, self.opens_on_a_worker, ctx) {
                 PanelOpenOutcome::Opened => {
+                    // When the tile open runs on a worker, switch the canvas
+                    // off the Grid/Graph/Report immediately and clear
+                    // `panel_before_grid` so a worker failure falls back cleanly
+                    // to the gallery rather than stranding the user on the old
+                    // view with a stale remembered index.
+                    if self.panel_tile_opening() {
+                        self.notifications
+                            .dismiss(NotificationId::new("panel-unsaved"));
+                        self.panel_before_grid = None;
+                        self.graph_reached_from = None;
+                        self.canvas_holds = super::CanvasHolds::Chart;
+                    }
                     if let Some(ctx) = ctx {
                         ctx.request_repaint();
                     }
@@ -637,8 +649,16 @@ impl MeridianApp {
     }
 
     /// Poll an in-flight off-UI-thread panel tile open and install the loaded
-    /// dashboard as soon as its worker finishes.
+    /// dashboard as soon as its worker finishes. Drops the pending open if the
+    /// canvas has moved off [`super::CanvasHolds::Chart`] (for example to the
+    /// workflow Graph) so a late worker result does not pull the canvas back.
     pub(super) fn poll_panel_tile_open(&mut self, ctx: &egui::Context) {
+        if self.panel_tile_opener.is_pending()
+            && !matches!(self.canvas_holds, super::CanvasHolds::Chart)
+        {
+            self.drop_panel_tile_open();
+            return;
+        }
         if let Some((pending, loaded)) = self.panel_tile_opener.poll() {
             if !self.charts.doc.shelf_page_loading() && !self.four_square_pending() {
                 self.charts.doc.activity.end(Activity::EngineQuery);

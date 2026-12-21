@@ -1881,7 +1881,7 @@ fn opening_a_panel_tile_on_a_worker_loads_async_and_unchanged_return_skips_reloa
         win.app.open_panel_with_grid(0),
         "opening tile 0 must start on the worker"
     );
-    let trigger_elapsed = began.elapsed();
+    let mut longest_frame = began.elapsed();
     assert!(
         win.app.panel_tile_opening(),
         "tile 0 must be loading asynchronously while worker mode is enabled"
@@ -1897,17 +1897,19 @@ fn opening_a_panel_tile_on_a_worker_loads_async_and_unchanged_return_skips_reloa
     while win.app.panel_tile_opening() {
         assert!(Instant::now() < deadline, "panel tile worker never landed");
         std::thread::sleep(Duration::from_millis(2));
+        let frame_start = Instant::now();
         win.run(Vec::new());
+        longest_frame = longest_frame.max(frame_start.elapsed());
         frames_while_loading += 1;
     }
+    let whole = began.elapsed();
     assert!(
         frames_while_loading >= 1,
         "at least one frame must pump before the panel tile lands"
     );
     assert!(
-        trigger_elapsed < began.elapsed(),
-        "trigger call ({trigger_elapsed:?}) must finish faster than full tile load ({:?})",
-        began.elapsed()
+        longest_frame < whole,
+        "longest frame ({longest_frame:?}) must stay shorter than full tile load ({whole:?})"
     );
     assert_eq!(
         win.app.panel_tiles().unwrap().selected(),
@@ -1958,5 +1960,59 @@ fn opening_a_panel_tile_on_a_worker_loads_async_and_unchanged_return_skips_reloa
         &mut win,
         "saved panel gallery reload never finished",
         &|w| !w.app.panel_tiles_reloading(),
+    );
+}
+
+/// **Switching the canvas off the gallery while a panel tile is opening on a
+/// worker cancels the pending open** so a late worker result never pulls the
+/// user back off the Graph.
+#[test]
+fn switching_to_graph_while_panel_tile_opens_drops_the_pending_open() {
+    let (_tmp, dir) = large_table_protocol(500_000);
+    run_protocol(&dir);
+    let mut win = Window::over(open(&dir));
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.settle();
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win.app.open_queue().ask_verb("cycle-spine-width");
+        win.settle();
+    }
+    let chip_center = win
+        .app
+        .spine_rows()
+        .first()
+        .and_then(|head| head.chip)
+        .expect("the spine head draws the graph chip")
+        .rect
+        .center();
+
+    assert!(win.app.open_panel_with_grid(0));
+    assert!(
+        win.app.panel_tile_opening(),
+        "fixture check: tile 0 must still be loading when switching to Graph"
+    );
+
+    // Click the graph chip on the very next frame while the worker is still
+    // loading tile 0, then pump frames past worker completion.
+    win.click(chip_center);
+    for _ in 0..8 {
+        win.run(Vec::new());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !win.app.panel_tile_opening(),
+        "switching to Graph must drop the pending panel tile open"
+    );
+    assert_eq!(
+        win.app.panel_tiles().unwrap().selected(),
+        None,
+        "cancelled tile open must not select the tile"
+    );
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            brightfield_shell::window::CanvasHolds::Graph
+        ),
+        "late tile open must not pull the canvas off Graph"
     );
 }

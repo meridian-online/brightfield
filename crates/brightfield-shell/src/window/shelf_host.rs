@@ -303,8 +303,11 @@ fn page_axis_settings(
     table: &[brightfield_engine::ColumnProfile],
 ) -> Option<ChannelSettings> {
     let hero = composed.plots.get(HERO_PLOT)?;
-    let spec = live.spec();
-    let plot = brightfield_spec::edit::plot_at_path(spec, &hero.path)?;
+    let (spec, plot_path) = match doc.pending_axis_row_spec(HERO_PLOT) {
+        Some((pending_spec, pending_path)) => (pending_spec, pending_path),
+        None => (live.spec(), hero.path.as_str()),
+    };
+    let plot = brightfield_spec::edit::plot_at_path(spec, plot_path)?;
     // Colour's auto pivot is read from the whole table's profile of its column.
     let moments = match &channels.colour {
         Binding::Column(name) => table
@@ -320,7 +323,7 @@ fn page_axis_settings(
         ChannelSettings::of_plot_profiled(
             spec,
             plot,
-            &hero.path,
+            plot_path,
             channels,
             &hero.scales,
             &hero.marks,

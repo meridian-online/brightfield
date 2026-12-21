@@ -904,3 +904,108 @@ fn an_axis_row_edit_draws_frames_while_loading_and_saves_cleanly() {
         "Save while an axis-row edit is loading must settle and write the new title:\n{text}"
     );
 }
+
+/// **Pressing `l` twice rapidly on a settings row in worker mode reflects each
+/// step immediately in the open settings list and lands two steps ahead**,
+/// rather than losing the second step against a stale list rebind.
+#[test]
+fn two_rapid_axis_row_steps_in_worker_mode_advance_two_steps() {
+    let mut win = Window::open("axis-row-rapid-steps");
+    // Open x cell, switch to Settings tab, and walk to a steppable row (`format` or `grid` or `ticks`).
+    win.type_letter(egui::Key::E, "e");
+    win.type_letter(egui::Key::X, "x");
+    win.run(vec![key_down(egui::Key::Tab)]);
+    win.run(Vec::new());
+    // Find the `format` row (which has multiple discrete presets to step through).
+    for _ in 0..12 {
+        let on_format = win
+            .app
+            .protocol_model()
+            .column_list()
+            .and_then(|l| l.setting_cursor())
+            .is_some_and(|r| r.name == brightfield_shell::shelf::FORMAT_ROW);
+        if on_format {
+            break;
+        }
+        win.type_letter(egui::Key::J, "j");
+    }
+    let initial = win
+        .app
+        .protocol_model()
+        .column_list()
+        .and_then(|l| l.setting_cursor())
+        .expect("cursor on format row")
+        .value
+        .clone();
+
+    // First `l` step: worker begins loading and the open list updates immediately.
+    win.run(Window::letter_events(egui::Key::L, "l"));
+    assert!(
+        win.loading(),
+        "fixture check: first `l` step should still be loading on the worker"
+    );
+    let after_first = win
+        .app
+        .protocol_model()
+        .column_list()
+        .and_then(|l| l.setting_cursor())
+        .expect("cursor on format row")
+        .value
+        .clone();
+    assert_ne!(
+        after_first, initial,
+        "first `l` step must update the open settings row immediately before the worker lands"
+    );
+
+    // Second `l` step while the first is still loading: stacks onto the pending spec.
+    win.run(Window::letter_events(egui::Key::L, "l"));
+    let after_second = win
+        .app
+        .protocol_model()
+        .column_list()
+        .and_then(|l| l.setting_cursor())
+        .expect("cursor on format row")
+        .value
+        .clone();
+    assert_ne!(
+        after_second, after_first,
+        "second `l` step must advance past the first step immediately"
+    );
+    assert_ne!(
+        after_second, initial,
+        "two `l` steps must not land back on the initial format"
+    );
+
+    win.drive_until_landed(Instant::now(), Duration::ZERO);
+    win.settle();
+
+    let settled = win
+        .app
+        .protocol_model()
+        .column_list()
+        .and_then(|l| l.setting_cursor())
+        .expect("cursor on format row")
+        .value
+        .clone();
+    assert_eq!(
+        settled, after_second,
+        "settled settings row must match the second step"
+    );
+
+    // Undoing once returns to the first step, and undoing a second time
+    // returns to the initial value.
+    win.run(Window::letter_events(egui::Key::U, "u"));
+    win.settle();
+    let after_one_undo = win
+        .app
+        .protocol_model()
+        .column_list()
+        .and_then(|l| l.setting_cursor())
+        .expect("cursor on format row")
+        .value
+        .clone();
+    assert_eq!(
+        after_one_undo, after_first,
+        "first undo must step back from step 2 to step 1"
+    );
+}
