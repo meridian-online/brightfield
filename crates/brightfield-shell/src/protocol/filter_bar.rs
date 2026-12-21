@@ -9,7 +9,9 @@
 
 use std::collections::BTreeSet;
 
-use brightfield_protocol::filter::{evaluate_filter, FilterSignals, FilterState, LineageDirection};
+use brightfield_protocol::filter::{
+    evaluate_filter, step_matches_filter, FilterSignals, FilterState, LineageDirection,
+};
 use brightfield_protocol::graph::AssetId;
 use brightfield_protocol::stage::{KindBadge, ResolvedStage};
 use brightfield_workbench::chrome::{self, NamedControl};
@@ -114,8 +116,10 @@ fn present_kinds(doc: &ProtocolDoc) -> Vec<KindBadge> {
     set.into_iter().collect()
 }
 
-/// Count of nodes/steps matching the `warnings_only` filter predicate, used for
-/// the count badge on the `Warnings / failures` toggle chip.
+/// Exact count of distinct items highlighted when the `Warnings` filter is
+/// enabled: every matched full-graph asset node (which includes nodeless
+/// warning steps mapped onto their target node or drawer anchor) plus any
+/// remaining unmapped nodeless warning or failed steps, without double-counting.
 fn warning_count(doc: &ProtocolDoc) -> usize {
     let (quarantine_rows, warning_steps) = doc.model.filter_signal_maps();
     let signals = FilterSignals {
@@ -123,26 +127,59 @@ fn warning_count(doc: &ProtocolDoc) -> usize {
         quarantine_rows: &quarantine_rows,
         warning_steps: &warning_steps,
     };
-    let matches = evaluate_filter(
-        doc.model.full_graph(),
-        &doc.model.folded,
-        &signals,
-        &FilterState {
-            warnings_only: true,
-            ..FilterState::default()
-        },
-    );
-    let failed_steps = doc
-        .model
-        .statuses
-        .values()
-        .filter(|s| **s == brightfield_protocol::contract_graph::SeamStatus::Failed)
+    let filter = FilterState {
+        warnings_only: true,
+        ..FilterState::default()
+    };
+    let graph = doc.model.full_graph();
+    let matches = evaluate_filter(graph, &doc.model.folded, &signals, &filter);
+
+    let mut mapped_steps: BTreeSet<&str> = BTreeSet::new();
+    for (nid, node) in &graph.nodes {
+        if let Some(step) = node.step.as_deref() {
+            mapped_steps.insert(step);
+        }
+        if let Some(step) = graph.earliest_producer(nid) {
+            mapped_steps.insert(step);
+        }
+    }
+    let unmapped_nodeless = graph
+        .seams
+        .iter()
+        .filter(|(step_id, seam)| {
+            if mapped_steps.contains(step_id.as_str()) {
+                return false;
+            }
+            if !step_matches_filter(
+                graph,
+                &doc.model.folded,
+                &signals,
+                &filter,
+                &matches,
+                step_id,
+            ) {
+                return false;
+            }
+            let mapped_to_node = seam
+                .gate_target
+                .as_ref()
+                .is_some_and(|t| matches.matched_full_nodes.contains(t))
+                || doc
+                    .model
+                    .folded
+                    .classification
+                    .step_to_drawer_anchor
+                    .get(step_id.as_str())
+                    .is_some_and(|a| matches.matched_full_nodes.contains(a))
+                || graph.edges.iter().any(|e| {
+                    e.via.as_deref() == Some(step_id.as_str())
+                        && matches.matched_full_nodes.contains(&e.from)
+                });
+            !mapped_to_node
+        })
         .count();
-    matches
-        .matched_full_nodes
-        .len()
-        .max(warning_steps.len())
-        .max(failed_steps)
+
+    matches.matched_full_nodes.len() + unmapped_nodeless
 }
 
 /// Exact non-wrapping height of the Graph canvas filter header at boot for
@@ -983,13 +1020,11 @@ pub(crate) fn draw_spine_filter_strip(
 
         // Compact search input when width allows.
         let search_id = spine_filter_search_id();
-        if inner_w >= MIN_SEARCH_WIDTH {
+        let search_avail = inner_w - 2.0 * spacing::SPACE_1;
+        if search_avail >= MIN_SEARCH_WIDTH {
             let search_rect = egui::Rect::from_min_size(
                 egui::pos2(strip_left + spacing::SPACE_1, cur_y),
-                egui::vec2(
-                    (inner_w - 2.0 * spacing::SPACE_1).max(MIN_SEARCH_WIDTH),
-                    control::HEIGHT_XS,
-                ),
+                egui::vec2(search_avail, control::HEIGHT_XS),
             );
             if ui.clip_rect().intersects(search_rect) {
                 let mut query = doc.model.filter.query.clone();

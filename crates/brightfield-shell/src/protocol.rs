@@ -591,6 +591,9 @@ impl ProtocolModel {
     /// Steps tab opens the sheet by the same route the `shift-S` verb does.
     pub fn set_show_sheet(&mut self, show: bool) {
         self.show_sheet = show;
+        if show {
+            self.filter_search_focused = false;
+        }
     }
 
     /// The current exclusive selection (asset or step).
@@ -817,6 +820,10 @@ pub struct ProtocolDoc {
     pub filter_bar_drawn: Option<FilterBarDrawn>,
     /// Drawn geometry and controls of the compact Spine filter toggle/strip on the last frame.
     pub spine_filter_drawn: Option<SpineFilterDrawn>,
+    /// Set when click 1 of a pointer gesture toggles a folded tile or drawer
+    /// footer on the Graph canvas so the second click of a double-click is
+    /// ignored on the rebuilt layout rather than double-acting.
+    pub(crate) fold_toggle_consumed_click: bool,
     /// What the Step section draws below the node's facts when the producing
     /// step is an operator step. Written by the window each frame from
     /// [`crate::operation::StepDescriptions`]; `None` for non-operator steps or
@@ -1415,6 +1422,7 @@ impl ProtocolDoc {
             canvas_drawers: Vec::new(),
             filter_bar_drawn: None,
             spine_filter_drawn: None,
+            fold_toggle_consumed_click: false,
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
             pending_steps: Vec::new(),
@@ -1462,6 +1470,7 @@ impl ProtocolDoc {
             canvas_drawers: Vec::new(),
             filter_bar_drawn: None,
             spine_filter_drawn: None,
+            fold_toggle_consumed_click: false,
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
             pending_steps: Vec::new(),
@@ -1546,6 +1555,7 @@ impl ProtocolDoc {
         self.invalidate_rail_graph();
         self.filter_bar_drawn = None;
         self.spine_filter_drawn = None;
+        self.fold_toggle_consumed_click = false;
         self.canvas_drawers.clear();
         self.step_values = None;
     }
@@ -1581,6 +1591,7 @@ impl ProtocolDoc {
         self.invalidate_rail_graph();
         self.filter_bar_drawn = None;
         self.spine_filter_drawn = None;
+        self.fold_toggle_consumed_click = false;
         self.canvas_drawers.clear();
         self.step_values = None;
     }

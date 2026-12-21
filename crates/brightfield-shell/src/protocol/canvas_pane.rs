@@ -145,25 +145,38 @@ impl Item<ProtocolDoc> for CanvasPane {
                 // chip moves the canvas, a single click on a card moves the
                 // selection, and a double-click on a tabular card opens its
                 // Grid view directly.
+                let mut clicked_canvas = false;
                 if resp.double_clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let lx = f64::from(p.x - rect.min.x);
                         let ly = f64::from(p.y - rect.min.y);
                         hit = hit_test(doc.model.layout(), lx, ly);
                         double_clicked = true;
+                        clicked_canvas = true;
                     }
                 } else if resp.clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let lx = f64::from(p.x - rect.min.x);
                         let ly = f64::from(p.y - rect.min.y);
                         hit = hit_test(doc.model.layout(), lx, ly);
+                        clicked_canvas = true;
                     }
+                }
+                if clicked_canvas && double_clicked && doc.fold_toggle_consumed_click {
+                    // Click 1 already toggled a folded tile or drawer footer and
+                    // rebuilt the layout; ignore click 2 so it cannot toggle an
+                    // unrelated tile or open a tabular node's Grid.
+                    doc.fold_toggle_consumed_click = false;
+                    hit = None;
+                } else if clicked_canvas && !double_clicked {
+                    doc.fold_toggle_consumed_click = false;
                 }
             });
         doc.canvas_chips = chips;
         doc.canvas_drawers = drawers;
         match hit {
             Some(CanvasHit::Drawer(anchor)) => {
+                doc.fold_toggle_consumed_click = !double_clicked;
                 doc.model.toggle_drawer_fold(&anchor);
                 cx.request_repaint();
             }
@@ -171,16 +184,19 @@ impl Item<ProtocolDoc> for CanvasPane {
                 let kind = doc.model.displayed_graph().nodes.get(&id).map(|n| n.kind);
                 match kind {
                     Some(AssetKind::StageTile) => {
+                        doc.fold_toggle_consumed_click = !double_clicked;
                         doc.model.select_id(id.clone());
                         doc.model.toggle_stage_fold(&id);
                         cx.request_repaint();
                     }
                     Some(AssetKind::GroupTile) => {
+                        doc.fold_toggle_consumed_click = !double_clicked;
                         doc.model.select_id(id.clone());
                         doc.model.toggle_group_fold(&id);
                         cx.request_repaint();
                     }
                     Some(AssetKind::Family) => {
+                        doc.fold_toggle_consumed_click = !double_clicked;
                         doc.model.select_id(id.clone());
                         doc.model.toggle_family_fold(&id);
                         cx.request_repaint();

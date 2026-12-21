@@ -2215,6 +2215,7 @@ impl MeridianApp {
                                         body.max,
                                     )
                                 } else {
+                                    protocol.doc.model.filter_search_focused = false;
                                     protocol.doc.filter_bar_drawn = None;
                                     let search_id = crate::protocol::graph_filter_search_id();
                                     if ui.ctx().memory(|m| m.has_focus(search_id)) {

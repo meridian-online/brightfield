@@ -28,9 +28,10 @@ use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_protocol::filter::FilterMatches;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
 use brightfield_protocol::layout::{
-    is_open_card, pill_width, tile_summary, EdgeRoute, Flow, Layout, ViewChip, CARD_META_GAP,
-    CARD_META_HEIGHT, CARD_PAD_X, CARD_PAD_Y, CARD_ROW_GAP, CARD_TITLE_HEIGHT, DRAWER_STRIP_HEIGHT,
-    MAX_VISIBLE_KIND_PILLS, PILL_GAP, PILL_HEIGHT, TILE_STACK_OFFSET,
+    family_pill_and_label_rects, is_open_card, pill_width, tile_summary, EdgeRoute, Flow, Layout,
+    ViewChip, CARD_META_GAP, CARD_META_HEIGHT, CARD_PAD_X, CARD_PAD_Y, CARD_ROW_GAP,
+    CARD_TITLE_HEIGHT, DRAWER_STRIP_HEIGHT, MAX_VISIBLE_KIND_PILLS, PILL_GAP, PILL_HEIGHT,
+    TILE_STACK_OFFSET,
 };
 use brightfield_protocol::stage::{KindBadge, ResolvedStage};
 use meridian_design::marks::{MarkShape, StepMark};
@@ -1324,7 +1325,15 @@ fn draw_node(
         AssetKind::Family => {
             // A stacked back card hints at the collapsed instances.
             let (border_colour, border_width) = border_for(palette.node_border, 1.0);
-            let back = RoundedRect::new(x + 4.0, y + 4.0, x + w, y + h, 5.0);
+            let fw = w - TILE_STACK_OFFSET;
+            let fh = h - TILE_STACK_OFFSET;
+            let back = RoundedRect::new(
+                x + TILE_STACK_OFFSET,
+                y + TILE_STACK_OFFSET,
+                x + w,
+                y + h,
+                5.0,
+            );
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
@@ -1339,7 +1348,7 @@ fn draw_node(
                 None,
                 &back,
             );
-            let front = RoundedRect::new(x, y, x + w - 4.0, y + h - 4.0, 5.0);
+            let front = RoundedRect::new(x, y, x + fw, y + fh, 5.0);
             scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
@@ -1354,50 +1363,53 @@ fn draw_node(
                 None,
                 &front,
             );
+
+            // Top eyebrow band: `×N` count on the left, optional `N matches`
+            // pill on the right, strictly above the dedicated label band below.
+            let (pill_rect, label_rect) =
+                family_pill_and_label_rects(rect, "999 matches", !chips.is_empty());
+            let mut eyebrow_x = x + CARD_PAD_X;
+            if let Some(mark) = mark {
+                let cell = f64::from(meridian_design::control::STEP_MARK_CELL);
+                draw_step_mark(
+                    scene,
+                    eyebrow_x + cell / 3.0,
+                    pill_rect.y + PILL_HEIGHT / 2.0,
+                    mark,
+                );
+                eyebrow_x += cell;
+            }
             if let Some(count) = node.family_count {
                 draw_text(
                     scene,
                     &format!("\u{d7}{count}"),
-                    x + w - 10.0,
-                    y + h - 10.0,
-                    LABEL_SIZE,
+                    eyebrow_x,
+                    pill_rect.y + PILL_HEIGHT / 2.0 + PILL_BASELINE_NUDGE,
+                    PILL_TEXT_SIZE,
                     palette.accent,
-                    TextAnchor::End,
+                    TextAnchor::Start,
                 );
             }
             let _ = draw_hidden_matches_pill(
                 scene,
-                x + w - 4.0 - CARD_PAD_X,
-                y + 3.0,
+                x + fw - CARD_PAD_X,
+                pill_rect.y,
                 hidden_matches,
                 palette,
             );
-            let mark_pad = if let Some(mark) = mark {
-                let mx = x + f64::from(meridian_design::control::STEP_MARK_CELL) / 2.0;
-                draw_step_mark(scene, mx, cy - 2.0, mark);
-                f64::from(meridian_design::control::STEP_MARK_CELL) - 4.0
-            } else {
-                0.0
-            };
-            let label = fit_label(&node.label, (w - 24.0 - mark_pad).max(16.0));
-            let label_cx = if mark_pad > 0.0 {
-                x + mark_pad + (w - mark_pad - 24.0).max(0.0) / 2.0
-            } else {
-                cx - 2.0
-            };
+
+            let label = fit_label(&node.label, (label_rect.width + 12.0).max(16.0));
             draw_text(
                 scene,
                 &label,
-                label_cx,
-                cy - 2.0 + BASELINE_NUDGE,
+                label_rect.x,
+                label_rect.y + CARD_TITLE_HEIGHT / 2.0 + BASELINE_NUDGE,
                 LABEL_SIZE,
                 palette.label,
-                TextAnchor::Middle,
+                TextAnchor::Start,
             );
-            // Family draws its own label (offset for the badge) and returns —
-            // so the chip row is drawn here as well as at the foot of this
-            // function, or a family tile that declared views would be sized
-            // for chips and draw none.
+            // Family draws its own label and returns — draw view chips here too
+            // so a family tile that declared views renders its chips.
             draw_view_chips(scene, chips, showing, palette);
             return;
         }
@@ -3335,13 +3347,20 @@ steps:
             false,
         );
 
-        // Both the drawer anchor ("1 match") and the Family tile ("3 matches") add glyph runs.
+        // Both the drawer anchor ("1 match") and the Family tile ("3 matches") add glyph runs,
+        // and the Family tile's pill sits strictly above its label band without overlapping.
         assert!(
             with_pills.encoding().resources.glyph_runs.len()
                 >= base.encoding().resources.glyph_runs.len() + 2,
             "expected hidden match pills on both drawer anchor and Family tile: {} vs {}",
             with_pills.encoding().resources.glyph_runs.len(),
             base.encoding().resources.glyph_runs.len()
+        );
+        let fam_rect = &layout.positions["family.demo.fetch_ncen"];
+        let (pill_rect, label_rect) = family_pill_and_label_rects(fam_rect, "3 matches", false);
+        assert!(
+            pill_rect.y + pill_rect.height <= label_rect.y,
+            "Family pill {pill_rect:?} must sit strictly above label {label_rect:?}"
         );
     }
 }

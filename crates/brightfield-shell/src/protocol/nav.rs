@@ -655,6 +655,7 @@ impl ProtocolModel {
                 // close it via drill_out).
                 self.show_sheet = !self.show_sheet;
                 if self.show_sheet {
+                    self.filter_search_focused = false;
                     if let Some(step) = self.picked_step().cloned() {
                         if let Some(pos) = self.sheet.rows().iter().position(|r| r.name == step) {
                             self.sheet.set_cursor(pos);
@@ -2017,14 +2018,19 @@ steps:
             Some(LineageDirection::Upstream),
         );
         m.filter_search_focused = true;
-        m.set_show_sheet(true);
 
-        // Step 1: blur and clear search input while keeping chips, lineage, and sheet.
+        // Step 1: blur and clear search input while keeping chips and lineage.
         assert!(m.escape_step());
         assert!(!m.filter_search_focused);
         assert!(m.filter.query.is_empty());
         assert_eq!(m.filter.stage, Some(ResolvedStage::Model));
         assert!(m.filter.lineage_anchor.is_some());
+
+        // Opening the Steps sheet clears any search focus because the Graph
+        // filter header is hidden while the sheet is shown.
+        m.filter_search_focused = true;
+        m.set_show_sheet(true);
+        assert!(!m.filter_search_focused);
         assert!(m.show_sheet());
 
         // Step 2: clear active lineage focus and filter chips while keeping sheet.

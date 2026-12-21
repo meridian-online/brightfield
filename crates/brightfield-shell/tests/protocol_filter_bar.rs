@@ -356,17 +356,26 @@ fn substring_search_and_stage_kind_chips_dim_non_matching_and_count_hidden_match
         Some(KindBadge::Splink)
     );
 
-    // Open Steps sheet and verify strict Escape unwind:
-    // 1. Focus search -> Esc blurs & clears search query, keeping stage/kind chips.
-    // 2. Next Esc clears stage/kind filters, keeping sheet open.
-    // 3. Next Esc closes Steps sheet.
-    win.app.protocol_model_mut().set_show_sheet(true);
-    win.settle();
-    win.app.protocol_model_mut().filter_search_focused = true;
-    win.app
-        .protocol_model_mut()
-        .set_filter_query("ncen".to_string());
-    win.settle();
+    // Strict Escape unwind order:
+    // 1. Focus search on the Graph canvas -> 1st Esc blurs & clears search query,
+    //    keeping stage/kind chips active.
+    // 2. Open the Steps sheet -> opening the sheet hides the Graph filter header,
+    //    clears `filter_search_focused`, and makes `focus-jump` unavailable.
+    // 3. Next Esc clears stage/kind filters, keeping the sheet open.
+    // 4. Next Esc closes the Steps sheet, restoring `focus-jump` availability.
+    win.run(vec![
+        vec![
+            key_down(egui::Key::Slash),
+            egui::Event::Text("/".to_owned()),
+        ],
+        Vec::new(),
+    ]);
+    assert!(win.app.protocol_model().filter_search_focused);
+    assert_eq!(
+        win.app.availability_of("focus-jump"),
+        Some(brightfield_keys::Availability::Available)
+    );
+    assert_eq!(win.app.protocol_model().filter.query, "ncen");
 
     win.press_key(egui::Key::Escape);
     assert!(
@@ -381,25 +390,49 @@ fn substring_search_and_stage_kind_chips_dim_non_matching_and_count_hidden_match
         win.app.protocol_model().has_active_filter(),
         "1st Esc must leave stage/kind chips active"
     );
+
+    // Opening the Steps sheet hides the filter header, clears search focus,
+    // and marks `focus-jump` unavailable so `/` cannot target a hidden widget.
+    win.app.protocol_model_mut().filter_search_focused = true;
+    win.app.protocol_model_mut().set_show_sheet(true);
+    win.settle();
     assert!(
-        win.app.protocol_model().show_sheet(),
-        "1st Esc must leave Steps sheet open"
+        !win.app.protocol_model().filter_search_focused,
+        "opening Steps sheet must clear filter_search_focused"
     );
+    assert!(
+        win.app.graph_filter_bar().is_none(),
+        "Graph filter header must not render over the Steps sheet"
+    );
+    assert!(
+        matches!(
+            win.app.availability_of("focus-jump"),
+            Some(brightfield_keys::Availability::Missing(_))
+        ),
+        "focus-jump must be unavailable while Steps sheet hides the search header, got {:?}",
+        win.app.availability_of("focus-jump")
+    );
+    assert!(win.app.protocol_model().show_sheet());
 
     win.press_key(egui::Key::Escape);
     assert!(
         !win.app.protocol_model().has_active_filter(),
-        "2nd Esc must clear stage/kind filter chips"
+        "Esc on Steps sheet must clear active stage/kind filters before closing the sheet"
     );
     assert!(
         win.app.protocol_model().show_sheet(),
-        "2nd Esc must leave Steps sheet open"
+        "Esc clearing filters must leave Steps sheet open"
     );
 
     win.press_key(egui::Key::Escape);
     assert!(
         !win.app.protocol_model().show_sheet(),
-        "3rd Esc must close Steps sheet"
+        "next Esc must close Steps sheet"
+    );
+    assert_eq!(
+        win.app.availability_of("focus-jump"),
+        Some(brightfield_keys::Availability::Available),
+        "closing Steps sheet must restore focus-jump availability"
     );
 }
 
@@ -734,6 +767,66 @@ fn graph_canvas_click_toggles_stage_group_tile_and_drawer_footer() {
             .iter()
             .any(|r| r.role == SpineRole::DrawerStep),
         "expanding drawer on Graph canvas must also reveal DrawerStep rows in Spine"
+    );
+}
+
+#[test]
+fn double_clicking_collapsed_stage_tile_expands_once_and_stays_on_graph() {
+    let mut win = Live::crosswalk();
+    let acquire_band_id = win
+        .app
+        .protocol_model()
+        .folded
+        .bands
+        .iter()
+        .find(|b| b.stage == ResolvedStage::Acquire)
+        .expect("Acquire band")
+        .id
+        .clone();
+    assert!(
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_stages
+            .contains(&acquire_band_id),
+        "Acquire starts collapsed on edgar_gleif"
+    );
+
+    let viewport = win.app.canvas_viewport().expect("graph canvas viewport");
+    let acquire_rect = win
+        .app
+        .protocol_model()
+        .layout()
+        .positions
+        .get(&acquire_band_id)
+        .expect("Acquire tile laid out")
+        .clone();
+    let pos = egui::pos2(
+        viewport.min.x + (acquire_rect.x + acquire_rect.width * 0.5) as f32,
+        viewport.min.y + (acquire_rect.y + acquire_rect.height * 0.5) as f32,
+    );
+
+    // Send two rapid clicks (click 1 toggles the tile; click 2 arrives as an
+    // egui double_click on the rebuilt layout and must be ignored).
+    win.run(vec![click_at(pos), click_at(pos), Vec::new(), Vec::new()]);
+
+    assert!(
+        win.app
+            .protocol_model()
+            .fold_state
+            .open_stages
+            .contains(&acquire_band_id),
+        "double-clicking collapsed Acquire must expand it once"
+    );
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Graph,
+        "double-clicking a folded tile must stay on Graph rather than opening a Grid"
+    );
+    assert!(
+        win.app.protocol_model().fold_state.open_groups.is_empty()
+            && win.app.protocol_model().fold_state.open_families.is_empty(),
+        "second click of double-click must not toggle a newly revealed group or family tile"
     );
 }
 

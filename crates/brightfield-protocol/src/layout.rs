@@ -253,6 +253,39 @@ pub const OPEN_CARD_BODY_HEIGHT: f64 = CARD_PAD_Y
 /// Front-face height of a stacked `StageTile` or `GroupTile`.
 pub const TILE_FACE_HEIGHT: f64 = OPEN_CARD_BODY_HEIGHT;
 
+/// Front-face height of a collapsed parameterised `Family` tile: top eyebrow
+/// row (`×N` count + optional `N matches` pill), row gap, and title row.
+pub const FAMILY_FACE_HEIGHT: f64 =
+    CARD_PAD_Y + PILL_HEIGHT + CARD_ROW_GAP + CARD_TITLE_HEIGHT + CARD_PAD_Y;
+
+/// Total height of a collapsed `Family` tile including its stacked back card.
+pub const FAMILY_HEIGHT: f64 = FAMILY_FACE_HEIGHT + TILE_STACK_OFFSET;
+
+/// Compute the top-right `hidden_matches` pill rect and the dedicated label
+/// band rect inside a `Family` tile's front face (above any optional view-chip
+/// band), keeping both non-overlapping.
+#[must_use]
+pub fn family_pill_and_label_rects(rect: &Rect, match_label: &str, chips: bool) -> (Rect, Rect) {
+    let fw = (rect.width - TILE_STACK_OFFSET).max(0.0);
+    let band = if chips { VIEW_CHIP_BAND } else { 0.0 };
+    let pill_w = pill_width(match_label).min((fw - 2.0 * CARD_PAD_X).max(0.0));
+    let pill_rect = Rect {
+        x: rect.x + fw - CARD_PAD_X - pill_w,
+        y: rect.y + CARD_PAD_Y,
+        width: pill_w,
+        height: PILL_HEIGHT,
+    };
+    let label_y = rect.y + CARD_PAD_Y + PILL_HEIGHT + CARD_ROW_GAP;
+    let label_rect = Rect {
+        x: rect.x + CARD_PAD_X,
+        y: label_y,
+        width: (fw - 2.0 * CARD_PAD_X).max(0.0),
+        height: (rect.height - TILE_STACK_OFFSET - band - CARD_PAD_Y - (label_y - rect.y))
+            .max(CARD_TITLE_HEIGHT),
+    };
+    (pill_rect, label_rect)
+}
+
 /// Approximate pixels per character for compact pill text.
 const PILL_PX_PER_CHAR: f64 = 6.0;
 
@@ -317,7 +350,8 @@ fn legacy_node_height(kind: AssetKind) -> f64 {
         AssetKind::Report => 38.0,
         AssetKind::Internal | AssetKind::Opaque => 26.0,
         AssetKind::Dataset => 42.0,
-        AssetKind::Family | AssetKind::StageTile | AssetKind::GroupTile => 46.0,
+        AssetKind::Family => FAMILY_HEIGHT,
+        AssetKind::StageTile | AssetKind::GroupTile => 46.0,
     }
 }
 
@@ -392,7 +426,17 @@ fn node_width(node: &AssetNode, chips: &[String]) -> f64 {
     let chars = node.label.chars().count().min(28) as f64;
     let base = (24.0 + chars * PX_PER_CHAR).clamp(64.0, 224.0);
     let base = match node.kind {
-        AssetKind::Family => base + 28.0, // room for the badge
+        AssetKind::Family => {
+            let count_w = node
+                .family_count
+                .map_or(0.0, |c| pill_width(&format!("\u{d7}{c}")));
+            let eyebrow_w = 2.0 * CARD_PAD_X
+                + count_w
+                + PILL_GAP
+                + pill_width("999 matches")
+                + TILE_STACK_OFFSET;
+            (base + 28.0).max(eyebrow_w).round()
+        }
         _ => base,
     };
     base.max(view_chip_row_width(chips))
@@ -1483,5 +1527,57 @@ steps:
                 );
             }
         }
+    }
+
+    #[test]
+    fn family_tile_reserves_non_overlapping_eyebrow_for_hidden_matches_pill_and_label() {
+        let family_id = "family.demo.fetch_ncen".to_string();
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            family_id.clone(),
+            AssetNode {
+                id: family_id.clone(),
+                kind: AssetKind::Family,
+                label: "fetch_ncen_{year}".to_string(),
+                step: None,
+                family_count: Some(12),
+                issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        let graph = AssetGraph {
+            protocol: "demo".to_string(),
+            nodes,
+            seams: BTreeMap::new(),
+            edges: Vec::new(),
+            first_producers: BTreeMap::new(),
+        };
+        let l = layout(&graph, &LayoutConfig::default());
+        let rect = &l.positions[&family_id];
+        let front_right = rect.x + rect.width - TILE_STACK_OFFSET;
+        let front_bottom = rect.y + rect.height - TILE_STACK_OFFSET;
+
+        let (pill, label) = family_pill_and_label_rects(rect, "999 matches", false);
+        assert!(
+            pill.y + pill.height <= label.y,
+            "Family hidden_matches pill {pill:?} must sit strictly above label band {label:?}"
+        );
+        assert!(
+            pill.x >= rect.x + CARD_PAD_X
+                && pill.x + pill.width <= front_right
+                && pill.y >= rect.y
+                && label.y + label.height <= front_bottom,
+            "Family pill {pill:?} and label {label:?} must stay inside front face ({rect:?})"
+        );
+        let count_right = rect.x + CARD_PAD_X + pill_width("\u{d7}12");
+        assert!(
+            count_right + PILL_GAP <= pill.x,
+            "Family count badge (right={count_right}) must clear hidden_matches pill {pill:?}"
+        );
     }
 }
