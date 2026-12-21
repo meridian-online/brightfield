@@ -2473,7 +2473,7 @@ steps:
         // Cross-stage family is the sole Shape producer AND its members carry
         // distinct authored groups (`g_fetch` vs `g_extract`), plus an ingest
         // plumbing drawer. Resting FoldedGraph has neither the Shape band nor
-        // `g_fetch`/`g_extract` in `resting.bands`, yet expand_all must open all.
+        // `g_fetch`/`g_extract` in `resting.bands`, yet expand_all must open them.
         let yaml = r"
 name: expand_mix
 steps:
