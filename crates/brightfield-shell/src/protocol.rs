@@ -1706,6 +1706,9 @@ impl ProtocolDoc {
                 marks: input.marks,
                 showing: None,
                 picked_step: input.picked_step,
+                filter_matches: None,
+                row_counts: None,
+                warning_badges: None,
             };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,
@@ -2027,6 +2030,9 @@ impl ProtocolDoc {
                 marks: &marks,
                 showing,
                 picked_step: self.model.picked_step(),
+                filter_matches: None,
+                row_counts: None,
+                warning_badges: None,
             };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,

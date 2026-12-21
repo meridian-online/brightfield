@@ -26,7 +26,7 @@ pub enum LineageDirection {
 /// Active quick-chip, search, and lineage filter criteria.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FilterState {
-    /// Case-insensitive substring matched against node labels, ids, steps, groups, and tags.
+    /// Case-insensitive substring matched against node labels, step names, groups, tags, operator names, stage display labels, and kind badge labels.
     pub query: String,
     /// Optional resolved stage filter chip.
     pub stage: Option<ResolvedStage>,

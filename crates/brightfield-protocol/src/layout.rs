@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use meridian_design::spacing;
 
-use crate::graph::{AssetGraph, AssetId, AssetKind, StepId};
+use crate::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
 
 /// A node's placed rectangle, whole pixels.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +66,9 @@ pub struct Layout {
     /// [`LayoutConfig::view_chips`] named. Empty for every node that declared
     /// no views, which is every node of a Protocol read from a manifest.
     pub view_chips: BTreeMap<AssetId, Vec<ViewChip>>,
+    /// Hit-test rectangles for each anchor node's collapsed plumbing drawer
+    /// footer strip, inset strictly inside the anchor's placed rectangle.
+    pub drawer_rects: BTreeMap<AssetId, Rect>,
 }
 
 /// Which way the layers progress — the reading axis of the DAG.
@@ -200,22 +203,117 @@ impl Default for LayoutConfig {
 /// raster disagrees with.
 const PX_PER_CHAR: f64 = 7.0;
 
-/// Card width from the label's char count, widened where the node's foot has
-/// to hold a chip row.
-fn node_width(kind: AssetKind, label: &str, chips: &[String]) -> f64 {
-    let chars = label.chars().count().min(28) as f64;
-    let base = (24.0 + chars * PX_PER_CHAR).clamp(64.0, 224.0);
-    let base = match kind {
-        AssetKind::Family | AssetKind::StageTile | AssetKind::GroupTile => base + 28.0, // room for the badge
-        _ => base,
-    };
-    base.max(view_chip_row_width(chips))
+/// Height of an anchor node's collapsed plumbing drawer footer strip.
+pub const DRAWER_STRIP_HEIGHT: f64 = 22.0;
+
+/// Leading and trailing inner padding of a stage-aware open card or tile face.
+pub const CARD_PAD_X: f64 = spacing::SPACE_4 as f64;
+
+/// Top and bottom inner padding of a stage-aware open card or tile face.
+pub const CARD_PAD_Y: f64 = spacing::SPACE_3 as f64;
+
+/// Vertical gap between rows inside a stage-aware open card or tile face.
+pub const CARD_ROW_GAP: f64 = spacing::SPACE_2 as f64;
+
+/// Horizontal gap between sibling pills inside a card or tile row.
+pub const PILL_GAP: f64 = spacing::SPACE_2 as f64;
+
+/// Horizontal padding inside a compact stage or kind badge pill.
+pub const PILL_PAD_X: f64 = spacing::SPACE_3 as f64;
+
+/// Height of a compact stage or kind badge pill.
+pub const PILL_HEIGHT: f64 = 16.0;
+
+/// Height reserved for a card or tile title line.
+pub const CARD_TITLE_HEIGHT: f64 = 16.0;
+
+/// Gap between the title line and the metadata/summary line.
+pub const CARD_META_GAP: f64 = 2.0;
+
+/// Height reserved for the optional metadata/summary line.
+pub const CARD_META_HEIGHT: f64 = 14.0;
+
+/// Back-card offset for stacked `StageTile` and `GroupTile` silhouettes.
+pub const TILE_STACK_OFFSET: f64 = spacing::SPACE_2 as f64;
+
+/// Maximum number of `KindBadge` pills shown before collapsing the tail to `+N`.
+pub const MAX_VISIBLE_KIND_PILLS: usize = 3;
+
+/// Body height of a stage-aware open card above any view chips or drawer strip.
+pub const OPEN_CARD_BODY_HEIGHT: f64 = CARD_PAD_Y
+    + PILL_HEIGHT
+    + CARD_ROW_GAP
+    + CARD_TITLE_HEIGHT
+    + CARD_META_GAP
+    + CARD_META_HEIGHT
+    + CARD_ROW_GAP
+    + PILL_HEIGHT
+    + CARD_PAD_Y;
+
+/// Front-face height of a stacked `StageTile` or `GroupTile`.
+pub const TILE_FACE_HEIGHT: f64 = OPEN_CARD_BODY_HEIGHT;
+
+/// Approximate pixels per character for compact pill text.
+const PILL_PX_PER_CHAR: f64 = 6.0;
+
+/// Minimum and maximum widths for stage-aware open cards.
+const OPEN_CARD_MIN_WIDTH: f64 = 168.0;
+const OPEN_CARD_MAX_WIDTH: f64 = 280.0;
+
+/// Minimum and maximum front-face widths for `StageTile` and `GroupTile`.
+const TILE_MIN_WIDTH: f64 = 180.0;
+const TILE_MAX_WIDTH: f64 = 280.0;
+
+/// Space reserved for a quiet `N matches` pill beside a tile summary line.
+const MATCH_PILL_RESERVE: f64 = 62.0;
+
+/// Whether `node` renders as a stage-aware open card rather than a compact
+/// unclassified silhouette or a stacked tile.
+#[must_use]
+pub fn is_open_card(node: &AssetNode) -> bool {
+    !matches!(
+        node.kind,
+        AssetKind::StageTile | AssetKind::GroupTile | AssetKind::Family
+    ) && (node.stage.is_some() || !node.kinds.is_empty() || node.plumbing_drawer.is_some())
 }
 
-/// Card height per node class (the distinguishable treatments), plus the foot
-/// a chip row needs.
-fn node_height(kind: AssetKind, chips: bool) -> f64 {
-    let base = match kind {
+/// Width of a compact stage, kind, count, or status pill carrying `label`.
+#[must_use]
+pub fn pill_width(label: &str) -> f64 {
+    (2.0 * PILL_PAD_X + label.chars().count() as f64 * PILL_PX_PER_CHAR).round()
+}
+
+/// Human-readable summary line for a collapsed `StageTile` or `GroupTile`.
+#[must_use]
+pub fn tile_summary(node: &AssetNode) -> String {
+    let steps = node.tile_steps.len();
+    let step_word = if steps == 1 { "step" } else { "steps" };
+    match (node.kind, node.tile_group_count) {
+        (AssetKind::StageTile, Some(groups)) if groups > 0 => {
+            let group_word = if groups == 1 { "group" } else { "groups" };
+            format!("{groups} {group_word} \u{b7} {steps} {step_word}")
+        }
+        _ => format!("{steps} {step_word}"),
+    }
+}
+
+fn kind_pill_row_width(kinds: &[crate::stage::KindBadge]) -> f64 {
+    if kinds.is_empty() {
+        return 0.0;
+    }
+    let visible = kinds.len().min(MAX_VISIBLE_KIND_PILLS);
+    let overflow = kinds.len().saturating_sub(MAX_VISIBLE_KIND_PILLS);
+    let mut width: f64 = kinds[..visible].iter().map(|k| pill_width(k.label())).sum();
+    let mut count = visible;
+    if overflow > 0 {
+        width += pill_width(&format!("+{overflow}"));
+        count += 1;
+    }
+    width + PILL_GAP * count.saturating_sub(1) as f64
+}
+
+fn legacy_node_height(kind: AssetKind) -> f64 {
+    match kind {
         AssetKind::Source => 30.0,
         AssetKind::File => 34.0,
         AssetKind::Table | AssetKind::Dashboard | AssetKind::Chart => 36.0,
@@ -223,11 +321,101 @@ fn node_height(kind: AssetKind, chips: bool) -> f64 {
         AssetKind::Internal | AssetKind::Opaque => 26.0,
         AssetKind::Dataset => 42.0,
         AssetKind::Family | AssetKind::StageTile | AssetKind::GroupTile => 46.0,
+    }
+}
+
+/// Card width from the label's char count, widened for stage eyebrows, kind
+/// pills, plumbing drawer strips, stacked tiles, or view-chip rows.
+fn node_width(node: &AssetNode, chips: &[String]) -> f64 {
+    if matches!(node.kind, AssetKind::StageTile | AssetKind::GroupTile) {
+        let stage_w = node
+            .stage
+            .as_ref()
+            .map_or(0.0, |s| pill_width(&s.display_label()));
+        let count = node.family_count.unwrap_or(node.tile_steps.len());
+        let count_w = if count > 0 {
+            pill_width(&format!("\u{d7}{count}"))
+        } else {
+            0.0
+        };
+        let eyebrow_w = 2.0 * CARD_PAD_X
+            + stage_w
+            + if stage_w > 0.0 && count_w > 0.0 {
+                PILL_GAP
+            } else {
+                0.0
+            }
+            + count_w;
+        let title_w = 2.0 * CARD_PAD_X + node.label.chars().count().min(30) as f64 * PX_PER_CHAR;
+        let summary = tile_summary(node);
+        let summary_w = 2.0 * CARD_PAD_X
+            + summary.chars().count() as f64 * PILL_PX_PER_CHAR
+            + PILL_GAP
+            + MATCH_PILL_RESERVE;
+        let kinds_w = 2.0 * CARD_PAD_X + kind_pill_row_width(&node.kinds);
+        let front_w = eyebrow_w
+            .max(title_w)
+            .max(summary_w)
+            .max(kinds_w)
+            .clamp(TILE_MIN_WIDTH, TILE_MAX_WIDTH)
+            .max(view_chip_row_width(chips));
+        return (front_w + TILE_STACK_OFFSET).round();
+    }
+    if is_open_card(node) {
+        let stage_w = node
+            .stage
+            .as_ref()
+            .map_or(0.0, |s| pill_width(&s.display_label()));
+        let mark_w = if node.kind != AssetKind::Source && node.step.is_some() {
+            f64::from(meridian_design::control::STEP_MARK_CELL)
+        } else {
+            0.0
+        };
+        let eyebrow_w = 2.0 * CARD_PAD_X
+            + stage_w
+            + if stage_w > 0.0 && mark_w > 0.0 {
+                PILL_GAP
+            } else {
+                0.0
+            }
+            + mark_w;
+        let title_w = 2.0 * CARD_PAD_X + node.label.chars().count().min(30) as f64 * PX_PER_CHAR;
+        let kinds_w = 2.0 * CARD_PAD_X + kind_pill_row_width(&node.kinds);
+        let drawer_w = node.plumbing_drawer.as_ref().map_or(0.0, |d| {
+            // Room for disclosure triangle + gap + label + gap + "Expand".
+            2.0 * CARD_PAD_X + 12.0 + (d.label.chars().count() + 9) as f64 * PILL_PX_PER_CHAR
+        });
+        let base = eyebrow_w
+            .max(title_w)
+            .max(kinds_w)
+            .max(drawer_w)
+            .clamp(OPEN_CARD_MIN_WIDTH, OPEN_CARD_MAX_WIDTH);
+        return base.max(view_chip_row_width(chips)).round();
+    }
+    let chars = node.label.chars().count().min(28) as f64;
+    let base = (24.0 + chars * PX_PER_CHAR).clamp(64.0, 224.0);
+    let base = match node.kind {
+        AssetKind::Family => base + 28.0, // room for the badge
+        _ => base,
     };
-    if chips {
-        base + VIEW_CHIP_BAND
+    base.max(view_chip_row_width(chips))
+}
+
+/// Card height per node class, plus optional view-chip band and plumbing drawer
+/// disclosure footer strip.
+fn node_height(node: &AssetNode, chips: bool) -> f64 {
+    let base = if matches!(node.kind, AssetKind::StageTile | AssetKind::GroupTile) {
+        TILE_FACE_HEIGHT + TILE_STACK_OFFSET
+    } else if is_open_card(node) {
+        OPEN_CARD_BODY_HEIGHT
     } else {
-        base
+        legacy_node_height(node.kind)
+    };
+    let with_chips = if chips { base + VIEW_CHIP_BAND } else { base };
+    if node.plumbing_drawer.is_some() {
+        with_chips + DRAWER_STRIP_HEIGHT
+    } else {
+        with_chips
     }
 }
 
@@ -300,7 +488,18 @@ fn view_chip_row_width(labels: &[String]) -> f64 {
 /// to handle here.
 #[must_use]
 pub fn view_chip_rects(rect: &Rect, labels: &[String]) -> Vec<ViewChip> {
-    let y = rect.y + rect.height - VIEW_CHIP_INSET - VIEW_CHIP_HEIGHT;
+    view_chip_rects_above_drawer(rect, labels, 0.0)
+}
+
+/// [`view_chip_rects`] shifted upward by `drawer_offset` so view chips sit above
+/// an anchor node's collapsed plumbing drawer footer strip without overlapping it.
+#[must_use]
+pub fn view_chip_rects_above_drawer(
+    rect: &Rect,
+    labels: &[String],
+    drawer_offset: f64,
+) -> Vec<ViewChip> {
+    let y = rect.y + rect.height - drawer_offset - VIEW_CHIP_INSET - VIEW_CHIP_HEIGHT;
     let mut x = rect.x + VIEW_CHIP_INSET;
     labels
         .iter()
@@ -508,8 +707,8 @@ pub fn layout(graph: &AssetGraph, config: &LayoutConfig) -> Layout {
                 let node = &graph.nodes[id];
                 let chips = chips_of(id);
                 (
-                    node_width(node.kind, &node.label, chips),
-                    node_height(node.kind, !chips.is_empty()),
+                    node_width(node, chips),
+                    node_height(node, !chips.is_empty()),
                 )
             }
             Slot::Dummy { .. } => (LANE_EXTENT, LANE_EXTENT),
@@ -643,7 +842,37 @@ pub fn layout(graph: &AssetGraph, config: &LayoutConfig) -> Layout {
         .iter()
         .filter_map(|(id, rect)| {
             let labels = config.view_chips.get(id)?;
-            (!labels.is_empty()).then(|| (id.clone(), view_chip_rects(rect, labels)))
+            let drawer_offset = if graph
+                .nodes
+                .get(id)
+                .is_some_and(|n| n.plumbing_drawer.is_some())
+            {
+                DRAWER_STRIP_HEIGHT
+            } else {
+                0.0
+            };
+            (!labels.is_empty()).then(|| {
+                (
+                    id.clone(),
+                    view_chip_rects_above_drawer(rect, labels, drawer_offset),
+                )
+            })
+        })
+        .collect();
+
+    let drawer_rects: BTreeMap<AssetId, Rect> = positions
+        .iter()
+        .filter_map(|(id, rect)| {
+            graph.nodes.get(id)?.plumbing_drawer.as_ref()?;
+            Some((
+                id.clone(),
+                Rect {
+                    x: rect.x + 1.0,
+                    y: rect.y + rect.height - DRAWER_STRIP_HEIGHT,
+                    width: (rect.width - 2.0).max(0.0),
+                    height: DRAWER_STRIP_HEIGHT - 1.0,
+                },
+            ))
         })
         .collect();
 
@@ -654,6 +883,7 @@ pub fn layout(graph: &AssetGraph, config: &LayoutConfig) -> Layout {
         lanes,
         flow: config.flow,
         view_chips,
+        drawer_rects,
     }
 }
 
@@ -891,7 +1121,7 @@ steps:
         let l = layout(&diamond(), &cfg);
         for (rank, deepest) in ranks_of(&l, Flow::Vertical).into_iter().enumerate() {
             assert!(
-                deepest >= node_height(AssetKind::Internal, false),
+                deepest >= legacy_node_height(AssetKind::Internal),
                 "rank {rank} is {deepest}pt deep — shallower than the shortest \
                  card, so a lane-only rank is reachable after all and \
                  LANE_EXTENT is load-bearing rather than defensive"
@@ -1021,6 +1251,164 @@ steps:
             for val in [r.x, r.y, r.width, r.height] {
                 assert_eq!(val.fract(), 0.0, "whole pixels: {r:?}");
             }
+        }
+    }
+
+    #[test]
+    fn layout_sizes_stage_group_tiles_and_drawer_footer_rects_without_overlap() {
+        use crate::stage::{KindBadge, PlumbingDrawer, PlumbingKind, ResolvedStage};
+
+        let anchor_id = "asset.demo.clean_entities".to_string();
+        let stage_tile_id = "stage.demo.acquire".to_string();
+        let group_tile_id = "group.demo.shape.normalise".to_string();
+
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            stage_tile_id.clone(),
+            AssetNode {
+                id: stage_tile_id.clone(),
+                kind: AssetKind::StageTile,
+                label: "Acquire".to_string(),
+                step: None,
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Acquire),
+                group: None,
+                kinds: vec![
+                    KindBadge::Http,
+                    KindBadge::Zip,
+                    KindBadge::Csv,
+                    KindBadge::Dlt,
+                ],
+                plumbing_drawer: None,
+                tile_steps: vec![
+                    "fetch_a".to_string(),
+                    "extract_a".to_string(),
+                    "load_a".to_string(),
+                ],
+                tile_group_count: Some(2),
+            },
+        );
+        nodes.insert(
+            group_tile_id.clone(),
+            AssetNode {
+                id: group_tile_id.clone(),
+                kind: AssetKind::GroupTile,
+                label: "normalise".to_string(),
+                step: None,
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Shape),
+                group: Some("normalise".to_string()),
+                kinds: vec![KindBadge::Sql, KindBadge::Python],
+                plumbing_drawer: None,
+                tile_steps: vec!["clean_names".to_string(), "dedupe_keys".to_string()],
+                tile_group_count: None,
+            },
+        );
+        nodes.insert(
+            anchor_id.clone(),
+            AssetNode {
+                id: anchor_id.clone(),
+                kind: AssetKind::Table,
+                label: "clean_entities".to_string(),
+                step: Some("silver_entities".to_string()),
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Shape),
+                group: None,
+                kinds: vec![KindBadge::Sql, KindBadge::Parquet],
+                plumbing_drawer: Some(PlumbingDrawer {
+                    anchor: anchor_id.clone(),
+                    kind: PlumbingKind::Ingest,
+                    label: "3 ingest steps".to_string(),
+                    steps: vec![
+                        "load_entities".to_string(),
+                        "silver_entities".to_string(),
+                        "failed_entities".to_string(),
+                    ],
+                    hidden_nodes: vec!["asset.demo.raw_entities".to_string()],
+                    kinds: vec![KindBadge::Csv, KindBadge::Sql],
+                }),
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+
+        let graph = AssetGraph {
+            protocol: "demo".to_string(),
+            nodes,
+            seams: BTreeMap::new(),
+            edges: vec![
+                Edge {
+                    from: stage_tile_id.clone(),
+                    to: group_tile_id.clone(),
+                    via: None,
+                    shield: false,
+                },
+                Edge {
+                    from: group_tile_id.clone(),
+                    to: anchor_id.clone(),
+                    via: Some("silver_entities".to_string()),
+                    shield: false,
+                },
+            ],
+            first_producers: BTreeMap::new(),
+        };
+
+        let l = layout(&graph, &LayoutConfig::default());
+        assert_eq!(l.positions.len(), 3);
+
+        // Every placed rectangle must be pairwise disjoint.
+        let rects: Vec<(&AssetId, &Rect)> = l.positions.iter().collect();
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let (id_a, a) = rects[i];
+                let (id_b, b) = rects[j];
+                let separated = a.x + a.width <= b.x
+                    || b.x + b.width <= a.x
+                    || a.y + a.height <= b.y
+                    || b.y + b.height <= a.y;
+                assert!(
+                    separated,
+                    "rects overlap: {id_a} ({a:?}) and {id_b} ({b:?})"
+                );
+            }
+        }
+
+        // Open card with drawer reserves room for eyebrow, title, meta, kind pills, and footer strip.
+        let anchor = &l.positions[&anchor_id];
+        let stage_tile = &l.positions[&stage_tile_id];
+        let group_tile = &l.positions[&group_tile_id];
+        assert!(
+            anchor.height >= 96.0,
+            "open card with drawer needs stacked bands: {anchor:?}"
+        );
+        assert!(
+            stage_tile.height >= 76.0 && stage_tile.width >= 160.0,
+            "StageTile must fit eyebrow, summary, and kind pills: {stage_tile:?}"
+        );
+        assert!(
+            group_tile.height >= 76.0 && group_tile.width >= 160.0,
+            "GroupTile must fit eyebrow, summary, and kind pills: {group_tile:?}"
+        );
+
+        // Drawer hit-test rect exists only for the anchor and sits strictly inside its placed rect.
+        assert_eq!(l.drawer_rects.len(), 1);
+        let drawer = &l.drawer_rects[&anchor_id];
+        assert!(
+            drawer.x > anchor.x
+                && drawer.y > anchor.y
+                && drawer.x + drawer.width < anchor.x + anchor.width
+                && drawer.y + drawer.height < anchor.y + anchor.height,
+            "drawer rect ({drawer:?}) must lie strictly inside anchor rect ({anchor:?})"
+        );
+        assert!(
+            (drawer.height - (DRAWER_STRIP_HEIGHT - 1.0)).abs() < f64::EPSILON,
+            "drawer strip height mismatch: {drawer:?}"
+        );
+        for v in [drawer.x, drawer.y, drawer.width, drawer.height] {
+            assert_eq!(v.fract(), 0.0, "drawer rect whole pixels: {drawer:?}");
         }
     }
 }

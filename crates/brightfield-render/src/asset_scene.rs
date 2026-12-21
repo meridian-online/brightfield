@@ -19,14 +19,20 @@
 //! never as a value settled before it is asked.
 
 use kurbo::{Affine, BezPath, Circle, Rect, RoundedRect, Stroke};
-use peniko::{Color, Fill};
+use peniko::{Color, Fill, Mix};
 use vello::Scene;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_protocol::contract_graph::SeamStatus;
+use brightfield_protocol::filter::FilterMatches;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
-use brightfield_protocol::layout::{EdgeRoute, Flow, Layout, ViewChip};
+use brightfield_protocol::layout::{
+    is_open_card, pill_width, tile_summary, EdgeRoute, Flow, Layout, ViewChip, CARD_META_GAP,
+    CARD_META_HEIGHT, CARD_PAD_X, CARD_PAD_Y, CARD_ROW_GAP, CARD_TITLE_HEIGHT, DRAWER_STRIP_HEIGHT,
+    MAX_VISIBLE_KIND_PILLS, PILL_GAP, PILL_HEIGHT, TILE_STACK_OFFSET,
+};
+use brightfield_protocol::stage::{KindBadge, ResolvedStage};
 use meridian_design::marks::{MarkShape, StepMark};
 
 use crate::ink::ink;
@@ -115,7 +121,12 @@ pub struct AssetInk {
     pub chip_label: Color,
     /// The word on the showing chip — `tabs.active_foreground`.
     pub chip_active_label: Color,
+    /// Stage pill palette resolved from [`meridian_design::semantic()`] for this mode.
+    pub stages: meridian_design::semantic::StagePalette,
 }
+
+/// Opacity applied to non-matching nodes and incident edges during active filtering.
+pub const FILTER_DIM_ALPHA: f32 = 0.22;
 
 /// Execution-status tints for a seam — the reserved Meridian status inks,
 /// **fixed across modes by definition** (`viz::STATUS`: "reserved, never
@@ -156,7 +167,16 @@ impl AssetInk {
             chip_active_border: ink(sem.borders.default_),
             chip_label: ink(sem.tabs.foreground),
             chip_active_label: ink(sem.tabs.active_foreground),
+            stages: sem.stages,
         }
+    }
+
+    /// Resolve `(foreground, background, border)` for `stage` strictly from
+    /// [`Self::stages`] (which comes from `meridian_design::semantic(dark).stages`).
+    #[must_use]
+    pub fn stage_ink(&self, stage: &ResolvedStage) -> (Color, Color, Color) {
+        let s = self.stages.for_stage(stage.palette_key());
+        (ink(s.foreground), ink(s.background), ink(s.border))
     }
 
     /// The ink a seam chevron takes for its execution status — the two-channel
@@ -196,8 +216,8 @@ impl AssetInk {
     }
 }
 
-/// Per-step status, node marks, active view chip, and optional picked step
-/// supplied to [`render_asset_graph_with_marks`].
+/// Per-step status, node marks, active view chip, picked step, filter matches,
+/// and optional node metadata supplied to [`render_asset_graph_with_marks`].
 #[derive(Clone, Copy, Debug)]
 pub struct GraphMarks<'a> {
     /// Execution status per step id, used to tint unpicked seam chevrons.
@@ -209,6 +229,13 @@ pub struct GraphMarks<'a> {
     /// Step whose lanes and participating nodes are highlighted in a second
     /// edge pass without changing layout coordinates.
     pub picked_step: Option<&'a StepId>,
+    /// Optional active filter projection used to dim non-matching nodes and
+    /// incident edges in place and display hidden match counts on tiles.
+    pub filter_matches: Option<&'a FilterMatches>,
+    /// Optional row counts keyed by asset id, printed in open-card metadata rows.
+    pub row_counts: Option<&'a BTreeMap<AssetId, u64>>,
+    /// Optional amber warning badge labels keyed by asset id.
+    pub warning_badges: Option<&'a BTreeMap<AssetId, String>>,
 }
 
 struct NodeVisual<'a> {
@@ -216,23 +243,254 @@ struct NodeVisual<'a> {
     showing: Option<&'a str>,
     mark: Option<meridian_design::marks::MarkGlyph>,
     in_part: bool,
+    drawer_rect: Option<&'a brightfield_protocol::layout::Rect>,
+    row_count: Option<u64>,
+    warning_badge: Option<&'a str>,
+    hidden_matches: usize,
 }
 /// Vertical offset from a card's centre to the label baseline (the
 /// `WIDGET_BASELINE_NUDGE` convention from `scene.rs`).
 const BASELINE_NUDGE: f64 = 4.0;
+/// Type size for compact stage pills, kind pills, metadata, and drawer footers.
+const PILL_TEXT_SIZE: f32 = 9.5;
+/// Baseline nudge inside a compact pill or metadata line at [`PILL_TEXT_SIZE`].
+const PILL_BASELINE_NUDGE: f64 = 3.2;
 /// Char budget per pixel of card width — matches the layout crate's
 /// char-count width heuristic (~7px per char at 11px Inter).
 const PX_PER_CHAR: f64 = 7.0;
+/// Char budget per pixel of compact pill or metadata text at [`PILL_TEXT_SIZE`].
+const PILL_PX_PER_CHAR: f64 = 6.0;
 
-/// Fit `label` into `width` pixels, truncating with an ellipsis.
-fn fit_label(label: &str, width: f64) -> String {
-    let budget = ((width - 12.0) / PX_PER_CHAR).max(1.0) as usize;
+/// Fit `label` into `width` pixels at `px_per_char`, truncating with an ellipsis.
+fn fit_text(label: &str, width: f64, px_per_char: f64) -> String {
+    let budget = ((width - 12.0) / px_per_char).max(1.0) as usize;
     if label.chars().count() <= budget {
         return label.to_string();
     }
     let mut out: String = label.chars().take(budget.saturating_sub(1)).collect();
     out.push('\u{2026}');
     out
+}
+
+/// Fit `label` into `width` pixels, truncating with an ellipsis.
+fn fit_label(label: &str, width: f64) -> String {
+    fit_text(label, width, PX_PER_CHAR)
+}
+
+fn format_row_count(rows: u64) -> String {
+    let digits = rows.to_string();
+    let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
+            formatted.push(',');
+        }
+        formatted.push(ch);
+    }
+    if rows == 1 {
+        format!("{formatted} row")
+    } else {
+        format!("{formatted} rows")
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PillStyle {
+    fill: Color,
+    border: Option<Color>,
+    fg: Color,
+    radius: f64,
+}
+
+fn draw_pill(scene: &mut Scene, (x, y, width): (f64, f64, f64), text: &str, style: PillStyle) {
+    let box_ = RoundedRect::new(x, y, x + width, y + PILL_HEIGHT, style.radius);
+    scene.fill(Fill::NonZero, Affine::IDENTITY, style.fill, None, &box_);
+    if let Some(border_colour) = style.border {
+        scene.stroke(
+            &Stroke::new(1.0),
+            Affine::IDENTITY,
+            border_colour,
+            None,
+            &box_,
+        );
+    }
+    let fitted = fit_text(text, width, PILL_PX_PER_CHAR);
+    draw_text(
+        scene,
+        &fitted,
+        x + width / 2.0,
+        y + PILL_HEIGHT / 2.0 + PILL_BASELINE_NUDGE,
+        PILL_TEXT_SIZE,
+        style.fg,
+        TextAnchor::Middle,
+    );
+}
+
+fn draw_disclosure_triangle(scene: &mut Scene, cx: f64, cy: f64, colour: Color) {
+    let mut tri = BezPath::new();
+    tri.move_to((cx - 2.0, cy - 3.0));
+    tri.line_to((cx + 2.5, cy));
+    tri.line_to((cx - 2.0, cy + 3.0));
+    tri.close_path();
+    scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &tri);
+}
+
+fn draw_issue_badge(scene: &mut Scene, cx: f64, cy: f64, palette: AssetInk) {
+    let badge = Circle::new((cx, cy), 5.0);
+    scene.fill(Fill::NonZero, Affine::IDENTITY, palette.issue, None, &badge);
+    draw_text(
+        scene,
+        "!",
+        cx,
+        cy + 3.5,
+        9.0,
+        palette.badge_glyph,
+        TextAnchor::Middle,
+    );
+}
+
+fn draw_kind_and_warning_pills(
+    scene: &mut Scene,
+    start_x: f64,
+    max_x: f64,
+    y: f64,
+    kinds: &[KindBadge],
+    warning_badge: Option<&str>,
+    palette: AssetInk,
+) {
+    let available = (max_x - start_x).max(0.0);
+    let warning_layout = warning_badge
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|label| {
+            let max_warn = if kinds.is_empty() {
+                available
+            } else {
+                (available * 0.55).max(36.0).min(available)
+            };
+            let w = pill_width(label).min(max_warn);
+            (label, w)
+        });
+    let kind_limit_x = warning_layout.map_or(max_x, |(_, warn_w)| {
+        (max_x - warn_w - PILL_GAP).max(start_x)
+    });
+    let chip_style = PillStyle {
+        fill: palette.chip_fill,
+        border: Some(palette.chip_border),
+        fg: palette.chip_label,
+        radius: f64::from(meridian_design::radius::CHIP),
+    };
+    let mut cursor_x = start_x;
+    let visible = kinds.len().min(MAX_VISIBLE_KIND_PILLS);
+    for kind in &kinds[..visible] {
+        let label = kind.label();
+        let w = pill_width(label);
+        if cursor_x + w > kind_limit_x + 0.5 {
+            break;
+        }
+        draw_pill(scene, (cursor_x, y, w), label, chip_style);
+        cursor_x += w + PILL_GAP;
+    }
+    let overflow = kinds.len().saturating_sub(MAX_VISIBLE_KIND_PILLS);
+    if overflow > 0 {
+        let label = format!("+{overflow}");
+        let w = pill_width(&label);
+        if cursor_x + w <= kind_limit_x + 0.5 {
+            draw_pill(scene, (cursor_x, y, w), &label, chip_style);
+        }
+    }
+    if let Some((label, warn_w)) = warning_layout {
+        let warn_x = max_x - warn_w;
+        draw_pill(
+            scene,
+            (warn_x, y, warn_w),
+            label,
+            PillStyle {
+                fill: palette.issue,
+                border: None,
+                fg: palette.badge_glyph,
+                radius: PILL_HEIGHT / 2.0,
+            },
+        );
+    }
+}
+
+fn draw_drawer_footer(
+    scene: &mut Scene,
+    rect: &brightfield_protocol::layout::Rect,
+    label: &str,
+    in_part: bool,
+    palette: AssetInk,
+) {
+    let strip = Rect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+    let fill = if in_part {
+        palette.part_plane(palette.internal_fill)
+    } else {
+        palette.internal_fill
+    };
+    scene.fill(Fill::NonZero, Affine::IDENTITY, fill, None, &strip);
+    let mut divider = BezPath::new();
+    divider.move_to((rect.x, rect.y));
+    divider.line_to((rect.x + rect.width, rect.y));
+    scene.stroke(
+        &Stroke::new(1.0),
+        Affine::IDENTITY,
+        palette.node_border,
+        None,
+        &divider,
+    );
+    let cy = rect.y + rect.height / 2.0;
+    let baseline = cy + PILL_BASELINE_NUDGE;
+    let pad_x = CARD_PAD_X - 1.0;
+    draw_disclosure_triangle(scene, rect.x + pad_x + 2.5, cy, palette.muted_label);
+    let expand_w = pill_width("Expand") - CARD_PAD_X;
+    let label_max_w = (rect.width - 2.0 * pad_x - 14.0 - expand_w).max(16.0);
+    let fitted = fit_text(label, label_max_w + 12.0, PILL_PX_PER_CHAR);
+    draw_text(
+        scene,
+        &fitted,
+        rect.x + pad_x + 10.0,
+        baseline,
+        PILL_TEXT_SIZE,
+        palette.muted_label,
+        TextAnchor::Start,
+    );
+    draw_text(
+        scene,
+        "Expand",
+        rect.x + rect.width - pad_x,
+        baseline,
+        PILL_TEXT_SIZE,
+        palette.accent,
+        TextAnchor::End,
+    );
+}
+
+fn edge_clip_rect(route: &EdgeRoute) -> Option<Rect> {
+    let &(x0, y0) = route.points.first()?;
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (x0, x0, y0, y0);
+    for &(x, y) in &route.points[1..] {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    const PAD: f64 = 24.0;
+    Some(Rect::new(
+        min_x - PAD,
+        min_y - PAD,
+        max_x + PAD,
+        max_y + PAD,
+    ))
+}
+
+fn node_clip_rect(rect: &brightfield_protocol::layout::Rect) -> Rect {
+    const PAD: f64 = 8.0;
+    Rect::new(
+        rect.x - PAD,
+        rect.y - PAD,
+        rect.x + rect.width + PAD,
+        rect.y + rect.height + PAD,
+    )
 }
 
 /// Orthogonal polyline through the route's waypoints. Horizontal flow runs each
@@ -503,6 +761,366 @@ fn draw_step_mark(scene: &mut Scene, cx: f64, cy: f64, g: meridian_design::marks
     }
 }
 
+fn draw_folded_tile(
+    scene: &mut Scene,
+    node: &AssetNode,
+    rect: &brightfield_protocol::layout::Rect,
+    visual: NodeVisual<'_>,
+    palette: AssetInk,
+) {
+    let fill_for = |base: Color| {
+        if visual.in_part {
+            palette.part_plane(base)
+        } else {
+            base
+        }
+    };
+    let (base_border, base_width) = if node.kind == AssetKind::StageTile {
+        (palette.table_border, 1.1)
+    } else {
+        (palette.node_border, 1.0)
+    };
+    let (border_colour, border_width) = if visual.in_part {
+        (palette.part_border(), 1.5)
+    } else {
+        (base_border, base_width)
+    };
+
+    let (x, y, w, h) = (rect.x, rect.y, rect.width, rect.height);
+    let fw = w - TILE_STACK_OFFSET;
+    let fh = h - TILE_STACK_OFFSET;
+    let back = RoundedRect::new(
+        x + TILE_STACK_OFFSET,
+        y + TILE_STACK_OFFSET,
+        x + w,
+        y + h,
+        5.0,
+    );
+    scene.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        fill_for(palette.internal_fill),
+        None,
+        &back,
+    );
+    scene.stroke(
+        &Stroke::new(border_width),
+        Affine::IDENTITY,
+        border_colour,
+        None,
+        &back,
+    );
+    let front = RoundedRect::new(x, y, x + fw, y + fh, 5.0);
+    scene.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        fill_for(palette.node_fill),
+        None,
+        &front,
+    );
+    scene.stroke(
+        &Stroke::new(border_width),
+        Affine::IDENTITY,
+        border_colour,
+        None,
+        &front,
+    );
+
+    let eyebrow_y = y + CARD_PAD_Y;
+    if let Some(stage) = &node.stage {
+        let (fg, bg, border) = palette.stage_ink(stage);
+        let label = stage.display_label();
+        let sw = pill_width(&label).min((fw - 2.0 * CARD_PAD_X - 36.0).max(36.0));
+        draw_pill(
+            scene,
+            (x + CARD_PAD_X, eyebrow_y, sw),
+            &label,
+            PillStyle {
+                fill: bg,
+                border: Some(border),
+                fg,
+                radius: PILL_HEIGHT / 2.0,
+            },
+        );
+    }
+    let count = node.family_count.unwrap_or(node.tile_steps.len());
+    if count > 0 {
+        draw_text(
+            scene,
+            &format!("\u{d7}{count}"),
+            x + fw - CARD_PAD_X,
+            eyebrow_y + PILL_HEIGHT / 2.0 + PILL_BASELINE_NUDGE,
+            PILL_TEXT_SIZE,
+            palette.accent,
+            TextAnchor::End,
+        );
+    }
+
+    let title_y = eyebrow_y + PILL_HEIGHT + CARD_ROW_GAP;
+    let title = fit_label(&node.label, (fw - 2.0 * CARD_PAD_X + 12.0).max(20.0));
+    draw_text(
+        scene,
+        &title,
+        x + CARD_PAD_X,
+        title_y + CARD_TITLE_HEIGHT / 2.0 + BASELINE_NUDGE,
+        LABEL_SIZE,
+        palette.label,
+        TextAnchor::Start,
+    );
+
+    let meta_y = title_y + CARD_TITLE_HEIGHT + CARD_META_GAP;
+    let mut summary_max_x = x + fw - CARD_PAD_X;
+    if visual.hidden_matches > 0 {
+        let match_label = if visual.hidden_matches == 1 {
+            "1 match".to_string()
+        } else {
+            format!("{} matches", visual.hidden_matches)
+        };
+        let mw = pill_width(&match_label);
+        let mx = x + fw - CARD_PAD_X - mw;
+        draw_pill(
+            scene,
+            (mx, meta_y - 1.0, mw),
+            &match_label,
+            PillStyle {
+                fill: palette.chip_active_fill,
+                border: Some(palette.chip_active_border),
+                fg: palette.chip_active_label,
+                radius: PILL_HEIGHT / 2.0,
+            },
+        );
+        summary_max_x = (mx - PILL_GAP).max(x + CARD_PAD_X);
+    }
+    let summary = fit_text(
+        &tile_summary(node),
+        (summary_max_x - (x + CARD_PAD_X) + 12.0).max(16.0),
+        PILL_PX_PER_CHAR,
+    );
+    draw_text(
+        scene,
+        &summary,
+        x + CARD_PAD_X,
+        meta_y + CARD_META_HEIGHT / 2.0 + PILL_BASELINE_NUDGE,
+        PILL_TEXT_SIZE,
+        palette.muted_label,
+        TextAnchor::Start,
+    );
+
+    let pills_y = meta_y + CARD_META_HEIGHT + CARD_ROW_GAP;
+    draw_kind_and_warning_pills(
+        scene,
+        x + CARD_PAD_X,
+        x + fw - CARD_PAD_X,
+        pills_y,
+        &node.kinds,
+        visual.warning_badge,
+        palette,
+    );
+
+    if node.issue.is_some() && visual.warning_badge.is_none() {
+        draw_issue_badge(scene, x + fw - 2.0, y + 2.0, palette);
+    }
+    draw_view_chips(scene, visual.chips, visual.showing, palette);
+}
+
+fn draw_open_card(
+    scene: &mut Scene,
+    node: &AssetNode,
+    rect: &brightfield_protocol::layout::Rect,
+    visual: NodeVisual<'_>,
+    palette: AssetInk,
+) {
+    let fill_for = |base: Color| {
+        if visual.in_part {
+            palette.part_plane(base)
+        } else {
+            base
+        }
+    };
+    let border_for = |base_colour: Color, base_width: f64| {
+        if visual.in_part {
+            (palette.part_border(), 1.5)
+        } else {
+            (base_colour, base_width)
+        }
+    };
+
+    let (x, y, w, h) = (rect.x, rect.y, rect.width, rect.height);
+    let base_fill = match node.kind {
+        AssetKind::Internal => palette.internal_fill,
+        AssetKind::Opaque => palette.chip_fill,
+        _ => palette.node_fill,
+    };
+    let (base_border, base_width) = match node.kind {
+        AssetKind::Dataset => (palette.accent, 1.4),
+        AssetKind::Table | AssetKind::Report => (palette.table_border, 1.2),
+        AssetKind::Internal => (palette.node_border, 0.8),
+        _ => (palette.node_border, 1.0),
+    };
+    let (border_colour, border_width) = border_for(base_border, base_width);
+    let radius = match node.kind {
+        AssetKind::Dataset => 6.0,
+        AssetKind::Internal | AssetKind::Opaque => 3.0,
+        _ => 4.0,
+    };
+    let card = RoundedRect::new(x, y, x + w, y + h, radius);
+    scene.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        fill_for(base_fill),
+        None,
+        &card,
+    );
+
+    let fallback_drawer =
+        node.plumbing_drawer
+            .as_ref()
+            .map(|_| brightfield_protocol::layout::Rect {
+                x: x + 1.0,
+                y: y + h - DRAWER_STRIP_HEIGHT,
+                width: (w - 2.0).max(0.0),
+                height: DRAWER_STRIP_HEIGHT - 1.0,
+            });
+    let active_drawer = visual.drawer_rect.or(fallback_drawer.as_ref());
+    if let (Some(drawer), Some(d_rect)) = (&node.plumbing_drawer, active_drawer) {
+        draw_drawer_footer(scene, d_rect, &drawer.label, visual.in_part, palette);
+    }
+
+    if node.kind == AssetKind::Opaque {
+        let dashed = Stroke::new(border_width).with_dashes(0.0, [3.0, 2.0]);
+        scene.stroke(&dashed, Affine::IDENTITY, border_colour, None, &card);
+    } else {
+        scene.stroke(
+            &Stroke::new(border_width),
+            Affine::IDENTITY,
+            border_colour,
+            None,
+            &card,
+        );
+    }
+    if node.kind == AssetKind::Dataset {
+        let inner_bottom = active_drawer.map_or(y + h - 3.0, |d| d.y - 3.0);
+        if inner_bottom > y + 6.0 {
+            let inner = RoundedRect::new(x + 3.0, y + 3.0, x + w - 3.0, inner_bottom, 4.0);
+            scene.stroke(
+                &Stroke::new(1.0),
+                Affine::IDENTITY,
+                palette.accent,
+                None,
+                &inner,
+            );
+        }
+    } else if node.kind == AssetKind::Report {
+        let spine_bottom = active_drawer.map_or(y + h - 5.0, |d| d.y - 4.0);
+        if spine_bottom > y + 6.0 {
+            let mut spine = BezPath::new();
+            spine.move_to((x + 4.0, y + 5.0));
+            spine.line_to((x + 4.0, spine_bottom));
+            scene.stroke(
+                &Stroke::new(2.0),
+                Affine::IDENTITY,
+                palette.accent,
+                None,
+                &spine,
+            );
+        }
+    } else if node.kind == AssetKind::File {
+        let fold = 6.0;
+        let mut crease = BezPath::new();
+        crease.move_to((x + w - fold, y));
+        crease.line_to((x + w - fold, y + fold));
+        crease.line_to((x + w, y + fold));
+        scene.stroke(
+            &Stroke::new(border_width),
+            Affine::IDENTITY,
+            border_colour,
+            None,
+            &crease,
+        );
+    }
+
+    let eyebrow_y = y + CARD_PAD_Y;
+    let mut cursor_x = x + CARD_PAD_X;
+    if let Some(stage) = &node.stage {
+        let (fg, bg, border) = palette.stage_ink(stage);
+        let label = stage.display_label();
+        let sw = pill_width(&label).min((w - 2.0 * CARD_PAD_X).max(36.0));
+        draw_pill(
+            scene,
+            (cursor_x, eyebrow_y, sw),
+            &label,
+            PillStyle {
+                fill: bg,
+                border: Some(border),
+                fg,
+                radius: PILL_HEIGHT / 2.0,
+            },
+        );
+        cursor_x += sw + PILL_GAP;
+    }
+    if node.kind != AssetKind::Source {
+        if let Some(mark) = visual.mark {
+            let cell = f64::from(meridian_design::control::STEP_MARK_CELL);
+            draw_step_mark(
+                scene,
+                cursor_x + cell / 3.0,
+                eyebrow_y + PILL_HEIGHT / 2.0,
+                mark,
+            );
+        }
+    }
+
+    let title_y = eyebrow_y + PILL_HEIGHT + CARD_ROW_GAP;
+    let label_colour = match node.kind {
+        AssetKind::Source | AssetKind::Internal | AssetKind::Opaque => palette.muted_label,
+        _ => palette.label,
+    };
+    let title = fit_label(&node.label, (w - 2.0 * CARD_PAD_X + 12.0).max(20.0));
+    draw_text(
+        scene,
+        &title,
+        x + CARD_PAD_X,
+        title_y + CARD_TITLE_HEIGHT / 2.0 + BASELINE_NUDGE,
+        LABEL_SIZE,
+        label_colour,
+        TextAnchor::Start,
+    );
+
+    let meta_y = title_y + CARD_TITLE_HEIGHT + CARD_META_GAP;
+    if let Some(rows) = visual.row_count {
+        let meta = fit_text(
+            &format_row_count(rows),
+            (w - 2.0 * CARD_PAD_X + 12.0).max(20.0),
+            PILL_PX_PER_CHAR,
+        );
+        draw_text(
+            scene,
+            &meta,
+            x + CARD_PAD_X,
+            meta_y + CARD_META_HEIGHT / 2.0 + PILL_BASELINE_NUDGE,
+            PILL_TEXT_SIZE,
+            palette.muted_label,
+            TextAnchor::Start,
+        );
+    }
+
+    let pills_y = meta_y + CARD_META_HEIGHT + CARD_ROW_GAP;
+    draw_kind_and_warning_pills(
+        scene,
+        x + CARD_PAD_X,
+        x + w - CARD_PAD_X,
+        pills_y,
+        &node.kinds,
+        visual.warning_badge,
+        palette,
+    );
+
+    if node.issue.is_some() && visual.warning_badge.is_none() {
+        draw_issue_badge(scene, x + w - 2.0, y + 2.0, palette);
+    }
+    draw_view_chips(scene, visual.chips, visual.showing, palette);
+}
+
 fn draw_node(
     scene: &mut Scene,
     node: &AssetNode,
@@ -510,11 +1128,20 @@ fn draw_node(
     visual: NodeVisual<'_>,
     palette: AssetInk,
 ) {
+    if matches!(node.kind, AssetKind::StageTile | AssetKind::GroupTile) {
+        draw_folded_tile(scene, node, rect, visual, palette);
+        return;
+    }
+    if is_open_card(node) {
+        draw_open_card(scene, node, rect, visual, palette);
+        return;
+    }
     let NodeVisual {
         chips,
         showing,
         mark,
         in_part,
+        ..
     } = visual;
     let fill_for = |base: Color| {
         if in_part {
@@ -665,7 +1292,8 @@ fn draw_node(
                 &inner,
             );
         }
-        AssetKind::Family | AssetKind::StageTile | AssetKind::GroupTile => {
+        AssetKind::StageTile | AssetKind::GroupTile => unreachable!("handled above"),
+        AssetKind::Family => {
             // A stacked back card hints at the collapsed instances.
             let (border_colour, border_width) = border_for(palette.node_border, 1.0);
             let back = RoundedRect::new(x + 4.0, y + 4.0, x + w, y + h, 5.0);
@@ -1014,14 +1642,19 @@ pub fn render_asset_graph_with_status(
         marks: &step_marks,
         showing,
         picked_step: None,
+        filter_matches: None,
+        row_counts: None,
+        warning_badges: None,
     };
     render_asset_graph_with_marks(scene, layout, graph, &graph_marks, dark);
 }
 
 /// Draw the laid-out asset graph into `scene`, tinting each seam chevron by
 /// `marks.status`, drawing each step-produced node's state mark from
-/// `marks.marks` via [`meridian_design::marks::glyph`], and highlighting any
-/// `marks.picked_step` lanes in a second pass along with their part nodes.
+/// `marks.marks` via [`meridian_design::marks::glyph`], highlighting any
+/// `marks.picked_step` lanes in a second pass along with their part nodes, and
+/// dimming non-matching nodes and incident edges in place when
+/// `marks.filter_matches` is active.
 ///
 /// A step-produced node whose step has no entry in `marks.marks` falls back to
 /// [`StepMark::NotRun`]. Source nodes and unproduced input files carry no step
@@ -1049,24 +1682,41 @@ pub fn render_asset_graph_with_marks(
             .picked_step
             .is_some_and(|step| route.vias.iter().any(|s| s == step))
     };
+    let is_node_dimmed = |id: &AssetId| {
+        marks
+            .filter_matches
+            .is_some_and(|m| m.active && !m.visible_matches.contains(id))
+    };
     let part_nodes = picked_part_nodes(layout, graph, marks.picked_step);
-    for route in layout.lanes.iter().filter(|r| !is_picked_lane(r)) {
+    let paint_edge = |scene: &mut Scene, route: &EdgeRoute, picked: bool| {
         let seam_status = route
             .via
             .as_ref()
             .and_then(|v| marks.status.get(v))
             .copied()
             .unwrap_or(SeamStatus::NotRun);
-        draw_edge(scene, route, layout.flow, seam_status, false, palette);
+        let dimmed = is_node_dimmed(&route.from) || is_node_dimmed(&route.to);
+        if dimmed {
+            if let Some(clip) = edge_clip_rect(route) {
+                scene.push_layer(
+                    Fill::NonZero,
+                    Mix::Normal,
+                    FILTER_DIM_ALPHA,
+                    Affine::IDENTITY,
+                    &clip,
+                );
+                draw_edge(scene, route, layout.flow, seam_status, picked, palette);
+                scene.pop_layer();
+                return;
+            }
+        }
+        draw_edge(scene, route, layout.flow, seam_status, picked, palette);
+    };
+    for route in layout.lanes.iter().filter(|r| !is_picked_lane(r)) {
+        paint_edge(scene, route, false);
     }
     for route in layout.lanes.iter().filter(|r| is_picked_lane(r)) {
-        let seam_status = route
-            .via
-            .as_ref()
-            .and_then(|v| marks.status.get(v))
-            .copied()
-            .unwrap_or(SeamStatus::NotRun);
-        draw_edge(scene, route, layout.flow, seam_status, true, palette);
+        paint_edge(scene, route, true);
     }
     for (id, rect) in &layout.positions {
         if let Some(node) = graph.nodes.get(id) {
@@ -1082,18 +1732,37 @@ pub fn render_asset_graph_with_marks(
                     let m = marks.marks.get(step).copied().unwrap_or(StepMark::NotRun);
                     meridian_design::marks::glyph(m, dark)
                 });
-            draw_node(
-                scene,
-                node,
-                rect,
-                NodeVisual {
-                    chips,
-                    showing: on,
-                    mark,
-                    in_part: part_nodes.contains(id),
-                },
-                palette,
-            );
+            let hidden_matches = marks
+                .filter_matches
+                .filter(|m| m.active)
+                .and_then(|m| m.hidden_match_counts.get(id).copied())
+                .unwrap_or(0);
+            let visual = NodeVisual {
+                chips,
+                showing: on,
+                mark,
+                in_part: part_nodes.contains(id),
+                drawer_rect: layout.drawer_rects.get(id),
+                row_count: marks.row_counts.and_then(|m| m.get(id).copied()),
+                warning_badge: marks
+                    .warning_badges
+                    .and_then(|m| m.get(id).map(String::as_str)),
+                hidden_matches,
+            };
+            if is_node_dimmed(id) {
+                let clip = node_clip_rect(rect);
+                scene.push_layer(
+                    Fill::NonZero,
+                    Mix::Normal,
+                    FILTER_DIM_ALPHA,
+                    Affine::IDENTITY,
+                    &clip,
+                );
+                draw_node(scene, node, rect, visual, palette);
+                scene.pop_layer();
+            } else {
+                draw_node(scene, node, rect, visual, palette);
+            }
         }
     }
 }
@@ -1889,6 +2558,9 @@ steps:
                     marks: &marks,
                     showing: None,
                     picked_step: None,
+                    filter_matches: None,
+                    row_counts: None,
+                    warning_badges: None,
                 };
                 render_asset_graph_with_marks(&mut scene, &l, &graph, &graph_marks, dark);
                 let enc = scene.encoding();
@@ -2121,6 +2793,9 @@ steps:
             marks: &empty_marks,
             showing: None,
             picked_step: None,
+            filter_matches: None,
+            row_counts: None,
+            warning_badges: None,
         };
         render_asset_graph_with_marks(&mut rest_scene, &layout, &graph, &rest_marks, false);
         assert_eq!(
@@ -2145,6 +2820,9 @@ steps:
             marks: &empty_marks,
             showing: None,
             picked_step: Some(&picked),
+            filter_matches: None,
+            row_counts: None,
+            warning_badges: None,
         };
         render_asset_graph_with_marks(&mut picked_scene, &layout, &graph, &picked_marks, false);
         assert_eq!(layout, layout_before, "picking must not alter layout");
@@ -2232,6 +2910,9 @@ steps:
             marks: &empty_marks,
             showing: None,
             picked_step: Some(&check_step),
+            filter_matches: None,
+            row_counts: None,
+            warning_badges: None,
         };
         render_asset_graph_with_marks(&mut check_scene, &layout, &graph, &check_marks, false);
         assert_eq!(
@@ -2244,5 +2925,266 @@ steps:
             3,
             "the other three nodes stay at rest"
         );
+    }
+
+    #[test]
+    fn asset_ink_resolves_all_stage_palettes_in_light_and_dark() {
+        use brightfield_protocol::stage::ResolvedStage;
+
+        let cases = [
+            ResolvedStage::Acquire,
+            ResolvedStage::Shape,
+            ResolvedStage::Join,
+            ResolvedStage::Model,
+            ResolvedStage::Publish,
+            ResolvedStage::Custom("audit".to_string()),
+        ];
+
+        for dark in [false, true] {
+            let p = AssetInk::for_mode(dark);
+            let sem_stages = meridian_design::semantic(dark).stages;
+            assert_eq!(p.stages, sem_stages, "dark={dark}");
+            for stage in &cases {
+                let expected = sem_stages.for_stage(stage.palette_key());
+                assert_eq!(
+                    p.stage_ink(stage),
+                    (
+                        ink(expected.foreground),
+                        ink(expected.background),
+                        ink(expected.border),
+                    ),
+                    "stage={stage:?} dark={dark}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn render_folded_tiles_open_stage_cards_and_dimmed_filter_in_both_modes() {
+        use brightfield_protocol::filter::FilterMatches;
+        use brightfield_protocol::graph::Edge;
+        use brightfield_protocol::stage::{KindBadge, PlumbingDrawer, PlumbingKind, ResolvedStage};
+
+        let stage_id = "stage.demo.acquire".to_string();
+        let group_id = "group.demo.shape.clean".to_string();
+        let open_id = "asset.demo.entities".to_string();
+        let dim_id = "asset.demo.unrelated".to_string();
+
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            stage_id.clone(),
+            AssetNode {
+                id: stage_id.clone(),
+                kind: AssetKind::StageTile,
+                label: "Acquire".to_string(),
+                step: None,
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Acquire),
+                group: None,
+                kinds: vec![
+                    KindBadge::Http,
+                    KindBadge::Zip,
+                    KindBadge::Csv,
+                    KindBadge::Dlt,
+                ],
+                plumbing_drawer: None,
+                tile_steps: vec![
+                    "fetch_a".to_string(),
+                    "extract_a".to_string(),
+                    "load_a".to_string(),
+                ],
+                tile_group_count: Some(2),
+            },
+        );
+        nodes.insert(
+            group_id.clone(),
+            AssetNode {
+                id: group_id.clone(),
+                kind: AssetKind::GroupTile,
+                label: "clean".to_string(),
+                step: None,
+                family_count: None,
+                issue: Some("1 step warned".to_string()),
+                stage: Some(ResolvedStage::Shape),
+                group: Some("clean".to_string()),
+                kinds: vec![KindBadge::Sql, KindBadge::Python],
+                plumbing_drawer: None,
+                tile_steps: vec!["clean_a".to_string(), "clean_b".to_string()],
+                tile_group_count: None,
+            },
+        );
+        nodes.insert(
+            open_id.clone(),
+            AssetNode {
+                id: open_id.clone(),
+                kind: AssetKind::Table,
+                label: "entities".to_string(),
+                step: Some("silver_entities".to_string()),
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Model),
+                group: None,
+                kinds: vec![KindBadge::Sql, KindBadge::Parquet, KindBadge::FineType],
+                plumbing_drawer: Some(PlumbingDrawer {
+                    anchor: open_id.clone(),
+                    kind: PlumbingKind::Ingest,
+                    label: "3 ingest steps".to_string(),
+                    steps: vec![
+                        "load_entities".to_string(),
+                        "silver_entities".to_string(),
+                        "failed_entities".to_string(),
+                    ],
+                    hidden_nodes: vec!["asset.demo.raw_entities".to_string()],
+                    kinds: vec![KindBadge::Csv, KindBadge::Sql],
+                }),
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        nodes.insert(
+            dim_id.clone(),
+            AssetNode {
+                id: dim_id.clone(),
+                kind: AssetKind::Dataset,
+                label: "unrelated".to_string(),
+                step: Some("export_unrelated".to_string()),
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Publish),
+                group: None,
+                kinds: vec![KindBadge::Parquet],
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+
+        let graph = AssetGraph {
+            protocol: "demo".to_string(),
+            nodes,
+            seams: BTreeMap::new(),
+            edges: vec![
+                Edge {
+                    from: stage_id.clone(),
+                    to: group_id.clone(),
+                    via: None,
+                    shield: false,
+                },
+                Edge {
+                    from: group_id.clone(),
+                    to: open_id.clone(),
+                    via: Some("silver_entities".to_string()),
+                    shield: true,
+                },
+                Edge {
+                    from: open_id.clone(),
+                    to: dim_id.clone(),
+                    via: Some("export_unrelated".to_string()),
+                    shield: false,
+                },
+            ],
+            first_producers: BTreeMap::new(),
+        };
+
+        let layout = compute_layout(&graph, &LayoutConfig::default());
+        let mut status = BTreeMap::new();
+        status.insert("silver_entities".to_string(), SeamStatus::Ok);
+        let mut step_marks = BTreeMap::new();
+        step_marks.insert("silver_entities".to_string(), StepMark::Ok);
+        let mut row_counts = BTreeMap::new();
+        row_counts.insert(open_id.clone(), 42_500);
+        let mut warning_badges = BTreeMap::new();
+        warning_badges.insert(open_id.clone(), "12 quarantined".to_string());
+        let mut visible_matches = BTreeSet::new();
+        visible_matches.insert(stage_id.clone());
+        visible_matches.insert(group_id.clone());
+        visible_matches.insert(open_id.clone());
+        let mut hidden_match_counts = BTreeMap::new();
+        hidden_match_counts.insert(stage_id.clone(), 2);
+        let filter = FilterMatches {
+            active: true,
+            matched_full_nodes: BTreeSet::new(),
+            visible_matches,
+            hidden_match_counts,
+        };
+
+        for dark in [false, true] {
+            let mut unfiltered = Scene::new();
+            let unfiltered_marks = GraphMarks {
+                status: &status,
+                marks: &step_marks,
+                showing: None,
+                picked_step: None,
+                filter_matches: None,
+                row_counts: Some(&row_counts),
+                warning_badges: Some(&warning_badges),
+            };
+            render_asset_graph_with_marks(
+                &mut unfiltered,
+                &layout,
+                &graph,
+                &unfiltered_marks,
+                dark,
+            );
+
+            let mut filtered = Scene::new();
+            let filtered_marks = GraphMarks {
+                status: &status,
+                marks: &step_marks,
+                showing: None,
+                picked_step: None,
+                filter_matches: Some(&filter),
+                row_counts: Some(&row_counts),
+                warning_badges: Some(&warning_badges),
+            };
+            render_asset_graph_with_marks(&mut filtered, &layout, &graph, &filtered_marks, dark);
+
+            assert!(
+                filtered.encoding().draw_tags.len() > graph.nodes.len() * 4,
+                "dark={dark}: expected rich tile/card/pill/drawer geometry"
+            );
+            assert!(
+                filtered.encoding().resources.glyph_runs.len()
+                    > unfiltered.encoding().resources.glyph_runs.len(),
+                "dark={dark}: hidden match pill adds glyph run on collapsed StageTile"
+            );
+            assert_ne!(
+                filtered.encoding().draw_data,
+                unfiltered.encoding().draw_data,
+                "dark={dark}: active filter dims non-matching node and incident edge"
+            );
+
+            let p = AssetInk::for_mode(dark);
+            let (_, acquire_bg, _) = p.stage_ink(&ResolvedStage::Acquire);
+            let (_, model_bg, _) = p.stage_ink(&ResolvedStage::Model);
+            assert!(
+                filtered.encoding().draw_data.contains(&packed(acquire_bg)),
+                "dark={dark}: Acquire stage pill fill painted"
+            );
+            assert!(
+                filtered.encoding().draw_data.contains(&packed(model_bg)),
+                "dark={dark}: Model stage pill fill painted"
+            );
+            assert!(
+                filtered.encoding().draw_data.contains(&packed(p.issue)),
+                "dark={dark}: amber warning badge painted"
+            );
+            // Active filter emits opacity layer(s) for dimmed non-matching node and incident edge.
+            assert!(
+                filtered
+                    .encoding()
+                    .draw_data
+                    .contains(&FILTER_DIM_ALPHA.to_bits()),
+                "dark={dark}: dimmed layer alpha encoded"
+            );
+            assert!(
+                !unfiltered
+                    .encoding()
+                    .draw_data
+                    .contains(&FILTER_DIM_ALPHA.to_bits()),
+                "dark={dark}: unfiltered render emits no dimmed layer"
+            );
+        }
     }
 }
