@@ -32,7 +32,9 @@
 //! The lifecycle hooks are steps too, and are asked about the same way, after the steps.
 //!
 //! In the full and managed editions alike, a step whose operator this Brightfield's arc does not
-//! know, which a Protocol written for a newer arc may hold, is beyond it too
+//! know, which a Protocol written for a newer arc may hold, or whose runtime transport feature
+//! this Brightfield build omits (such as `opendal_fetch`, which arc keeps in its catalog for
+//! reading and refuses at run time when built without the `opendal` feature), is beyond it too
 //! ([`Reason::UnknownOperator`], `a_step_whose_operator_arc_does_not_know_is_beyond_every_edition`):
 //! the Protocol opens restricted, read past that step ([`crate::unknown_operator`]), and the band
 //! says a newer Brightfield may run it rather than naming Brightfield Studio.
@@ -85,8 +87,9 @@ pub enum Reason {
     Install(String),
     /// An `UPDATE EXTENSIONS`, which would download every installed extension again.
     UpdateExtensions,
-    /// An operator this Brightfield's arc does not know, as the step names it (`name` or
-    /// `name@<version>`): one a newer arc may have. Beyond every edition.
+    /// An operator this Brightfield's arc does not know, or whose runtime transport feature this
+    /// build omits (such as `opendal_fetch`), as the step names it (`name` or `name@<version>`).
+    /// Beyond every edition.
     UnknownOperator(String),
 }
 
@@ -173,6 +176,12 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("convert_charset", None),
     ("encrypt_column", None),
 ];
+
+/// Operators that arc keeps in its catalog in every build for manifest parsing and graph reading,
+/// but whose runtime transport feature Brightfield does not build with. Every edition refuses to
+/// run them as [`Reason::UnknownOperator`] so the Protocol opens restricted while its graph edges
+/// still read natively through arc.
+const UNRUNNABLE_OPERATORS: &[&str] = &["opendal_fetch"];
 
 /// The operator keys that name a DuckDB extension file the step loads.
 const EXTENSION_KEYS: &[&str] = &["extension"];
@@ -359,11 +368,11 @@ fn operator_beyond<'a>(
     with_str: impl Fn(&str) -> Option<&'a str>,
     edition: Edition,
 ) -> Option<Reason> {
-    if !crate::unknown_operator::is_known(op_ref) {
+    let name = op_ref.split_once('@').map_or(op_ref, |(n, _)| n).trim();
+    if !crate::unknown_operator::is_known(op_ref) || UNRUNNABLE_OPERATORS.contains(&name) {
         return Some(Reason::UnknownOperator(op_ref.trim().to_string()));
     }
     if !edition.allows(Capability::OutsidePrograms) {
-        let name = op_ref.split_once('@').map_or(op_ref, |(n, _)| n).trim();
         match OPERATORS.iter().find(|(n, _)| *n == name) {
             Some((_, Some(program))) if *program != FINETYPE => {
                 return Some(Reason::OutsideProgram((*program).to_string()));
@@ -824,6 +833,16 @@ mod tests {
                 reason: Reason::UnknownOperator("future_op@1".to_string()),
             })
         );
+        for edition in [Edition::Full, Edition::Managed] {
+            assert_eq!(
+                operator_step("fetch", "opendal_fetch@1", &empty, edition),
+                Some(BeyondEdition {
+                    step: "fetch".to_string(),
+                    reason: Reason::UnknownOperator("opendal_fetch@1".to_string()),
+                }),
+                "opendal_fetch is beyond {edition:?} when built without the opendal feature"
+            );
+        }
         let with_ext = serde_json::json!({ "extension": "vendor/custom.duckdb_extension" });
         assert_eq!(
             operator_step(

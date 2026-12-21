@@ -177,10 +177,11 @@ pub fn read_protocol(dir: &Path, options: &ReadOptions) -> arc::spec::Result<Pro
         let (name, version) = u.op.split_once('@').unwrap_or((u.op.as_str(), "?"));
         let bare = name.trim();
         let ver = version.trim();
-        // A feature-gated operator (such as `opendal_fetch`) is absent from the compiled runtime
-        // catalog (`!is_known(bare)`), yet arc still publishes its v1 role description so the
-        // graph can wire its reads, writes, and web sources accurately. A future version of a
-        // compiled-in operator (`is_known(bare)`) stays unknown.
+        // An operator absent from the compiled runtime catalog (`!is_known(bare)`) whose v1 role
+        // description arc still publishes can still wire its reads, writes, and web sources
+        // accurately (note: `opendal_fetch` is now catalogued in every arc build and refused only
+        // at run time when the `opendal` feature is off, so it reads natively before reaching
+        // this path). A future version of a compiled-in operator (`is_known(bare)`) stays unknown.
         let described = (!is_known(bare) && is_v1_constraint(ver))
             .then(|| brightfield_protocol::graph::operator_step_assets(&u.op, u.with.as_ref()))
             .flatten();

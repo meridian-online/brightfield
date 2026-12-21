@@ -301,6 +301,32 @@ pub fn database_needs_folder(path: &Path, error: &str) -> Option<PathBuf> {
         .next()
 }
 
+/// Id salt for the invisible full-viewport hit blocker drawn behind a native macOS folder-grant
+/// or Protocols-folder sheet so egui hit-testing blocks every underlying control while the OS
+/// sheet owns the window without drawing a scrim or dismissing on outside click.
+pub(crate) const NATIVE_FOLDER_SHEET_MODAL_ID: &str = "bf-native-folder-sheet-modal";
+
+/// Register a full-viewport modal layer at `Order::Foreground` while a native folder-grant or
+/// Protocols-folder sheet is active so egui hit-testing treats every underlying control as
+/// strictly blocked without dismissing the sheet on outside clicks.
+pub(crate) fn draw_native_panel_modal_blocker(ctx: &egui::Context) {
+    let area = egui::Area::new(egui::Id::new(NATIVE_FOLDER_SHEET_MODAL_ID))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::Pos2::ZERO)
+        .interactable(true);
+    ctx.memory_mut(|mem| mem.set_modal_layer(area.layer()));
+    area.show(ctx, |ui| {
+        let rect = ui.ctx().content_rect();
+        let mut blocker = ui.new_child(
+            egui::UiBuilder::new()
+                .sense(egui::Sense::CLICK | egui::Sense::DRAG)
+                .max_rect(rect),
+        );
+        blocker.set_min_size(rect.size());
+        let _ = blocker.response();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
