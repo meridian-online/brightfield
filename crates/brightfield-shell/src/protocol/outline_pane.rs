@@ -497,7 +497,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             cx.request_repaint();
         }
         if let Some(family) = fold_family {
-            doc.model.toggle_spine_fold(&family);
+            doc.model.toggle_family_fold(&family);
             cx.request_repaint();
         }
     }

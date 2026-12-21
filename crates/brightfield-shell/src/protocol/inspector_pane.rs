@@ -792,6 +792,7 @@ mod tests {
                 None => continue,
             };
             let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+            model.expand_all_folds();
             for (step, reason) in &reasons {
                 let reason = reason
                     .as_deref()
@@ -799,7 +800,7 @@ mod tests {
                     .filter(|d| !d.is_empty())
                     .unwrap_or_else(|| panic!("{}: step {step} gives no reason", start.id));
                 let node = model
-                    .graph_collapsed
+                    .displayed_graph()
                     .nodes
                     .values()
                     .find(|node| node.step.as_deref() == Some(step.as_str()))

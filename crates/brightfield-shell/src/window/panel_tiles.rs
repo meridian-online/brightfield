@@ -228,7 +228,7 @@ impl MeridianApp {
             self.tiles.is_some() && matches!(self.canvas_holds, super::CanvasHolds::View { .. });
         let on_graph_over_tiles = self.tiles.is_some()
             && matches!(self.canvas_holds, super::CanvasHolds::Graph)
-            && !self.protocol.doc.model.is_drilled();
+            && !self.protocol.doc.model.has_escape_target();
         let open = in_grid
             || on_report_over_tiles
             || on_grid_over_tiles
@@ -484,7 +484,9 @@ impl MeridianApp {
         let previous_step_lines = self.protocol.doc.model.step_lines().to_vec();
         let previous_log = self.protocol.doc.model.run_log().map(str::to_owned);
         let previous_unrecorded = self.protocol.doc.model.last_run_unrecorded();
-        self.protocol.doc.open(agent_protocol_inputs(&dir));
+        self.protocol
+            .doc
+            .open_for_reload(agent_protocol_inputs(&dir), true);
         self.say_reading_refused();
         let same_run =
             self.protocol.doc.model.run().map(|r| r.run_id.as_str()) == previous_run_id.as_deref();

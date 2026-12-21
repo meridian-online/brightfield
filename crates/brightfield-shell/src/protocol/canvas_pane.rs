@@ -275,10 +275,10 @@ pub(crate) fn graph_grammar_line(model: &ProtocolModel) -> &'static str {
     } else {
         match model.flow() {
             Flow::Vertical => {
-                "k/j producer·consumer   h/l siblings   s step   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
+                "k/j producer·consumer   h/l siblings   s step   za fold   t flip   Enter expand/open   / filter   Esc unwind   S steps   y yank"
             }
             Flow::Horizontal => {
-                "h/l producer·consumer   j/k siblings   s step   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
+                "h/l producer·consumer   j/k siblings   s step   za fold   t flip   Enter expand/open   / filter   Esc unwind   S steps   y yank"
             }
         }
     }

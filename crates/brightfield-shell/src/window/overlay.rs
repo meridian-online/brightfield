@@ -12,7 +12,7 @@ use meridian_egui::{ModalChrome, ModalLayer, Picker, PickerEvent};
 
 use crate::overlays::{
     close_question_body, close_question_keys, CloseQuestion, CommandPalette, HelpSheet, JumpTarget,
-    JumpToNode, QuickOpen,
+    QuickOpen,
 };
 use crate::protocol::NodeView;
 use crate::typed_card::{CardEvent, StatementCard};
@@ -45,8 +45,6 @@ pub(super) enum Overlay {
     Palette(Picker<CommandPalette>),
     /// The keyboard help sheet (`?`): grouped, read-only.
     Help(Picker<HelpSheet>),
-    /// The node jump (`/`): fuzzy finder over the graph in view.
-    Jump(Picker<JumpToNode>),
     /// Quick open (`⌘P`): every table and view of the Protocol by its DuckDB
     /// name, from whatever holds the canvas.
     QuickOpen(Picker<QuickOpen>),
@@ -419,10 +417,9 @@ impl MeridianApp {
             return Sheet::Up;
         }
         match self.overlay {
-            None
-            | Some(
-                Overlay::Palette(_) | Overlay::Help(_) | Overlay::Jump(_) | Overlay::QuickOpen(_),
-            ) => Sheet::None,
+            None | Some(Overlay::Palette(_) | Overlay::Help(_) | Overlay::QuickOpen(_)) => {
+                Sheet::None
+            }
             Some(Overlay::CloseQuestion(_)) => Sheet::CloseQuestion,
             Some(_) => Sheet::Up,
         }
@@ -491,28 +488,6 @@ impl MeridianApp {
             CommandPalette::new_restricted(Altitude::View, self.frecency.clone(), &allow)
                 .with_situation(self.situation()),
         )));
-    }
-
-    /// Open the node jump over the outline — the graph in view, in its
-    /// topological order, which is what an empty query shows.
-    pub(super) fn open_jump(&mut self) {
-        let model_active = self.model.is_some();
-        let targets = self
-            .protocol
-            .doc
-            .model
-            .outline()
-            .into_iter()
-            .filter(|row| {
-                !(model_active && row.kind == brightfield_protocol::graph::AssetKind::Report)
-            })
-            .map(|row| JumpTarget {
-                detail: (row.id != row.label).then(|| row.id.clone()),
-                id: row.id,
-                label: row.label,
-            })
-            .collect();
-        self.overlay = Some(Overlay::Jump(Picker::new(JumpToNode::new(targets))));
     }
 
     /// Open quick open over every table and view of the Protocol, in the
@@ -772,28 +747,6 @@ impl MeridianApp {
                 // Read-only: enter is another way out (the delegate is not
                 // confirmable), so every event is a close.
                 close = shown.inner.event.is_some() || shown.dismissed;
-            }
-            Overlay::Jump(picker) => {
-                let chrome = ModalChrome::new().title("Jump to asset").enter_hint("jump");
-                let shown = ModalLayer::show(ctx, "bf-overlay-jump", &chrome, |ui| picker.show(ui));
-                match shown.inner.event {
-                    Some(PickerEvent::Confirmed) => {
-                        if let Some(id) = picker.delegate.take_picked() {
-                            self.protocol.doc.model.select_id(id.clone());
-                            if self.model.is_none()
-                                && self.protocol.doc.model.is_report_node(&id)
-                                && self.deselect_panel_tile_cleanly()
-                            {
-                                self.graph_reached_from = None;
-                                self.canvas_holds = CanvasHolds::Report { node: id };
-                                ctx.request_repaint();
-                            }
-                        }
-                        close = true;
-                    }
-                    Some(PickerEvent::Dismissed) => close = true,
-                    None => close = shown.dismissed,
-                }
             }
             Overlay::QuickOpen(picker) => {
                 let chrome = ModalChrome::new().title("Quick open").enter_hint("open");
@@ -1342,7 +1295,6 @@ impl MeridianApp {
         self.overlay.as_ref().map(|o| match o {
             Overlay::Palette(_) => "palette",
             Overlay::Help(_) => "help",
-            Overlay::Jump(_) => "jump",
             Overlay::QuickOpen(_) => "quick-open",
             Overlay::CloseQuestion(_) => "close-question",
             Overlay::Statement(_) => "palette",

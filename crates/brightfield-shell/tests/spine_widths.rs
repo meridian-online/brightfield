@@ -683,9 +683,10 @@ fn clicking_step_row_in_list_picks_all_its_rows_and_dd_drafts_removal() {
 }
 
 #[test]
-fn s_key_on_graph_picks_step_drills_part_and_syncs_steps_sheet() {
+fn s_key_on_graph_picks_step_and_syncs_steps_sheet() {
     let mut win = Live::over(crosswalk_boot());
-    let total_nodes = win.app.protocol_model().displayed_graph().nodes.len();
+    win.app.protocol_model_mut().expand_all_folds();
+    win.settle();
     let press_key = |win: &mut Live, key: egui::Key, shift: bool| {
         win.frame(vec![egui::Event::Key {
             key,
@@ -790,21 +791,15 @@ fn s_key_on_graph_picks_step_drills_part_and_syncs_steps_sheet() {
     );
     assert!(win.app.protocol_model().selected().is_none());
 
-    // Enter drills scope_graph to the step's part; Esc pops back keeping Pick::Step.
-    press_key(&mut win, egui::Key::Enter, false);
-    assert!(win.app.protocol_model().is_drilled());
-    assert!(
-        win.app.protocol_model().displayed_graph().nodes.len() < total_nodes,
-        "Enter on Pick::Step must narrow scope_graph to the step's part"
-    );
-    press_key(&mut win, egui::Key::Escape, false);
-    assert!(!win.app.protocol_model().is_drilled());
+    // `y` is a no-op under Pick::Step.
+    press_key(&mut win, egui::Key::Y, false);
     assert_eq!(
-        win.app.protocol_model().picked_step().map(String::as_str),
-        Some(produced.1.as_str())
+        win.app.protocol_model().yank_flash(),
+        None,
+        "y must be a no-op under Pick::Step"
     );
 
-    // S opens StepsSheet on picked_step; j/k keeps picked_step synced.
+    // S opens StepsSheet on picked_step; j/k keeps picked_step synced; Esc closes sheet.
     press_key(&mut win, egui::Key::S, true);
     assert!(win.app.protocol_model().show_sheet());
     assert_eq!(
@@ -838,103 +833,15 @@ fn s_key_on_graph_picks_step_drills_part_and_syncs_steps_sheet() {
                 .map(|r| r.name.as_str())
         );
     }
-}
-
-#[test]
-fn nested_step_drill_then_asset_drill_and_esc_leaves_no_stranded_breadcrumb() {
-    let mut win = Live::over(crosswalk_boot());
-    let press_key = |win: &mut Live, key: egui::Key| {
-        win.frame(vec![egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
-        win.settle();
-    };
-    let nav_rect = win
-        .app
-        .region_rect(arrangement::NAVIGATOR_RAIL)
-        .expect("navigator rail");
-    let produced = win
-        .app
-        .protocol_model()
-        .displayed_graph()
-        .nodes
-        .values()
-        .find(|n| {
-            n.kind != brightfield_protocol::graph::AssetKind::Source
-                && n.step.is_some()
-                && win.app.spine_rows().iter().any(|r| {
-                    r.role == SpineRole::Asset
-                        && r.label == n.label
-                        && nav_rect.contains(r.rect.center())
-                })
-        })
-        .map(|n| (n.label.clone(), n.step.clone().unwrap()))
-        .expect("crosswalk has a visible produced node");
-    let prod_row = win
-        .app
-        .spine_rows()
-        .iter()
-        .find(|r| r.role == SpineRole::Asset && r.label == produced.0)
-        .cloned()
-        .expect("produced asset row");
-    win.click(prod_row.rect.center());
-    win.settle();
-
-    // Pick step with `s`, confirm `y` is a no-op under Pick::Step.
-    press_key(&mut win, egui::Key::S);
-    assert_eq!(
-        win.app.protocol_model().picked_step().map(String::as_str),
-        Some(produced.1.as_str())
-    );
-    press_key(&mut win, egui::Key::Y);
-    assert_eq!(
-        win.app.protocol_model().yank_flash(),
-        None,
-        "y must be a no-op under Pick::Step"
-    );
-
-    // Enter drills into the step's part, `l` returns to Pick::Asset, Enter
-    // replaces the step drill with an asset lineage drill, and Esc pops that
-    // breadcrumb cleanly with nothing stranded.
-    press_key(&mut win, egui::Key::Enter);
-    assert!(win.app.protocol_model().is_drilled());
-    assert!(win.app.protocol_model().breadcrumb().is_empty());
-
-    press_key(&mut win, egui::Key::L);
+    press_key(&mut win, egui::Key::Escape, false);
+    assert!(!win.app.protocol_model().show_sheet());
+    // Moving with `l` leaves Pick::Step for a neighbouring Pick::Asset.
+    press_key(&mut win, egui::Key::L, false);
     assert!(
         win.app.protocol_model().picked_step().is_none(),
         "l must leave Pick::Step for Pick::Asset"
     );
-    let drilled_node = win
-        .app
-        .protocol_model()
-        .selected()
-        .cloned()
-        .expect("l selected a neighbour asset");
-
-    press_key(&mut win, egui::Key::Enter);
-    assert!(win.app.protocol_model().is_drilled());
-    assert_eq!(win.app.protocol_model().breadcrumb().len(), 1);
-    assert_eq!(
-        win.app.protocol_model().selected(),
-        Some(&drilled_node),
-        "nested Enter drilled into the selected asset"
-    );
-
-    press_key(&mut win, egui::Key::Escape);
-    assert!(
-        !win.app.protocol_model().is_drilled(),
-        "Esc must exit the nested asset drill back to the full graph"
-    );
-    assert!(
-        win.app.protocol_model().breadcrumb().is_empty(),
-        "Esc must not strand the nested node on nav.breadcrumb(): {:?}",
-        win.app.protocol_model().breadcrumb()
-    );
+    assert!(win.app.protocol_model().selected().is_some());
 }
 
 #[test]

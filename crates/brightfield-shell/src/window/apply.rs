@@ -142,9 +142,11 @@ impl MeridianApp {
                     self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
                 }
                 Request::Verb(verb) if verb.as_str() == "focus-jump" => {
-                    taken = graph_on_canvas;
-                    if graph_on_canvas {
-                        self.open_jump();
+                    taken = graph_on_canvas
+                        || self.ws().focus() == Some(PaneKey::new(crate::protocol::OUTLINE));
+                    if taken {
+                        self.protocol.doc.model.filter_search_focused = true;
+                        ctx.request_repaint();
                     }
                 }
                 Request::Verb(verb) if verb.as_str() == QUICK_OPEN => {
@@ -550,7 +552,12 @@ impl MeridianApp {
         // rather than while a chart is on the canvas, because the next frame's
         // `reconcile_canvas_holds` is what refuses a view of a node the
         // documents no longer have — one rule for that, not two.
-        if let Some(pick) = self.protocol.doc.take_canvas_pick() {
+        if let Some(pick) = self
+            .protocol
+            .doc
+            .take_canvas_pick()
+            .or_else(|| self.protocol.doc.model.take_open_ask())
+        {
             let allow = match &pick {
                 CanvasHolds::Report { .. } => {
                     if self.deselect_panel_tile_cleanly() {

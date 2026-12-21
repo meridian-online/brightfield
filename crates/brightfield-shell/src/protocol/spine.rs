@@ -10,7 +10,7 @@ use brightfield_protocol::contract_graph::{SeamStatus, StepView};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::panel::{kind_label, outline_rows, OutlineRow};
-use brightfield_protocol::{collapse_families_except, StepRow};
+use brightfield_protocol::StepRow;
 use brightfield_workbench::subject::RunState;
 
 use crate::spine::{Lanes, SpineFold, SpineState, StepTimes, Timing};
@@ -841,7 +841,7 @@ impl ProtocolModel {
     /// no profile stands behind — see [`super::ProtocolInputs::columns`].
     #[must_use]
     pub fn outline(&self) -> Vec<OutlineRow> {
-        let rows = outline_rows(&self.graph_collapsed, &self.statuses, self.selected());
+        let rows = outline_rows(&self.folded.graph, &self.statuses, self.selected());
         let Some(table) = self.table.as_ref() else {
             return rows;
         };
@@ -941,20 +941,20 @@ impl ProtocolModel {
     #[must_use]
     pub fn spine_with_joins(&self) -> Spine {
         let graph = self.spine_graph();
-        let units = self.spine_units(&graph);
+        let units = self.spine_units(graph);
         let mut spine = match self.model_joins.as_ref() {
-            Some(model) => model_first(&graph, units, model),
+            Some(model) => model_first(graph, units, model),
             None => Spine {
                 rows: units.into_iter().flat_map(|unit| unit.rows).collect(),
                 join_curves: Vec::new(),
             },
         };
-        fill_lanes(&graph, &mut spine.rows);
+        fill_lanes(graph, &mut spine.rows);
         // An unfolded family carries its control on the first row of its
         // members, so the family folds again from where it opened.
-        if !self.spine_expanded.is_empty() {
+        if !self.fold_state.open_families.is_empty() {
             for family in brightfield_protocol::families(&self.graph_full) {
-                if !self.spine_expanded.contains(&family.id) {
+                if !self.fold_state.open_families.contains(&family.id) {
                     continue;
                 }
                 if let Some(row) = spine
@@ -973,43 +973,17 @@ impl ProtocolModel {
         spine
     }
 
-    /// The graph the spine lists: the collapsed graph, with each family the
-    /// spine has unfolded ([`Self::toggle_spine_fold`]) listed by its members.
-    ///
-    /// A family the collapsed graph keeps open, as a model built with its
-    /// collapsed graph set to the full one keeps every family, stays open.
-    pub(super) fn spine_graph(&self) -> std::borrow::Cow<'_, AssetGraph> {
-        if self.spine_expanded.is_empty() {
-            return std::borrow::Cow::Borrowed(&self.graph_collapsed);
-        }
-        let mut open = self.spine_expanded.clone();
-        open.extend(
-            brightfield_protocol::families(&self.graph_full)
-                .into_iter()
-                .map(|family| family.id)
-                .filter(|id| !self.graph_collapsed.nodes.contains_key(id)),
-        );
-        std::borrow::Cow::Owned(collapse_families_except(&self.graph_full, &open))
+    /// The graph the spine lists: the unified folded graph shared with the
+    /// Graph canvas.
+    pub(super) fn spine_graph(&self) -> &AssetGraph {
+        &self.folded.graph
     }
 
     /// Replace the cached join quality warning marks shown on committed join
     /// Spine rows.
     pub fn set_join_warnings(&mut self, warnings: BTreeMap<StepId, String>) {
         self.join_warnings = warnings;
-    }
-
-    /// The families the spine lists unfolded, by their tiles' ids.
-    #[must_use]
-    pub fn spine_expanded(&self) -> &BTreeSet<AssetId> {
-        &self.spine_expanded
-    }
-
-    /// Fold the family whose tile is `family` on the spine if it is unfolded,
-    /// and unfold it if it is folded. The canvas keeps its own fold.
-    pub fn toggle_spine_fold(&mut self, family: &str) {
-        if !self.spine_expanded.remove(family) {
-            self.spine_expanded.insert(family.to_string());
-        }
+        self.recompute_filter_matches();
     }
 
     /// Each step's timing, read from the run record's measurements.
@@ -1411,19 +1385,11 @@ impl ProtocolModel {
         steps.len()
     }
 
-    /// How many nodes the collapsed graph draws — the graph canvas head's
-    /// other count.
-    ///
-    /// `graph_collapsed`, not [`ProtocolModel::displayed_graph`]:
-    /// [`ProtocolModel::spine`] reads `graph_collapsed` too, so this agrees
-    /// with the `SPINE` caption beneath it on a fresh boot, and the two part
-    /// ways after a drill or a family unfold this band does not follow.
-    /// Counts the tiles the canvas draws, not the assets the manifest
-    /// declares — a `Family` tile stands for however many instances it
-    /// collapsed and counts once.
+    /// How many nodes the folded graph draws — the graph canvas head's other
+    /// count.
     #[must_use]
     pub fn node_count(&self) -> usize {
-        self.graph_collapsed.nodes.len()
+        self.folded.graph.nodes.len()
     }
 
     /// The graph canvas head's trailing counts when the graph holds the canvas:

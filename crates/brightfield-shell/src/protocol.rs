@@ -57,10 +57,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
+use brightfield_protocol::filter::{FilterMatches, FilterState};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig};
 use brightfield_protocol::marks::StepMark;
-use brightfield_protocol::{ProtocolNav, StepsSheet};
+use brightfield_protocol::{
+    fold_graph, ClassificationInput, FoldState, FoldedGraph, ProtocolNav, StepsSheet,
+};
 
 use brightfield_render::canvas_host::{Color, PixelSize};
 
@@ -152,16 +155,28 @@ pub enum Pick {
     Step(StepId),
 }
 
-/// The Protocol panel's pure state: the graphs, the nav/sheet cores, the
-/// selection, and the view toggles. No GPU, no egui rendering — just the model
-/// the panes render and the key grammar drives.
+/// The Protocol panel's pure state: the single full graph, the unified fold and
+/// filter state, the nav/sheet cores, the selection, and the view toggles. No
+/// GPU, no egui rendering — just the model the panes render and the key grammar
+/// drives.
 pub struct ProtocolModel {
     /// Protocol name (breadcrumb).
     pub protocol: String,
-    graph_collapsed: AssetGraph,
     graph_full: AssetGraph,
-    graph_exploded: AssetGraph,
-    graph_contracted: AssetGraph,
+    /// SQL source text keyed by step id, kept ready for [`ClassificationInput`].
+    sql_sources: BTreeMap<StepId, String>,
+    /// Own-files source ingest step ids, kept ready for [`ClassificationInput`].
+    source_steps: BTreeSet<StepId>,
+    /// Unified user-controlled fold state shared across Spine and Graph.
+    pub fold_state: FoldState,
+    /// Current folded graph, stage bands, classification, and projection maps.
+    pub folded: FoldedGraph,
+    /// Active non-destructive filter and lineage focus criteria.
+    pub filter: FilterState,
+    /// Evaluated filter matches projected onto [`Self::folded`].
+    pub filter_matches: FilterMatches,
+    /// Whether the Protocol search/filter input currently holds keyboard focus.
+    pub filter_search_focused: bool,
     statuses: BTreeMap<StepId, SeamStatus>,
     assets: BTreeMap<AssetId, AssetMeta>,
     steps: BTreeMap<StepId, StepView>,
@@ -179,49 +194,12 @@ pub struct ProtocolModel {
     /// Whether [`Self::run_log`] is the log of a run that wrote no record, so
     /// that any record the model holds is older than it.
     run_log_unrecorded: bool,
-    /// Nav over the collapsed graph (stable ids across a fold).
+    /// Spatial navigator over [`Self::folded`]'s visible graph.
     nav: ProtocolNav,
     sheet: StepsSheet,
-    /// The Family tile ids in the collapsed graph — a fold on any expands.
-    family_ids: Vec<AssetId>,
     pick: Option<Pick>,
-    /// The step whose part `Enter` drilled `scope_graph` to, if any.
-    step_drill: Option<StepId>,
     flow: Flow,
     show_sheet: bool,
-    /// Whether the canvas shows the full (unfolded) graph.
-    display_expanded: bool,
-    /// The families the spine lists unfolded, by their tiles' ids: see
-    /// [`ProtocolModel::toggle_spine_fold`]. Apart from the canvas's fold, so
-    /// opening a family in the list leaves the picture as it was.
-    spine_expanded: BTreeSet<AssetId>,
-    /// Whether the canvas draws each SQL step's CTEs as nodes of their own.
-    ///
-    /// **One flag over the whole canvas, not one per step.** The alternative —
-    /// a set of exploded step ids — is a strictly larger interface, and on the
-    /// only surface this is being judged against it is unfalsifiable: the
-    /// crosswalk has exactly one SQL step that declares CTEs, so global and
-    /// per-step render the same pixels. If a protocol with two such steps ever
-    /// wants them opened independently, this becomes a `BTreeSet<StepId>` and
-    /// two methods change — [`ProtocolModel::displayed_graph`] and
-    /// [`ProtocolModel::toggle_fold`].
-    cte_expanded: bool,
-    /// Whether the canvas draws each run of single hand-offs as the one asset it
-    /// ends at.
-    ///
-    /// Held to the same rule as [`ProtocolModel::cte_expanded`] and for the same
-    /// reason: true **only** while `graph_contracted` is the graph
-    /// [`ProtocolModel::displayed_graph`] returns. The two folds are mutually
-    /// exclusive — `graph_contracted` is built over the collapsed canvas, not
-    /// over the exploded one, so there is no picture in which both are open —
-    /// and opening either closes the other rather than stacking a flag behind
-    /// it. A combined graph is the larger increment this deliberately is not, for
-    /// the reason spelled out on `cte_expanded`: on the crosswalk it would buy a
-    /// state nothing reaches, because no chain touches the one CTE-bearing step.
-    chain_contracted: bool,
-    /// The drill scope: when a node is drilled into (`Enter`), the canvas shows
-    /// this induced local slice instead of the whole graph; `Esc` pops it.
-    scope_graph: Option<AssetGraph>,
     /// A pending `z` awaiting the second key of its chord: `a`, or a channel's
     /// letter.
     pending_z: bool,
@@ -239,6 +217,9 @@ pub struct ProtocolModel {
     /// document. Recorded here for the reason [`Self::column_pick`] is: the
     /// model cannot write the chart document.
     remove_ask: Option<StepId>,
+    /// A node view (`Grid` or `Report`) that `Enter` asked the window to open
+    /// this frame, drained by the window.
+    open_ask: Option<crate::window::CanvasHolds>,
     /// Whether `open-sources-browser` was asked for this frame, drained by the
     /// window, which holds the sources browser and the Protocol it adds to.
     browser_ask: bool,
@@ -249,9 +230,9 @@ pub struct ProtocolModel {
     yank_flash: Option<AssetId>,
     /// Drained by the shell to perform the actual clipboard copy.
     yank_request: Option<AssetId>,
-    /// The current laid-out graph (matches `flow` + `display_expanded` + scope).
+    /// The current laid-out graph (matches `flow` + `fold_state`).
     layout: Layout,
-    layout_key: (bool, Flow),
+    layout_key: (u64, Flow),
     /// The columns of the one table this Protocol produces — the rows the
     /// outline lists under it. Empty for a Protocol with no profiled table
     /// behind it, which is every manifest read off disk.
@@ -334,9 +315,12 @@ pub struct ProtocolModel {
     /// What a click on a row of that list decided, drained by the window with
     /// what the list's keys decided.
     list_reports: Vec<ListReport>,
-    /// Bumps on every re-layout — the raster cache invalidates on a scope/drill
-    /// change too, not just an expand/flow flip.
+    /// Bumps on every re-layout — the raster cache invalidates on every fold or
+    /// flow change.
     layout_gen: u64,
+    /// Bumps whenever [`Self::filter_matches`] changes so the raster cache
+    /// re-presents dimming/badges without forcing a re-layout.
+    filter_gen: u64,
     /// Bumps whenever a keyboard move changes the selection — the cue for the
     /// canvas to keep the freshly-selected node in frame (see `request_frame`).
     frame_gen: u64,
@@ -350,7 +334,25 @@ impl ProtocolModel {
     /// Build the model over `inputs` with the initial `flow`.
     #[must_use]
     pub fn new(inputs: ProtocolInputs, flow: Flow) -> Self {
-        let nav = ProtocolNav::new(&inputs.graph_collapsed);
+        let mut source_steps = inputs.source_steps;
+        if source_steps.is_empty() {
+            let dir = inputs
+                .manifest_dir
+                .as_deref()
+                .or_else(|| inputs.source.as_ref().map(|s| s.dir.as_path()));
+            if let Some(dir) = dir {
+                if let Some(steps) = crate::own_files::folder_made_with_steps(dir) {
+                    source_steps = steps.into_iter().collect();
+                }
+            }
+        }
+        let class_input = ClassificationInput {
+            sql_sources: &inputs.sql_sources,
+            source_steps: &source_steps,
+        };
+        let fold_state = FoldState::default_for(&inputs.graph_full, &class_input);
+        let folded = fold_graph(&inputs.graph_full, &class_input, &fold_state);
+        let nav = ProtocolNav::new(&folded.graph);
         // **A data file opens with nothing selected.** The rail carries two
         // marks — a bar on the row whose content is on the canvas, a fill and
         // a bar on the row a reader picked — and a boot cursor picked into the
@@ -373,24 +375,22 @@ impl ProtocolModel {
         } else {
             nav.cursor().cloned().map(Pick::Asset)
         };
-        let layout = Self::boot_layout(&inputs, flow);
+        let cfg = Self::layout_config(&folded.graph, inputs.table.as_ref(), flow);
+        let layout = brightfield_protocol::layout(&folded.graph, &cfg);
         let mut sheet_rows = inputs.sheet_rows;
         overtake_up_to_date(&mut sheet_rows, &inputs.edits);
         let sheet = StepsSheet::from_rows(sheet_rows);
         let fixed_steps = fixed_steps(inputs.source.as_ref(), &inputs.graph_full);
-        let family_ids: Vec<AssetId> = inputs
-            .graph_collapsed
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.kind == AssetKind::Family)
-            .map(|(id, _)| id.clone())
-            .collect();
         let mut model = Self {
             protocol: inputs.protocol,
-            graph_collapsed: inputs.graph_collapsed,
             graph_full: inputs.graph_full,
-            graph_exploded: inputs.graph_exploded,
-            graph_contracted: inputs.graph_contracted,
+            sql_sources: inputs.sql_sources,
+            source_steps,
+            fold_state,
+            folded,
+            filter: FilterState::default(),
+            filter_matches: FilterMatches::default(),
+            filter_search_focused: false,
             statuses: inputs.statuses,
             assets: inputs.assets,
             steps: inputs.steps,
@@ -427,28 +427,23 @@ impl ProtocolModel {
             list_reports: Vec::new(),
             nav,
             sheet,
-            family_ids,
             pick,
-            step_drill: None,
             flow,
             show_sheet: false,
-            display_expanded: false,
-            spine_expanded: BTreeSet::new(),
-            cte_expanded: false,
-            chain_contracted: false,
-            scope_graph: None,
             pending_z: false,
             pending_d: false,
             fixed_steps,
             removing: BTreeSet::new(),
             remove_ask: None,
+            open_ask: None,
             browser_ask: false,
             organise_ask: false,
             yank_flash: None,
             yank_request: None,
             layout,
-            layout_key: (false, flow),
+            layout_key: (0, flow),
             layout_gen: 0,
+            filter_gen: 0,
             frame_gen: 0,
             key_table: protocol_key_table(),
             keys_answered: Vec::new(),
@@ -457,8 +452,8 @@ impl ProtocolModel {
         // when one was loaded explicitly, and otherwise its table's own page
         // when the chart document holds that page.
         model.held_chart = inputs.held_chart.or_else(|| model.default_held_chart());
-        // Seed the nav's spatial geometry from the collapsed layout so the very
-        // first keystroke moves along the drawn flow.
+        // Seed the nav's spatial geometry from the initial folded layout so the
+        // very first keystroke moves along the drawn flow.
         model.sync_nav_geometry();
         model
     }
@@ -466,29 +461,12 @@ impl ProtocolModel {
     /// **The one layout configuration this view lays out through**: the flow,
     /// and the chips the table node carries in its foot.
     ///
-    /// This module's calls to `brightfield_protocol::layout` go through it, and
-    /// that is load-bearing rather than tidy. Chips make the node that
-    /// carries them taller and wider, so a layout computed without them places
-    /// every card differently — and this view lays out in four places for four
-    /// purposes (the canvas raster, the nav's spatial geometry, the boot
-    /// layout, the window's boot extent). Two spellings of the configuration
-    /// would mean the window was sized for one arrangement and the keyboard
-    /// walked another. `the_boot_layout_is_the_layout_the_canvas_draws` holds
-    /// the pair a reader meets first — the boot's and the drawn one — by
-    /// comparing the two whole `Layout` values rather than a measure off each.
-    ///
-    /// Every tabular node of the collapsed graph carries the chips, because
-    /// every one of them has a grid — [`ProtocolModel::spine`] lists the same
-    /// nodes' view rows off the same test. Read off the **collapsed** graph
-    /// whichever graph is being laid out, so a fold that draws a statement's
-    /// CTEs as nodes does not grow a chip row on each of them.
-    ///
-    /// A Protocol with no table names no chips, so its `view_chips` is empty
-    /// and `layout` returns exactly what it returned before chips existed —
-    /// which is what leaves a manifest Protocol's cards where they were.
-    fn layout_config(collapsed: &AssetGraph, table: Option<&AssetId>, flow: Flow) -> LayoutConfig {
+    /// This module's calls to `brightfield_protocol::layout` go through it, so
+    /// the boot layout, the canvas raster, and the nav's spatial geometry all
+    /// agree on the exact card sizes.
+    fn layout_config(graph: &AssetGraph, table: Option<&AssetId>, flow: Flow) -> LayoutConfig {
         let view_chips = if table.is_some() {
-            viewable_nodes(collapsed)
+            viewable_nodes(graph)
                 .map(|id| (id.clone(), NodeView::chip_labels()))
                 .collect()
         } else {
@@ -501,204 +479,91 @@ impl ProtocolModel {
         }
     }
 
-    /// The layout the canvas opens on: the collapsed graph at `flow`, before any
-    /// fold, drill or transpose.
-    ///
-    /// Read twice — [`ProtocolModel::new`] seeds the model with it, and
-    /// [`crate::window::Boot`] sizes the window from it before the model
-    /// exists — so it is declared once. Sizing a window from a second spelling
-    /// of "what the canvas opens on" is exactly how the panel's rails came to be
-    /// 260px wide in one place and 24% of the window in another.
+    /// The layout the canvas opens on: the resting folded graph at `flow`,
+    /// before any user fold or flow transpose.
     #[must_use]
     pub fn boot_layout(inputs: &ProtocolInputs, flow: Flow) -> Layout {
-        let cfg = Self::layout_config(&inputs.graph_collapsed, inputs.table.as_ref(), flow);
-        brightfield_protocol::layout(&inputs.graph_collapsed, &cfg)
+        let folded = inputs.resting_folded_graph();
+        let cfg = Self::layout_config(&folded.graph, inputs.table.as_ref(), flow);
+        brightfield_protocol::layout(&folded.graph, &cfg)
     }
 
     /// The canvas the window is **sized for**: the componentwise largest of the
-    /// states this view spends its time in, at the boot flow.
-    ///
-    /// # Why the boot canvas alone is the wrong thing to size a window from
-    ///
-    /// It was what [`crate::window::Boot::window_size`] used, and it fitted by
-    /// construction and by nothing else: the crosswalk laid out at 1034×1120 into
-    /// a 1034.4×1120.0 content box, under a point of slack in both axes. Every
-    /// state reachable from there by one keystroke overflowed it and stayed
-    /// overflowed, because a window is sized once at boot and never resized — so
-    /// the CTE fold's extra rank was guaranteed scroll, measured against a
-    /// configuration the user leaves immediately. There is no zoom in this binary
-    /// and no fit-to-view, so scroll is the whole of the recovery.
-    ///
-    /// # What is sized for, and what is left to scroll
-    ///
-    /// Sized for: the boot canvas itself, the CTEs exploded, and the chains
-    /// contracted — the states `za` reaches at the flow the window opened on
-    /// whose cost is a rank or two. A drill scope is strictly smaller than the
-    /// graph it is induced from, so it never sets the envelope.
-    ///
-    /// Left to scroll: the **flow transpose**, which is a change of reading axis
-    /// rather than of detail and lays the crosswalk out 2146 points across; and
-    /// the **family unfold**, which is the trade this makes and is argued below.
-    ///
-    /// # The family unfold: the case for sizing to it, and why it loses anyway
-    ///
-    /// The case is real and is kept here rather than deleted, because a reader
-    /// who re-derives it from scratch will re-add the graph. It is not an
-    /// unlikely state: [`ProtocolNav`] boots its cursor on the first node with no
-    /// producer in id order, and on the crosswalk that node is the family tile,
-    /// so `za` pressed at boot — with no navigation at all — is the unfold. It
-    /// really is one keystroke away, and a window sized to spare the *second*
-    /// gesture but not the first would be measuring against the same kind of
-    /// assumption this function was written to replace.
-    ///
-    /// It loses on what it costs every other session. The unfold takes the
-    /// crosswalk from 1018 points across to 1586, and so the window from 1948 to
-    /// 3000: a thousand points of window, on every launch, to spare one keystroke
-    /// in a state that is opened rarely and left immediately. And 3000 points is
-    /// twice the width of a 1512-point laptop panel — so sizing for it does not
-    /// merely waste space on a large display, it asks for a window a laptop
-    /// cannot show at all, and what then arrives is whatever the compositor chose
-    /// to grant. One keystroke's convenience is not worth that, in either
-    /// direction, so the unfold scrolls like the transpose does.
-    ///
-    /// # This answers what the content wants, not what the screen will give
-    ///
-    /// Even at 1948 points the vertical crosswalk is wider than a laptop panel,
-    /// and nothing here knows that — the two questions are separate and are
-    /// answered separately. See [`crate::window::window_size_on_display`], which
-    /// caps what is asked for against the monitor the window opens on.
+    /// resting folded graph and (when any SQL step is visible at rest) its
+    /// CTE-expanded twin, at the boot flow. Never grows to cover the fully
+    /// unfolded graph on large Protocols.
     #[must_use]
     pub fn boot_extent(inputs: &ProtocolInputs, flow: Flow) -> (f64, f64) {
-        let cfg = Self::layout_config(&inputs.graph_collapsed, inputs.table.as_ref(), flow);
-        [
-            &inputs.graph_collapsed,
-            &inputs.graph_exploded,
-            &inputs.graph_contracted,
-        ]
-        .into_iter()
-        .map(|g| {
-            let l = brightfield_protocol::layout(g, &cfg);
-            (l.width, l.height)
-        })
-        .fold((0.0, 0.0), |(w, h), (lw, lh)| (w.max(lw), h.max(lh)))
+        let class_input = ClassificationInput {
+            sql_sources: &inputs.sql_sources,
+            source_steps: &inputs.source_steps,
+        };
+        let resting_state = FoldState::default_for(&inputs.graph_full, &class_input);
+        let resting = fold_graph(&inputs.graph_full, &class_input, &resting_state);
+        let cfg = Self::layout_config(&resting.graph, inputs.table.as_ref(), flow);
+        let base = brightfield_protocol::layout(&resting.graph, &cfg);
+        let mut w = base.width;
+        let mut h = base.height;
+
+        let visible_sql_steps: BTreeSet<StepId> = resting
+            .graph
+            .nodes
+            .values()
+            .filter_map(|n| n.step.as_ref())
+            .filter(|s| inputs.sql_sources.contains_key(*s))
+            .cloned()
+            .collect();
+        if !visible_sql_steps.is_empty() {
+            let mut exploded_state = resting_state;
+            exploded_state.cte_expanded = visible_sql_steps;
+            let exploded = fold_graph(&inputs.graph_full, &class_input, &exploded_state);
+            let exp_cfg = Self::layout_config(&exploded.graph, inputs.table.as_ref(), flow);
+            let exp_layout = brightfield_protocol::layout(&exploded.graph, &exp_cfg);
+            w = w.max(exp_layout.width);
+            h = h.max(exp_layout.height);
+        }
+        (w, h)
     }
 
-    /// Feed the nav the collapsed graph's rendered geometry at the current flow,
-    /// so `hjkl` resolve to the on-screen producer/consumer/sibling. The nav
-    /// always walks the collapsed graph, so this is its geometry regardless of a
-    /// fold or drill scope; only a flow change alters it.
-    fn sync_nav_geometry(&mut self) {
-        let cfg = Self::layout_config(&self.graph_collapsed, self.table.as_ref(), self.flow);
-        let geom = brightfield_protocol::layout(&self.graph_collapsed, &cfg);
-        self.nav.set_geometry(self.flow, &geom);
+    /// Feed the nav the folded graph's rendered geometry at the current flow,
+    /// so `hjkl` resolve to the on-screen producer/consumer/sibling.
+    pub(super) fn sync_nav_geometry(&mut self) {
+        self.nav.set_geometry(self.flow, &self.layout);
     }
 
-    /// The graph currently shown in the canvas: the drill scope when one is
-    /// active, else the full graph when a family is unfolded, else the exploded
-    /// graph when the CTE fold is open, else the contracted graph when the chain
-    /// fold is open, else the collapsed graph.
-    ///
-    /// **These arms do not compete — they cannot both be taken.**
-    /// `graph_exploded` is built over the *collapsed* canvas, so no graph in
-    /// this struct is both unfolded and exploded, and an earlier cut of this
-    /// method resolved that by precedence: the scope beat the family, the
-    /// family beat the CTE fold, and `cte_expanded` was left standing while the
-    /// canvas showed something else. That is a fold armed with nothing on the
-    /// screen to show for it — the user presses `za` on the family tile, both
-    /// CTEs vanish, and a later, unrelated keystroke brings them back unasked.
-    ///
-    /// So the flag is constrained instead of ranked. **`cte_expanded` is true
-    /// only while `graph_exploded` is the graph this returns**, held by three
-    /// rules in the private `toggle_fold` and `drill_in` (both documented on
-    /// themselves; they are not linked here because a public item may not
-    /// intra-doc-link a private one):
-    ///
-    /// - `za` is refused outright inside a drill scope — neither fold could be
-    ///   drawn under one, so neither is armed;
-    /// - the CTE half is refused while a family is unfolded (the full graph is
-    ///   not an exploded graph);
-    /// - unfolding a family, or drilling in, *closes* the CTE fold rather than
-    ///   suspending it, so nothing returns unbidden.
-    ///
-    /// `display_expanded` is not held to the same rule, and the asymmetry is
-    /// deliberate: it is a cache of the nav's own fold state
-    /// ([`ProtocolNav::is_expanded`]), which survives a drill because the nav's
-    /// cursor tree does. Clearing it here would leave this model disagreeing
-    /// with the nav, and the next `za` on that tile would be the dead keystroke
-    /// this is trying to prevent. `cte_expanded` has no other holder, so it can
-    /// be dropped honestly.
-    ///
-    /// Building a fourth graph to serve unfolded-*and*-exploded is the larger
-    /// increment this deliberately is not: on the crosswalk it buys a state
-    /// nothing reaches, because its one CTE-bearing step belongs to no family.
+    /// The graph currently shown in the canvas and Spine: the unified folded
+    /// graph derived from `graph_full` under [`Self::fold_state`].
     #[must_use]
     pub fn displayed_graph(&self) -> &AssetGraph {
-        if let Some(scope) = &self.scope_graph {
-            scope
-        } else if self.display_expanded {
-            &self.graph_full
-        } else if self.cte_expanded {
-            &self.graph_exploded
-        } else if self.chain_contracted {
-            &self.graph_contracted
-        } else {
-            &self.graph_collapsed
-        }
+        &self.folded.graph
     }
 
     /// Whether the protocol declares any assets at all.
-    ///
-    /// The outline rail's empty-state test. A count over
-    /// [`ProtocolModel::outline`] would answer the same question and allocate a
-    /// row vector to do it, once per pane per frame — and a `Subject` is asked
-    /// for on every frame, including for panes that are not drawing.
     #[must_use]
     pub fn has_assets(&self) -> bool {
-        !self.graph_collapsed.nodes.is_empty()
+        !self.graph_full.nodes.is_empty()
     }
 
     /// Whether the selection — or, failing that, the node whose view the
-    /// canvas holds — names an asset that is still in the graph.
-    ///
-    /// The inspector's empty-state test, and deliberately stricter than
-    /// `selected().is_some()`: a stale id would render an inspector with every
-    /// field blank, which is the failure mode the empty state exists to
-    /// replace.
-    ///
-    /// `canvas_node` is [`crate::window::CanvasHolds::node`], the caller's to
-    /// pass because the latch lives one level up (see
-    /// [`ProtocolDoc::canvas_holds`]). A fresh data-file open selects no
-    /// asset — [`ProtocolModel::new`], held by
-    /// `a_fresh_open_holds_the_dashboard_and_marks_the_row_that_says_so` —
-    /// but its canvas already holds a view of the table it read, so the
-    /// Operator pane has a subject to describe and its Address field an id to
-    /// show even with no row washed in the rail. That id is `yank`'s
-    /// fallback too, for the frames where the `y` keystroke reaches it. A
-    /// data-file window is not one of those frames today, which is why the
-    /// pane's own copy names the keystroke on a window where it is fed and
-    /// leaves the clause out where it is not.
+    /// canvas holds — names an asset or step that is still in the graph.
     #[must_use]
     pub fn has_selection(&self, canvas_node: Option<&AssetId>) -> bool {
         match self.pick.as_ref() {
-            Some(Pick::Asset(id)) => self.graph_collapsed.nodes.contains_key(id),
+            Some(Pick::Asset(id)) => {
+                self.folded.graph.nodes.contains_key(id) || self.graph_full.nodes.contains_key(id)
+            }
             Some(Pick::Step(step)) => self.knows_step(step),
-            None => canvas_node.is_some_and(|id| self.graph_collapsed.nodes.contains_key(id)),
+            None => canvas_node.is_some_and(|id| {
+                self.folded.graph.nodes.contains_key(id) || self.graph_full.nodes.contains_key(id)
+            }),
         }
     }
 
-    /// Whether `step` is known to this Protocol's collapsed graph, full graph,
-    /// or typed unsaved steps (case-sensitive seam key match).
+    /// Whether `step` is known to this Protocol's full graph or typed unsaved
+    /// steps (case-sensitive seam key match).
     #[must_use]
     pub fn knows_step(&self, step: &str) -> bool {
-        self.graph_collapsed.seams.contains_key(step)
-            || self.graph_full.seams.contains_key(step)
-            || self.is_typed(step)
-    }
-
-    /// Whether a drill scope is focusing the canvas on a local neighbourhood.
-    #[must_use]
-    pub fn is_drilled(&self) -> bool {
-        self.scope_graph.is_some()
+        self.graph_full.seams.contains_key(step) || self.is_typed(step)
     }
 
     /// The current layout (matches the displayed graph + flow).
@@ -753,20 +618,23 @@ impl ProtocolModel {
     }
 
     /// Select `step` exclusively, clearing any asset or column-row cursor.
-    /// When replacing a step-drill target with a different step, clear
-    /// `step_drill` and restore `scope_graph` from `nav.breadcrumb()`.
     pub fn select_step(&mut self, step: StepId) {
-        if self.step_drill.is_some() && self.step_drill.as_deref() != Some(step.as_str()) {
-            self.step_drill = None;
-            self.scope_graph = self.nav.breadcrumb().last().map(|parent| {
-                let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, parent);
-                brightfield_protocol::graph::induced_subgraph(&self.graph_collapsed, &keep)
-            });
-            self.recompute_layout();
-        }
         self.pick = Some(Pick::Step(step));
         self.on_column_row = false;
         self.yank_flash = None;
+    }
+
+    /// Take the node view (`Grid` or `Report`) that `Enter` asked the window
+    /// to open this frame, if any.
+    pub fn take_open_ask(&mut self) -> Option<crate::window::CanvasHolds> {
+        self.open_ask.take()
+    }
+
+    /// Folder identity of this Protocol on disk, if any.
+    pub(crate) fn protocol_dir(&self) -> Option<&std::path::Path> {
+        self.manifest_dir
+            .as_deref()
+            .or_else(|| self.source.as_ref().map(|s| s.dir.as_path()))
     }
 
     /// Asset ids participating in `step` on the currently displayed graph and
@@ -1027,8 +895,8 @@ pub struct RailGraphNodeDrawn {
 /// Cache key for the navigator rail's DAG texture in [`RAIL_GRAPH_PANE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RailGraphKey {
-    expanded: bool,
     generation: u64,
+    filter_gen: u64,
     marks_hash: u64,
     picked_step_hash: u64,
     override_hash: u64,
@@ -1051,8 +919,8 @@ pub(crate) struct RailGraphInput<'a> {
 struct RailGraphSlot {
     key: Option<RailGraphKey>,
     texture: Option<egui::TextureId>,
-    /// Cached vertical layout, keyed by `(generation, expanded, override_hash)`.
-    layout: Option<Box<(u64, bool, u64, Layout)>>,
+    /// Cached vertical layout, keyed by `(generation, override_hash)`.
+    layout: Option<Box<(u64, u64, Layout)>>,
 }
 
 /// Deterministic FNV-1a digest of a step-mark map, so [`CanvasKey`] and
@@ -1249,9 +1117,9 @@ pub struct GraphChipDrawn {
 /// a cache that silently never invalidates. The same note is on the chart side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CanvasKey {
-    expanded: bool,
     flow: Flow,
     generation: u64,
+    filter_gen: u64,
     marks_hash: u64,
     picked_step_hash: u64,
     dev_width: u32,
@@ -1261,14 +1129,9 @@ pub struct CanvasKey {
     /// leaving the graph for a view and coming back to it changes the fill and
     /// moves no card.
     ///
-    /// **The node is carried as its position in the collapsed graph's id
-    /// order**, a `Copy` stand-in for the id that differs wherever the id does
-    /// within one document. It has to be carried now that every tabular node
-    /// has a grid: coming back from the graph to a second table's grid, after a
-    /// trip from the first's, fills a different chip on the same view. A
-    /// document swap still goes through [`ProtocolDoc::open`], which
-    /// invalidates the slot outright, so no position outlives the graph it
-    /// indexes.
+    /// Carried as the node's position in the displayed graph's id order. A
+    /// document swap goes through [`ProtocolDoc::open`], which invalidates the
+    /// slot outright, so no position outlives the graph it indexes.
     showing: Option<(usize, NodeView)>,
 }
 
@@ -1604,14 +1467,42 @@ impl ProtocolDoc {
     }
 
     /// Replace the graph with a freshly built one, keeping the reading axis
-    /// the user chose.
-    ///
-    /// The `invalidate` is cheaper insurance here than on the chart side —
-    /// this view's [`CanvasKey`] carries a layout `generation`, which a new
-    /// model resets to zero, so an equal-shaped replacement could collide with
-    /// the presented key. Dropping it is one line and removes the question.
+    /// the user chose and resetting fold/filter state to defaults for the new
+    /// Protocol.
     pub fn open(&mut self, inputs: ProtocolInputs) {
         self.model = ProtocolModel::new(inputs, self.model.flow());
+        self.canvas.invalidate();
+        self.invalidate_rail_graph();
+        self.step_values = None;
+    }
+
+    /// Reload `inputs` after a run or save: when `inputs` belongs to the same
+    /// Protocol folder on disk as the currently open model, preserve the user's
+    /// [`FoldState`] and [`FilterState`] (and when `auto_expand_failures` is
+    /// true, auto-expand any collapsed folds enclosing failed steps). When
+    /// `inputs` belongs to a different folder (or has no folder), reset folds
+    /// and filters to defaults as [`Self::open`] does.
+    pub fn open_for_reload(&mut self, inputs: ProtocolInputs, auto_expand_failures: bool) {
+        let old_dir = self.model.protocol_dir().map(std::path::Path::to_path_buf);
+        let new_dir = inputs
+            .manifest_dir
+            .as_deref()
+            .or_else(|| inputs.source.as_ref().map(|s| s.dir.as_path()))
+            .map(std::path::Path::to_path_buf);
+        let same_dir = old_dir.is_some() && old_dir == new_dir;
+        let saved_fold = same_dir.then(|| self.model.fold_state.clone());
+        let saved_filter = same_dir.then(|| self.model.filter.clone());
+        self.model = ProtocolModel::new(inputs, self.model.flow());
+        if let Some(fold_state) = saved_fold {
+            self.model.fold_state = fold_state;
+            if let Some(filter) = saved_filter {
+                self.model.filter = filter;
+            }
+            self.model.rebuild_folded();
+        }
+        if auto_expand_failures {
+            self.model.apply_run_failure_auto_expand();
+        }
         self.canvas.invalidate();
         self.invalidate_rail_graph();
         self.step_values = None;
@@ -1646,11 +1537,11 @@ impl ProtocolDoc {
         mode: Mode,
         avail_w: f32,
     ) -> (Option<egui::TextureId>, egui::Vec2, f32, Layout) {
-        let (expanded, _) = self.model.layout_key();
         let generation = self.model.layout_gen();
-        let layout_key = (generation, expanded, input.override_hash);
+        let filter_gen = self.model.filter_gen();
+        let layout_key = (generation, input.override_hash);
         let layout = match self.rail_graph.layout.as_deref() {
-            Some((g, e, oh, l)) if (*g, *e, *oh) == layout_key => l.clone(),
+            Some((g, oh, l)) if (*g, *oh) == layout_key => l.clone(),
             _ => {
                 let cfg = LayoutConfig {
                     margin: f64::from(spacing::SPACE_5),
@@ -1659,12 +1550,8 @@ impl ProtocolDoc {
                     ..LayoutConfig::default()
                 };
                 let laid = brightfield_protocol::layout(input.graph, &cfg);
-                self.rail_graph.layout = Some(Box::new((
-                    generation,
-                    expanded,
-                    input.override_hash,
-                    laid.clone(),
-                )));
+                self.rail_graph.layout =
+                    Some(Box::new((generation, input.override_hash, laid.clone())));
                 laid
             }
         };
@@ -1683,8 +1570,8 @@ impl ProtocolDoc {
         let marks_hash = hash_step_marks(input.marks);
         let picked_step_hash = hash_opt_step(input.picked_step);
         let key = RailGraphKey {
-            expanded,
             generation,
+            filter_gen,
             marks_hash,
             picked_step_hash,
             override_hash: input.override_hash,
@@ -1917,13 +1804,12 @@ impl ProtocolDoc {
             return false;
         }
         let graph = self.model.spine_graph();
-        if let Some(asset_id) = step_target_asset(&spine, idx, &graph) {
+        if let Some(asset_id) = step_target_asset(&spine, idx, graph) {
             let is_tabular = graph
                 .nodes
                 .get(&asset_id)
                 .is_some_and(|n| n.kind.is_tabular());
             let is_report = self.model.is_report_node(&asset_id);
-            drop(graph);
             let page = self
                 .model
                 .row_pages()
@@ -1948,7 +1834,6 @@ impl ProtocolDoc {
             }
             return true;
         }
-        drop(graph);
         if row.role == SpineRole::Step {
             self.step_pick = Some(row.label.clone());
             return true;
@@ -1958,7 +1843,7 @@ impl ProtocolDoc {
 
     /// The identity of the raster this document would present right now.
     fn canvas_key(&self, ppp: f32, mode: Mode) -> (CanvasKey, PixelSize) {
-        let (expanded, flow) = self.model.layout_key();
+        let (_, flow) = self.model.layout_key();
         let l = self.model.layout();
         let dev = PixelSize {
             width: ((l.width as f32) * ppp).round().max(1.0) as u32,
@@ -1968,9 +1853,9 @@ impl ProtocolDoc {
         let picked_step_hash = hash_opt_step(self.model.picked_step());
         (
             CanvasKey {
-                expanded,
                 flow,
                 generation: self.model.layout_gen(),
+                filter_gen: self.model.filter_gen(),
                 marks_hash,
                 picked_step_hash,
                 dev_width: dev.width,
@@ -1979,7 +1864,8 @@ impl ProtocolDoc {
                 showing: match &self.returns_to {
                     Some(crate::window::CanvasHolds::View { node, view }) => self
                         .model
-                        .graph_collapsed
+                        .folded
+                        .graph
                         .nodes
                         .keys()
                         .position(|id| id == node)
@@ -2030,7 +1916,11 @@ impl ProtocolDoc {
                 marks: &marks,
                 showing,
                 picked_step: self.model.picked_step(),
-                filter_matches: None,
+                filter_matches: self
+                    .model
+                    .filter_matches
+                    .active
+                    .then_some(&self.model.filter_matches),
                 row_counts: None,
                 warning_badges: None,
             };
@@ -2268,7 +2158,7 @@ mod tests {
     #[test]
     fn returning_to_the_graph_on_a_different_view_changes_the_canvas_key() {
         let mut doc = ProtocolDoc::headless(model());
-        let mut ids = doc.model.graph_collapsed.nodes.keys().cloned();
+        let mut ids = doc.model.displayed_graph().nodes.keys().cloned();
         let first = ids.next().expect("the crosswalk has nodes");
         let second = ids.next().expect("the crosswalk has two nodes");
 
@@ -2304,21 +2194,26 @@ mod tests {
         );
     }
 
-    /// The offline pipeline builds both graphs; the collapsed one has exactly one
-    /// Family tile (the ncen fetch/extract cycle), and the full one is larger.
+    /// The offline pipeline builds the full graph and folds large Protocols at
+    /// rest into stage tiles; expanding Acquire exposes the parameterised
+    /// ncen family tile.
     #[test]
-    fn pipeline_builds_family_collapsed_and_full() {
+    fn pipeline_builds_resting_folded_and_full() {
         let inputs = load_protocol_offline(EDGAR).expect("load");
-        let families = inputs
-            .graph_collapsed
+        let resting = inputs.resting_folded_graph();
+        let stage_tiles = resting
+            .graph
             .nodes
             .values()
-            .filter(|n| n.kind == AssetKind::Family)
+            .filter(|n| n.kind == AssetKind::StageTile)
             .count();
-        assert_eq!(families, 1, "edgar_gleif has one parameterised family");
+        assert_eq!(
+            stage_tiles, 2,
+            "edgar_gleif folds Acquire and Shape at rest"
+        );
         assert!(
-            inputs.graph_full.nodes.len() > inputs.graph_collapsed.nodes.len(),
-            "the full graph has more nodes than the collapsed one"
+            inputs.graph_full.nodes.len() > resting.graph.nodes.len(),
+            "the full graph has more nodes than the resting folded graph"
         );
         assert!(!inputs.sheet_rows.is_empty(), "the steps sheet has rows");
     }

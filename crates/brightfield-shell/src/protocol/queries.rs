@@ -145,9 +145,11 @@ impl ProtocolModel {
     #[must_use]
     pub fn table_label(&self) -> Option<&str> {
         let table = self.table.as_ref()?;
-        self.graph_collapsed
+        self.folded
+            .graph
             .nodes
             .get(table)
+            .or_else(|| self.graph_full.nodes.get(table))
             .map(|node| node.label.as_str())
     }
 
@@ -167,10 +169,10 @@ impl ProtocolModel {
     #[must_use]
     pub fn dashboard(&self) -> Option<&AssetId> {
         let table = self.table.as_ref()?;
-        self.graph_collapsed.edges.iter().find_map(|edge| {
+        self.graph_full.edges.iter().find_map(|edge| {
             (edge.from == *table
                 && self
-                    .graph_collapsed
+                    .graph_full
                     .nodes
                     .get(&edge.to)
                     .is_some_and(|n| n.kind == AssetKind::Dashboard))
@@ -244,7 +246,7 @@ impl ProtocolModel {
             return pages;
         }
         let held_table = self.table.as_ref();
-        for (id, node) in &self.graph_collapsed.nodes {
+        for (id, node) in &self.graph_full.nodes {
             if !matches!(node.kind, AssetKind::Chart | AssetKind::Dashboard)
                 || pages.iter().any(|(page, _)| page == id)
             {
@@ -261,28 +263,28 @@ impl ProtocolModel {
         pages
     }
 
-    /// The kind the collapsed graph gives `node`, when it has it.
+    /// The kind the graph gives `node`, when it has it.
     #[must_use]
     pub fn kind_of(&self, node: &AssetId) -> Option<AssetKind> {
-        self.graph_collapsed.nodes.get(node).map(|n| n.kind)
+        self.folded
+            .graph
+            .nodes
+            .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))
+            .map(|n| n.kind)
     }
 
-    /// Whether `node` is a chart or dashboard node of the collapsed graph.
+    /// Whether `node` is a chart or dashboard node of the graph.
     #[must_use]
     pub fn is_chart_node(&self, node: &AssetId) -> bool {
-        self.graph_collapsed
-            .nodes
-            .get(node)
-            .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+        self.kind_of(node)
+            .is_some_and(|k| matches!(k, AssetKind::Chart | AssetKind::Dashboard))
     }
 
-    /// Whether `node` is the bound Report node in the collapsed graph.
+    /// Whether `node` is a bound Report node in the graph.
     #[must_use]
     pub fn is_report_node(&self, node: &AssetId) -> bool {
-        self.graph_collapsed
-            .nodes
-            .get(node)
-            .is_some_and(|n| n.kind == AssetKind::Report)
+        self.kind_of(node) == Some(AssetKind::Report)
     }
 
     /// Every bound Report node in the collapsed graph as `(id, label)` pairs.
@@ -328,7 +330,7 @@ impl ProtocolModel {
     /// several.
     #[must_use]
     pub fn charts_reading(&self, table: &AssetId) -> Vec<AssetId> {
-        let graph = &self.graph_collapsed;
+        let graph = &self.graph_full;
         let kind_of = |id: &AssetId| graph.nodes.get(id).map(|n| n.kind);
         let mut charts: Vec<AssetId> = Vec::new();
         for edge in &graph.edges {
@@ -361,7 +363,7 @@ impl ProtocolModel {
     /// neither, or one no table feeds.
     #[must_use]
     pub fn tables_read_by(&self, chart: &AssetId) -> Vec<&AssetId> {
-        tables_read_by_in(&self.graph_collapsed, chart)
+        tables_read_by_in(&self.graph_full, chart)
     }
 
     /// The primary table `chart` reads: the first of [`Self::tables_read_by`]
@@ -382,7 +384,7 @@ impl ProtocolModel {
     /// nodes the spine gives a `grid` row.
     #[must_use]
     pub fn is_viewable(&self, node: &AssetId) -> bool {
-        self.has_views() && viewable_nodes(&self.graph_collapsed).any(|id| id == node)
+        self.has_views() && viewable_nodes(&self.graph_full).any(|id| id == node)
     }
 
     /// Whether the Protocol's tables have views to open: the window holds
@@ -429,7 +431,7 @@ impl ProtocolModel {
     /// a node quick open finds is a node the selection can land on.
     #[must_use]
     pub fn tables(&self) -> Vec<(AssetId, String, Option<StepId>)> {
-        let graph = &self.graph_collapsed;
+        let graph = &self.graph_full;
         brightfield_protocol::panel::outline_order(graph)
             .into_iter()
             .filter_map(|id| {
@@ -445,7 +447,7 @@ impl ProtocolModel {
     /// Protocol, in outline order, for file-role quick-pick completions.
     #[must_use]
     pub fn file_assets(&self) -> Vec<String> {
-        let graph = &self.graph_collapsed;
+        let graph = &self.graph_full;
         brightfield_protocol::panel::outline_order(graph)
             .into_iter()
             .filter_map(|id| {
@@ -455,12 +457,14 @@ impl ProtocolModel {
             .collect()
     }
 
-    /// The label the collapsed graph gives `node`, when it has one.
+    /// The label the graph gives `node`, when it has one.
     #[must_use]
     pub fn label_of(&self, node: &AssetId) -> Option<&str> {
-        self.graph_collapsed
+        self.folded
+            .graph
             .nodes
             .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))
             .map(|n| n.label.as_str())
     }
 
@@ -539,7 +543,7 @@ impl ProtocolModel {
         // Of `node` itself: `inspector` answers for the spine's selection
         // first, which may be another table.
         let facts = inspector_for(
-            &self.graph_collapsed,
+            &self.graph_full,
             &self.assets,
             &self.steps,
             &self.statuses,
@@ -548,7 +552,7 @@ impl ProtocolModel {
         let step = facts.producing_step?;
         Some(crate::inspector::ColumnTable {
             table: facts.label,
-            kind: seam_kind_word(&self.graph_collapsed, &step),
+            kind: seam_kind_word(&self.graph_full, &step),
             state: step_status_word(
                 facts.status,
                 facts.skip_reason,
@@ -596,7 +600,8 @@ impl ProtocolModel {
     #[must_use]
     pub fn node_stale_state(&self, node: &AssetId) -> Option<RunState> {
         let graph = self
-            .graph_collapsed
+            .folded
+            .graph
             .nodes
             .get(node)
             .or_else(|| self.graph_full.nodes.get(node))?;
@@ -618,11 +623,11 @@ impl ProtocolModel {
         )
     }
 
-    /// All tabular outputs written by `step` on the collapsed graph, in
+    /// All tabular outputs written by `step` on the full graph, in
     /// deterministic id order.
     #[must_use]
     pub fn step_tabular_outputs(&self, step: &str) -> Vec<AssetId> {
-        self.graph_collapsed
+        self.graph_full
             .nodes
             .iter()
             .filter(|(_, node)| {
@@ -640,13 +645,17 @@ impl ProtocolModel {
     }
 
     /// The node of the table the step `name` makes, found by its label in the
-    /// graph the canvas draws.
+    /// graph.
     #[must_use]
     pub fn node_of_step_table(&self, name: &str) -> Option<&AssetId> {
         // The graph spells a table case folded, as DuckDB resolves it.
         let name = name.to_lowercase();
-        viewable_nodes(&self.graph_collapsed)
+        viewable_nodes(&self.folded.graph)
             .find(|id| self.label_of(id).map(str::to_lowercase).as_deref() == Some(&*name))
+            .or_else(|| {
+                viewable_nodes(&self.graph_full)
+                    .find(|id| self.label_of(id).map(str::to_lowercase).as_deref() == Some(&*name))
+            })
     }
 
     /// Whether the run record says the step `name` has made its table: it ran
@@ -683,14 +692,16 @@ impl ProtocolModel {
     }
 
     /// Select the first non-source asset node produced by `step` (table, file,
-    /// or dataset), when one exists on the collapsed graph.
+    /// or dataset), falling back to the visible tile or drawer anchor if folded.
     pub fn select_step_output(&mut self, step: &str) {
         if let Some(id) = self
-            .graph_collapsed
+            .folded
+            .graph
             .nodes
             .iter()
             .find(|(_, node)| node.kind != AssetKind::Source && node.step.as_deref() == Some(step))
             .map(|(id, _)| id.clone())
+            .or_else(|| self.folded.step_to_visible.get(step).cloned())
         {
             self.select_id(id);
         }
@@ -699,7 +710,12 @@ impl ProtocolModel {
     /// The step that produces `id` (excluding external `Source` nodes), if any.
     #[must_use]
     pub fn node_step(&self, id: &AssetId) -> Option<&str> {
-        let node = self.graph_collapsed.nodes.get(id)?;
+        let node = self
+            .folded
+            .graph
+            .nodes
+            .get(id)
+            .or_else(|| self.graph_full.nodes.get(id))?;
         (node.kind != AssetKind::Source)
             .then_some(node.step.as_deref())
             .flatten()
@@ -725,7 +741,12 @@ impl ProtocolModel {
         match self.pick.as_ref()? {
             super::Pick::Step(step) => Some(step),
             super::Pick::Asset(id) => {
-                let node = self.graph_collapsed.nodes.get(id)?;
+                let node = self
+                    .folded
+                    .graph
+                    .nodes
+                    .get(id)
+                    .or_else(|| self.graph_full.nodes.get(id))?;
                 if node.kind == AssetKind::Source {
                     return None;
                 }
@@ -897,6 +918,17 @@ impl ProtocolModel {
         mods: egui::Modifiers,
         canvas_node: Option<&AssetId>,
     ) -> bool {
+        // `Escape` unwinds search focus, active filters, or steps sheet when
+        // the Outline holds focus.
+        if key == egui::Key::Escape && mods.is_none() && self.has_escape_target() {
+            self.pending_z = false;
+            self.pending_d = false;
+            return self.key_dispatch("protocol-drill-out", canvas_node);
+        }
+        // While search is focused, other bare letters belong to the input field.
+        if self.filter_search_focused {
+            return false;
+        }
         // `s` picks the selected asset's step from the spine as from the graph.
         if !self.pending_z && key == egui::Key::S && mods.is_none() {
             self.pending_d = false;
@@ -939,9 +971,9 @@ impl ProtocolModel {
         self.pending_d = false;
         if self.pending_z {
             self.pending_z = false;
-            let verb = self
-                .chord_verb(key)
-                .filter(|v| put_column_channel(v).is_some() && mods.is_none());
+            let verb = self.chord_verb(key).filter(|v| {
+                mods.is_none() && (*v == "toggle-fold" || put_column_channel(v).is_some())
+            });
             return match verb {
                 Some(verb) => {
                     self.key_dispatch(verb, None);
@@ -1139,13 +1171,13 @@ impl ProtocolModel {
         if self.picked_step().is_some() {
             return InspectorFacts::empty();
         }
-        inspector_for(
-            &self.graph_collapsed,
-            &self.assets,
-            &self.steps,
-            &self.statuses,
-            self.selected().or(canvas_node),
-        )
+        let target = self.selected().or(canvas_node);
+        let graph = if target.is_some_and(|id| self.folded.graph.nodes.contains_key(id)) {
+            &self.folded.graph
+        } else {
+            &self.graph_full
+        };
+        inspector_for(graph, &self.assets, &self.steps, &self.statuses, target)
     }
 
     /// The checks the last run made of the asset `id`, in run order, each
@@ -1186,19 +1218,28 @@ impl ProtocolModel {
     pub fn inspected_operator_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
         let step = match self.pick.as_ref() {
             Some(super::Pick::Step(step)) => step.as_str(),
-            Some(super::Pick::Asset(id)) => self.graph_collapsed.nodes.get(id)?.step.as_deref()?,
-            None => self
-                .graph_collapsed
+            Some(super::Pick::Asset(id)) => self
+                .folded
+                .graph
                 .nodes
-                .get(canvas_node?)?
+                .get(id)
+                .or_else(|| self.graph_full.nodes.get(id))?
+                .step
+                .as_deref()?,
+            None => self
+                .folded
+                .graph
+                .nodes
+                .get(canvas_node?)
+                .or_else(|| self.graph_full.nodes.get(canvas_node?))?
                 .step
                 .as_deref()?,
         };
         let seam = self
-            .graph_collapsed
+            .graph_full
             .seams
             .get(step)
-            .or_else(|| self.graph_full.seams.get(step))?;
+            .or_else(|| self.folded.graph.seams.get(step))?;
         matches!(seam.kind, SeamKind::Op { .. }).then_some(step)
     }
 
@@ -1213,7 +1254,6 @@ impl ProtocolModel {
         self.graph_full
             .seams
             .get(step)
-            .or_else(|| self.graph_collapsed.seams.get(step))
             .is_some_and(|seam| matches!(seam.kind, SeamKind::Op { .. }))
     }
 
@@ -1234,18 +1274,11 @@ impl ProtocolModel {
     /// The crumbs that place a dashboard node on the canvas: the
     /// lineage of the table it reads, then **the dashboard's own label as the
     /// node** — where a view of the table would have put a view's word.
-    ///
-    /// Read off the graph's edge into the dashboard, not off the table this
-    /// document holds, so an authored dashboard named `overview` reads
-    /// `overview` here and a view's word could not stand in for it.
-    ///
-    /// `None` when `dashboard` is absent from the collapsed graph, when no edge
-    /// feeds it, or where `lineage_crumbs` is for the node that does.
     #[must_use]
     pub fn dashboard_crumbs(&self, dashboard: &AssetId) -> Option<Vec<String>> {
-        let node = self.graph_collapsed.nodes.get(dashboard)?;
+        let node = self.graph_full.nodes.get(dashboard)?;
         let reads = self
-            .graph_collapsed
+            .graph_full
             .edges
             .iter()
             .find(|edge| &edge.to == dashboard)?;
@@ -1256,22 +1289,15 @@ impl ProtocolModel {
 
     /// Where `node` sits, most general first: the file `node`'s step read, the
     /// step's own name and `node`'s name.
-    ///
-    /// The file is the node at the `from` end of the edge into `node`, spelled
-    /// by its file name rather than its full label — a label built from
-    /// `depends_on` carries a leading `./` that is not what a stranger typed.
-    ///
-    /// `None` when `node` is absent from the collapsed graph, when it has no
-    /// producing step, or when no edge feeds it.
     fn lineage_crumbs(&self, node: &AssetId) -> Option<Vec<String>> {
-        let asset = self.graph_collapsed.nodes.get(node)?;
+        let asset = self.graph_full.nodes.get(node)?;
         let step = asset.step.clone()?;
         let file = self
-            .graph_collapsed
+            .graph_full
             .edges
             .iter()
             .find(|edge| &edge.to == node)
-            .and_then(|edge| self.graph_collapsed.nodes.get(&edge.from))
+            .and_then(|edge| self.graph_full.nodes.get(&edge.from))
             .map(|from| {
                 Path::new(&from.label)
                     .file_name()
@@ -1285,33 +1311,27 @@ impl ProtocolModel {
     ///
     /// A dashboard is made by no step, so its header names the table it
     /// reads, then itself.
-    ///
-    /// `None` when `node` is absent from the collapsed graph, or when it has
-    /// neither a producing step nor a table feeding it.
     #[must_use]
     pub fn header_crumbs(&self, node: &AssetId) -> Option<Vec<String>> {
-        let asset = self.graph_collapsed.nodes.get(node)?;
+        let asset = self.graph_full.nodes.get(node)?;
         let made_by = match asset.step.clone() {
             Some(step) => step,
             None => {
-                let reads = self
-                    .graph_collapsed
-                    .edges
-                    .iter()
-                    .find(|edge| &edge.to == node)?;
-                self.graph_collapsed.nodes.get(&reads.from)?.label.clone()
+                let reads = self.graph_full.edges.iter().find(|edge| &edge.to == node)?;
+                self.graph_full.nodes.get(&reads.from)?.label.clone()
             }
         };
         Some(vec![made_by, asset.label.clone()])
     }
 
-    /// The display label of `node` in the collapsed graph, falling back to its
-    /// raw id when absent.
+    /// The display label of `node`, falling back to its raw id when absent.
     #[must_use]
     pub fn node_label<'a>(&'a self, node: &'a AssetId) -> &'a str {
-        self.graph_collapsed
+        self.folded
+            .graph
             .nodes
             .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))
             .map_or(node.as_str(), |n| n.label.as_str())
     }
 
@@ -1322,45 +1342,45 @@ impl ProtocolModel {
     }
 
     /// Resolve an asset id from the full graph to the node representing it in
-    /// the collapsed graph: the asset itself when visible, its folded family
-    /// tile when its owning step belongs to a collapsed family, or `None` when
-    /// neither exists in the collapsed graph.
+    /// the currently folded graph: the asset itself when visible, its folded
+    /// tile or drawer anchor when collapsed, or `None` when absent.
     #[must_use]
     pub fn collapsed_target_for_asset(&self, id: &AssetId) -> Option<AssetId> {
-        if self.graph_collapsed.nodes.contains_key(id) {
+        if self.folded.graph.nodes.contains_key(id) {
             return Some(id.clone());
         }
-        let owner_step = self.graph_full.nodes.get(id)?.step.as_deref()?;
-        brightfield_protocol::families(&self.graph_full)
-            .into_iter()
-            .find(|family| family.members.iter().any(|m| m == owner_step))
-            .map(|family| family.id)
-            .filter(|tile_id| self.graph_collapsed.nodes.contains_key(tile_id))
+        self.folded
+            .full_to_visible
+            .get(id)
+            .filter(|vis| self.folded.graph.nodes.contains_key(*vis))
+            .cloned()
     }
 
-    /// Whether `node` in the collapsed graph is a tabular asset (table or view).
+    /// Whether `node` is a tabular asset (table or view).
     #[must_use]
     pub fn is_tabular_node(&self, node: &AssetId) -> bool {
-        self.graph_collapsed
+        self.folded
+            .graph
             .nodes
             .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))
             .is_some_and(|n| n.kind.is_tabular())
     }
 
     /// The companion failed-rows quarantine table (`<table>__failed`) for
-    /// `table_node` when it exists in the collapsed graph and holds at least
+    /// `table_node` when it exists in the Protocol graph and holds at least
     /// one failed row (`row_count > 0`).
     #[must_use]
     pub fn quarantine_for_table(
         &self,
         table_node: &AssetId,
     ) -> Option<(AssetId, crate::spine::QuarantineBadgeInfo)> {
-        let table = self.graph_collapsed.nodes.get(table_node)?;
+        let table = self.graph_full.nodes.get(table_node)?;
         if !table.kind.is_tabular() || table.label.ends_with("__failed") {
             return None;
         }
         let wanted = format!("{}__failed", table.label);
-        self.graph_collapsed.nodes.iter().find_map(|(id, node)| {
+        self.graph_full.nodes.iter().find_map(|(id, node)| {
             if !node.kind.is_tabular() || !node.label.eq_ignore_ascii_case(&wanted) {
                 return None;
             }
@@ -1379,7 +1399,7 @@ impl ProtocolModel {
     /// (`<table>__failed`), returning `(parent_asset_id, parent_label)`.
     #[must_use]
     pub fn parent_of_quarantine(&self, quarantine_node: &AssetId) -> Option<(AssetId, String)> {
-        let node = self.graph_collapsed.nodes.get(quarantine_node)?;
+        let node = self.graph_full.nodes.get(quarantine_node)?;
         if !node.kind.is_tabular() {
             return None;
         }
@@ -1387,7 +1407,7 @@ impl ProtocolModel {
         if base.is_empty() {
             return None;
         }
-        self.graph_collapsed.nodes.iter().find_map(|(id, parent)| {
+        self.graph_full.nodes.iter().find_map(|(id, parent)| {
             (parent.kind.is_tabular() && parent.label.eq_ignore_ascii_case(base))
                 .then(|| (id.clone(), parent.label.clone()))
         })
@@ -1402,7 +1422,13 @@ impl ProtocolModel {
         if self.run_is_preview() {
             return false;
         }
-        let Some(asset) = self.graph_collapsed.nodes.get(node) else {
+        let Some(asset) = self
+            .folded
+            .graph
+            .nodes
+            .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))
+        else {
             return false;
         };
         if !asset.kind.is_tabular() {
@@ -1432,11 +1458,14 @@ impl ProtocolModel {
     /// The pane header's right end for `node`: its kind, then its rows when a
     /// run measured them or the session holds them (`held_rows`), such as
     /// "table · 19,028 rows".
-    ///
-    /// `None` when `node` is absent from the collapsed graph.
     #[must_use]
     pub fn size_note(&self, node: &AssetId, held_rows: Option<u64>) -> Option<String> {
-        let asset = self.graph_collapsed.nodes.get(node)?;
+        let asset = self
+            .folded
+            .graph
+            .nodes
+            .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))?;
         let kind = brightfield_protocol::panel::kind_label(asset.kind);
         let rows = self
             .assets
@@ -1453,28 +1482,13 @@ impl ProtocolModel {
         })
     }
 
-    /// The drill breadcrumb labels, root → deepest.
-    #[must_use]
-    pub fn breadcrumb(&self) -> Vec<String> {
-        self.nav
-            .breadcrumb()
-            .iter()
-            .map(|id| {
-                self.graph_collapsed
-                    .nodes
-                    .get(id)
-                    .map_or_else(|| id.clone(), |n| n.label.clone())
-            })
-            .collect()
-    }
-
-    /// Seam transform class for `step` on the full or collapsed graph.
+    /// Seam transform class for `step` on the full graph.
     #[must_use]
     pub fn step_seam_kind(&self, step: &str) -> Option<SeamKind> {
         self.graph_full
             .seams
             .get(step)
-            .or_else(|| self.graph_collapsed.seams.get(step))
+            .or_else(|| self.folded.graph.seams.get(step))
             .map(|s| s.kind.clone())
     }
 
@@ -1653,8 +1667,7 @@ steps:
         ]);
         let graph = build_graph(&manifest, &sources);
         let mut inputs = ProtocolInputs::empty();
-        inputs.graph_full = graph.clone();
-        inputs.graph_collapsed = graph;
+        inputs.graph_full = graph;
         let model = ProtocolModel::new(inputs, Flow::Horizontal);
 
         assert_eq!(
@@ -1722,7 +1735,6 @@ steps:
 
         let mut inputs = ProtocolInputs::empty();
         inputs.graph_full = full;
-        inputs.graph_collapsed = collapsed;
         let model = ProtocolModel::new(inputs, Flow::Horizontal);
 
         assert_eq!(

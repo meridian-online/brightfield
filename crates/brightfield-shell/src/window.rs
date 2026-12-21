@@ -2457,6 +2457,10 @@ impl MeridianApp {
             self.ledger_closed_by_user = false;
             self.last_picked_step = None;
             self.step_output_pick = None;
+            self.protocol.doc.model.filter_search_focused = false;
+            if self.protocol.doc.model.has_active_filter() {
+                self.protocol.doc.model.clear_filters();
+            }
         }
         if !matches!(rails, RailUpdate::Preserve) {
             self.split_open = self.default_split_open();
@@ -3201,6 +3205,12 @@ impl MeridianApp {
     #[must_use]
     pub fn protocol_model(&self) -> &ProtocolModel {
         &self.protocol.doc.model
+    }
+
+    /// The protocol model, mutably — for tests and embedders adjusting fold or
+    /// filter state between frames.
+    pub fn protocol_model_mut(&mut self) -> &mut ProtocolModel {
+        &mut self.protocol.doc.model
     }
 
     /// The chart document, read-only — what a test asks whether the front

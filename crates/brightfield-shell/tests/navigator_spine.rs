@@ -867,7 +867,7 @@ fn clicking_a_rows_fold_control_unfolds_its_family() {
     win.run(vec![click_at(at.center()), Vec::new(), Vec::new()]);
     assert_eq!(members(&win), 2, "unfolded from {family:?}'s control");
     assert_eq!(
-        win.app.protocol_model().spine_expanded().len(),
+        win.app.protocol_model().fold_state.open_families.len(),
         1,
         "one family unfolded"
     );
@@ -944,7 +944,7 @@ fn a_family_folds_to_one_row_and_unfolds_to_its_members() {
     );
     let canvas_before = model.displayed_graph().nodes.len();
 
-    model.toggle_spine_fold(&fold.family);
+    model.toggle_family_fold(&fold.family);
     let open = model.spine();
     let steps: Vec<&str> = open
         .iter()
@@ -967,13 +967,12 @@ fn a_family_folds_to_one_row_and_unfolds_to_its_members() {
         "the control is on a member's row, not {:?}",
         controls[0].label
     );
-    assert_eq!(
-        model.displayed_graph().nodes.len(),
-        canvas_before,
-        "the spine's fold leaves the canvas as it was"
+    assert!(
+        model.displayed_graph().nodes.len() > canvas_before,
+        "unified FoldState expands the family on both Spine and Graph"
     );
 
-    model.toggle_spine_fold(&fold.family);
+    model.toggle_family_fold(&fold.family);
     assert_eq!(
         model.spine(),
         folded,
@@ -2598,18 +2597,12 @@ fn the_pane_header_names_the_dashboard_as_the_node_it_is() {
         .clone()
         .expect("the housing file holds a table");
     let id = brightfield_protocol::graph::generated_dashboard_id(&table);
-    for graph in [
-        &mut boot.protocol.graph_collapsed,
-        &mut boot.protocol.graph_full,
-        &mut boot.protocol.graph_exploded,
-        &mut boot.protocol.graph_contracted,
-    ] {
-        graph
-            .nodes
-            .get_mut(&id)
-            .expect("the held table's dashboard is a node of each graph")
-            .label = "overview".to_string();
-    }
+    boot.protocol
+        .graph_full
+        .nodes
+        .get_mut(&id)
+        .expect("the held table's dashboard is a node of the graph")
+        .label = "overview".to_string();
     let mut win = Live::open(boot);
     win.settle();
     win.expand_spine();

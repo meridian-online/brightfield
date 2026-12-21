@@ -499,6 +499,9 @@ impl ProtocolModel {
         if held.as_deref() != Some(view.run.run_id.as_str()) {
             self.run_log_unrecorded = false;
         }
+        if !self.apply_run_failure_auto_expand() {
+            self.recompute_filter_matches();
+        }
         true
     }
 

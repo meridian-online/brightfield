@@ -118,9 +118,9 @@ impl ModelDoc {
         );
         if self.spine.as_ref().is_none_or(|s| s.key != key) {
             let mut inputs = agent_protocol_inputs(&self.doc.protocol.dir);
-            inputs.graph_collapsed = inputs.graph_full.clone();
             inputs.model_joins = Some(crate::protocol::ModelJoins::of(&self.doc.model));
             let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+            model.expand_all_folds();
             if !self.join_warnings.is_empty() {
                 let mut keyed = std::collections::BTreeMap::new();
                 for step in model.step_names() {

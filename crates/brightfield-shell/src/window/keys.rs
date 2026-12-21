@@ -547,6 +547,7 @@ impl MeridianApp {
             .overlay_keys
             .quick_open
             .is_some_and(|t| (!typing || t.starts_with("cmd-")) && consume_token(ctx, t));
+        let protocol_context = graph_on_canvas || self.ws().focus() == Some(PaneKey::new(OUTLINE));
         if palette {
             self.open_palette_for_canvas(graph_on_canvas);
             self.answered("open-palette");
@@ -555,9 +556,10 @@ impl MeridianApp {
                 self.answered(QUICK_OPEN);
                 self.open_quick_open();
             }
-        } else if graph_on_canvas && pressed(self.overlay_keys.jump) {
-            self.open_jump();
+        } else if protocol_context && pressed(self.overlay_keys.jump) {
+            self.protocol.doc.model.filter_search_focused = true;
             self.answered("focus-jump");
+            ctx.request_repaint();
         } else if pressed(self.overlay_keys.help) {
             self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
             self.answered("open-help");

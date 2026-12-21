@@ -197,10 +197,16 @@ fn main() -> ExitCode {
     let graph_on_canvas = boot.graph_on_canvas();
     eprintln!("{} from {}", boot.describe(), spec);
     if graph_on_canvas {
-        // Surface the family tile ids so `--focus` has a target for a scripted `za`.
-        for (id, node) in &boot.protocol.graph_collapsed.nodes {
-            if node.kind == brightfield_protocol::graph::AssetKind::Family {
-                eprintln!("  family tile: {id}");
+        // Surface folded tile ids so `--focus` has a target for a scripted `za`.
+        let resting = boot.protocol.resting_folded_graph();
+        for (id, node) in &resting.graph.nodes {
+            if matches!(
+                node.kind,
+                brightfield_protocol::graph::AssetKind::Family
+                    | brightfield_protocol::graph::AssetKind::StageTile
+                    | brightfield_protocol::graph::AssetKind::GroupTile
+            ) {
+                eprintln!("  folded tile: {id}");
             }
         }
     }

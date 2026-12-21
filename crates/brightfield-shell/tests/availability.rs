@@ -96,7 +96,7 @@ fn a_data_file_protocol_holds_a_chart_its_rows_and_its_source() {
 
 #[test]
 fn the_crosswalk_puts_its_graph_on_the_canvas() {
-    let win = scenes::crosswalk();
+    let mut win = scenes::crosswalk();
     let situation = win.app.situation();
     holds(&situation, &[Selected::Protocol, Selected::Graph], &[]);
     assert!(
@@ -112,6 +112,24 @@ fn the_crosswalk_puts_its_graph_on_the_canvas() {
     assert_eq!(
         win.app.availability_of("focus-jump"),
         Some(Availability::Available)
+    );
+    // `/` in Protocol Graph context focuses filter_search_focused rather than
+    // opening Overlay::Jump, and Escape unwinds it cleanly.
+    assert!(!win.app.protocol_model().filter_search_focused);
+    win.press("/");
+    assert!(
+        win.app.protocol_model().filter_search_focused,
+        "/ must focus filter_search_focused on the Protocol graph"
+    );
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "/ must not open Overlay::Jump in Protocol context"
+    );
+    win.press("escape");
+    assert!(
+        !win.app.protocol_model().filter_search_focused,
+        "Escape must blur filter_search_focused first"
     );
     // A shipped start keeps the name it came with.
     assert_eq!(

@@ -1653,7 +1653,7 @@ impl Boot {
         use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
         use brightfield_protocol::graph::AssetKind;
 
-        let graph = &inputs.graph_collapsed;
+        let graph = &inputs.graph_full;
         let candidates: Vec<(AssetId, AssetKind, String, AssetId, String)> =
             [AssetKind::Dashboard, AssetKind::Chart]
                 .into_iter()
@@ -1858,10 +1858,11 @@ impl Boot {
             return format!("protocol panels at {} (not opened)", dir.display());
         }
         if self.graph_on_canvas() {
+            let folded = self.protocol.resting_folded_graph();
             format!(
                 "protocol {} ({} collapsed / {} full nodes, {} steps, {:?} flow{})",
                 self.protocol.protocol,
-                self.protocol.graph_collapsed.nodes.len(),
+                folded.graph.nodes.len(),
                 self.protocol.graph_full.nodes.len(),
                 self.protocol.sheet_rows.len(),
                 self.flow,
@@ -2122,7 +2123,11 @@ impl MeridianApp {
         // separately: they are two readings of one file, and a window holding
         // one file's chart beside another file's Protocol is a state nothing
         // downstream is written for.
-        self.protocol.doc.open(boot.protocol);
+        if preserve_chrome {
+            self.protocol.doc.open_for_reload(boot.protocol, false);
+        } else {
+            self.protocol.doc.open(boot.protocol);
+        }
         if !preserve_chrome {
             self.casual_file_drop = self.opening_surface == OpeningSurface::RawSingleFile
                 && self.protocol.doc.model.source().is_some_and(|source| {
