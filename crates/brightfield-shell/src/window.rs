@@ -840,6 +840,10 @@ pub struct MeridianApp {
     /// Read-only `open-protocol` workers that run DuckDB while loading an existing file or
     /// Protocol, tracked so [`Drop`] joins them before process exit.
     open_readers: Vec<std::thread::JoinHandle<()>>,
+    /// Preview workers spawned by the Sources browser sheet, joined in [`Drop`]
+    /// rather than when the sheet closes so dismissing the sheet stays
+    /// non-blocking while no DuckDB thread outlives the window.
+    sources_preview_workers: crate::sources_browser_view::WorkerSink,
     /// What unsaved maps added to their Protocols and must give back once the
     /// runs and open workers that may write into those folders finish: a draft
     /// that went while one did leaves the folder alone until then.
@@ -1360,14 +1364,17 @@ impl Drop for MeridianApp {
             tiles.cancel_reload();
         }
         self.report_export.cancel_all();
-        // Join in-flight open-protocol workers (both writers and readers) so
+        // Join in-flight open-protocol and Sources-browser preview workers so
         // none remain inside DuckDB when the process tears down.
-        let open_workers: Vec<_> = self
+        let mut teardown_workers: Vec<_> = self
             .open_writers
             .drain(..)
             .chain(self.open_readers.drain(..))
             .collect();
-        crate::data_grid::join_preview_workers(open_workers);
+        if let Ok(mut preview_workers) = self.sources_preview_workers.lock() {
+            teardown_workers.append(&mut *preview_workers);
+        }
+        crate::data_grid::join_preview_workers(teardown_workers);
     }
 }
 
@@ -1788,6 +1795,7 @@ impl MeridianApp {
             close_after_runs: false,
             open_writers: Vec::new(),
             open_readers: Vec::new(),
+            sources_preview_workers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             choropleth_take_backs: Vec::new(),
             unkept_accepted: false,
             open_queue: crate::open_queue::OpenQueue::default(),

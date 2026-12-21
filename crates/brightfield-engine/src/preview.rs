@@ -66,14 +66,12 @@
 //! shut, and held to the same size limit.
 
 use std::collections::BTreeSet;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duckdb::Connection;
-use sha2::{Digest, Sha256};
 
 use crate::{Extensions, RecordBatch};
 
@@ -1179,22 +1177,8 @@ fn repo_extension_path(paths: &RepoSearchPaths, repo_alias: &str, name: &str) ->
         .find(|candidate| candidate.is_file())
 }
 
-fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
 fn verify_extension_pin(name: &str, path: &Path, expected_pin: &str) -> Result<(), PreviewRefusal> {
-    let actual = hash_file_sha256(path).map_err(|e| {
+    let actual = crate::semantic::hash_file_sha256(path).map_err(|e| {
         PreviewRefusal::ExtensionRefused(format!(
             "DuckDB extension {name}: could not read installed file {} to verify its pin: {e}",
             path.display()

@@ -1712,10 +1712,30 @@ const DESCRIPTION_DROP_GRACE: Duration = Duration::from_millis(250);
 
 type PoolJob = Box<dyn FnOnce(&AtomicBool) + Send>;
 
+struct PoolInner {
+    queue: VecDeque<PoolJob>,
+    /// Workers currently executing a job (not idle waiting on `cv`).
+    busy_workers: usize,
+}
+
 struct PoolState {
-    queue: Mutex<VecDeque<PoolJob>>,
+    inner: Mutex<PoolInner>,
     cv: Condvar,
     cancelled: AtomicBool,
+}
+
+/// Decrements [`PoolInner::busy_workers`] when a job returns or unwinds.
+struct BusyGuard<'a>(&'a PoolState);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        let mut inner = self
+            .0
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.busy_workers = inner.busy_workers.saturating_sub(1);
+    }
 }
 
 /// Small on-demand worker pool for background `arc describe` calls, cancelling
@@ -1729,7 +1749,10 @@ impl DescriptionPool {
     fn new() -> Self {
         Self {
             state: Arc::new(PoolState {
-                queue: Mutex::new(VecDeque::new()),
+                inner: Mutex::new(PoolInner {
+                    queue: VecDeque::new(),
+                    busy_workers: 0,
+                }),
                 cv: Condvar::new(),
                 cancelled: AtomicBool::new(false),
             }),
@@ -1738,42 +1761,45 @@ impl DescriptionPool {
     }
 
     fn enqueue(&mut self, job: PoolJob) {
-        let queue_len = {
-            let mut queue = self
+        let (queue_len, busy_workers) = {
+            let mut inner = self
                 .state
-                .queue
+                .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.state.cancelled.load(Ordering::Acquire) {
                 return;
             }
-            queue.push_back(job);
-            queue.len()
+            inner.queue.push_back(job);
+            (inner.queue.len(), inner.busy_workers)
         };
         self.workers.retain(|w| !w.is_finished());
-        if self.workers.len() < MAX_DESCRIPTION_WORKERS && self.workers.len() < queue_len {
+        let idle_or_starting = self.workers.len().saturating_sub(busy_workers);
+        if self.workers.len() < MAX_DESCRIPTION_WORKERS && queue_len > idle_or_starting {
             let state = Arc::clone(&self.state);
             if let Ok(handle) = std::thread::Builder::new()
                 .name("operation-describe".to_string())
                 .spawn(move || loop {
                     let job = {
-                        let mut queue = state
-                            .queue
+                        let mut inner = state
+                            .inner
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         loop {
                             if state.cancelled.load(Ordering::Acquire) {
                                 return;
                             }
-                            if let Some(job) = queue.pop_front() {
+                            if let Some(job) = inner.queue.pop_front() {
+                                inner.busy_workers += 1;
                                 break job;
                             }
-                            queue = state
+                            inner = state
                                 .cv
-                                .wait(queue)
+                                .wait(inner)
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                         }
                     };
+                    let _busy = BusyGuard(&state);
                     job(&state.cancelled);
                 })
             {
@@ -1785,12 +1811,12 @@ impl DescriptionPool {
 
     fn cancel(&self) {
         self.state.cancelled.store(true, Ordering::SeqCst);
-        let mut queue = self
+        let mut inner = self
             .state
-            .queue
+            .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        queue.clear();
+        inner.queue.clear();
         self.state.cv.notify_all();
     }
 }

@@ -1030,10 +1030,10 @@ pub fn verify_against_manifest(dir: &Path, _conn: &Connection) -> Result<(), Str
 const EXTENSION_FILES: &[&str] = &[EXTENSION_FILE, SPLIT_LIBRARY_FILE, SPLIT_TRAILER_FILE];
 
 /// Lowercase hex SHA-256 of the file at `path`, streamed in 64 KiB chunks.
-fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
+pub(crate) fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {

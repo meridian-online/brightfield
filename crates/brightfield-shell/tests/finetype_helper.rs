@@ -363,3 +363,65 @@ fn descriptions_drop_cancels_children_and_does_not_block_on_held_model_check() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// A single slow or hanging describe ask in [`Descriptions`] does not block a
+/// subsequent ask while the worker pool is below its concurrency limit.
+#[test]
+fn a_slow_describe_does_not_stall_a_later_ask_in_the_pool() {
+    use brightfield_shell::operation::{DescriptionState, Descriptions};
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let started_slow = root.path().join("slow.started");
+    let slow_runner = root.path().join("slow-arc");
+    executable(
+        &slow_runner,
+        &format!(
+            "#!/bin/sh\ntouch \"{}\"\nexec sleep 30\n",
+            started_slow.display()
+        ),
+    );
+    let fast_runner = root.path().join("fast-arc");
+    executable(
+        &fast_runner,
+        "#!/bin/sh\necho 'error: fast refusal' >&2\nexit 1\n",
+    );
+
+    let mut cache = Descriptions::default();
+    // Ask 1: occupies worker 1 and hangs inside `sleep 30`.
+    assert_eq!(
+        cache.get(&Runner::at(&slow_runner), "filter-rows"),
+        DescriptionState::Pending
+    );
+    let wait_slow = Instant::now() + Duration::from_secs(10);
+    while !started_slow.is_file() {
+        assert!(Instant::now() < wait_slow, "slow runner never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Ask 2: arrives while worker 1 is busy and the queue is empty. The pool
+    // must spawn a second worker rather than queuing behind the hung ask.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match cache.get(&Runner::at(&fast_runner), "sort-rows") {
+            DescriptionState::Failed(msg) => {
+                assert_eq!(msg, "fast refusal");
+                break;
+            }
+            DescriptionState::Pending => {
+                assert!(
+                    Instant::now() < deadline,
+                    "second ask stayed Pending behind the busy first worker"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            DescriptionState::Ready(d) => panic!("unexpected Ready: {d:?}"),
+        }
+    }
+    // Ask 1 is still pending while ask 2 settled.
+    assert_eq!(
+        cache.get(&Runner::at(&slow_runner), "filter-rows"),
+        DescriptionState::Pending
+    );
+    drop(cache);
+}
