@@ -634,22 +634,34 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 }
             }
         } else if matches!(step.kind, StepKind::Check | StepKind::Measure) {
-            let target = contract
-                .assets
-                .iter()
-                .filter(|a| a.consumed_by.contains(&step.name))
-                .map(|a| id_of[a.id.as_str()].clone())
-                .find(|id| nodes.get(id).is_some_and(|n| n.kind.is_tabular()))
+            let target = step
+                .sql
+                .as_ref()
+                .and_then(|sql| {
+                    sql.statements
+                        .iter()
+                        .flat_map(|stmt| stmt.reads.iter())
+                        .find_map(|read| {
+                            resolve_read(&id_of_name, &nodes, &proto, read)
+                                .filter(|id| nodes.get(id).is_some_and(|n| n.kind.is_tabular()))
+                                .or_else(|| {
+                                    nodes
+                                        .iter()
+                                        .find(|(_, node)| {
+                                            node.kind.is_tabular()
+                                                && node.label.eq_ignore_ascii_case(read)
+                                        })
+                                        .map(|(id, _)| id.clone())
+                                })
+                        })
+                })
                 .or_else(|| {
-                    step.sql.as_ref().and_then(|sql| {
-                        sql.statements
-                            .iter()
-                            .flat_map(|stmt| stmt.reads.iter())
-                            .find_map(|read| {
-                                resolve_read(&id_of_name, &nodes, &proto, read)
-                                    .filter(|id| nodes.get(id).is_some_and(|n| n.kind.is_tabular()))
-                            })
-                    })
+                    contract
+                        .assets
+                        .iter()
+                        .filter(|a| a.consumed_by.contains(&step.name))
+                        .map(|a| id_of[a.id.as_str()].clone())
+                        .find(|id| nodes.get(id).is_some_and(|n| n.kind.is_tabular()))
                 });
             if let Some(seam) = seams.get_mut(&step.name) {
                 seam.gate_target = target;
@@ -1163,5 +1175,139 @@ mod tests {
         assert!(!plain_step.stage_authored);
         assert_eq!(plain_step.group, None);
         assert!(plain_step.tags.is_empty());
+    }
+
+    #[test]
+    fn check_gate_target_prefers_sql_reads_before_consumed_by_matching_manifest_path() {
+        use crate::graph::build_graph;
+        use crate::manifest::parse_manifest_str;
+        use crate::stage::{classify_graph, ClassificationInput, ResolvedStage};
+
+        let yaml = r#"
+name: check_parity
+steps:
+  - name: load_customers
+    sql: models/load_customers.sql
+    stage: acquire
+  - name: build_orders
+    sql: models/build_orders.sql
+  - name: check_orders_vs_raw
+    check: checks/check_orders_vs_raw.sql
+    risk: orders missing customer records
+    depends_on: [load_customers, build_orders]
+"#;
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "load_customers".to_string(),
+            Ok("CREATE TABLE raw_customers AS SELECT 1 AS id;".to_string()),
+        );
+        raw.insert(
+            "build_orders".to_string(),
+            Ok("CREATE TABLE orders AS SELECT 1 AS id, 10 AS amount;".to_string()),
+        );
+        raw.insert(
+            "check_orders_vs_raw".to_string(),
+            Ok("SELECT * FROM orders LEFT JOIN raw_customers ON orders.id = raw_customers.id WHERE raw_customers.id IS NULL;".to_string()),
+        );
+        let m_graph = build_graph(&manifest, &raw);
+
+        // Contract lists `raw_customers` before `orders` in `assets`, while
+        // `check_orders_vs_raw`'s SQL reads `orders` first. `check_sql_only`
+        // appears in no tabular asset's `consumed_by` (only `sql.statements[].reads`).
+        // `check_consumed_fallback` has no SQL statements and falls back to `consumed_by`.
+        let contract_json = r#"{
+          "contract_version": "b5/1",
+          "run": { "run_id": "r1", "protocol": { "name": "check_parity" }, "outcome": "success" },
+          "assets": [
+            { "id": "table:raw_customers", "kind": "table", "name": "raw_customers",
+              "produced_by": "load_customers",
+              "consumed_by": ["check_orders_vs_raw", "check_consumed_fallback"] },
+            { "id": "table:orders", "kind": "table", "name": "orders",
+              "produced_by": "build_orders",
+              "consumed_by": ["check_orders_vs_raw"] }
+          ],
+          "steps": [
+            { "name": "load_customers", "kind": "sql", "status": { "state": "success" },
+              "narrative": { "stage": "acquire", "stage_authored": true } },
+            { "name": "build_orders", "kind": "sql", "status": { "state": "success" } },
+            { "name": "check_orders_vs_raw", "kind": "check", "status": { "state": "success" },
+              "sql": { "statements": [{ "reads": ["orders", "raw_customers"], "produces": [] }] } },
+            { "name": "check_sql_only", "kind": "check", "status": { "state": "success" },
+              "sql": { "statements": [{ "reads": ["orders"], "produces": [] }] } },
+            { "name": "check_consumed_fallback", "kind": "check", "status": { "state": "success" } }
+          ]
+        }"#;
+        let c_view = build_contract_view(&parse_contract(contract_json.as_bytes()).expect("parse"));
+
+        let orders_id = "asset.check_parity.orders".to_string();
+        let raw_customers_id = "asset.check_parity.raw_customers".to_string();
+
+        assert_eq!(
+            m_graph.seams["check_orders_vs_raw"].gate_target.as_ref(),
+            Some(&orders_id)
+        );
+        assert_eq!(
+            c_view.graph.seams["check_orders_vs_raw"]
+                .gate_target
+                .as_ref(),
+            Some(&orders_id),
+            "contract path must prefer SQL statement read order over consumed_by order"
+        );
+        assert_eq!(
+            c_view.graph.seams["check_sql_only"].gate_target.as_ref(),
+            Some(&orders_id),
+            "SQL reads resolve gate_target when consumed_by lists no tabular asset"
+        );
+        assert_eq!(
+            c_view.graph.seams["check_consumed_fallback"]
+                .gate_target
+                .as_ref(),
+            Some(&raw_customers_id),
+            "consumed_by remains fallback when a check has no SQL statement reads"
+        );
+
+        let sql_sources = BTreeMap::new();
+        let source_steps = BTreeSet::new();
+        let input = ClassificationInput {
+            sql_sources: &sql_sources,
+            source_steps: &source_steps,
+        };
+        let m_class = classify_graph(&m_graph, &input);
+        let c_class = classify_graph(&c_view.graph, &input);
+
+        assert_eq!(
+            m_class.node_stages.get(&raw_customers_id),
+            Some(&ResolvedStage::Acquire)
+        );
+        assert_eq!(
+            m_class.node_stages.get(&orders_id),
+            Some(&ResolvedStage::Shape)
+        );
+        assert_eq!(
+            c_class.node_stages.get(&raw_customers_id),
+            Some(&ResolvedStage::Acquire)
+        );
+        assert_eq!(
+            c_class.node_stages.get(&orders_id),
+            Some(&ResolvedStage::Shape)
+        );
+
+        assert_eq!(
+            m_class.step_stages.get("check_orders_vs_raw"),
+            Some(&ResolvedStage::Shape)
+        );
+        assert_eq!(
+            c_class.step_stages.get("check_orders_vs_raw"),
+            Some(&ResolvedStage::Shape)
+        );
+        assert_eq!(
+            c_class.step_stages.get("check_sql_only"),
+            Some(&ResolvedStage::Shape)
+        );
+        assert_eq!(
+            c_class.step_stages.get("check_consumed_fallback"),
+            Some(&ResolvedStage::Acquire)
+        );
     }
 }
