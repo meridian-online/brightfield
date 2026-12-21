@@ -220,7 +220,8 @@ fn tooltip_follows_a_written_format_on_a_fraction() {
 }
 
 /// **A whole-number format over a narrow axis is read with the decimals its ticks print**: the
-/// axis steps by 0.2, so its ticks read 0.2, 0.4 and so on, and the readout is not rounded to 0.
+/// share axis steps by 0.1, so its ticks read 0.1, 0.2 and so on, and the readout is not rounded
+/// to 0.
 #[test]
 fn tooltip_keeps_the_decimals_a_narrow_whole_number_axis_draws() {
     let (mut app, _) = window(
