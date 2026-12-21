@@ -1,6 +1,6 @@
 //! Stage resolution, automatic kind badges, and outcome-first plumbing detection.
 //!
-//! Pure, deterministic classification over an [`AssetGraph`] using only
+//! Pure, deterministic classification over an [`AssetGraph`] backed by
 //! `BTreeMap`, `BTreeSet`, and `Vec`. Both manifest-derived graphs and
 //! emitted-contract graphs flow through [`classify_graph`] with identical
 //! rules:
@@ -17,9 +17,10 @@
 //! - Plumbing detection folds explicit `"plumbing"` tags and legacy structural
 //!   chains (ingest `load_* -> raw_* -> silver_*` with optional `failed_*`,
 //!   pre-join key-clean steps feeding a join, and terminal publish gates
-//!   keeping `finetype_validate` as an edge shield and never synthesising
-//!   missing nodes) into [`PlumbingDrawer`] entries anchored on their outcome
-//!   node.
+//!   keeping `finetype_validate` as an edge shield and leaving missing nodes
+//!   unsynthesised, checked by
+//!   `publish_gates_attach_to_terminal_dataset_on_both_manifest_and_contract_paths`)
+//!   into [`PlumbingDrawer`] entries anchored on their outcome node.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
