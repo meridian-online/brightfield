@@ -210,8 +210,8 @@ fn the_shelfs_x_edit_on_the_generated_map_is_written_into_its_text() {
 }
 
 /// **`longitude` put back on x after that** restores the generated map's
-/// `Spec` (backdrop, dot layers, and projection) while leaving everything
-/// outside the hero plot byte-identical.
+/// `Spec` (backdrop, dot layers, and projection) while leaving the header,
+/// data block, and tiles outside the hero plot byte-identical.
 #[test]
 fn the_shelfs_x_edit_put_back_gives_the_generated_text() {
     let mut opened = open("back");
