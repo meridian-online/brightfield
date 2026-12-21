@@ -493,6 +493,10 @@ Pillow, `oxipng`) will not match these bytes even when its pixels are identical,
 different encoders produce different compressed streams for the same input. Diff decoded
 pixels, not files, when comparing across tools.
 
+### Recording the first hour as a clip
+
+`brightfield-shot --clip <data file> --out clip.mp4` records the real window opening a file, drawing its dashboard, brushing a chart and copying it. [`docs/clip.md`](docs/clip.md) says what it needs and what it shows.
+
 ### The arcform dependency (`arc`)
 
 Brightfield **loads, validates and edits** `arcform.yaml` specs with the
