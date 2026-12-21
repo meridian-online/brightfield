@@ -31,13 +31,18 @@
 //!
 //! The lifecycle hooks are steps too, and are asked about the same way, after the steps.
 //!
-//! In the full and managed editions alike, a step whose operator this Brightfield's arc does not
-//! know, which a Protocol written for a newer arc may hold, or whose runtime transport feature
-//! this Brightfield build omits (such as `opendal_fetch`, which arc keeps in its catalog for
-//! reading and refuses at run time when built without the `opendal` feature), is beyond it too
-//! ([`Reason::UnknownOperator`], `a_step_whose_operator_arc_does_not_know_is_beyond_every_edition`):
-//! the Protocol opens restricted, read past that step ([`crate::unknown_operator`]), and the band
-//! says a newer Brightfield may run it rather than naming Brightfield Studio.
+//! In the full and managed editions alike, two kinds of `op:` step are beyond Brightfield as
+//! [`Reason::UnknownOperator`]:
+//!
+//! - a step whose operator this Brightfield's arc does not know, which a Protocol written for a
+//!   newer arc may hold (`a_step_whose_operator_arc_does_not_know_is_beyond_every_edition`): the
+//!   Protocol opens restricted, read past that step ([`crate::unknown_operator`]), and the band
+//!   says a newer Brightfield may run it rather than naming Brightfield Studio;
+//! - a catalogued operator whose runtime transport feature this build omits (such as
+//!   `opendal_fetch`, built without arc's `opendal` feature): arc reads the step and its graph
+//!   edges natively, and both editions open the Protocol restricted so Run is refused
+//!   (`opendal_fetch_and_uv_open_through_arc_with_their_edges_and_no_chip`,
+//!   `operator_step_checks_edition_and_unknown_operators`).
 //!
 //! Which operators start which program is read from arc's operator code at the revision this
 //! workspace pins, and kept in [`OPERATORS`]. An operator not listed there, which a newer arc may
