@@ -1201,7 +1201,7 @@ impl Boot {
 
     /// Put the chart Save wrote under `opened`'s Protocol's `dashboards/` (or, saved before that,
     /// `panels/`) in place of its generated dashboard, when that file is there, returning the
-    /// bound YAML text when a saved chart file was loaded and `None` when none existed.
+    /// bound YAML text when a saved chart file was loaded, or `None` when the file is absent.
     fn read_saved_chart_bound(
         opened: &mut crate::data_file::OpenedFile,
     ) -> Result<Option<String>, String> {
