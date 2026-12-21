@@ -424,8 +424,9 @@ impl MeridianApp {
     ///
     /// When [`Self::opening_protocols_on_a_worker`] is enabled, DuckDB loading
     /// and composition run on a worker thread and land at the head of a later
-    /// frame (`poll_panel_tile_open`) so the window thread never blocks
-    /// on a tile switch.
+    /// frame (`poll_panel_tile_open`) so the window thread stays unblocked on a
+    /// tile switch
+    /// (`opening_a_panel_tile_on_a_worker_loads_async_and_unchanged_return_skips_reload`).
     ///
     /// The canvas draws the panel full-width by default (`split_open = false`),
     /// and Split (`⌘\`) toggles the live Data pane beside it. That grid lists
