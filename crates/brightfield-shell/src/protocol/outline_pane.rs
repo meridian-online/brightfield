@@ -187,7 +187,14 @@ impl Item<ProtocolDoc> for OutlinePane {
                 spine
             }
             None => {
-                let spine = doc.model.spine_with_joins();
+                let spine = if let Some(pick) = &picking {
+                    let targets: Vec<&str> = std::iter::once(pick.in_front.as_str())
+                        .chain(pick.candidates.iter().map(|(name, _)| name.as_str()))
+                        .collect();
+                    doc.model.spine_revealing_tables(&targets)
+                } else {
+                    doc.model.spine_with_joins()
+                };
                 let spine = if picking.is_none() && !doc.pending_steps.is_empty() {
                     with_pending_steps(spine, &doc.pending_steps)
                 } else {
@@ -998,11 +1005,12 @@ fn new_chart_row(ui: &mut egui::Ui, hint: &str, mode: Mode) -> (Option<egui::Rec
 }
 
 /// Paint one of the five canonical [`meridian_egui::StepMark`] glyphs centred at
-/// `centre` using the semantic mark palette for `mode`.
+/// `centre` using the semantic mark palette for `mode`, scaled by `alpha`.
 fn paint_inline_step_mark(
     painter: &egui::Painter,
     centre: egui::Pos2,
     mark: meridian_egui::StepMark,
+    alpha: f32,
     mode: Mode,
 ) {
     let sem = semantic(mode.is_dark());
@@ -1013,7 +1021,8 @@ fn paint_inline_step_mark(
         meridian_egui::StepMark::Ok => sem.marks.ok,
         meridian_egui::StepMark::Failed => sem.marks.failed,
         meridian_egui::StepMark::Stale => sem.marks.stale,
-    });
+    })
+    .gamma_multiply(alpha);
     let r = control::STEP_MARK / 2.0;
     let stroke = egui::Stroke::new(control::STEP_MARK_STROKE, color);
     match glyph.shape {
@@ -1053,7 +1062,7 @@ fn paint_inline_step_mark(
 }
 
 /// Paint a compact pill right-aligned ending at `right_x` when room allows,
-/// returning the updated `right_x` left of the pill.
+/// returning `(new_right_x, painted_rect)`.
 fn paint_trailing_pill(
     painter: &egui::Painter,
     row_rect: egui::Rect,
@@ -1061,14 +1070,14 @@ fn paint_trailing_pill(
     right_x: f32,
     text: &str,
     (bg, border, fg): (egui::Color32, egui::Color32, egui::Color32),
-) -> f32 {
+) -> (f32, Option<egui::Rect>) {
     let font = caption_font();
     let galley = painter.layout_no_wrap(text.to_owned(), font, fg);
     let pill_w = galley.size().x + spacing::SPACE_2 * 2.0;
     let pill_h = control::HEIGHT_XS;
     let left = right_x - pill_w;
     if left < min_left {
-        return right_x;
+        return (right_x, None);
     }
     let pill_rect = egui::Rect::from_min_size(
         egui::pos2(left, row_rect.center().y - pill_h / 2.0),
@@ -1089,7 +1098,7 @@ fn paint_trailing_pill(
         galley,
         fg,
     );
-    left - spacing::SPACE_2
+    (left - spacing::SPACE_2, Some(pill_rect))
 }
 
 /// Paint a dashed horizontal or rectangular border using spacing tokens.
@@ -1144,16 +1153,7 @@ fn stage_header_row(
     } else {
         egui::Sense::hover()
     };
-    let (rect, response) = ui
-        .scope(|ui| {
-            if muted {
-                ui.multiply_opacity(ui.visuals().disabled_alpha());
-            } else if row.dimmed {
-                ui.multiply_opacity(FILTER_DIM_ALPHA);
-            }
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), b.row), sense)
-        })
-        .inner;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), b.row), sense);
     if interactive {
         let _ = response
             .clone()
@@ -1203,7 +1203,7 @@ fn stage_header_row(
     let mark = row.state.map(spine_state_mark);
     if let Some(m) = mark {
         let mark_cx = x + control::STEP_MARK / 2.0;
-        paint_inline_step_mark(&painter, egui::pos2(mark_cx, cy), m, mode);
+        paint_inline_step_mark(&painter, egui::pos2(mark_cx, cy), m, alpha, mode);
         x += control::STEP_MARK + spacing::SPACE_2;
     }
 
@@ -1261,9 +1261,10 @@ fn stage_header_row(
     }
     if row.hidden_matches > 0 {
         let match_text = format!("+{}", row.hidden_matches);
-        let focus = chrome::colour(sem.borders.focus);
-        let bg = chrome::colour(sem.tabs.active_background);
-        right_x = paint_trailing_pill(&painter, rect, x, right_x, &match_text, (bg, focus, focus));
+        let focus = tint(chrome::colour(sem.borders.focus));
+        let bg = tint(chrome::colour(sem.tabs.active_background));
+        right_x =
+            paint_trailing_pill(&painter, rect, x, right_x, &match_text, (bg, focus, focus)).0;
     }
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
@@ -1278,7 +1279,8 @@ fn stage_header_row(
                 tint(chrome::colour(warn.border.base)),
                 tint(chrome::colour(warn.foreground.base)),
             ),
-        );
+        )
+        .0;
     }
 
     // 5. Quiet summary when collapsed (clipped to remaining middle space)
@@ -1389,7 +1391,7 @@ fn group_header_row(
     let mark = row.state.map(spine_state_mark);
     if let Some(m) = mark {
         let mark_cx = x + control::STEP_MARK / 2.0;
-        paint_inline_step_mark(&painter, egui::pos2(mark_cx, cy), m, mode);
+        paint_inline_step_mark(&painter, egui::pos2(mark_cx, cy), m, alpha, mode);
         x += control::STEP_MARK + spacing::SPACE_2;
     }
 
@@ -1412,8 +1414,8 @@ fn group_header_row(
     }
     if row.hidden_matches > 0 {
         let match_text = format!("+{}", row.hidden_matches);
-        let focus = chrome::colour(sem.borders.focus);
-        let bg = chrome::colour(sem.tabs.active_background);
+        let focus = tint(chrome::colour(sem.borders.focus));
+        let bg = tint(chrome::colour(sem.tabs.active_background));
         right_x = paint_trailing_pill(
             &painter,
             rect,
@@ -1421,7 +1423,8 @@ fn group_header_row(
             right_x,
             &match_text,
             (bg, focus, focus),
-        );
+        )
+        .0;
     }
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
@@ -1436,7 +1439,8 @@ fn group_header_row(
                 tint(chrome::colour(warn.border.base)),
                 tint(chrome::colour(warn.foreground.base)),
             ),
-        );
+        )
+        .0;
     }
     if let Some(kind_badge) = &row.kind_badge {
         right_x = paint_trailing_pill(
@@ -1450,7 +1454,8 @@ fn group_header_row(
                 tint(chrome::colour(sem.borders.subtle)),
                 tint(chrome::colour(sem.text.secondary)),
             ),
-        );
+        )
+        .0;
     }
 
     let name_ink = tint(chrome::colour(sem.text.primary));
@@ -1567,8 +1572,8 @@ fn plumbing_drawer_row(
     let mut right_x = box_rect.right() - spacing::SPACE_2;
     if row.hidden_matches > 0 {
         let match_text = format!("+{}", row.hidden_matches);
-        let focus = chrome::colour(sem.borders.focus);
-        let mbg = chrome::colour(sem.tabs.active_background);
+        let focus = tint(chrome::colour(sem.borders.focus));
+        let mbg = tint(chrome::colour(sem.tabs.active_background));
         right_x = paint_trailing_pill(
             &painter,
             box_rect,
@@ -1576,7 +1581,8 @@ fn plumbing_drawer_row(
             right_x,
             &match_text,
             (mbg, focus, focus),
-        );
+        )
+        .0;
     }
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
@@ -1591,7 +1597,8 @@ fn plumbing_drawer_row(
                 tint(chrome::colour(warn.border.base)),
                 tint(chrome::colour(warn.foreground.base)),
             ),
-        );
+        )
+        .0;
     }
 
     let text = match &row.kind_badge {
@@ -1694,7 +1701,7 @@ fn drawer_step_row(
         .state
         .map_or_else(|| marker_mark(row.marker), spine_state_mark);
     let mark_cx = x + control::STEP_MARK / 2.0;
-    paint_inline_step_mark(&painter, egui::pos2(mark_cx, cy), mark, mode);
+    paint_inline_step_mark(&painter, egui::pos2(mark_cx, cy), mark, alpha, mode);
     x += control::STEP_MARK + spacing::SPACE_2;
 
     let mut right_x = rect.right() - spacing::SPACE_3;
@@ -1711,7 +1718,8 @@ fn drawer_step_row(
                 tint(chrome::colour(warn.border.base)),
                 tint(chrome::colour(warn.foreground.base)),
             ),
-        );
+        )
+        .0;
     } else if let Some(trailing) = row.output.as_deref().or(row.kind_badge.as_deref()) {
         let trail_ink = tint(chrome::colour(sem.text.muted));
         let trail_galley = painter.layout_no_wrap(trailing.to_owned(), caption_font(), trail_ink);
@@ -1902,25 +1910,37 @@ fn spine_row(
     }
     let (timeline_kept, output_kept) = (drawn.timeline_kept, drawn.output_kept);
 
+    let alpha = if muted {
+        ui.visuals().disabled_alpha()
+    } else if row.dimmed {
+        FILTER_DIM_ALPHA
+    } else {
+        1.0
+    };
+    let tint = |c: egui::Color32| c.gamma_multiply(alpha);
+
     // Trailing amber badge on warning/quarantine rows when room permits.
-    let room_right = name_room_right(ui, rect, output.filter(|_| output_kept), timeline_kept);
+    let mut room_right = name_room_right(ui, rect, output.filter(|_| output_kept), timeline_kept);
+    let mut badge_rect = None;
     if let Some(badge) = &row.badge_text {
         let sem = semantic(mode.is_dark());
         let warn = sem.role(meridian_design::Role::Warning);
         let painter = ui.painter().with_clip_rect(rect);
         let min_left = name_rect.right() + spacing::SPACE_2;
-        let _ = paint_trailing_pill(
+        let (next_right, painted) = paint_trailing_pill(
             &painter,
             rect,
             min_left,
             room_right,
             badge,
             (
-                chrome::colour(warn.background.base),
-                chrome::colour(warn.border.base),
-                chrome::colour(warn.foreground.base),
+                tint(chrome::colour(warn.background.base)),
+                tint(chrome::colour(warn.border.base)),
+                tint(chrome::colour(warn.foreground.base)),
             ),
         );
+        room_right = next_right;
+        badge_rect = painted;
     }
 
     let flag = if row.marks.is_empty() {
@@ -1932,7 +1952,10 @@ fn spine_row(
         } else {
             response.clone().on_disabled_hover_text(words);
         }
-        step_row_flag(ui, rect, name_rect, room_right, mode)
+        // When the trailing `"N warn"` badge already rendered, reuse its rect
+        // as the warning flag metadata so the badge and `!` dot never collide
+        // at 160-240 pt widths.
+        badge_rect.or_else(|| step_row_flag(ui, rect, name_rect, room_right, alpha, mode))
     };
 
     let visible_control = senses_click && drawn.response.interact_rect.is_positive();
@@ -1977,6 +2000,7 @@ fn step_row_flag(
     rect: egui::Rect,
     name_rect: egui::Rect,
     room_right: f32,
+    alpha: f32,
     mode: Mode,
 ) -> Option<egui::Rect> {
     let size = meridian_design::typography::UI_SIZE;
@@ -1993,14 +2017,14 @@ fn step_row_flag(
     painter.circle_filled(
         flag.center(),
         size / 2.0,
-        chrome::colour(warning.background.base),
+        chrome::colour(warning.background.base).gamma_multiply(alpha),
     );
     painter.text(
         flag.center(),
         egui::Align2::CENTER_CENTER,
         "!",
         egui::FontId::proportional(size * 0.8),
-        chrome::colour(warning.foreground.base),
+        chrome::colour(warning.foreground.base).gamma_multiply(alpha),
     );
     Some(flag)
 }
@@ -2568,26 +2592,43 @@ pub(super) fn step_target_asset(
         .map(|(id, _)| id.clone())
 }
 
-/// The model table opened by clicking step row `step_idx` in an overridden
-/// model spine.
+/// The model table opened by clicking row `step_idx` in an overridden model
+/// spine: resolves quarantine drawers to their quarantine table (or anchor
+/// table), resolves asset rows directly, and scans forward only from
+/// [`SpineRole::Step`] rows to their own child assets (never past sibling
+/// assets or drawers).
 pub(crate) fn step_target_table(
     spine: &Spine,
     step_idx: usize,
     tables: &SpineTables,
 ) -> Option<String> {
-    if let Some(row) = spine.rows.get(step_idx) {
-        if let Some(table) = tables.table(row) {
-            return Some(table.to_string());
-        }
+    let row = spine.rows.get(step_idx)?;
+    if row.role == SpineRole::PlumbingDrawer {
+        let (_, _, q_table, ..) = row.quarantine_step.as_ref()?;
+        return tables
+            .find_table(q_table)
+            .or_else(|| row.id.as_ref().and_then(|id| tables.table_for_id(id)))
+            .map(str::to_string);
     }
-    for row in spine.rows.iter().skip(step_idx + 1) {
+    if let Some(table) = tables.table(row) {
+        return Some(table.to_string());
+    }
+    if row.role != SpineRole::Step {
+        return None;
+    }
+    for child in spine.rows.iter().skip(step_idx + 1) {
         if matches!(
-            row.role,
-            SpineRole::Step | SpineRole::Model | SpineRole::StageHeader | SpineRole::GroupHeader
+            child.role,
+            SpineRole::Step
+                | SpineRole::Model
+                | SpineRole::StageHeader
+                | SpineRole::GroupHeader
+                | SpineRole::PlumbingDrawer
+                | SpineRole::DrawerStep
         ) {
             break;
         }
-        if let Some(table) = tables.table(row) {
+        if let Some(table) = tables.table(child) {
             return Some(table.to_string());
         }
     }
@@ -2595,7 +2636,7 @@ pub(crate) fn step_target_table(
 }
 
 /// The step row index corresponding to `selected_table`'s row in an overridden
-/// model spine.
+/// model spine, including quarantine drawers holding `selected_table`.
 pub(super) fn preceding_step_for_table(
     spine: &Spine,
     tables: &SpineTables,
@@ -2603,6 +2644,13 @@ pub(super) fn preceding_step_for_table(
 ) -> Option<usize> {
     let mut last_step: Option<usize> = None;
     for (idx, row) in spine.rows.iter().enumerate() {
+        if row
+            .quarantine_step
+            .as_ref()
+            .is_some_and(|(_, _, q_table, ..)| q_table.eq_ignore_ascii_case(selected_table))
+        {
+            return Some(idx);
+        }
         if tables.table(row) == Some(selected_table) {
             if row.is_thin_step() {
                 return Some(idx);

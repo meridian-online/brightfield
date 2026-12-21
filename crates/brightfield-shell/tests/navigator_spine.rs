@@ -747,19 +747,31 @@ fn housing_with_a_timed_load(status: SeamStatus) -> Boot {
     boot
 }
 
-/// **A step row shows its duration and a table row its row count**, off the
-/// frame the step rows drew, with each row's state mark on its lane.
-///
-/// The step failed, so it made nothing to count and its row has room at the
-/// list's width for its timeline column.
+/// **A merged 1:1 step+table row shows its row count and step mark**, while
+/// preserving its step timing metadata for the Run log, Inspector, and wide
+/// layouts where the timeline column fits beside the row count.
 #[test]
-fn a_step_row_shows_its_duration_and_a_table_row_its_row_count() {
+fn merged_step_table_row_shows_row_count_and_step_mark() {
     let mut win = Live::open(housing_with_a_timed_load(SeamStatus::Failed));
     win.settle();
     win.expand_spine();
 
     // Merged 1:1 (load -> california_housing_sample) row carries the failed
-    // step's mark and the table's measured row count.
+    // step's mark, the table's measured row count, and the load step's 2.3s
+    // timing metadata.
+    let spine_row = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .find(|r| r.label == "california_housing_sample")
+        .expect("merged california_housing_sample spine row");
+    assert_eq!(
+        spine_row.timing.as_ref().map(|t| t.duration.as_str()),
+        Some("2.3s"),
+        "merged row preserves step timing metadata"
+    );
+
     let table = win.row("california_housing_sample");
     assert_eq!(table.kind, "19,028 rows");
     assert_eq!(table.mark, Some(StepMark::Failed));

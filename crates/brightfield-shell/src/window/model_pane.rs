@@ -76,13 +76,15 @@ pub(super) struct ModelSpine {
     /// Fully expanded fold state for this Protocol (`Expand all` chip target).
     pub(super) expand_all_fold: brightfield_protocol::FoldState,
     /// Cache key: model generation, last run id, manifest mtime, runs dir mtime,
-    /// and the shared [`brightfield_protocol::FoldState`].
+    /// the shared [`brightfield_protocol::FoldState`], and any temporarily
+    /// revealed pick tables.
     key: (
         u64,
         Option<String>,
         Option<std::time::SystemTime>,
         Option<std::time::SystemTime>,
         brightfield_protocol::FoldState,
+        Vec<String>,
     ),
 }
 
@@ -115,6 +117,7 @@ impl ModelDoc {
     pub(super) fn spine(
         &mut self,
         fold_state: &mut brightfield_protocol::FoldState,
+        reveal_tables: &[String],
     ) -> &ModelSpine {
         let manifest = self.doc.protocol.dir.join(arc::spec::MANIFEST_FILENAME);
         let runs = crate::run::runs_dir(&self.doc.protocol.dir);
@@ -130,6 +133,7 @@ impl ModelDoc {
             base_key.2,
             base_key.3,
             fold_state.clone(),
+            reveal_tables.to_vec(),
         );
         if self.spine.as_ref().is_none_or(|s| s.key != key) {
             let mut inputs = agent_protocol_inputs(&self.doc.protocol.dir);
@@ -172,7 +176,12 @@ impl ModelDoc {
                 }
                 model.set_join_warnings(keyed);
             }
-            let spine = model.spine_with_joins();
+            let spine = if reveal_tables.is_empty() {
+                model.spine_with_joins()
+            } else {
+                let target_refs: Vec<&str> = reveal_tables.iter().map(String::as_str).collect();
+                model.spine_revealing_tables(&target_refs)
+            };
             let marks = model.step_marks();
             let graph = model.displayed_graph().clone();
             let statuses = model.statuses().clone();
@@ -193,7 +202,11 @@ impl ModelDoc {
                 if row.role != SpineRole::Asset {
                     continue;
                 }
-                let Some(node) = row.id.as_ref().and_then(|id| graph.nodes.get(id)) else {
+                let Some(node) = row
+                    .id
+                    .as_ref()
+                    .and_then(|id| model.full_graph().nodes.get(id))
+                else {
                     continue;
                 };
                 if !node.kind.is_tabular() {
@@ -213,6 +226,7 @@ impl ModelDoc {
                 base_key.2,
                 base_key.3,
                 fold_state.clone(),
+                reveal_tables.to_vec(),
             );
             self.spine = Some(ModelSpine {
                 tables: crate::protocol::SpineTables::of(&spine, &tables),
@@ -291,7 +305,7 @@ pub(super) fn draw_model_navigator_rail(
         compact_fold,
         expand_all_fold,
     ) = {
-        let held = model.spine(&mut protocol_doc.model.fold_state);
+        let held = model.spine(&mut protocol_doc.model.fold_state, &[]);
         (
             held.spine.clone(),
             held.caption.clone(),
@@ -329,7 +343,16 @@ pub(super) fn draw_model_navigator_rail(
                     crate::protocol::spine_thin_ui(&mut child, &spine, focused_model, &[], mode);
                 protocol_doc.thin_marks = marks;
                 if let Some(idx) = clicked_idx {
-                    rail_clicked = crate::protocol::step_target_table(&spine, idx, &tables);
+                    rail_clicked = spine.rows.get(idx).and_then(|row| {
+                        if let Some((_, _, q_table, ..)) = &row.quarantine_step {
+                            tables
+                                .find_table(q_table)
+                                .or_else(|| row.id.as_ref().and_then(|id| tables.table_for_id(id)))
+                                .map(str::to_string)
+                        } else {
+                            crate::protocol::step_target_table(&spine, idx, &tables)
+                        }
+                    });
                 }
                 return;
             }
@@ -751,9 +774,7 @@ impl MeridianApp {
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
         let prev_staged = self.staged_protocol_dir();
-        let preserved_fold = self.protocol.doc.model.fold_state.clone();
         self.adopt_boot(Boot::empty());
-        self.protocol.doc.model.fold_state = preserved_fold;
         let first_source = doc.protocol.sources.tables.first().map(|t| t.file.clone());
         let tables = doc.protocol.sources.tables.len();
         self.model = Some(ModelDoc {

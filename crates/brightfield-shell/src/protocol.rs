@@ -1206,6 +1206,12 @@ impl SpineTables {
             .map(String::as_str)
     }
 
+    /// The table recorded for asset id `id`, when present.
+    #[must_use]
+    pub fn table_for_id(&self, id: &AssetId) -> Option<&str> {
+        self.0.get(id).map(String::as_str)
+    }
+
     /// Whether `name` matches one of the clickable tables on this spine (case-insensitively).
     #[must_use]
     pub fn contains_table(&self, name: &str) -> bool {
@@ -1803,6 +1809,20 @@ impl ProtocolDoc {
             if row.role == SpineRole::Model {
                 self.spine_ask = Some(SpineAsk::Model);
                 return true;
+            }
+            if let Some((_, _, q_table, ..)) = &row.quarantine_step {
+                let target = o
+                    .tables
+                    .find_table(q_table)
+                    .or_else(|| row.id.as_ref().and_then(|id| o.tables.table_for_id(id)))
+                    .map(str::to_string);
+                if let Some(table) = target {
+                    if table != o.selected_table {
+                        self.spine_ask = Some(SpineAsk::Table(table));
+                        return true;
+                    }
+                }
+                return false;
             }
             if let Some(table) = step_target_table(&spine, idx, &o.tables) {
                 if table != o.selected_table {

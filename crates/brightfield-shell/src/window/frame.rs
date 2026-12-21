@@ -862,10 +862,21 @@ impl MeridianApp {
                 } => self.protocol.doc.model.label_of(node).map(str::to_string),
                 _ => None,
             };
+            let reveal_tables: Vec<String> = self
+                .protocol
+                .doc
+                .spine_pick
+                .as_ref()
+                .map(|pick| {
+                    std::iter::once(pick.in_front.clone())
+                        .chain(pick.candidates.iter().map(|(name, _)| name.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
             let fold_state = &mut self.protocol.doc.model.fold_state;
             self.model.as_mut().and_then(|model| {
                 let grid_table = model.grid_table.clone()?;
-                let held = model.spine(fold_state);
+                let held = model.spine(fold_state, &reveal_tables);
                 let selected_table = canvas_table
                     .as_deref()
                     .and_then(|label| held.tables.find_table(label))

@@ -990,8 +990,8 @@ fn dashboard_click_in_list_and_graph_rail_opens_dashboard_and_clears_picked_step
     );
     assert!(win.app.protocol_model().selected().is_some());
 
-    // 2. Graph rail width: switch canvas to price_bands grid, pick `bands`
-    // step, cycle List -> Graph, and click the dashboard node in the rail DAG.
+    // 2. Graph rail width: cycle List -> Graph, move canvas to price_bands
+    // grid, then click the dashboard node in the rail DAG.
     win.press("cmd-shift-b");
     assert_eq!(win.app.spine_width(), SpineWidth::Graph);
 

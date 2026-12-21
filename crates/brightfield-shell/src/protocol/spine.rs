@@ -7,13 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use brightfield_protocol::checks::CheckOutcome;
-use brightfield_protocol::collapse::{FoldedGraph, GroupBand, StageBand};
+use brightfield_protocol::collapse::{fold_graph, FoldState, FoldedGraph, GroupBand, StageBand};
 use brightfield_protocol::contract::StepKind;
 use brightfield_protocol::contract_graph::{SeamStatus, StepView};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::panel::{kind_label, outline_rows, OutlineRow};
-use brightfield_protocol::stage::{KindBadge, PlumbingDrawer, ResolvedStage};
+use brightfield_protocol::stage::{ClassificationInput, KindBadge, PlumbingDrawer, ResolvedStage};
 use brightfield_protocol::StepRow;
 use brightfield_workbench::subject::RunState;
 
@@ -670,6 +670,8 @@ fn format_kinds_summary(kinds: &[KindBadge], limit: usize) -> Option<String> {
 /// Mutable emission cursor threaded through band/group/node builders inside
 /// [`ProtocolModel::spine_with_joins`].
 struct SpineEmitCtx<'a> {
+    fold_state: &'a FoldState,
+    folded: &'a FoldedGraph,
     open_drawer_hidden: &'a BTreeSet<AssetId>,
     timings: &'a BTreeMap<String, Timing>,
     emitted_nodes: BTreeSet<AssetId>,
@@ -731,13 +733,60 @@ impl ProtocolModel {
     /// through `folded.full_to_visible`.
     #[must_use]
     pub fn spine_with_joins(&self) -> Spine {
+        self.spine_with_joins_for(&self.fold_state, &self.folded)
+    }
+
+    /// Build a Spine using a temporary derived [`FoldState`] that opens every
+    /// stage band and group band enclosing one of `target_labels`
+    /// (case-insensitively), leaving `self.fold_state` and `self.folded`
+    /// untouched so resting folds return automatically when the pick closes.
+    #[must_use]
+    pub(crate) fn spine_revealing_tables(&self, target_labels: &[&str]) -> Spine {
+        if target_labels.is_empty() {
+            return self.spine_with_joins();
+        }
+        let mut temp_fold = self.fold_state.clone();
+        let matches_target = |nid: &AssetId| {
+            self.graph_full
+                .nodes
+                .get(nid)
+                .or_else(|| self.folded.graph.nodes.get(nid))
+                .is_some_and(|node| {
+                    target_labels
+                        .iter()
+                        .any(|target| node.label.eq_ignore_ascii_case(target))
+                })
+        };
+        for band in &self.folded.bands {
+            if band.node_ids.iter().any(matches_target) {
+                temp_fold.open_stages.insert(band.id.clone());
+            }
+            for group in &band.groups {
+                if group.node_ids.iter().any(matches_target) {
+                    temp_fold.open_stages.insert(band.id.clone());
+                    temp_fold.open_groups.insert(group.id.clone());
+                }
+            }
+        }
+        if temp_fold == self.fold_state {
+            return self.spine_with_joins();
+        }
+        let input = ClassificationInput {
+            sql_sources: &self.sql_sources,
+            source_steps: &self.source_steps,
+        };
+        let temp_folded = fold_graph(&self.graph_full, &input, &temp_fold);
+        self.spine_with_joins_for(&temp_fold, &temp_folded)
+    }
+
+    fn spine_with_joins_for(&self, fold_state: &FoldState, folded: &FoldedGraph) -> Spine {
         let timings = self.spine_timings();
 
         // Nodes hidden inside currently-open drawers belong under their
         // `PlumbingDrawer` row rather than at top level of a stage band.
         let mut open_drawer_hidden: BTreeSet<AssetId> = BTreeSet::new();
-        for anchor in &self.fold_state.open_drawers {
-            if let Some(drawer) = self.folded.classification.drawers.get(anchor) {
+        for anchor in &fold_state.open_drawers {
+            if let Some(drawer) = folded.classification.drawers.get(anchor) {
                 for nid in &drawer.hidden_nodes {
                     open_drawer_hidden.insert(nid.clone());
                 }
@@ -745,6 +794,8 @@ impl ProtocolModel {
         }
 
         let mut ctx = SpineEmitCtx {
+            fold_state,
+            folded,
             open_drawer_hidden: &open_drawer_hidden,
             timings: &timings,
             emitted_nodes: BTreeSet::new(),
@@ -752,14 +803,10 @@ impl ProtocolModel {
             rows: Vec::new(),
         };
 
-        let has_model_band = self
-            .folded
-            .bands
-            .iter()
-            .any(|b| b.stage == ResolvedStage::Model);
+        let has_model_band = folded.bands.iter().any(|b| b.stage == ResolvedStage::Model);
         let mut model_emitted = false;
 
-        for band in &self.folded.bands {
+        for band in &folded.bands {
             // When a model file exists and there is no dedicated Model stage
             // band in the graph, insert a synthetic Model stage band in
             // canonical stage order (after Join, before Publish).
@@ -784,10 +831,10 @@ impl ProtocolModel {
         }
 
         // Emit any nodeless non-drawer steps whose resolved stage had no asset
-        // band in `self.folded.bands` (for example a standalone SQL `check:` or
+        // band in `folded.bands` (for example a standalone SQL `check:` or
         // `measure:` whose target stage is `Publish` on a table-only Protocol).
         let mut band_steps: BTreeSet<&str> = BTreeSet::new();
-        for band in &self.folded.bands {
+        for band in &folded.bands {
             for s in &band.step_ids {
                 band_steps.insert(s.as_str());
             }
@@ -799,16 +846,14 @@ impl ProtocolModel {
             .filter(|seam| {
                 !ctx.emitted_steps.contains(&seam.step)
                     && !band_steps.contains(seam.step.as_str())
-                    && !self
-                        .folded
+                    && !folded
                         .classification
                         .step_to_drawer_anchor
                         .contains_key(&seam.step)
                     && !self.graph_full.nodes.contains_key(&seam.step)
             })
             .map(|seam| {
-                let stage = self
-                    .folded
+                let stage = folded
                     .classification
                     .step_stages
                     .get(&seam.step)
@@ -855,9 +900,9 @@ impl ProtocolModel {
 
         // An unfolded parameterised family carries its fold control on the
         // first row of its members (whether standalone Step or merged 1:1 Asset).
-        if !self.fold_state.open_families.is_empty() {
+        if !fold_state.open_families.is_empty() {
             for family in brightfield_protocol::families(&self.graph_full) {
-                if !self.fold_state.open_families.contains(&family.id) {
+                if !fold_state.open_families.contains(&family.id) {
                     continue;
                 }
                 if let Some(row) = ctx.rows.iter_mut().find(|row| {
@@ -874,14 +919,38 @@ impl ProtocolModel {
             }
         }
 
-        fill_lanes(&self.graph_full, &self.folded, &mut ctx.rows);
+        fill_lanes(&self.graph_full, folded, &mut ctx.rows);
         Spine { rows: ctx.rows }
+    }
+
+    fn model_matches_filter(&self) -> bool {
+        if !self.filter_matches.active {
+            return true;
+        }
+        if self.filter.warnings_only || self.filter.lineage_anchor.is_some() {
+            return false;
+        }
+        if let Some(stage) = &self.filter.stage {
+            if *stage != ResolvedStage::Model {
+                return false;
+            }
+        }
+        if self.filter.kind.is_some() {
+            return false;
+        }
+        let q = self.filter.query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        let stage_label = ResolvedStage::Model.display_label().to_ascii_lowercase();
+        MODEL_STEP.contains(&q) || stage_label.contains(&q)
     }
 
     fn push_synthetic_model_band(&self, rows: &mut Vec<SpineRow>) {
         let Some(model_joins) = &self.model_joins else {
             return;
         };
+        let dimmed = self.filter_matches.active && !self.model_matches_filter();
         let mut header = SpineRow::plain(PlainSpineRow {
             label: ResolvedStage::Model.display_label().into_owned(),
             kind: "stage".to_string(),
@@ -895,15 +964,15 @@ impl ProtocolModel {
         header.stage = Some(ResolvedStage::Model);
         header.state = Some(SpineState::Ok);
         header.count_badge = Some(1);
-        header.dimmed = self.filter_matches.active;
+        header.dimmed = dimmed;
         rows.push(header);
         let mut model_row = model_step_row(model_joins.joins.len());
-        model_row.dimmed = self.filter_matches.active;
+        model_row.dimmed = dimmed;
         rows.push(model_row);
     }
 
     fn emit_stage_band(&self, band: &StageBand, attach_model: bool, ctx: &mut SpineEmitCtx<'_>) {
-        let band_open = self.fold_state.open_stages.contains(&band.id);
+        let band_open = ctx.fold_state.open_stages.contains(&band.id);
         let band_state = self.rolled_up_state(&band.step_ids, &band.node_ids);
         let band_badge = self.rolled_up_badge(&band.step_ids, &band.node_ids);
         let extra_model = usize::from(attach_model);
@@ -918,22 +987,35 @@ impl ProtocolModel {
                 .copied()
                 .unwrap_or(0)
         };
-        let band_has_visible = band.node_ids.iter().any(|nid| {
-            let vis = self.folded.full_to_visible.get(nid).unwrap_or(nid);
-            self.filter_matches.visible_matches.contains(vis)
-                || self
-                    .filter_matches
-                    .hidden_match_counts
-                    .get(vis)
-                    .copied()
-                    .unwrap_or(0)
-                    > 0
-        });
+        let band_has_visible = (attach_model && self.model_matches_filter())
+            || band.node_ids.iter().any(|nid| {
+                let vis = ctx.folded.full_to_visible.get(nid).unwrap_or(nid);
+                self.filter_matches.visible_matches.contains(vis)
+                    || self
+                        .filter_matches
+                        .hidden_match_counts
+                        .get(vis)
+                        .copied()
+                        .unwrap_or(0)
+                        > 0
+                    || ctx
+                        .folded
+                        .classification
+                        .drawers
+                        .get(nid)
+                        .is_some_and(|drawer| self.drawer_has_match(drawer))
+            })
+            || band
+                .step_ids
+                .iter()
+                .any(|sid| self.step_matches_filter(sid));
         let dimmed = if self.filter_matches.active {
             if band_open {
                 !band_has_visible
             } else {
-                !self.filter_matches.visible_matches.contains(&band.id) && hidden_matches == 0
+                !self.filter_matches.visible_matches.contains(&band.id)
+                    && hidden_matches == 0
+                    && !(attach_model && self.model_matches_filter())
             }
         } else {
             false
@@ -1041,7 +1123,7 @@ impl ProtocolModel {
         if attach_model {
             if let Some(model_joins) = &self.model_joins {
                 let mut model_row = model_step_row(model_joins.joins.len());
-                model_row.dimmed = self.filter_matches.active;
+                model_row.dimmed = self.filter_matches.active && !self.model_matches_filter();
                 ctx.rows.push(model_row);
             }
         }
@@ -1054,7 +1136,7 @@ impl ProtocolModel {
         step_outputs: &BTreeMap<StepId, Vec<AssetId>>,
         ctx: &mut SpineEmitCtx<'_>,
     ) {
-        let group_open = self.fold_state.open_groups.contains(&group.id);
+        let group_open = ctx.fold_state.open_groups.contains(&group.id);
         let group_state = self.rolled_up_state(&group.step_ids, &group.node_ids);
         let group_badge = self.rolled_up_badge(&group.step_ids, &group.node_ids);
         let kinds = self.rollup_band_kinds(&group.node_ids, &group.step_ids);
@@ -1070,7 +1152,7 @@ impl ProtocolModel {
                 .unwrap_or(0)
         };
         let group_has_visible = group.node_ids.iter().any(|nid| {
-            let vis = self.folded.full_to_visible.get(nid).unwrap_or(nid);
+            let vis = ctx.folded.full_to_visible.get(nid).unwrap_or(nid);
             self.filter_matches.visible_matches.contains(vis)
                 || self
                     .filter_matches
@@ -1079,7 +1161,16 @@ impl ProtocolModel {
                     .copied()
                     .unwrap_or(0)
                     > 0
-        });
+                || ctx
+                    .folded
+                    .classification
+                    .drawers
+                    .get(nid)
+                    .is_some_and(|drawer| self.drawer_has_match(drawer))
+        }) || group
+            .step_ids
+            .iter()
+            .any(|sid| self.step_matches_filter(sid));
         let dimmed = if self.filter_matches.active {
             if group_open {
                 !group_has_visible
@@ -1158,7 +1249,7 @@ impl ProtocolModel {
         step_outputs: &BTreeMap<StepId, Vec<AssetId>>,
         ctx: &mut SpineEmitCtx<'_>,
     ) {
-        let Some(node) = self
+        let Some(node) = ctx
             .folded
             .graph
             .nodes
@@ -1216,16 +1307,10 @@ impl ProtocolModel {
                             continue;
                         }
                         if let Some(child_row) =
-                            self.build_asset_row(child_id, stage, base_depth + 1, None, ctx.timings)
+                            self.build_asset_row(child_id, stage, base_depth + 1, None, ctx)
                         {
                             ctx.rows.push(child_row);
-                            self.emit_drawer_if_any(
-                                child_id,
-                                stage,
-                                base_depth + 2,
-                                ctx.timings,
-                                &mut ctx.rows,
-                            );
+                            self.emit_drawer_if_any(child_id, stage, base_depth + 2, ctx);
                         }
                     }
                     return;
@@ -1244,11 +1329,10 @@ impl ProtocolModel {
             ctx.emitted_steps.insert((*step).clone());
             true
         });
-        if let Some(asset_row) =
-            self.build_asset_row(node_id, stage, base_depth, merged_step, ctx.timings)
+        if let Some(asset_row) = self.build_asset_row(node_id, stage, base_depth, merged_step, ctx)
         {
             ctx.rows.push(asset_row);
-            self.emit_drawer_if_any(node_id, stage, base_depth + 1, ctx.timings, &mut ctx.rows);
+            self.emit_drawer_if_any(node_id, stage, base_depth + 1, ctx);
         }
     }
 
@@ -1257,13 +1341,12 @@ impl ProtocolModel {
         anchor: &AssetId,
         stage: &ResolvedStage,
         depth: u8,
-        timings: &BTreeMap<String, Timing>,
-        rows: &mut Vec<SpineRow>,
+        ctx: &mut SpineEmitCtx<'_>,
     ) {
-        let Some(drawer) = self.folded.classification.drawers.get(anchor) else {
+        let Some(drawer) = ctx.folded.classification.drawers.get(anchor) else {
             return;
         };
-        let drawer_open = self.fold_state.open_drawers.contains(anchor);
+        let drawer_open = ctx.fold_state.open_drawers.contains(anchor);
         let drawer_state = self.rolled_up_state(&drawer.steps, &drawer.hidden_nodes);
         let drawer_badge = self.rolled_up_badge(&drawer.steps, &drawer.hidden_nodes);
         let kinds_str = format_kinds_summary(&drawer.kinds, 3);
@@ -1308,41 +1391,42 @@ impl ProtocolModel {
             folded: !drawer_open,
             members: drawer.steps.len(),
         });
-        if !drawer_open {
-            for nid in &drawer.hidden_nodes {
-                let Some(node) = self.graph_full.nodes.get(nid) else {
-                    continue;
-                };
-                if !node.label.ends_with("__failed") {
-                    continue;
-                }
-                let Some(rows_n) = self
-                    .assets
-                    .get(nid)
-                    .and_then(|m| m.row_count)
-                    .filter(|&n| n > 0)
-                else {
-                    continue;
-                };
-                if let Some(q_step) = &node.step {
-                    let status = self
-                        .statuses
-                        .get(q_step)
-                        .copied()
-                        .unwrap_or(SeamStatus::NotRun);
-                    let q_state = self.step_spine_state(q_step, status, self.typed.get(q_step));
-                    drawer_row.quarantine_step = Some((
-                        q_step.clone(),
-                        nid.clone(),
-                        node.label.clone(),
-                        rows_n,
-                        q_state,
-                    ));
-                    break;
-                }
+        // Always populate `quarantine_step` (whether the drawer is open or
+        // collapsed) so Thin width keeps its quarantine diamond clickable after
+        // expanding a drawer in List width.
+        for nid in &drawer.hidden_nodes {
+            let Some(node) = self.graph_full.nodes.get(nid) else {
+                continue;
+            };
+            if !node.label.ends_with("__failed") {
+                continue;
+            }
+            let Some(rows_n) = self
+                .assets
+                .get(nid)
+                .and_then(|m| m.row_count)
+                .filter(|&n| n > 0)
+            else {
+                continue;
+            };
+            if let Some(q_step) = &node.step {
+                let status = self
+                    .statuses
+                    .get(q_step)
+                    .copied()
+                    .unwrap_or(SeamStatus::NotRun);
+                let q_state = self.step_spine_state(q_step, status, self.typed.get(q_step));
+                drawer_row.quarantine_step = Some((
+                    q_step.clone(),
+                    nid.clone(),
+                    node.label.clone(),
+                    rows_n,
+                    q_state,
+                ));
+                break;
             }
         }
-        rows.push(drawer_row);
+        ctx.rows.push(drawer_row);
 
         if !drawer_open {
             return;
@@ -1350,12 +1434,12 @@ impl ProtocolModel {
 
         for step_id in &drawer.steps {
             let mut step_row =
-                self.build_drawer_step_row(step_id, drawer, stage, depth + 1, timings);
+                self.build_drawer_step_row(step_id, drawer, stage, depth + 1, ctx.timings);
             if self.filter_matches.active {
                 let matched = self.step_matches_filter(step_id);
                 step_row.dimmed = !matched;
             }
-            rows.push(step_row);
+            ctx.rows.push(step_row);
         }
     }
 
@@ -1467,9 +1551,9 @@ impl ProtocolModel {
         stage: &ResolvedStage,
         depth: u8,
         merged_step: Option<&StepId>,
-        timings: &BTreeMap<String, Timing>,
+        ctx: &SpineEmitCtx<'_>,
     ) -> Option<SpineRow> {
-        let node = self
+        let node = ctx
             .folded
             .graph
             .nodes
@@ -1510,7 +1594,7 @@ impl ProtocolModel {
         };
 
         let in_drawer = merged_step.is_some_and(|s| {
-            self.folded
+            ctx.folded
                 .classification
                 .step_to_drawer_anchor
                 .contains_key(s)
@@ -1534,7 +1618,7 @@ impl ProtocolModel {
         }
 
         // Primary kind badge: prefer node's own kinds, then producing step's kinds.
-        let primary_kind = self
+        let primary_kind = ctx
             .folded
             .classification
             .node_kinds
@@ -1543,7 +1627,7 @@ impl ProtocolModel {
             .or_else(|| node.kinds.first())
             .or_else(|| {
                 merged_step
-                    .and_then(|s| self.folded.classification.step_kinds.get(s))
+                    .and_then(|s| ctx.folded.classification.step_kinds.get(s))
                     .and_then(|ks| ks.first())
             })
             .map(|k| k.label().to_string());
@@ -1562,7 +1646,7 @@ impl ProtocolModel {
                 step_state = SpineState::Ok;
             }
             row.state = Some(step_state);
-            row.timing = timings.get(step).cloned();
+            row.timing = ctx.timings.get(step).cloned();
             if let Some(marks) = self.marks.get(step) {
                 row.marks.extend(marks.iter().map(StepMark::words));
             }
@@ -1822,6 +1906,11 @@ impl ProtocolModel {
     /// Graph canvas.
     pub(super) fn spine_graph(&self) -> &AssetGraph {
         &self.folded.graph
+    }
+
+    /// The uncollapsed full asset graph of this Protocol.
+    pub(crate) fn full_graph(&self) -> &AssetGraph {
+        &self.graph_full
     }
 
     /// Replace the cached join quality warning marks shown on committed join

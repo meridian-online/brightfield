@@ -1516,10 +1516,6 @@ fn multi_table_csv_drop_stays_folded_in_model_view() {
         "arc run with 12 failed rows failed:\n{}\n{}",
         run_out.stdout, run_out.stderr
     );
-    let runs_dir = brightfield_shell::run::runs_dir(&proto_dir);
-    if let Ok(meta) = std::fs::metadata(&runs_dir) {
-        let _ = meta;
-    }
     let manifest = proto_dir.join("arcform.yaml");
     if let Ok(file) = std::fs::File::options().write(true).open(&manifest) {
         let _ =
@@ -1646,4 +1642,160 @@ fn multi_table_csv_drop_stays_folded_in_model_view() {
         graph_labels.iter().any(|l| l == "raw_orders"),
         "expanded drawer must stay synced into Graph width: {graph_labels:?}"
     );
+}
+
+/// Helper: two-CSV Protocol (`orders` with 12 quarantined rows, `customers`
+/// with 0 failed rows) opened in Model view with `arc run` completed.
+fn open_two_csv_with_failed_orders(tag: &str) -> Window {
+    let dir = scratch().join(tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch two-csv dir");
+    let mut orders = String::from("order_id,customer_id,amount\n");
+    for i in 1..=20 {
+        orders.push_str(&format!("{i},{},{}\n", (i % 4) + 1, i * 10));
+    }
+    std::fs::write(dir.join("orders.csv"), orders).expect("write orders.csv");
+    std::fs::write(
+        dir.join("customers.csv"),
+        "customer_id,name\n1,Alice\n2,Bob\n3,Carol\n4,Dan\n",
+    )
+    .expect("write customers.csv");
+
+    let mut win = Window::open(&dir, false);
+    assert!(win.app.model_pane().is_some(), "Model view is active");
+
+    let proto_dir = win.pane().protocol.dir.clone();
+    let failed_sql = std::fs::read_dir(proto_dir.join("models"))
+        .expect("models dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains("failed_orders"))
+        })
+        .expect("failed_orders sql file");
+    std::fs::write(
+        &failed_sql,
+        "CREATE OR REPLACE TABLE \"orders__failed\" AS \
+         SELECT 'orders.csv' AS \"__source_file\", NULL::VARCHAR AS \"__source_part\", \
+         (i + 1)::BIGINT AS \"__source_row\", 'amount' AS \"column\", 'bad_num' AS \"value\" \
+         FROM range(12) t(i);\n",
+    )
+    .expect("write 12 failed rows sql");
+    let run_out = brightfield_shell::run::arc_with_args(&runner(), &proto_dir, &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run with 12 failed rows failed:\n{}\n{}",
+        run_out.stdout, run_out.stderr
+    );
+    let manifest = proto_dir.join("arcform.yaml");
+    if let Ok(file) = std::fs::File::options().write(true).open(&manifest) {
+        let _ =
+            file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10));
+    }
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    win
+}
+
+fn cycle_spine_width(win: &mut Window) {
+    win.frame(vec![egui::Event::Key {
+        key: egui::Key::B,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            command: true,
+            shift: true,
+            ..Default::default()
+        },
+    }]);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+}
+
+#[test]
+fn thin_spine_quarantine_diamond_opens_orders_never_sibling_customers() {
+    use brightfield_shell::protocol::ThinMarkKind;
+    use brightfield_shell::spine::SpineWidth;
+
+    let mut win = open_two_csv_with_failed_orders("two-csv-thin-quarantine");
+    while win.app.spine_width() != SpineWidth::Thin {
+        cycle_spine_width(&mut win);
+    }
+
+    let q_mark = win
+        .app
+        .thin_marks()
+        .iter()
+        .find(|m| m.kind == ThinMarkKind::Quarantine)
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected Quarantine diamond in Thin width, got {:?}",
+                win.app.thin_marks()
+            )
+        });
+    assert!(
+        q_mark.shown.contains("orders__failed"),
+        "quarantine diamond must belong to orders__failed, got {q_mark:?}"
+    );
+
+    win.click(q_mark.rect.center());
+    let opened = win
+        .app
+        .model_grid_table()
+        .expect("clicking Thin quarantine diamond must open a table grid")
+        .to_string();
+    assert!(
+        opened.eq_ignore_ascii_case("orders") || opened.eq_ignore_ascii_case("orders__failed"),
+        "Thin quarantine click must open orders (or orders__failed), never sibling customers: got {opened:?}"
+    );
+    assert!(
+        !opened.eq_ignore_ascii_case("customers"),
+        "Thin quarantine click fell through to unrelated sibling table customers"
+    );
+}
+
+#[test]
+fn thin_spine_keeps_quarantine_diamond_when_drawer_is_open() {
+    use brightfield_shell::protocol::ThinMarkKind;
+    use brightfield_shell::spine::SpineWidth;
+
+    let mut win = open_two_csv_with_failed_orders("two-csv-open-drawer-thin");
+    let drawn_drawer = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 failed")
+        .cloned()
+        .expect("orders plumbing drawer with 12 failed badge drawn");
+    win.click(drawn_drawer.fold_rect.unwrap_or(drawn_drawer.rect).center());
+    assert!(
+        win.rows()
+            .iter()
+            .any(|r| r.role == SpineRole::DrawerStep && r.label == "load_orders"),
+        "orders drawer must be open in List width"
+    );
+
+    while win.app.spine_width() != SpineWidth::Thin {
+        cycle_spine_width(&mut win);
+    }
+
+    let q_marks: Vec<_> = win
+        .app
+        .thin_marks()
+        .iter()
+        .filter(|m| m.kind == ThinMarkKind::Quarantine)
+        .cloned()
+        .collect();
+    assert_eq!(
+        q_marks.len(),
+        1,
+        "Thin width must still draw the quarantine diamond when its drawer is open: {:?}",
+        win.app.thin_marks()
+    );
+    assert!(q_marks[0].clickable);
+    assert!(q_marks[0].shown.contains("orders__failed"));
 }

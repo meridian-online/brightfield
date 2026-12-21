@@ -624,3 +624,149 @@ fn every_spine_pick_key_is_answered() {
         "no built command binds a key in the spine's pick"
     );
 }
+
+#[test]
+fn candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick() {
+    // Build a Protocol with > 8 non-plumbing steps (1 Acquire + 8 Shape + 1
+    // Publish = 10 steps) so Acquire and Shape start collapsed at rest.
+    let mut win = OpWindow::on_copy_prepared(SAMPLE, |dir| {
+        let opened = data_file::open(&dir.join(SAMPLE).to_string_lossy()).expect("sample opens");
+        opened.protocol.save_to(dir).expect("Protocol saves");
+
+        for idx in 1..=8 {
+            let name = format!("shape_t{idx}");
+            let count = idx.to_string();
+            record(dir, &name, "limit-rows", &[("count", count.as_str())]);
+        }
+        record(dir, "final_pub", "limit-rows", &[("count", "5")]);
+
+        // Tag `final_pub` as Publish stage so Acquire and Shape are non-final
+        // bands and start collapsed at rest (> 8 non-plumbing steps).
+        let manifest_path = dir.join("arcform.yaml");
+        let yaml = std::fs::read_to_string(&manifest_path).expect("read manifest");
+        let tagged = yaml.replacen(
+            "- name: final_pub\n",
+            "- name: final_pub\n    stage: publish\n",
+            1,
+        );
+        assert_ne!(yaml, tagged, "final_pub step must exist in manifest");
+        std::fs::write(&manifest_path, tagged).expect("write tagged manifest");
+
+        let run_out = brightfield_shell::run::arc_with_args(&runner(), dir, &["run"]);
+        assert!(
+            run_out.succeeded,
+            "arc run failed:\n{}\n{}",
+            run_out.stdout, run_out.stderr
+        );
+    });
+
+    // At rest, Acquire and Shape are collapsed because total non-plumbing steps
+    // > 8 and Publish (`final_pub`) is the final band. Open `final_pub`'s grid
+    // directly from the open Publish band while Acquire and Shape stay collapsed.
+    win.show_grid_of("final_pub");
+    let resting_open_stages = win.app.protocol_model().fold_state.open_stages.clone();
+    assert!(
+        !win.rows()
+            .iter()
+            .any(|r| r.role == SpineRole::Asset && r.label == "shape_t3"),
+        "shape_t3 should sit inside collapsed Shape band at rest: {:?}",
+        win.spine_labels()
+    );
+    assert!(
+        !win.rows()
+            .iter()
+            .any(|r| r.role == SpineRole::Asset && r.label == ROOT),
+        "{ROOT} should sit inside collapsed Acquire band at rest: {:?}",
+        win.spine_labels()
+    );
+
+    win.focus_grid();
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 0 });
+    win.settle();
+    let ctx = win.ctx.clone();
+    let from = Start::Spine { role: "other" };
+    let mut started = false;
+    for _ in 0..600 {
+        if win
+            .app
+            .start_operation_spec(&ctx, &JOIN_LIKE, from, Some("house_age"))
+        {
+            win.settle();
+            wait_for_columns(&mut win);
+            started = true;
+            break;
+        }
+        let pending = win
+            .app
+            .operation_said()
+            .is_some_and(|said| said.starts_with("Reading arc's description"));
+        if !pending {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    assert!(started, "start_operation_spec failed: {:?}", win.said());
+
+    // During SpinePick, every candidate table (including those inside collapsed
+    // Acquire/Shape bands) has a drawn, clickable row, while resting fold_state
+    // remains untouched.
+    let candidates: Vec<String> = win
+        .app
+        .spine_pick()
+        .expect("spine pick active")
+        .candidates()
+        .iter()
+        .map(|c| c.table.clone())
+        .collect();
+    assert!(
+        candidates.iter().any(|c| c == "shape_t3"),
+        "expected shape_t3 among candidates: {candidates:?}"
+    );
+    assert!(
+        candidates.iter().any(|c| c == ROOT),
+        "expected {ROOT} among candidates: {candidates:?}"
+    );
+    for name in &candidates {
+        let row = table_row(&win, name);
+        assert!(
+            row.control,
+            "candidate {name} inside collapsed band must be clickable during SpinePick: {row:?}"
+        );
+    }
+    let in_front_row = table_row(&win, "final_pub");
+    assert!(!in_front_row.control && !in_front_row.muted);
+    assert_eq!(
+        win.app.protocol_model().fold_state.open_stages,
+        resting_open_stages,
+        "SpinePick must not mutate resting FoldState"
+    );
+
+    // Clicking a revealed candidate inside the collapsed Shape band puts the
+    // pick cursor on it, and Enter takes it and automatically restores the
+    // resting collapsed bands.
+    let target = table_row(&win, "shape_t3");
+    win.click(target.rect.center());
+    assert_eq!(
+        win.app
+            .spine_pick()
+            .and_then(|p| p.under_cursor().map(|c| c.table.clone())),
+        Some("shape_t3".to_string()),
+        "click on revealed candidate moves pick cursor onto shape_t3"
+    );
+    win.key(egui::Key::Enter);
+    assert!(win.app.spine_pick().is_none(), "pick closed after Enter");
+    assert_eq!(
+        win.app.protocol_model().fold_state.open_stages,
+        resting_open_stages,
+        "resting FoldState restored after SpinePick closes"
+    );
+    assert!(
+        !win.rows()
+            .iter()
+            .any(|r| r.role == SpineRole::Asset && r.label == "shape_t3"),
+        "shape_t3 returns inside collapsed Shape band once pick ends: {:?}",
+        win.spine_labels()
+    );
+}
