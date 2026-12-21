@@ -213,7 +213,7 @@ fn the_shelfs_x_edit_on_the_generated_map_is_written_into_its_text() {
 /// `Spec` (backdrop, dot layers, and projection) while leaving the header,
 /// data block, and tiles outside the hero plot byte-identical.
 #[test]
-fn the_shelfs_x_edit_put_back_gives_the_generated_text() {
+fn the_shelfs_x_edit_put_back_restores_the_generated_spec_and_leaves_other_tiles_verbatim() {
     let mut opened = open("back");
     let generated_spec = opened.spec.clone();
     let away = put_column(

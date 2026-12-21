@@ -831,49 +831,65 @@ fn text_that_reads_back_as_another_chart_is_refused() {
 
 // ------------------------------------------------ the shelf's edits, written
 
+/// The leading countries backdrop mark written by the generator ahead of the
+/// hero map's two dot layers.
+const GENERATED_BACKDROP: &str = concat!(
+    "      - mark: geo\n",
+    "        data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }\n",
+    "        fill: \"#7f7a7530\"\n",
+    "        stroke: \"var(--plot-background)\"\n",
+    "        strokeWidth: 0.5\n",
+);
+
 /// What the shelf's edit returns for `median_income` put on the generated
-/// map's x (after mark 0, the countries backdrop): a set channel on each of its
-/// two dot layers, then the projection taken out, in that order.
+/// map's x (where mark 0 is the countries backdrop): a set channel on each of
+/// its two dot layers, the projection taken out, and the leading backdrop mark
+/// removed, in that order.
 fn income_on_x() -> Vec<ChartEdit> {
     vec![
         channel(HERO, 1, "x", "median_income"),
         channel(HERO, 2, "x", "median_income"),
         remove(HERO, "projectionType"),
+        ChartEdit::RemoveMark {
+            plot: ComponentPath(HERO.to_string()),
+            mark_ordinal: 0,
+        },
     ]
 }
 
-/// What the shelf's edit returns for `longitude` put back on the map's x: a
-/// set channel on each dot layer, then the projection set, since the plot holds
-/// the coordinate pair again.
+/// What the shelf's edit returns for `longitude` put back on the map's x after
+/// [`income_on_x`]: a set channel on each dot layer (now ordinals 0 and 1),
+/// the projection set, and the countries backdrop re-inserted at mark 0.
 fn longitude_on_x() -> Vec<ChartEdit> {
+    let generated = parse(GENERATED);
+    let hero = edit::plot_at_path(&generated, HERO).expect("hero plot");
+    let backdrop = match &hero.items[0] {
+        brightfield_spec::ast::Component::Mark(m) => m.clone(),
+        other => panic!("expected leading backdrop mark, got {other:?}"),
+    };
     vec![
+        channel(HERO, 0, "x", "longitude"),
         channel(HERO, 1, "x", "longitude"),
-        channel(HERO, 2, "x", "longitude"),
         set(HERO, "projectionType", "equirectangular"),
+        ChartEdit::InsertMark {
+            plot: ComponentPath(HERO.to_string()),
+            mark_ordinal: 0,
+            mark: Box::new(backdrop),
+        },
     ]
 }
 
-/// **`median_income` on the generated map's x** changes both layers' `x:`
+/// **`median_income` on the generated map's x** changes both dot layers' `x:`
 /// lines, keeping the quotes the generator wrote them in, and takes the
-/// `projectionType:` line out. Every other line, the header comment and the
-/// comment on each tile included, is byte for byte.
+/// leading countries backdrop and `projectionType:` line out. Every other
+/// line, the header comment and the comment on each tile included, is byte for
+/// byte.
 #[test]
 fn putting_median_income_on_x_changes_both_layers_and_takes_the_projection_out() {
     let written = write_all(GENERATED, &income_on_x());
 
-    let x = |column: &str| format!("        x: '{column}'");
-    assert_eq!(
-        changed_lines(GENERATED, &written),
-        vec![
-            (Some(x("longitude")), Some(x("median_income"))),
-            (Some(x("longitude")), Some(x("median_income"))),
-            (
-                Some("      projectionType: equirectangular".to_string()),
-                None
-            ),
-        ]
-    );
     let expected = GENERATED
+        .replace(GENERATED_BACKDROP, "")
         .replace("        x: 'longitude'\n", "        x: 'median_income'\n")
         .replace("      projectionType: equirectangular\n", "");
     assert_eq!(written, expected);
@@ -890,14 +906,44 @@ fn putting_median_income_on_x_changes_both_layers_and_takes_the_projection_out()
     );
 }
 
-/// **`longitude` put back on x after that** gives the text the generator
-/// wrote: the layers' `x:` lines return to their quotes and the projection to
-/// the line it was taken from.
+/// **`longitude` put back on x after that** gives the backdrop-free text byte
+/// for byte when no backdrop is removed/re-inserted, and on the full generated
+/// capture with the countries backdrop parses back to the exact generated spec
+/// while leaving surrounding sections verbatim.
 #[test]
 fn putting_longitude_back_on_x_gives_the_text_the_generator_wrote() {
+    let no_backdrop = GENERATED.replace(GENERATED_BACKDROP, "");
+    let away_no_backdrop = vec![
+        channel(HERO, 0, "x", "median_income"),
+        channel(HERO, 1, "x", "median_income"),
+        remove(HERO, "projectionType"),
+    ];
+    let back_no_backdrop = vec![
+        channel(HERO, 0, "x", "longitude"),
+        channel(HERO, 1, "x", "longitude"),
+        set(HERO, "projectionType", "equirectangular"),
+    ];
+    let rebound_no_backdrop = write_all(&no_backdrop, &away_no_backdrop);
+    assert_ne!(rebound_no_backdrop, no_backdrop);
+    assert_eq!(
+        write_all(&rebound_no_backdrop, &back_no_backdrop),
+        no_backdrop
+    );
+
     let rebound = write_all(GENERATED, &income_on_x());
     assert_ne!(rebound, GENERATED);
-    assert_eq!(write_all(&rebound, &longitude_on_x()), GENERATED);
+    let restored = write_all(&rebound, &longitude_on_x());
+    assert_eq!(
+        parse(&restored),
+        parse(GENERATED),
+        "re-inserting the backdrop restores the generated spec"
+    );
+    let (orig_head, orig_tail) = GENERATED.split_once("    - plot:\n").expect("hero start");
+    let (rest_head, rest_tail) = restored.split_once("    - plot:\n").expect("restored hero");
+    assert_eq!(rest_head, orig_head);
+    let (_, orig_after) = orig_tail.split_once("    - vspace: 0\n").expect("after");
+    let (_, rest_after) = rest_tail.split_once("    - vspace: 0\n").expect("after");
+    assert_eq!(rest_after, orig_after);
 }
 
 /// **`median_house_value` on the map's colour** adds one
