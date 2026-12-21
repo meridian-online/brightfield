@@ -1214,8 +1214,9 @@ steps:
 
         // Contract lists `raw_customers` before `orders` in `assets`, while
         // `check_orders_vs_raw`'s SQL reads `orders` first. `check_sql_only`
-        // appears in no tabular asset's `consumed_by` (only `sql.statements[].reads`).
-        // `check_consumed_fallback` has no SQL statements and falls back to `consumed_by`.
+        // appears in no tabular asset's `consumed_by`, relying on
+        // `sql.statements[].reads`. `check_consumed_fallback` has no SQL
+        // statements and falls back to `consumed_by`.
         let contract_json = r#"{
           "contract_version": "b5/1",
           "run": { "run_id": "r1", "protocol": { "name": "check_parity" }, "outcome": "success" },
