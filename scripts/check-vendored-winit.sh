@@ -6,8 +6,8 @@
 #
 # Cargo.lock records no checksum for a path dependency, so once the crate is
 # vendored nothing in Cargo checks its bytes. This does, as
-# scripts/check-vendored-libduckdb-sys.sh does for that crate: it downloads the
-# published crate, checks its sha256, applies vendor/winit/BRIGHTFIELD.patch,
+# scripts/check-vendored-libduckdb-sys.sh does for that crate: it takes the
+# published crate (downloaded once, then kept in the target directory), checks its sha256, applies vendor/winit/BRIGHTFIELD.patch,
 # and requires every file to match byte for byte.
 set -euo pipefail
 

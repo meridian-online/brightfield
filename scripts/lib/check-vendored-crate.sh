@@ -19,10 +19,23 @@ fail() { echo "check-vendored-${CRATE}: $*" >&2; exit 1; }
 SCRATCH=$(mktemp -d)
 trap 'rm -rf "$SCRATCH"' EXIT
 
-curl -fsSL --retry 3 -o "${SCRATCH}/crate.tar.gz" "$URL" || fail "could not download ${URL}"
-got=$(shasum -a 256 "${SCRATCH}/crate.tar.gz" | awk '{print $1}')
-[ "$got" = "$CRATE_SHA256" ] || fail "${URL} has sha256 ${got}, not the published ${CRATE_SHA256}"
-tar -xzf "${SCRATCH}/crate.tar.gz" -C "$SCRATCH"
+sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
+
+# The published archive is kept in the target directory, so a warm run needs no
+# network. A kept copy is hashed on each use, and one that does not match is
+# downloaded again. A new copy is hashed before it is moved into place.
+CACHE="${CARGO_TARGET_DIR:-${HERE}/../target}/vendored-crates"
+ARCHIVE="${CACHE}/${CRATE}-${VERSION}.crate"
+if [ ! -f "$ARCHIVE" ] || [ "$(sha256_of "$ARCHIVE")" != "$CRATE_SHA256" ]; then
+  mkdir -p "$CACHE"
+  curl -fsSL --retry 3 -o "${SCRATCH}/download" "$URL" || fail "could not download ${URL}"
+  got=$(sha256_of "${SCRATCH}/download")
+  [ "$got" = "$CRATE_SHA256" ] || fail "${URL} has sha256 ${got}, not the published ${CRATE_SHA256}"
+  staged=$(mktemp "${ARCHIVE}.XXXXXX")
+  cp "${SCRATCH}/download" "$staged"
+  mv -f "$staged" "$ARCHIVE"
+fi
+tar -xzf "$ARCHIVE" -C "$SCRATCH"
 PUBLISHED="${SCRATCH}/${CRATE}-${VERSION}"
 # -V none: no backup file, from GNU patch and from macOS's alike. The crate
 # ships a Cargo.toml.orig of its own, which a backup would overwrite.

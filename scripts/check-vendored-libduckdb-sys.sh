@@ -5,8 +5,8 @@
 #   scripts/check-vendored-libduckdb-sys.sh
 #
 # Cargo.lock records no checksum for a path dependency, so once the crate is
-# vendored nothing in Cargo checks its bytes. This does: it downloads the
-# published crate, checks the archive against the sha256 crates.io's index
+# vendored nothing in Cargo checks its bytes. This does: it takes the
+# published crate (downloaded once, then kept in the target directory), checks the archive against the sha256 crates.io's index
 # records for it (the checksum Cargo.lock carried before the crate was
 # vendored), unpacks it, applies Brightfield's change
 # (vendor/libduckdb-sys/BRIGHTFIELD.patch) to the files it changes, and compares
