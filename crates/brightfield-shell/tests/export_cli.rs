@@ -1,5 +1,6 @@
 //! `export-png` and `export-data`: the shipped binary, run with no window,
-//! writes a panel's picture or the rows it draws from a Protocol that has run.
+//! writes the picture of a chart, dashboard or panel, or the rows it reads,
+//! from a Protocol that has run.
 //!
 //! The Protocols are real runs, as in `tests/protocol_panels.rs`: the CO2
 //! fixture copied into a directory of the test's own and run by `arc`.
@@ -459,6 +460,200 @@ fn data_of_a_panel() {
     assert_eq!(stdout(&out).trim(), csv.display().to_string());
     let text = std::fs::read_to_string(&csv).expect("the CSV");
     assert_eq!(text.lines().count(), 10, "a header and 9 rows:\n{text}");
+}
+
+/// Write `text` to `<folder>/<name>.yaml` in the Protocol at `dir`.
+fn write_yaml(dir: &Path, folder: &str, name: &str, text: &str) {
+    std::fs::create_dir_all(dir.join(folder)).expect("the folder");
+    std::fs::write(dir.join(folder).join(format!("{name}.yaml")), text).expect("the file");
+}
+
+#[test]
+fn data_of_a_chart_in_a_protocol_with_no_panels() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, "change");
+    std::fs::remove_dir_all(ran.dir.join("panels")).expect("no panels");
+
+    for name in [
+        "change",
+        "change.yaml",
+        "charts/change",
+        "charts/change.yaml",
+    ] {
+        let csv = ran.dir.join("exports").join("co2_per_capita_change.csv");
+        let _ = std::fs::remove_file(&csv);
+        let out = export(&["export-data", path_arg(&ran.dir), name]);
+        assert_eq!(code(&out), 0, "{name}: {}", stderr(&out));
+        assert_eq!(stdout(&out).trim(), csv.display().to_string(), "{name}");
+        let text = std::fs::read_to_string(&csv).expect("the CSV");
+        assert_eq!(text.lines().count(), 10, "a header and 9 rows:\n{text}");
+    }
+}
+
+#[test]
+fn data_of_a_dashboard_writes_each_table_its_charts_read() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, "change");
+    panel_as_chart(&ran.dir, LINE, "line");
+    write_yaml(
+        &ran.dir,
+        "dashboards",
+        "overview",
+        "title: Overview\nhconcat:\n  - chart: change\n  - chart: line\n",
+    );
+
+    let folder = ran.dir.join("rows");
+    let out = export(&[
+        "export-data",
+        path_arg(&ran.dir),
+        "overview",
+        "--out",
+        path_arg(&folder),
+    ]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+
+    // What each chart writes by itself is what the dashboard wrote for it.
+    let mut alone = Vec::new();
+    for chart in ["charts/change", "charts/line"] {
+        let out = export(&["export-data", path_arg(&ran.dir), chart]);
+        assert_eq!(code(&out), 0, "{chart}: {}", stderr(&out));
+        for path in stdout(&out).lines() {
+            let path = Path::new(path);
+            let name = path.file_name().expect("a file name");
+            assert_eq!(
+                std::fs::read(path).expect("the chart's rows"),
+                std::fs::read(folder.join(name)).expect("the dashboard's rows"),
+            );
+            alone.push(folder.join(name).display().to_string());
+        }
+    }
+    alone.sort();
+    alone.dedup();
+    assert_eq!(alone.len(), 2, "the two charts read different tables");
+    let mut written: Vec<String> = stdout(&out).lines().map(str::to_string).collect();
+    written.sort();
+    assert_eq!(written, alone);
+}
+
+#[test]
+fn data_of_a_chart_that_does_not_draw_still_exports() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, "change");
+    let file = ran.dir.join("charts/change.yaml");
+    let text = std::fs::read_to_string(&file).expect("the chart");
+    std::fs::write(&file, text.replace("mark: barX", "mark: waffleY")).expect("edits");
+
+    let png = export(&["export-png", path_arg(&ran.dir), "change"]);
+    assert_eq!(code(&png), 1);
+    let out = export(&["export-data", path_arg(&ran.dir), "change"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn data_of_a_chart_or_its_dashboard_refuses_a_missing_table_or_column() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, "change");
+    write_yaml(
+        &ran.dir,
+        "dashboards",
+        "overview",
+        "vconcat:\n  - chart: change\n",
+    );
+    let file = ran.dir.join("charts/change.yaml");
+    let text = std::fs::read_to_string(&file).expect("the chart");
+    for (from, to, says) in [
+        (
+            "x: change_pct",
+            "x: change_percent",
+            "reads the column change_percent",
+        ),
+        (
+            "from: co2_per_capita_change",
+            "from: no_such_table",
+            "reads the table no_such_table",
+        ),
+    ] {
+        std::fs::write(&file, text.replace(from, to)).expect("edits");
+        for name in ["charts/change", "dashboards/overview"] {
+            let out = export(&["export-data", path_arg(&ran.dir), name]);
+            assert_eq!(code(&out), 1, "{name}");
+            let err = stderr(&out);
+            assert!(err.contains("charts/change.yaml: "), "{name}: {err}");
+            assert!(err.contains(says), "{name}: {err}");
+            assert!(stdout(&out).is_empty());
+        }
+    }
+    assert!(!ran.dir.join("exports").exists(), "nothing was written");
+}
+
+#[test]
+fn data_of_a_dashboard_naming_a_chart_with_no_file_fails() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, "change");
+    write_yaml(
+        &ran.dir,
+        "dashboards",
+        "overview",
+        "vconcat:\n  - chart: change\n  - chart: gone\n",
+    );
+    let out = export(&["export-data", path_arg(&ran.dir), "overview"]);
+    assert_eq!(code(&out), 1);
+    let err = stderr(&out);
+    assert!(err.contains("names the chart gone"), "{err}");
+    assert!(!ran.dir.join("exports").exists(), "nothing was written");
+}
+
+#[test]
+fn data_of_a_dashboard_whose_own_data_a_chart_reads_exports() {
+    let ran = ran_fixture("co2-per-capita");
+    write_yaml(
+        &ran.dir,
+        "charts",
+        "shared",
+        "plot:\n  - mark: barX\n    data: { from: shared_rows }\n    x: change_pct\n    y: country\n",
+    );
+    write_yaml(
+        &ran.dir,
+        "dashboards",
+        "overview",
+        "data:\n  shared_rows: SELECT * FROM co2_per_capita_change\nvconcat:\n  - chart: shared\n",
+    );
+    let out = export(&["export-data", path_arg(&ran.dir), "overview"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let csv = ran.dir.join("exports").join("co2_per_capita_change.csv");
+    assert_eq!(stdout(&out).trim(), csv.display().to_string());
+}
+
+#[test]
+fn data_of_a_name_two_folders_hold_or_none_does_says_which_there_are() {
+    let ran = ran_fixture("co2-per-capita");
+    panel_as_chart(&ran.dir, CHANGE, CHANGE);
+    let out = export(&["export-data", path_arg(&ran.dir), CHANGE]);
+    assert_eq!(code(&out), 1);
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("charts/{CHANGE}.yaml"))
+            && err.contains(&format!("panels/{CHANGE}.yaml")),
+        "{err}"
+    );
+
+    let out = export(&["export-data", path_arg(&ran.dir), "no_such"]);
+    assert_eq!(code(&out), 1);
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("charts/{CHANGE}")) && err.contains(&format!("panels/{LINE}")),
+        "{err}"
+    );
+}
+
+#[test]
+fn data_of_a_chart_in_a_protocol_that_has_not_run_says_so() {
+    let fixture = copied_fixture("co2-per-capita");
+    panel_as_chart(&fixture.dir, CHANGE, "change");
+    let out = export(&["export-data", path_arg(&fixture.dir), "change"]);
+    assert_eq!(code(&out), 1);
+    assert!(stderr(&out).contains("has not run yet"), "{}", stderr(&out));
 }
 
 #[test]

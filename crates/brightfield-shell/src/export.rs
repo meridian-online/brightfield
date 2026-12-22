@@ -1,16 +1,18 @@
 //! The headless exports: `export-pdf`, `export-png` and `export-data` run the
 //! shipped binary with no window over a Protocol that has run, and write its
 //! bound report with charts, tables, guards, and provenance in place, what one
-//! panel draws, or what it reads.
+//! chart, dashboard or panel draws, or what it reads.
 //!
 //! `export-pdf` resolves the bound report with `arc::spec::resolve_report` and
 //! renders its referenced charts via [`crate::protocol_panels::load_report_charts`].
 //! `export-png` draws a chart, dashboard or panel: a panel from the Parquet
 //! snapshot [`crate::protocol_panels::load`] makes, a chart or dashboard
 //! through [`crate::protocol_panels::load_report_charts`], as `export-pdf` does.
-//! `export-data` and [`export_table`] attach the Protocol's database read-only,
-//! copy the requested table out, and detach before returning so the handle is
-//! released after each export.
+//! `export-data` finds its file by the same names, and writes each table it
+//! reads from the database, a dashboard's including those of the charts it
+//! names, through [`export_table_in`]. That and [`export_table`] attach the
+//! Protocol's database read-only, copy the requested table out, and detach
+//! before returning so the handle is released after each export.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Cursor;
@@ -33,7 +35,7 @@ use sha2::{Digest, Sha256};
 use crate::capture::{headless_device, render_export, DEFAULT_SCALE};
 use crate::design::Mode;
 use crate::protocol_panels::{
-    load_in, load_report_charts, panel_paths, parquet_name, protocol_tables, sql_string,
+    chart_tables, load_in, load_report_charts, parquet_name, protocol_tables, sql_string,
     yaml_paths, OpenProblem, PanelProblem, ProtocolPanels, ReloadCancel, ReportChartSource,
     PANELS_DIR,
 };
@@ -71,7 +73,7 @@ pub enum Export {
     Data {
         /// The Protocol folder, or its `arcform.yaml`.
         dir: PathBuf,
-        /// The panel, as `x`, `x.yaml` or `panels/x.yaml`.
+        /// The chart, dashboard or panel, named as for `export-png`.
         panel: String,
         /// The file format.
         format: DataFormat,
@@ -230,10 +232,11 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
 ///
 /// # Errors
 ///
-/// The lines to print: the Protocol did not open, the panel is unknown or did
-/// not draw (for `export-data`, only an unreadable panel or a missing table or
-/// column stops the export) (`<panel file>: <message>`, one per problem), there
-/// is no GPU, or a file could not be written.
+/// The lines to print, one per problem as `<file>: <message>`: the Protocol did
+/// not open, the name is unknown or names two files, the file did not draw (for
+/// `export-data`, only an unreadable file, a missing table or column, or a
+/// chart or dashboard file arc's check refuses stops the export), there is no
+/// GPU, or a file could not be written.
 pub fn run_export(export: &Export) -> Result<Vec<PathBuf>, Vec<String>> {
     match export {
         Export::Pdf {
@@ -277,39 +280,7 @@ pub fn run_cli(export: &Export) -> i32 {
     }
 }
 
-/// The panel file `panel` names in the Protocol at `dir`, as `panels/x.yaml`.
-/// `panel` is `x`, `x.yaml` or `panels/x.yaml`.
-///
-/// # Errors
-///
-/// No such panel; the message names the panels that exist.
-pub fn resolve_panel(dir: &Path, panel: &str) -> Result<PathBuf, String> {
-    let dir = protocol_dir(dir);
-    let existing: Vec<String> = panel_paths(&dir)
-        .iter()
-        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .collect();
-    let wanted = panel.strip_prefix("panels/").unwrap_or(panel);
-    let wanted = wanted.strip_suffix(".yaml").unwrap_or(wanted);
-    let file = format!("{wanted}.yaml");
-    if existing.contains(&file) {
-        return Ok(Path::new("panels").join(file));
-    }
-    let names: Vec<&str> = existing
-        .iter()
-        .map(|f| f.strip_suffix(".yaml").unwrap_or(f))
-        .collect();
-    Err(if names.is_empty() {
-        format!("no panel named {panel}: {} has no panels", dir.display())
-    } else {
-        format!(
-            "no panel named {panel}; the panels are {}",
-            names.join(", ")
-        )
-    })
-}
-
-/// The folders `export-png` draws from.
+/// The folders `export-png` and `export-data` read a named file from.
 const PICTURE_DIRS: [&str; 3] = [CHARTS_DIR, DASHBOARDS_DIR, PANELS_DIR];
 
 /// The chart, dashboard or panel file `name` names in the Protocol at `dir`,
@@ -383,35 +354,26 @@ fn protocol_dir(dir: &Path) -> PathBuf {
 }
 
 /// Open the Protocol, its panels composed in `mode`, and find the tile for
-/// `panel`, whether or not it drew.
-fn find_tile(
-    dir: &Path,
-    panel: &str,
-    mode: Mode,
-) -> Result<(ProtocolPanels, usize, PathBuf), Vec<String>> {
+/// the panel at `file` (`panels/x.yaml`), whether or not it drew.
+fn find_tile(dir: &Path, file: &Path, mode: Mode) -> Result<(ProtocolPanels, usize), Vec<String>> {
     let panels = load_in(dir, Rect::zero(), mode, &ReloadCancel::default())
         .map_err(|p| vec![p.message()])?;
-    let file = resolve_panel(dir, panel).map_err(|m| vec![m])?;
     let index = panels
         .tiles
         .iter()
         .position(|t| t.file == file)
-        .ok_or_else(|| vec![format!("no panel named {panel}")])?;
-    Ok((panels, index, file))
+        .ok_or_else(|| vec![format!("no panel named {}", file.display())])?;
+    Ok((panels, index))
 }
 
 /// Open the Protocol, its panels composed in `mode`, and find the tile for
-/// `panel`; its problems are the export's lines when it did not draw.
-fn open_tile(
-    dir: &Path,
-    panel: &str,
-    mode: Mode,
-) -> Result<(ProtocolPanels, usize, PathBuf), Vec<String>> {
-    let (panels, index, file) = find_tile(dir, panel, mode)?;
+/// the panel at `file`; its problems are the export's lines when it did not draw.
+fn open_tile(dir: &Path, file: &Path, mode: Mode) -> Result<(ProtocolPanels, usize), Vec<String>> {
+    let (panels, index) = find_tile(dir, file, mode)?;
     if let Err(problems) = &panels.tiles[index].outcome {
-        return Err(lines(&file, problems));
+        return Err(lines(file, problems));
     }
-    Ok((panels, index, file))
+    Ok((panels, index))
 }
 
 /// Whether `problem` stops `export-data`: an unreadable panel, or a table or
@@ -486,6 +448,29 @@ fn make_parent(path: &Path) -> Result<(), Vec<String>> {
     }
 }
 
+/// The Protocol's database, which its first run makes.
+fn ran_db(dir: &Path) -> Result<PathBuf, Vec<String>> {
+    let db = arc::spec::protocol_db_path(dir).map_err(|e| vec![e.to_string()])?;
+    if db.is_file() {
+        Ok(db)
+    } else {
+        Err(vec![OpenProblem::NotRun {
+            dir: dir.to_path_buf(),
+        }
+        .message()])
+    }
+}
+
+/// `file`'s parts joined with `/`, since `validate_report_chart_rel` refuses a
+/// backslash in a chart path.
+fn slashed(file: &Path) -> String {
+    let parts: Vec<String> = file
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.join("/")
+}
+
 /// Compose the chart or dashboard at `file` (`charts/x.yaml` or
 /// `dashboards/x.yaml`) in `mode` from the Protocol's database, as `export-pdf` composes
 /// the charts a report names: arc's check of that one file first, then the
@@ -495,21 +480,10 @@ fn compose_chart(
     file: &Path,
     mode: Mode,
 ) -> Result<crate::pipeline::Composed, Vec<String>> {
-    let db = arc::spec::protocol_db_path(dir).map_err(|e| vec![e.to_string()])?;
-    if !db.is_file() {
-        return Err(vec![OpenProblem::NotRun {
-            dir: dir.to_path_buf(),
-        }
-        .message()]);
-    }
-    // `validate_report_chart_rel` refuses a backslash in a chart path, so the parts are joined with `/`.
-    let rel: Vec<String> = file
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
+    let db = ran_db(dir)?;
     let mut tiles = load_report_charts(
         dir,
-        &[rel.join("/")],
+        &[slashed(file)],
         ReportChartSource::Database(&db),
         Rect::zero(),
         mode,
@@ -531,7 +505,7 @@ fn export_png(
     }
     let file = resolve_picture(&dir, panel).map_err(|m| vec![m])?;
     let composed = if file.starts_with(PANELS_DIR) {
-        let (mut panels, index, _) = open_tile(&dir, &panel_stem(&file), mode)?;
+        let (mut panels, index) = open_tile(&dir, &file, mode)?;
         let Ok(composed) = panels.tiles.remove(index).outcome else {
             unreachable!("open_tile answers a tile that drew");
         };
@@ -730,6 +704,24 @@ fn resolve_attached_table(
         .ok_or_else(|| format!("table {} was not found in {}", quote(table), db.display()))
 }
 
+/// The tables the panel at `file` reads from the database, unless a problem
+/// [`blocks_data_export`] names stops the export.
+fn panel_tables(dir: &Path, file: &Path) -> Result<Vec<String>, Vec<String>> {
+    let (panels, index) = find_tile(dir, file, Mode::Light)?;
+    let tile = &panels.tiles[index];
+    if let Err(problems) = &tile.outcome {
+        let blocking: Vec<PanelProblem> = problems
+            .iter()
+            .filter(|p| blocks_data_export(p))
+            .cloned()
+            .collect();
+        if !blocking.is_empty() {
+            return Err(lines(file, &blocking));
+        }
+    }
+    Ok(protocol_tables(&tile.source))
+}
+
 fn export_data(
     dir: &Path,
     panel: &str,
@@ -737,25 +729,24 @@ fn export_data(
     out: Option<&Path>,
 ) -> Result<Vec<PathBuf>, Vec<String>> {
     let dir = protocol_dir(dir);
-    let (panels, index, file) = find_tile(&dir, panel, Mode::Light)?;
-    if let Err(problems) = &panels.tiles[index].outcome {
-        let blocking: Vec<String> = problems
-            .iter()
-            .filter(|p| blocks_data_export(p))
-            .map(|p| format!("{}: {}", file.display(), p.message()))
-            .collect();
-        if !blocking.is_empty() {
-            return Err(blocking);
-        }
+    if !dir.join(MANIFEST_FILENAME).is_file() {
+        return Err(vec![OpenProblem::NotAProtocol(dir).message()]);
     }
+    let file = resolve_picture(&dir, panel).map_err(|m| vec![m])?;
+    let db = ran_db(&dir)?;
+    let read = if file.starts_with(PANELS_DIR) {
+        panel_tables(&dir, &file)?
+    } else {
+        chart_tables(&dir, &db, &slashed(&file))?
+    };
     let mut seen = BTreeSet::new();
-    let tables: Vec<String> = protocol_tables(&panels.tiles[index].source)
+    let tables: Vec<String> = read
         .into_iter()
         .filter(|t| seen.insert(t.to_lowercase()))
         .collect();
     if tables.is_empty() {
         return Err(vec![format!(
-            "{}: the panel reads no table from the database, so there are no rows to export",
+            "{}: the file reads no table from the database, so there are no rows to export",
             file.display()
         )]);
     }
@@ -765,7 +756,7 @@ fn export_data(
     };
     if tables.len() > 1 && out.is_some_and(|o| o.exists() && !o.is_dir()) {
         return Err(vec![format!(
-            "{}: the panel reads {} tables ({}); --out must be a directory",
+            "{}: the file reads {} tables ({}); --out must be a directory",
             file.display(),
             tables.len(),
             tables.join(", ")
@@ -783,7 +774,7 @@ fn export_data(
         } else {
             folder.clone()
         };
-        export_table_in(&panels.dir, &panels.db, table, format, &path)
+        export_table_in(&dir, &db, table, format, &path)
             .map_err(|e| vec![format!("{}: {e}", file.display())])?;
         written.push(path);
     }
