@@ -121,6 +121,7 @@ fn full_context() -> OperationContext {
             step_offer: None,
             where_held: None,
         }),
+        no_table: None,
         tables: vec![
             ("housing".to_string(), Some(vec!["house_age".to_string()])),
             ("by_age".to_string(), Some(vec!["house_age".to_string()])),

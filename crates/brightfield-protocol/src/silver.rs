@@ -91,7 +91,9 @@ fn literal(s: &str) -> String {
 ///
 /// This is FineType's own five-branch projection with the cast wrapped in `TRY`: no label, a
 /// label the contracts do not define, or a VARCHAR label passes the column through; a label with a
-/// transform takes it with `{col}` replaced; any other is a `TRY_CAST` to its type.
+/// transform takes it with `{col}` replaced; any other is a `TRY_CAST` to its type. A transform
+/// that is `{col}` alone passes the column through too: it marks a column DuckDB already holds in
+/// the label's type (a list, a struct, a geometry), which reading as text would lose.
 #[must_use]
 pub fn cast_expr(
     column: &str,
@@ -124,10 +126,11 @@ pub fn as_text(column: &str) -> String {
 fn cast_of(col: &str, finetype: Option<&str>, transforms: &FinetypeTransforms) -> Option<String> {
     let label = finetype?;
     let ty = transforms.duckdb_type(label)?;
-    if ty == "VARCHAR" {
+    let transform = transforms.transform(label);
+    if ty == "VARCHAR" || transform.is_some_and(|t| t.trim() == "{col}") {
         return None;
     }
-    Some(match transforms.transform(label) {
+    Some(match transform {
         Some(transform) => format!("TRY({})", transform.replace("{col}", col)),
         None => format!("TRY_CAST({col} AS {ty})"),
     })

@@ -250,6 +250,7 @@ impl MeridianApp {
                 TypedSaid::Filter {
                     table: self.protocol.doc.model.source()?.name.clone(),
                     rows: answer.filter_rows,
+                    refused: answer.filter_refused.clone(),
                 }
             }
             _ => {
@@ -758,7 +759,10 @@ impl MeridianApp {
         self.charts.doc.grid_cursor_reveal = true;
         // The grid takes the keys, so the cursor moves and the band answers.
         self.ws_mut().set_focus(PaneKey::new(DATA));
-        self.count_typed_rows(ctx);
+        self.count_typed_rows(ctx, None);
+        // Counted just now, so the next frame does not take the step as one
+        // come back to.
+        self.typed_front = Some(name.to_owned());
         ctx.request_repaint();
     }
 
@@ -798,9 +802,27 @@ impl MeridianApp {
         }
     }
 
-    /// Start a count of the rows of each kept statement not yet counted and
-    /// not being counted through the chain it now reads.
-    fn count_typed_rows(&mut self, ctx: &egui::Context) {
+    /// **Count a kept step's rows again when its grid comes back to the
+    /// front** and it still has no count: the last one was refused, which a
+    /// file since put back or an extension since installed may have mended.
+    /// Once each time it comes to the front, so a count that is refused again
+    /// is not read on every frame.
+    pub(super) fn recount_typed_step_in_front(&mut self, ctx: &egui::Context) {
+        let front = self.typed_step_in_front();
+        if front.map(|step| step.name.as_str()) == self.typed_front.as_deref() {
+            return;
+        }
+        let front = front.map(|step| step.name.clone());
+        if let Some(name) = &front {
+            self.count_typed_rows(ctx, Some(name));
+        }
+        self.typed_front = front;
+    }
+
+    /// Start a count of the rows of each kept statement, or of `only` when it
+    /// names one, not yet counted and not being counted through the chain it
+    /// now reads.
+    fn count_typed_rows(&mut self, ctx: &egui::Context, only: Option<&str>) {
         let model = &self.protocol.doc.model;
         let (Some(generated), Some(source)) = (model.generated(), model.source()) else {
             return;
@@ -813,6 +835,7 @@ impl MeridianApp {
             .doc
             .typed_steps()
             .iter()
+            .filter(|s| only.is_none_or(|name| s.name == name))
             .filter(|s| s.rows.is_none() && s.check.is_none() && s.operator.is_none())
         {
             let Some(chain) = crate::generated::preview_chain(generated, &step.name) else {
