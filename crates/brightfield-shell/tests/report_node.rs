@@ -221,7 +221,7 @@ All regions stayed positive this week.
             .expect("offline protocol loads");
         let report_id = report_node_id("custom_report_proto", "brief");
         assert!(
-            offline.graph_collapsed.nodes.contains_key(&report_id),
+            offline.graph_full.nodes.contains_key(&report_id),
             "offline loader also attaches Report node"
         );
         (app, ctx)

@@ -602,6 +602,8 @@ fn kind_gloss(kind: AssetKind) -> &'static str {
         AssetKind::Internal => "internal · a statement intermediate inside one model",
         AssetKind::Dataset => "dataset · the published output artefact (the sink)",
         AssetKind::Family => "family · a collapsed group of parameterised steps",
+        AssetKind::StageTile => "stage · a collapsed analytical stage",
+        AssetKind::GroupTile => "group · a collapsed step group inside a stage",
         AssetKind::Opaque => "opaque · a degraded or unreadable step",
         AssetKind::Dashboard => "dashboard · a composed page with a mosaic spec of its own",
         AssetKind::Chart => "chart · one plot with a mosaic spec of its own",
@@ -790,6 +792,7 @@ mod tests {
                 None => continue,
             };
             let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+            model.expand_all_folds();
             for (step, reason) in &reasons {
                 let reason = reason
                     .as_deref()
@@ -797,7 +800,7 @@ mod tests {
                     .filter(|d| !d.is_empty())
                     .unwrap_or_else(|| panic!("{}: step {step} gives no reason", start.id));
                 let node = model
-                    .graph_collapsed
+                    .displayed_graph()
                     .nodes
                     .values()
                     .find(|node| node.step.as_deref() == Some(step.as_str()))

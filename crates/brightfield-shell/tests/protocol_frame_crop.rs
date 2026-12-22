@@ -67,12 +67,12 @@ fn run(theme: &str, crop: &str, out: &Path) -> std::process::ExitStatus {
 #[test]
 fn crop_writes_a_png_of_exactly_the_named_rectangle() {
     let out = scratch("protocol_frame_crop_size.png");
-    let status = run("light", "1285x815+0+0", &out);
+    let status = run("light", "1000x815+0+0", &out);
     assert!(status.success(), "brightfield-shot --crop exited {status}");
     let img = image::open(&out).unwrap_or_else(|e| panic!("open {}: {e}", out.display()));
     assert_eq!(
         (img.width(), img.height()),
-        (1285, 815),
+        (1000, 815),
         "the crop's own dimensions, not the full window's, must be what --out holds"
     );
 }
@@ -89,7 +89,7 @@ fn crop_writes_a_png_of_exactly_the_named_rectangle() {
 #[test]
 fn crop_output_stays_small() {
     let out = scratch("protocol_frame_crop_filesize.png");
-    assert!(run("light", "1285x815+0+0", &out).success());
+    assert!(run("light", "1000x815+0+0", &out).success());
     let size = std::fs::metadata(&out).unwrap().len();
     assert!(
         size < 100 * 1024,
@@ -101,8 +101,8 @@ fn crop_output_stays_small() {
 fn light_and_dark_crops_are_not_byte_identical() {
     let light = scratch("protocol_frame_crop_light.png");
     let dark = scratch("protocol_frame_crop_dark.png");
-    assert!(run("light", "1285x815+0+0", &light).success());
-    assert!(run("dark", "1285x815+0+0", &dark).success());
+    assert!(run("light", "1000x815+0+0", &light).success());
+    assert!(run("dark", "1000x815+0+0", &dark).success());
     let a = std::fs::read(&light).unwrap();
     let b = std::fs::read(&dark).unwrap();
     assert_ne!(
@@ -115,8 +115,8 @@ fn light_and_dark_crops_are_not_byte_identical() {
 fn running_the_command_twice_on_one_commit_is_byte_identical() {
     let first = scratch("protocol_frame_crop_repeat_1.png");
     let second = scratch("protocol_frame_crop_repeat_2.png");
-    assert!(run("light", "1285x815+0+0", &first).success());
-    assert!(run("light", "1285x815+0+0", &second).success());
+    assert!(run("light", "1000x815+0+0", &first).success());
+    assert!(run("light", "1000x815+0+0", &second).success());
     let a = std::fs::read(&first).unwrap();
     let b = std::fs::read(&second).unwrap();
     assert_eq!(

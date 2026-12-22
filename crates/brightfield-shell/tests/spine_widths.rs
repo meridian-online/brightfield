@@ -250,25 +250,58 @@ fn the_spine_cycles_thin_list_graph_by_one_key() {
 
 #[test]
 fn thin_shows_one_mark_per_step_with_the_focused_one_marked() {
+    use std::collections::BTreeSet;
+
     let mut win = Live::over(crosswalk_boot());
-    let expected_steps: Vec<String> = win
+    let resting_fold = win.app.protocol_model().fold_state.clone();
+    let full_seams: BTreeSet<String> = win
+        .app
+        .protocol_model()
+        .full_graph()
+        .seams
+        .keys()
+        .cloned()
+        .collect();
+    let folded_visible_steps: BTreeSet<String> = win
         .app
         .protocol_model()
         .spine_with_joins()
         .rows
         .iter()
-        .filter(|r| matches!(r.role, SpineRole::Step | SpineRole::Model))
-        .map(|r| r.label.clone())
+        .filter(|r| r.is_thin_step())
+        .map(|r| r.step.as_deref().unwrap_or(r.label.as_str()).to_string())
         .collect();
     assert!(
-        expected_steps.len() >= 2,
-        "fixture needs at least two steps to test focus movement, got {expected_steps:?}"
+        folded_visible_steps.len() < full_seams.len(),
+        "fixture must fold upstream stages/drawers at rest so Thin proves fold-independence \
+         (folded={:?}, full={:?})",
+        folded_visible_steps.len(),
+        full_seams.len()
+    );
+    let expected_steps: Vec<String> = win
+        .app
+        .protocol_model()
+        .spine_for_thin()
+        .rows
+        .iter()
+        .filter(|r| r.is_thin_step() || r.has_thin_quarantine())
+        .map(|r| r.step.as_deref().unwrap_or(r.label.as_str()).to_string())
+        .collect();
+    let expected_set: BTreeSet<String> = expected_steps.iter().cloned().collect();
+    assert_eq!(
+        expected_set, full_seams,
+        "Thin spine must include every seam from full_graph() even inside folded stages and drawers"
     );
 
     // List -> Graph -> Thin.
     win.press_cmd_shift_b();
     win.press_cmd_shift_b();
     assert_eq!(win.app.spine_width(), SpineWidth::Thin);
+    assert_eq!(
+        win.app.protocol_model().fold_state,
+        resting_fold,
+        "switching to Thin width must not mutate resting FoldState"
+    );
     assert!(
         win.app.places_drawn().is_empty(),
         "Thin width must show no open places"
@@ -282,7 +315,7 @@ fn thin_shows_one_mark_per_step_with_the_focused_one_marked() {
     let drawn_steps: Vec<String> = marks.iter().map(|m| m.step.clone()).collect();
     assert_eq!(
         drawn_steps, expected_steps,
-        "Thin width must show one mark per step in spine order"
+        "Thin width must show one mark per step across the full graph in spine order"
     );
     let focused_before: Vec<_> = marks.iter().filter(|m| m.focused).collect();
     assert_eq!(
@@ -291,11 +324,13 @@ fn thin_shows_one_mark_per_step_with_the_focused_one_marked() {
         "Thin width must mark the one focused step, got {focused_before:?}"
     );
 
-    // Clicking another step's mark focuses that step and moves the focused mark.
+    // Clicking a step mark inside a folded stage (absent from the resting
+    // folded List spine) focuses that step and moves the focused mark.
     let other = marks
         .iter()
-        .find(|m| !m.focused)
-        .expect("at least one unfocused step mark")
+        .find(|m| !m.focused && !folded_visible_steps.contains(&m.step))
+        .or_else(|| marks.iter().find(|m| !m.focused))
+        .expect("at least one unfocused step mark inside a folded stage")
         .clone();
     win.click(other.rect.center());
     let after: Vec<_> = win.app.thin_marks().to_vec();
@@ -539,8 +574,8 @@ fn clicking_a_table_row_in_list_opens_grid_and_marks_asset_row_on_canvas() {
     win.expand_spine();
     let rows = win.app.spine_rows().to_vec();
     assert!(
-        !rows.iter().any(|r| r.role == SpineRole::View),
-        "List spine must not emit redundant SpineRole::View sub-rows: {:?}",
+        !rows.iter().any(|r| r.label == "grid"),
+        "List spine must not emit redundant grid sub-rows: {:?}",
         rows.iter().map(|r| (r.role, &r.label)).collect::<Vec<_>>()
     );
     let bands = rows
@@ -633,32 +668,32 @@ fn clicking_thin_step_dot_opens_output_grid_or_step_for_check() {
 
 #[test]
 fn clicking_step_row_in_list_picks_all_its_rows_and_dd_drafts_removal() {
-    use crate::support::scenes;
     use brightfield_keys::Availability;
     use brightfield_shell::protocol::OUTLINE;
 
-    let mut win = scenes::two_tables("list-step-dd", &[]);
+    let mut win = two_tables_with_check_and_measure("list-step-dd");
     win.expand_spine();
-    let bands_step = win
+    // Standalone step row (`price_check`) is clickable directly and selects Pick::Step.
+    let check_step = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.role == SpineRole::Step && r.label == "price_check")
         .cloned()
-        .expect("bands step row");
-    assert!(bands_step.control, "step row must be clickable");
-    win.click(bands_step.rect.center());
+        .expect("price_check step row");
+    assert!(check_step.control, "step row must be clickable");
+    win.click(check_step.rect.center());
     win.settle();
 
     assert_eq!(
         win.app.protocol_model().picked_step().map(String::as_str),
-        Some("bands")
+        Some("price_check")
     );
     assert!(win.app.protocol_model().selected().is_none());
     let spine = win.app.protocol_model().spine();
     let matching: Vec<_> = spine
         .iter()
-        .filter(|r| r.role == SpineRole::Step && r.label == "bands")
+        .filter(|r| r.role == SpineRole::Step && r.label == "price_check")
         .collect();
     assert!(!matching.is_empty());
     assert!(
@@ -677,15 +712,16 @@ fn clicking_step_row_in_list_picks_all_its_rows_and_dd_drafts_removal() {
     win.press("d");
     win.settle();
     assert!(
-        win.app.protocol_model().is_removing("bands"),
+        win.app.protocol_model().is_removing("price_check"),
         "d d under Pick::Step with Spine focused must draft step removal"
     );
 }
 
 #[test]
-fn s_key_on_graph_picks_step_drills_part_and_syncs_steps_sheet() {
+fn s_key_on_graph_picks_step_and_syncs_steps_sheet() {
     let mut win = Live::over(crosswalk_boot());
-    let total_nodes = win.app.protocol_model().displayed_graph().nodes.len();
+    win.app.protocol_model_mut().expand_all_folds();
+    win.settle();
     let press_key = |win: &mut Live, key: egui::Key, shift: bool| {
         win.frame(vec![egui::Event::Key {
             key,
@@ -790,21 +826,15 @@ fn s_key_on_graph_picks_step_drills_part_and_syncs_steps_sheet() {
     );
     assert!(win.app.protocol_model().selected().is_none());
 
-    // Enter drills scope_graph to the step's part; Esc pops back keeping Pick::Step.
-    press_key(&mut win, egui::Key::Enter, false);
-    assert!(win.app.protocol_model().is_drilled());
-    assert!(
-        win.app.protocol_model().displayed_graph().nodes.len() < total_nodes,
-        "Enter on Pick::Step must narrow scope_graph to the step's part"
-    );
-    press_key(&mut win, egui::Key::Escape, false);
-    assert!(!win.app.protocol_model().is_drilled());
+    // `y` is a no-op under Pick::Step.
+    press_key(&mut win, egui::Key::Y, false);
     assert_eq!(
-        win.app.protocol_model().picked_step().map(String::as_str),
-        Some(produced.1.as_str())
+        win.app.protocol_model().yank_flash(),
+        None,
+        "y must be a no-op under Pick::Step"
     );
 
-    // S opens StepsSheet on picked_step; j/k keeps picked_step synced.
+    // S opens StepsSheet on picked_step; j/k keeps picked_step synced; Esc closes sheet.
     press_key(&mut win, egui::Key::S, true);
     assert!(win.app.protocol_model().show_sheet());
     assert_eq!(
@@ -838,103 +868,15 @@ fn s_key_on_graph_picks_step_drills_part_and_syncs_steps_sheet() {
                 .map(|r| r.name.as_str())
         );
     }
-}
-
-#[test]
-fn nested_step_drill_then_asset_drill_and_esc_leaves_no_stranded_breadcrumb() {
-    let mut win = Live::over(crosswalk_boot());
-    let press_key = |win: &mut Live, key: egui::Key| {
-        win.frame(vec![egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
-        win.settle();
-    };
-    let nav_rect = win
-        .app
-        .region_rect(arrangement::NAVIGATOR_RAIL)
-        .expect("navigator rail");
-    let produced = win
-        .app
-        .protocol_model()
-        .displayed_graph()
-        .nodes
-        .values()
-        .find(|n| {
-            n.kind != brightfield_protocol::graph::AssetKind::Source
-                && n.step.is_some()
-                && win.app.spine_rows().iter().any(|r| {
-                    r.role == SpineRole::Asset
-                        && r.label == n.label
-                        && nav_rect.contains(r.rect.center())
-                })
-        })
-        .map(|n| (n.label.clone(), n.step.clone().unwrap()))
-        .expect("crosswalk has a visible produced node");
-    let prod_row = win
-        .app
-        .spine_rows()
-        .iter()
-        .find(|r| r.role == SpineRole::Asset && r.label == produced.0)
-        .cloned()
-        .expect("produced asset row");
-    win.click(prod_row.rect.center());
-    win.settle();
-
-    // Pick step with `s`, confirm `y` is a no-op under Pick::Step.
-    press_key(&mut win, egui::Key::S);
-    assert_eq!(
-        win.app.protocol_model().picked_step().map(String::as_str),
-        Some(produced.1.as_str())
-    );
-    press_key(&mut win, egui::Key::Y);
-    assert_eq!(
-        win.app.protocol_model().yank_flash(),
-        None,
-        "y must be a no-op under Pick::Step"
-    );
-
-    // Enter drills into the step's part, `l` returns to Pick::Asset, Enter
-    // replaces the step drill with an asset lineage drill, and Esc pops that
-    // breadcrumb cleanly with nothing stranded.
-    press_key(&mut win, egui::Key::Enter);
-    assert!(win.app.protocol_model().is_drilled());
-    assert!(win.app.protocol_model().breadcrumb().is_empty());
-
-    press_key(&mut win, egui::Key::L);
+    press_key(&mut win, egui::Key::Escape, false);
+    assert!(!win.app.protocol_model().show_sheet());
+    // Moving with `l` leaves Pick::Step for a neighbouring Pick::Asset.
+    press_key(&mut win, egui::Key::L, false);
     assert!(
         win.app.protocol_model().picked_step().is_none(),
         "l must leave Pick::Step for Pick::Asset"
     );
-    let drilled_node = win
-        .app
-        .protocol_model()
-        .selected()
-        .cloned()
-        .expect("l selected a neighbour asset");
-
-    press_key(&mut win, egui::Key::Enter);
-    assert!(win.app.protocol_model().is_drilled());
-    assert_eq!(win.app.protocol_model().breadcrumb().len(), 1);
-    assert_eq!(
-        win.app.protocol_model().selected(),
-        Some(&drilled_node),
-        "nested Enter drilled into the selected asset"
-    );
-
-    press_key(&mut win, egui::Key::Escape);
-    assert!(
-        !win.app.protocol_model().is_drilled(),
-        "Esc must exit the nested asset drill back to the full graph"
-    );
-    assert!(
-        win.app.protocol_model().breadcrumb().is_empty(),
-        "Esc must not strand the nested node on nav.breadcrumb(): {:?}",
-        win.app.protocol_model().breadcrumb()
-    );
+    assert!(win.app.protocol_model().selected().is_some());
 }
 
 #[test]
@@ -959,14 +901,19 @@ fn step_pick_suppresses_asset_availability_and_inspector_fallback_over_grid() {
         Some(Availability::Available)
     );
 
-    let bands_step = win
+    let bands_asset = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.role == SpineRole::Asset && r.label == "price_bands")
         .cloned()
-        .expect("bands step row");
-    win.click(bands_step.rect.center());
+        .expect("price_bands merged row");
+    win.click(bands_asset.rect.center());
+    win.settle();
+    win.app
+        .focus_pane(PaneKey::new(brightfield_shell::protocol::OUTLINE));
+    win.settle();
+    win.press("s");
     win.settle();
     assert_eq!(
         win.app.protocol_model().picked_step().map(String::as_str),
@@ -977,7 +924,7 @@ fn step_pick_suppresses_asset_availability_and_inspector_fallback_over_grid() {
         &brightfield_shell::window::CanvasHolds::Step {
             step: "bands".to_string()
         },
-        "clicking a List step row opens CanvasHolds::Step"
+        "picking a step opens CanvasHolds::Step"
     );
     assert!(
         matches!(
@@ -1037,15 +984,20 @@ fn dashboard_click_in_list_and_graph_rail_opens_dashboard_and_clears_picked_step
     let mut win = scenes::two_tables("dashboard-clears-step", &[]);
     win.expand_spine();
 
-    // 1. List width: pick a step, then click the dashboard asset row.
-    let bands_step = win
+    // 1. List width: pick `bands` step via price_bands + `s`, then click the dashboard asset row.
+    let bands_asset = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.role == SpineRole::Asset && r.label == "price_bands")
         .cloned()
-        .expect("bands step row");
-    win.click(bands_step.rect.center());
+        .expect("price_bands merged row");
+    win.click(bands_asset.rect.center());
+    win.settle();
+    win.app
+        .focus_pane(PaneKey::new(brightfield_shell::protocol::OUTLINE));
+    win.settle();
+    win.press("s");
     win.settle();
     assert_eq!(
         win.app.protocol_model().picked_step().map(String::as_str),
@@ -1073,24 +1025,8 @@ fn dashboard_click_in_list_and_graph_rail_opens_dashboard_and_clears_picked_step
     );
     assert!(win.app.protocol_model().selected().is_some());
 
-    // 2. Graph rail width: switch canvas to price_bands grid, pick `bands`
-    // step, cycle List -> Graph, and click the dashboard node in the rail DAG.
-    // (Generated dashboards have no producing step, so Thin width has no dot
-    // for them; Thin's row_pages() arm mirrors List and Graph in
-    // ProtocolDoc::draw_thin_spine.)
-    let bands_step = win
-        .app
-        .spine_rows()
-        .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
-        .cloned()
-        .expect("bands step row");
-    win.click(bands_step.rect.center());
-    win.settle();
-    assert_eq!(
-        win.app.protocol_model().picked_step().map(String::as_str),
-        Some("bands")
-    );
+    // 2. Graph rail width: cycle List -> Graph, move canvas to price_bands
+    // grid, then click the dashboard node in the rail DAG.
     win.press("cmd-shift-b");
     assert_eq!(win.app.spine_width(), SpineWidth::Graph);
 
@@ -1238,14 +1174,19 @@ fn alt_cmd_g_on_step_canvas_opens_active_output_grid() {
     // Step with a tabular output: Alt+Cmd+G switches Step canvas to that output's Grid.
     let mut win = scenes::two_tables("step-alt-cmd-g", &[]);
     win.expand_spine();
-    let bands_row = win
+    let bands_asset = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.role == SpineRole::Asset && r.label == "price_bands")
         .cloned()
-        .expect("bands step row");
-    win.click(bands_row.rect.center());
+        .expect("price_bands merged row");
+    win.click(bands_asset.rect.center());
+    win.settle();
+    win.app
+        .focus_pane(PaneKey::new(brightfield_shell::protocol::OUTLINE));
+    win.settle();
+    win.press("s");
     win.settle();
     assert_eq!(
         win.app.canvas_holds(),
@@ -1327,5 +1268,125 @@ steps:
         ),
         "show-grid must be unavailable on a check-only Step canvas, got {:?}",
         check_win.app.availability_of("show-grid")
+    );
+}
+
+#[test]
+fn graph_width_rail_clicks_expand_folded_stage_tile_and_plumbing_drawer() {
+    use brightfield_protocol::graph::AssetKind;
+    use brightfield_shell::protocol::load_protocol_str;
+
+    // 10 non-plumbing steps across Acquire, Shape, and Publish so Acquire and
+    // Shape start collapsed as StageTiles at rest, plus a pre-join key-clean
+    // plumbing drawer attached to the open Publish join anchor.
+    let mut manifest = String::from(
+        "name: rail_folds\nengine: duckdb\ndb: local.duckdb\nsteps:\n  - name: fetch_a\n    sql: models/fetch_a.sql\n    stage: acquire\n    produces: [src_a]\n  - name: fetch_b\n    sql: models/fetch_b.sql\n    stage: acquire\n    produces: [src_b]\n",
+    );
+    let mut models: Vec<(String, String)> = vec![
+        (
+            "models/fetch_a.sql".to_string(),
+            "CREATE TABLE src_a AS SELECT 1 AS id;".to_string(),
+        ),
+        (
+            "models/fetch_b.sql".to_string(),
+            "CREATE TABLE src_b AS SELECT 1 AS id;".to_string(),
+        ),
+    ];
+    for i in 1..=7 {
+        manifest.push_str(&format!(
+            "  - name: shape_{i}\n    sql: models/shape_{i}.sql\n    stage: shape\n    depends_on: [src_a]\n    produces: [shape_{i}]\n"
+        ));
+        models.push((
+            format!("models/shape_{i}.sql"),
+            format!("CREATE TABLE shape_{i} AS SELECT id FROM src_a;"),
+        ));
+    }
+    manifest.push_str(
+        "  - name: src_a_clean_keys\n    sql: models/src_a_clean_keys.sql\n    tags: [plumbing, pre-join]\n    depends_on: [src_a]\n    produces: [src_a_clean_keys]\n  - name: final_joined\n    sql: models/final_joined.sql\n    depends_on: [src_a_clean_keys, src_b]\n    produces: [final_joined]\n",
+    );
+    models.push((
+        "models/src_a_clean_keys.sql".to_string(),
+        "-- brightfield-clean-keys: {\"source_table\":\"src_a\",\"side\":\"left\",\"key_columns\":[\"id\"]}\nCREATE TABLE src_a_clean_keys AS SELECT id FROM src_a;".to_string(),
+    ));
+    models.push((
+        "models/final_joined.sql".to_string(),
+        "-- brightfield-join: {\"left_table\":\"src_a\",\"right_table\":\"src_b\",\"kind\":\"left\"}\nCREATE TABLE final_joined AS SELECT a.id FROM src_a_clean_keys a LEFT JOIN src_b b USING (id);".to_string(),
+    ));
+    let model_refs: Vec<(&str, &str)> = models
+        .iter()
+        .map(|(p, s)| (p.as_str(), s.as_str()))
+        .collect();
+    let inputs = load_protocol_str(&manifest, &model_refs).expect("load rail_folds manifest");
+    let mut win = Live::over(Boot::protocol(inputs, Flow::Vertical, None));
+    // Give plenty of height so every rail graph tile and drawer strip fits
+    // without vertical scrolling.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 1400.0));
+    win.settle();
+
+    // Switch navigator rail from List to Graph width.
+    win.press_cmd_shift_b();
+    assert_eq!(win.app.spine_width(), SpineWidth::Graph);
+
+    // 1. Click a folded StageTile in the rail Graph and assert it expands.
+    let stage_tile = win
+        .app
+        .rail_graph_nodes()
+        .iter()
+        .find(|n| {
+            win.app
+                .protocol_model()
+                .displayed_graph()
+                .nodes
+                .get(&n.id)
+                .is_some_and(|node| node.kind == AssetKind::StageTile)
+        })
+        .cloned()
+        .expect("at least one collapsed StageTile drawn in SpineWidth::Graph");
+    assert!(
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_stages
+            .contains(&stage_tile.id),
+        "StageTile {} starts collapsed",
+        stage_tile.id
+    );
+    win.click(stage_tile.rect.center());
+    assert!(
+        win.app
+            .protocol_model()
+            .fold_state
+            .open_stages
+            .contains(&stage_tile.id),
+        "clicking StageTile {} in SpineWidth::Graph must expand it in FoldState",
+        stage_tile.id
+    );
+
+    // 2. Click a collapsed plumbing drawer footer strip in the rail Graph and
+    // assert it expands.
+    let drawer = win
+        .app
+        .rail_graph_drawers()
+        .first()
+        .cloned()
+        .expect("collapsed plumbing drawer footer drawn in SpineWidth::Graph");
+    assert!(
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_drawers
+            .contains(&drawer.anchor),
+        "plumbing drawer on {} starts collapsed",
+        drawer.anchor
+    );
+    win.click(drawer.rect.center());
+    assert!(
+        win.app
+            .protocol_model()
+            .fold_state
+            .open_drawers
+            .contains(&drawer.anchor),
+        "clicking plumbing drawer footer on {} in SpineWidth::Graph must expand it in FoldState",
+        drawer.anchor
     );
 }

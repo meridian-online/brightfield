@@ -32,7 +32,6 @@ use std::time::{Duration, Instant};
 use crate::support::harness::runner;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
-use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::run::{self, Runner};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
@@ -233,7 +232,7 @@ impl Window {
         self.app
             .spine_rows()
             .iter()
-            .find(|row| row.role == SpineRole::Step && row.label == STEP)
+            .find(|row| row.matches_step(STEP))
             .map(|row| row.mark)
             .unwrap_or_else(|| panic!("the spine drew no step row for {STEP}"))
     }

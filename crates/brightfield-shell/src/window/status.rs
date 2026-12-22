@@ -183,7 +183,9 @@ fn rows_count_words(n: u64) -> String {
 }
 
 /// The count clause read off a composed chart alone: its row count when the
-/// composition carries one, else its sample or mark count.
+/// composition carries one, else its sample or the marks of the plots it drew.
+/// A tile the composition skipped keeps its marks in its stub and is drawn
+/// nowhere, so it is not counted.
 fn composed_count_words(composed: &Composed) -> Option<String> {
     if let Some(rows) = composed.rows {
         return Some(if rows.selected == rows.total {
@@ -196,10 +198,9 @@ fn composed_count_words(composed: &Composed) -> Option<String> {
             )
         });
     }
-    if composed.plots.is_empty() {
-        return None;
-    }
-    let marks: usize = composed.plots.iter().map(|plot| plot.marks.len()).sum();
+    let mut drawn = composed.plots.iter().filter(|p| p.is_drawn()).peekable();
+    drawn.peek()?;
+    let marks: usize = drawn.map(|plot| plot.marks.len()).sum();
     Some(
         match composed.plots.iter().find_map(|plot| plot.sample.as_ref()) {
             Some(sample) if sample.of > sample.drawn => {
@@ -362,8 +363,15 @@ impl MeridianApp {
                 .map(|col| format!("column {col}"))
                 .or_else(|| {
                     model
-                        .is_drilled()
-                        .then(|| "focused - Esc to widen".to_string())
+                        .filter
+                        .lineage_anchor
+                        .is_some()
+                        .then(|| "lineage focused - Esc to clear".to_string())
+                        .or_else(|| {
+                            model
+                                .has_active_filter()
+                                .then(|| "filtered - Esc to clear".to_string())
+                        })
                 })
         } else if self.model.as_ref().is_some_and(ModelDoc::shown) {
             None
