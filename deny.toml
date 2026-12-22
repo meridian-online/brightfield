@@ -156,4 +156,16 @@ ignore = [
   "RUSTSEC-2026-0543",
   "RUSTSEC-2026-0555",
   "RUSTSEC-2026-0542",
+  # rsa 0.9.10 — a VULNERABILITY, the Marvin timing attack: how long a
+  # private-key operation takes can reveal the key to someone who can time many
+  # of them. It arrives with opendal, which arcform uses to fetch from and list
+  # remote storage, through opendal's request signers (reqsign-core,
+  # reqsign-google and reqsign-azure-storage), which ask for rsa 0.9, so the
+  # rewritten 0.10 cannot be chosen from here. Those signers use rsa to sign
+  # only, for a Google service account or an Azure client certificate, and
+  # decrypt nothing with it. Each signature is made with `sign_with_rng`, which
+  # blinds the private-key operation with a random factor. The signing happens
+  # in the analyst's own process, on a key they supplied, and answers no
+  # stranger's request. Drop this waiver when reqsign moves to rsa 0.10.
+  "RUSTSEC-2023-0071",
 ]

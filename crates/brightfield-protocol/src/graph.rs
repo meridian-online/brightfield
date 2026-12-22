@@ -3594,8 +3594,8 @@ steps:
     #[test]
     fn opendal_fetch_and_uv_draw_their_edges_and_no_chip() {
         // Parse a manifest containing `uv@1` through arc's loader, then insert an
-        // `opendal_fetch@1` step (catalogued by arc even when the optional `opendal`
-        // feature is off, refused at run time, with its edges described by
+        // `opendal_fetch@1` step (catalogued by arc even without its optional `opendal`
+        // feature, which this crate does not ask for, with its edges described by
         // `arc::spec::operator_roles`).
         let yaml = r#"
 name: fetch_and_uv
