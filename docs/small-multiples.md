@@ -14,7 +14,7 @@ A chart is split into a grid of small charts when its marks name `fx` (across) o
 `MarkFacets` holds the columns one mark is split by, and `resolve_mark_facets` is the one reading of them: the SQL, the drawing and the notes all ask it.
 
 - Dot, line, area, bar, cell, rect, rule and text marks are split. The density family, regression, raster and contour marks compute over all their rows at once, so they are drawn whole and their `fx` or `fy` is named as not supported yet.
-- A mark split by a column its data does not have draws nothing, and a note names the column. Drawn whole, a misspelt name would read as a mark left out of the split.
+- A mark split by a column its data does not have draws nothing, and a note names the column. Drawn whole, a misspelt name would read as a mark left out of the split. The hover readout and the named regions skip it too.
 - A plot with a map projection, or a `geo`, `hexbin` or `hexgrid` mark, is not split, and the keys are named.
 
 ## The query

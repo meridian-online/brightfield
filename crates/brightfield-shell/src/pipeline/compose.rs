@@ -12,7 +12,7 @@ use brightfield_render::axis::{
     AxisKind, PlotAxes,
 };
 use brightfield_render::channel::{Channel, ChannelMap};
-use brightfield_render::facet::{FacetGrid, FacetValues, MeasuredFacets};
+use brightfield_render::facet::{missing_split_column, FacetGrid, FacetValues, MeasuredFacets};
 use brightfield_render::ink::ChartInk;
 use brightfield_render::inset::{resolve_insets_for_marks, DEFAULT_SCALE_INSET};
 use brightfield_render::layout::{ChartLayout, Margins};
@@ -206,6 +206,7 @@ fn skipped_plot_handle(
         sample: None,
         rows_past: PastEnds::default(),
         hover: None,
+        undrawn_splits: Vec::new(),
         navigated_empty: false,
         fill_column: None,
         legend_declared: false,
@@ -1225,13 +1226,19 @@ pub(super) fn compose_from_results(
                     x_field: b.channels.x.clone(),
                     y_field: b.channels.y.clone(),
                 });
+            let (undrawn_splits, on_screen): (Vec<usize>, Vec<usize>) =
+                drawn.iter().partition(|&&mi| {
+                    batches[mi].as_ref().is_some_and(|batch| {
+                        missing_split_column(batch, channel_maps[mi].facets()).is_some()
+                    })
+                });
             // A readout inverts the pointer through the plot's scales, which on a
             // split plot place its first panel only.
             let hover = (!scales.is_split())
                 .then(|| {
                     hover_layer(
                         &group.mark_indices,
-                        &drawn,
+                        &on_screen,
                         &marks,
                         &channel_maps,
                         &scales,
@@ -1300,6 +1307,7 @@ pub(super) fn compose_from_results(
                 sample: plot_sample,
                 rows_past,
                 hover,
+                undrawn_splits,
                 shapes,
                 navigated_empty,
                 // Set by `ink_committed_selections` alone — a one-shot

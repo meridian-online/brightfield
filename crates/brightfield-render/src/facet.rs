@@ -107,8 +107,10 @@ fn row_keys(batch: &RecordBatch, column: &str) -> Option<Vec<(FacetKey, String)>
 }
 
 /// The first of `facets`' columns that `batch` does not have, with the key that
-/// names it. Such a layer has no panel to go in.
-pub(crate) fn missing_split_column<'a>(
+/// names it. Such a layer has no panel to go in and is not drawn, so nothing
+/// that reads a layer under the pointer may read it either.
+#[must_use]
+pub fn missing_split_column<'a>(
     batch: &RecordBatch,
     facets: &'a MarkFacets,
 ) -> Option<(&'static str, &'a str)> {

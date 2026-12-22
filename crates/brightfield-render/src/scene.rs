@@ -1780,6 +1780,7 @@ fn draw_overlays(
 /// it, with its key beside it. Asked of a layer [`DrawnPlot::blank`] names.
 /// The first answer that holds is the one given:
 ///
+/// - its `fx` or `fy` names a column its rows do not have;
 /// - a channel the mark draws as bands is on a scale with no bands (a written
 ///   `xScale` on a bar's band axis, say);
 /// - a channel it binds names a column its rows do not have;

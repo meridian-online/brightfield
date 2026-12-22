@@ -296,8 +296,20 @@ fn a_split_by_a_column_the_data_lacks_is_named() {
             lines.iter().any(|l| l.contains(&reason)),
             "{tag}: {lines:?}"
         );
+        assert!(composed.plots[0].hover.is_none(), "{tag}");
         assert!(Picture::of(composed, tag).red(0, 1).is_empty(), "{tag}");
     }
+}
+
+/// Over a layer that does draw, the undrawn one leaves the readout to it.
+#[test]
+fn a_layer_that_is_not_drawn_leaves_the_hover_to_one_that_is() {
+    let composed = compose(&DOTS.replace("SPLIT", "").replace(
+        "ATTRS",
+        "  - { mark: dot, data: { from: pts }, x: a, y: b, fill: blue, fx: nope }",
+    ));
+    let hover = composed.plots[0].hover.as_ref().expect("a hover layer");
+    assert_eq!(hover.mark, 0);
 }
 
 /// Twenty bars in a short plot take what the margins can spare, and the row of

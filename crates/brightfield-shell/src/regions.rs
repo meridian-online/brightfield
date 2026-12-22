@@ -158,9 +158,9 @@ pub fn regions_switched_off(spec: &Spec, plot_path: &str) -> bool {
 /// offers none either (`a_plot_over_inline_rows_offers_no_switch`).
 #[must_use]
 pub fn offers_regions_switch(session: &Session, spec: &Spec, plot: &PlotHandle) -> bool {
-    drawable_layer(spec, &plot.path)
-        .is_some_and(|(mark, _, _)| session.region_rows_sql(mark).is_ok())
-        && displayed_extent(plot).is_some()
+    drawable_layer(spec, &plot.path).is_some_and(|(mark, _, _)| {
+        !plot.undrawn_splits.contains(&mark) && session.region_rows_sql(mark).is_ok()
+    }) && displayed_extent(plot).is_some()
 }
 
 /// [`qualifying_layer`], whatever the plot's `regions` key says.
@@ -306,6 +306,9 @@ struct JobKey {
 /// The key for `plot` as it is drawn now. Builds SQL text and runs nothing.
 fn key_for(session: &Session, spec: &Spec, plot: &PlotHandle) -> Option<JobKey> {
     let (mark, x, y) = qualifying_layer(spec, &plot.path)?;
+    if plot.undrawn_splits.contains(&mark) {
+        return None;
+    }
     let extent = displayed_extent(plot)?;
     Some(JobKey {
         mark,
