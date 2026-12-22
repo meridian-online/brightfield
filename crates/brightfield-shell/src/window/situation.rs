@@ -385,6 +385,19 @@ impl MeridianApp {
             ));
         }
 
+        // The model pane's run hands `arc` no secret, so with one missing Run
+        // greys wherever it is offered, saying where to run the Protocol.
+        let secrets_supplied =
+            self.missing_secrets_shown().is_none() || !self.runs_through_model_pane();
+        if secrets_supplied {
+            conditions.push(Condition::SecretsSupplied);
+        } else {
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::SecretsSupplied),
+                crate::model_pane::MODEL_RUN_NEEDS_SECRETS.to_string(),
+            ));
+        }
+
         // A restricted Protocol is one Run has nothing it may act on, so Run
         // greys for the restriction's reason: the step this edition or this
         // Brightfield cannot run, or the trust it lacks. The sentence for a

@@ -291,6 +291,7 @@ const NEEDS_RUN: &[Requirement] = &[
         Need::Condition(Condition::NotRunning),
         "The Protocol is running. Wait for the run to finish.",
     ),
+    Requirement::of(Need::Condition(Condition::SecretsSupplied)),
 ];
 const NEEDS_RENAME: &[Requirement] = &[
     A_PROTOCOL,
