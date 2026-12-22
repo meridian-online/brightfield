@@ -11,8 +11,8 @@
 //! `brightfield-shell`'s `sorted_bar_ink`. This file is about the SQL.
 
 use brightfield_spec::{parse_spec, Format};
-use brightfield_sql::emit::emit_query;
-use brightfield_sql::ir::Predicate;
+use brightfield_sql::emit::{emit_query, emit_query_sampled};
+use brightfield_sql::ir::{Predicate, SampleRate};
 
 /// The vendored upstream spec this idiom exists for, so what is asserted is
 /// portability truth rather than a fixture written to match the code.
@@ -149,5 +149,39 @@ fn a_selection_reaches_past_the_limit_to_the_rows_being_aggregated() {
     assert!(
         group_by < limit,
         "and the limit must still be the outermost operator: {emitted}"
+    );
+}
+
+/// A bar over a plain column is a row-level mark, so a session may sample it.
+/// The selection still narrows the rows the categories are ranked by, and the
+/// sample is taken of the rows the ranking keeps.
+#[test]
+fn a_selection_reaches_the_ranking_beneath_a_sample() {
+    let spec = parse_spec(
+        "params:\n  brush: { select: intersect }\ndata:\n  t: [{ region: a, v: 1, g: 1 }]\n\
+         plot:\n- mark: barX\n  data: { from: t, filterBy: $brush }\n  x: v\n  y: region\n  \
+         sort: { y: -x, limit: 2 }\n",
+        Format::Yaml,
+    )
+    .expect("spec parses")
+    .spec;
+    let brush = vec![(
+        "brush".to_string(),
+        vec![(
+            "root/elsewhere".to_string(),
+            Predicate::Expr("\"g\" = 1".to_string()),
+        )],
+    )];
+    let rate = SampleRate::from_exponent(4);
+    assert!(rate.is_some(), "the session has a rate");
+    let emitted = emit_query_sampled(&spec, 0, None, Some(&brush), &[], rate)
+        .expect("mark emits")
+        .sql;
+    let predicate = emitted.find("\"g\" = 1").expect("the selection is there");
+    let ranking = emitted.find("__bf_bands AS").expect("the ranking is there");
+    let sample = emitted.find("hash(_s)").expect("the sample is there");
+    assert!(
+        predicate < ranking && ranking < sample,
+        "the selection, then the ranking, then the sample: {emitted}"
     );
 }

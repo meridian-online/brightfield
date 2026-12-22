@@ -869,6 +869,15 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             dir,
             limit,
         },
+        // A sample taken above a ranking does not hide it from the selection.
+        // A sample of anything else keeps the filter outside it, where the two
+        // select the same rows in either order.
+        QueryPlan::Sample { input, modulus } if matches!(*input, QueryPlan::RankBands { .. }) => {
+            QueryPlan::Sample {
+                input: Box::new(apply_selection_filter(*input, predicate)),
+                modulus,
+            }
+        }
         QueryPlan::Aggregation {
             input,
             group_by,
