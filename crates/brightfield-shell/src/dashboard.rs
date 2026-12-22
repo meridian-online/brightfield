@@ -1197,7 +1197,7 @@ fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> 
 /// Whether `column`'s histogram opens on a log x axis: the `auto` rule of
 /// [`grid_scale::resolve`], a skew past 3 over a minimum above zero. A column
 /// profiled with no moments stays linear.
-fn opens_on_log(column: &ColumnProfile) -> bool {
+pub(crate) fn opens_on_log(column: &ColumnProfile) -> bool {
     grid_scale::resolve(GridScale::Auto, column.moments.as_ref()).scale == ScaleType::Log
 }
 

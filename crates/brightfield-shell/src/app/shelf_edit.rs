@@ -913,7 +913,7 @@ impl ChartDoc {
                     PlotAxis::Y
                 };
                 let old = if layer == 0 {
-                    self.rule_written(plot, &spec, &path, axis)
+                    self.rule_written(plot, &spec, &path, axis, table)
                 } else {
                     crate::shelf_edit::RuleWritten::default()
                 };
@@ -2449,14 +2449,16 @@ impl ChartDoc {
     }
 
     /// What a generated tile writes on `axis` of the plot at `path` in `spec`, the page's plot
-    /// number `plot`, for the column the axis holds: the rule's tick format for it, and its name
-    /// with and without the rule's unit. Empty where the axis holds no column the rule reads.
+    /// number `plot`, for the column the axis holds: the rule's tick format for it, its name
+    /// with and without the rule's unit, and whether its profile in `table` opened it on a log
+    /// x axis. Empty where the axis holds no column the rule reads.
     fn rule_written(
         &self,
         plot: usize,
         spec: &brightfield_spec::ast::Spec,
         path: &ComponentPath,
         axis: PlotAxis,
+        table: &[ColumnProfile],
     ) -> crate::shelf_edit::RuleWritten {
         let Some(node) = edit::plot_at_path(spec, &path.0) else {
             return crate::shelf_edit::RuleWritten::default();
@@ -2479,6 +2481,10 @@ impl ChartDoc {
         crate::shelf_edit::RuleWritten {
             tick_format: shown.and_then(|r| r.tick_format.clone()),
             titles,
+            log_x: axis == PlotAxis::X
+                && table
+                    .iter()
+                    .any(|c| c.name == column && crate::dashboard::opens_on_log(c)),
         }
     }
 
