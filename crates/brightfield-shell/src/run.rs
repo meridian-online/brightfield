@@ -52,7 +52,8 @@
 //! Where `arc run` writes it: `<dir>/build/.arcform/runs/<run_id>.json`, with
 //! `<dir>` the Protocol's own directory — for a data file, the file's
 //! directory, where [`crate::one_step::OneStepProtocol::save_to`] writes the
-//! spec. Brightfield writes nothing under `build/` itself. [`records_newest_first`]
+//! spec. All Brightfield writes under `build/` itself is the file a run locks
+//! ([`crate::run_lock`]). [`records_newest_first`]
 //! is the read side, and it is what a launch reads as well as what a finished
 //! run reads, so the strip after a run and the strip on the next launch come
 //! out of one function.
@@ -71,6 +72,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use brightfield_engine::semantic;
@@ -653,6 +655,7 @@ pub struct Run {
     dir: PathBuf,
     outcome: Receiver<Finished>,
     done: bool,
+    earlier_streams: Arc<OnceLock<BTreeSet<PathBuf>>>,
 }
 
 impl Run {
@@ -679,8 +682,36 @@ impl Run {
         secrets: BTreeMap<String, String>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
+        Self::start(runner, dir, secrets, false, wake)
+    }
+
+    /// [`Self::begin_with_secrets`] for a shipped Protocol that has not run
+    /// ([`crate::starts::needs_run`]), which another Brightfield process may be running for the
+    /// first time too. This waits for that run, and when it succeeded answers with its record
+    /// rather than running the Protocol again: the other window is reading the tables by then,
+    /// and a second run would write them under it
+    /// (`two_first_runs_of_a_shipped_protocol_at_once_run_it_once`).
+    #[must_use]
+    pub fn begin_first(
+        runner: &Runner,
+        dir: &Path,
+        secrets: BTreeMap<String, String>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        Self::start(runner, dir, secrets, true, wake)
+    }
+
+    /// Start the worker of a run: `first` when it is [`Self::begin_first`]'s.
+    fn start(
+        runner: &Runner,
+        dir: &Path,
+        secrets: BTreeMap<String, String>,
+        first: bool,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         let secrets = ZeroizingSecrets::new(secrets);
         let (tx, outcome) = mpsc::channel();
+        let earlier_streams = Arc::new(OnceLock::new());
         // A Protocol the analyst stopped trusting while it was open runs nothing, whichever part
         // of the window asks: the run ends at once, unrun, saying why.
         // So does one with a step this edition cannot run, whatever its trust.
@@ -714,27 +745,55 @@ impl Run {
                 dir: dir.to_path_buf(),
                 outcome,
                 done: false,
+                earlier_streams,
             };
         }
         let program = runner.program.clone();
         let worker_dir = dir.to_path_buf();
+        let earlier = Arc::clone(&earlier_streams);
         std::thread::spawn(move || {
+            // One run of a folder at a time, whichever Brightfield process asks.
+            let lock = crate::run_lock::wait(&worker_dir);
+            // Read under the lock, so the stream of a run this one waited for is an earlier one.
+            earlier.set(streams_in(&worker_dir)).ok();
+            if first && !crate::starts::clear_unless_ran(&worker_dir) {
+                drop(lock);
+                tx.send(Finished {
+                    record: record_paths_newest_first(&worker_dir).into_iter().next(),
+                    log: "Another Brightfield window ran this Protocol, so it was not run again."
+                        .to_string(),
+                    succeeded: true,
+                })
+                .ok();
+                wake();
+                return;
+            }
             // Wait off the UI thread for any cancelled panel-reload worker to
             // finish releasing this Protocol's database before `arc run` opens
             // it for writing.
             crate::protocol_panels::wait_for_db_reads(&worker_dir);
+            let finished = run_to_completion(&program, &worker_dir, secrets);
+            // Let go before the window hears, which may take it to remove a failed run's database.
+            drop(lock);
             // A failed send is a window that dropped this `Run` — it went home
             // or opened something else. The child has already finished and its
             // record is on disk for whichever window opens this Protocol next.
-            tx.send(run_to_completion(&program, &worker_dir, secrets))
-                .ok();
+            tx.send(finished).ok();
             wake();
         });
         Self {
             dir: dir.to_path_buf(),
             outcome,
             done: false,
+            earlier_streams,
         }
+    }
+
+    /// The live streams in the runs folder before this run began, for [`live_stream`]; `None`
+    /// while it waits for another run of the folder, when any new stream is that run's.
+    #[must_use]
+    pub fn earlier_streams(&self) -> Option<&BTreeSet<PathBuf>> {
+        self.earlier_streams.get()
     }
 
     /// The directory of the Protocol this run is running.

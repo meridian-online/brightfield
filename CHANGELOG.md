@@ -23,6 +23,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Fixed
 
 - A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
+- Two Brightfield processes opening the same gallery start for the first time no longer run it at once, where the second could delete the database the first was writing. The second waits, then opens on the first one's run. Any two runs of one Protocol folder now take turns.
 
 ## [0.1.11] - 2026-12-22
 

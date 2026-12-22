@@ -36,6 +36,17 @@ A refusal of anything else, such as a source file, still fails the open, under t
 
 Why: the folder was readable, since its manifest was, so a refused file in it is a permissions change on that one file. Keeping the explorer out of the whole Protocol for it, under a heading that named a data file and a body of engine output, said less than the window already knew.
 
+## Two Brightfield processes over one folder
+
+A run writes the Protocol's DuckDB database, which DuckDB lets one process write at a time. The window's own checks stop it starting a second run of a folder, but say nothing to another Brightfield process. So a run holds an OS lock on `build/.arcform/brightfield-run.lock` in the Protocol's folder until it finishes (`crates/brightfield-shell/src/run_lock.rs`), and a run asked for meanwhile, from any Brightfield process, waits its turn on its worker. The window reads as running while it waits.
+
+A shipped start that has not run needs more than turns:
+
+- **Its database is removed only under the lock.** An open removes a database with no successful run recorded, since a stopped run may have left it. A run under way has no record yet either, so without the lock the second process deleted the database the first was writing (`starts::first_run`, `starts::settle_run`).
+- **The second process uses the first one's run.** It waits, then opens on that run's tables rather than running the Protocol again, because the first window is reading them by then (`Run::begin_first`). If the first run failed, the second process clears its database and runs the Protocol itself.
+
+The system releases the lock when its process ends, so a crash leaves no folder that cannot run. The file itself stays, and means nothing without the lock. A folder that cannot be written, or a file system without locks, runs unlocked. `arc run` in a terminal does not take the lock.
+
 ## The read runs on a worker
 
 An open asked for in a frame, from a door row, the open queue (the picker, a drop, a file the system hands over) or the launch's restore, does its DuckDB work on a worker thread (`MeridianApp::begin_opening`). macOS shows the wait cursor over a window that has not drawn for about two seconds, and an open's length grows with the table and the chart's mark count, so no fixed amount of tuning keeps it under that on every file.

@@ -47,9 +47,6 @@ pub(super) struct PendingRun {
     /// The live stream `arc` writes beside the record as each step finishes, once
     /// [`crate::run::live_stream`] has found it: what [`MeridianApp::run_progress`] reads.
     stream: Option<brightfield_protocol::stream::StreamReader>,
-    /// The streams in the runs folder before the run began, so the stream found is this run's
-    /// and not an earlier one's.
-    earlier: BTreeSet<PathBuf>,
     /// Steps from [`Self::stream`] already turned into console lines.
     reported: BTreeSet<String>,
     /// Each step's console line, in the order the steps finished on the stream.
@@ -65,7 +62,10 @@ pub(super) struct PendingRun {
 /// Returns `true` when at least one new step line was recorded.
 fn follow_stream(pending: &mut PendingRun) -> bool {
     if pending.stream.is_none() {
-        pending.stream = crate::run::live_stream(pending.run.dir(), &pending.earlier)
+        pending.stream = pending
+            .run
+            .earlier_streams()
+            .and_then(|earlier| crate::run::live_stream(pending.run.dir(), earlier))
             .map(brightfield_protocol::stream::StreamReader::open);
     }
     let Some(stream) = pending.stream.as_mut() else {
@@ -400,6 +400,11 @@ impl MeridianApp {
     /// the folder and the window does not write its spec first, as it does
     /// for one of its own. The tiles reload when the run lands.
     pub(super) fn run_panel_protocol(&mut self, ctx: &egui::Context) -> bool {
+        self.run_panels_as(ctx, asset_gate::RunKind::Panel)
+    }
+
+    /// [`Self::run_panel_protocol`] as `kind`: the reader's own Run, or a shipped start's first.
+    pub(super) fn run_panels_as(&mut self, ctx: &egui::Context, kind: asset_gate::RunKind) -> bool {
         let banner = NotificationId::new("run-protocol");
         let Some((dir, name)) = self
             .tiles
@@ -427,7 +432,7 @@ impl MeridianApp {
             return false;
         }
         self.notifications.dismiss(banner);
-        self.gate_run(ctx, dir, name, asset_gate::RunKind::Panel)
+        self.gate_run(ctx, dir, name, kind)
     }
 
     /// Hand the Protocol `protocol` in `dir` to the runner on a worker the private `poll_run`
@@ -494,7 +499,7 @@ impl MeridianApp {
         if self.holds_protocol(&dir, &protocol) {
             self.notifications
                 .dismiss(NotificationId::new("run-protocol"));
-            if kind == asset_gate::RunKind::Panel {
+            if kind != asset_gate::RunKind::Document {
                 self.drop_panel_tile_open();
                 if let Some(tiles) = self.tiles.as_mut() {
                     tiles.cancel_reload();
@@ -508,25 +513,23 @@ impl MeridianApp {
         };
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
-        let earlier = crate::run::streams_in(&dir);
         // Acquire the run guard right as `arc` spawns (past Download and
         // Secrets preflight sheets) so waiting on sheets never reports a run.
         let db_path = arc::spec::protocol_db_path(&dir).unwrap_or_else(|_| dir.clone());
         let db_guard = brightfield_engine::ProtocolDbGate::for_db(&db_path).begin_run_guard();
-        let run = if bound_secrets.is_empty() {
-            crate::run::Run::begin(runner, &dir, move || wake.request_repaint())
-        } else {
-            crate::run::Run::begin_with_secrets(runner, &dir, bound_secrets, move || {
-                wake.request_repaint();
-            })
+        let begin = match kind {
+            asset_gate::RunKind::FirstPanel => crate::run::Run::begin_first,
+            asset_gate::RunKind::Document | asset_gate::RunKind::Panel => {
+                crate::run::Run::begin_with_secrets
+            }
         };
+        let run = begin(runner, &dir, bound_secrets, move || wake.request_repaint());
         self.running.push(PendingRun {
             run,
             protocol,
             fetching,
             shipped: false,
             stream: None,
-            earlier,
             reported: BTreeSet::new(),
             step_lines: Vec::new(),
             _db_guard: db_guard,

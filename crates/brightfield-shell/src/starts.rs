@@ -1702,35 +1702,72 @@ fn protocol_db_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     vec![db, std::path::PathBuf::from(wal)]
 }
 
-/// Whether the shipped Protocol in `dir` needs a run before its panels can
-/// open: it has no database, or its newest run record does not say the run
-/// succeeded.
+/// Whether the shipped Protocol in `dir` has a finished run to open on: a database, and a newest
+/// run record that says the run succeeded.
+fn has_run(dir: &std::path::Path) -> bool {
+    protocol_db_files(dir)
+        .first()
+        .is_some_and(|db| db.is_file())
+        && arc::spec::Manifest::load(dir).is_ok_and(|manifest| {
+            crate::run::records_newest_first(dir, &manifest.name)
+                .next()
+                .is_some_and(|view| {
+                    matches!(
+                        view.run.outcome,
+                        brightfield_protocol::contract::Outcome::Success
+                    )
+                })
+        })
+}
+
+/// What the shipped Protocol in `dir` needs before its panels can open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstRun {
+    /// Nothing: a finished run's tables are there.
+    Done,
+    /// A run, with no database left from an earlier one.
+    Needed,
+    /// The end of a run under way, in this process or another, which is writing the database.
+    UnderWay,
+}
+
+/// What the shipped Protocol in `dir` needs before its panels can open.
 ///
 /// A database whose newest record failed, or that has no record behind it
 /// (a run stopped part way), holds tables nobody finished, and it is removed
-/// here, so the run that follows starts from nothing. The window does not
-/// ask this while a run of the folder is under way, since that run's
-/// database has no record yet.
+/// here, so the run that follows starts from nothing. The database of a run
+/// under way has no record yet either, and is that run's: it is left alone
+/// (`a_database_another_process_is_writing_is_left_alone`).
+#[must_use]
+pub fn first_run(dir: &std::path::Path) -> FirstRun {
+    if has_run(dir) {
+        return FirstRun::Done;
+    }
+    let Some(_lock) = crate::run_lock::try_take(dir) else {
+        return FirstRun::UnderWay;
+    };
+    if clear_unless_ran(dir) {
+        FirstRun::Needed
+    } else {
+        FirstRun::Done
+    }
+}
+
+/// Whether the shipped Protocol in `dir` needs a run before its panels can
+/// open, or is having it: [`first_run`] is anything but done.
 #[must_use]
 pub fn needs_run(dir: &std::path::Path) -> bool {
-    let files = protocol_db_files(dir);
-    let Some(db) = files.first() else {
-        return true;
-    };
-    let succeeded = arc::spec::Manifest::load(dir).is_ok_and(|manifest| {
-        crate::run::records_newest_first(dir, &manifest.name)
-            .next()
-            .is_some_and(|view| {
-                matches!(
-                    view.run.outcome,
-                    brightfield_protocol::contract::Outcome::Success
-                )
-            })
-    });
-    if db.is_file() && succeeded {
+    first_run(dir) != FirstRun::Done
+}
+
+/// Remove the database of the shipped Protocol in `dir` unless a finished run made it. Answers
+/// whether a run is needed. For a caller that holds the folder's [`crate::run_lock`], under which
+/// no run can finish between the look and the removal.
+pub(crate) fn clear_unless_ran(dir: &std::path::Path) -> bool {
+    if has_run(dir) {
         return false;
     }
-    for file in &files {
+    for file in protocol_db_files(dir) {
         let _ = std::fs::remove_file(file);
     }
     true
@@ -1740,7 +1777,9 @@ pub fn needs_run(dir: &std::path::Path) -> bool {
 /// `Ok` when it ran to a record, and otherwise the words its banner carries.
 ///
 /// A failed run's database is removed first, so the next open runs the
-/// Protocol again rather than trusting tables a failed run left. A run that
+/// Protocol again rather than trusting tables a failed run left, unless
+/// another process has begun a run of the folder since or finished one: the
+/// database is then that run's. A run that
 /// could not fetch one of the Protocol's `http_fetch` URLs says it could not
 /// reach that URL over the network; any other failure says the run did not
 /// finish. Either way the run's own log follows, so a missing DuckDB CLI is
@@ -1753,8 +1792,8 @@ pub fn settle_run(dir: &std::path::Path, finished: &crate::run::Finished) -> Res
     if finished.succeeded && finished.record.is_some() {
         return Ok(());
     }
-    for file in protocol_db_files(dir) {
-        let _ = std::fs::remove_file(file);
+    if let Some(_lock) = crate::run_lock::try_take(dir) {
+        clear_unless_ran(dir);
     }
     let manifest =
         std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).unwrap_or_default();
