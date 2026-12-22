@@ -236,11 +236,13 @@ fn feature_phrase(wire_name: &str) -> String {
 
 /// One panel file and what came of drawing it.
 pub struct PanelTile {
-    /// The panel file, relative to the Protocol: `panels/x.yaml`.
+    /// The file, relative to the Protocol: `panels/x.yaml`, or, for a Protocol drawn confined,
+    /// `charts/x.yaml` or `dashboards/x.yaml` too.
     pub file: PathBuf,
     /// The panel's own `title:`, when it declares one.
     pub title: Option<String>,
-    /// The file's text as written.
+    /// The file's text as written, with each `chart:` entry replaced by the chart it names when
+    /// the Protocol is drawn confined ([`load_shipped`]).
     pub source: String,
     /// The composed chart, or every problem that kept it from drawing: all of
     /// arc's findings for the panel, else what Brightfield refused. Never an
@@ -423,6 +425,34 @@ pub fn agent_panels_in(dir: &Path) -> bool {
 #[must_use]
 pub fn panel_count(dir: &Path) -> usize {
     panel_paths(dir).len()
+}
+
+/// How many charts the Protocol in `dir` holds that can be drawn before it is trusted: the tiles
+/// [`load_shipped`] makes for it.
+#[must_use]
+pub fn shipped_chart_count(dir: &Path) -> usize {
+    shipped_chart_paths(dir).len()
+}
+
+/// Every chart file a Protocol drawn confined shows: its `dashboards/*.yaml`, then its
+/// `charts/*.yaml`, then its `panels/*.yaml`, each folder in file-name order. A `panels/` file
+/// that is a byte-for-byte copy of a chart or dashboard is left out, so an archive that carries
+/// its charts in both places, for a Brightfield that drew `panels/` alone, shows each once.
+fn shipped_chart_paths(dir: &Path) -> Vec<PathBuf> {
+    let mut paths = yaml_paths(dir, DASHBOARDS_DIR);
+    paths.extend(yaml_paths(dir, CHARTS_DIR));
+    let panels = panel_paths(dir);
+    if paths.is_empty() || panels.is_empty() {
+        paths.extend(panels);
+        return paths;
+    }
+    let drawn: BTreeSet<Vec<u8>> = paths.iter().filter_map(|p| std::fs::read(p).ok()).collect();
+    paths.extend(
+        panels
+            .into_iter()
+            .filter(|p| std::fs::read(p).map_or(true, |text| !drawn.contains(&text))),
+    );
+    paths
 }
 
 /// Cancellation token shared between the UI thread and a panel-reload worker.
@@ -684,16 +714,17 @@ pub(crate) fn load_in(
     })
 }
 
-/// Open the Protocol in `dir` for its panels as a Protocol nobody has trusted opens: from the
-/// results it carries — the database its manifest's `db:` names inside its own folder, or the
-/// `.results/` Parquet files written beside its panels when no database sits inside the folder —
-/// and nothing else.
+/// Open the Protocol in `dir` for its charts as a Protocol nobody has trusted opens: one tile per
+/// file in `dashboards/`, `charts/` and `panels/`, drawn from the results it carries and
+/// nothing else: the database its manifest's `db:` names inside its own folder, or the
+/// `.results/` Parquet files written beside its charts when no database sits inside the folder.
 ///
 /// A database is read with DuckDB confined to that file and the snapshot folder, with external
 /// access, the network and extension loading off, so a view in it that reads another file is
 /// refused rather than run. Shipped `.results/` files are copied into the snapshot folder only
-/// when they stay inside the Protocol folder once links are followed. Each panel is composed
-/// confined to the snapshot. arc's panel check is not run, since it opens the database without
+/// when they stay inside the Protocol folder once links are followed, and a chart file, or a chart
+/// a dashboard names, that does not is a tile saying so. Each chart is composed confined to the
+/// snapshot. arc's panel check is not run, since it opens the database without
 /// that bound; a panel naming a table the snapshot lacks says so as its own problem.
 ///
 /// # Errors
@@ -721,20 +752,25 @@ pub(crate) fn load_shipped_in(
     }
     let manifest =
         crate::unknown_operator::load_manifest(dir).map_err(|e| OpenProblem::Arc(e.to_string()))?;
-    let paths = panel_paths(dir);
+    let paths = shipped_chart_paths(dir);
     if paths.is_empty() {
         return Err(OpenProblem::NoPanels {
             dir: dir.to_path_buf(),
         });
     }
+    let canon_dir = dir
+        .canonicalize()
+        .map_err(|e| OpenProblem::Arc(format!("Could not read {}: {e}", dir.display())))?;
     let mut wanted = BTreeSet::new();
+    let mut read = Vec::with_capacity(paths.len());
     for path in &paths {
-        if let Some(panel) = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_yaml::from_str::<Value>(&text).ok())
-        {
-            wanted.extend(database_tables(&panel));
+        let file = path.strip_prefix(dir).unwrap_or(path).to_path_buf();
+        let source = read_chart_source(dir, &canon_dir, &file, &file.to_string_lossy())
+            .map(|(_, resolved)| resolved.text);
+        if let Ok(source) = &source {
+            wanted.extend(protocol_tables(source));
         }
+        read.push((file, source));
     }
     if cancel.is_cancelled() {
         return Err(cancelled_error());
@@ -772,12 +808,24 @@ pub(crate) fn load_shipped_in(
     }
     let run_id = arc::spec::run_tables(dir, None).ok().map(|run| run.run_id);
     let mut tiles = Vec::with_capacity(paths.len());
-    for path in &paths {
+    for (file, source) in read {
         if cancel.is_cancelled() {
             return Err(cancelled_error());
         }
-        let file = path.strip_prefix(dir).unwrap_or(path).to_path_buf();
-        let source = std::fs::read_to_string(path).unwrap_or_default();
+        let source = match source {
+            Ok(source) => source,
+            Err(reason) => {
+                // Held as unreadable, which composing the tiles at another size leaves as it is.
+                tiles.push(PanelTile {
+                    file,
+                    title: None,
+                    source: String::new(),
+                    outcome: Err(vec![PanelProblem::Unreadable(reason)]),
+                    notes: NoteBand::default(),
+                });
+                continue;
+            }
+        };
         let title = serde_yaml::from_str::<Value>(&source)
             .ok()
             .and_then(|panel| panel.get("title")?.as_str().map(str::to_string));

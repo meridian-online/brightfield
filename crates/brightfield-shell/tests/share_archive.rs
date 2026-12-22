@@ -12,7 +12,7 @@ use brightfield_shell::protocol_archive::{self, Limits};
 
 const SOURCES_FILE: &str = ".sources.json";
 use crate::support::harness::runner;
-use brightfield_shell::protocol_panels::{load_shipped, OpenProblem};
+use brightfield_shell::protocol_panels::{load_shipped, OpenProblem, ProtocolPanels};
 use brightfield_shell::run::Run;
 use brightfield_shell::share_protocol::{
     write_archive, write_archive_within, RESULTS_DIR, SEED_LIMIT,
@@ -188,6 +188,155 @@ fn an_archive_unpacks_and_its_charts_draw_before_trust() {
         refused.contains("disabled by configuration"),
         "confined draw refuses outside file reads: {refused}"
     );
+}
+
+/// The files `panels` holds a tile for, in tile order, each with whether it drew.
+fn tile_outcomes(panels: &ProtocolPanels) -> Vec<(String, bool)> {
+    panels
+        .tiles
+        .iter()
+        .map(|t| (t.file.to_string_lossy().into_owned(), t.outcome.is_ok()))
+        .collect()
+}
+
+/// A Protocol made by [`make_runnable_protocol`] with its two charts in `charts/`, a dashboard
+/// arranging both by name, and no `panels/`.
+fn make_charted_protocol(dir: &Path, name: &str) {
+    make_runnable_protocol(dir, name);
+    std::fs::rename(dir.join("panels"), dir.join("charts")).unwrap();
+    write_file(
+        &dir.join("dashboards/both.yaml"),
+        b"hconcat:\n  - chart: 01_overview\n  - chart: 02_derived\n",
+    );
+}
+
+#[test]
+fn an_archives_charts_and_dashboards_draw_before_trust() {
+    let root = scratch();
+    let src = root.join("work/charts_before_trust/sales");
+    make_charted_protocol(&src, "sales");
+    run_protocol(&src);
+    let zip = root.join("work/charts_before_trust/sales.zip");
+    write_archive(&src, &zip).expect("write_archive succeeds");
+    let unpacked =
+        protocol_archive::unpack(&zip, &root.join("work/charts_before_trust/unpacked")).unwrap();
+    assert!(!unpacked.join("panels").exists());
+
+    let viewport = brightfield_shell::panel_tiles::viewport(egui::vec2(480.0, 320.0));
+    let mut shipped = load_shipped(&unpacked, viewport).expect("draws from .results/");
+    let all = [
+        ("dashboards/both.yaml".to_string(), true),
+        ("charts/01_overview.yaml".to_string(), true),
+        ("charts/02_derived.yaml".to_string(), true),
+    ];
+    assert_eq!(tile_outcomes(&shipped), all);
+    // A window resize composes the tiles again from what each holds.
+    shipped.compose_tiles_at(viewport, shipped.mode);
+    assert_eq!(tile_outcomes(&shipped), all);
+
+    // An exact copy of a chart in `panels/` is not drawn a second time; any other panel is.
+    std::fs::create_dir_all(unpacked.join("panels")).unwrap();
+    std::fs::copy(
+        unpacked.join("charts/01_overview.yaml"),
+        unpacked.join("panels/01_overview.yaml"),
+    )
+    .unwrap();
+    write_file(
+        &unpacked.join("panels/03_units.yaml"),
+        overview_panel().replace("y: amount", "y: units").as_bytes(),
+    );
+    let shipped = load_shipped(&unpacked, viewport).expect("still draws");
+    let mut with_panel = all.to_vec();
+    with_panel.push(("panels/03_units.yaml".to_string(), true));
+    assert_eq!(tile_outcomes(&shipped), with_panel);
+}
+
+#[test]
+fn charts_and_dashboards_before_trust_read_nothing_outside_the_shipped_results() {
+    let root = scratch();
+    let src = root.join("work/charts_confined/sales");
+    make_charted_protocol(&src, "sales");
+    run_protocol(&src);
+    let zip = root.join("work/charts_confined/sales.zip");
+    write_archive(&src, &zip).expect("write_archive succeeds");
+    let unpacked =
+        protocol_archive::unpack(&zip, &root.join("work/charts_confined/unpacked")).unwrap();
+
+    let secret = root.join("work/charts_confined/secret.csv");
+    write_file(&secret, measures_csv());
+    let leak = format!(
+        "data:\n  leaked: {{ file: {} }}\nplot:\n  - mark: barY\n    data: {{ from: leaked }}\n    x: region\n    y: amount\n",
+        secret.display()
+    );
+    write_file(&unpacked.join("charts/03_outside.yaml"), leak.as_bytes());
+    write_file(
+        &unpacked.join("dashboards/outside.yaml"),
+        b"hconcat:\n  - chart: 01_overview\n  - chart: 03_outside\n",
+    );
+
+    let viewport = brightfield_shell::panel_tiles::viewport(egui::vec2(480.0, 320.0));
+    let shipped = load_shipped(&unpacked, viewport).expect("the other tiles draw");
+    assert_eq!(
+        tile_outcomes(&shipped),
+        [
+            ("dashboards/both.yaml".to_string(), true),
+            ("dashboards/outside.yaml".to_string(), false),
+            ("charts/01_overview.yaml".to_string(), true),
+            ("charts/02_derived.yaml".to_string(), true),
+            ("charts/03_outside.yaml".to_string(), false),
+        ]
+    );
+    for tile in shipped.tiles.iter().filter(|t| t.outcome.is_err()) {
+        let refused = format!("{:?}", tile.outcome.as_ref().err());
+        assert!(
+            refused.contains("disabled by configuration"),
+            "{}: {refused}",
+            tile.file.display()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chart_file_linked_from_outside_the_folder_is_refused_before_trust() {
+    let root = scratch();
+    let src = root.join("work/charts_symlink/sales");
+    make_charted_protocol(&src, "sales");
+    run_protocol(&src);
+    let zip = root.join("work/charts_symlink/sales.zip");
+    write_archive(&src, &zip).expect("write_archive succeeds");
+    let unpacked =
+        protocol_archive::unpack(&zip, &root.join("work/charts_symlink/unpacked")).unwrap();
+    let outside = root.join("work/charts_symlink/outside.yaml");
+    write_file(&outside, overview_panel().as_bytes());
+    std::os::unix::fs::symlink(&outside, unpacked.join("charts/03_linked.yaml")).unwrap();
+    write_file(
+        &unpacked.join("dashboards/linked.yaml"),
+        b"hconcat:\n  - chart: 03_linked\n",
+    );
+
+    let viewport = brightfield_shell::panel_tiles::viewport(egui::vec2(480.0, 320.0));
+    let mut shipped = load_shipped(&unpacked, viewport).expect("the other tiles draw");
+    // Composing again at another size keeps the refusal.
+    for _ in 0..2 {
+        let refused: Vec<(String, String)> = shipped
+            .tiles
+            .iter()
+            .filter_map(|t| {
+                let problems = t.outcome.as_ref().err()?;
+                Some((t.file.to_string_lossy().into_owned(), problems[0].message()))
+            })
+            .collect();
+        let files: Vec<&str> = refused.iter().map(|(file, _)| file.as_str()).collect();
+        assert_eq!(files, ["dashboards/linked.yaml", "charts/03_linked.yaml"]);
+        for (file, said) in &refused {
+            assert!(
+                said.contains("outside the Protocol folder"),
+                "{file}: {said}"
+            );
+        }
+        shipped.compose_tiles_at(viewport, shipped.mode);
+    }
 }
 
 #[test]
