@@ -3593,4 +3593,74 @@ steps:
             "raw_x must stay visible when typed_x is shared outside"
         );
     }
+
+    #[test]
+    fn ingest_drawer_keeps_quarantine_visible_when_built_from_node_downstream_of_anchor() {
+        let yaml = r"
+name: downstream_quarantine
+steps:
+  - name: load_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: sql/load_orders.sql
+  - name: silver_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: sql/silver_orders.sql
+  - name: find_bad
+    stage: shape
+    sql: sql/find_bad.sql
+  - name: failed_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: sql/failed_orders.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "load_orders".to_string(),
+            Ok("CREATE TABLE raw_orders AS SELECT 1 AS id;".to_string()),
+        );
+        raw.insert(
+            "silver_orders".to_string(),
+            Ok("CREATE TABLE orders AS SELECT * FROM raw_orders;".to_string()),
+        );
+        raw.insert(
+            "find_bad".to_string(),
+            Ok("CREATE TABLE bad_ids AS SELECT * FROM orders WHERE false;".to_string()),
+        );
+        raw.insert(
+            "failed_orders".to_string(),
+            Ok("CREATE TABLE orders__failed AS SELECT * FROM bad_ids;".to_string()),
+        );
+        let full = build_graph(&manifest, &raw);
+        let sql = crate::cte::manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+        let state = FoldState::default_for(&full, &input);
+        let folded = fold_graph(&full, &input, &state);
+        assert_graph_is_strictly_acyclic(&folded.graph);
+        let orders_id = "asset.downstream_quarantine.orders".to_string();
+        let bad_ids = "asset.downstream_quarantine.bad_ids".to_string();
+        let failed_id = "asset.downstream_quarantine.orders__failed".to_string();
+        assert!(
+            folded.graph.nodes.contains_key(&failed_id),
+            "orders__failed built from a node downstream of orders must stay visible"
+        );
+        assert!(
+            !folded
+                .graph
+                .edges
+                .iter()
+                .any(|e| e.from == bad_ids && e.to == orders_id),
+            "folding must not create a bad_ids -> orders cycle: {:?}",
+            folded.graph.edges
+        );
+    }
 }

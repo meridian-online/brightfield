@@ -400,6 +400,7 @@ fn detect_ingest_drawers(
     input: &ClassificationInput<'_>,
     produced_by_step: &BTreeMap<StepId, BTreeSet<AssetId>>,
     incoming_by_step: &BTreeMap<StepId, Vec<&Edge>>,
+    incoming_by_node: &BTreeMap<AssetId, Vec<&Edge>>,
     outgoing_by_node: &BTreeMap<AssetId, Vec<&Edge>>,
 ) -> (BTreeMap<AssetId, DraftDrawer>, BTreeSet<StepId>) {
     let mut chains: BTreeMap<String, BTreeSet<StepId>> = BTreeMap::new();
@@ -555,19 +556,27 @@ fn detect_ingest_drawers(
             .collect();
 
         // Prune produced intermediates to a fixed point so a node stays hidden
-        // only when every outgoing edge lands on `anchor` or another hidden
-        // node in this drawer (preventing false `anchor -> quarantine` edges or
-        // cycles when a downstream drawer intermediate is read outside:
-        // `ingest_drawer_prunes_upstream_intermediates_when_downstream_is_shared_outside`).
+        // only when its outgoing edges land on `anchor` or another hidden node
+        // in this drawer AND its incoming edges do not start at a visible node
+        // strictly downstream of `anchor`
+        // (`ingest_drawer_prunes_upstream_intermediates_when_downstream_is_shared_outside`,
+        // `ingest_drawer_keeps_quarantine_visible_when_built_from_node_downstream_of_anchor`).
+        let downstream = nodes_downstream_of(graph, &anchor);
         loop {
             let before = hidden_nodes.len();
             let snapshot = hidden_nodes.clone();
             hidden_nodes.retain(|id| {
-                outgoing_by_node
+                let outgoing_ok = outgoing_by_node
                     .get(id)
                     .into_iter()
                     .flatten()
-                    .all(|out| out.to == anchor || snapshot.contains(&out.to))
+                    .all(|out| out.to == anchor || snapshot.contains(&out.to));
+                let incoming_ok = !incoming_by_node.get(id).into_iter().flatten().any(|edge| {
+                    edge.from != anchor
+                        && !snapshot.contains(&edge.from)
+                        && downstream.contains(&edge.from)
+                });
+                outgoing_ok && incoming_ok
             });
             if hidden_nodes.len() == before {
                 break;
@@ -1314,6 +1323,7 @@ pub fn classify_graph(graph: &AssetGraph, input: &ClassificationInput<'_>) -> Gr
         input,
         &produced_by_step,
         &incoming_by_step,
+        &incoming_by_node,
         &outgoing_by_node,
     );
 
