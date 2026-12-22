@@ -420,6 +420,10 @@ pub(super) fn compose_from_results(
     };
     let mut passes = 0;
     let (placements, plots, per_tile) = loop {
+        // How many small charts fit depends on the width this pass gives a plot,
+        // so what an earlier pass found is not said.
+        composed_warnings.clear();
+        composed_checks.clear();
         passes += 1;
         // Own each plot's scene; place them below.
         let mut placements: Vec<(f64, f64, Scene)> = Vec::new();

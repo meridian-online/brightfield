@@ -243,6 +243,17 @@ fn small_charts_that_do_not_fit_are_counted_in_a_note() {
     let lines = said(&compose(&spec));
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("of 60 small charts fit"), "{lines:?}");
+
+    // A number legend is narrower than the room first left for it, so the plot
+    // is laid out again wider, and the count is the second layout's alone. The
+    // widths run over the 48 pixels one more small chart takes, so the two
+    // layouts fit different counts at some of them.
+    let beside = spec.replace("fx: g }", "fx: g, fill: a }\n  - { legend: color }");
+    for width in (612..660).step_by(8) {
+        let spec = beside.replace("width: 660", &format!("width: {width}"));
+        let lines = said(&compose(&spec));
+        assert_eq!(lines.len(), 1, "at {width}: {lines:?}");
+    }
 }
 
 /// Written on a mark or a plot that cannot be split, the keys are named and
