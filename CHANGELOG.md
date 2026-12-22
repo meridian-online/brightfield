@@ -20,6 +20,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - `export-png` draws a Protocol's charts and dashboards, as well as its panels.
 - The mark's size and opacity are set on the chart shelf: `Tab` on the mark cell's list turns to its settings.
 - `export-png --theme light|dark` draws a chart, dashboard or panel in the dark theme as well as the light one, which stays the default.
+- Colour's scale on the chart shelf offers `quantile` and `log` beside linear, diverging and steps on dot charts and choropleths. Quantile cuts the rows into nine colours of about equal count, or as many as you type.
 
 ### Changed
 
