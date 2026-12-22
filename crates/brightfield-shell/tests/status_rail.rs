@@ -651,3 +651,58 @@ fn a_grid_view_reports_the_grids_rows_not_a_stale_chart_selection_count() {
         "Grid view must show the grid's 240 rows rather than the chart's stale 17 of 999; drew {right_texts:?}"
     );
 }
+
+/// The band's figure is of what the canvas shows, at both layouts of a data
+/// file. Over the grid it is the grid's rows. Over the generated dashboard,
+/// with no row count to lead with, it is the marks of the plots drawn: the
+/// page composes its hero alone, and the column tiles it skipped still stand
+/// in the composition with their marks.
+#[test]
+fn the_mark_count_leaves_out_the_tiles_drawn_nowhere() {
+    fn right_end(w: &mut Window) -> Vec<String> {
+        // The row count is taken away on each frame read, so the band has
+        // only the marks to count.
+        w.app.chart_doc_mut().composed.rows = None;
+        let (band, galleys) = status_band_galleys(w);
+        galleys
+            .into_iter()
+            .filter(|(rect, _)| rect.center().x > band.center().x)
+            .map(|(_, t)| t)
+            .collect()
+    }
+
+    let csv = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path")).expect("open fixture");
+    let mut w = Window::open(boot);
+    w.settle();
+    let drew = right_end(&mut w);
+    assert!(
+        drew.iter().any(|t| t == "240 rows · idle"),
+        "over the grid the band counts the grid's rows; drew {drew:?}"
+    );
+
+    w.app.open_queue().ask_verb("show-chart");
+    w.settle();
+    let drew = right_end(&mut w);
+    let doc = w.app.chart_doc();
+    assert!(
+        doc.composed.rows.is_none(),
+        "fixture check: the frame read had no row count"
+    );
+    let (drawn, skipped): (Vec<_>, Vec<_>) = doc
+        .composed
+        .plots
+        .iter()
+        .partition(|plot| plot.rect.width > 0.0 && plot.rect.height > 0.0);
+    assert!(
+        skipped.iter().any(|plot| !plot.marks.is_empty()),
+        "fixture check: a tile with marks is drawn nowhere"
+    );
+    let marks: usize = drawn.iter().map(|plot| plot.marks.len()).sum();
+    assert!(marks > 1, "fixture check: the hero drew its marks");
+    assert!(
+        drew.contains(&format!("{marks} marks · idle")),
+        "over the dashboard the band counts the {marks} marks drawn; drew {drew:?}"
+    );
+}
