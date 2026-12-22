@@ -290,6 +290,7 @@ impl MeridianApp {
         // A count of a kept statement's rows that arrived since the last
         // frame, for the spine row that says it.
         self.poll_typed_counts();
+        self.recount_typed_step_in_front(&ctx);
         // Background Join Profile and diagnostic sub-grid reads, plus Spine
         // warning marks for committed join steps.
         self.poll_join_workbench(&ctx);

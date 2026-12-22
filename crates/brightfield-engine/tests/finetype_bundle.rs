@@ -244,10 +244,13 @@ fn the_bundled_extension_and_the_bundled_duckdb_agree() {
     semantic::check_abi(&stamp, &platform, &version)
         .expect("the bundled extension is loadable by the bundled DuckDB");
 
-    // And it did not merely load — it answered.
-    assert!(session
-        .type_source_name()
-        .is_some_and(|n| n.contains("finetype")));
+    // And it did not merely load — it answered, naming the bundle's own model
+    // as the one it has loaded, not one from the user's HuggingFace cache.
+    let name = session.type_source_name().expect("the bundle answered");
+    assert!(
+        name.starts_with("finetype ") && name.contains("sha256:") && name.ends_with(", local)"),
+        "{name}"
+    );
 }
 
 /// A session given no bundle claims nothing about any column's meaning.

@@ -48,9 +48,11 @@ src, tag, out, displays_out = sys.argv[1:5]
 types = {
     "VARCHAR": "VARCHAR", "DOUBLE": "DOUBLE", "BIGINT": "BIGINT", "SMALLINT": "SMALLINT",
     "DECIMAL": "DECIMAL", "DATE": "DATE", "TIMESTAMP": "TIMESTAMP",
+    "TIMESTAMP_NS": "TIMESTAMP_NS",
     "TIMESTAMPTZ": "TIMESTAMP WITH TIME ZONE", "TIME": "TIME", "INTERVAL": "INTERVAL",
-    "POINT": "POINT", "BOOLEAN": "BOOLEAN", "UUID": "UUID", "JSON": "JSON",
-    "STRUCT": "STRUCT", "LIST": "LIST", "ENUM": "VARCHAR",
+    "POINT": "POINT", "GEOMETRY": "GEOMETRY", "BOOLEAN": "BOOLEAN", "UUID": "UUID",
+    "JSON": "JSON", "STRUCT": "STRUCT", "LIST": "LIST", "MAP": "MAP", "UNION": "UNION",
+    "VARIANT": "VARIANT", "ENUM": "VARCHAR",
 }
 labels = {}
 displays = {}

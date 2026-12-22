@@ -183,7 +183,10 @@ pub fn collect_preview_extensions(
                 PreviewOp::Model(sql)
                 | PreviewOp::Statement(sql)
                 | PreviewOp::Ddl { model: sql, .. }
-                | PreviewOp::ReadColumnar { model: sql, .. } => {
+                | PreviewOp::ReadColumnar { model: sql, .. }
+                | PreviewOp::Sink {
+                    preview_sql: sql, ..
+                } => {
                     for ext in sql_loaded_extensions(sql) {
                         push(&ext);
                     }
@@ -198,8 +201,9 @@ pub fn collect_preview_extensions(
         }
     }
     // When any extension is passed to preview, `load_preview_extensions` sets
-    // `autoinstall_known_extensions = false` before loading files, so JSON
-    // sources need `json` included explicitly for pre-lock readiness.
+    // `autoinstall_known_extensions = false` before loading files, so a JSON
+    // source names `json` explicitly for pre-lock readiness. The engine links
+    // `json`, so its own build always finds it ready.
     let uses_json = root_reader == Some(FileReader::Json)
         || chain.iter().any(|(_, op)| {
             matches!(

@@ -63,7 +63,7 @@ fn refusing_step(dir: &Path, name: &str) -> Runner {
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\ncase \"$*\" in\n  *' --name {name} -- '*) echo 'error: this step is refused here' >&2; exit 2;;\nesac\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\ncase \"$*\" in\n  *' --name {name} '*) echo 'error: this step is refused here' >&2; exit 2;;\nesac\nexec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_brightfield-shell")
         ),
     )
@@ -535,5 +535,34 @@ fn a_refusal_leaves_what_was_recorded_and_lays_out_the_rest_unrecorded() {
     assert!(
         !refused.is_empty() && refused.iter().all(|m| *m == SpineMarker::Unrecorded),
         "{refused:?}"
+    );
+}
+
+/// The mirror of a refused statement: the view applied after it is refused, so
+/// the statement stays recorded and the view stays applied and unrecorded.
+#[cfg(unix)]
+#[test]
+fn a_view_refused_after_a_kept_statement_leaves_the_statement_recorded() {
+    let root = TempDir::new("view-refused");
+    let scripts = TempDir::new("view-refused-runner");
+    let (mut win, folder) = Window::housing_with(&root, refusing_step(&scripts.0, FILTER_STEP));
+    win.keep(BY_AGE);
+    win.click_grid_under("california_housing");
+    win.apply_where_at(HOUSE_AGE, "28.0", ">");
+    win.save();
+
+    assert_eq!(manifest_steps(&folder), ["load", STEP]);
+    assert!(win.typed_names().is_empty(), "{:?}", win.typed_names());
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.body.as_deref() == Some("this step is refused here")),
+        "the refusal reached no banner"
+    );
+    assert!(win.app.carries_unsaved_mark());
+    assert!(
+        win.app.chart_doc().grid_view().condition.is_some(),
+        "the refused filter is still applied"
     );
 }
