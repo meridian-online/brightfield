@@ -1939,6 +1939,9 @@ impl MeridianApp {
             // in `tests/filter_condition_edit.rs`).
             let held = self.protocol.doc.model.selected().cloned();
             self.protocol.doc.open_for_reload(inputs, false);
+            // The Editor reads the rewritten file again beside a grid the save
+            // left in front (the same test).
+            self.step_sql_read = None;
             if let Some(id) = held.filter(|id| {
                 let graph = self.protocol.doc.model.displayed_graph();
                 graph.nodes.contains_key(id)

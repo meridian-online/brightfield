@@ -146,6 +146,16 @@ impl Window {
         self.app.protocol_doc().filter_condition.as_ref()
     }
 
+    /// Show the Step section, with the condition field of `step` in it.
+    fn show_condition(&mut self, step: &str) {
+        self.app.set_right_rail_tab(RightRailTab::Inspector);
+        self.settle();
+        if self.ctx.read_response(condition_field_id(step)).is_none() {
+            self.app.toggle_inspector_section(Section::Step);
+            self.settle();
+        }
+    }
+
     /// Click the condition field of `step` and type `text` over what it holds.
     fn type_condition(&mut self, step: &str, text: &str) {
         let field = self
@@ -177,6 +187,11 @@ impl Window {
     }
 
     fn click_step(&mut self, step: &str) {
+        self.click_row(step, |role| role == SpineRole::Step);
+    }
+
+    /// Click the spine's row named `label` whose role is `of`.
+    fn click_row(&mut self, label: &str, of: impl Fn(SpineRole) -> bool) {
         if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
             self.run(vec![egui::Event::Key {
                 key: egui::Key::B,
@@ -191,8 +206,8 @@ impl Window {
             .app
             .spine_rows()
             .iter()
-            .find(|r| r.role == SpineRole::Step && r.label == step)
-            .unwrap_or_else(|| panic!("no spine row for {step}"))
+            .find(|r| of(r.role) && r.label == label)
+            .unwrap_or_else(|| panic!("no spine row for {label}"))
             .rect
             .center();
         self.run(click_at(at));
@@ -265,20 +280,16 @@ fn an_unrun_filters_condition_previews_in_the_grid_and_saves_in_place() {
         .expect("the filter is recorded");
     win.settle();
     // The Step section, over the filter's own rows.
-    win.app.set_right_rail_tab(RightRailTab::Inspector);
-    win.settle();
-    if win
-        .ctx
-        .read_response(condition_field_id(HOUSING_FILTER))
-        .is_none()
-    {
-        win.app.toggle_inspector_section(Section::Step);
-        win.settle();
-    }
+    win.show_condition(HOUSING_FILTER);
     win.until("the saved filter's rows", |w| w.least_age().is_some());
     let canvas = win.app.canvas_holds().clone();
     let manifest = read(&dir.join("arcform.yaml"));
     let model = filter_model(&dir);
+    let in_editor = |w: &Window, condition: &str| {
+        let sql = w.app.chart_doc().step_sql();
+        sql.is_some_and(|(_, sql)| sql.contains(&format!("WHERE {condition};")))
+    };
+    assert!(in_editor(&win, "house_age > 28"));
     let before = saves(&dir);
 
     win.type_condition(HOUSING_FILTER, "house_age > 50");
@@ -305,6 +316,7 @@ fn an_unrun_filters_condition_previews_in_the_grid_and_saves_in_place() {
     assert!(saved.starts_with("-- generated: filter-rows on california_housing\n"));
     assert!(saved.contains("\"where\":\"house_age > 51\""), "{saved}");
     assert!(saved.contains("WHERE house_age > 51;"), "{saved}");
+    assert!(in_editor(&win, "house_age > 51"), "the Editor is stale");
     assert_eq!(read(&dir.join("arcform.yaml")), manifest);
     assert_eq!(saves(&dir), before + 1, "one save is recorded");
     assert!(!win.app.carries_unsaved_mark());
@@ -323,9 +335,10 @@ fn an_unrun_filters_condition_previews_in_the_grid_and_saves_in_place() {
     });
 }
 
-/// A filter that has run, in a Protocol a person wrote: `StepPane` previews
-/// each edit, Revert puts the saved condition back, and Save leaves every
-/// other byte of the folder's files alone.
+/// A filter that has run, in a Protocol a person wrote. Over the run's table
+/// the first edit opens the step in `StepPane`, which previews it, and the
+/// field keeps the keyboard. Revert puts the saved condition back, and Save
+/// leaves the manifest and the load alone.
 #[test]
 fn a_ran_filters_condition_previews_in_the_step_pane_and_saves_in_place() {
     let dir = scratch("ran");
@@ -336,16 +349,26 @@ fn a_ran_filters_condition_previews_in_the_step_pane_and_saves_in_place() {
     let mut win = Window::over(Boot::empty());
     win.app.open_protocol_path(&win.ctx, &dir.to_string_lossy());
     win.settle();
-    win.click_step("big");
-    win.until("the filter's rows", |w| {
-        w.app.step_pane_snapshot().preview_rows == 3
-    });
+    let in_step_pane = CanvasHolds::Step {
+        step: "big".to_owned(),
+    };
+    win.click_row("big", |role| role != SpineRole::Step);
+    win.show_condition("big");
+    assert!(matches!(win.app.canvas_holds(), CanvasHolds::View { .. }));
     assert!(win
         .texts
         .iter()
         .any(|(_, t)| *t == CONDITION_LABEL.to_uppercase()));
 
-    win.type_condition("big", "amount > 35");
+    win.type_condition("big", "amount > 3");
+    assert_eq!(win.app.canvas_holds(), &in_step_pane);
+    win.run(vec![egui::Event::Text("5".to_string())]);
+    win.settle();
+    assert_eq!(
+        win.condition().map(|c| c.text.as_str()),
+        Some("amount > 35"),
+        "the field lost the keyboard as the canvas moved"
+    );
     win.until("the edited rows", |w| {
         let snap = w.app.step_pane_snapshot();
         snap.status == StepPreviewStatus::Ready && snap.preview_rows == 1
@@ -367,12 +390,7 @@ fn a_ran_filters_condition_previews_in_the_step_pane_and_saves_in_place() {
     assert_eq!(read(&dir.join("arcform.yaml")), MANIFEST);
     assert_eq!(read(&dir.join("models/load.sql")), load);
     assert_eq!(saves(&dir), before + 1, "one save is recorded");
-    assert_eq!(
-        win.app.canvas_holds(),
-        &CanvasHolds::Step {
-            step: "big".to_owned()
-        }
-    );
+    assert_eq!(win.app.canvas_holds(), &in_step_pane);
 }
 
 /// A Protocol not trusted yet shows the condition and takes no edit of it.

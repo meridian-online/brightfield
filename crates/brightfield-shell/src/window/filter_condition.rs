@@ -20,7 +20,7 @@ pub(super) struct ConditionRead {
     /// where the step's SQL could not be read.
     from: Option<(String, String)>,
     /// `StepPane`'s revision when it was read, so a step whose file could not
-    /// be read is tried again after a reload and not on every frame.
+    /// be read is tried again after a reload and not frame by frame.
     revision: u64,
     /// The condition as it stands, or `None` where the step is not a filter
     /// arc wrote, or its SQL has been edited outside the condition.

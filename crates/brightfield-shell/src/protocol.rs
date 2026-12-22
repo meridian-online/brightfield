@@ -1735,6 +1735,8 @@ impl ProtocolDoc {
         self.canvas_drawers.clear();
         self.rail_graph_drawers.clear();
         self.step_values = None;
+        self.filter_condition = None;
+        self.condition_edit = None;
     }
 
     /// Drop the rail DAG's cached key, texture id and vertical layout — called
