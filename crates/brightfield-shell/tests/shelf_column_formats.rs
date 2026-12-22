@@ -3,19 +3,21 @@
 //! A generated tile writes its column's tick format, its title with the unit and, for a year, the
 //! listed run of years. Each describes that column and no other: `$` on a count, `d` on a
 //! fraction, `revenue (£bn)` over downloads, and a band pinned to years no value of the new column
-//! matches, so every bar goes. The shelf takes each of them out in the edit that puts the column,
-//! so one `u` puts them all back, and leaves a format the analyst typed where it is.
+//! matches, so every bar goes. The log axis a long-tailed column opens on is the same. The shelf
+//! takes each of them out in the edit that puts the column, so one `u` puts them all back, and
+//! leaves a format the analyst typed where it is.
 //!
 //! The fixture is `data/typed_formats.csv`, its columns labelled through a column record that
 //! nominates each label, so no FineType bundle is needed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use brightfield_engine::ColumnProfile;
 use brightfield_shell::app::ChartDoc;
 use brightfield_shell::column_record;
 use brightfield_shell::data_file::{self, OpenOptions};
 use brightfield_shell::design::Mode;
+use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::ast::{Component, PlotNode, SpecValue, ValueOrParamRef};
@@ -75,7 +77,11 @@ fn fixture() -> PathBuf {
 /// A window over the fixture's generated dashboard, and the table's profile the shelf checks a
 /// column against.
 fn window() -> (MeridianApp, Vec<ColumnProfile>) {
-    let path = fixture();
+    window_over(&fixture())
+}
+
+/// [`window`] over the data file at `path`.
+fn window_over(path: &Path) -> (MeridianApp, Vec<ColumnProfile>) {
     let options = OpenOptions {
         type_source: None,
         ..OpenOptions::default()
@@ -89,6 +95,12 @@ fn window() -> (MeridianApp, Vec<ColumnProfile>) {
         .profiles
         .clone();
     (app, table)
+}
+
+/// The full housing file, four of whose columns have a long right tail.
+fn housing() -> PathBuf {
+    scratch_config();
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing.parquet")
 }
 
 /// The page's plot number of the tile drawn for `column`.
@@ -245,6 +257,7 @@ fn a_format_the_analyst_typed_stays_when_the_column_changes() {
         &brightfield_shell::shelf_edit::RuleWritten {
             tick_format: Some("$,~f".to_string()),
             titles: vec!["price_usd".to_string()],
+            log_x: false,
         },
     )
     .expect("the column goes on x");
@@ -252,4 +265,77 @@ fn a_format_the_analyst_typed_stays_when_the_column_changes() {
     let plot = plot_at_path(&put, &path).expect("the plot");
     assert_eq!(attribute(plot, "xTickFormat"), Some(&text("~s")));
     assert_eq!(attribute(plot, "xLabel"), Some(&text("price in dollars")));
+}
+
+/// The log axis a long tail chose goes with the column that has the tail, and
+/// one `u` puts it back. A scale the analyst chose, `symlog` on the same tile
+/// or `log` on a column with no tail, stays.
+#[test]
+fn a_column_put_on_a_log_tile_takes_the_log_axis_out_and_one_undo_puts_it_back() {
+    use brightfield_spec::layout::{PlotAxis, ScaleType};
+
+    let (mut app, table) = window_over(&housing());
+    let doc = app.chart_doc_mut();
+    let population = tile_of(doc, "population");
+    assert_eq!(
+        attribute(&plot_now(doc, population), "xScale"),
+        Some(&text("log")),
+        "fixture check: population opens on a log axis"
+    );
+    assert!(doc.keep_shelf_column(population, ShelfChannel::X, "median_income", &table));
+    assert_eq!(attribute(&plot_now(doc, population), "xScale"), None);
+    assert!(doc.undo_shelf_edit().is_some(), "the edit is taken back");
+    assert_eq!(
+        attribute(&plot_now(doc, population), "xScale"),
+        Some(&text("log"))
+    );
+
+    assert!(doc.set_plot_scale(population, PlotAxis::X, ScaleType::Symlog));
+    assert!(doc.keep_shelf_column(population, ShelfChannel::X, "house_age", &table));
+    assert_eq!(
+        attribute(&plot_now(doc, population), "xScale"),
+        Some(&text("symlog")),
+        "the analyst's symlog stays"
+    );
+
+    let income = tile_of(doc, "median_income");
+    assert!(doc.set_plot_scale(income, PlotAxis::X, ScaleType::Log));
+    assert!(doc.keep_shelf_column(income, ShelfChannel::X, "house_age", &table));
+    assert_eq!(
+        attribute(&plot_now(doc, income), "xScale"),
+        Some(&text("log")),
+        "a log axis no tail chose is the analyst's"
+    );
+}
+
+/// A saved or drafted dashboard holds no tile list, so the log axis is read
+/// off the histogram's own bins there.
+#[test]
+fn a_log_tile_with_no_tile_list_loses_the_log_axis_with_its_column() {
+    let (mut app, table) = window_over(&housing());
+    let doc = app.chart_doc_mut();
+    let population = tile_of(doc, "population");
+    doc.set_tile_columns(Vec::new());
+    assert!(doc.keep_shelf_column(population, ShelfChannel::X, "median_income", &table));
+    assert_eq!(attribute(&plot_now(doc, population), "xScale"), None);
+}
+
+/// The generator opens only a histogram on a log axis, so one on a scatter is
+/// the explorer's, long tail or not.
+#[test]
+fn a_log_axis_on_a_scatter_of_a_long_tailed_column_stays() {
+    let (_app, table) = window_over(&housing());
+    let spec = format!(
+        "data:\n  homes: {{ file: '{}' }}\nplot:\n  - mark: dot\n    data: {{ from: homes }}\n    \
+         x: population\n    y: median_income\nxScale: log\nwidth: 600\nheight: 300\n",
+        housing().display()
+    );
+    let mut live = LiveDashboard::load_str(&spec, None).expect("the scatter loads");
+    let composed = live.present().expect("the scatter composes");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    assert!(doc.keep_shelf_column(0, ShelfChannel::X, "avg_rooms", &table));
+    let after = plot_now(&doc, 0);
+    assert_eq!(x_column(&after), Some("avg_rooms"));
+    assert_eq!(attribute(&after, "xScale"), Some(&text("log")));
 }

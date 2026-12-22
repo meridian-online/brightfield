@@ -1816,6 +1816,7 @@ mod tests {
             conditions: vec![
                 Condition::ProtocolToRun,
                 Condition::NotRunning,
+                Condition::SecretsSupplied,
                 Condition::ProtocolToSave,
                 Condition::Trusted,
             ],
