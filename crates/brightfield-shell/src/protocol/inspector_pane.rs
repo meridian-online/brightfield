@@ -313,7 +313,7 @@ fn condition_ui(
         .response
         .changed();
     let said = if !reads {
-        "This does not read as one filter condition. Saved as it is, the step becomes a SQL step."
+        "This does not read as one filter condition. Save makes the step a SQL step, or refuses text that is not finished."
             .to_string()
     } else if edited {
         format!(

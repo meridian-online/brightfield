@@ -692,9 +692,13 @@ impl MeridianApp {
         // the frame began: egui lets go of a field on Esc before this runs,
         // and that Esc is the field's
         // (`a_key_typed_in_the_condition_field_is_not_the_graphs` in
-        // `tests/filter_condition_edit.rs`).
+        // `tests/filter_condition_edit.rs`). The graph's own search field is
+        // the exception: the grammar takes the Esc that leaves it
+        // (`slash_focuses_protocol_filter_search_and_escape_blurs` in
+        // `tests/overlay_wiring.rs`).
         if graph_on_canvas && !door {
-            let typing = self.keyboard_held || ctx.egui_wants_keyboard_input();
+            let typing = (self.keyboard_held || ctx.egui_wants_keyboard_input())
+                && !self.protocol.doc.model.filter_search_focused;
             if self.overlay.is_none() && !typing {
                 let events = ctx.input(|i| i.events.clone());
                 let canvas_node = self.protocol.doc.canvas_holds.node().cloned();

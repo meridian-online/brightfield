@@ -1117,6 +1117,13 @@ impl StepPaneState {
         self.worker.stop();
     }
 
+    /// Drop the preview an edit asked for, and have the pane ask again when it
+    /// is next drawn.
+    pub(super) fn hold_preview_until_drawn(&mut self) {
+        self.debounce = None;
+        self.last_step_drawn = None;
+    }
+
     pub(super) fn is_step_dirty(&self, step: &str) -> bool {
         self.buffers.get(step).is_some_and(|b| b.dirty)
     }
@@ -1947,10 +1954,8 @@ impl MeridianApp {
             // The Editor reads the rewritten file again beside a grid the save
             // left in front (the same test).
             self.step_sql_read = None;
-            if let Some(id) = held.filter(|id| {
-                let graph = self.protocol.doc.model.displayed_graph();
-                graph.nodes.contains_key(id)
-            }) {
+            // A node inside a closed fold is still selected.
+            if let Some(id) = held.filter(|id| self.protocol.doc.model.label_of(id).is_some()) {
                 self.protocol.doc.model.select_id(id);
             } else if let Some(step) =
                 held_step.filter(|step| self.protocol.doc.model.knows_step(step))

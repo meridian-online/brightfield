@@ -366,6 +366,11 @@ fn an_unrun_filters_condition_previews_in_the_grid_and_saves_in_place() {
     win.until("the last good rows", |w| {
         w.least_age().is_some_and(|a| a > 50.0)
     });
+    assert_eq!(
+        win.app.step_pane_snapshot().status,
+        StepPreviewStatus::Idle,
+        "the step pane previewed while it was not drawn"
+    );
 
     win.type_condition(HOUSING_FILTER, "house_age > 51");
     win.chord(egui::Key::S);
@@ -435,6 +440,15 @@ fn a_ran_filters_condition_previews_in_the_step_pane_and_saves_in_place() {
         .condition()
         .is_some_and(|c| c.text == "amount > 15" && !c.edited));
     assert!(!win.app.has_dirty_step_sql());
+
+    // Save refuses text that is not finished, and keeps the edit.
+    win.type_condition("big", "amount >");
+    win.chord(egui::Key::S);
+    assert_eq!(read(&dir.join("models/big.sql")), BIG);
+    assert!(win.app.step_pane_snapshot().save_error.is_some());
+    assert!(win
+        .condition()
+        .is_some_and(|c| c.text == "amount >" && c.edited));
 
     let load = read(&dir.join("models/load.sql"));
     let before = saves(&dir);
