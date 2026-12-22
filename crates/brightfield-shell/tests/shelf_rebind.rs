@@ -642,7 +642,15 @@ fn save_writes_the_kept_column_and_not_the_one_backed_out_of() {
         .find(|p| p.extension().is_some_and(|e| e == "yaml"))
         .expect("Save wrote a chart file");
     let written = std::fs::read_to_string(&chart).expect("the chart file reads");
+    let backdrop = concat!(
+        "      - mark: geo\n",
+        "        data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }\n",
+        "        fill: \"#7f7a7530\"\n",
+        "        stroke: \"var(--plot-background)\"\n",
+        "        strokeWidth: 0.5\n",
+    );
     let expected = generated
+        .replace(backdrop, "")
         .replace("        x: 'longitude'\n", "        x: 'median_income'\n")
         .replace("      projectionType: equirectangular\n", "");
     assert_eq!(

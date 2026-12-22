@@ -93,6 +93,18 @@ const OVERLAY_ALLOW: &[Allow] = &[
          id, so a second hand-rolled overlay in this file is still a violation \
          (a_second_hand_rolled_overlay_beside_the_statement_form_is_still_a_violation).",
     ),
+    (
+        "src/ask_grant.rs",
+        r#"egui::Area::new(egui::Id::new(NATIVE_FOLDER_SHEET_MODAL_ID))"#,
+        "An invisible full-viewport hit blocker registered at Order::Foreground \
+         while a native macOS folder-grant or Protocols-folder sheet is active. \
+         It draws no overlay chrome at all: meridian-egui's ModalLayer always \
+         paints a scrim and card and dismisses on outside click, which conflicts \
+         with an OS sheet that owns the window. The entry is anchored to \
+         NATIVE_FOLDER_SHEET_MODAL_ID, so a second hand-rolled overlay in this \
+         file is still a violation \
+         (a_second_hand_rolled_overlay_in_ask_grant_is_still_a_violation).",
+    ),
 ];
 
 /// Call fragments that construct a floating layer by hand. `egui::Modal` has
@@ -336,6 +348,35 @@ fn a_second_hand_rolled_overlay_beside_the_statement_form_is_still_a_violation()
         assert!(
             !allowed(OVERLAY_ALLOW, &rel, sanctioned),
             "the allowlist admits the form's line in another file, {rel}"
+        );
+    }
+}
+
+/// **The native folder-sheet hit blocker is sanctioned by its id, not by its file.**
+#[test]
+fn a_second_hand_rolled_overlay_in_ask_grant_is_still_a_violation() {
+    let sanctioned =
+        r#"    let area = egui::Area::new(egui::Id::new(NATIVE_FOLDER_SHEET_MODAL_ID))"#;
+    assert!(
+        allowed(OVERLAY_ALLOW, "src/ask_grant.rs", sanctioned),
+        "the native folder-sheet blocker's own Area is not matched by the entry that exists for it"
+    );
+    for other in [
+        r#"    let area = egui::Area::new(egui::Id::new("bf-other-grant-overlay"))"#,
+        r#"    let area = egui::Area::new(id)"#,
+        r#"    egui::Window::new(NATIVE_FOLDER_SHEET_MODAL_ID)"#,
+        r#"    let m = egui::Modal::new(egui::Id::new(NATIVE_FOLDER_SHEET_MODAL_ID));"#,
+    ] {
+        assert!(
+            !allowed(OVERLAY_ALLOW, "src/ask_grant.rs", other),
+            "the allowlist admits `{other}` in ask_grant — the entry is wider than the one call \
+             it was written for"
+        );
+    }
+    for rel in window_family() {
+        assert!(
+            !allowed(OVERLAY_ALLOW, &rel, sanctioned),
+            "the allowlist admits the blocker's line in another file, {rel}"
         );
     }
 }

@@ -1427,7 +1427,8 @@ fn first_plot_layers(panel: &str) -> Vec<serde_yaml::Value> {
 /// **The earthquake start's map draws its points over the world's
 /// countries**: the panel's map plot opens with a `geo` layer over the
 /// bundled `countries` the start's Protocol now reads, drawn before both
-/// layers of points, and the start lands with no banner, no diagnostic and no
+/// layers of points, and the start lands with the `ZeroBaseline` chart check
+/// (one banner and one diagnostic from the log-scaled depth histogram) and no
 /// mark the engine refused. Antarctica is kept, or filtered out, as the
 /// generated point map decides it: by whether the start's own quakes reach
 /// south of 60°S.
@@ -1438,11 +1439,24 @@ fn the_earthquake_map_draws_over_countries() {
     let protocol = start.protocol.as_ref().expect("it is a Protocol start");
     let mut win = Window::open(runner());
     win.take_and_land(protocol);
-    assert!(win.banners().is_empty(), "{:?}", win.banners());
+    // The shipped earthquake dashboard intentionally uses a log scale on its
+    // depth histogram, which raises the non-blocking `ZeroBaseline` chart check
+    // ("Value axis without zero"). Assert that is the sole banner and diagnostic,
+    // with zero blocking or advisory diagnostics and zero engine mark faults.
+    let banners = win.banners();
+    assert!(
+        banners.len() == 1
+            && banners[0].starts_with(brightfield_conformance::CheckRule::ZeroBaseline.heading()),
+        "expected only the ZeroBaseline banner on earthquake start, got: {banners:?}"
+    );
     let composed = &win.app.chart_doc().composed;
     assert!(
-        composed.diagnostics.is_empty(),
-        "{:?}",
+        composed.diagnostics.diagnostics.len() == 1
+            && composed.diagnostics.diagnostics[0].severity
+                == brightfield_conformance::DiagnosticSeverity::Check(
+                    brightfield_conformance::CheckRule::ZeroBaseline,
+                ),
+        "expected only the ZeroBaseline diagnostic, got: {:?}",
         composed.diagnostics.lines()
     );
     assert!(

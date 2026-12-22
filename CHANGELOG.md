@@ -14,6 +14,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 - Clicking a step in the spine opens it on the canvas. A SQL step opens in an editor with a live preview of its rows, and `⌘S` keeps the edit; in a restricted Protocol it is read-only, with no preview. An operator step shows its values, and a check or measure step shows its result. `s` on the Protocol graph picks the step that makes the selected table and marks what it reads and writes.
 - `export-png` draws a Protocol's charts and dashboards, as well as its panels.
+- The mark's size and opacity are set on the chart shelf: `Tab` on the mark cell's list turns to its settings.
 - `export-png --theme light|dark` draws a chart, dashboard or panel in the dark theme as well as the light one, which stays the default.
 
 ### Changed
@@ -29,6 +30,8 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - Opening a tile from a Protocol's panel gallery, or changing an axis setting on the chart shelf, no longer freezes the window while the data loads.
 - A whole-number axis over a narrow range no longer prints the same label on two ticks.
 - Quitting while background work is still running no longer crashes, and macOS no longer stops the next launch to ask about reopening windows after an unexpected quit.
+- While a macOS folder picker sheet is open, the controls behind it no longer take clicks.
+- A point map moved to an area with no points keeps its frame over the country outlines.
 
 ## [0.1.10] - 2026-12-20
 

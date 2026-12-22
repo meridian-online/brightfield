@@ -110,6 +110,17 @@ Clicking the shelf's mark cell, pressing `m` while the shelf holds the keys, or 
 - **Every Mosaic mark is listed.** Marks the shelf's current columns, types and projection can draw lead the list, with the plot's current mark tagged `now`. Marks that cannot draw on the plot as it stands (because of a map projection, binned or aggregated axes, missing channels, incompatible column types, an explicit continuous scale on a band axis, or because Brightfield does not draw that Mosaic mark yet) follow below a subtle divider in muted ink with a plain reason.
 - **Preview, keep, undo and save.** Moving the cursor onto an available mark previews it through `ChartDoc::preview_shelf_mark` without marking the window unsaved; moving onto a greyed-out mark drops any standing preview and prints its reason in the foot, and `Enter` or a click on a greyed-out mark does nothing. Keeping an available mark applies `ChartEdit::ChangeMarkType` across every non-backdrop layer carrying the plot's primary mark kind (`shelf_edit::put_mark`), records the change for `u` undo, and rewrites the `mark:` line in place on Save (`brightfield_protocol::chart_text::write_chart_edit`) while preserving surrounding comments.
 
+## The mark's size and opacity
+
+`Tab` on the mark cell's list turns it to the mark's settings, size and opacity, which behave as the rows of an axis or of colour do: a row reads *auto* until it is set and carries a dot once it is, `Enter` opens a field that previews as it is typed, `⌫` or a click on the dot puts it back, and `u` takes a kept value back.
+
+- **Both rows are listed as soon as the settings open**, and typing a name narrows to one. The marks themselves are the head of this cell, on their own tab, so a settings tab that listed a row only once its name was typed would open empty.
+- **Size is a dot's radius in pixels**, written as the mark's `r`, above 0 and up to 100; auto draws 4. It is muted with its reason on any other mark, since no other mark reads `r`. A size stays in the file when the mark is changed, so changing back to a dot finds it; until then the row carries the warning triangle.
+- **Opacity is a number from 0 to 1**, written as the mark's `opacity`, and every mark Brightfield draws reads it.
+- **The value goes on the marks the cell stands for** (`mark_cell_marks`, which a change of mark also reads): the open layer's marks of the kind the cell names. A ghost behind highlighted marks takes the same value, since a larger or solid ghost under faint marks would hide what the setting is for. Another layer keeps its own.
+- **A value equal to auto is the option taken out**, as on the axis rows. A size or opacity the file binds to a column, an expression or a `$param` reads as the file's own, and the row writes nothing over it, also where it is on another of the cell's marks than the one the row reads.
+- The edits are `ChartEdit::SetMarkOption` and `ChartEdit::RemoveMarkOption`, which Save writes as one line in the mark's own mapping with the file's comments kept.
+
 ## Layering marks from a second table
 
 A plot in Mosaic may hold marks that each read a different table (`data: { from: <table> }`), and the engine resolves each mark's `from:` separately. Combining columns from two tables inside a single mark stays a join step upstream.

@@ -468,7 +468,7 @@ pub fn zero_baseline_channel_for(kind: MarkKind) -> Option<Channel> {
 }
 
 /// Default dot radius in pixels.
-const DOT_RADIUS: f64 = 4.0;
+pub const DOT_RADIUS: f64 = 4.0;
 
 // The default mark colour — Meridian Harbour slot 1 blue, replacing the former
 // Tableau10 blue `#4e79a7` (which an old comment mislabelled CSS steelblue; CSS
