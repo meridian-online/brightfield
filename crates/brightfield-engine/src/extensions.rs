@@ -355,6 +355,79 @@ pub fn statements(sql: &str) -> Vec<ExtensionStatement> {
         .collect()
 }
 
+/// What one statement of a step's SQL does, as far as telling a step that
+/// writes a file needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StatementKind {
+    /// `COPY <rows> TO <destination>`, with the destination when it is a
+    /// string and not an expression.
+    CopyTo(Option<String>),
+    /// `LOAD`.
+    Load,
+    /// `SET VARIABLE`.
+    SetVariable,
+    /// Any other statement, `COPY <table> FROM` among them.
+    Other,
+}
+
+/// What each statement in `sql` does, in order, read as [`statements`] reads
+/// them: comments are not read, and a `;` or a `TO` inside quotes is text.
+#[must_use]
+pub fn statement_kinds(sql: &str) -> Vec<StatementKind> {
+    statement_spans(sql)
+        .iter()
+        .map(|span| {
+            let is = |i: usize, keyword: &str| {
+                span.words
+                    .get(i)
+                    .is_some_and(|w| w.text.eq_ignore_ascii_case(keyword))
+            };
+            if is(0, "load") {
+                StatementKind::Load
+            } else if is(0, "set") && is(1, "variable") {
+                StatementKind::SetVariable
+            } else {
+                copy_to(&span.words).map_or(StatementKind::Other, StatementKind::CopyTo)
+            }
+        })
+        .collect()
+}
+
+/// Where a `COPY ... TO` statement writes: `None` for another statement, and
+/// `Some(None)` for a destination that is not a string. Its `TO` is the one
+/// outside every bracket, so one inside the query copied is not taken for it.
+fn copy_to(words: &[WordSpan]) -> Option<Option<String>> {
+    let first = &words.first()?.text;
+    let head = first.split('(').next().unwrap_or_default();
+    if !head.eq_ignore_ascii_case("copy") {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (i, word) in words.iter().enumerate() {
+        if is_quoted(&word.text) || word.text.starts_with('$') {
+            continue;
+        }
+        // The word's text after its last bracket, and the depth there.
+        let mut tail = 0;
+        for (at, c) in word.text.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => continue,
+            }
+            tail = at + 1;
+        }
+        if depth == 0 && word.text[tail..].eq_ignore_ascii_case("to") {
+            let to = words.get(i + 1).map(|w| w.text.as_str());
+            return Some(
+                to.and_then(|w| w.strip_prefix('\'')?.strip_suffix('\''))
+                    .map(|w| w.replace("''", "'")),
+            );
+        }
+    }
+    None
+}
+
 /// One token of a statement, with its byte start in the original SQL.
 struct WordSpan {
     text: String,
@@ -655,6 +728,26 @@ mod tests {
         );
         assert_eq!(one("update extensions").verb, Verb::Update);
         assert!(statements("SELECT 'INSTALL h3'; CREATE TABLE load (x INT)").is_empty());
+    }
+
+    #[test]
+    fn a_copy_out_is_read_with_where_it_writes() {
+        use StatementKind::{CopyTo, Load, Other, SetVariable};
+        let to = |path: &str| CopyTo(Some(path.to_string()));
+        for (sql, kinds) in [
+            ("COPY orders TO 'out.csv' (HEADER);", vec![to("out.csv")]),
+            ("copy \"to\" to 'Q1 ''26; a.csv'", vec![to("Q1 '26; a.csv")]),
+            (
+                "-- COPY a TO 'no'\nLOAD httpfs;\nSET VARIABLE x = 1;\n\
+                 COPY (SELECT a AS to, 'TO' FROM (SELECT 1 AS a)) TO 's3://b/k';",
+                vec![Load, SetVariable, to("s3://b/k")],
+            ),
+            ("COPY(SELECT 1)TO'az://c/k'", vec![to("az://c/k")]),
+            ("COPY t TO (getvariable('p'))", vec![CopyTo(None)]),
+            ("COPY t FROM 'in.csv'; SELECT 'x TO y'", vec![Other, Other]),
+        ] {
+            assert_eq!(statement_kinds(sql), kinds, "{sql}");
+        }
     }
 
     #[test]
