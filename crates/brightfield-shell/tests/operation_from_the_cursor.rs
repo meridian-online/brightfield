@@ -384,6 +384,14 @@ impl Window {
             .map(|(name, source)| (name.clone(), format!("{:?}", source.kind)))
             .collect()
     }
+
+    /// [`Self::chart_sources`] without the point map's countries backdrop,
+    /// which is a source of its own and no table of the Protocol's.
+    fn table_sources(&self) -> Vec<(String, String)> {
+        let mut sources = self.chart_sources();
+        sources.retain(|(name, _)| name != brightfield_shell::boundaries::COUNTRIES);
+        sources
+    }
 }
 
 fn manifest_steps(folder: &Path) -> Vec<String> {
@@ -431,8 +439,9 @@ fn filter_from_the_cursor_end_to_end() {
     let root = TempDir::new("filter");
     let (mut win, folder) = Window::housing(&root);
     let charts = win.chart_sources();
+    let tables = win.table_sources();
     assert!(
-        charts.len() == 1 && charts[0].1.contains(starts::HOUSING_FILE),
+        tables.len() == 1 && tables[0].1.contains(starts::HOUSING_FILE),
         "the chart does not read the load's file: {charts:?}"
     );
     let total = win.grid_rows();
@@ -595,7 +604,7 @@ fn filter_from_the_cursor_end_to_end() {
     // 8. The step's grid now shows a ran step, which opens on a copy of its
     //    run's table, so the chart beside it reads that copy. The chart the
     //    Save wrote still reads the load.
-    let ran = win.chart_sources();
+    let ran = win.table_sources();
     assert!(
         ran.len() == 1 && ran[0].1.contains(&format!("{FILTER_STEP}.parquet")),
         "the chart beside the ran step does not read its run's table: {ran:?}"

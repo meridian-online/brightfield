@@ -263,6 +263,14 @@ impl Window {
             .map(|(name, source)| (name.clone(), format!("{:?}", source.kind)))
             .collect()
     }
+
+    /// [`Self::chart_sources`] without the point map's countries backdrop,
+    /// which is a source of its own and no table of the Protocol's.
+    fn table_sources(&self) -> Vec<(String, String)> {
+        let mut sources = self.chart_sources();
+        sources.retain(|(name, _)| name != brightfield_shell::boundaries::COUNTRIES);
+        sources
+    }
 }
 
 /// A runner that, while the file `refuse` stands in `dir`, refuses every
@@ -500,8 +508,9 @@ fn after_save_the_grid_shows_the_recorded_filters_rows() {
 fn a_view_leaves_charts_on_the_load() {
     let mut win = Window::open("charts");
     let before = win.chart_sources();
+    let tables = win.table_sources();
     assert!(
-        before.len() == 1 && before[0].1.contains(starts::HOUSING_FILE),
+        tables.len() == 1 && tables[0].1.contains(starts::HOUSING_FILE),
         "the chart does not read the load's file: {before:?}"
     );
     win.apply(Some("house_age > 28"), Some("median_income DESC"));
