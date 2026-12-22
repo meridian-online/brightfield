@@ -10,7 +10,7 @@
 //! `brightfield-model`; these delegates adapt it to
 //! [`PickerDelegate`] without re-deriving any of it.
 //!
-//! Five delegates, four picker shapes:
+//! Four delegates, three picker shapes:
 //!
 //! - [`CommandPalette`] — query + ranked corpus:
 //!   `brightfield_keys::palette_filter` over the registry at one altitude,
@@ -23,22 +23,23 @@
 //!   argument-taking verbs, driven by `brightfield_model::arg_collector`.
 //!   Enumerable steps read as a filtered pick list; a step with no
 //!   enumerable options is the typed-value shape (the query *is* the value).
-//! - [`JumpToNode`] / [`JumpToColumn`] / [`QuickOpen`] — flat jump lists:
+//! - [`JumpToColumn`] / [`QuickOpen`] — flat jump lists:
 //!   fuzzy filter, rows, confirm.
 //! - [`HelpSheet`] — the grouped read-only sheet over
 //!   `brightfield_keys::help_sheet`; enter is another way out.
 //!
 //! A delegate never draws and never dispatches. It records what was chosen
 //! — [`CommandPalette::take_picked`], [`ArgPrompt::take_ready`],
-//! [`JumpToNode::take_picked`] — and the host acts on it after the picker
+//! [`QuickOpen::take_picked`] — and the host acts on it after the picker
 //! reports its event. That keeps every delegate assertable headlessly, with
 //! no window and no modal open.
 //!
-//! Wiring status: the command palette, help sheet and node jump are live in
-//! [`crate::window::MeridianApp`] on the protocol view's grammar. The
-//! argument prompt and column jump are complete and tested here, and go live
-//! with the chart view's editing bridge — the half that knows a focused plot
-//! and applies a `ChartEdit`, which this shell does not carry yet.
+//! Wiring status: the command palette, help sheet and quick open are live in
+//! [`crate::window::MeridianApp`] (`/` focuses the Graph filter search rather
+//! than opening a modal jump list). The argument prompt and column jump are
+//! complete and tested here, and go live with the chart view's editing bridge
+//! — the half that knows a focused plot and applies a `ChartEdit`, which this
+//! shell does not carry yet.
 
 use brightfield_keys::fuzzy::fuzzy_score;
 use brightfield_keys::ribbon::Stage;
@@ -805,46 +806,6 @@ impl JumpList {
         };
         self.picked = Some(self.targets[target].id.clone());
         PickerOutcome::Close
-    }
-}
-
-/// Fuzzy-jump to a node of the graph in view — the `/` finder. The host
-/// supplies the targets (the outline, in its topological order) and moves the
-/// selection to [`JumpToNode::take_picked`]'s answer.
-pub struct JumpToNode(JumpList);
-
-impl JumpToNode {
-    /// A jump list over `targets`, kept in the given order under an empty
-    /// query.
-    #[must_use]
-    pub fn new(targets: Vec<JumpTarget>) -> Self {
-        Self(JumpList::new(targets))
-    }
-
-    /// The confirmed target's id, surrendered once.
-    pub fn take_picked(&mut self) -> Option<String> {
-        self.0.picked.take()
-    }
-}
-
-impl PickerDelegate for JumpToNode {
-    fn update_query(&mut self, query: &str) {
-        self.0.update_query(query);
-    }
-    fn match_count(&self) -> usize {
-        self.0.matches.len()
-    }
-    fn row(&self, index: usize) -> PickerRow {
-        self.0.row(index)
-    }
-    fn confirm(&mut self, index: Option<usize>, _query: &str) -> PickerOutcome {
-        self.0.confirm(index)
-    }
-    fn placeholder(&self) -> String {
-        "Jump to an item\u{2026}".to_owned()
-    }
-    fn empty_text(&self) -> Option<String> {
-        Some("No matching item".to_owned())
     }
 }
 
@@ -2004,34 +1965,6 @@ mod tests {
                 detail: Some((*id).to_owned()),
             })
             .collect()
-    }
-
-    #[test]
-    fn an_empty_query_keeps_the_callers_order() {
-        let mut jump = JumpToNode::new(nodes());
-        jump.update_query("");
-        assert_eq!(jump.match_count(), 3);
-        assert_eq!(jump.row(0).label, "filings");
-        assert_eq!(jump.row(2).label, "edgar_gleif");
-    }
-
-    #[test]
-    fn a_query_ranks_and_confirm_yields_the_id() {
-        let mut jump = JumpToNode::new(nodes());
-        jump.update_query("edgar");
-        assert!(jump.match_count() >= 1);
-        assert_eq!(jump.row(0).label, "edgar_gleif");
-        assert_eq!(jump.confirm(Some(0), "edgar"), PickerOutcome::Close);
-        assert_eq!(jump.take_picked().as_deref(), Some("crosswalk.edgar_gleif"));
-    }
-
-    #[test]
-    fn confirming_into_no_matches_keeps_the_jump_open() {
-        let mut jump = JumpToNode::new(nodes());
-        jump.update_query("zzz");
-        assert_eq!(jump.match_count(), 0);
-        assert_eq!(jump.confirm(None, "zzz"), PickerOutcome::KeepOpen);
-        assert!(jump.take_picked().is_none());
     }
 
     #[test]

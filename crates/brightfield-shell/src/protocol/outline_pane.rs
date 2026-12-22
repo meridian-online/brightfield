@@ -1666,6 +1666,24 @@ fn plumbing_drawer_row(
     );
     x += spacing::SPACE_3;
 
+    // Paint the rolled-up step mark on the drawer row whenever its folded steps
+    // carry an actionable state (`Failed`, `Stale`, or `Running`), keeping quiet
+    // (`Ok` / `NotRun`) drawers uncluttered and recording `mark: None` when
+    // nothing was painted.
+    let drawn_mark = row.state.map(spine_state_mark).filter(|m| {
+        matches!(
+            m,
+            meridian_egui::StepMark::Failed
+                | meridian_egui::StepMark::Stale
+                | meridian_egui::StepMark::Running
+        )
+    });
+    if let Some(m) = drawn_mark {
+        let mark_cx = x + control::STEP_MARK / 2.0;
+        paint_inline_step_mark(&painter, egui::pos2(mark_cx, cy), m, alpha, mode);
+        x += control::STEP_MARK + spacing::SPACE_1;
+    }
+
     let mut right_x = box_rect.right() - spacing::SPACE_2;
     if row.hidden_matches > 0 {
         let match_text = format!("+{}", row.hidden_matches);
@@ -1717,7 +1735,6 @@ fn plumbing_drawer_row(
         .with_clip_rect(room)
         .galley(name_rect.min, galley, text_ink);
 
-    let mark = row.state.map(spine_state_mark);
     let fold_rect =
         (interactive && response.interact_rect.is_positive()).then_some(response.interact_rect);
     (
@@ -1726,7 +1743,7 @@ fn plumbing_drawer_row(
             kind: row.badge_text.clone().unwrap_or_default(),
             depth: row.depth,
             marker: SpineMarker::None,
-            mark,
+            mark: drawn_mark,
             duration: None,
             fold_rect,
             flag: None,
@@ -1928,16 +1945,16 @@ pub const GRAPH_CHIP_HINT: &str =
 /// - A step removed and not yet saved is the step row's struck row, its name
 ///   in the secondary ink with a rule through it, both inside the row so they
 ///   fade with a muted row.
-/// - A family's row where its fold is not answered (`folds` false: another
-///   document's spine, the model rail) shows a folded family's member count
-///   alone, with no control, and an unfolded family's first member neither.
+/// - A family's row where its fold is not answered (`folds` false while the
+///   spine is picking a table for an operation) shows a folded family's member
+///   count alone, with no control, and an unfolded family's first member
+///   neither.
 ///
 /// # What Brightfield adds over the component
 ///
 /// - A row the spine mutes while it picks a table is drawn disabled, so the
 ///   tables are what the eye lands on.
 /// - A step short of the open standard has a warning flag after its name.
-/// - The join curves stay Brightfield's, in `gutter` of room left of the row.
 ///
 /// `timed` says whether any step of the spine has a timing: a spine with none
 /// draws no timeline column on any row, and table or file rows never reserve
@@ -2788,6 +2805,30 @@ pub(crate) fn step_target_table(
             .find_table(q_table)
             .or_else(|| row.id.as_ref().and_then(|id| tables.table_for_id(id)))
             .map(str::to_string);
+    }
+    if row.role == SpineRole::DrawerStep {
+        if let Some((_, _, q_table, ..)) = row.quarantine_step.as_ref() {
+            if let Some(t) = tables.find_table(q_table) {
+                return Some(t.to_string());
+            }
+        }
+        // Walk backwards to the enclosing PlumbingDrawer row and resolve its
+        // anchor table so clicking any step inside a table's drawer in Thin
+        // width opens that anchor table rather than falling through.
+        for prev in spine.rows[..step_idx].iter().rev() {
+            match prev.role {
+                SpineRole::DrawerStep => continue,
+                SpineRole::PlumbingDrawer => {
+                    return prev
+                        .id
+                        .as_ref()
+                        .and_then(|id| tables.table_for_id(id))
+                        .map(str::to_string);
+                }
+                _ => break,
+            }
+        }
+        return None;
     }
     if let Some(table) = tables.table(row) {
         return Some(table.to_string());

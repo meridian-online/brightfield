@@ -103,6 +103,16 @@ pub(super) struct ModelSpine {
     pub(super) compact_fold: brightfield_protocol::FoldState,
     /// Fully expanded fold state for this Protocol (`Expand all` chip target).
     pub(super) expand_all_fold: brightfield_protocol::FoldState,
+    /// Fold-independent spine used by [`crate::spine::SpineWidth::Thin`] so
+    /// folded stages, groups, families, and drawers keep their marks visible.
+    pub(super) thin_spine: crate::protocol::Spine,
+    /// Table row mapping for [`Self::thin_spine`].
+    pub(super) thin_tables: crate::protocol::SpineTables,
+    /// Every materialised dataset and non-plumbing derived tabular label from
+    /// `model.full_graph()`, independent of fold state, so folding a stage or
+    /// group never drops a valid derived table from Open Places
+    /// (`folding_stage_in_model_spine_keeps_derived_table_open_place`).
+    pub(super) all_tables: Vec<String>,
     /// Cache key: model generation, last run id, manifest mtime, runs dir mtime,
     /// the shared [`brightfield_protocol::FoldState`], and any temporarily
     /// revealed pick tables.
@@ -250,6 +260,7 @@ impl ModelDoc {
                 let target_refs: Vec<&str> = reveal_tables.iter().map(String::as_str).collect();
                 model.spine_revealing_tables(&target_refs)
             };
+            let thin_spine = model.spine_for_thin();
             let marks = model.step_marks();
             let graph = model.displayed_graph().clone();
             let statuses = model.statuses().clone();
@@ -265,27 +276,19 @@ impl ModelDoc {
                 .collect();
             // Any derived tabular step recorded after the model's own load/silver/failed steps
             // (for example a `join-tables` step) also opens its grid view when clicked on the
-            // spine.
-            for row in &spine.rows {
-                if row.role != SpineRole::Asset {
-                    continue;
-                }
-                let Some(node) = row
-                    .id
-                    .as_ref()
-                    .and_then(|id| model.full_graph().nodes.get(id))
-                else {
-                    continue;
-                };
-                if !node.kind.is_tabular() {
+            // spine and stays valid in Open Places even when its stage or group is folded.
+            for node in model.full_graph().nodes.values() {
+                if node.kind == brightfield_protocol::graph::AssetKind::Source
+                    || !node.kind.is_tabular()
+                {
                     continue;
                 }
                 let is_made_with = node
                     .step
                     .as_deref()
                     .is_some_and(|step| made_with.contains(step));
-                if !is_made_with && !tables.iter().any(|t| t.eq_ignore_ascii_case(&row.label)) {
-                    tables.push(row.label.clone());
+                if !is_made_with && !tables.iter().any(|t| t.eq_ignore_ascii_case(&node.label)) {
+                    tables.push(node.label.clone());
                 }
             }
             let updated_key = (
@@ -298,7 +301,10 @@ impl ModelDoc {
             );
             let built = ModelSpine {
                 tables: crate::protocol::SpineTables::of(&spine, &tables),
+                thin_tables: crate::protocol::SpineTables::of(&thin_spine, &tables),
+                all_tables: tables,
                 spine,
+                thin_spine,
                 caption: model.spine_caption(),
                 graph,
                 statuses,
@@ -349,7 +355,7 @@ impl ModelDoc {
                     || self
                         .spine
                         .as_ref()
-                        .is_some_and(|s| s.tables.contains_table(name))
+                        .is_some_and(|s| s.all_tables.iter().any(|t| t.eq_ignore_ascii_case(name)))
             }
             ModelPlace::Join(name) => model.relationships.iter().any(|r| r.name == *name),
         }
@@ -374,8 +380,10 @@ pub(super) fn draw_model_navigator_rail(
     let navigator_widget = navigator_panel(navigator, spine_width);
     let (
         mut spine,
+        thin_spine,
         caption,
         tables,
+        thin_tables,
         model_graph,
         model_statuses,
         model_marks,
@@ -385,8 +393,10 @@ pub(super) fn draw_model_navigator_rail(
         let held = model.spine(&mut protocol_doc.model.fold_state, &[]);
         (
             held.spine.clone(),
+            held.thin_spine.clone(),
             held.caption.clone(),
             held.tables.clone(),
+            held.thin_tables.clone(),
             held.graph.clone(),
             held.statuses.clone(),
             held.marks.clone(),
@@ -415,12 +425,21 @@ pub(super) fn draw_model_navigator_rail(
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 child.shrink_clip_rect(body);
-                let focused_model = spine.rows.iter().position(|r| r.role == SpineRole::Model);
-                let (marks, clicked_idx) =
-                    crate::protocol::spine_thin_ui(&mut child, &spine, focused_model, &[], mode);
+                let focused_model = thin_spine
+                    .rows
+                    .iter()
+                    .position(|r| r.role == SpineRole::Model);
+                let (marks, clicked_idx) = crate::protocol::spine_thin_ui(
+                    &mut child,
+                    &thin_spine,
+                    focused_model,
+                    &[],
+                    mode,
+                );
                 protocol_doc.thin_marks = marks;
                 if let Some(idx) = clicked_idx {
-                    rail_clicked = crate::protocol::step_target_table(&spine, idx, &tables);
+                    rail_clicked =
+                        crate::protocol::step_target_table(&thin_spine, idx, &thin_tables);
                 }
                 return;
             }

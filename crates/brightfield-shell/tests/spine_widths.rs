@@ -250,8 +250,19 @@ fn the_spine_cycles_thin_list_graph_by_one_key() {
 
 #[test]
 fn thin_shows_one_mark_per_step_with_the_focused_one_marked() {
+    use std::collections::BTreeSet;
+
     let mut win = Live::over(crosswalk_boot());
-    let expected_steps: Vec<String> = win
+    let resting_fold = win.app.protocol_model().fold_state.clone();
+    let full_seams: BTreeSet<String> = win
+        .app
+        .protocol_model()
+        .full_graph()
+        .seams
+        .keys()
+        .cloned()
+        .collect();
+    let folded_visible_steps: BTreeSet<String> = win
         .app
         .protocol_model()
         .spine_with_joins()
@@ -261,14 +272,36 @@ fn thin_shows_one_mark_per_step_with_the_focused_one_marked() {
         .map(|r| r.step.as_deref().unwrap_or(r.label.as_str()).to_string())
         .collect();
     assert!(
-        expected_steps.len() >= 2,
-        "fixture needs at least two steps to test focus movement, got {expected_steps:?}"
+        folded_visible_steps.len() < full_seams.len(),
+        "fixture must fold upstream stages/drawers at rest so Thin proves fold-independence \
+         (folded={:?}, full={:?})",
+        folded_visible_steps.len(),
+        full_seams.len()
+    );
+    let expected_steps: Vec<String> = win
+        .app
+        .protocol_model()
+        .spine_for_thin()
+        .rows
+        .iter()
+        .filter(|r| r.is_thin_step() || r.has_thin_quarantine())
+        .map(|r| r.step.as_deref().unwrap_or(r.label.as_str()).to_string())
+        .collect();
+    let expected_set: BTreeSet<String> = expected_steps.iter().cloned().collect();
+    assert_eq!(
+        expected_set, full_seams,
+        "Thin spine must include every seam from full_graph() even inside folded stages and drawers"
     );
 
     // List -> Graph -> Thin.
     win.press_cmd_shift_b();
     win.press_cmd_shift_b();
     assert_eq!(win.app.spine_width(), SpineWidth::Thin);
+    assert_eq!(
+        win.app.protocol_model().fold_state,
+        resting_fold,
+        "switching to Thin width must not mutate resting FoldState"
+    );
     assert!(
         win.app.places_drawn().is_empty(),
         "Thin width must show no open places"
@@ -282,7 +315,7 @@ fn thin_shows_one_mark_per_step_with_the_focused_one_marked() {
     let drawn_steps: Vec<String> = marks.iter().map(|m| m.step.clone()).collect();
     assert_eq!(
         drawn_steps, expected_steps,
-        "Thin width must show one mark per step in spine order"
+        "Thin width must show one mark per step across the full graph in spine order"
     );
     let focused_before: Vec<_> = marks.iter().filter(|m| m.focused).collect();
     assert_eq!(
@@ -291,11 +324,13 @@ fn thin_shows_one_mark_per_step_with_the_focused_one_marked() {
         "Thin width must mark the one focused step, got {focused_before:?}"
     );
 
-    // Clicking another step's mark focuses that step and moves the focused mark.
+    // Clicking a step mark inside a folded stage (absent from the resting
+    // folded List spine) focuses that step and moves the focused mark.
     let other = marks
         .iter()
-        .find(|m| !m.focused)
-        .expect("at least one unfocused step mark")
+        .find(|m| !m.focused && !folded_visible_steps.contains(&m.step))
+        .or_else(|| marks.iter().find(|m| !m.focused))
+        .expect("at least one unfocused step mark inside a folded stage")
         .clone();
     win.click(other.rect.center());
     let after: Vec<_> = win.app.thin_marks().to_vec();

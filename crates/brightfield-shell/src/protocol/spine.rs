@@ -247,10 +247,11 @@ pub struct SpineRow {
     pub output: Option<String>,
     /// Measured row count on an asset or quarantine row when known.
     pub row_count: Option<u64>,
-    /// On a collapsed [`SpineRole::PlumbingDrawer`] enclosing a non-empty
-    /// `__failed` quarantine table, carries `(step_id, asset_id, table_label,
-    /// failed_rows, step_state)` so [`crate::spine::SpineWidth::Thin`] keeps
-    /// its quarantine diamond mark and click-to-grid target.
+    /// On a collapsed [`SpineRole::PlumbingDrawer`] or an expanded
+    /// [`SpineRole::DrawerStep`] producing a non-empty `__failed` quarantine
+    /// table, carries `(step_id, asset_id, table_label, failed_rows,
+    /// step_state)` so [`crate::spine::SpineWidth::Thin`] keeps its quarantine
+    /// diamond mark and click-to-grid target.
     pub quarantine_step: Option<(StepId, AssetId, String, u64, SpineState)>,
     /// When the step ran within the run and how long it took, on a step row
     /// whose record measured it.
@@ -301,19 +302,28 @@ impl SpineRow {
     }
 
     /// Whether this row renders a step mark in [`crate::spine::SpineWidth::Thin`]:
-    /// standalone steps, merged 1:1 `(Step, Asset)` rows, and the model row.
+    /// standalone steps, expanded drawer steps, merged 1:1 `(Step, Asset)` rows,
+    /// and the model row.
     #[must_use]
     pub fn is_thin_step(&self) -> bool {
-        matches!(self.role, SpineRole::Step | SpineRole::Model)
-            || (self.role == SpineRole::Asset && self.step.is_some())
+        matches!(
+            self.role,
+            SpineRole::Step | SpineRole::DrawerStep | SpineRole::Model
+        ) || (self.role == SpineRole::Asset && self.step.is_some())
     }
 
-    /// Whether this [`SpineRole::PlumbingDrawer`] row carries a non-empty
-    /// quarantine step mark for [`crate::spine::SpineWidth::Thin`] (populated
-    /// whether the drawer is open or folded).
+    /// Whether this row carries a non-empty quarantine step mark for
+    /// [`crate::spine::SpineWidth::Thin`]: always on a [`SpineRole::DrawerStep`]
+    /// whose step produces a non-empty `__failed` table, and on a collapsed
+    /// [`SpineRole::PlumbingDrawer`] when drawers are folded (never both).
     #[must_use]
     pub fn has_thin_quarantine(&self) -> bool {
-        self.role == SpineRole::PlumbingDrawer && self.quarantine_step.is_some()
+        self.quarantine_step.is_some()
+            && match self.role {
+                SpineRole::DrawerStep => true,
+                SpineRole::PlumbingDrawer => self.fold.as_ref().is_none_or(|f| f.folded),
+                _ => false,
+            }
     }
 
     /// A row with no state, badges, output, timing, fold or lanes, which the
@@ -738,6 +748,24 @@ impl ProtocolModel {
     #[must_use]
     pub fn spine_with_joins(&self) -> Spine {
         self.spine_with_joins_for(&self.fold_state, &self.folded, &[])
+    }
+
+    /// Build a fold-independent spine for [`crate::spine::SpineWidth::Thin`]
+    /// with every stage, group, parameterised family, and plumbing drawer
+    /// expanded, without changing [`Self::fold_state`] or [`Self::folded`]
+    /// (`thin_shows_one_mark_per_step_with_the_focused_one_marked`).
+    #[must_use]
+    pub fn spine_for_thin(&self) -> Spine {
+        let expand = FoldState::expand_all(&self.folded);
+        if expand == self.fold_state {
+            return self.spine_with_joins();
+        }
+        let input = ClassificationInput {
+            sql_sources: &self.sql_sources,
+            source_steps: &self.source_steps,
+        };
+        let expanded = fold_graph(&self.graph_full, &input, &expand);
+        self.spine_with_joins_for(&expand, &expanded, &[])
     }
 
     /// Build a Spine using a temporary derived [`FoldState`] that opens
@@ -1600,8 +1628,10 @@ impl ProtocolModel {
             .map(|k| k.label().to_string());
 
         // Surface quarantine count when this drawer step produces a `__failed`
-        // table holding quarantined rows.
+        // table holding quarantined rows, and attach `quarantine_step` so
+        // fold-independent Thin width renders the quarantine diamond mark.
         let mut quarantine_rows = 0u64;
+        let mut quarantine_asset: Option<(AssetId, String)> = None;
         for nid in &drawer.hidden_nodes {
             let Some(node) = self.graph_full.nodes.get(nid) else {
                 continue;
@@ -1609,10 +1639,18 @@ impl ProtocolModel {
             if node.step.as_deref() == Some(step_id.as_str()) && node.label.ends_with("__failed") {
                 if let Some(n) = self.assets.get(nid).and_then(|m| m.row_count) {
                     quarantine_rows = quarantine_rows.saturating_add(n);
+                    if n > 0 && quarantine_asset.is_none() {
+                        quarantine_asset = Some((nid.clone(), node.label.clone()));
+                    }
                 }
             }
         }
         if quarantine_rows > 0 {
+            if let Some((q_nid, q_label)) = quarantine_asset {
+                let q_state = row.state.unwrap_or(SpineState::NotRun);
+                row.quarantine_step =
+                    Some((step_id.clone(), q_nid, q_label, quarantine_rows, q_state));
+            }
             row.row_count = Some(quarantine_rows);
             row.output = Some(rows_output(quarantine_rows));
             row.badge_text = Some(format!(
@@ -2106,14 +2144,9 @@ impl ProtocolModel {
         )
     }
 
-    /// The graph the spine lists: the unified folded graph shared with the
-    /// Graph canvas.
-    pub(super) fn spine_graph(&self) -> &AssetGraph {
-        &self.folded.graph
-    }
-
     /// The uncollapsed full asset graph of this Protocol.
-    pub(crate) fn full_graph(&self) -> &AssetGraph {
+    #[must_use]
+    pub fn full_graph(&self) -> &AssetGraph {
         &self.graph_full
     }
 

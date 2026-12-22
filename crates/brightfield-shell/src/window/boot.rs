@@ -255,8 +255,8 @@ pub fn protocol_window_size(layout: &Layout) -> (f32, f32) {
 /// sized once at boot and this binary has neither a zoom nor a fit-to-view to
 /// recover with. See
 /// [`ProtocolModel::boot_extent`](crate::protocol::ProtocolModel::boot_extent),
-/// which is where that envelope is defined, and where the states left to scroll
-/// are named and argued.
+/// which defines that envelope over the resting folded graph and its
+/// CTE-expanded twin while leaving an unfolded graph to scroll.
 #[must_use]
 pub fn protocol_window_size_for(dag_w: f32, dag_h: f32) -> (f32, f32) {
     let inset = chrome::pane_content_inset();
@@ -1827,8 +1827,9 @@ impl Boot {
             // fitted the graph the window opens on and nothing else: every
             // state one keystroke away overflowed and stayed overflowed,
             // because a window is sized once and never resized. See
-            // `ProtocolModel::boot_extent`, which also names the two states
-            // the envelope deliberately leaves to scroll.
+            // `ProtocolModel::boot_extent`: it sizes for the resting folded
+            // graph and its CTE-expanded twin, leaving an unfolded graph to
+            // scroll.
             let (w, h) = ProtocolModel::boot_extent(&self.protocol, self.flow);
             let filter_h = crate::protocol::graph_filter_header_boot_height(&self.protocol);
             protocol_window_size_for(w as f32, h as f32 + filter_h)

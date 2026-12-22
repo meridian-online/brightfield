@@ -1251,6 +1251,12 @@ pub struct SpineOverride {
     /// Fully expanded fold state for the overridden Protocol (applied when
     /// `Expand all` is clicked in the Spine header).
     pub expand_all_fold: FoldState,
+    /// Fold-independent spine used by [`crate::spine::SpineWidth::Thin`] so
+    /// folded stages, groups, families, and drawers keep their step and
+    /// quarantine marks visible without mutating resting fold state.
+    pub thin_spine: Spine,
+    /// Table row mapping for [`Self::thin_spine`].
+    pub thin_tables: SpineTables,
 }
 
 /// **Which row of a Protocol's spine stands for each table of its model**, the row a click on
@@ -1882,11 +1888,13 @@ impl ProtocolDoc {
     fn focused_thin_step(&self, spine: &Spine) -> Option<usize> {
         let mut current_step: Option<usize> = None;
         for (idx, row) in spine.rows.iter().enumerate() {
-            if let Some((_, q_asset, ..)) = &row.quarantine_step {
-                if self.canvas_holds.node() == Some(q_asset)
-                    || self.model.selected() == Some(q_asset)
-                {
-                    return Some(idx);
+            if row.has_thin_quarantine() {
+                if let Some((_, q_asset, ..)) = &row.quarantine_step {
+                    if self.canvas_holds.node() == Some(q_asset)
+                        || self.model.selected() == Some(q_asset)
+                    {
+                        return Some(idx);
+                    }
                 }
             }
             if row.is_thin_step() {
@@ -1895,6 +1903,19 @@ impl ProtocolDoc {
                     return Some(idx);
                 }
             } else if row.selected || self.canvas_holds.shows(row) {
+                if matches!(row.role, SpineRole::StageHeader | SpineRole::GroupHeader) {
+                    if let Some(first_inside) = spine
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .skip(idx + 1)
+                        .find_map(|(j, r)| {
+                            (r.is_thin_step() || r.has_thin_quarantine()).then_some(j)
+                        })
+                    {
+                        return Some(first_inside);
+                    }
+                }
                 if let Some(step_idx) = current_step {
                     return Some(step_idx);
                 }
@@ -1910,7 +1931,7 @@ impl ProtocolDoc {
                 return Some(idx);
             }
         }
-        let graph = self.model.spine_graph();
+        let graph = self.model.full_graph();
         let step_of = |id: &AssetId, allow_source: bool| -> Option<usize> {
             let node = graph.nodes.get(id)?;
             if !allow_source && node.kind == AssetKind::Source {
@@ -1951,7 +1972,7 @@ impl ProtocolDoc {
     pub fn has_thin_steps(&self) -> bool {
         if let Some(o) = &self.spine_override {
             return o
-                .spine
+                .thin_spine
                 .rows
                 .iter()
                 .any(|r| r.is_thin_step() || r.has_thin_quarantine());
@@ -1959,24 +1980,25 @@ impl ProtocolDoc {
         !self.pending_steps.is_empty()
             || self
                 .model
-                .spine_with_joins()
+                .spine_for_thin()
                 .rows
                 .iter()
                 .any(|r| r.is_thin_step() || r.has_thin_quarantine())
     }
 
     /// Draw the thin column of step marks in `ui` (dock branch: either the
-    /// document's own spine or an active model override). Returns `true` when
-    /// a click changed state and asks for a repaint.
+    /// document's own fold-independent thin spine or an active model override).
+    /// Returns `true` when a click changed state and asks for a repaint.
     pub(crate) fn draw_thin_spine(&mut self, ui: &mut egui::Ui, mode: Mode) -> bool {
         let overridden = self.spine_override.clone();
         let (spine, focused_step) = match &overridden {
             Some(o) => {
-                let focused = preceding_step_for_table(&o.spine, &o.tables, &o.selected_table);
-                (o.spine.clone(), focused)
+                let focused =
+                    preceding_step_for_table(&o.thin_spine, &o.thin_tables, &o.selected_table);
+                (o.thin_spine.clone(), focused)
             }
             None => {
-                let spine = self.model.spine_with_joins();
+                let spine = self.model.spine_for_thin();
                 let focused = self.focused_thin_step(&spine);
                 (spine, focused)
             }
@@ -2005,7 +2027,7 @@ impl ProtocolDoc {
                 self.spine_ask = Some(SpineAsk::Model);
                 return true;
             }
-            if let Some(table) = step_target_table(&spine, idx, &o.tables) {
+            if let Some(table) = step_target_table(&spine, idx, &o.thin_tables) {
                 if table != o.selected_table {
                     self.spine_ask = Some(SpineAsk::Table(table));
                     return true;
@@ -2024,7 +2046,7 @@ impl ProtocolDoc {
             self.model.select_id(asset_id);
             return true;
         }
-        let graph = self.model.spine_graph();
+        let graph = self.model.full_graph();
         if let Some(asset_id) = step_target_asset(&spine, idx, graph) {
             let is_tabular = graph
                 .nodes
@@ -2055,7 +2077,7 @@ impl ProtocolDoc {
             }
             return true;
         }
-        if row.role == SpineRole::Step {
+        if matches!(row.role, SpineRole::Step | SpineRole::DrawerStep) {
             self.step_pick = Some(row.label.clone());
             return true;
         }

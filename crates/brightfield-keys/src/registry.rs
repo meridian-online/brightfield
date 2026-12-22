@@ -2143,7 +2143,7 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "⌘⌥ and M for model; ⌥M alone is the Model tab" }),
         },
         // Quick open finds a table or view by its DuckDB name from wherever the
-        // canvas is, where the node jump's `/` is the graph's alone.
+        // canvas is, where `/` focuses the Graph filter search on the graph alone.
         VerbEntry {
             longname: "quick-open",
             label: "Quick open",

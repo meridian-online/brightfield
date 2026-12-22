@@ -133,8 +133,8 @@ impl MeridianApp {
             let mut taken = true;
             let mut teach = true;
             match request {
-                // The palette, the help sheet and the node jump, chosen from a
-                // menu: what their keys open.
+                // The palette, the help sheet and the Graph filter search,
+                // chosen from a menu: what their keys open or focus.
                 Request::Verb(verb) if verb.as_str() == "open-palette" => {
                     self.open_palette_for_canvas(graph_on_canvas);
                 }

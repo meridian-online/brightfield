@@ -1,7 +1,7 @@
 //! The window's overlay slot: the one overlay that stands over the workspace,
 //! the sheets it holds with the words each says, the command palettes of the
-//! model, the Protocol and the chart, the node jump and quick open, and the
-//! drawing of the open overlay with what follows from its answer.
+//! model, the Protocol and the chart, quick open, and the drawing of the open
+//! overlay with what follows from its answer.
 
 use std::path::PathBuf;
 
@@ -407,8 +407,8 @@ impl MeridianApp {
     }
 
     /// **What stands over the window, as the menus read it**: a sheet that
-    /// waits on an answer is an overlay that is not one of the four pickers
-    /// (the palette, the help sheet, the node jump, quick open). While one is up the
+    /// waits on an answer is an overlay that is not one of the three pickers
+    /// (the palette, the help sheet, quick open). While one is up the
     /// menus are greyed and a command chosen from one is dropped, but for the
     /// commands [`crate::menu_bar::Sheet::stops`] leaves live.
     pub(super) fn sheet(&self) -> crate::menu_bar::Sheet {

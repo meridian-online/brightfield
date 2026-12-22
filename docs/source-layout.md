@@ -76,7 +76,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `notices.rs` | The window's standing notices: the banners over a chart's load, over a Protocol folder that could not be read, and over paths the system refused. |
 | `open.rs` | Opening files and Protocols: a data file, a folder, a workbook or a database, a saved Protocol's open on the window's thread or a worker, a reload, and the banners a failed open leaves. |
 | `operation_host.rs` | The window's side of an operation: starting it, reading it as it is made, keeping it, dropping it, and saying what it needs. |
-| `overlay.rs` | The overlay slot: the one overlay over the workspace, its sheets and their words, the command palettes, the node jump and quick open. |
+| `overlay.rs` | The overlay slot: the one overlay over the workspace, its sheets and their words, the command palettes and quick open. |
 | `panel_tiles.rs` | A dashboard's panel tiles: opening a tile over the grid and going back, saving the open panel, and reading the panels again after a reload or a run. |
 | `places.rs` | The places above the spine and the title band's place fields: their keys, verbs and tabs, and the Protocol's name and Location fields. |
 | `preferences.rs` | Preferences and what the sheet reaches: choosing the Protocols folder, the default-app question, and usage telemetry. |

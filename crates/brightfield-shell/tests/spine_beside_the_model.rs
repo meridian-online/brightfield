@@ -2042,6 +2042,19 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
         "load_orders must not draw while its ingest drawer is collapsed"
     );
 
+    // Quiet resting drawer paints no step mark and reports `mark: None`.
+    let quiet_drawer = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 failed")
+        .cloned()
+        .expect("quiet resting orders drawer drawn");
+    assert_eq!(
+        quiet_drawer.mark, None,
+        "quiet Ok plumbing drawer must report mark: None matching what is painted"
+    );
+
     // Break `load_orders`'s SQL and trigger a whole run from the Model pane.
     let proto_dir = win.pane().protocol.dir.clone();
     let load_sql = std::fs::read_dir(proto_dir.join("models"))
@@ -2108,5 +2121,136 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
             .open_drawers
             .contains(&orders_drawer_anchor),
         "manually closing the drawer stays closed for the same failed run id"
+    );
+
+    // Folding a drawer back after a failed step paints and reports the rolled-up Failed mark.
+    let folded_after_fail = win
+        .app
+        .spine_rows()
+        .iter()
+        .skip_while(|r| !(r.role == SpineRole::Asset && r.label == "orders"))
+        .skip(1)
+        .find(|r| r.role == SpineRole::PlumbingDrawer)
+        .cloned()
+        .expect("collapsed orders drawer drawn after failed run");
+    assert_eq!(
+        folded_after_fail.mark,
+        Some(meridian_egui::StepMark::Failed),
+        "collapsed plumbing drawer enclosing a failed step must paint and report Failed mark"
+    );
+}
+
+#[test]
+fn folding_stage_in_model_spine_keeps_derived_table_open_place() {
+    use brightfield_shell::spine::SpineWidth;
+
+    let mut win = open_two_csv_with_failed_orders("model-fold-keeps-derived-place");
+    while win.app.spine_width() != SpineWidth::List {
+        cycle_spine_width(&mut win);
+    }
+
+    // Record a derived SQL step in `stage: shape` and run the Protocol so
+    // `order_totals` is a materialised derived table outside `model.datasets`.
+    let proto_dir = win.pane().protocol.dir.clone();
+    let rec = brightfield_shell::run::arc_with_args(
+        &runner(),
+        &proto_dir,
+        &[
+            "sql",
+            "record",
+            "--name",
+            "order_totals",
+            "--stage",
+            "shape",
+            "CREATE OR REPLACE TABLE order_totals AS SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id",
+        ],
+    );
+    assert!(
+        rec.succeeded,
+        "arc sql record order_totals failed:\n{}\n{}",
+        rec.stdout, rec.stderr
+    );
+    let run_out = brightfield_shell::run::arc_with_args(&runner(), &proto_dir, &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run with order_totals failed:\n{}\n{}",
+        run_out.stdout, run_out.stderr
+    );
+    let manifest = proto_dir.join("arcform.yaml");
+    if let Ok(file) = std::fs::File::options().write(true).open(&manifest) {
+        let _ =
+            file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(20));
+    }
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+
+    // Open the derived `order_totals` table in the Grid via the Model Spine.
+    let derived_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "order_totals")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected derived order_totals asset row in Model Spine, got {:?}",
+                win.app.spine_rows()
+            )
+        });
+    win.click(derived_row.rect.center());
+    assert_eq!(
+        win.app.model_grid_table(),
+        Some("order_totals"),
+        "clicking derived table opens its Grid"
+    );
+    assert!(
+        win.app
+            .places_drawn()
+            .iter()
+            .any(|p| p.label.starts_with("order_totals")),
+        "order_totals must appear in Open Places: {:?}",
+        win.app.places_drawn()
+    );
+
+    // Return to the Model pane via Open Places.
+    let model_tab = win
+        .app
+        .places_drawn()
+        .iter()
+        .find(|p| p.label.contains("Model"))
+        .cloned()
+        .expect("Model tab in Open Places");
+    win.click(model_tab.rect.left_center() + egui::vec2(24.0, 0.0));
+    assert!(
+        win.app.model_grid_table().is_none(),
+        "Model pane active again"
+    );
+
+    // Fold the Shape stage header holding `order_totals` and settle frames.
+    let shape_header = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::StageHeader && r.label == "Shape")
+        .cloned()
+        .expect("Shape stage header drawn in Model Spine");
+    win.click(shape_header.fold_rect.unwrap_or(shape_header.rect).center());
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+
+    assert!(
+        !win.app
+            .spine_rows()
+            .iter()
+            .any(|r| r.role == SpineRole::Asset && r.label == "order_totals"),
+        "order_totals is hidden while Shape stage is folded"
+    );
+    assert!(
+        win.app
+            .places_drawn()
+            .iter()
+            .any(|p| p.label.starts_with("order_totals")),
+        "folding Shape stage must NOT close open place for derived table order_totals: {:?}",
+        win.app.places_drawn()
     );
 }

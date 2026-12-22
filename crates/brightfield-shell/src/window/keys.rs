@@ -520,9 +520,9 @@ impl MeridianApp {
     /// [`Self::open_chart_palette`] restricts the list to
     /// [`CHART_PALETTE_VERBS`](crate::overlays::CHART_PALETTE_VERBS): exactly
     /// what [`Self::apply`]'s chart arm dispatches. A palette of rows that
-    /// silently no-op would be worse than none. The node jump stays with the
-    /// graph — it has no chart equivalent yet — and the help sheet is
-    /// read-only and opens anywhere.
+    /// silently no-op would be worse than none. The Graph filter search (`/` /
+    /// `focus-jump`) stays with the graph — it has no chart equivalent — and
+    /// the help sheet is read-only and opens anywhere.
     pub(super) fn overlay_open_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         if self.overlay.is_some() {
             return;

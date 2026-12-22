@@ -975,6 +975,8 @@ impl MeridianApp {
                     marks: held.marks.clone(),
                     compact_fold: held.compact_fold.clone(),
                     expand_all_fold: held.expand_all_fold.clone(),
+                    thin_spine: held.thin_spine.clone(),
+                    thin_tables: held.thin_tables.clone(),
                 }))
             })
         } else {
