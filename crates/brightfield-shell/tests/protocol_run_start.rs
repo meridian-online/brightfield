@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
-use brightfield_shell::protocol::{self, ProtocolModel, SpineRole};
+use brightfield_shell::protocol::{self, ProtocolModel};
 use brightfield_shell::starts::{self, Opened};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -236,7 +236,7 @@ fn the_spine_and_the_ledger_strip_read_the_run_off_the_frame() {
         .app
         .spine_rows()
         .iter()
-        .filter(|row| row.role == SpineRole::Step)
+        .filter(|row| row.step.is_some())
         .collect();
     assert!(
         !steps.is_empty(),
