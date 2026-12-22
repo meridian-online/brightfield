@@ -14,6 +14,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - Default stage and group tile folding for large Protocols (`> 8` non-plumbing steps) with explicit neutral-ink stage eyebrows and kind badges on open Graph cards, stacked tiles for collapsed stages and groups, shared fold state across Spine, Graph, and Model view (`Compact` and `Expand all`), and automatic expansion of collapsed folds enclosing failed steps.
 - Non-destructive Workflow Graph filtering and lineage focus: quick-chip filter header (`Find step or table...`, stage chips, contextual kind chips, `Warnings` toggle, and one-click `Upstream` / `Downstream` / `Both` dimmed lineage focus), hidden-match pills on collapsed tiles and drawers, and a compact Spine `Filter` strip when viewing a Protocol's Grid, Chart, or Step pane.
 - Brightfield runs `opendal_fetch` steps, which copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the Protocol's folder. Earlier releases opened such a Protocol but refused to run it.
+- Colour's scale on the chart shelf offers `quantile` and `log` beside linear, diverging and steps on dot charts and choropleths. Quantile cuts the rows into nine colours of about equal count, or as many as you type.
 
 ### Changed
 
@@ -23,6 +24,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Fixed
 
 - A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
+- The status band's mark count leaves out dashboard tiles that are not drawn.
 
 ## [0.1.11] - 2026-12-22
 
@@ -32,7 +34,6 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - `export-png` draws a Protocol's charts and dashboards, as well as its panels.
 - The mark's size and opacity are set on the chart shelf: `Tab` on the mark cell's list turns to its settings.
 - `export-png --theme light|dark` draws a chart, dashboard or panel in the dark theme as well as the light one, which stays the default.
-- Colour's scale on the chart shelf offers `quantile` and `log` beside linear, diverging and steps on dot charts and choropleths. Quantile cuts the rows into nine colours of about equal count, or as many as you type.
 
 ### Changed
 
@@ -44,7 +45,6 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Fixed
 
 - `export-data` finds a chart or dashboard in `charts/` and `dashboards/` as well as a panel in `panels/`, as `export-png` does. A dashboard writes every table its charts read. A name more than one folder holds now needs its folder in front.
-- The status band's mark count leaves out dashboard tiles that are not drawn.
 - Brightfield no longer links the private macOS window blur functions that App Review refuses in a Mac App Store build. Brightfield never used them.
 - Opening a tile from a Protocol's panel gallery, or changing an axis setting on the chart shelf, no longer freezes the window while the data loads.
 - A whole-number axis over a narrow range no longer prints the same label on two ticks.
