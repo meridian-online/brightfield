@@ -8,6 +8,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded FineType to `v0.6.71`. Opening a CSV or Parquet file with typed columns is faster, since FineType no longer rebuilds its value checks for every value, and six more timestamp formats are recognised.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added
@@ -24,10 +28,6 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - The grid's compact header band names each column's type by its title on a row of its own.
 - When a ribbon tab's commands do not fit, the rest move into a `More` menu with their full labels, rather than shrinking to icons or keycaps.
 - Banners, refusals and other notices are reworded in plain language that says what to do next.
-
-### Changed
-
-- Upgraded FineType to `v0.6.71`. Opening a CSV or Parquet file with typed columns is faster, since FineType no longer rebuilds its value checks for every value, and six more timestamp formats are recognised.
 
 ### Fixed
 
