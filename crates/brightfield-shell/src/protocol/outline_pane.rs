@@ -36,6 +36,9 @@ impl Item<ProtocolDoc> for OutlinePane {
 
     fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
         (!doc.model.has_assets()).then(|| {
+            if let Some(chart) = &doc.bare_chart {
+                return chart.navigator(ICON_OUTLINE);
+            }
             EmptyState::new(
                 ICON_OUTLINE,
                 "No assets yet",

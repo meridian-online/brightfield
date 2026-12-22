@@ -121,6 +121,8 @@ The right rail has two tabs, defaulting to 348 pt wide (minimum 220 pt). `Column
 
 The bottom rail, with four tabs: Run log, Problems, Versions and Editor. Collapsed, it is one line showing the latest entry. ⌘J opens and closes it. The README's "The console" has the detail.
 
+A chart spec opened on its own stays a chart with no Protocol behind it: it is no place, and Save writes the chart's own file. So the navigator, the Run log and Problems do not speak of a Protocol's missing tables or runs. They name the chart's file, the navigator lists the data sources it reads, and each says that opening a data file or a Protocol is what fills it (`crates/brightfield-shell/src/protocol/bare_chart.rs`).
+
 ### The status band
 
 A band that is always drawn over an open document.

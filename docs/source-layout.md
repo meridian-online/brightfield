@@ -209,6 +209,7 @@ In `crates/brightfield-protocol/src/`, two pure, deterministic modules (backed b
 
 | Module | Holds |
 | --- | --- |
+| `bare_chart.rs` | `BareChart`, and what the navigator, Run log and Problems say over a chart opened with no Protocol behind it. |
 | `canvas_pane.rs` | `CanvasPane`, `frame_selection`, canvas hit testing (`node_rect`, `CanvasHit`, `inside`, `hit_test`), and `graph_grammar_line`. |
 | `console_panes.rs` | The console bottom-dock panes: `StepsPane`, `LogPane`, and `QualityPane`. |
 | `filter_bar.rs` | `FilterBarDrawn`, `SpineFilterDrawn`, the Graph canvas quick-chip filter header and contextual one-click lineage strip, and the compact Spine filter toggle and inline filter strip. |
