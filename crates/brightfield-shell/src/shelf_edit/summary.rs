@@ -17,7 +17,7 @@ use brightfield_spec::analysis::{mark_could_summarise, ComponentPath};
 use brightfield_spec::ast::{AggregateFunc, Mark, PlotNode, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::PlotAxis;
-use brightfield_spec::vocab::MarkKind;
+use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 
 use super::{
     channel_key, classify_column, column_of, mark_cell_marks, marks_of, put_range_to_auto,
@@ -286,11 +286,26 @@ pub(super) fn colour_follows(
         .filter(|&&(i, group)| column_of(&before[i], super::COLOUR_KEY) == Some(group))
         .map(|&(i, _)| i)
         .collect();
+    // The plot has one colour scale. While another mark still paints by a column
+    // of its own, the scale's domain and kind are that column's and stay.
+    let shared = before.iter().enumerate().any(|(i, mark)| {
+        [super::COLOUR_KEY, "stroke"].into_iter().any(|key| {
+            column_of(mark, key).is_some_and(|held| {
+                held != column && !is_colour_literal(held) && !named.contains(&(i, held))
+            })
+        })
+    });
     let mut edits = Vec::new();
-    if !filled.is_empty() {
+    let mut rest = Vec::new();
+    if shared {
+        rest.extend(
+            filled
+                .iter()
+                .map(|&i| write(plot, i, super::COLOUR_KEY, None, column)),
+        );
+    } else if !filled.is_empty() {
         edits.extend(super::paint_marks(spec, plot, &filled, column, table)?);
     }
-    let mut rest = Vec::new();
     for (i, group) in named {
         for key in ["stroke", "z"] {
             if column_of(&before[i], key) == Some(group) {

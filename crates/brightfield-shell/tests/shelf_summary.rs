@@ -506,7 +506,7 @@ fn bars_put_the_range_set_for_a_dots_rows_back_to_auto() {
 #[test]
 fn a_colour_that_names_another_column_stays_when_the_groups_change() {
     let text = chart(
-        "",
+        "colorDomain: [1, 50]\ncolorScale: log\n",
         "- mark: dot\n  data: { from: days }\n  x: weather\n  y: wind\n  fill: goal\n- mark: barY\n  data: { from: days }\n  x: weather\n  y: { avg: wind }\n  fill: weather\n",
     );
     let saved = after(&text, |spec, plot| {
@@ -526,6 +526,36 @@ fn a_colour_that_names_another_column_stays_when_the_groups_change() {
         "the dot lost its colour:\n{saved}"
     );
     assert_eq!(saved.matches("fill: month").count(), 1, "{saved}");
+    // The scale is of the goals the dot still paints by.
+    for kept in ["colorDomain: [1, 50]", "colorScale: log"] {
+        assert!(saved.contains(kept), "{kept} went:\n{saved}");
+    }
+}
+
+#[test]
+fn a_plain_grey_mark_behind_the_groups_does_not_hold_their_colour_scale() {
+    let text = chart(
+        "colorDomain: [rain, sun]\n",
+        "- mark: barY\n  data: { from: days }\n  x: weather\n  y: { avg: wind }\n  fill: '#b7b3ae'\n- mark: barY\n  data: { from: days, filterBy: $sel }\n  x: weather\n  y: { avg: wind }\n  fill: weather\n",
+    )
+    .replacen("plot:", "params:\n  sel: { select: crossfilter }\nplot:", 1);
+    let saved = after(&text, |spec, plot| {
+        put_column_layer(
+            spec,
+            plot,
+            0,
+            PlotAxis::X,
+            "month",
+            &columns(),
+            &RuleWritten::default(),
+        )
+    });
+    assert!(saved.contains("fill: '#b7b3ae'"), "{saved}");
+    assert!(saved.contains("fill: month"), "{saved}");
+    assert!(
+        !saved.contains("colorDomain"),
+        "the months are held to the kinds of weather:\n{saved}"
+    );
 }
 
 #[test]

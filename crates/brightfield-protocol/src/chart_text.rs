@@ -1209,7 +1209,8 @@ fn one_line(key: &str, value: &SpecValue) -> Result<String, ChartTextRefusal> {
                 .ok()
                 .and_then(|s| s.strip_suffix('\n').map(str::to_string))
                 .filter(|s| {
-                    !s.contains(['\n', ',', '{', '}', '[', ']']) || s.starts_with(['"', '\''])
+                    !s.contains('\n')
+                        && (!s.contains([',', '{', '}', '[', ']']) || s.starts_with(['"', '\'']))
                 })
                 .or_else(|| flow_scalar(&SpecValue::String(name.clone())))
                 .ok_or_else(not_one_line)?,

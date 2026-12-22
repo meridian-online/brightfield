@@ -2404,8 +2404,8 @@ impl ChartDoc {
 
     /// The words that add a range put back to auto to an edit's, from the spec
     /// `before` it: empty where `edits` take no range out. The range is the
-    /// edited axis's own, or the other's where the edit started that axis on a
-    /// summary, which the words then name.
+    /// edited axis's own, or the other's where the edit changed whether or how
+    /// that axis is summarised, which the words then name.
     fn range_note(
         &self,
         plot: usize,

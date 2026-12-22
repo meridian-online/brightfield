@@ -2470,9 +2470,12 @@ plot:
         "#wind",
         "a \"b\"",
         "12",
+        "wind\nmax",
+        "the highest wind of the day: metres a second, read at the station on the hill, not the airport",
     ] {
         let written = write_chart_edit(text, &summary(AggregateFunc::Max, column))
             .unwrap_or_else(|e| panic!("{column}: {e}"));
+        assert_eq!(written.lines().count(), text.lines().count(), "{written}");
         assert!(written.contains("y: { max: "), "{written}");
     }
 }
