@@ -954,8 +954,8 @@ impl ColumnList {
     /// all over one rule. A click on a word turns the list to it, and the word
     /// under the pointer is in the text ink. The words take clicks and never the
     /// keyboard's focus, so the list keeps its keys after one. While a row's
-    /// field is open the strip takes no pointer, as the rows take none and `Tab`
-    /// turns nothing.
+    /// field is open a click on a word leaves the list on its tab
+    /// (`a_click_on_a_word_of_the_strip_with_a_field_open_turns_nothing`).
     fn show_tabs(&self, ui: &mut egui::Ui, mode: Mode) -> TabsDrawn {
         let sem = semantic(mode.is_dark());
         let painter = ui.painter().clone();

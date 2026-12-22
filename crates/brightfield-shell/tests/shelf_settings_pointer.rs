@@ -391,8 +391,8 @@ fn a_click_on_each_word_of_the_strip_turns_the_list_to_it() {
     }
 }
 
-/// With the title field open, a click on a word of the strip turns nothing, as
-/// `Tab` turns nothing, and the field keeps its keys.
+/// With the title field open, a click on a word of the strip leaves the list on
+/// its settings and the field open.
 #[test]
 fn a_click_on_a_word_of_the_strip_with_a_field_open_turns_nothing() {
     let stage = Stage::new();
