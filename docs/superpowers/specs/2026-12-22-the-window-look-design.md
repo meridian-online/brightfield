@@ -101,7 +101,7 @@ The stills leave out or move controls the app has today. All stay but the breadc
 | New chart | Beside the Grid and Chart switch |
 | Inspector | A tab named "Details" beside "Columns" |
 | Console | Opens from the run status in the foot (still 11) |
-| Breadcrumb | Goes. The screen's title and the spine say where you are |
+| Breadcrumb | Goes. The screen's title and the spine say where you are, and Esc, the spine and the back button still lead back |
 | Size, on the shelf | Shown only when the chart type can use it |
 | The table's or chart's own ribbon tab | Stays, after the stage names, and drops the same way |
 | Open places | Above the spine, as now, and only when more than one place is open |
@@ -202,7 +202,7 @@ The first was chosen because the look is judged in the running app, the finished
 
 - The pull request shows the whole window beside its still, at the same size and on the same kind of file, in light and dark. A component on its own does not count.
 - Shrunk to a thumbnail, the thing listed first is still seen first.
-- Every control the screen had before is still reachable, and the pull request lists where each one went.
+- Every control the screen had before, except the breadcrumb, is still reachable, and the pull request lists where each one went.
 - The screen holds at 960 by 640 points. The window has no minimum size today, and the frame's piece of work sets that as one.
 - Hugh uses it in the running app. This is the last check, and stills do not replace it.
 
