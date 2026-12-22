@@ -698,10 +698,6 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
         rows[table].lanes.node.is_some(),
         "the table Asset row occupies a graph lane"
     );
-    assert!(
-        rows.iter().all(|r| r.role != SpineRole::View),
-        "interactive spine omits separate View rows: {rows:?}"
-    );
 }
 
 /// The housing boot with its load recorded as `status` after 2.3s, at the

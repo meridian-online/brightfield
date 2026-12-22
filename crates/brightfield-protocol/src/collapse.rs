@@ -501,6 +501,262 @@ fn collect_steps_for_nodes(graph: &AssetGraph, node_ids: &[AssetId]) -> Vec<Step
     ordered.into_iter().map(|(_, _, step)| step).collect()
 }
 
+/// Partition the grouped nodes of one `StageBand` into contiguous, convex,
+/// topologically ordered [`GroupBand`] slices so collapsing any subset of
+/// groups never introduces a cycle in the folded graph.
+///
+/// Uses Kahn topological sorting over the intra-band DAG:
+/// 1. Drain any ready ungrouped nodes first so they never split a group
+///    needlessly and unlock downstream grouped nodes early.
+/// 2. Among groups with ready nodes, prefer one whose remaining unvisited
+///    nodes can all be drained right now (no unvisited predecessor outside
+///    the group), tie-breaking by earliest manifest index then group name.
+/// 3. Drain every ready node of the chosen group, emit one [`GroupBand`],
+///    and assign `group.{stage_band_id}.{name}` for the first occurrence
+///    (`occ == 0`) and `group.{stage_band_id}.{name}.{occ}` for any split
+///    occurrence (`occ > 0`).
+fn partition_group_bands(
+    graph: &AssetGraph,
+    classification: &GraphClassification,
+    stage_band_id: &str,
+    band_nodes: &[AssetId],
+    succs: &BTreeMap<AssetId, BTreeSet<AssetId>>,
+) -> Vec<GroupBand> {
+    let mut node_group: BTreeMap<&AssetId, Option<String>> = BTreeMap::new();
+    let mut has_any_group = false;
+    let mut band_pos: BTreeMap<&AssetId, usize> = BTreeMap::new();
+    for (pos, id) in band_nodes.iter().enumerate() {
+        band_pos.insert(id, pos);
+        let group = node_group_of(graph, classification, id);
+        if group.is_some() {
+            has_any_group = true;
+        }
+        node_group.insert(id, group);
+    }
+    if !has_any_group {
+        return Vec::new();
+    }
+
+    let mut band_succs: BTreeMap<&AssetId, Vec<&AssetId>> = BTreeMap::new();
+    let mut indeg: BTreeMap<&AssetId, usize> = BTreeMap::new();
+    let mut remaining_by_group: BTreeMap<String, usize> = BTreeMap::new();
+    let mut group_node_manifest_idx: BTreeMap<&AssetId, usize> = BTreeMap::new();
+
+    for id in band_nodes {
+        band_succs.insert(id, Vec::new());
+        indeg.insert(id, 0);
+        if let Some(group_name) = node_group[id].as_ref() {
+            *remaining_by_group.entry(group_name.clone()).or_insert(0) += 1;
+            let step_ids = collect_steps_for_nodes(graph, std::slice::from_ref(id));
+            let idx = step_ids
+                .iter()
+                .chain(std::iter::once(id))
+                .filter_map(|sid| graph.seams.get(sid).map(|seam| seam.index))
+                .min()
+                .unwrap_or(usize::MAX);
+            group_node_manifest_idx.insert(id, idx);
+        }
+    }
+
+    for u in band_nodes {
+        if let Some(u_succs) = succs.get(u) {
+            for v in u_succs {
+                if let Some(deg) = indeg.get_mut(v) {
+                    band_succs.get_mut(u).expect("u is in band_nodes").push(v);
+                    *deg += 1;
+                }
+            }
+        }
+    }
+
+    let mut ready: BTreeSet<&AssetId> = indeg
+        .iter()
+        .filter(|&(_, &deg)| deg == 0)
+        .map(|(&id, _)| id)
+        .collect();
+    let mut visited: BTreeSet<&AssetId> = BTreeSet::new();
+    let mut remaining = band_nodes.len();
+    let mut group_occurrences: BTreeMap<String, usize> = BTreeMap::new();
+    let mut groups: Vec<GroupBand> = Vec::new();
+
+    let can_complete_group = |group_name: &str,
+                              ready: &BTreeSet<&AssetId>,
+                              visited: &BTreeSet<&AssetId>,
+                              indeg: &BTreeMap<&AssetId, usize>,
+                              remaining_count: usize|
+     -> bool {
+        let mut queue: Vec<&AssetId> = ready
+            .iter()
+            .copied()
+            .filter(|id| node_group[id].as_deref() == Some(group_name))
+            .collect();
+        let mut sim_seen: BTreeSet<&AssetId> = queue.iter().copied().collect();
+        let mut sim_indeg: BTreeMap<&AssetId, usize> = BTreeMap::new();
+        let mut popped = 0usize;
+        let mut head = 0usize;
+        while head < queue.len() {
+            let u = queue[head];
+            head += 1;
+            popped += 1;
+            for &v in &band_succs[u] {
+                if sim_seen.contains(v)
+                    || visited.contains(v)
+                    || node_group[v].as_deref() != Some(group_name)
+                {
+                    continue;
+                }
+                let deg = sim_indeg.entry(v).or_insert_with(|| indeg[v]);
+                *deg = deg.saturating_sub(1);
+                if *deg == 0 && sim_seen.insert(v) {
+                    queue.push(v);
+                }
+            }
+        }
+        popped == remaining_count
+    };
+
+    while remaining > 0 {
+        let mut drained_ungrouped = false;
+        loop {
+            let ungrouped_wave: Vec<&AssetId> = ready
+                .iter()
+                .copied()
+                .filter(|id| node_group[id].is_none())
+                .collect();
+            if ungrouped_wave.is_empty() {
+                break;
+            }
+            drained_ungrouped = true;
+            for u in ungrouped_wave {
+                ready.remove(u);
+                if !visited.insert(u) {
+                    continue;
+                }
+                remaining -= 1;
+                for &v in &band_succs[u] {
+                    if !visited.contains(v) {
+                        let deg = indeg.get_mut(v).expect("v is in band_nodes");
+                        *deg = deg.saturating_sub(1);
+                        if *deg == 0 {
+                            ready.insert(v);
+                        }
+                    }
+                }
+            }
+        }
+        if remaining == 0 {
+            break;
+        }
+        if drained_ungrouped && ready.iter().any(|id| node_group[id].is_none()) {
+            continue;
+        }
+
+        if ready.is_empty() {
+            let next = band_nodes
+                .iter()
+                .filter(|id| !visited.contains(*id))
+                .min_by(|a, b| (indeg[*a], (*a).as_str()).cmp(&(indeg[*b], (*b).as_str())))
+                .expect("remaining > 0 guarantees an unvisited node");
+            ready.insert(next);
+            if node_group[next].is_none() {
+                continue;
+            }
+        }
+
+        let mut candidate_groups: BTreeMap<&str, usize> = BTreeMap::new();
+        for &id in &ready {
+            if let Some(group_name) = node_group[id].as_deref() {
+                let idx = group_node_manifest_idx
+                    .get(id)
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                candidate_groups
+                    .entry(group_name)
+                    .and_modify(|cur| *cur = (*cur).min(idx))
+                    .or_insert(idx);
+            }
+        }
+
+        let chosen_group = candidate_groups
+            .into_iter()
+            .min_by(|(name_a, idx_a), (name_b, idx_b)| {
+                let complete_a = can_complete_group(
+                    name_a,
+                    &ready,
+                    &visited,
+                    &indeg,
+                    remaining_by_group[*name_a],
+                );
+                let complete_b = can_complete_group(
+                    name_b,
+                    &ready,
+                    &visited,
+                    &indeg,
+                    remaining_by_group[*name_b],
+                );
+                (!complete_a, *idx_a, *name_a).cmp(&(!complete_b, *idx_b, *name_b))
+            })
+            .expect("ready contains at least one grouped node")
+            .0
+            .to_string();
+
+        let mut group_nodes: Vec<AssetId> = Vec::new();
+        loop {
+            let wave: Vec<&AssetId> = ready
+                .iter()
+                .copied()
+                .filter(|id| node_group[id].as_deref() == Some(chosen_group.as_str()))
+                .collect();
+            if wave.is_empty() {
+                break;
+            }
+            for u in wave {
+                ready.remove(u);
+                if !visited.insert(u) {
+                    continue;
+                }
+                remaining -= 1;
+                if let Some(rem) = remaining_by_group.get_mut(&chosen_group) {
+                    *rem = rem.saturating_sub(1);
+                }
+                group_nodes.push(u.clone());
+                for &v in &band_succs[u] {
+                    if !visited.contains(v) {
+                        let deg = indeg.get_mut(v).expect("v is in band_nodes");
+                        *deg = deg.saturating_sub(1);
+                        if *deg == 0 {
+                            ready.insert(v);
+                        }
+                    }
+                }
+            }
+        }
+
+        group_nodes.sort_by_key(|id| band_pos[id]);
+        let occ = {
+            let entry = group_occurrences.entry(chosen_group.clone()).or_insert(0);
+            let current = *entry;
+            *entry += 1;
+            current
+        };
+        let id = if occ == 0 {
+            format!("group.{stage_band_id}.{chosen_group}")
+        } else {
+            format!("group.{stage_band_id}.{chosen_group}.{occ}")
+        };
+        let step_ids = collect_steps_for_nodes(graph, &group_nodes);
+        groups.push(GroupBand {
+            id,
+            name: chosen_group,
+            stage_band_id: stage_band_id.to_string(),
+            step_ids,
+            node_ids: group_nodes,
+        });
+    }
+
+    groups
+}
+
 /// Partition `graph` into topologically ordered stage bands without ever
 /// inverting a directed edge.
 ///
@@ -633,39 +889,8 @@ pub fn topological_stage_bands(
             occurrence
         );
 
-        let mut by_group: BTreeMap<String, Vec<AssetId>> = BTreeMap::new();
-        for node_id in &band_nodes {
-            if let Some(group_name) = node_group_of(graph, classification, node_id) {
-                by_group
-                    .entry(group_name)
-                    .or_default()
-                    .push(node_id.clone());
-            }
-        }
-
-        let mut group_entries: Vec<(usize, String, GroupBand)> = by_group
-            .into_iter()
-            .map(|(name, node_ids)| {
-                let step_ids = collect_steps_for_nodes(graph, &node_ids);
-                let earliest_idx = step_ids
-                    .iter()
-                    .chain(node_ids.iter())
-                    .filter_map(|id| graph.seams.get(id).map(|seam| seam.index))
-                    .min()
-                    .unwrap_or(usize::MAX);
-                let id = format!("group.{stage_band_id}.{name}");
-                let band = GroupBand {
-                    id,
-                    name: name.clone(),
-                    stage_band_id: stage_band_id.clone(),
-                    step_ids,
-                    node_ids,
-                };
-                (earliest_idx, name, band)
-            })
-            .collect();
-        group_entries.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        let groups: Vec<GroupBand> = group_entries.into_iter().map(|(_, _, g)| g).collect();
+        let groups =
+            partition_group_bands(graph, classification, &stage_band_id, &band_nodes, &succs);
 
         let step_ids = collect_steps_for_nodes(graph, &band_nodes);
         bands.push(StageBand {
@@ -737,7 +962,15 @@ pub fn topological_stage_bands(
                 });
             }
             if let Some(group_name) = authored_group_for_step(seam, classification) {
-                if let Some(group) = band.groups.iter_mut().find(|g| g.name == group_name) {
+                let target_group_idx = target_node
+                    .and_then(|nid| {
+                        band.groups
+                            .iter()
+                            .position(|g| g.name == group_name && g.node_ids.contains(nid))
+                    })
+                    .or_else(|| band.groups.iter().position(|g| g.name == group_name));
+                if let Some(group_idx) = target_group_idx {
+                    let group = &mut band.groups[group_idx];
                     if !group.step_ids.contains(&seam.step) {
                         group.step_ids.push(seam.step.clone());
                         group.step_ids.sort_by_key(|s| {
@@ -2725,6 +2958,230 @@ steps:
                 .iter()
                 .any(|b| b.stage == crate::stage::ResolvedStage::Shape),
             "revealed Shape band from opened cross-stage family must be present and open"
+        );
+    }
+
+    fn assert_graph_is_strictly_acyclic(graph: &AssetGraph) {
+        let mut indeg: BTreeMap<&str, usize> =
+            graph.nodes.keys().map(|id| (id.as_str(), 0)).collect();
+        let mut succs: BTreeMap<&str, BTreeSet<&str>> = graph
+            .nodes
+            .keys()
+            .map(|id| (id.as_str(), BTreeSet::new()))
+            .collect();
+        for edge in &graph.edges {
+            assert_ne!(
+                edge.from, edge.to,
+                "folded graph must not contain self-loop on {}",
+                edge.from
+            );
+            if succs
+                .get_mut(edge.from.as_str())
+                .expect("edge.from exists")
+                .insert(edge.to.as_str())
+            {
+                *indeg.get_mut(edge.to.as_str()).expect("edge.to exists") += 1;
+            }
+        }
+        let mut ready: Vec<&str> = indeg
+            .iter()
+            .filter_map(|(&id, &d)| (d == 0).then_some(id))
+            .collect();
+        let mut visited = 0usize;
+        while let Some(u) = ready.pop() {
+            visited += 1;
+            for &v in &succs[u] {
+                let d = indeg.get_mut(v).expect("v exists");
+                *d -= 1;
+                if *d == 0 {
+                    ready.push(v);
+                }
+            }
+        }
+        assert_eq!(
+            visited,
+            graph.nodes.len(),
+            "folded graph has a cycle: visited {visited}/{} nodes; edges={:?}",
+            graph.nodes.len(),
+            graph
+                .edges
+                .iter()
+                .map(|e| (&e.from, &e.to))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn non_convex_group_around_ungrouped_node_splits_without_cycle() {
+        let yaml = r"
+name: nonconvex_grp
+steps:
+  - name: a1
+    stage: shape
+    group: grp_a
+    sql: models/a1.sql
+  - name: x_mid
+    stage: shape
+    sql: models/x_mid.sql
+  - name: a2
+    stage: shape
+    group: grp_a
+    sql: models/a2.sql
+  - name: out_tbl
+    stage: shape
+    sql: models/out_tbl.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "a1".to_string(),
+            Ok("CREATE TABLE ta1 AS SELECT 1 AS id;".to_string()),
+        );
+        raw.insert(
+            "x_mid".to_string(),
+            Ok("CREATE TABLE tx_mid AS SELECT * FROM ta1;".to_string()),
+        );
+        raw.insert(
+            "a2".to_string(),
+            Ok("CREATE TABLE ta2 AS SELECT * FROM tx_mid;".to_string()),
+        );
+        raw.insert(
+            "out_tbl".to_string(),
+            Ok("CREATE TABLE tout AS SELECT * FROM ta2;".to_string()),
+        );
+        let full = build_graph(&manifest, &raw);
+        let sql = crate::cte::manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+
+        // Open the Shape stage while keeping every GroupBand collapsed.
+        let mut state = FoldState::default();
+        state
+            .open_stages
+            .insert("stage.nonconvex_grp.shape.0".to_string());
+        let folded = fold_graph(&full, &input, &state);
+
+        assert_graph_is_strictly_acyclic(&folded.graph);
+
+        let shape_band = &folded.bands[0];
+        let grp_ids: Vec<&str> = shape_band.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(
+            grp_ids,
+            vec![
+                "group.stage.nonconvex_grp.shape.0.grp_a",
+                "group.stage.nonconvex_grp.shape.0.grp_a.1",
+            ],
+            "grp_a must split around x_mid with stable first id and suffixed second id"
+        );
+
+        let layout = crate::layout::layout(&folded.graph, &crate::layout::LayoutConfig::default());
+        let out_id = "asset.nonconvex_grp.tout";
+        let producer_id = "group.stage.nonconvex_grp.shape.0.grp_a.1";
+        assert!(
+            layout.positions[out_id].x > layout.positions[producer_id].x,
+            "layout must place out strictly after its producer tile: out={:?}, producer={:?}",
+            layout.positions[out_id],
+            layout.positions[producer_id]
+        );
+    }
+
+    #[test]
+    fn interleaved_groups_split_into_strictly_acyclic_group_bands() {
+        let yaml = r"
+name: interleave_grp
+steps:
+  - name: a1
+    stage: shape
+    group: grp_a
+    sql: models/a1.sql
+  - name: b1
+    stage: shape
+    group: grp_b
+    sql: models/b1.sql
+  - name: a2
+    stage: shape
+    group: grp_a
+    sql: models/a2.sql
+  - name: b2
+    stage: shape
+    group: grp_b
+    sql: models/b2.sql
+  - name: out_tbl
+    stage: shape
+    sql: models/out_tbl.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "a1".to_string(),
+            Ok("CREATE TABLE ta1 AS SELECT 1 AS id;".to_string()),
+        );
+        raw.insert(
+            "b1".to_string(),
+            Ok("CREATE TABLE tb1 AS SELECT * FROM ta1;".to_string()),
+        );
+        raw.insert(
+            "a2".to_string(),
+            Ok("CREATE TABLE ta2 AS SELECT * FROM tb1;".to_string()),
+        );
+        raw.insert(
+            "b2".to_string(),
+            Ok("CREATE TABLE tb2 AS SELECT * FROM ta2;".to_string()),
+        );
+        raw.insert(
+            "out_tbl".to_string(),
+            Ok("CREATE TABLE tout AS SELECT * FROM tb2;".to_string()),
+        );
+        let full = build_graph(&manifest, &raw);
+        let sql = crate::cte::manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+
+        let mut state = FoldState::default();
+        state
+            .open_stages
+            .insert("stage.interleave_grp.shape.0".to_string());
+        let folded = fold_graph(&full, &input, &state);
+
+        assert_graph_is_strictly_acyclic(&folded.graph);
+
+        let shape_band = &folded.bands[0];
+        let grp_ids: Vec<&str> = shape_band.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(
+            grp_ids,
+            vec![
+                "group.stage.interleave_grp.shape.0.grp_a",
+                "group.stage.interleave_grp.shape.0.grp_b",
+                "group.stage.interleave_grp.shape.0.grp_a.1",
+                "group.stage.interleave_grp.shape.0.grp_b.1",
+            ]
+        );
+
+        let layout = crate::layout::layout(&folded.graph, &crate::layout::LayoutConfig::default());
+        let out_id = "asset.interleave_grp.tout";
+        let producer_id = "group.stage.interleave_grp.shape.0.grp_b.1";
+        assert!(
+            layout.positions[out_id].x > layout.positions[producer_id].x,
+            "layout must place out on a strictly later rank than its producer tile: out={:?}, producer={:?}",
+            layout.positions[out_id],
+            layout.positions[producer_id]
+        );
+
+        // Verify expand_all opens every split group id cleanly.
+        let all_open = fold_graph(&full, &input, &FoldState::expand_all(&folded));
+        assert!(
+            !all_open
+                .graph
+                .nodes
+                .values()
+                .any(|n| matches!(n.kind, AssetKind::StageTile | AssetKind::GroupTile)),
+            "expand_all opens all split GroupBands"
         );
     }
 }

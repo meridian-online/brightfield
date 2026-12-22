@@ -995,39 +995,64 @@ impl ProtocolModel {
         }
     }
 
-    /// Ensure `node_id` is visible on the folded graph by opening any enclosing
-    /// stage band, group band, plumbing drawer, or parameterised family tile.
+    /// Ensure `node_id` is visible on the folded graph by opening inner folds
+    /// (plumbing drawers and parameterised families) first, then outer folds
+    /// (enclosing stage and group bands). Leaves `fold_state` unchanged when
+    /// `node_id` is already visible.
     pub fn reveal_node(&mut self, node_id: &str) {
-        let mut changed = false;
+        if self.folded.graph.nodes.contains_key(node_id) {
+            return;
+        }
+
+        // Layer 1 & 2 first: open any plumbing drawer hiding `node_id`, and any
+        // parameterised family whose member steps produce `node_id`.
+        let mut inner_changed = false;
+        for (anchor, drawer) in &self.folded.classification.drawers {
+            if drawer.hidden_nodes.iter().any(|n| n == node_id) {
+                inner_changed |= self.fold_state.open_drawers.insert(anchor.clone());
+            }
+        }
+        let node_id_key = node_id.to_string();
+        let node_step = self
+            .graph_full
+            .nodes
+            .get(node_id)
+            .and_then(|n| n.step.as_deref());
+        let earliest = self.graph_full.earliest_producer(&node_id_key);
+        for family in brightfield_protocol::families(&self.graph_full) {
+            let matches_family = node_step.is_some_and(|s| family.members.iter().any(|m| m == s))
+                || earliest.is_some_and(|s| family.members.iter().any(|m| m == s));
+            if matches_family {
+                inner_changed |= self.fold_state.open_families.insert(family.id);
+            }
+        }
+        if inner_changed {
+            self.rebuild_folded();
+        }
+
+        // Layer 3: open any StageBand and GroupBand enclosing `node_id` (or its
+        // current visible projection) on the refreshed bands.
+        let projected = self.folded.full_to_visible.get(node_id).cloned();
+        let matches_band_node =
+            |n: &AssetId| n == node_id || projected.as_deref().is_some_and(|vis| n == vis);
+        let mut outer_changed = false;
         for band in &self.folded.bands {
-            if band.node_ids.iter().any(|n| n == node_id) {
-                changed |= self.fold_state.open_stages.insert(band.id.clone());
-                for group in &band.groups {
-                    if group.node_ids.iter().any(|n| n == node_id) {
-                        changed |= self.fold_state.open_groups.insert(group.id.clone());
-                    }
+            if band.node_ids.iter().any(matches_band_node)
+                || projected.as_deref() == Some(band.id.as_str())
+            {
+                outer_changed |= self.fold_state.open_stages.insert(band.id.clone());
+            }
+            for group in &band.groups {
+                if group.node_ids.iter().any(matches_band_node)
+                    || projected.as_deref() == Some(group.id.as_str())
+                {
+                    outer_changed |= self.fold_state.open_stages.insert(band.id.clone());
+                    outer_changed |= self.fold_state.open_groups.insert(group.id.clone());
                 }
             }
         }
-        for (anchor, drawer) in &self.folded.classification.drawers {
-            if drawer.hidden_nodes.iter().any(|n| n == node_id) {
-                changed |= self.fold_state.open_drawers.insert(anchor.clone());
-            }
-        }
-        if changed {
+        if outer_changed {
             self.rebuild_folded();
-        }
-        if let Some(vis) = self.folded.full_to_visible.get(node_id).cloned() {
-            if self
-                .folded
-                .graph
-                .nodes
-                .get(&vis)
-                .is_some_and(|n| n.kind == AssetKind::Family)
-                && self.fold_state.open_families.insert(vis)
-            {
-                self.rebuild_folded();
-            }
         }
     }
 
@@ -2390,6 +2415,44 @@ steps:
         assert!(
             m.filter_matches.visible_matches.contains(SQL_PRODUCED),
             "closed CTE anchor projects onto sec_entities parent table"
+        );
+    }
+
+    #[test]
+    fn reveal_node_opens_nested_family_inside_collapsed_stage_and_ignores_visible_node() {
+        let mut m = model_flow(Flow::Vertical);
+
+        // Calling reveal_node on an already-visible node must leave fold_state unchanged.
+        let visible_sink = "file.edgar_gleif.build/edgar_gleif.parquet";
+        assert!(
+            m.displayed_graph().nodes.contains_key(visible_sink),
+            "terminal parquet sink is visible at resting state"
+        );
+        let resting_fold = m.fold_state.clone();
+        m.reveal_node(visible_sink);
+        assert_eq!(
+            m.fold_state, resting_fold,
+            "reveal_node on an already-visible node must not alter fold_state"
+        );
+
+        // Reveal an N-CEN output nested inside BOTH the collapsed parameterised
+        // fetch_ncen+extract_ncen family AND the collapsed sec_ncen group / Acquire stage.
+        let ncen_output = m
+            .graph_full
+            .nodes
+            .keys()
+            .find(|id| id.contains("build/ncen/2026q2"))
+            .cloned()
+            .expect("edgar_gleif full graph contains a 2026q2 N-CEN output node");
+        assert!(
+            !m.displayed_graph().nodes.contains_key(&ncen_output),
+            "{ncen_output} starts hidden inside collapsed Acquire + sec_ncen + family"
+        );
+
+        m.reveal_node(&ncen_output);
+        assert!(
+            m.displayed_graph().nodes.contains_key(&ncen_output),
+            "reveal_node must open inner family first and outer stage+group bands so {ncen_output} becomes visible"
         );
     }
 }
