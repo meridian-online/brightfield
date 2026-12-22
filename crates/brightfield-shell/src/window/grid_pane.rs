@@ -1386,6 +1386,7 @@ impl MeridianApp {
             fields,
             ran: model.step_ran(&step.name),
             recorded: !model.is_typed(&step.name),
+            writes_file: crate::generated::writes_file(step),
             run_key: self.run_binding.map(str::to_owned),
             shown: self.charts.doc.column_facts().shown().clone(),
             extensions,
