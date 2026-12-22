@@ -106,6 +106,19 @@ fn row_keys(batch: &RecordBatch, column: &str) -> Option<Vec<(FacetKey, String)>
     )
 }
 
+/// The first of `facets`' columns that `batch` does not have, with the key that
+/// names it. Such a layer has no panel to go in.
+pub(crate) fn missing_split_column<'a>(
+    batch: &RecordBatch,
+    facets: &'a MarkFacets,
+) -> Option<(&'static str, &'a str)> {
+    let schema = batch.schema();
+    [("fx", &facets.fx), ("fy", &facets.fy)]
+        .into_iter()
+        .filter_map(|(key, column)| Some((key, column.as_deref()?)))
+        .find(|(_, column)| schema.index_of(column).is_err())
+}
+
 /// The values a plot is split by, measured over the whole table by a plot
 /// drawn from a sample: a value every one of whose rows the sample left out
 /// still has a panel. Each batch is one column of the values in the type the

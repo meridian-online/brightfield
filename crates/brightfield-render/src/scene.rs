@@ -19,7 +19,7 @@ use crate::axis::{
     YAxisOptions,
 };
 use crate::channel::{Channel, ChannelMap};
-use crate::facet::FacetGrid;
+use crate::facet::{missing_split_column, FacetGrid};
 use crate::grid::{render_x_grid, render_y_grid};
 use crate::ink::ChartInk;
 use crate::layout::ChartLayout;
@@ -108,6 +108,11 @@ fn render_entry(scene: &mut Scene, entry: &ChartData<'_>, scales: &ScaleSet) {
     // the reason the `beyond_frame` branch below is: a third builder cannot
     // quietly acquire the wrong half.
     if entry.channel_map.mark_projection().is_undrawable() {
+        return;
+    }
+    // Drawn whole, a layer split by a column its data lacks would read as one
+    // the file left out of the split. Blank, it is named by `why_drew_nothing`.
+    if missing_split_column(entry.batch, entry.channel_map.facets()).is_some() {
         return;
     }
     if entry.beyond_frame {
@@ -1786,6 +1791,9 @@ fn draw_overlays(
 #[must_use]
 pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind) -> String {
     let cm = entry.channel_map;
+    if let Some((key, col)) = missing_split_column(entry.batch, cm.facets()) {
+        return format!("its `{key}` uses the column `{col}`, which its data does not have");
+    }
     for channel in crate::channel::band_channels_of(kind) {
         if !cm.has(channel) {
             continue;

@@ -275,6 +275,31 @@ fn a_split_that_is_not_drawn_is_named() {
     );
 }
 
+/// A layer split by a column its data lacks draws nothing and is named, both
+/// beside a layer that does split and alone. Drawn whole, a misspelt name would
+/// read as a layer left out of the split.
+#[test]
+fn a_split_by_a_column_the_data_lacks_is_named() {
+    let beside = DOTS
+        .replace("fill: red", "fill: blue")
+        .replace(
+            "ATTRS",
+            "  - { mark: dot, data: { from: pts }, x: a, y: b, fill: red, r: 6, fx: nope }",
+        )
+        .replace("SPLIT", "fx: g");
+    let alone = DOTS.replace("SPLIT", "fy: nope").replace("ATTRS", "");
+    for (spec, key, tag) in [(beside, "fx", "lacks-beside"), (alone, "fy", "lacks-alone")] {
+        let composed = compose(&spec);
+        let lines = said(&composed);
+        let reason = format!("its `{key}` uses the column `nope`");
+        assert!(
+            lines.iter().any(|l| l.contains(&reason)),
+            "{tag}: {lines:?}"
+        );
+        assert!(Picture::of(composed, tag).red(0, 1).is_empty(), "{tag}");
+    }
+}
+
 /// Twenty bars in a short plot take what the margins can spare, and the row of
 /// names above the small charts is not spare: with it squeezed, the names run
 /// off the top or over the heading.
