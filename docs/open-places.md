@@ -20,12 +20,19 @@ The model swaps the window's documents to open a table's rows in the grid: the g
 - `ModelPlace::Model` is the model pane, `Protocol · Model`. Its tab carries the unsaved-draft dot while the pane holds a draft no run has followed.
 - `ModelPlace::Table(name)` is a model table's rows in the grid, `<table> · Grid`.
 - `ModelPlace::Join(name)` is a join's joined rows in the grid, `<join> · Grid`.
+- `ModelPlace::Step(name)` is a step of the model's Protocol in `StepPane`, `<step> · Step`. Its tab carries the unsaved-draft dot while that step's SQL buffer is dirty.
+
+A step opens from the spine's List width, beside the pane or beside a table's rows (`MeridianApp::open_model_step`): from its own row, from its row in a plumbing drawer, or, when it shares a row with the table it makes, from the mark leading that row, whose name opens the rows. A model table's whole row opens its rows, since the step that writes it has a row in the drawer beneath. A mark in the Thin width opens the step's table instead, and the step itself when it makes none, as on any Protocol's spine. The step pane reads the Protocol's steps from the grid's document, so from the pane a table's rows are opened behind the step first: a table the step makes, else one it reads, else any the Protocol has, so a check, a step whose run failed, or one whose table the grid cannot draw opens too. With rows already in the grid the canvas moves alone, and unsaved chart edits there stay where they are. A Protocol whose database holds no table yet cannot show a step, and a banner says to run it.
+
+The way back to the pane and on to another table's rows passes through a window that holds no document, and a reload does the same. The steps' unsaved SQL is kept across all three (`MeridianApp::keeping_step_sql`), ⌘S from the pane writes it, and Run from the pane saves it first.
+
+The silver and failed-value steps (`silver_<table>`, `failed_<table>`) open read-only there, with a line above the SQL saying the model writes them: every run and every save of the model writes their files afresh, so a saved edit would be lost at the next run. The load steps and every step added since are written once, and take edits.
 
 Rows opened from the model land on their Grid, under the Grid and Chart switcher, whatever the size or shape of the table: the place and the status band call them Grid, and the operations that start from the grid (Join tables on a key among them) need its rows. The rows' generated chart is a press of Chart away. A chart saved for those rows is what the analyst last made of them, so it opens instead.
 
 The rows are one place whichever of their own activities the grid's document shows: a click on their spine row, the rows' chart and the grid's graph are still that table's rows over the model. A click on a model place goes the model's own ways, as a click on its spine does: back to the pane (`MeridianApp::back_to_model`), then on to the rows it names (`MeridianApp::open_model_in_grid`). Unsaved edits in the grid's dashboard are kept in Versions on the way back so a click on another place, or ⌘W on the rows, moves at once; if Versions cannot record them, the way back raises the `Could not keep unsaved edits in Versions` banner and leaves the canvas and the list as they were, and the rows' tab carries the dot while they remain unsaved.
 
-The list goes with the model, when another document is opened over it. A place whose table or join the model no longer has is closed. The Protocol's own list is not opened while the window holds the model.
+The list goes with the model, when another document is opened over it. A place whose table, join or step the model no longer has is closed. The Protocol's own list is not opened while the window holds the model.
 
 ## When places are added and closed
 

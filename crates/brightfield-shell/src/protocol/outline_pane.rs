@@ -79,7 +79,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                     .graph
                     .nodes
                     .iter()
-                    .find(|(_, n)| n.label == o.selected_table)
+                    .find(|(_, n)| Some(&n.label) == o.selected_table.as_ref())
                     .map(|(id, _)| id.clone());
                 let input = RailGraphInput {
                     graph: &o.graph,
@@ -87,7 +87,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                     marks: &o.marks,
                     row_counts: &o.row_counts,
                     warning_badges: &o.warning_badges,
-                    picked_step: None,
+                    picked_step: o.selected_step.as_ref(),
                     override_hash,
                 };
                 let clicked = doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode);
@@ -111,7 +111,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                         }
                         _ => {
                             if let Some(table) = o.tables.0.get(&id) {
-                                if table != &o.selected_table {
+                                if Some(table) != o.selected_table.as_ref() {
                                     doc.spine_ask = Some(SpineAsk::Table(table.clone()));
                                     cx.request_repaint();
                                 }
@@ -241,14 +241,14 @@ impl Item<ProtocolDoc> for OutlinePane {
         let overridden = doc.spine_override.clone();
         let picking = doc.spine_pick.clone();
         let spine = match &overridden {
-            // The selected table's row is the one marked, and the model's step is a row to go
-            // back by, so it is never the selected one here.
+            // The rows of what the canvas holds, a table or a step, are the ones marked, and the
+            // model's step is a row to go back by, so it is never the selected one here.
             Some(o) => {
                 let mut spine = o.spine.clone();
                 for row in &mut spine.rows {
-                    row.selected = o.tables.table(row) == Some(o.selected_table.as_str());
+                    row.selected = on_canvas(o, row);
                 }
-                spine
+                super::with_dirty_steps(spine, &doc.dirty_steps)
             }
             None => {
                 let spine = if let Some(pick) = &picking {
@@ -311,22 +311,6 @@ impl Item<ProtocolDoc> for OutlinePane {
         let mut step_picked: Option<brightfield_protocol::graph::StepId> = None;
         let mut pick: Option<crate::window::CanvasHolds> = None;
         let pages = doc.model.row_pages();
-        let override_steps: std::collections::BTreeSet<String> = overridden
-            .as_ref()
-            .map(|o| {
-                spine
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, r)| {
-                        r.role == SpineRole::Step
-                            && step_target_table(&spine, *i, &o.tables)
-                                .is_some_and(|t| t != o.selected_table)
-                    })
-                    .map(|(_, r)| r.label.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
         let mut fold_target: Option<SpineFold> = None;
         let holds_graph =
             overridden.is_none() && matches!(holds, crate::window::CanvasHolds::Graph);
@@ -368,7 +352,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             chip_live,
             new_chart: new_chart_offer.as_deref(),
             shows: &|row| match &overridden {
-                Some(o) => o.tables.table(row) == Some(o.selected_table.as_str()),
+                Some(o) => on_canvas(o, row),
                 None => holds.shows(row),
             },
             senses_click: &|row| match &overridden {
@@ -377,13 +361,10 @@ impl Item<ProtocolDoc> for OutlinePane {
                         .as_ref()
                         .is_some_and(|pick| pick.candidate(&table).is_some())
                 }),
-                Some(o) => {
-                    row.role == SpineRole::Model
-                        || (row.role == SpineRole::Step && override_steps.contains(&row.label))
-                        || o.tables
-                            .table(row)
-                            .is_some_and(|table| table != o.selected_table)
-                }
+                // A row whose every click asks for what the canvas already holds is no control.
+                Some(o) => [false, true]
+                    .into_iter()
+                    .any(|on_mark| new_ask(o, row, on_mark).is_some()),
                 None => default_senses_click(row),
             },
             muted: &|row| {
@@ -451,16 +432,7 @@ impl Item<ProtocolDoc> for OutlinePane {
                     .and_then(|i| spine.rows.get(i)),
                 &overridden,
             ) {
-                ask = match row.role {
-                    SpineRole::Model => Some(SpineAsk::Model),
-                    SpineRole::Step => listed
-                        .clicked
-                        .or(listed.step_clicked)
-                        .and_then(|i| step_target_table(&spine, i, &o.tables))
-                        .filter(|t| t != &o.selected_table)
-                        .map(SpineAsk::Table),
-                    _ => o.tables.table(row).map(|t| SpineAsk::Table(t.to_string())),
-                };
+                ask = new_ask(o, row, listed.step_clicked.is_some());
             }
         } else if let Some(row) = listed.step_clicked.and_then(|i| spine.rows.get(i)) {
             if let Some(step) = row.step_id() {
@@ -2874,6 +2846,53 @@ pub(super) fn step_target_asset(
         .iter()
         .find(|(id, _)| made(id))
         .map(|(id, _)| id.clone())
+}
+
+/// What a click on `row` of a model's spine asks for, `on_mark` when it landed
+/// on the step mark leading a merged `(Step, Asset)` row: a step's own row or a
+/// drawer's opens the step, a table's row opens its rows, and a derived
+/// table's mark opens the step that makes it. The whole of a model table's row
+/// opens its rows: the step that writes it has a row in the drawer beneath.
+pub(crate) fn row_ask(tables: &SpineTables, row: &SpineRow, on_mark: bool) -> Option<SpineAsk> {
+    if row.role == SpineRole::Model {
+        return Some(SpineAsk::Model);
+    }
+    let table = tables.table(row).map(|t| SpineAsk::Table(t.to_string()));
+    let step = row_step(row).map(|step| SpineAsk::Step(step.to_string()));
+    if on_mark {
+        step.or(table)
+    } else {
+        table.or(step)
+    }
+}
+
+/// The step `row` stands for on a model's spine: none on the row of a table
+/// the model writes, whose step stands in the drawer beneath it.
+fn row_step(row: &SpineRow) -> Option<&str> {
+    row.step_id()
+        .filter(|step| row.role != SpineRole::Asset || !crate::own_files::is_model_step(step))
+}
+
+/// [`row_ask`] over what the canvas holds: `None` when a click would ask for
+/// the table or step already there.
+fn new_ask(o: &super::SpineOverride, row: &SpineRow, on_mark: bool) -> Option<SpineAsk> {
+    row_ask(&o.tables, row, on_mark).filter(|ask| match ask {
+        SpineAsk::Model => true,
+        SpineAsk::Table(table) => o.selected_table.as_ref() != Some(table),
+        SpineAsk::Step(step) => o.selected_step.as_ref() != Some(step),
+    })
+}
+
+/// Whether `row` stands for what the canvas holds over the model: the table
+/// whose rows are in the grid, or the step on the canvas.
+fn on_canvas(o: &super::SpineOverride, row: &SpineRow) -> bool {
+    match &o.selected_step {
+        Some(step) => row_step(row) == Some(step.as_str()),
+        None => o
+            .tables
+            .table(row)
+            .is_some_and(|table| o.selected_table.as_deref() == Some(table)),
+    }
 }
 
 /// The model table opened by clicking row `step_idx` in an overridden model

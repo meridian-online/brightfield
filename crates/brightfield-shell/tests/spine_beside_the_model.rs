@@ -699,7 +699,7 @@ fn refused_table(win: &Window) -> Option<String> {
 }
 
 /// Each table of the model that has rows of its own has one row beside the model pane that
-/// answers a click, and the click opens that table's rows in the grid with its row selected on
+/// opens them, and the click opens that table's rows in the grid with its row selected on
 /// the rail. The rows are clicked in turn, with the model's row taken back to the model between
 /// them. A table whose rows the grid cannot draw says so, naming the file it wrote for that table,
 /// which is the click asking for the right table.
@@ -719,6 +719,21 @@ fn every_table_opens_from_one_row(mut win: Window) {
         .filter(|r| r.control && r.role == brightfield_shell::protocol::SpineRole::Asset)
         .map(|r| r.label.clone())
         .collect();
+    // A table outside the model has no rows to open, so its row answers with the step that makes
+    // it, which it shares the row with.
+    let (controls, steps): (Vec<String>, Vec<String>) = controls
+        .into_iter()
+        .partition(|label| tables.contains(label));
+    for label in steps {
+        let row = win.drawn_row(&label);
+        win.click(row.rect.center());
+        assert!(
+            row.step.is_some() && win.app.step_pane_snapshot().step == row.step,
+            "a click on {label} opened neither its rows nor its step"
+        );
+        let model = win.drawn_row(MODEL_STEP);
+        win.click(model.rect.center());
+    }
     assert_eq!(
         controls.len(),
         tables.len(),
@@ -2397,4 +2412,396 @@ fn folding_stage_in_model_spine_keeps_derived_table_open_place() {
         "folding Shape stage must NOT close open place for derived table order_totals: {:?}",
         win.app.places_drawn()
     );
+}
+
+/// The titles of the banners up, for a failed assertion's message.
+fn said(win: &Window) -> Vec<String> {
+    win.app
+        .notifications()
+        .iter()
+        .map(|n| n.title.clone())
+        .collect()
+}
+
+/// The step on the canvas, as the step pane reads it.
+fn step_on_canvas(win: &Window) -> Option<String> {
+    win.app.step_pane_snapshot().step
+}
+
+/// Press ⌘`key`, with ⇧ when `shift` is set.
+fn command_key(win: &mut Window, key: egui::Key, shift: bool) {
+    win.frame(vec![egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            shift,
+            ..egui::Modifiers::COMMAND
+        },
+    }]);
+    win.frame(Vec::new());
+}
+
+/// Click the row of `label`, a step's or a table's, opening the drawer beneath its table first
+/// when a step the Protocol was made with is folded in one.
+fn click_row(win: &mut Window, label: &str) {
+    let drawn = |win: &Window| win.app.spine_rows().iter().any(|r| r.label == label);
+    if !drawn(win) {
+        let table = ["load_", "silver_", "failed_"]
+            .iter()
+            .find_map(|prefix| label.strip_prefix(prefix))
+            .unwrap_or_else(|| panic!("no row {label} in {:?}", win.app.spine_rows()));
+        let rows = win.app.spine_rows();
+        let at = rows
+            .iter()
+            .position(|r| r.role == SpineRole::Asset && r.label == table)
+            .unwrap_or_else(|| panic!("no row {table} in {rows:?}"));
+        let drawer = rows[at + 1].clone();
+        assert_eq!(drawer.role, SpineRole::PlumbingDrawer, "{drawer:?}");
+        win.click(drawer.fold_rect.unwrap_or(drawer.rect).center());
+    }
+    let row = win.drawn_row(label);
+    win.click(row.rect.center());
+}
+
+/// The load step of `sales` in the own-files fixture, and an edit of its SQL that still reads.
+const LOAD_SALES: &str = "load_sales";
+
+/// Open `load_sales` from the pane and type an edit into its SQL, answering the edited text.
+fn edit_load_sales(win: &mut Window) -> String {
+    click_row(win, LOAD_SALES);
+    assert_eq!(step_on_canvas(win).as_deref(), Some(LOAD_SALES));
+    let saved = win
+        .app
+        .step_sql_buffer(LOAD_SALES)
+        .expect("the step's SQL was read")
+        .current
+        .clone();
+    let edited = format!("-- checked by hand\n{saved}");
+    let ctx = win.ctx.clone();
+    win.app.set_step_sql_text(&ctx, LOAD_SALES, &edited);
+    win.frame(Vec::new());
+    assert!(win.app.has_dirty_step_sql(), "the edit was not taken");
+    edited
+}
+
+/// The text of `load_sales`' SQL file.
+fn load_sales_on_disk(win: &Window) -> String {
+    std::fs::read_to_string(
+        win.pane()
+            .protocol
+            .dir
+            .join(format!("models/01_{LOAD_SALES}.sql")),
+    )
+    .expect("the load step's file")
+}
+
+/// **A step row beside the model pane opens the step**, over the waiting pane, as a place of its
+/// own, its row the one marked, and the crumb goes back. A step that reads the Protocol's tables previews
+/// its output there.
+#[test]
+fn a_step_row_beside_the_model_opens_its_step_pane() {
+    use brightfield_shell::spine::ModelPlace;
+    use brightfield_shell::window::StepPreviewStatus;
+    let mut win = Window::over_own_files();
+    click_row(&mut win, LOAD_SALES);
+    assert_eq!(step_on_canvas(&win).as_deref(), Some(LOAD_SALES));
+    assert!(win.app.is_model_behind_grid(), "the pane does not wait");
+    assert_eq!(
+        win.app.open_model_places().map(|p| p.places().to_vec()),
+        Some(vec![
+            ModelPlace::Model,
+            ModelPlace::Step(LOAD_SALES.to_string())
+        ])
+    );
+    assert_eq!(
+        place_labels(&win),
+        [
+            "Protocol \u{b7} Model".to_string(),
+            format!("{LOAD_SALES} \u{b7} Step")
+        ]
+    );
+    let marked: Vec<String> = win
+        .app
+        .spine_rows()
+        .iter()
+        .filter(|r| r.washed)
+        .map(|r| r.label.clone())
+        .collect();
+    assert_eq!(marked, [LOAD_SALES], "the wrong rows are marked");
+    assert_eq!(
+        win.app.status_lead(),
+        format!("{LOAD_SALES} \u{b7} Step"),
+        "the status band names something else"
+    );
+    let snap = win.app.step_pane_snapshot();
+    assert!(!snap.is_read_only, "a load step's SQL is the reader's");
+    click_row(&mut win, "silver_sales");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !matches!(
+        win.app.step_pane_snapshot().status,
+        StepPreviewStatus::Ready
+    ) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no preview: {:?}",
+            win.app.step_pane_snapshot()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.frame(Vec::new());
+    }
+    assert!(win.app.step_pane_snapshot().preview_rows > 0);
+
+    let crumb = win
+        .app
+        .crumb_link_rect()
+        .expect("the step's header has no way back to the model");
+    win.click(crumb.center());
+    assert!(!win.app.is_model_behind_grid(), "the crumb went nowhere");
+}
+
+/// A step opened over a table's rows leaves the grid's document in place, so unsaved edits there
+/// hold nothing up and are still there; the table's row then goes back to its rows.
+#[test]
+fn a_step_row_beside_the_grid_opens_over_unsaved_edits() {
+    let mut win = dirty_customers_grid();
+    click_row(&mut win, "silver_loyalty_visits");
+    assert_eq!(
+        step_on_canvas(&win).as_deref(),
+        Some("silver_loyalty_visits")
+    );
+    assert!(
+        win.app.chart_doc().has_unsaved_work(),
+        "opening the step dropped the grid's edits"
+    );
+    assert!(win.app.notifications().is_empty());
+    // The step pane is left for another step without going by way of the model.
+    click_row(&mut win, "silver_customers");
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("silver_customers"));
+    // Closing the step's place goes back up the list to the step before it.
+    close_key(&mut win);
+    assert_eq!(
+        step_on_canvas(&win).as_deref(),
+        Some("silver_loyalty_visits")
+    );
+}
+
+/// The rows of the table whose grid stands behind a step open from its row.
+#[test]
+fn a_table_row_leaves_a_step_for_its_rows() {
+    let mut win = Window::over_own_files();
+    click_row(&mut win, "silver_sales");
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("silver_sales"));
+    click_row(&mut win, "sales");
+    assert_eq!(step_on_canvas(&win), None, "the step kept the canvas");
+    assert_eq!(win.app.model_grid_table(), Some("sales"));
+}
+
+/// **A step the model writes is read-only**, and says so: each run writes its SQL afresh from the
+/// model, so an edit would be lost.
+#[test]
+fn a_step_the_model_writes_opens_read_only() {
+    let mut win = Window::over_own_files();
+    for step in ["silver_sales", "failed_sales"] {
+        click_row(&mut win, step);
+        let snap = win.app.step_pane_snapshot();
+        assert_eq!(snap.step.as_deref(), Some(step));
+        assert!(snap.is_read_only, "{step} takes edits a run would drop");
+        let ctx = win.ctx.clone();
+        win.app.set_step_sql_text(&ctx, step, "SELECT 1");
+        assert!(!win.app.has_dirty_step_sql(), "{step} took an edit");
+    }
+}
+
+/// **A step's unsaved SQL outlives the way back to the model** and a table's rows, its place
+/// carrying the dot, and ⌘S from the pane writes it and leaves the pane on the canvas.
+#[test]
+fn a_steps_unsaved_sql_is_kept_across_the_model_and_saved_from_it() {
+    let mut win = Window::over_own_files();
+    let edited = edit_load_sales(&mut win);
+    click_place(&mut win, 0);
+    assert!(!win.app.is_model_behind_grid());
+    assert!(win.app.has_dirty_step_sql(), "the way back dropped the SQL");
+    assert!(win.app.has_unsaved_work(), "a close would not ask");
+    click_row(&mut win, "items");
+    assert!(win.app.has_dirty_step_sql(), "a table's rows dropped it");
+    click_place(&mut win, 1);
+    assert_eq!(step_on_canvas(&win).as_deref(), Some(LOAD_SALES));
+    assert_eq!(
+        win.app.step_sql_buffer(LOAD_SALES).map(|b| &b.current),
+        Some(&edited)
+    );
+
+    click_place(&mut win, 0);
+    assert_ne!(load_sales_on_disk(&win), edited);
+    command_key(&mut win, egui::Key::S, false);
+    assert!(
+        !win.app.has_dirty_step_sql(),
+        "⌘S left the SQL unsaved: {:?}",
+        said(&win)
+    );
+    assert!(load_sales_on_disk(&win).contains("checked by hand"));
+    assert!(!win.app.is_model_behind_grid(), "the save left the pane");
+    assert!(
+        win.app.spine_rows().iter().any(|r| r.label == LOAD_SALES),
+        "the pane's spine went with the save"
+    );
+}
+
+/// Reloading the Protocol's files keeps the step on the canvas and its unsaved SQL.
+#[test]
+fn a_reload_keeps_the_step_and_its_unsaved_sql() {
+    let mut win = Window::over_own_files();
+    let edited = edit_load_sales(&mut win);
+    let ctx = win.ctx.clone();
+    win.app.reload_data_file(&ctx);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    assert_eq!(step_on_canvas(&win).as_deref(), Some(LOAD_SALES));
+    assert_eq!(
+        win.app.step_sql_buffer(LOAD_SALES).map(|b| &b.current),
+        Some(&edited),
+        "{:?}",
+        said(&win)
+    );
+}
+
+/// **A derived table shares its row with the step that makes it**: beside the pane and beside the
+/// grid the mark opens the step and the name opens the rows, and folding the step's stage away
+/// closes neither its place nor its unsaved SQL.
+#[test]
+fn a_derived_tables_mark_opens_its_step_and_its_name_opens_its_rows() {
+    let mut win = Window::over_own_files();
+    let dir = win.pane().protocol.dir.clone();
+    for args in [
+        &[
+            "sql",
+            "record",
+            "--name",
+            "sales_named",
+            "--stage",
+            "shape",
+            "CREATE OR REPLACE TABLE sales_named AS SELECT id, name, length(name) AS letters FROM sales",
+        ][..],
+        // One row of one column, which the grid cannot draw.
+        &[
+            "sql",
+            "record",
+            "--name",
+            "sales_count",
+            "--stage",
+            "shape",
+            "CREATE OR REPLACE TABLE sales_count AS SELECT count(*) AS n FROM sales",
+        ][..],
+        &["run"][..],
+    ] {
+        let out = brightfield_shell::run::arc_with_args(&runner(), &dir, args);
+        assert!(out.succeeded, "{}\n{}", out.stdout, out.stderr);
+    }
+    touch_manifest(&dir);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    let mark_of = |win: &Window, label: &str| {
+        win.drawn_row(label)
+            .step_rect
+            .expect("a merged row's mark")
+            .center()
+    };
+    let mark = |win: &Window| mark_of(win, "sales_named");
+    let at = mark_of(&win, "sales_count");
+    win.click(at);
+    assert_eq!(
+        step_on_canvas(&win).as_deref(),
+        Some("sales_count"),
+        "a table the grid cannot draw kept its step from opening: {:?}",
+        said(&win)
+    );
+    assert!(said(&win).is_empty(), "{:?}", said(&win));
+    click_place(&mut win, 0);
+    assert!(!win.app.is_model_behind_grid());
+    let at = mark(&win);
+    win.click(at);
+    assert_eq!(
+        step_on_canvas(&win).as_deref(),
+        Some("sales_named"),
+        "canvas {:?}, grid {:?}, banners {:?}",
+        win.app.canvas_holds(),
+        win.app.model_grid_table(),
+        said(&win)
+    );
+    let row = win.drawn_row("sales_named");
+    assert!(row.washed && row.control, "{row:?}");
+    win.click(row.name_rect.center());
+    assert_eq!(step_on_canvas(&win), None, "the name kept the step");
+    assert_eq!(win.app.model_grid_table(), Some("sales_named"));
+    let at = mark(&win);
+    win.click(at);
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("sales_named"));
+
+    let saved = win
+        .app
+        .step_sql_buffer("sales_named")
+        .expect("the step's SQL was read")
+        .current
+        .clone();
+    let ctx = win.ctx.clone();
+    win.app
+        .set_step_sql_text(&ctx, "sales_named", &format!("-- by hand\n{saved}"));
+    let shape = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::StageHeader && r.label == "Shape")
+        .cloned()
+        .expect("the Shape stage's header");
+    win.click(shape.fold_rect.unwrap_or(shape.rect).center());
+    assert!(
+        !win.rows().iter().any(|r| r.label == "sales_named"),
+        "the stage did not fold"
+    );
+    click_place(&mut win, 0);
+    assert!(!win.app.is_model_behind_grid());
+    assert!(
+        win.app.has_dirty_step_sql(),
+        "folding dropped the step's SQL"
+    );
+    assert!(
+        place_labels(&win).contains(&"sales_named \u{b7} Step".to_string()),
+        "folding closed the step's place: {:?}",
+        place_labels(&win)
+    );
+}
+
+/// Date the manifest in `dir` ahead, so a change within the clock's grain is seen.
+fn touch_manifest(dir: &Path) {
+    std::fs::File::options()
+        .write(true)
+        .open(dir.join("arcform.yaml"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(20))
+        .unwrap();
+}
+
+/// A step that makes no table opens beside one the Protocol has, and takes edits.
+#[test]
+fn a_check_step_with_no_table_of_its_own_opens() {
+    let mut win = Window::over_own_files();
+    let dir = win.pane().protocol.dir.clone();
+    std::fs::write(
+        dir.join("models/no_empty_sales.sql"),
+        "SELECT * FROM sales WHERE false;\n",
+    )
+    .unwrap();
+    let manifest = dir.join("arcform.yaml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str("- name: no_empty_sales\n  check: models/no_empty_sales.sql\n  risk: a sale with no name\n  depends_on:\n  - silver_sales\n");
+    std::fs::write(&manifest, text).unwrap();
+    touch_manifest(&dir);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    click_row(&mut win, "no_empty_sales");
+    let snap = win.app.step_pane_snapshot();
+    assert_eq!(snap.step.as_deref(), Some("no_empty_sales"));
+    assert!(snap.is_check_step && !snap.is_read_only, "{snap:?}");
 }
