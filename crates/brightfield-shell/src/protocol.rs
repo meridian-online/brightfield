@@ -1134,8 +1134,27 @@ pub struct SpineRowDrawn {
     /// Whether the row was drawn faded: while the spine picks a table for an
     /// operation, a row that is not a table and a table the pick dims.
     pub muted: bool,
+    /// Producing or represented step id on a standalone `Step`, `DrawerStep`,
+    /// or merged 1:1 `(Step, Asset)` row; `None` on headers, captions, and
+    /// unproduced assets.
+    pub step: Option<String>,
+    /// Clickable target that opens `CanvasHolds::Step` (`StepPane`) for
+    /// [`Self::step`]: the whole visible row on a standalone `Step` or
+    /// `DrawerStep`, or the leading `StepMark` gutter cell on a merged 1:1
+    /// `(Step, Asset)` row so clicking the label still opens Grid while
+    /// clicking the mark opens the step editor.
+    pub step_rect: Option<egui::Rect>,
     /// Whether the row was dimmed by an active non-destructive Protocol filter.
     pub dimmed: bool,
+}
+
+impl SpineRowDrawn {
+    /// Whether this drawn row represents `step` (either as a standalone step
+    /// row, a drawer step row, or a merged 1:1 `(Step, Asset)` row).
+    #[must_use]
+    pub fn matches_step(&self, step: &str) -> bool {
+        self.step.as_deref() == Some(step)
+    }
 }
 
 /// The graph chip in the spine's head **as it was drawn**.
@@ -1574,10 +1593,44 @@ impl ProtocolDoc {
             .or_else(|| inputs.source.as_ref().map(|s| s.dir.as_path()))
             .map(std::path::Path::to_path_buf);
         let same_dir = old_dir.is_some() && old_dir == new_dir;
+        let old_stages: BTreeSet<String> = if same_dir {
+            self.model
+                .folded
+                .bands
+                .iter()
+                .map(|b| b.id.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let old_groups: BTreeSet<String> = if same_dir {
+            self.model
+                .folded
+                .bands
+                .iter()
+                .flat_map(|b| b.groups.iter().map(|g| g.id.clone()))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let saved_fold = same_dir.then(|| self.model.fold_state.clone());
         let saved_filter = same_dir.then(|| self.model.filter.clone());
         self.model = ProtocolModel::new(inputs, self.model.flow());
-        if let Some(fold_state) = saved_fold {
+        if let Some(mut fold_state) = saved_fold {
+            // Preserve the user's fold choices for bands that already existed,
+            // while inheriting fresh default open state for newly introduced
+            // stage/group bands (such as adding an `Acquire` or `Publish`
+            // operator step to a `Shape`-only Protocol).
+            for id in &self.model.fold_state.open_stages {
+                if !old_stages.contains(id) {
+                    fold_state.open_stages.insert(id.clone());
+                }
+            }
+            for id in &self.model.fold_state.open_groups {
+                if !old_groups.contains(id) {
+                    fold_state.open_groups.insert(id.clone());
+                }
+            }
             self.model.fold_state = fold_state;
             if let Some(filter) = saved_filter {
                 self.model.filter = filter;

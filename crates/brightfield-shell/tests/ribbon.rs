@@ -941,7 +941,6 @@ fn steps_sheet_draws_on_the_canvas_from_shift_s_and_from_the_graph_ribbon() {
 
 #[test]
 fn step_contextual_ribbon_omits_steps_sheet_and_offers_remove_step() {
-    use brightfield_shell::protocol::SpineRole;
     use brightfield_shell::window::CanvasHolds;
 
     let mut win = scenes::two_tables("step-ribbon-context", &[]);
@@ -950,10 +949,15 @@ fn step_contextual_ribbon_omits_steps_sheet_and_offers_remove_step() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.matches_step("bands"))
         .cloned()
         .expect("bands step row");
-    win.click(bands_row.rect.center());
+    win.click(
+        bands_row
+            .step_rect
+            .expect("bands step open target")
+            .center(),
+    );
     win.settle();
     assert_eq!(
         win.app.canvas_holds(),

@@ -873,6 +873,42 @@ impl ProtocolModel {
         }
     }
 
+    /// Ensure `node_id` is visible on the folded graph by opening any enclosing
+    /// stage band, group band, plumbing drawer, or parameterised family tile.
+    pub fn reveal_node(&mut self, node_id: &str) {
+        let mut changed = false;
+        for band in &self.folded.bands {
+            if band.node_ids.iter().any(|n| n == node_id) {
+                changed |= self.fold_state.open_stages.insert(band.id.clone());
+                for group in &band.groups {
+                    if group.node_ids.iter().any(|n| n == node_id) {
+                        changed |= self.fold_state.open_groups.insert(group.id.clone());
+                    }
+                }
+            }
+        }
+        for (anchor, drawer) in &self.folded.classification.drawers {
+            if drawer.hidden_nodes.iter().any(|n| n == node_id) {
+                changed |= self.fold_state.open_drawers.insert(anchor.clone());
+            }
+        }
+        if changed {
+            self.rebuild_folded();
+        }
+        if let Some(vis) = self.folded.full_to_visible.get(node_id).cloned() {
+            if self
+                .folded
+                .graph
+                .nodes
+                .get(&vis)
+                .is_some_and(|n| n.kind == AssetKind::Family)
+                && self.fold_state.open_families.insert(vis)
+            {
+                self.rebuild_folded();
+            }
+        }
+    }
+
     /// `za` — toggle whichever `StageTile`, `GroupTile`, `Family` tile,
     /// plumbing drawer, CTE-bearing SQL node, open `Family` member, or open
     /// `GroupBand` / `StageBand` member is currently focused, keeping Spine
@@ -881,7 +917,14 @@ impl ProtocolModel {
         if self.picked_step().is_some() {
             return false;
         }
-        let Some(id) = self.selected().or_else(|| self.nav.cursor()).cloned() else {
+        let Some(raw_id) = self.selected().or_else(|| self.nav.cursor()).cloned() else {
+            return false;
+        };
+        let id = if self.folded.graph.nodes.contains_key(&raw_id) {
+            raw_id
+        } else if let Some(vis) = self.folded.full_to_visible.get(&raw_id) {
+            vis.clone()
+        } else {
             return false;
         };
         let Some(node) = self.folded.graph.nodes.get(&id) else {

@@ -1641,7 +1641,9 @@ impl ProtocolModel {
             row.shown = file_row_shown(&node.label);
         }
 
-        // Primary kind badge: prefer node's own kinds, then producing step's kinds.
+        // Primary kind badge: keep file and plain table rows uncluttered before
+        // a run so long filenames (which already carry their extension) and
+        // table names read in full at the 248 pt default rail width.
         let primary_kind = ctx
             .folded
             .classification
@@ -1653,6 +1655,20 @@ impl ProtocolModel {
                 merged_step
                     .and_then(|s| ctx.folded.classification.step_kinds.get(s))
                     .and_then(|ks| ks.first())
+            })
+            .copied()
+            .filter(|badge| match node.kind {
+                AssetKind::File => false,
+                AssetKind::Table | AssetKind::Internal => !matches!(
+                    badge,
+                    KindBadge::Csv
+                        | KindBadge::Parquet
+                        | KindBadge::Json
+                        | KindBadge::Excel
+                        | KindBadge::Sql
+                        | KindBadge::DuckDb
+                ),
+                _ => true,
             })
             .map(|k| k.label().to_string());
         row.kind_badge = primary_kind;

@@ -128,21 +128,20 @@ fn a_typed_step_and_its_table_stand_at_the_spines_foot_marked_not_recorded() {
     let spine = model.spine();
     let step = spine
         .iter()
-        .position(|r| r.role == SpineRole::Step && r.label == "california_housing_sql_by_house_age")
+        .position(|r| r.step_id() == Some("california_housing_sql_by_house_age"))
         .unwrap();
     assert_eq!(
-        (spine[step].kind.as_str(), spine[step].marker),
-        ("sql \u{b7} not recorded", SpineMarker::Unrecorded)
+        (
+            spine[step].role,
+            spine[step].marker,
+            spine[step].kind.as_str()
+        ),
+        (SpineRole::Asset, SpineMarker::Unrecorded, "table")
     );
     // The list draws a row's state as its mark, and a typed step's mark reads
     // as any step not run, so the row says where a step that ran says what
     // it made.
     assert_eq!(spine[step].output.as_deref(), Some("not recorded"));
-    let table = &spine[step + 1];
-    assert_eq!(
-        (table.role, table.marker, table.kind.as_str()),
-        (SpineRole::Asset, SpineMarker::Unrecorded, "table")
-    );
     assert!(
         spine
             .iter()
@@ -178,13 +177,12 @@ fn a_typed_step_named_as_its_table_is_listed_by_its_kind() {
     let spine = model.spine();
     let step = spine
         .iter()
-        .position(|r| r.role == SpineRole::Step && r.label == name)
+        .position(|r| r.step_id() == Some(name))
         .expect("the typed step has a row");
-    assert_eq!(spine[step].shown(), "sql");
     assert_eq!(
-        (spine[step + 1].role, spine[step + 1].shown()),
+        (spine[step].role, spine[step].shown()),
         (SpineRole::Asset, name),
-        "the table the step makes stands under it under the name"
+        "a 1:1 typed step merges with its table into one row under the name"
     );
     for pair in spine.windows(2) {
         assert_ne!(

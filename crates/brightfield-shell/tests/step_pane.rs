@@ -142,10 +142,13 @@ impl TestWin {
             .app
             .spine_rows()
             .iter()
-            .find(|r| r.role == SpineRole::Step && r.label == step)
+            .find(|r| r.matches_step(step))
             .cloned()
             .unwrap_or_else(|| panic!("no spine step row for {step}"));
-        self.click(row.rect.center());
+        let target = row
+            .step_rect
+            .unwrap_or_else(|| panic!("no step open target for {step}: {row:?}"));
+        self.click(target.center());
     }
 
     fn open_trusted(&mut self, dir: &Path) {
@@ -536,7 +539,7 @@ fn cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict() 
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "load")
+        .find(|r| r.matches_step("load"))
         .expect("load spine row");
     assert!(
         load_row.kind.contains("unsaved"),
@@ -577,7 +580,7 @@ fn cmd_s_rewrites_sql_check_and_measure_steps_and_handles_two_writer_conflict() 
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "load")
+        .find(|r| r.matches_step("load"))
         .expect("load spine row after Cmd+S");
     assert!(
         !load_row_after.kind.contains("unsaved"),
@@ -736,7 +739,7 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "doubled")
+        .find(|r| r.matches_step("doubled"))
         .expect("doubled spine row after run");
     assert!(
         doubled_row.on_canvas.is_some(),

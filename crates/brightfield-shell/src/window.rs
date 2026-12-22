@@ -1453,6 +1453,7 @@ impl MeridianApp {
         doc.set_stacked_tiles(boot.stacked_tiles);
         let mut model = ProtocolModel::new(boot.protocol, boot.flow);
         if let Some(id) = boot.focus {
+            model.reveal_node(&id);
             model.select_id(id);
         }
         let mut app = Self::assemble(
@@ -1516,6 +1517,7 @@ impl MeridianApp {
         doc.set_stacked_tiles(boot.stacked_tiles);
         let mut model = ProtocolModel::new(boot.protocol, boot.flow);
         if let Some(id) = boot.focus {
+            model.reveal_node(&id);
             model.select_id(id);
         }
         let mut app = Self::assemble(

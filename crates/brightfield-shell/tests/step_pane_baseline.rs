@@ -21,7 +21,7 @@ use brightfield_shell::capture::{capture_png_awaiting, WindowCapture};
 use brightfield_shell::data_grid::PREVIEW_STATISTICS;
 use brightfield_shell::design::Mode;
 use brightfield_shell::inspector::Section;
-use brightfield_shell::protocol::{load_protocol_through_arc, SpineRole};
+use brightfield_shell::protocol::load_protocol_through_arc;
 use brightfield_shell::run::Runner;
 use brightfield_shell::spine::SpineWidth;
 use brightfield_shell::window::{Boot, CanvasHolds, MeridianApp, StepPreviewStatus};
@@ -266,10 +266,13 @@ fn capture_step_pane_split(mode: Mode, name: &str) -> image::RgbaImage {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "rollup")
+        .find(|r| r.matches_step("rollup"))
         .cloned()
         .expect("rollup step row in List spine");
-    let rollup_pos = rollup_row.rect.center();
+    let rollup_pos = rollup_row
+        .step_rect
+        .expect("rollup step open target in List spine")
+        .center();
 
     probe.frame(click_event(rollup_pos));
     let opened = probe.wait_until(Duration::from_secs(20), |p| {

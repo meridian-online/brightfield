@@ -366,28 +366,38 @@ impl Item<ProtocolDoc> for OutlinePane {
                 .and_then(|row| row.fold.clone());
         }
         let drawn = listed.rows;
-        let row_clicked = listed.clicked.is_some();
+        let row_clicked = listed.clicked.is_some() || listed.step_clicked.is_some();
         if second_press {
             // Answered by the first press.
         } else if let Some(pick) = &picking {
             pick_clicked = listed
                 .clicked
+                .or(listed.step_clicked)
                 .and_then(|i| spine.rows.get(i))
                 .and_then(&pick_table)
                 .and_then(|table| pick.candidate(&table).map(|(name, _)| name.clone()));
         } else if overridden.is_some() {
-            if let (Some(row), Some(o)) =
-                (listed.clicked.and_then(|i| spine.rows.get(i)), &overridden)
-            {
+            if let (Some(row), Some(o)) = (
+                listed
+                    .clicked
+                    .or(listed.step_clicked)
+                    .and_then(|i| spine.rows.get(i)),
+                &overridden,
+            ) {
                 ask = match row.role {
                     SpineRole::Model => Some(SpineAsk::Model),
                     SpineRole::Step => listed
                         .clicked
+                        .or(listed.step_clicked)
                         .and_then(|i| step_target_table(&spine, i, &o.tables))
                         .filter(|t| t != &o.selected_table)
                         .map(SpineAsk::Table),
                     _ => o.tables.table(row).map(|t| SpineAsk::Table(t.to_string())),
                 };
+            }
+        } else if let Some(row) = listed.step_clicked.and_then(|i| spine.rows.get(i)) {
+            if let Some(step) = row.step_id() {
+                step_picked = Some(step.to_string());
             }
         } else if let Some(row) = listed.clicked.and_then(|i| spine.rows.get(i)) {
             match (row.role, row.id.as_ref()) {
@@ -609,6 +619,10 @@ pub struct SpineListDrawn {
     pub rows: Vec<SpineRowDrawn>,
     /// The index, into the `Spine::rows` passed in, of the row clicked.
     pub clicked: Option<usize>,
+    /// The index, into the `Spine::rows` passed in, of a merged 1:1
+    /// `(Step, Asset)` row whose leading `StepMark` target was clicked to open
+    /// `CanvasHolds::Step`.
+    pub step_clicked: Option<usize>,
     /// The index, into the `Spine::rows` passed in, of the row whose fold
     /// control was clicked.
     pub fold_clicked: Option<usize>,
@@ -690,6 +704,7 @@ fn spine_list_ui_with_filter(
 ) -> SpineListDrawn {
     let mut rows: Vec<SpineRowDrawn> = Vec::with_capacity(spine.rows.len() + 1);
     let mut clicked = None;
+    let mut step_clicked = None;
     let mut fold_clicked = None;
     let mut edit_asked = None;
     let step_lanes = spine
@@ -782,6 +797,9 @@ fn spine_list_ui_with_filter(
                 if clicks.row {
                     clicked = Some(i);
                 }
+                if clicks.step {
+                    step_clicked = Some(i);
+                }
                 if clicks.edit {
                     edit_asked = Some(i);
                 }
@@ -794,6 +812,7 @@ fn spine_list_ui_with_filter(
     SpineListDrawn {
         rows,
         clicked,
+        step_clicked,
         fold_clicked,
         graph_picked,
         compact_picked,
@@ -893,6 +912,8 @@ fn spine_head_row(
             control: false,
             struck: false,
             muted: false,
+            step: None,
+            step_rect: None,
             dimmed: false,
         },
         response.clicked(),
@@ -1337,6 +1358,8 @@ fn stage_header_row(
             control: false,
             struck: false,
             muted,
+            step: None,
+            step_rect: None,
             dimmed: row.dimmed,
         },
         interactive && response.clicked(),
@@ -1508,6 +1531,8 @@ fn group_header_row(
             control: false,
             struck: false,
             muted,
+            step: None,
+            step_rect: None,
             dimmed: row.dimmed,
         },
         interactive && response.clicked(),
@@ -1657,6 +1682,8 @@ fn plumbing_drawer_row(
             control: false,
             struck: false,
             muted,
+            step: None,
+            step_rect: None,
             dimmed: row.dimmed,
         },
         interactive && response.clicked(),
@@ -1790,6 +1817,10 @@ fn drawer_step_row(
             control: visible_control,
             struck: row.struck,
             muted,
+            step: Some(row.label.clone()),
+            step_rect: visible_control
+                .then(|| rect.intersect(ui.clip_rect()))
+                .filter(|r| r.is_positive()),
             dimmed: row.dimmed,
         },
         visible_control && response.clicked(),
@@ -1978,6 +2009,28 @@ fn spine_row(
     };
 
     let visible_control = senses_click && drawn.response.interact_rect.is_positive();
+    let step_rect = if !visible_control || muted {
+        None
+    } else if row.role == SpineRole::Asset && row.step.is_some() {
+        let right = name_rect.left().clamp(rect.left(), rect.right());
+        let mark_box = egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.bottom()))
+            .intersect(ui.clip_rect());
+        mark_box.is_positive().then_some(mark_box)
+    } else if row.role == SpineRole::Step {
+        let full = rect.intersect(ui.clip_rect());
+        full.is_positive().then_some(full)
+    } else {
+        None
+    };
+    let step_clicked = row.role == SpineRole::Asset
+        && row.step.is_some()
+        && drawn.clicked
+        && step_rect.is_some_and(|sr| {
+            drawn
+                .response
+                .interact_pointer_pos()
+                .is_some_and(|pos| sr.contains(pos))
+        });
     (
         SpineRowDrawn {
             label: row.label.clone(),
@@ -2003,10 +2056,13 @@ fn spine_row(
             control: visible_control,
             struck: row.struck,
             muted,
+            step: row.step_id().map(str::to_string),
+            step_rect,
             dimmed: row.dimmed,
         },
         SpineRowClicks {
-            row: drawn.clicked,
+            row: drawn.clicked && !step_clicked,
+            step: step_clicked,
             fold: drawn.fold_clicked,
             edit,
         },
@@ -2054,6 +2110,8 @@ fn step_row_flag(
 struct SpineRowClicks {
     /// The row itself, on a row that is a control.
     row: bool,
+    /// The leading `StepMark` target on a merged 1:1 `(Step, Asset)` row.
+    step: bool,
     /// Its fold control.
     fold: bool,
     /// **Edit step** on its menu.
@@ -2522,6 +2580,8 @@ fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, mode: Mode) -> SpineRowD
         control: false,
         struck: false,
         muted: false,
+        step: None,
+        step_rect: None,
         dimmed: false,
     }
 }

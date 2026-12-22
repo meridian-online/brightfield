@@ -450,7 +450,7 @@ once by hand:
 ```sh
 BRIGHTFIELD_PROTOCOL_OFFLINE=1 cargo run -p brightfield-shell --bin brightfield-shot -- \
   --spec examples/protocol/edgar_gleif/arcform.yaml --scale 1.0 --theme light \
-  --crop 1285x815+0+0 --out brightfield-protocol-light.png
+  --crop 1000x815+0+0 --out brightfield-protocol-light.png
 ```
 
 Swap `--theme dark` for the dark variant. `--crop WxH+X+Y` trims the capture after it is

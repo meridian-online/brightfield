@@ -199,7 +199,7 @@ impl Window {
         self.app
             .spine_rows()
             .iter()
-            .find(|r| r.role == SpineRole::Step && r.label == step)
+            .find(|r| r.matches_step(step))
             .map(|r| r.rect)
             .unwrap_or_else(|| {
                 panic!(
@@ -207,26 +207,30 @@ impl Window {
                     self.app
                         .spine_rows()
                         .iter()
-                        .map(|r| format!("{:?} {}", r.role, r.label))
+                        .map(|r| format!("{:?} {} ({:?})", r.role, r.label, r.step))
                         .collect::<Vec<_>>()
                 )
             })
     }
 
-    /// Select what the step `step` makes, by a click on the first asset row
-    /// under its step row in the spine.
+    /// Select what the step `step` makes, by a click on its merged 1:1 row or
+    /// the first asset row under its standalone step row in the spine.
     fn select_made_by(&mut self, step: &str) {
         self.step_row(step);
         let rows = self.app.spine_rows().to_vec();
         let at = rows
             .iter()
-            .position(|r| r.role == SpineRole::Step && r.label == step)
+            .position(|r| r.matches_step(step))
             .expect("step row drawn");
-        let made = rows[at + 1..]
-            .iter()
-            .find(|r| r.role == SpineRole::Asset)
-            .unwrap_or_else(|| panic!("no asset row under {step}"))
-            .rect;
+        let made = if rows[at].role == SpineRole::Asset {
+            rows[at].rect
+        } else {
+            rows[at + 1..]
+                .iter()
+                .find(|r| r.role == SpineRole::Asset)
+                .unwrap_or_else(|| panic!("no asset row under {step}"))
+                .rect
+        };
         self.click(made.center());
         assert_eq!(
             self.app
@@ -681,7 +685,7 @@ fn an_unknown_operator_is_refused_calmly() {
         .protocol_model()
         .spine()
         .into_iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "later")
+        .find(|r| r.step_id() == Some("later"))
         .map(|r| r.marks)
         .unwrap_or_default();
     let first = marks

@@ -359,7 +359,12 @@ fn operator_beyond<'a>(
     with_str: impl Fn(&str) -> Option<&'a str>,
     edition: Edition,
 ) -> Option<Reason> {
-    if !crate::unknown_operator::is_known(op_ref) {
+    let bare = op_ref.split_once('@').map_or(op_ref, |(n, _)| n).trim();
+    // `arc` puts every catalog operator in its spec validator regardless of
+    // enabled transport features, gating only execution behind Cargo features.
+    // Brightfield compiles `arc` without `opendal`, so `opendal_fetch` remains
+    // unrunnable here even though `Manifest::from_yaml_str` accepts it.
+    if !crate::unknown_operator::is_known(op_ref) || bare == "opendal_fetch" {
         return Some(Reason::UnknownOperator(op_ref.trim().to_string()));
     }
     if !edition.allows(Capability::OutsidePrograms) {

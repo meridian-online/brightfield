@@ -1146,13 +1146,16 @@ fn focus_jump_is_unavailable_and_slash_is_ignored_on_step_and_report_canvases() 
         !sheet_win.app.protocol_model().filter_search_focused,
         "Steps sheet frame must clear filter_search_focused while canvas_holds == Graph"
     );
-    sheet_win.run(vec![
-        vec![
-            key_down(egui::Key::Slash),
-            egui::Event::Text("/".to_owned()),
-        ],
-        Vec::new(),
-    ]);
+    sheet_win.run(vec![vec![
+        key_down(egui::Key::Slash),
+        egui::Event::Text("/".to_owned()),
+    ]]);
+    assert!(
+        !sheet_win.app.keys_answered().contains(&"focus-jump"),
+        "/ must not dispatch focus-jump while Steps sheet is open: {:?}",
+        sheet_win.app.keys_answered()
+    );
+    sheet_win.run(vec![Vec::new()]);
     assert!(
         !sheet_win.app.protocol_model().filter_search_focused,
         "/ must not focus hidden filter search while Steps sheet is open"
@@ -1178,13 +1181,16 @@ fn focus_jump_is_unavailable_and_slash_is_ignored_on_step_and_report_canvases() 
         "focus-jump must be unavailable on an empty Protocol: {:?}",
         empty_win.app.availability_of("focus-jump")
     );
-    empty_win.run(vec![
-        vec![
-            key_down(egui::Key::Slash),
-            egui::Event::Text("/".to_owned()),
-        ],
-        Vec::new(),
-    ]);
+    empty_win.run(vec![vec![
+        key_down(egui::Key::Slash),
+        egui::Event::Text("/".to_owned()),
+    ]]);
+    assert!(
+        !empty_win.app.keys_answered().contains(&"focus-jump"),
+        "/ must not dispatch focus-jump on an empty Protocol: {:?}",
+        empty_win.app.keys_answered()
+    );
+    empty_win.run(vec![Vec::new()]);
     assert!(
         !empty_win.app.protocol_model().filter_search_focused,
         "/ must not focus hidden filter search on an empty Protocol"
