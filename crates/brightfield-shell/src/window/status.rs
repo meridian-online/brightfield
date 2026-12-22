@@ -293,6 +293,15 @@ impl MeridianApp {
         ctx.request_repaint_after(TEACH_FOR);
     }
 
+    /// What the grid over the waiting model pane is showing, while its rows are what the canvas
+    /// holds: `None` while a step is on the canvas in front of them.
+    fn model_rows_on_canvas(&self) -> Option<&str> {
+        if matches!(self.canvas_holds, CanvasHolds::Step { .. }) {
+            return None;
+        }
+        self.model.as_ref()?.in_grid.as_deref()
+    }
+
     /// The leading summary the status band always opens with:
     /// `"{node} · {activity} · {selection}"` (omitting the selection clause
     /// when nothing is selected), for example `"ranking · Grid · column installs_30d"`.
@@ -306,7 +315,7 @@ impl MeridianApp {
         let (node, activity): (String, &'static str) =
             if self.model.as_ref().is_some_and(ModelDoc::shown) {
                 (self.subject_title(), "Model")
-            } else if let Some(showing) = self.model.as_ref().and_then(|m| m.in_grid.as_deref()) {
+            } else if let Some(showing) = self.model_rows_on_canvas() {
                 (showing.to_string(), "Grid")
             } else if let CanvasHolds::Report { node } = &self.canvas_holds {
                 (
@@ -375,7 +384,7 @@ impl MeridianApp {
                 })
         } else if self.model.as_ref().is_some_and(ModelDoc::shown) {
             None
-        } else if self.model.as_ref().is_some_and(|m| m.in_grid.is_some()) {
+        } else if self.model_rows_on_canvas().is_some() {
             self.charts
                 .doc
                 .grid_drawn()
@@ -441,7 +450,7 @@ impl MeridianApp {
         if self.model.as_ref().is_some_and(ModelDoc::shown) {
             return None;
         }
-        if self.model.as_ref().is_some_and(|m| m.in_grid.is_some()) {
+        if self.model_rows_on_canvas().is_some() {
             return self
                 .charts
                 .doc
