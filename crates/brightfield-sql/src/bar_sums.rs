@@ -12,7 +12,7 @@ use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
 use brightfield_spec::vocab::is_colour_literal;
 
 use crate::binding::ParamValues;
-use crate::ir::{AggregateExpr, QueryPlan, SortDir};
+use crate::ir::{AggregateExpr, Predicate, QueryPlan, SortDir};
 use crate::lower::quoted_name;
 use crate::passes::Pass;
 
@@ -92,8 +92,14 @@ impl Pass for BarSumPass {
             group_by.push(SELECTED_COLUMN.to_string());
         }
         group_by.push(BELOW_COL.to_string());
-        let rows = QueryPlan::Projection {
+        // Rows with no category are not drawn, and their sum would stretch the
+        // value axis past the bars that are.
+        let drawn = QueryPlan::Filter {
             input: Box::new(plan),
+            predicate: Predicate::Expr(format!("{} IS NOT NULL", group_by[0])),
+        };
+        let rows = QueryPlan::Projection {
+            input: Box::new(drawn),
             columns: vec![
                 "*".to_string(),
                 format!("CAST({value} AS DOUBLE) AS {VALUE_COL}"),

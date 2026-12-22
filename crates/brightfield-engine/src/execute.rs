@@ -1510,6 +1510,25 @@ plot:
         }
     }
 
+    /// Rows with no category draw no bar, so they are not summed into a row
+    /// that the value axis would reach for.
+    #[test]
+    fn a_summed_bar_leaves_out_rows_with_no_category() {
+        let bars = BARS.replace(
+            "'k' || (3 - i % 4)::VARCHAR AS k",
+            "nullif('k' || (3 - i % 4)::VARCHAR, 'k0') AS k",
+        );
+        assert_ne!(bars, BARS);
+        let mut session = bar_session(&bars);
+        session.set_sample(SampleRate::from_exponent(4));
+        let expected: Vec<(String, f64)> = ["c0", "c1"]
+            .iter()
+            .flat_map(|_| [("k3", -512.0), ("k2", 512.0), ("k1", 512.0)])
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(bar_rows(&mut session), expected);
+    }
+
     /// The highlighted part of a bar is summed apart from the rest of it.
     #[test]
     fn a_highlighted_bar_is_summed_in_two_parts() {
