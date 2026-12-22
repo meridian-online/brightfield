@@ -396,18 +396,14 @@ fn draw_kind_and_warning_pills(
         fg: palette.chip_label,
         radius: f64::from(meridian_design::radius::CHIP),
     };
+    let (drawn, overflow) = plan_kind_pills(kinds, start_x, kind_limit_x);
     let mut cursor_x = start_x;
-    let visible = kinds.len().min(MAX_VISIBLE_KIND_PILLS);
-    for kind in &kinds[..visible] {
+    for kind in &kinds[..drawn] {
         let label = kind.label();
         let w = pill_width(label);
-        if cursor_x + w > kind_limit_x + 0.5 {
-            break;
-        }
         draw_pill(scene, (cursor_x, y, w), label, chip_style);
         cursor_x += w + PILL_GAP;
     }
-    let overflow = kinds.len().saturating_sub(MAX_VISIBLE_KIND_PILLS);
     if overflow > 0 {
         let label = format!("+{overflow}");
         let w = pill_width(&label);
@@ -429,6 +425,40 @@ fn draw_kind_and_warning_pills(
             },
         );
     }
+}
+
+/// Compute how many leading kind pills fit inside `[start_x, kind_limit_x]`
+/// (capped at [`MAX_VISIBLE_KIND_PILLS`]) and the exact overflow count of kinds
+/// left undrawn, reserving room for the trailing `+N` pill whenever any kind
+/// will be omitted.
+fn plan_kind_pills(kinds: &[KindBadge], start_x: f64, kind_limit_x: f64) -> (usize, usize) {
+    let max_visible = kinds.len().min(MAX_VISIBLE_KIND_PILLS);
+    let mut cursor_x = start_x;
+    let mut drawn = 0usize;
+    for (idx, kind) in kinds[..max_visible].iter().enumerate() {
+        let w = pill_width(kind.label());
+        let remaining_after = kinds.len().saturating_sub(idx + 1);
+        let reserved = if remaining_after == 0 {
+            0.0
+        } else {
+            let overflow_w = PILL_GAP + pill_width(&format!("+{remaining_after}"));
+            if kinds.len() <= MAX_VISIBLE_KIND_PILLS {
+                let tail_w: f64 = kinds[idx + 1..]
+                    .iter()
+                    .map(|k| PILL_GAP + pill_width(k.label()))
+                    .sum();
+                tail_w.min(overflow_w)
+            } else {
+                overflow_w
+            }
+        };
+        if cursor_x + w + reserved > kind_limit_x + 0.5 {
+            break;
+        }
+        cursor_x += w + PILL_GAP;
+        drawn += 1;
+    }
+    (drawn, kinds.len().saturating_sub(drawn))
 }
 
 fn draw_drawer_footer(
@@ -3650,5 +3680,29 @@ steps:
                 label_run.1
             );
         }
+    }
+
+    #[test]
+    fn plan_kind_pills_counts_early_stopped_pills_in_overflow() {
+        let kinds = [KindBadge::Parquet, KindBadge::FineType, KindBadge::Check];
+        // Wide enough for all three pills: zero overflow.
+        let (drawn_wide, overflow_wide) = plan_kind_pills(&kinds, 0.0, 240.0);
+        assert_eq!((drawn_wide, overflow_wide), (3, 0));
+
+        // Narrow row (as when a warning pill such as "12 failed" takes space):
+        // enough for Parquet + "+2" but not Parquet + FineType + "+1".
+        let parquet_w = pill_width(KindBadge::Parquet.label());
+        let plus2_w = pill_width("+2");
+        let narrow_limit = parquet_w + PILL_GAP + plus2_w + 1.0;
+        let (drawn_narrow, overflow_narrow) = plan_kind_pills(&kinds, 0.0, narrow_limit);
+        assert_eq!(
+            (drawn_narrow, overflow_narrow),
+            (1, 2),
+            "stopping early must count all undrawn kinds in +N and keep room for +N"
+        );
+        assert!(
+            parquet_w + PILL_GAP + plus2_w <= narrow_limit + 0.5,
+            "+2 pill fits inside kind_limit_x"
+        );
     }
 }

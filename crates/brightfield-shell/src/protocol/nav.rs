@@ -964,8 +964,9 @@ impl ProtocolModel {
     }
 
     /// `Enter` — expand a focused folded tile (`StageTile`, `GroupTile`, or
-    /// `Family`), or request opening a focused tabular/report node's Grid or
-    /// Report view without re-laying-out the graph.
+    /// `Family`) or closed plumbing drawer when the selection is hidden inside
+    /// one, or request opening a focused tabular/report node's Grid or Report
+    /// view without re-laying-out the graph.
     fn activate_focused(&mut self) -> bool {
         if self.show_sheet || self.picked_step().is_some() {
             return false;
@@ -973,22 +974,33 @@ impl ProtocolModel {
         let Some(id) = self.selected().or_else(|| self.nav.cursor()).cloned() else {
             return false;
         };
-        let Some(node) = self.folded.graph.nodes.get(&id) else {
+        let visible_id = self
+            .folded
+            .full_to_visible
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| id.clone());
+        let Some(node) = self.folded.graph.nodes.get(&visible_id) else {
             return false;
         };
         match node.kind {
             AssetKind::StageTile => {
-                self.toggle_stage_fold(&id);
+                self.toggle_stage_fold(&visible_id);
                 true
             }
             AssetKind::GroupTile => {
-                self.toggle_group_fold(&id);
+                self.toggle_group_fold(&visible_id);
                 true
             }
             AssetKind::Family => {
-                self.toggle_family_fold(&id);
+                self.toggle_family_fold(&visible_id);
                 true
             }
+            _ if visible_id != id && node.plumbing_drawer.is_some() => {
+                self.toggle_drawer_fold(&visible_id);
+                true
+            }
+            _ if visible_id != id => false,
             AssetKind::Report => {
                 self.open_ask = Some(crate::window::CanvasHolds::Report { node: id });
                 true
@@ -2622,6 +2634,40 @@ steps:
         assert_eq!(
             m.fold_state, resting_fold,
             "za while Steps sheet is open must leave fold_state unchanged"
+        );
+    }
+
+    #[test]
+    fn enter_on_hidden_asset_inside_folded_stage_tile_expands_tile() {
+        let mut m = model_flow(Flow::Vertical);
+        m.set_offers_views(true);
+        let tile = m
+            .displayed_graph()
+            .nodes
+            .keys()
+            .find(|id| id.contains(".acquire."))
+            .cloned()
+            .expect("collapsed Acquire tile");
+        let hidden = m
+            .folded
+            .full_to_visible
+            .iter()
+            .find(|(full_id, vis_id)| *vis_id == &tile && *full_id != &tile)
+            .map(|(full_id, _)| full_id.clone())
+            .expect("hidden asset inside collapsed Acquire tile");
+        m.select_id(hidden);
+
+        assert!(
+            m.feed_events(&[key(egui::Key::Enter)], None),
+            "Enter must expand the enclosing folded stage tile when a hidden asset is selected"
+        );
+        assert!(
+            m.fold_state.open_stages.contains(&tile),
+            "Acquire stage tile must be open after Enter"
+        );
+        assert!(
+            m.take_open_ask().is_none(),
+            "expanding a folded tile must not open a Grid view"
         );
     }
 }

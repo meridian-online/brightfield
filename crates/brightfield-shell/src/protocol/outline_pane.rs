@@ -831,17 +831,21 @@ fn spine_list_ui_with_filter(
                 }
             }
             SpineRole::DrawerStep => {
-                let (record, was_clicked) = drawer_step_row(
+                let (record, was_clicked, was_edit) = drawer_step_row(
                     ui,
                     row,
                     (style.shows)(row),
                     (style.senses_click)(row),
                     (style.muted)(row),
+                    ((style.edits_step)(row)).then_some(style.edit_refusal),
                     mode,
                 );
                 rows.push(record);
                 if was_clicked {
                     clicked = Some(i);
+                }
+                if was_edit {
+                    edit_asked = Some(i);
                 }
             }
             SpineRole::Pending => {
@@ -1786,11 +1790,12 @@ fn drawer_step_row(
     on_canvas: bool,
     senses_click: bool,
     muted: bool,
+    edit_menu: Option<Option<&str>>,
     mode: Mode,
-) -> (SpineRowDrawn, bool) {
+) -> (SpineRowDrawn, bool, bool) {
     let sem = semantic(mode.is_dark());
     let b = control::binding(spacing::ROW_GRID);
-    let sense = if senses_click && !muted {
+    let sense = if (senses_click && !muted) || edit_menu.is_some() {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
@@ -1803,6 +1808,21 @@ fn drawer_step_row(
     }
     if let Some(words) = spine_row_hover_text(row) {
         let _ = response.clone().on_hover_text(words);
+    }
+    let mut edit = false;
+    if let Some(refusal) = edit_menu {
+        response.context_menu(|ui| {
+            if ui
+                .add_enabled(refusal.is_none(), egui::Button::new(super::EDIT_STEP))
+                .clicked()
+            {
+                edit = true;
+                ui.close();
+            }
+            if let Some(refusal) = refusal {
+                ui.label(refusal);
+            }
+        });
     }
 
     let painter = ui.painter().with_clip_rect(rect);
@@ -1867,7 +1887,11 @@ fn drawer_step_row(
         }
     }
 
-    let name_ink = tint(chrome::colour(sem.text.primary));
+    let name_ink = tint(chrome::colour(if row.struck {
+        sem.text.secondary
+    } else {
+        sem.text.primary
+    }));
     let galley = painter.layout_no_wrap(row.shown().to_owned(), ui_font(), name_ink);
     let name_rect =
         egui::Rect::from_min_size(egui::pos2(x, cy - galley.size().y / 2.0), galley.size());
@@ -1875,9 +1899,16 @@ fn drawer_step_row(
         egui::pos2(x, rect.top()),
         egui::pos2(right_x.max(x), rect.bottom()),
     );
-    painter
-        .with_clip_rect(room)
-        .galley(name_rect.min, galley, name_ink);
+    let clipped = painter.with_clip_rect(room);
+    clipped.galley(name_rect.min, galley, name_ink);
+    let rule_right = name_rect.right().min(room.right());
+    if row.struck && rule_right > name_rect.left() {
+        let y = name_rect.center().y;
+        clipped.line_segment(
+            [egui::pos2(name_rect.left(), y), egui::pos2(rule_right, y)],
+            egui::Stroke::new(control::HAIRLINE, name_ink),
+        );
+    }
 
     let visible_control = senses_click && !muted && response.interact_rect.is_positive();
     (
@@ -1912,6 +1943,7 @@ fn drawer_step_row(
             dimmed: row.dimmed,
         },
         visible_control && response.clicked(),
+        edit,
     )
 }
 
@@ -3104,6 +3136,74 @@ mod tests {
         assert_eq!(
             wide_fitted, label,
             "248pt width keeps full drawer label untruncated"
+        );
+    }
+
+    #[test]
+    fn drawer_step_row_paints_strikethrough_rule_when_struck() {
+        let render = |struck: bool| -> (SpineRowDrawn, Vec<egui::epaint::ClippedShape>) {
+            let ctx = egui::Context::default();
+            let row = SpineRow {
+                label: "validate".to_string(),
+                kind: "step".to_string(),
+                depth: 2,
+                marker: SpineMarker::None,
+                role: SpineRole::DrawerStep,
+                selected: false,
+                id: None,
+                step: Some("validate".to_string()),
+                stage: Some(brightfield_protocol::ResolvedStage::Publish),
+                badge_text: None,
+                kind_badge: Some("FineType".to_string()),
+                hidden_matches: 0,
+                dimmed: false,
+                count_badge: None,
+                struck,
+                state: Some(SpineState::Ok),
+                output: None,
+                row_count: None,
+                quarantine_step: None,
+                timing: None,
+                fold: None,
+                lanes: crate::spine::Lanes::default(),
+                marks: Vec::new(),
+                shown: None,
+            };
+            let mut drawn = None;
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.allocate_ui(egui::vec2(248.0, 40.0), |ui| {
+                    let (rec, _, _) =
+                        drawer_step_row(ui, &row, false, true, false, None, Mode::Light);
+                    drawn = Some(rec);
+                });
+            });
+            (drawn.expect("drawer step row drawn"), out.shapes)
+        };
+
+        let has_rule_across = |rec: &SpineRowDrawn, shapes: &[egui::epaint::ClippedShape]| {
+            let cy = rec.name_rect.center().y;
+            shapes.iter().any(|cs| match &cs.shape {
+                egui::Shape::LineSegment { points: [a, b], .. } => {
+                    (a.y - cy).abs() < 1.0
+                        && (b.y - cy).abs() < 1.0
+                        && (a.x - rec.name_rect.left()).abs() < 1.0
+                        && b.x > a.x + 4.0
+                }
+                _ => false,
+            })
+        };
+
+        let (plain_rec, plain_shapes) = render(false);
+        assert!(
+            !has_rule_across(&plain_rec, &plain_shapes),
+            "unstruck drawer step row must paint no strikethrough rule"
+        );
+
+        let (struck_rec, struck_shapes) = render(true);
+        assert!(struck_rec.struck);
+        assert!(
+            has_rule_across(&struck_rec, &struck_shapes),
+            "struck drawer step row must paint a horizontal strikethrough rule across its name"
         );
     }
 }
