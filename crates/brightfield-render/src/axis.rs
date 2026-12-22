@@ -129,6 +129,10 @@ const Y_TITLE_HEADING_GAP: f64 = 4.0;
 /// vertical thinning drops colliding ticks.
 const MIN_Y_LABEL_SIZE: f32 = 7.5;
 
+/// The least distance (px) between two rows of a y axis at which both keep
+/// their labels: the height of one at the smallest size it is drawn at.
+pub const MIN_Y_LABEL_PITCH: f64 = MIN_Y_LABEL_SIZE as f64 * (1.0 + DESCENT);
+
 /// Effective wrap width for a heading inside a tile `tile_width` wide, leaving
 /// [`PLOT_TITLE_RIGHT_GUTTER`] clear on the right edge.
 #[must_use]

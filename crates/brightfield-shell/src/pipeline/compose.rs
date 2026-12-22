@@ -819,20 +819,24 @@ pub(super) fn compose_from_results(
             // An x title is drawn whole or not at all. The margins' spare goes
             // first; a tile still too short for the title beside its heading,
             // tick labels and data area draws without it, since the title
-            // stands at a fixed distance below the frame and would be cut.
+            // stands at a fixed distance below the frame and would be cut. It
+            // goes too where a category axis can name every row only without it.
+            let bottom_floor_with = |x_title: bool| {
+                brightfield_render::axis::x_axis_bottom_floor(x_title, plot_sample.is_some())
+            };
+            let every_row_named_with = |x_title: bool| {
+                rect.height - fit_top_floor - bottom_floor_with(x_title)
+                    >= band_y_count as f64 * brightfield_render::axis::MIN_Y_LABEL_PITCH
+            };
+            let costs_a_row_its_name =
+                band_y_count > 0 && !every_row_named_with(true) && every_row_named_with(false);
             if titles.x.is_some()
-                && !margin_floors_fit(
-                    rect.height,
-                    fit_top_floor,
-                    brightfield_render::axis::x_axis_bottom_floor(true, plot_sample.is_some()),
-                )
+                && (costs_a_row_its_name
+                    || !margin_floors_fit(rect.height, fit_top_floor, bottom_floor_with(true)))
             {
                 titles.x = None;
             }
-            let base_bottom_floor = brightfield_render::axis::x_axis_bottom_floor(
-                titles.x.is_some(),
-                plot_sample.is_some(),
-            );
+            let base_bottom_floor = bottom_floor_with(titles.x.is_some());
             let base_margins = if is_mini {
                 Margins {
                     top: 4.0,
