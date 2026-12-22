@@ -315,6 +315,12 @@ impl MeridianApp {
         if self.closing || self.close_after_runs {
             return;
         }
+        // A step that writes a file makes no table a run could show, and only
+        // the analyst's Run writes the file
+        // (`a_chart_over_an_export_is_refused_and_writes_nothing`).
+        if self.protocol.doc.model.exporting_step(node).is_some() {
+            return;
+        }
         let preview = &mut self.node_preview;
         // A preview ran for it and did not make it: its grid has no rows.
         if preview.ran_for.as_ref() == Some(node) {

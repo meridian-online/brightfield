@@ -63,6 +63,11 @@ impl Drop for Scratch {
     }
 }
 
+/// The variable that names, or turns off, the store the vendored
+/// `libduckdb-sys` keeps finished DuckDB builds in: `SETTING` in
+/// `vendor/libduckdb-sys/bundled_cache.rs`.
+pub const DUCKDB_STORE_SETTING: &str = "BRIGHTFIELD_DUCKDB_BUILD_CACHE";
+
 /// True for a variable the gate's run must not inherit: one that points the
 /// run back into the real HOME, or picks the toolchain over the tree's own
 /// file, or changes what is built (build, per-target and profile settings, and
@@ -197,6 +202,11 @@ pub fn isolated_ci(
         // files behind in `deps`; the tree's crates rebuild in every run
         // anyway, from a new checkout, so it saves no time. See `prune`.
         .env("CARGO_INCREMENTAL", "0")
+        // The vendored libduckdb-sys links a DuckDB build some checkout on
+        // this machine compiled, when its store holds one for the same
+        // recipe. A run's verdict rests on what its own tree builds, so it
+        // compiles its own (docs/shared-duckdb-build.md).
+        .env(DUCKDB_STORE_SETTING, "off")
         .env("ARC_DUCKDB_BIN", &engine);
     match &open_analytics {
         Some(dir) => command.env("OPEN_ANALYTICS_DIR", dir),

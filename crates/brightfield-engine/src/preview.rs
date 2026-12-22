@@ -653,9 +653,22 @@ fn reading<T>(
     ))
     .map_err(refused)?;
     let out = read(rows);
-    // A drop the watch interrupted leaves one the next such read replaces.
+    // A drop the watch interrupted is made again by [`clear_failed_read`].
     let _ = conn.execute_batch(&format!("DROP {kind} IF EXISTS temp.{rows};"));
     out
+}
+
+/// Leaves `conn` as a read that failed or was stopped found it: the
+/// transaction a model left open rolled back, and a sink's rows, which count
+/// against the connection's memory, dropped. Run once the read's watch is
+/// over, since a watch that fired interrupts whatever runs until then
+/// (`a_sink_read_stopped_after_its_rows_are_kept_drops_them`).
+fn clear_failed_read(conn: &Connection) {
+    // Not in a transaction is the usual case, and DuckDB's refusal of the
+    // rollback then is of no interest.
+    let _ = conn.execute_batch("ROLLBACK;");
+    let _ = conn.execute_batch(&format!("DROP VIEW IF EXISTS temp.{SINK_VIEW};"));
+    let _ = conn.execute_batch(&format!("DROP TABLE IF EXISTS temp.{SINK_ROWS};"));
 }
 
 /// The rows in the table `table`, counted.
@@ -1922,7 +1935,7 @@ impl WarmPreview {
         };
         // As in `read`: the watch is over before the rollback.
         if out.is_err() || fired.is_some() {
-            let _ = self.conn.execute_batch("ROLLBACK;");
+            clear_failed_read(&self.conn);
         }
         let out = out?;
         match fired {
@@ -2139,9 +2152,7 @@ impl WarmPreview {
         // interrupting the connection until it is dropped, and a rollback it
         // interrupted would leave the next read inside this one's transaction.
         if page.is_err() || fired.is_some() {
-            // Not in a transaction is the usual case, and DuckDB's refusal of
-            // the rollback then is of no interest.
-            let _ = self.conn.execute_batch("ROLLBACK;");
+            clear_failed_read(&self.conn);
         }
         let page = page?;
         match fired {
@@ -3729,6 +3740,55 @@ pub fn write_patch_parquet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sink read stopped once its rows are kept leaves none of them on the
+    /// connection, though the drop inside the read did not take. An interrupt
+    /// lands on that drop only now and then, so here the stopped query aborts
+    /// a transaction, which refuses the drop every time.
+    #[test]
+    fn a_sink_read_stopped_after_its_rows_are_kept_drops_them() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let data = dir.path().join("orders.csv");
+        std::fs::write(&data, "n\n1\n2\n").expect("the data writes");
+        let mut warm = WarmPreview::open(
+            &data,
+            FileReader::Csv,
+            "orders",
+            &[],
+            PREVIEW_FILE_LIMIT_BYTES,
+        )
+        .expect("the preview opens");
+        let op = PreviewOp::Sink {
+            preview_sql: "SELECT n FROM orders".to_owned(),
+            destination: "out.csv".to_owned(),
+            output_kind: SinkOutputKind::File,
+            summary: String::new(),
+        };
+        let kept = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT count(*) FROM duckdb_tables() WHERE table_name = ?",
+                [SINK_ROWS],
+                |r| r.get(0),
+            )
+            .expect("the tables are listed")
+        };
+        let stop = PreviewStop::default();
+        let out = warm.on_chain(&[], &stop, |conn, last, refused, _| {
+            reading(conn, last, Some(&op), Scans::Many, refused, |rows| {
+                assert_eq!((rows, kept(conn)), (SINK_ROWS, 1));
+                conn.execute_batch("BEGIN TRANSACTION;").map_err(refused)?;
+                stop.stop();
+                conn.query_row(
+                    "SELECT count(*) FROM range(1000000) a, range(1000000) b",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map_err(refused)
+            })
+        });
+        assert_eq!(out, Err(PreviewRefusal::Superseded));
+        assert_eq!(kept(&warm.conn), 0);
+    }
 
     #[test]
     fn running_out_of_memory_is_too_large_to_preview() {

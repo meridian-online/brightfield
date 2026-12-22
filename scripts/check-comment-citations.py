@@ -1114,10 +1114,13 @@ WORKTREE = Source(ROOT)
 # scripts/check-vendored-winit.sh hold every file of it to the published bytes,
 # the files Brightfield changes included: those must equal the published file
 # with the crate's BRIGHTFIELD.patch applied, so Brightfield's lines in them are
-# read in that patch. The one source file Brightfield wrote there is read as any
+# read in that patch. The source files Brightfield wrote there are read as any
 # other.
 THIRD_PARTY_PREFIXES = ("vendor/libduckdb-sys/", "vendor/winit/")
-BRIGHTFIELD_WRITTEN_THIRD_PARTY = {"vendor/libduckdb-sys/managed_linked.rs"}
+BRIGHTFIELD_WRITTEN_THIRD_PARTY = {
+    "vendor/libduckdb-sys/managed_linked.rs",
+    "vendor/libduckdb-sys/bundled_cache.rs",
+}
 
 
 def is_third_party(rel: str) -> bool:
