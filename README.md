@@ -31,7 +31,7 @@ brightfield export-png path/to/protocol <name>
 brightfield export-data path/to/protocol <panel> --format parquet
 ```
 
-`brightfield --help` lists their options. `--out` names the file to write; for `export-data`, a path that is a folder, or ends in `/`, is a folder to write one file per table into. `export-png` and `export-pdf` print what a chart or panel's load has to say (an option nothing draws, colours that repeat, a mark that drew nothing) on stderr, one line per note naming the file, and still write their file; `export-pdf` also exits non-zero when a guarded `check:` premise fails or did not run unless `--allow-failed-guards` is passed. None of them needs the network; the PDF and PNG exports draw on the machine's GPU.
+`brightfield --help` lists their options. `--out` names the file to write; for `export-data`, a path that is a folder, or ends in `/`, is a folder to write one file per table into. `export-png --theme dark` draws in the dark theme (light when not given) and writes to the same default path, so give each theme its own `--out` to keep both. `export-png` and `export-pdf` print what a chart or panel's load has to say (an option nothing draws, colours that repeat, a mark that drew nothing) on stderr, one line per note naming the file, and still write their file; `export-pdf` also exits non-zero when a guarded `check:` premise fails or did not run unless `--allow-failed-guards` is passed. None of them needs the network; the PDF and PNG exports draw on the machine's GPU.
 
 To build from source instead, Brightfield needs a recent Rust toolchain (1.95+, matching the CI pin). From a clone of the repo, render the self-contained example spec:
 
@@ -369,6 +369,31 @@ convention consumes.
 
 A release tag is `v` and three numbers, and it must match `version` in `crates/brightfield-shell/Cargo.toml` and have a section in [`CHANGELOG.md`](CHANGELOG.md). The release workflow's first job, `tag-guard`, refuses any other tag before anything is built, and publishes that section at the head of the release notes. `CHANGELOG.md` says how to cut a release.
 
+### Editions and the Mac App Store
+
+Brightfield ships two desktop editions from the same code base, both free and MIT-licensed, differing in what they may run:
+
+| Edition | Channel | Bundle ID | What it runs |
+| --- | --- | --- | --- |
+| **Brightfield** (`managed-edition`) | Mac App Store | `online.meridian.brightfield` | Sandboxed under App Sandbox. Runs `arc`'s built-in operators, the bundled FineType CLI helper, and the DuckDB extensions compiled into the app (`autocomplete`, `excel`, `sqlite`, `httpfs`, `ducklake`, `spatial`, and `finetype`, alongside core `parquet`, `json`, and `icu`). Runs no program outside the app bundle and installs no extensions over the network. |
+| **Brightfield Studio** (default build) | Self-installed (Homebrew cask, notarised `.dmg` download, tarball) | `online.meridian.brightfield.direct` | Unsandboxed. Runs everything: `command:` steps, shell preconditions, outside programs such as `uv`, any DuckDB extension, and the `brightfield` CLI command. |
+
+**What runs and what opens restricted.** In the Mac App Store edition, Protocols using SQL steps, `arc`'s built-in operators (including `http_fetch`, `ducklake_publish`, and `finetype_validate`), downloaded asset packs (stored inside the app's sandbox container), Keychain-backed secrets, and the compiled-in DuckDB extensions run as they do in Brightfield Studio. Standalone `INSTALL spatial; LOAD spatial;` (or `INSTALL <name> FROM core`) statements for compiled-in extensions are skipped automatically by `arc` so Protocols authored for Studio run without edits. A Protocol that uses a `command:` step, a shell precondition, an operator that starts an outside program (such as `uv`), an unbundled DuckDB extension, `FORCE INSTALL` or `UPDATE EXTENSIONS`, or a connection or secret requiring an unbundled extension opens in restricted mode: its spine, steps, SQL, and any saved results remain visible, no step runs, and the banner names the first step that needs Brightfield Studio. Trusting the Protocol does not lift an edition restriction.
+
+**First open and the Protocols folder.** Cold launch asks for no folder up front. Opening or dropping a raw data file before choosing a Protocols folder stages its Protocol inside the app's sandbox container so you reach your data immediately. The first time you save a staged Protocol (`⌘S`), choose **New Protocol** (`⌘N`), open a Protocol archive or `brightfield://open` link, or set the folder in Preferences (`⌘,`), Brightfield asks once where to keep your Protocols (proposing `Protocols` inside `~/Documents`, or offering an existing `~/Documents/Protocols`) and saves a read-write bookmark for it.
+
+**Folder grants and refused access.** Under App Sandbox, Brightfield reads and writes only your granted folders, `~/Downloads` (covered by the Downloads entitlement), and its sandbox container. Grants are kept as read-write security-scoped bookmarks in `grants.json` inside the container, resolved automatically on relaunch; moved or renamed folders are followed and re-saved, and folders on unmounted external drives are remembered until the drive returns. Opening a Protocol's `arcform.yaml` alone asks for its enclosing folder rather than drawing a Protocol without its models, and the sources browser lists granted folders and Downloads alongside **Allow access to a folder…**. Whenever macOS blocks a model read, source read, run, or write (in either edition), the window raises the **Brightfield cannot access a file** banner naming the path and how to allow it (prompting to grant an uncovered folder in the Store edition, or pointing to file permissions / System Settings); for refused model reads, headless `brightfield-shot` also exits `3` after writing its PNG rather than treating a half-read Protocol as success.
+
+**Opening from Terminal.** The Mac App Store edition installs no `brightfield` binary on `PATH`. Use macOS's `open -a Brightfield <path>`, which enters through the same open-documents event as Finder and grants Brightfield access to the path. To keep a short `brightfield` command in your shell, add a function to `~/.zshrc` or `~/.bashrc`:
+
+```sh
+brightfield() {
+  open -a Brightfield "$@"
+}
+```
+
+See [`docs/app-sandbox.md`](docs/app-sandbox.md) for the managed edition's architecture, design rulings, and sandbox measurements, [`docs/managed-duckdb.md`](docs/managed-duckdb.md) for the statically linked DuckDB build and parity gate, and [`packaging/README.md`](packaging/README.md) for the Store bundle layout and signing path.
+
 ## Technology Stack
 
 | Component | Technology | Rationale |
@@ -467,6 +492,26 @@ running *this* command, not of the PNG format: a file cut by a different tool (I
 Pillow, `oxipng`) will not match these bytes even when its pixels are identical, because
 different encoders produce different compressed streams for the same input. Diff decoded
 pixels, not files, when comparing across tools.
+
+### Regenerating the homepage's picture
+
+The picture of Brightfield on [meridian.online](https://meridian.online) is the dashboard it
+generates for the California Housing sample, in both themes at 2x, cut at a release tag so it
+shows what the installed app draws:
+
+```sh
+cargo build -p brightfield-shell --bin brightfield-shot
+scripts/homepage-plate.sh target/debug/brightfield-shot out/
+```
+
+The script opens the file in a 1320x814 point window (`--size`), clicks its way to the whole
+dashboard and crops away the run log and status bands. Its clicks are fixed positions, so look at
+both pictures before publishing them: a changed layout can send a click astray without an error.
+`--size` is what makes the text larger on the page; `--scale` only makes it sharper.
+
+### Recording the first hour as a clip
+
+`brightfield-shot --clip <data file> --out clip.mp4` records the real window opening a file, drawing its dashboard, brushing a chart and copying it. [`docs/clip.md`](docs/clip.md) says what it needs and what it shows.
 
 ### The arcform dependency (`arc`)
 

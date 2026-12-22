@@ -203,11 +203,10 @@ fn status_gloss(s: SeamStatus) -> &'static str {
     match s {
         SeamStatus::Ok => "Ran successfully on the last run.",
         SeamStatus::Running => "Currently running.",
-        SeamStatus::Skipped => "Skipped — already up to date, or gated off.",
-        SeamStatus::Failed => "Failed on the last run — check the run log.",
+        SeamStatus::Skipped => "Skipped: already up to date, or excluded from this run.",
+        SeamStatus::Failed => "Failed on the last run. Open the Run log for details.",
         SeamStatus::NotRun => {
-            "No recorded state — an input the run did not produce, or a Protocol with no run \
-             behind it."
+            "No recorded state: an external input, or a Protocol that has not been run yet."
         }
     }
 }

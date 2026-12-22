@@ -1,9 +1,11 @@
-//! macOS platform readers for telemetry managed preferences and system region.
+//! macOS platform readers for telemetry managed preferences, system region, and
+//! major OS version.
 //!
 //! Reads the `DisableTelemetry` managed preference through `NSUserDefaults`
 //! (`objectIsForcedForKey`) so an organisation can keep telemetry off via a
-//! configuration profile, and reads the Mac's region setting through
-//! `NSLocale::currentLocale` (standing in for country when GeoIP is off).
+//! configuration profile, reads the Mac's region setting through
+//! `NSLocale::currentLocale` (standing in for country when GeoIP is off), and
+//! reads the macOS major version through `NSProcessInfo::processInfo`.
 
 /// macOS managed preference key (boolean `true` keeps usage sending off).
 pub const MANAGED_DISABLE_TELEMETRY_KEY: &str = "DisableTelemetry";
@@ -94,6 +96,25 @@ fn platform_system_region() -> Option<String> {
     None
 }
 
+/// The host OS major version string (for example `"15"` on macOS 15.4.1), read
+/// without spawning a subprocess.
+pub fn system_os_major_version() -> Option<String> {
+    platform_os_major_version()
+}
+
+#[cfg(target_os = "macos")]
+fn platform_os_major_version() -> Option<String> {
+    use objc2_foundation::NSProcessInfo;
+
+    let version = NSProcessInfo::processInfo().operatingSystemVersion();
+    (version.majorVersion > 0).then(|| version.majorVersion.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn platform_os_major_version() -> Option<String> {
+    None
+}
+
 fn normalize_region_code(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -153,6 +174,16 @@ mod tests {
         assert!(
             defaults.boolForKey(&key),
             "ApplePersistenceIgnoreState must be true in NSUserDefaults after opt-out"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_os_major_version_returns_numeric_major_version() {
+        let major = system_os_major_version().expect("macOS reports a major OS version");
+        assert!(
+            !major.is_empty() && major.bytes().all(|b| b.is_ascii_digit()),
+            "expected digits-only major OS version, got {major:?}"
         );
     }
 }

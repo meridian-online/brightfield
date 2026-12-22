@@ -93,8 +93,9 @@ pub fn capture_png(
 /// [`capture_png`] at an explicit logical window size, instead of the size the
 /// boot's content asks for.
 ///
-/// The caller that needs this is the one whose boot has no content to derive
-/// a size from: [`Boot::empty`], whose window is the front door. The live
+/// For a caller that names the window itself, as `brightfield-shot --size` and
+/// the pixel baselines of a fixed window do, and for a boot with no content to
+/// derive a size from: [`Boot::empty`], whose window is the front door. The live
 /// binary answers that case from the saved geometry or
 /// [`WindowGeometry`](brightfield_workbench::WindowGeometry)'s default — see
 /// [`Boot::is_empty`] — and a capture has neither, so the size is a parameter
@@ -244,15 +245,15 @@ pub fn capture_png_with_system_theme(
 pub const READY_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Borrowed headless egui/wgpu context and surface geometry shared by
-/// [`run_ui_frames`] and [`finish_capture`].
-struct CaptureHost<'a> {
-    ctx: &'a egui::Context,
-    egui_renderer: &'a SharedEguiRenderer,
-    device: &'a wgpu::Device,
-    queue: &'a wgpu::Queue,
-    screen: egui::Vec2,
-    scale: f32,
-    system_theme: Option<egui::Theme>,
+/// [`run_ui_frames`], [`finish_capture`] and the clip ([`crate::clip`]).
+pub(crate) struct CaptureHost<'a> {
+    pub(crate) ctx: &'a egui::Context,
+    pub(crate) egui_renderer: &'a SharedEguiRenderer,
+    pub(crate) device: &'a wgpu::Device,
+    pub(crate) queue: &'a wgpu::Queue,
+    pub(crate) screen: egui::Vec2,
+    pub(crate) scale: f32,
+    pub(crate) system_theme: Option<egui::Theme>,
 }
 
 /// The window's capture behind [`capture_png_staged`] and
@@ -340,7 +341,10 @@ fn capture_window(
 
 /// A headless `egui_wgpu` renderer with the shot's deterministic options
 /// (dithering off, predictable filtering) so captures are stable across machines.
-fn new_egui_renderer(device: &wgpu::Device, format: wgpu::TextureFormat) -> SharedEguiRenderer {
+pub(crate) fn new_egui_renderer(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> SharedEguiRenderer {
     let r = egui_wgpu::Renderer::new(
         device,
         format,
@@ -380,7 +384,7 @@ fn new_egui_renderer(device: &wgpu::Device, format: wgpu::TextureFormat) -> Shar
 /// means — the same field `egui-winit` fills from the window's scale factor —
 /// so the capture and the live window now reach `pixels_per_point` the same
 /// way.
-fn frame_input(
+pub(crate) fn frame_input(
     screen: egui::Vec2,
     scale: f32,
     events: Vec<egui::Event>,
@@ -539,8 +543,8 @@ fn run_ui_frames(
     unreachable!("the loop above returns or asserts on its last iteration")
 }
 
-/// Tessellate + render the final frame into an offscreen target on the page tone,
-/// read it back, and write the PNG. Returns the device pixel dimensions.
+/// Render the final frame ([`render_shapes`]) and write the PNG. Returns the
+/// device pixel dimensions.
 fn finish_capture(
     host: &CaptureHost<'_>,
     full: egui::FullOutput,
@@ -548,6 +552,20 @@ fn finish_capture(
     target_format: wgpu::TextureFormat,
     out: &Path,
 ) -> Result<(u32, u32), String> {
+    let img = render_shapes(host, full.shapes, mode, target_format)?;
+    img.save(out)
+        .map_err(|e| format!("failed to write {}: {e}", out.display()))?;
+    Ok(img.dimensions())
+}
+
+/// Tessellate + render one frame's shapes into an offscreen target on the page
+/// tone and read it back.
+pub(crate) fn render_shapes(
+    host: &CaptureHost<'_>,
+    shapes: Vec<egui::epaint::ClippedShape>,
+    mode: Mode,
+    target_format: wgpu::TextureFormat,
+) -> Result<image::RgbaImage, String> {
     let CaptureHost {
         ctx,
         egui_renderer,
@@ -557,7 +575,7 @@ fn finish_capture(
         scale,
         system_theme: _,
     } = *host;
-    let clipped = ctx.tessellate(full.shapes, scale);
+    let clipped = ctx.tessellate(shapes, scale);
     let size_px = [
         ((screen.x * scale).round() as u32).max(1),
         ((screen.y * scale).round() as u32).max(1),
@@ -630,11 +648,8 @@ fn finish_capture(
     );
 
     let pixels = read_texture(device, queue, &target, size_px[0], size_px[1]);
-    let img = image::RgbaImage::from_raw(size_px[0], size_px[1], pixels)
-        .ok_or_else(|| "readback pixel buffer size mismatch".to_string())?;
-    img.save(out)
-        .map_err(|e| format!("failed to write {}: {e}", out.display()))?;
-    Ok((size_px[0], size_px[1]))
+    image::RgbaImage::from_raw(size_px[0], size_px[1], pixels)
+        .ok_or_else(|| "readback pixel buffer size mismatch".to_string())
 }
 
 /// Offscreen headless wgpu render loop shared by [`bench_frames`] and
@@ -1068,9 +1083,8 @@ pub fn bench_frames_with_events(
 /// measures, so what an agent screenshots is what the gate held.
 ///
 /// `size` is the logical window; `None` takes the component's own
-/// [`solo_size`](crate::gallery::ComponentInfo::solo_size). (On this path
-/// `--size` is honoured; on the `--spec` path it remains a reserved
-/// override, because there the window is derived from the document.)
+/// [`solo_size`](crate::gallery::ComponentInfo::solo_size). `brightfield-shot --size`
+/// names it here and, over a document, for [`capture_png_at`].
 ///
 /// # Errors
 /// An unknown id — reported with the catalog, before any GPU work — or a

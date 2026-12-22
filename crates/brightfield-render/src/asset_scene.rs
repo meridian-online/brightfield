@@ -1961,6 +1961,57 @@ steps:
     }
 
     #[test]
+    fn step_produced_short_and_medium_labels_never_truncate_after_layout() {
+        let yaml = r"
+name: walk
+steps:
+  - name: load_airports
+    sql: models/load_airports.sql
+    depends_on: [data/airports.csv]
+  - name: build_raw
+    sql: models/build_raw.sql
+    depends_on: [airports]
+  - name: build_model
+    sql: models/build_model.sql
+    depends_on: [raw_models]
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut sources = BTreeMap::new();
+        sources.insert(
+            "load_airports".to_string(),
+            Ok("CREATE TABLE airports AS SELECT * FROM read_csv('data/airports.csv');".to_string()),
+        );
+        sources.insert(
+            "build_raw".to_string(),
+            Ok("CREATE TABLE raw_models AS SELECT * FROM airports;".to_string()),
+        );
+        sources.insert(
+            "build_model".to_string(),
+            Ok("CREATE TABLE model AS SELECT * FROM raw_models;".to_string()),
+        );
+        let graph = build_graph(&manifest, &sources);
+        let laid = compute_layout(&graph, &LayoutConfig::default());
+        let mark_pad = f64::from(meridian_design::control::STEP_MARK_CELL) - 4.0;
+        for (id, rect) in &laid.positions {
+            let node = &graph.nodes[id];
+            let has_mark = node.kind != AssetKind::Source && node.step.is_some();
+            let avail = if has_mark {
+                (rect.width - mark_pad).max(16.0)
+            } else {
+                rect.width
+            };
+            assert_eq!(
+                fit_label(&node.label, avail),
+                node.label,
+                "node {} ({:?}) truncated inside layout width {}",
+                node.label,
+                node.kind,
+                rect.width
+            );
+        }
+    }
+
+    #[test]
     fn pds_chevron_sits_on_a_horizontal_run_not_the_vertical() {
         // A row-changing middle segment is drawn H-V-H; the chevron must land
         // on the first horizontal leg (y == a.y, x between a.x and mid_x), never

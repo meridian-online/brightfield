@@ -562,3 +562,13 @@ deviations:
       A band of whole numbers is most often years or codes, which an explorer reads ungrouped, and grouping them by default would print `2,024` on every year axis Brightfield did not write a format for. A chart that wants either reading can say so with a format, which both draw alike.
     affected_specs: []
     conformance_layers_suppressed: [3]
+  - id: DEV-0020
+    surface: "axes — a whole-number tick format (`xTickFormat`, `yTickFormat` of `d` or `,d`) on a linear axis whose ticks step by a fraction"
+    mosaic_behaviour: |
+      Mosaic hands the format to Observable Plot, which rounds each tick to a whole number. Where the range is narrow enough that the ticks step by a fraction, two ticks print alike: `,d` from 1,000 to 1,002 prints `1,001` and `1,002` twice.
+    brightfield_behaviour: |
+      The format takes the decimals the step needs, trimmed where a tick is whole: `1,000`, `1,000.5`, `1,001`, `1,001.5`, `1,002`. The ticks are where they were, and a step of one or more prints as the format says. The hover tooltip follows the axis.
+    rationale: |
+      A rounded label names a value its tick is not at, and a repeated one leaves an explorer unable to tell two gridlines apart.
+    affected_specs: []
+    conformance_layers_suppressed: [3]

@@ -5,8 +5,8 @@
 //! `MeridianApp`. Before the explorer chooses **Send usage**, Brightfield keeps
 //! no usage record and starts no background worker. When enabled, events are
 //! written to `<config_dir>/telemetry/telemetry.log` and a disk-backed FIFO
-//! outbox `<config_dir>/telemetry/queue/` before a background worker delivers
-//! them through PostHog's `posthog` crate.
+//! outbox `<config_dir>/telemetry/queue/` before a background worker posts
+//! Capture V1 batches to PostHog over `ureq`.
 
 pub mod events;
 pub mod log;

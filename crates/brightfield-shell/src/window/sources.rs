@@ -19,8 +19,8 @@ use super::{
 pub const ADD_SOURCE_REFUSED_BANNER: &str = "add-source-refused";
 
 /// What that banner says.
-pub const ADD_SOURCE_REFUSED: &str = "Sources are added to Protocols Brightfield made, and this \
-     one was not. Open the file on its own to make a Protocol of it.";
+pub const ADD_SOURCE_REFUSED: &str = "You can only add sources to a Protocol made in Brightfield. \
+     Open a file on its own to start a new Protocol.";
 
 /// The banner that says a Protocol New Protocol made kept its Untitled name, as its first
 /// sources could not rename it after themselves.
@@ -568,7 +568,7 @@ impl MeridianApp {
         if protocol.sources.tables.len() > 1 {
             self.open_model_pane_with(ctx, protocol, runner, true, false);
         } else {
-            match crate::data_file::open_one_table(&protocol) {
+            match crate::data_file::open_one_table_in_mode(&protocol, self.mode) {
                 Ok(opened) => {
                     self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
                 }

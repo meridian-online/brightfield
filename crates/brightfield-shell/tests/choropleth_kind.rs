@@ -73,7 +73,7 @@ fn offered_for_a_country_name_column() {
     let greyed = choropleth_offer(&order_columns(), None).expect("still offered");
     assert_eq!(
         greyed.greyed.as_deref(),
-        Some("A choropleth needs a Protocol of your own: open a data file or a folder.")
+        Some("A choropleth needs a Protocol of your own. Open a data file or a folder.")
     );
     assert!(
         choose_choropleth(&runner(), None, "orders", &order_columns(), None).is_err(),

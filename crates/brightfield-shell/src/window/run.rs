@@ -448,9 +448,6 @@ impl MeridianApp {
         // Ensure no background JoinProfileWorker query holds a read-only lock
         // on this Protocol's DuckDB file before `arc run` opens it for writing.
         self.join_workbench.worker.drain_dir(&dir);
-        let Some(runner) = self.runner.as_ref() else {
-            return;
-        };
         // Resolve any explicit Keychain bindings recorded for this Protocol before touching run
         // log or tile reload state, skipping Keychain when no bindings exist. Fail closed if
         // resolving bound secrets errors so the previous log survives, `last_run` reports a
@@ -498,6 +495,7 @@ impl MeridianApp {
             self.notifications
                 .dismiss(NotificationId::new("run-protocol"));
             if kind == asset_gate::RunKind::Panel {
+                self.drop_panel_tile_open();
                 if let Some(tiles) = self.tiles.as_mut() {
                     tiles.cancel_reload();
                 }
@@ -505,6 +503,9 @@ impl MeridianApp {
             }
             self.protocol.doc.model.begin_run_log();
         }
+        let Some(runner) = self.runner.as_ref() else {
+            return;
+        };
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
         let earlier = crate::run::streams_in(&dir);
@@ -1331,7 +1332,7 @@ impl MeridianApp {
         // Recorded when the panel opened, and not otherwise
         // (`a_start_whose_panel_does_not_open_is_not_recorded_as_landed`).
         if self.tiles.as_ref().and_then(PanelTiles::panels).is_some()
-            && self.open_panel_with_grid(0)
+            && self.open_panel_with_grid_sync(0)
         {
             self.apply_rail_defaults();
             self.record_landed(ctx, landing.id);

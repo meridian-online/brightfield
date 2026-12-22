@@ -668,6 +668,8 @@ pub struct MeridianApp {
     /// [`MeridianApp::poll_opening`]. Cleared when another document arrives first
     /// ([`Self::documents_changed`]), so an open the analyst moved on from does not land.
     opening: Option<OpeningProtocol>,
+    /// Worker state for off-UI-thread panel tile opens ([`Self::open_panel_with_grid`]).
+    panel_tile_opener: panel_tiles::PanelTileOpener,
     /// A worker's open that landed over unsaved work, waiting on the close question
     /// ([`Leaving::Landed`]), and dropped with the question or when another document arrives.
     landed: Option<LandedOpen>,
@@ -1162,6 +1164,18 @@ pub struct MeridianApp {
     /// Where the last frame drew a row dropped from a collapsed ribbon, over
     /// the top of the canvas.
     ribbon_dropdown_rect: Option<egui::Rect>,
+    /// The ribbon tab whose `More (N)` overflow menu is currently open, or
+    /// `None` while closed. Switching tabs, collapsing/closing the ribbon, or
+    /// swapping documents clears it automatically.
+    ribbon_overflow_tab: Option<crate::ribbon::RibbonPick>,
+    /// Where the last frame drew the ribbon's `More (N)` overflow button, if
+    /// the selected tab overflowed the band width.
+    ribbon_overflow_rect: Option<egui::Rect>,
+    /// Where the last frame drew the open ribbon overflow menu popover, if any.
+    ribbon_overflow_menu_rect: Option<egui::Rect>,
+    /// How many commands `meridian_egui::ribbon_row` drew without labels on the
+    /// last frame (expected `0` once overflow moves excess commands to `More`).
+    ribbon_icon_only_count: usize,
     /// What the tabs said and how wide they drew, on the frame that last drew them: the
     /// title band lays out the rest of its controls against that width.
     ribbon_tabs_width: Option<(String, f32)>,
@@ -1467,7 +1481,7 @@ impl MeridianApp {
         );
         app.run_table_copy = run_table_copy;
         if let Some(index) = open_panel {
-            app.open_panel_with_grid(index);
+            app.open_panel_with_grid_sync(index);
             app.apply_rail_defaults();
         }
         app.queue_open_later(open_later);
@@ -1531,7 +1545,7 @@ impl MeridianApp {
         );
         app.run_table_copy = run_table_copy;
         if let Some(index) = open_panel {
-            app.open_panel_with_grid(index);
+            app.open_panel_with_grid_sync(index);
             app.apply_rail_defaults();
         }
         app.queue_open_later(open_later);
@@ -1750,6 +1764,7 @@ impl MeridianApp {
             door_help: None,
             fetching: None,
             opening: None,
+            panel_tile_opener: panel_tiles::PanelTileOpener::default(),
             landed: None,
             holding_opens: false,
             opens_on_a_worker: false,
@@ -1982,6 +1997,10 @@ impl MeridianApp {
             ribbon_tab_rects: Vec::new(),
             ribbon_command_rects: Vec::new(),
             ribbon_dropdown_rect: None,
+            ribbon_overflow_tab: None,
+            ribbon_overflow_rect: None,
+            ribbon_overflow_menu_rect: None,
+            ribbon_icon_only_count: 0,
             ribbon_tabs_width: None,
             key_tips: false,
             ribbon_reason_rect: None,
@@ -2354,6 +2373,7 @@ impl MeridianApp {
 
     fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
         self.step_sql_read = None;
+        self.ribbon_overflow_tab = None;
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
         // rather than at each opener, because a latch cleared at a list of call
@@ -2384,6 +2404,7 @@ impl MeridianApp {
         // waits on the close question: the window has moved on from the question it asked.
         self.drop_opening();
         self.drop_landed();
+        self.drop_panel_tile_open();
         // The statement form has no scrim, so an opener can be clicked while
         // it stands, and what was typed was read against the old file. The
         // form closes and its reads and counts go with it
@@ -3753,6 +3774,8 @@ use apply::{named_list, not_put_back_sentence, readers_sentence};
 pub use apply::{
     PUT_BACK_REFUSED, REMOVAL_NOT_PUT_BACK, REMOVE_STEP_REFUSED, SQL_FILE_LEFT_BEHIND,
 };
+#[cfg(feature = "bench-hooks")]
+pub use boot::BenchProtocolBoot;
 use boot::{boot_tile_body, opening_canvas};
 pub use boot::{
     chart_toolbar_band, chart_window_size, fit_window_to_display, generated_window_size,
@@ -3828,7 +3851,7 @@ use rails::{
     RailBeforeAsk,
 };
 use recents::{now_secs, remembered_id};
-use ribbon::{ribbon_row_ui, RibbonRowDrawn};
+use ribbon::{ribbon_overflow_menu_ui, ribbon_row_ui, RibbonRowDrawn};
 pub use run::edit_waits_for_run;
 pub(crate) use run::error_words;
 use run::{classify_protocol_run_outcome, fetch_urls_in, PendingRun};

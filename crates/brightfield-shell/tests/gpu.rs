@@ -27,6 +27,7 @@ mod bar_orientation;
 #[cfg(feature = "bench-hooks")]
 mod bench_hooks;
 mod binned_histogram;
+mod clip;
 mod close_question_baseline;
 mod colour_literals;
 mod column_explorer_baseline;
@@ -68,6 +69,7 @@ mod shelf_band;
 mod shelf_band_window;
 mod shelf_edit;
 mod shelf_fallback;
+mod shot_size;
 mod snapshot;
 mod sorted_bar_ink;
 mod step_pane_baseline;

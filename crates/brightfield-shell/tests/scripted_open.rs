@@ -575,7 +575,7 @@ fn the_door_promises_what_the_generator_draws() {
         !OPEN_FILE_PROMISE.contains("a first look"),
         "the pre-generator wording is back on the front door: {OPEN_FILE_PROMISE}"
     );
-    for word in ["CSV", "Parquet", "nothing is uploaded"] {
+    for word in ["CSV", "Parquet", "Nothing is uploaded"] {
         assert!(
             OPEN_FILE_PROMISE.contains(word),
             "the promise dropped `{word}`: {OPEN_FILE_PROMISE}"

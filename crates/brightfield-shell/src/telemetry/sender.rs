@@ -1,25 +1,29 @@
 //! Background PostHog delivery worker backed by [`DiskQueue`].
 //!
-//! Uses PostHog's `posthog` blocking client (`default-features = false`, `tls`)
-//! with `disable_geoip(true)`, `is_server(false)`, and a `before_send` hook
-//! that trims `$os_version` to its major version and strips redundant
-//! `$lib_version__*` parts so wire payloads match `telemetry.log` field for field.
+//! Posts PostHog Capture V1 batches (`/i/v1/analytics/events`) over `ureq`
+//! using Brightfield's User-Agent, matching the exact event payloads written
+//! to `telemetry.log` field for field.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::Read as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use posthog::{ClientOptionsBuilder, Event, EventStatus};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::telemetry::queue::{DiskQueue, QueuedEvent};
 use crate::telemetry::state::{load_state, ConsentChoice};
 
 /// Maximum number of queued events sent in one PostHog batch request.
 const MAX_BATCH_SIZE: usize = 50;
+
+/// Safety cap on the Capture V1 JSON response body read from the server.
+const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 /// Initial backoff after a transient network error.
 const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
@@ -30,8 +34,17 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// Default PostHog EU ingestion host.
 pub const EU_POSTHOG_HOST: &str = "https://eu.i.posthog.com";
 
-/// Runtime context values added by `posthog`'s own enrichment layer (`$os`,
-/// trimmed `$os_version`, `$lib`, `$lib_version`).
+/// PostHog US ingestion host mapped from app/us hosts.
+const US_POSTHOG_HOST: &str = "https://us.i.posthog.com";
+
+/// Path of PostHog's Capture V1 analytics events endpoint.
+const CAPTURE_PATH: &str = "/i/v1/analytics/events";
+
+/// Library name recorded in `$lib` and `posthog-sdk-info`.
+const TELEMETRY_LIB_NAME: &str = "brightfield";
+
+/// Runtime context values attached to every event (`$os`, trimmed
+/// `$os_version`, `$lib`, `$lib_version`).
 #[derive(Debug, Clone)]
 pub struct SdkRuntimeProps {
     pub os: String,
@@ -53,8 +66,8 @@ pub fn trim_os_major_version(raw: &str) -> String {
         .to_string()
 }
 
-/// Format an instant using the same RFC 3339 UTC precision rule `posthog` 1.9
-/// uses on the wire (3, 6, or 9 fractional digits).
+/// Format an instant as RFC 3339 UTC keeping the fewest fractional digits
+/// (3, 6, or 9) that preserve every non-zero sub-second digit.
 pub fn wire_timestamp(ts: DateTime<Utc>) -> String {
     let nanos = ts.timestamp_subsec_nanos();
     let precision = if nanos.is_multiple_of(1_000_000) {
@@ -67,65 +80,25 @@ pub fn wire_timestamp(ts: DateTime<Utc>) -> String {
     ts.to_rfc3339_opts(precision, true)
 }
 
-/// Probe `posthog`'s own enrichment (`$os`, `$os_version`, `$lib`, `$lib_version`)
-/// once without sending any network request by dropping the probe event in
-/// `before_send`.
+fn runtime_os_name() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "Mac OS",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
+    }
+}
+
+/// Runtime context properties (`$os`, `$os_version`, `$lib`, `$lib_version`)
+/// cached once per process without touching the network or spawning a child.
 pub fn sdk_runtime_props() -> &'static SdkRuntimeProps {
-    SDK_RUNTIME_PROPS.get_or_init(|| {
-        let captured: Arc<Mutex<Option<SdkRuntimeProps>>> = Arc::new(Mutex::new(None));
-        let sink = Arc::clone(&captured);
-        let options = ClientOptionsBuilder::default()
-            .api_key("phc_probe_local".to_string())
-            .host("http://127.0.0.1:9")
-            .disable_geoip(true)
-            .is_server(false)
-            .max_capture_attempts(1)
-            .before_send(move |event| {
-                let props = event.properties();
-                let os = props
-                    .get("$os")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Unknown")
-                    .to_string();
-                let os_version = props
-                    .get("$os_version")
-                    .and_then(Value::as_str)
-                    .map(trim_os_major_version)
-                    .unwrap_or_default();
-                let lib = props
-                    .get("$lib")
-                    .and_then(Value::as_str)
-                    .unwrap_or("posthog-rs")
-                    .to_string();
-                let lib_version = props
-                    .get("$lib_version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if let Ok(mut slot) = sink.lock() {
-                    *slot = Some(SdkRuntimeProps {
-                        os,
-                        os_version,
-                        lib,
-                        lib_version,
-                    });
-                }
-                // Returning None drops the probe before any HTTP request is constructed.
-                None
-            })
-            .build();
-        if let Ok(opts) = options {
-            let client = posthog::client(opts);
-            let _ = client.capture_immediate(Event::new("_probe", "_probe"));
-            drop(client);
-        }
-        let found = captured.lock().ok().and_then(|mut s| s.take());
-        found.unwrap_or_else(|| SdkRuntimeProps {
-            os: std::env::consts::OS.to_string(),
-            os_version: String::new(),
-            lib: "posthog-rs".to_string(),
-            lib_version: String::new(),
-        })
+    SDK_RUNTIME_PROPS.get_or_init(|| SdkRuntimeProps {
+        os: runtime_os_name().to_string(),
+        os_version: crate::mac_prefs::system_os_major_version()
+            .map(|v| trim_os_major_version(&v))
+            .unwrap_or_default(),
+        lib: TELEMETRY_LIB_NAME.to_string(),
+        lib_version: env!("CARGO_PKG_VERSION").to_string(),
     })
 }
 
@@ -246,50 +219,146 @@ impl Drop for SenderWorker {
     }
 }
 
-fn build_posthog_client(config: &SenderConfig) -> Option<posthog::Client> {
-    let options = ClientOptionsBuilder::default()
-        .api_key(config.api_key.clone())
-        .host(config.host.clone())
-        .disable_geoip(true)
-        .is_server(false)
-        .max_capture_attempts(1)
-        .request_timeout_seconds(config.request_timeout_secs.max(1))
-        .before_send(|mut event| {
-            if let Some(version) = event
-                .properties()
-                .get("$os_version")
-                .and_then(Value::as_str)
-                .map(trim_os_major_version)
-            {
-                let _ = event.insert_prop("$os_version", version);
-            }
-            // Strip redundant version-part breakdown so wire keys match `docs/telemetry.md`.
-            event.remove_prop("$lib_version__major");
-            event.remove_prop("$lib_version__minor");
-            event.remove_prop("$lib_version__patch");
-            Some(event)
-        })
-        .build()
-        .ok()?;
-    if options.is_disabled() {
-        return None;
-    }
-    Some(posthog::client(options))
+struct CaptureClient {
+    agent: ureq::Agent,
+    url: String,
+    api_key: String,
+    sdk_info: String,
 }
 
-fn to_posthog_event(record: &QueuedEvent) -> Option<Event> {
-    let mut event = Event::new(record.event.clone(), record.distinct_id.clone());
-    event.set_uuid(record.uuid);
-    if let Ok(ts) = DateTime::parse_from_rfc3339(&record.timestamp) {
-        let _ = event.set_timestamp(ts.with_timezone(&Utc));
+#[derive(Serialize)]
+struct CaptureBatchRequest<'a> {
+    created_at: &'a str,
+    batch: &'a [QueuedEvent],
+}
+
+#[derive(Deserialize)]
+struct CaptureResponse {
+    #[serde(default)]
+    results: HashMap<Uuid, EventResult>,
+}
+
+#[derive(Deserialize)]
+struct EventResult {
+    result: EventStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum EventStatus {
+    Ok,
+    Drop,
+    Warning,
+    Retry,
+    #[serde(other)]
+    Unknown,
+}
+
+enum BatchOutcome {
+    Processed { done: Vec<Uuid>, retry_any: bool },
+    RetryBatch,
+    DropBatch,
+}
+
+/// Normalise a PostHog host URL to its Capture V1 endpoint URL.
+fn normalize_capture_url(host: &str) -> Option<String> {
+    let trimmed = host.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
     }
-    for (k, v) in &record.options {
-        let _ = event.insert_option(k.clone(), v.clone());
+    let base = match trimmed {
+        "https://app.posthog.com" | "https://us.posthog.com" => US_POSTHOG_HOST,
+        "https://eu.posthog.com" => EU_POSTHOG_HOST,
+        other => other,
+    };
+    Some(format!("{base}{CAPTURE_PATH}"))
+}
+
+fn build_capture_client(config: &SenderConfig) -> Option<CaptureClient> {
+    let api_key = config.api_key.trim();
+    if api_key.is_empty() {
+        return None;
     }
-    for (k, v) in &record.properties {
-        let _ = event.insert_prop(k.clone(), v.clone());
+    let url = normalize_capture_url(&config.host)?;
+    let timeout = Duration::from_secs(config.request_timeout_secs.max(1));
+    let agent = ureq::AgentBuilder::new()
+        .user_agent(&crate::user_agent::brightfield_user_agent())
+        .timeout_connect(timeout)
+        .timeout(timeout)
+        .redirects(0)
+        .build();
+    Some(CaptureClient {
+        agent,
+        url,
+        api_key: api_key.to_string(),
+        sdk_info: format!("{TELEMETRY_LIB_NAME}/{}", env!("CARGO_PKG_VERSION")),
+    })
+}
+
+fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500..=599)
+}
+
+fn send_batch(client: &CaptureClient, batch: &[QueuedEvent]) -> BatchOutcome {
+    let now_ts = wire_timestamp(Utc::now());
+    let request = CaptureBatchRequest {
+        created_at: &now_ts,
+        batch,
+    };
+    let Ok(payload) = serde_json::to_vec(&request) else {
+        return BatchOutcome::DropBatch;
+    };
+    let request_id = Uuid::now_v7();
+
+    let response = client
+        .agent
+        .post(&client.url)
+        .set("Content-Type", "application/json")
+        .set("Authorization", &format!("Bearer {}", client.api_key))
+        .set("posthog-sdk-info", &client.sdk_info)
+        .set("posthog-attempt", "1")
+        .set("posthog-request-id", &request_id.to_string())
+        .set("posthog-request-timestamp", &now_ts)
+        .send_bytes(&payload);
+
+    match response {
+        Ok(resp) => {
+            if !(200..=299).contains(&resp.status()) {
+                // `redirects(0)` returns 3xx as `Ok`; keep queued rather than
+                // dropping or forwarding the Bearer key to another host.
+                return BatchOutcome::RetryBatch;
+            }
+            let mut body = Vec::new();
+            if resp
+                .into_reader()
+                .take(MAX_RESPONSE_BYTES)
+                .read_to_end(&mut body)
+                .is_err()
+            {
+                return BatchOutcome::RetryBatch;
+            }
+            let Ok(parsed) = serde_json::from_slice::<CaptureResponse>(&body) else {
+                return BatchOutcome::DropBatch;
+            };
+            let mut done = Vec::with_capacity(batch.len());
+            let mut retry_any = false;
+            for ev in batch {
+                match parsed.results.get(&ev.uuid).map(|r| r.result) {
+                    Some(EventStatus::Retry) => retry_any = true,
+                    _ => done.push(ev.uuid),
+                }
+            }
+            BatchOutcome::Processed { done, retry_any }
+        }
+        Err(ureq::Error::Status(status, _)) => {
+            if is_retryable_status(status) {
+                BatchOutcome::RetryBatch
+            } else {
+                BatchOutcome::DropBatch
+            }
+        }
+        Err(ureq::Error::Transport(_)) => BatchOutcome::RetryBatch,
     }
-    Some(event)
 }
 
 fn is_still_enabled(config: &SenderConfig) -> bool {
@@ -301,7 +370,7 @@ fn is_still_enabled(config: &SenderConfig) -> bool {
 }
 
 fn run_worker(config: SenderConfig, queue: DiskQueue, wake: Arc<(Mutex<WakeState>, Condvar)>) {
-    let Some(client) = build_posthog_client(&config) else {
+    let Some(client) = build_capture_client(&config) else {
         let (lock, cvar) = &*wake;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.stop = true;
@@ -347,14 +416,12 @@ fn run_worker(config: SenderConfig, queue: DiskQueue, wake: Arc<(Mutex<WakeState
             cvar.notify_all();
         }
     }
-
-    drop(client);
 }
 
 /// Drain queued batches until the queue is empty, consent turns off, another
 /// process holds the drain lease, or a transient failure occurs. Returns `true`
 /// when no transient failure occurred.
-fn drain_once(client: &posthog::Client, config: &SenderConfig, queue: &DiskQueue) -> bool {
+fn drain_once(client: &CaptureClient, config: &SenderConfig, queue: &DiskQueue) -> bool {
     if !is_still_enabled(config) {
         return true;
     }
@@ -371,24 +438,9 @@ fn drain_once(client: &posthog::Client, config: &SenderConfig, queue: &DiskQueue
             return true;
         }
         let ids: Vec<_> = batch.iter().map(|e| e.uuid).collect();
-        let events: Vec<Event> = batch.iter().filter_map(to_posthog_event).collect();
-        if events.is_empty() {
-            queue.remove(&ids);
-            continue;
-        }
 
-        match client.capture_batch_immediate(events, false) {
-            Ok(summary) => {
-                let mut done = Vec::with_capacity(ids.len());
-                let mut retry_any = false;
-                for id in ids {
-                    match summary.event_results().get(&id).map(|r| &r.result) {
-                        Some(EventStatus::Retry) => {
-                            retry_any = true;
-                        }
-                        _ => done.push(id),
-                    }
-                }
+        match send_batch(client, &batch) {
+            BatchOutcome::Processed { done, retry_any } => {
                 if !done.is_empty() {
                     queue.remove(&done);
                 }
@@ -396,12 +448,12 @@ fn drain_once(client: &posthog::Client, config: &SenderConfig, queue: &DiskQueue
                     return false;
                 }
             }
-            Err(err) => {
-                if is_retryable_error(&err) {
-                    // Transient network error or rate limit / 5xx: keep queued for retry.
-                    return false;
-                }
-                // Terminal client rejection (400/401/402/413/serialization): drop batch
+            BatchOutcome::RetryBatch => {
+                // Transient network error or rate limit / 5xx: keep queued for retry.
+                return false;
+            }
+            BatchOutcome::DropBatch => {
+                // Terminal client rejection (400/401/402/403/413/serialization): drop batch
                 // so a bad batch or rotated key does not wedge newer events forever.
                 queue.remove(&ids);
             }
@@ -409,22 +461,13 @@ fn drain_once(client: &posthog::Client, config: &SenderConfig, queue: &DiskQueue
     }
 }
 
-fn is_retryable_error(err: &posthog::Error) -> bool {
-    matches!(
-        err,
-        posthog::Error::Connection(_)
-            | posthog::Error::RateLimit
-            | posthog::Error::ServerError { .. }
-    )
-}
-
 /// Render a [`QueuedEvent`] into the canonical wire-matching JSON line written
 /// to `telemetry.log`.
 pub fn format_log_json_line(record: &QueuedEvent) -> String {
-    #[derive(serde::Serialize)]
+    #[derive(Serialize)]
     struct WireLine<'a> {
         event: &'a str,
-        uuid: uuid::Uuid,
+        uuid: Uuid,
         distinct_id: &'a str,
         timestamp: &'a str,
         options: &'a BTreeMap<String, Value>,
@@ -439,4 +482,205 @@ pub fn format_log_json_line(record: &QueuedEvent) -> String {
         properties: &record.properties,
     })
     .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use super::*;
+
+    fn sample_queued(name: &str) -> QueuedEvent {
+        let mut options = BTreeMap::new();
+        options.insert("process_person_profile".into(), Value::Bool(false));
+        let mut properties = BTreeMap::new();
+        properties.insert("app".into(), Value::String("brightfield".into()));
+        QueuedEvent {
+            event: name.to_string(),
+            uuid: Uuid::now_v7(),
+            distinct_id: Uuid::new_v4().to_string(),
+            timestamp: "2026-12-21T00:00:00.000Z".to_string(),
+            options,
+            properties,
+        }
+    }
+
+    fn one_shot_server(status_line: &'static str, body: String) -> (String, JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut raw = Vec::new();
+            let mut header_end = None;
+            let mut buf = [0u8; 4096];
+            while header_end.is_none() {
+                let n = stream.read(&mut buf).expect("read headers");
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                }
+            }
+            if let Some(end) = header_end {
+                let headers = String::from_utf8_lossy(&raw[..end]).to_string();
+                let content_len = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while raw.len() < end + content_len {
+                    let n = stream.read(&mut buf).expect("read body");
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+            }
+            let resp = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            String::from_utf8_lossy(&raw).to_string()
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn client_for(host: String) -> CaptureClient {
+        build_capture_client(&SenderConfig {
+            config_dir: PathBuf::from("."),
+            api_key: "phc_unit_test_key".to_string(),
+            host,
+            managed_off: false,
+            request_timeout_secs: 2,
+            poll_interval: Duration::from_secs(60),
+        })
+        .expect("capture client")
+    }
+
+    #[test]
+    fn normalizes_posthog_app_hosts_to_capture_v1_endpoints() {
+        assert_eq!(
+            normalize_capture_url("https://eu.posthog.com/").as_deref(),
+            Some("https://eu.i.posthog.com/i/v1/analytics/events")
+        );
+        assert_eq!(
+            normalize_capture_url("https://eu.i.posthog.com").as_deref(),
+            Some("https://eu.i.posthog.com/i/v1/analytics/events")
+        );
+        assert_eq!(
+            normalize_capture_url("https://us.posthog.com").as_deref(),
+            Some("https://us.i.posthog.com/i/v1/analytics/events")
+        );
+        assert_eq!(
+            normalize_capture_url("https://app.posthog.com").as_deref(),
+            Some("https://us.i.posthog.com/i/v1/analytics/events")
+        );
+        assert_eq!(
+            normalize_capture_url("http://127.0.0.1:9000/").as_deref(),
+            Some("http://127.0.0.1:9000/i/v1/analytics/events")
+        );
+        assert_eq!(normalize_capture_url("   "), None);
+    }
+
+    #[test]
+    fn trim_os_major_version_keeps_leading_major_component() {
+        assert_eq!(trim_os_major_version("15.4.1"), "15");
+        assert_eq!(trim_os_major_version(" 14 "), "14");
+        assert_eq!(trim_os_major_version("26.0-beta"), "26");
+    }
+
+    #[test]
+    fn send_batch_posts_capture_v1_headers_and_handles_partial_retry() {
+        let ev_ok = sample_queued("chart_exported");
+        let ev_retry = sample_queued("app_launched");
+        let resp_body = serde_json::json!({
+            "results": {
+                ev_ok.uuid.to_string(): { "result": "ok" },
+                ev_retry.uuid.to_string(): { "result": "retry" }
+            }
+        })
+        .to_string();
+        let (host, server) = one_shot_server("HTTP/1.1 200 OK", resp_body);
+        let client = client_for(host);
+
+        let outcome = send_batch(&client, &[ev_ok.clone(), ev_retry.clone()]);
+        match outcome {
+            BatchOutcome::Processed { done, retry_any } => {
+                assert_eq!(done, vec![ev_ok.uuid]);
+                assert!(retry_any);
+            }
+            _ => panic!("expected Processed outcome"),
+        }
+
+        let raw_req = server.join().expect("server thread");
+        let (head, body) = raw_req.split_once("\r\n\r\n").expect("http framing");
+        assert!(
+            head.starts_with("POST /i/v1/analytics/events HTTP/1.1\r\n"),
+            "unexpected request line:\n{head}"
+        );
+        let lower_head = head.to_ascii_lowercase();
+        assert!(lower_head.contains("authorization: bearer phc_unit_test_key"));
+        assert!(lower_head.contains("content-type: application/json"));
+        let expected_ua = format!(
+            "user-agent: {}",
+            crate::user_agent::brightfield_user_agent().to_ascii_lowercase()
+        );
+        assert!(
+            lower_head.contains(&expected_ua),
+            "expected User-Agent {expected_ua:?} in:\n{head}"
+        );
+        assert!(lower_head.contains("posthog-attempt: 1"));
+        assert!(lower_head.contains("posthog-request-id: "));
+        assert!(lower_head.contains("posthog-request-timestamp: "));
+
+        let parsed: Value = serde_json::from_str(body).expect("valid json body");
+        assert!(parsed.get("created_at").and_then(Value::as_str).is_some());
+        assert_eq!(parsed["batch"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn send_batch_classifies_retryable_terminal_and_redirect_statuses() {
+        let ev = sample_queued("chart_exported");
+
+        let (host_503, s503) = one_shot_server("HTTP/1.1 503 Service Unavailable", "{}".into());
+        assert!(matches!(
+            send_batch(&client_for(host_503), std::slice::from_ref(&ev)),
+            BatchOutcome::RetryBatch
+        ));
+        let _ = s503.join();
+
+        let (host_429, s429) = one_shot_server("HTTP/1.1 429 Too Many Requests", "{}".into());
+        assert!(matches!(
+            send_batch(&client_for(host_429), std::slice::from_ref(&ev)),
+            BatchOutcome::RetryBatch
+        ));
+        let _ = s429.join();
+
+        let (host_401, s401) = one_shot_server("HTTP/1.1 401 Unauthorized", "{}".into());
+        assert!(matches!(
+            send_batch(&client_for(host_401), std::slice::from_ref(&ev)),
+            BatchOutcome::DropBatch
+        ));
+        let _ = s401.join();
+
+        let (host_302, s302) = one_shot_server(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/leak",
+            String::new(),
+        );
+        assert!(matches!(
+            send_batch(&client_for(host_302), std::slice::from_ref(&ev)),
+            BatchOutcome::RetryBatch
+        ));
+        let _ = s302.join();
+    }
 }

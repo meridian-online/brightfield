@@ -218,7 +218,7 @@ fn availability_names_the_first_need_it_lacks() {
     front(&mut cx).facts.clear();
     assert_eq!(
         open::availability(fill, &held(&cx)).missing(),
-        Some("Fill in missing values needs a Protocol of your own: open a data file or a folder.")
+        Some("Fill in missing values needs a Protocol of your own. Open a data file or a folder.")
     );
     cx.protocol = met.protocol.clone();
     assert_eq!(

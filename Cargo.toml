@@ -59,11 +59,11 @@ arc = { package = "arcform", git = "https://github.com/meridian-online/arcform",
 # (pre-1.0, so every bump is deliberate). `default-features = false` leaves out its
 # `finetype-guided` typer, the candle ML stack, which this binary does not carry. It pins the
 # same DuckDB as this workspace (`duckdb = "=1.20001.0"`, bundled), so DuckDB stays one build.
-# finetype-core arrives through dovetail at a tag (v0.6.64; Cargo.lock records its commit), and
-# brings tokenizers and hf-hub into the binary even with dovetail's ML typer off.
+# finetype-core v0.6.70 arrives through dovetail (Cargo.lock records its commit),
+# without its ML typer, tokenizers, hf-hub, or jsonschema's reqwest resolver.
 # Its `cli_main` reads the calling process's argv, so `brightfield-shell` hands a child process
 # of its own binary to it, as it does for `arc`.
-dovetail = { git = "https://github.com/meridian-online/dovetail", rev = "fb40973e0b7772ec799a4336ab9ffbfc0486061b", default-features = false }
+dovetail = { git = "https://github.com/meridian-online/dovetail", rev = "8d8acf48189e07451f6fa4f66ab58f92f0e394d8", default-features = false }
 arrow = { version = "60", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # `bundled` builds DuckDB from source, so no member needs a system libduckdb. One
@@ -84,8 +84,8 @@ egui_tiles = "0.16"
 indexmap = "2"
 # Validates an Ossie document against the vendored schema; no remote-reference
 # resolvers, since the schema refers only to itself. On the line finetype-core
-# (through dovetail) resolves, so the graph builds one jsonschema; finetype turns
-# its default features on, which Cargo unifies into this build.
+# (through dovetail) resolves, with default features off in both, so the graph
+# builds one jsonschema without pulling reqwest.
 jsonschema = { version = "0.42", default-features = false }
 kurbo = "0.13"
 meridian-design = { git = "https://github.com/meridian-online/design", rev = "d2f2f67624c50bdad05a292570eeaa157a65676d" }
@@ -149,8 +149,13 @@ debug = "line-tables-only"
 # `bundled`, and a feature cannot be switched off once one crate turns it on, so
 # the switch has to live in the crate's build script. vendor/libduckdb-sys/
 # BRIGHTFIELD.md lists the change and how to carry it to a new version.
+#
+# winit as crates.io publishes 0.30.13, without the private CoreGraphics
+# functions it calls to blur a window on macOS, which App Review refuses to see
+# linked. vendor/winit/BRIGHTFIELD.md lists the change and when to drop it.
 [patch.crates-io]
 libduckdb-sys = { path = "vendor/libduckdb-sys" }
+winit = { path = "vendor/winit" }
 
 # DuckDB's C++ is built without debug info in a dev build, and so as DuckDB's
 # release build is. From 1.20000.0, libduckdb-sys defines DuckDB's `DEBUG` when

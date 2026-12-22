@@ -172,6 +172,7 @@ use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::{parse_spec, Format};
 
 use crate::dashboard::Dashboard;
+use crate::design::Mode;
 use crate::flat_cast::{CastCopy, CastPlan};
 use crate::pipeline::{Composed, LiveDashboard};
 
@@ -599,6 +600,23 @@ pub fn open(chosen: &str) -> Result<OpenedFile, String> {
     open_traced(chosen, &OpenOptions::default()).map(|(opened, _)| opened)
 }
 
+/// [`open`], with the first composition inked for `mode` rather than
+/// [`Mode::Light`].
+///
+/// # Errors
+///
+/// As [`open`].
+pub fn open_in_mode(chosen: &str, mode: Mode) -> Result<OpenedFile, String> {
+    open_traced(
+        chosen,
+        &OpenOptions {
+            mode,
+            ..OpenOptions::default()
+        },
+    )
+    .map(|(opened, _)| opened)
+}
+
 /// Which countries backdrop a generated point map draws behind its points.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum CountriesBackdrop {
@@ -741,6 +759,9 @@ pub struct OpenOptions {
     /// and tests may pass [`CountriesBackdrop::None`] to exercise a
     /// backdrop-free map without touching disk.
     pub countries: CountriesBackdrop,
+    /// The light or dark mode the first composition is inked in. Defaults to
+    /// [`Mode::Light`].
+    pub mode: Mode,
 }
 
 impl Default for OpenOptions {
@@ -754,6 +775,7 @@ impl Default for OpenOptions {
             given_labels: BTreeMap::new(),
             already_cast: false,
             countries: CountriesBackdrop::Bundled,
+            mode: Mode::Light,
         }
     }
 }
@@ -932,6 +954,7 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
     let _ = live.set_plot_placements(Some(crate::pipeline::opening_placements(
         dashboard.tiles().len(),
     )));
+    let _ = live.set_mode(options.mode);
 
     let at = std::time::Instant::now();
     let (composed, composition) = if options.count_scans {
@@ -1392,7 +1415,26 @@ pub fn open_any_with(
 ///
 /// As [`open_any`], for the first path refused or the first step that failed.
 pub fn open_all(paths: &[PathBuf], runner: &crate::run::Runner) -> Result<Opened, String> {
-    open_all_with(paths, runner, &crate::discovery::Dovetail::new(runner))
+    open_all_in_mode(paths, runner, Mode::Light)
+}
+
+/// [`open_all`], with a single-table dashboard composed directly in `mode`.
+///
+/// # Errors
+///
+/// As [`open_all`].
+pub(crate) fn open_all_in_mode(
+    paths: &[PathBuf],
+    runner: &crate::run::Runner,
+    mode: Mode,
+) -> Result<Opened, String> {
+    open_all_with_type_source(
+        paths,
+        runner,
+        &crate::discovery::Dovetail::new(runner),
+        LoadOptions::packaged().type_source,
+        mode,
+    )
 }
 
 /// [`open_any`] with an explicit semantic type source, so a test can exercise semantic typing and
@@ -1411,6 +1453,7 @@ pub fn open_any_with_type_source(
         runner,
         &crate::discovery::Dovetail::new(runner),
         type_source,
+        Mode::Light,
     )
 }
 
@@ -1420,7 +1463,13 @@ fn open_all_with(
     runner: &crate::run::Runner,
     dovetail: &dyn crate::discovery::Discovery,
 ) -> Result<Opened, String> {
-    open_all_with_type_source(paths, runner, dovetail, LoadOptions::packaged().type_source)
+    open_all_with_type_source(
+        paths,
+        runner,
+        dovetail,
+        LoadOptions::packaged().type_source,
+        Mode::Light,
+    )
 }
 
 /// [`open_all_with`] with an explicit semantic type source handed to both the raw-table profile
@@ -1430,6 +1479,7 @@ fn open_all_with_type_source(
     runner: &crate::run::Runner,
     dovetail: &dyn crate::discovery::Discovery,
     type_source: Option<TypeSourceSpec>,
+    mode: Mode,
 ) -> Result<Opened, String> {
     // A path refused among several is passed over with its reason, as a folder passes over a file
     // it cannot read, and the rest open; only a gesture none of whose paths is accepted fails.
@@ -1499,7 +1549,7 @@ fn open_all_with_type_source(
         own::run_loads(&protocol, runner)?;
         one_part
             .as_ref()
-            .map(|_| open_one_table_with(&protocol, type_source.clone()))
+            .map(|_| open_one_table_with(&protocol, type_source.clone(), mode))
             .transpose()
     })();
     match made {
@@ -1528,6 +1578,19 @@ pub fn reload_one_table(
     dir: &Path,
     runner: &crate::run::Runner,
 ) -> Result<(OpenedFile, crate::own_files::OwnProtocol), String> {
+    reload_one_table_in_mode(dir, runner, Mode::Light)
+}
+
+/// [`reload_one_table`], composing the opened table's first scene directly in `mode`.
+///
+/// # Errors
+///
+/// As [`reload_one_table`].
+pub(crate) fn reload_one_table_in_mode(
+    dir: &Path,
+    runner: &crate::run::Runner,
+    mode: Mode,
+) -> Result<(OpenedFile, crate::own_files::OwnProtocol), String> {
     use crate::own_files as own;
     let protocol = own::reload_one_source(dir, runner)?;
     own::write_packages(&protocol)?;
@@ -1536,7 +1599,7 @@ pub fn reload_one_table(
     own::drop_unmade_silver(&protocol, &model)?;
     own::add_countries_for_a_map(&protocol, runner);
     own::run_loads(&protocol, runner)?;
-    open_one_table(&protocol).map(|opened| (opened, protocol))
+    open_one_table_in_mode(&protocol, mode).map(|opened| (opened, protocol))
 }
 
 /// The grid and dashboard of the one table of `protocol`, an own-files Protocol that has been
@@ -1552,13 +1615,26 @@ pub fn reload_one_table(
 ///
 /// The reason when `protocol` does not hold exactly one table, or the copy or the open fails.
 pub fn open_one_table(protocol: &crate::own_files::OwnProtocol) -> Result<OpenedFile, String> {
-    open_one_table_with(protocol, LoadOptions::packaged().type_source)
+    open_one_table_in_mode(protocol, Mode::Light)
+}
+
+/// [`open_one_table`], composing the first scene directly in `mode`.
+///
+/// # Errors
+///
+/// As [`open_one_table`].
+pub(crate) fn open_one_table_in_mode(
+    protocol: &crate::own_files::OwnProtocol,
+    mode: Mode,
+) -> Result<OpenedFile, String> {
+    open_one_table_with(protocol, LoadOptions::packaged().type_source, mode)
 }
 
 /// [`open_one_table`] with an explicit semantic type source for the opened grid copy.
 fn open_one_table_with(
     protocol: &crate::own_files::OwnProtocol,
     type_source: Option<TypeSourceSpec>,
+    mode: Mode,
 ) -> Result<OpenedFile, String> {
     let [table] = protocol.sources.tables.as_slice() else {
         return Err(format!(
@@ -1568,7 +1644,7 @@ fn open_one_table_with(
         ));
     };
     let rows = crate::own_files::grid_copy(protocol, &table.name)?;
-    open_grid_copy_with(&rows, protocol, type_source)
+    open_grid_copy_with(&rows, protocol, type_source, mode)
 }
 
 /// The grid and dashboard of `rows`, the grid copy of `protocol`'s one table already written,
@@ -1582,7 +1658,20 @@ pub fn open_grid_copy(
     rows: &Path,
     protocol: &crate::own_files::OwnProtocol,
 ) -> Result<OpenedFile, String> {
-    open_grid_copy_with(rows, protocol, LoadOptions::packaged().type_source)
+    open_grid_copy_in_mode(rows, protocol, Mode::Light)
+}
+
+/// [`open_grid_copy`], composing the first scene directly in `mode`.
+///
+/// # Errors
+///
+/// As [`open_grid_copy`].
+pub(crate) fn open_grid_copy_in_mode(
+    rows: &Path,
+    protocol: &crate::own_files::OwnProtocol,
+    mode: Mode,
+) -> Result<OpenedFile, String> {
+    open_grid_copy_with(rows, protocol, LoadOptions::packaged().type_source, mode)
 }
 
 /// [`open_grid_copy`] with an explicit semantic type source.
@@ -1590,11 +1679,13 @@ fn open_grid_copy_with(
     rows: &Path,
     protocol: &crate::own_files::OwnProtocol,
     type_source: Option<TypeSourceSpec>,
+    mode: Mode,
 ) -> Result<OpenedFile, String> {
     let options = OpenOptions {
         countries: crate::boundaries::backdrop_copy(&protocol.dir)
             .map_or(CountriesBackdrop::Bundled, CountriesBackdrop::File),
         type_source,
+        mode,
         ..OpenOptions::default()
     };
     let (mut opened, _) = open_traced(&rows.to_string_lossy(), &options)?;

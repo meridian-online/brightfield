@@ -600,3 +600,16 @@ is left for a change of its own.
 
 **Conformance layers suppressed:** 3
 
+## DEV-0020 — axes — a whole-number tick format (`xTickFormat`, `yTickFormat` of `d` or `,d`) on a linear axis whose ticks step by a fraction
+
+**Mosaic behaviour.** Mosaic hands the format to Observable Plot, which rounds each tick to a whole number. Where the range is narrow enough that the ticks step by a fraction, two ticks print alike: `,d` from 1,000 to 1,002 prints `1,001` and `1,002` twice.
+
+
+**Brightfield behaviour.** The format takes the decimals the step needs, trimmed where a tick is whole: `1,000`, `1,000.5`, `1,001`, `1,001.5`, `1,002`. The ticks are where they were, and a step of one or more prints as the format says. The hover tooltip follows the axis.
+
+
+**Rationale.** A rounded label names a value its tick is not at, and a repeated one leaves an explorer unable to tell two gridlines apart.
+
+
+**Conformance layers suppressed:** 3
+

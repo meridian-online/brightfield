@@ -1848,7 +1848,47 @@ pub const GRAPH_CHIP_HINT: &str =
     "Switch the canvas between the Protocol's graph and the view it held";
 
 /// One **spine row** (`Asset`, `Step`, or `Model`), drawn by the design
-/// system's step row ([`meridian_egui::step_row()`]).
+/// system's step row ([`meridian_egui::step_row()`]): the graph's edges in its
+/// gutter with the row's state mark on its lane, an optional fold control, the
+/// name, what the row produced, and for a step its timeline bar and duration.
+///
+/// # The two marks of place
+///
+/// The row the canvas holds is the step row's *focused* row, its selection
+/// wash; [`SpineRow::selected`] is its *cursor*, where the keys act. They are
+/// two facts drawn by two marks, so a reader who has picked a row while the
+/// canvas shows another is told both, and a row that is both carries both.
+///
+/// # What a row's mark says
+///
+/// A step's mark is its [`SpineState`]. A table, a family tile and the model
+/// step have no run state of their own, so theirs reads their existence
+/// marker: a thing that is there is ok, and one that is not, or is in no file
+/// yet, is not run. A step made from typed SQL says `not recorded` where a step
+/// that ran says what it made, since its mark alone reads as any step not run.
+///
+/// # What the row is told
+///
+/// - A row that is not a control is the step row's inert row: a readout with
+///   no click, hover or keyboard focus, its cursor and wash kept.
+/// - A step removed and not yet saved is the step row's struck row, its name
+///   in the secondary ink with a rule through it, both inside the row so they
+///   fade with a muted row.
+/// - A family's row where its fold is not answered (`folds` false: another
+///   document's spine, the model rail) shows a folded family's member count
+///   alone, with no control, and an unfolded family's first member neither.
+///
+/// # What Brightfield adds over the component
+///
+/// - A row the spine mutes while it picks a table is drawn disabled, so the
+///   tables are what the eye lands on.
+/// - A step short of the open standard has a warning flag after its name.
+/// - The join curves stay Brightfield's, in `gutter` of room left of the row.
+///
+/// `timed` says whether any step of the spine has a timing: a spine with none
+/// draws no timeline column on any row, and table or file rows never reserve
+/// an empty timeline column since they carry no bar or duration, so their
+/// names keep the row's width after a run.
 fn spine_row(
     ui: &mut egui::Ui,
     row: &SpineRow,
@@ -1899,7 +1939,7 @@ fn spine_row(
         .cursor(row.selected)
         .inert(!senses_click)
         .struck(row.struck)
-        .timeline_column(timed);
+        .timeline_column(timed && entry == StepEntry::Step);
         if let Some(output) = output {
             config = config.output(output);
         }

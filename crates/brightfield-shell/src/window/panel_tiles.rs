@@ -3,15 +3,77 @@
 //! Protocol and its panels again after a reload or a run.
 
 use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
+use brightfield_workbench::activity::Activity;
+use brightfield_workbench::arrangement;
+use brightfield_workbench::channel::BAND_HEIGHT;
+use brightfield_workbench::chrome;
 use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
+use crate::app::MIN_CHART_EXTENT;
 use crate::panel_tiles::PanelTiles;
-use crate::pipeline::Composed;
+use crate::pipeline::{Composed, LiveDashboard};
 use crate::protocol::ProtocolInputs;
 use crate::protocol_panels::{OpenProblem, ProtocolPanels};
 
 use super::{boot_tile_body, MeridianApp};
+
+/// Result handed back by the panel tile loader worker thread.
+type LoadedPanelTile = Result<(LiveDashboard, Composed), String>;
+
+/// A panel tile currently loading its live dashboard on a worker thread.
+struct PendingPanelTile {
+    dir: PathBuf,
+    index: usize,
+    file: PathBuf,
+    tables: Vec<String>,
+    answer: mpsc::Receiver<LoadedPanelTile>,
+}
+
+/// Manages off-UI-thread panel tile opens so switching into a tile never blocks
+/// the window thread on DuckDB queries, and joins any spawned workers on drop.
+#[derive(Default)]
+pub(super) struct PanelTileOpener {
+    pending: Option<PendingPanelTile>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for PanelTileOpener {
+    fn drop(&mut self) {
+        self.pending = None;
+        crate::data_grid::join_preview_workers(self.workers.drain(..));
+    }
+}
+
+impl PanelTileOpener {
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn cancel(&mut self) -> bool {
+        self.pending.take().is_some()
+    }
+
+    fn start(&mut self, pending: PendingPanelTile, worker: std::thread::JoinHandle<()>) {
+        self.workers.retain(|w| !w.is_finished());
+        self.workers.push(worker);
+        self.pending = Some(pending);
+    }
+
+    fn poll(&mut self) -> Option<(PendingPanelTile, LoadedPanelTile)> {
+        let result = match self.pending.as_ref()?.answer.try_recv() {
+            Ok(loaded) => loaded,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("Loading the chart stopped before it finished.".to_string())
+            }
+        };
+        let pending = self.pending.take()?;
+        Some((pending, result))
+    }
+}
 
 /// Outcome of attempting to open a panel tile beside its grid.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +137,9 @@ impl MeridianApp {
         let file = self.open_tile_path()?;
         let saved = self.charts.doc.save_chart_at(&file, self.history.as_ref());
         let said = self.say_chart_saved(saved).map(|()| {
+            if let Some(tiles) = self.tiles.as_mut() {
+                tiles.mark_stale();
+            }
             let name = file.file_name().map_or_else(
                 || file.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
@@ -118,6 +183,7 @@ impl MeridianApp {
     /// history; raises a warning banner and returns `false` only if Versions
     /// cannot record them.
     pub(super) fn deselect_panel_tile_cleanly(&mut self) -> bool {
+        self.drop_panel_tile_open();
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return true;
         }
@@ -172,7 +238,7 @@ impl MeridianApp {
             self.graph_reached_from = None;
             self.canvas_holds = super::CanvasHolds::Chart;
             if let Some(index) = self.panel_before_grid.take() {
-                if self.open_panel_with_grid(index) {
+                if self.open_panel_with_grid_with(index, ctx) {
                     if let Some(ctx) = ctx {
                         ctx.request_repaint();
                     }
@@ -186,14 +252,26 @@ impl MeridianApp {
             return true;
         }
         // When no standalone table source is held (`source()` is `None`), a
-        // remembered panel opens directly so `open_panel_with_grid_outcome`
+        // remembered panel opens directly so `open_panel_with_grid_outcome_with`
         // validates the tile and preserves any unsaved work once before
         // mutating `panel_before_grid` or `canvas_holds`. If the remembered
         // tile can no longer open, clear `panel_before_grid` and fall back to
         // the panel gallery; stay put only when Versions refuses.
         if let Some(index) = self.panel_before_grid {
-            match self.open_panel_with_grid_outcome(index) {
+            match self.open_panel_with_grid_outcome_with(index, self.opens_on_a_worker, ctx) {
                 PanelOpenOutcome::Opened => {
+                    // When the tile open runs on a worker, switch the canvas
+                    // off the Grid/Graph/Report immediately and clear
+                    // `panel_before_grid` so a worker failure falls back cleanly
+                    // to the gallery rather than stranding the user on the old
+                    // view with a stale remembered index.
+                    if self.panel_tile_opening() {
+                        self.notifications
+                            .dismiss(NotificationId::new("panel-unsaved"));
+                        self.panel_before_grid = None;
+                        self.graph_reached_from = None;
+                        self.canvas_holds = super::CanvasHolds::Chart;
+                    }
                     if let Some(ctx) = ctx {
                         ctx.request_repaint();
                     }
@@ -300,11 +378,67 @@ impl MeridianApp {
         self.tiles.as_ref().is_some_and(PanelTiles::reloading)
     }
 
+    /// Whether a panel tile is currently loading its live dashboard on a worker
+    /// thread.
+    #[must_use]
+    pub fn panel_tile_opening(&self) -> bool {
+        self.panel_tile_opener.is_pending()
+    }
+
+    /// Drop any in-flight panel tile worker open and clear its activity token
+    /// when no other chart query holds it.
+    pub(super) fn drop_panel_tile_open(&mut self) {
+        if self.panel_tile_opener.cancel()
+            && !self.charts.doc.shelf_page_loading()
+            && !self.four_square_pending()
+        {
+            self.charts.doc.activity.end(Activity::EngineQuery);
+        }
+    }
+
+    /// The chart pane room an open full-width panel tile will occupy, derived
+    /// from the last laid-out canvas region so the worker composes once at the
+    /// target size rather than reflowing on the landing frame.
+    fn panel_tile_target_viewport(
+        &self,
+        composed: &Composed,
+    ) -> Option<brightfield_spec::layout::Rect> {
+        let canvas = self.region_rect(arrangement::CANVAS)?;
+        let inset = chrome::pane_content_inset();
+        let shelf = if self.charts.shelf.enabled {
+            BAND_HEIGHT
+        } else {
+            0.0
+        };
+        let toolbar = super::chart_toolbar_band(composed);
+        let width = (canvas.width() - 2.0 * inset).floor().max(MIN_CHART_EXTENT);
+        let height = (canvas.height()
+            - crate::panel_tiles::back_band_height()
+            - chrome::header_band_height()
+            - 2.0 * inset
+            - shelf
+            - toolbar)
+            .floor()
+            .max(MIN_CHART_EXTENT);
+        Some(brightfield_spec::layout::Rect::new(
+            0.0,
+            0.0,
+            f64::from(width),
+            f64::from(height),
+        ))
+    }
+
     /// **Open the tile at `index` full-width as the chart document**:
     /// its panel as a live dashboard over the snapshot the tiles were drawn
     /// from, so it answers a brush, a click and an axis edit as any chart
     /// does, and Save writes the panel's own file. A tile that holds problems
     /// has no chart to open.
+    ///
+    /// When [`Self::opening_protocols_on_a_worker`] is enabled, DuckDB loading
+    /// and composition run on a worker thread and land at the head of a later
+    /// frame (`poll_panel_tile_open`) so the window thread stays unblocked on a
+    /// tile switch
+    /// (`opening_a_panel_tile_on_a_worker_loads_async_and_unchanged_return_skips_reload`).
     ///
     /// The canvas draws the panel full-width by default (`split_open = false`),
     /// and Split (`⌘\`) toggles the live Data pane beside it. That grid lists
@@ -315,60 +449,150 @@ impl MeridianApp {
     /// Callable whether or not a tile is open, and after the tiles reload: it
     /// reads only the tiles the window holds now.
     ///
-    /// Answers whether the tile opened. A panel that will not load live says
-    /// why in a banner, and the tiles stay.
+    /// Answers whether the tile opened (or began opening on a worker). A panel
+    /// that will not load live says why in a banner, and the tiles stay.
     pub fn open_panel_with_grid(&mut self, index: usize) -> bool {
-        self.open_panel_with_grid_outcome(index) == PanelOpenOutcome::Opened
+        self.open_panel_with_grid_with(index, None)
     }
 
-    fn open_panel_with_grid_outcome(&mut self, index: usize) -> PanelOpenOutcome {
-        let opened = {
+    /// [`Self::open_panel_with_grid`], waking `ctx` as soon as the worker
+    /// finishes when worker mode is active.
+    pub(super) fn open_panel_with_grid_with(
+        &mut self,
+        index: usize,
+        ctx: Option<&egui::Context>,
+    ) -> bool {
+        self.open_panel_with_grid_outcome_with(index, self.opens_on_a_worker, ctx)
+            == PanelOpenOutcome::Opened
+    }
+
+    /// Synchronous panel tile open for boot, adoption, and shipped-start
+    /// landing paths that inspect or configure the opened tile immediately.
+    pub(super) fn open_panel_with_grid_sync(&mut self, index: usize) -> bool {
+        self.open_panel_with_grid_outcome_with(index, false, None) == PanelOpenOutcome::Opened
+    }
+
+    fn open_panel_with_grid_outcome_with(
+        &mut self,
+        index: usize,
+        on_worker: bool,
+        ctx: Option<&egui::Context>,
+    ) -> PanelOpenOutcome {
+        let prepared = {
             let Some(panels) = self.tiles.as_ref().and_then(PanelTiles::panels) else {
                 return PanelOpenOutcome::Failed;
             };
             let Some(tile) = panels.tiles.get(index).filter(|t| t.outcome.is_ok()) else {
                 return PanelOpenOutcome::Failed;
             };
+            let dir = panels.dir.clone();
             let file = panels.dir.join(&tile.file);
             let file = std::path::absolute(&file).unwrap_or(file);
             let tables = crate::protocol_panels::protocol_tables(&tile.source);
+            let viewport = tile
+                .outcome
+                .as_ref()
+                .ok()
+                .and_then(|composed| self.panel_tile_target_viewport(composed));
             panels
-                .live_tile(index)
-                .map(|(live, composed)| (file, tables, live, composed))
+                .prepare_live_tile(index)
+                .map(|job| (dir, file, tables, viewport, job))
         };
         let banner = NotificationId::new("open-panel");
-        match opened {
-            Ok((file, tables, live, composed)) => {
-                if !self.keep_unsaved_for_panel_transition("opening a chart") {
-                    return PanelOpenOutcome::RefusedUnsaved;
+        let (dir, file, tables, viewport, job) = match prepared {
+            Ok(parts) => parts,
+            Err(e) => {
+                eprintln!("could not open the panel: {e}");
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Error, "Could not open this chart")
+                        .body(crate::app::banner_error(&e)),
+                );
+                return PanelOpenOutcome::Failed;
+            }
+        };
+        let mode = self.mode;
+        if on_worker {
+            if self.has_evictable_chart_or_editor_work()
+                && self.history.is_none()
+                && !self.keep_unsaved_for_panel_transition("opening a chart")
+            {
+                return PanelOpenOutcome::RefusedUnsaved;
+            }
+            if let Some(tiles) = self.tiles.as_mut() {
+                tiles.cancel_reload();
+            }
+            let (send, answer) = mpsc::channel();
+            let worker_send = send.clone();
+            let wake = ctx.cloned().map(Arc::new);
+            let spawned = std::thread::Builder::new()
+                .name("panel-tile-open".to_string())
+                .spawn(move || {
+                    struct Wake(Option<Arc<egui::Context>>);
+                    impl Drop for Wake {
+                        fn drop(&mut self) {
+                            if let Some(ctx) = self.0.as_ref() {
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                    let _wake = Wake(wake);
+                    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job.load(viewport, mode)
+                    }))
+                    .unwrap_or_else(|_| Err("Could not load chart data".to_string()));
+                    let _ = worker_send.send(loaded);
+                });
+            drop(send);
+            match spawned {
+                Ok(worker) => {
+                    self.charts.doc.activity.begin(Activity::EngineQuery);
+                    self.panel_tile_opener.start(
+                        PendingPanelTile {
+                            dir,
+                            index,
+                            file,
+                            tables,
+                            answer,
+                        },
+                        worker,
+                    );
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                    return PanelOpenOutcome::Opened;
                 }
-                self.notifications.dismiss(banner);
-                if self.protocol.doc.model.source().is_some() {
-                    self.run_table_copy = None;
-                    self.moved = None;
-                    self.table_sessions.drop_all();
-                    self.refresh_agent_protocol();
+                Err(e) => {
+                    eprintln!("warning: opening panel tile on the window's thread: {e}");
+                    // Fall through to synchronous load via a fresh prepare.
+                    let Some(panels) = self.tiles.as_ref().and_then(PanelTiles::panels) else {
+                        return PanelOpenOutcome::Failed;
+                    };
+                    let Ok(fallback_job) = panels.prepare_live_tile(index) else {
+                        return PanelOpenOutcome::Failed;
+                    };
+                    return match fallback_job.load(viewport, mode) {
+                        Ok((live, composed)) => {
+                            self.finish_open_panel_tile(index, file, tables, live, composed)
+                        }
+                        Err(err) => {
+                            eprintln!("could not open the panel: {err}");
+                            self.notifications.raise(
+                                Notification::new(
+                                    banner,
+                                    Severity::Error,
+                                    "Could not open this chart",
+                                )
+                                .body(crate::app::banner_error(&err)),
+                            );
+                            PanelOpenOutcome::Failed
+                        }
+                    };
                 }
-                self.panel_before_grid = None;
-                self.graph_reached_from = None;
-                self.canvas_holds = super::CanvasHolds::Chart;
-                self.open_chart(composed);
-                self.charts.doc.attach_live(live);
-                self.charts.doc.spec_path = Some(file);
-                self.charts.doc.protocol_tables = tables;
-                self.charts.doc.wire_watch();
-                // The hero-and-grid pane group, as `adopt_boot` sets it for a
-                // data file's dashboard. A panel is one picture with no column
-                // of tiles beside it, so the column holds none.
-                self.charts.doc.set_stacked_tiles(Some(0));
-                if let Some(tiles) = self.tiles.as_mut() {
-                    tiles.select(Some(index));
-                }
-                // Opening a tile directly cancels any pending shipped-start
-                // landing so returning to all panels does not re-open panel 0.
-                self.landing_reload = None;
-                self.documents_changed_within();
-                PanelOpenOutcome::Opened
+            }
+        }
+        match job.load(viewport, mode) {
+            Ok((live, composed)) => {
+                self.finish_open_panel_tile(index, file, tables, live, composed)
             }
             Err(e) => {
                 eprintln!("could not open the panel: {e}");
@@ -381,16 +605,110 @@ impl MeridianApp {
         }
     }
 
+    /// Install a loaded live panel tile onto the canvas, preserving any
+    /// uncommitted edits in Versions history first.
+    fn finish_open_panel_tile(
+        &mut self,
+        index: usize,
+        file: PathBuf,
+        tables: Vec<String>,
+        live: LiveDashboard,
+        composed: Composed,
+    ) -> PanelOpenOutcome {
+        let banner = NotificationId::new("open-panel");
+        if !self.keep_unsaved_for_panel_transition("opening a chart") {
+            return PanelOpenOutcome::RefusedUnsaved;
+        }
+        self.notifications.dismiss(banner);
+        if self.protocol.doc.model.source().is_some() {
+            self.run_table_copy = None;
+            self.moved = None;
+            self.table_sessions.drop_all();
+            self.refresh_agent_protocol();
+        }
+        self.panel_before_grid = None;
+        self.graph_reached_from = None;
+        self.canvas_holds = super::CanvasHolds::Chart;
+        self.open_chart(composed);
+        self.charts.doc.attach_live(live);
+        self.charts.doc.spec_path = Some(file);
+        self.charts.doc.protocol_tables = tables;
+        self.charts.doc.wire_watch();
+        // The hero-and-grid pane group, as `adopt_boot` sets it for a
+        // data file's dashboard. A panel is one picture with no column
+        // of tiles beside it, so the column holds none.
+        self.charts.doc.set_stacked_tiles(Some(0));
+        if let Some(tiles) = self.tiles.as_mut() {
+            tiles.select(Some(index));
+        }
+        // Opening a tile directly cancels any pending shipped-start
+        // landing so returning to all panels does not re-open panel 0.
+        self.landing_reload = None;
+        self.documents_changed_within();
+        PanelOpenOutcome::Opened
+    }
+
+    /// Poll an in-flight off-UI-thread panel tile open and install the loaded
+    /// dashboard as soon as its worker finishes. Drops the pending open if the
+    /// canvas has moved off [`super::CanvasHolds::Chart`] (for example to the
+    /// workflow Graph) so a late worker result does not pull the canvas back.
+    pub(super) fn poll_panel_tile_open(&mut self, ctx: &egui::Context) {
+        if self.panel_tile_opener.is_pending()
+            && !matches!(self.canvas_holds, super::CanvasHolds::Chart)
+        {
+            self.drop_panel_tile_open();
+            return;
+        }
+        if let Some((pending, loaded)) = self.panel_tile_opener.poll() {
+            if !self.charts.doc.shelf_page_loading() && !self.four_square_pending() {
+                self.charts.doc.activity.end(Activity::EngineQuery);
+            }
+            if self.tiles.as_ref().is_none_or(|t| t.dir() != pending.dir) {
+                return;
+            }
+            match loaded {
+                Ok((live, composed)) => {
+                    let _ = self.finish_open_panel_tile(
+                        pending.index,
+                        pending.file,
+                        pending.tables,
+                        live,
+                        composed,
+                    );
+                }
+                Err(e) => {
+                    eprintln!("could not open the panel: {e}");
+                    self.notifications.raise(
+                        Notification::new(
+                            NotificationId::new("open-panel"),
+                            Severity::Error,
+                            "Could not open this chart",
+                        )
+                        .body(crate::app::banner_error(&e)),
+                    );
+                }
+            }
+            ctx.request_repaint();
+            return;
+        }
+        if self.panel_tile_opener.is_pending() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
     /// **Go back from a tile open as the chart to every tile**, starting a
-    /// background reload from the Protocol's newest run so a panel saved
-    /// meanwhile shows as saved without freezing the window. Uncommitted edits
-    /// on the open panel are preserved in Versions history; going back is
-    /// refused with a warning banner only if Versions cannot record them.
+    /// background reload from the Protocol's newest run when the folder, a
+    /// saved panel file, or the theme mode has moved since the gallery was
+    /// composed, and returning immediately when the gallery is already fresh.
+    /// Uncommitted edits on the open panel are preserved in Versions history;
+    /// going back is refused with a warning banner only if Versions cannot
+    /// record them.
     pub fn back_to_panel_tiles(&mut self) -> bool {
         self.back_to_panel_tiles_with(None)
     }
 
     pub(super) fn back_to_panel_tiles_with(&mut self, ctx: Option<&egui::Context>) -> bool {
+        self.drop_panel_tile_open();
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return false;
         }
@@ -400,19 +718,21 @@ impl MeridianApp {
         self.panel_before_grid = None;
         self.graph_reached_from = None;
         self.canvas_holds = super::CanvasHolds::Chart;
-        // The open panel's session reads the snapshot; it goes before the
-        // snapshot is made again.
+        // The open panel's session reads the snapshot; it goes before any
+        // snapshot reload begins.
         self.open_chart(Composed::empty());
         self.landing_reload = None;
         let mode = self.mode;
         if let Some(tiles) = self.tiles.as_mut() {
             tiles.select(None);
-            let wake = ctx.cloned();
-            tiles.begin_reload(mode, move || {
-                if let Some(ctx) = wake.as_ref() {
-                    ctx.request_repaint();
-                }
-            });
+            if tiles.needs_reload(mode) {
+                let wake = ctx.cloned();
+                tiles.begin_reload(mode, move || {
+                    if let Some(ctx) = wake.as_ref() {
+                        ctx.request_repaint();
+                    }
+                });
+            }
         }
         self.documents_changed_within();
         true
@@ -427,7 +747,10 @@ impl MeridianApp {
     /// the run is writing, and a lock it holds between two of the run's steps
     /// fails the next one. `poll_run` starts the reload when the run lands.
     pub(super) fn poll_panel_tiles(&mut self, ctx: &egui::Context) {
-        if self.run_in_progress() || !matches!(self.canvas_holds, super::CanvasHolds::Chart) {
+        if self.run_in_progress()
+            || self.panel_tile_opening()
+            || !matches!(self.canvas_holds, super::CanvasHolds::Chart)
+        {
             return;
         }
         // While a tile is open nothing is checked, so nothing is scheduled.

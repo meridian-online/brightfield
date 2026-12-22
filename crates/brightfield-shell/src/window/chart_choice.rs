@@ -18,6 +18,7 @@ use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
 use brightfield_protocol::graph::AssetKind;
 use meridian_egui::{ModalChrome, ModalLayer};
 
+use crate::design::Mode;
 use crate::node_activity::{FocusedNode, NodeActivity};
 
 use super::{chrome, AssetId, CanvasHolds, Leaving, MeridianApp, Severity, Toast};
@@ -54,18 +55,29 @@ pub(super) struct ComposedChartFile {
     pub(super) drawn_over: crate::dashboard_file::DrawnOver,
 }
 
+/// Held table context handed to [`compose_chart_file`] so its parameter list
+/// stays short and named.
+pub(super) struct HeldTableContext<'a> {
+    pub(super) label: &'a str,
+    pub(super) rows: &'a std::path::Path,
+    pub(super) profiles: &'a [brightfield_engine::ColumnProfile],
+    pub(super) known_tables: &'a [String],
+}
+
 /// Read, resolve, bind, and compose a saved chart or dashboard YAML at `file`
-/// over the held table (`held_label`, `rows`, `profiles`) and any other known
-/// Protocol tables (`other_rows`).
+/// over the held table (`held`) and any other known Protocol tables
+/// (`fetch_others`), inked directly in `mode`.
 pub(super) fn compose_chart_file(
     dir: &std::path::Path,
     file: std::path::PathBuf,
-    held_label: &str,
-    rows: &std::path::Path,
-    profiles: &[brightfield_engine::ColumnProfile],
-    known_tables: &[String],
+    held: &HeldTableContext<'_>,
+    mode: Mode,
     fetch_others: impl FnOnce(&[String]) -> Result<Vec<(String, std::path::PathBuf)>, String>,
 ) -> Result<ComposedChartFile, String> {
+    let held_label = held.label;
+    let rows = held.rows;
+    let profiles = held.profiles;
+    let known_tables = held.known_tables;
     let text = std::fs::read_to_string(&file)
         .map_err(|e| format!("{} could not be read: {e}", file.display()))?;
     let charts_dir = dir.join(CHARTS_DIR);
@@ -174,6 +186,7 @@ pub(super) fn compose_chart_file(
             })
             .collect(),
     );
+    let _ = live.set_mode(mode);
     let composed = live.present()?;
     Ok(ComposedChartFile {
         composed,
@@ -606,10 +619,13 @@ impl MeridianApp {
         let built = compose_chart_file(
             &dir,
             file,
-            &held,
-            &rows,
-            &profiles,
-            &known_tables,
+            &HeldTableContext {
+                label: &held,
+                rows: &rows,
+                profiles: &profiles,
+                known_tables: &known_tables,
+            },
+            self.mode,
             |others| self.rows_of_other_tables(&dir, others),
         )?;
         self.park_moved_session();
@@ -786,7 +802,9 @@ fn which_chart_body(
 
 #[cfg(test)]
 mod tests {
-    use super::compose_chart_file;
+    use crate::design::Mode;
+
+    use super::{compose_chart_file, HeldTableContext};
 
     #[test]
     fn compose_chart_file_binds_bundled_backdrop_only_for_backdrop_layers_in_bundled_protocol() {
@@ -820,10 +838,20 @@ mod tests {
         // is not yet in `known_tables` (before the first Run). The backdrop
         // binds the offline bundled copy and composes with MarkKind::Geo.
         let known = vec!["airports".to_string()];
+        let held = HeldTableContext {
+            label: "airports",
+            rows: &csv,
+            profiles: &[],
+            known_tables: &known,
+        };
         let composed =
-            compose_chart_file(dir.path(), map_chart, "airports", &csv, &[], &known, |_| {
-                Ok(Vec::new())
-            })
+            compose_chart_file(
+                dir.path(),
+                map_chart,
+                &held,
+                Mode::Light,
+                |_| Ok(Vec::new()),
+            )
             .expect("backdrop map composes before first Run");
         assert!(
             composed.composed.plots[0]
@@ -842,15 +870,9 @@ mod tests {
             "plot:\n  - mark: geo\n    data: { from: countries }\n    fill: name\nprojectionType: equirectangular\nwidth: 480\nheight: 300\n",
         )
         .expect("data geo chart");
-        let err = compose_chart_file(
-            dir.path(),
-            data_geo_chart,
-            "airports",
-            &csv,
-            &[],
-            &known,
-            |_| Ok(Vec::new()),
-        );
+        let err = compose_chart_file(dir.path(), data_geo_chart, &held, Mode::Light, |_| {
+            Ok(Vec::new())
+        });
         assert!(
             err.is_err(),
             "non-backdrop geo reading missing countries must not bind bundled fallback"

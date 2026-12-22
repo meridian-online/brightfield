@@ -213,6 +213,62 @@ fn synchronous_axis_row_edit_records_main_thread_stall() {
 }
 
 #[test]
+fn worker_axis_row_edit_separates_main_thread_stall_from_worker_settle() {
+    let dir = TempDir::new("worker-axis-row");
+    let spec_path = write_multi_plot_fixture(&dir, 80_000);
+    let boot = Boot::open(
+        spec_path.to_str().expect("utf8 path"),
+        Flow::default(),
+        None,
+    )
+    .expect("boot opens");
+
+    let applied = Arc::new(AtomicBool::new(false));
+    let applied_trigger = Arc::clone(&applied);
+
+    let stats = brightfield_shell::capture::bench_frames_until_settled_prepared(
+        boot,
+        Mode::Light,
+        1.0,
+        500,
+        |app| {
+            app.set_loading_shelf_pages_on_a_worker(true);
+            app.chart_doc_mut().set_shelf_pages_on_a_worker(true);
+        },
+        move |app| {
+            let ok = app.chart_doc_mut().set_axis_row(
+                0,
+                &RowEdit {
+                    channel: ShelfChannel::X,
+                    row: TITLE_ROW,
+                    value: SettingValue::Text("Updated worker axis title".to_string()),
+                },
+            );
+            applied_trigger.store(ok, Ordering::SeqCst);
+        },
+        |app| !app.chart_doc().shelf_page_loading() && app.chart_doc().has_unsaved_edit(),
+    )
+    .expect("worker axis row edit settles");
+
+    assert!(
+        applied.load(Ordering::SeqCst),
+        "set_axis_row must accept the title edit in worker mode"
+    );
+    assert!(
+        stats.frames_elapsed >= 2,
+        "worker-backed axis edit should span at least 2 frames (got {})",
+        stats.frames_elapsed
+    );
+    assert_eq!(stats.frame_durations.len(), stats.frames_elapsed);
+    assert!(
+        stats.main_thread_stall_ms < stats.settle_ms,
+        "worker-backed axis edit must separate main_thread_stall_ms ({:.3}) < settle_ms ({:.3})",
+        stats.main_thread_stall_ms,
+        stats.settle_ms
+    );
+}
+
+#[test]
 fn bench_focus_tile_switches_between_single_tile_and_all_tiles() {
     let dir = TempDir::new("focus-tile");
     let spec_path = write_multi_plot_fixture(&dir, 2_000);

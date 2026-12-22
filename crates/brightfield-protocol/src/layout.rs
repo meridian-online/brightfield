@@ -203,6 +203,11 @@ impl Default for LayoutConfig {
 /// raster disagrees with.
 const PX_PER_CHAR: f64 = 7.0;
 
+/// Room reserved inside a step-produced legacy node card for its leading step
+/// state mark, matching `asset_scene::draw_node`'s `mark_pad`
+/// (`STEP_MARK_CELL - 4.0`).
+const STEP_MARK_PAD: f64 = meridian_design::control::STEP_MARK_CELL as f64 - 4.0;
+
 /// Height of an anchor node's collapsed plumbing drawer footer strip.
 pub const DRAWER_STRIP_HEIGHT: f64 = 22.0;
 
@@ -445,7 +450,9 @@ fn node_width(node: &AssetNode, chips: &[String]) -> f64 {
         return base.max(view_chip_row_width(chips)).round();
     }
     let chars = node.label.chars().count().min(28) as f64;
-    let base = (24.0 + chars * PX_PER_CHAR).clamp(64.0, 224.0);
+    let has_mark = node.kind != AssetKind::Source && node.step.is_some();
+    let mark_pad = if has_mark { STEP_MARK_PAD } else { 0.0 };
+    let base = (24.0 + chars * PX_PER_CHAR).clamp(64.0, 224.0) + mark_pad;
     let base = match node.kind {
         AssetKind::Family => {
             let count_w = node
@@ -1610,6 +1617,53 @@ steps:
                 && warning.x + warning.width <= front_right
                 && warning.y + warning.height <= front_bottom,
             "Family warning pill {warning:?} must stay inside front face ({rect:?})"
+        );
+    }
+
+    #[test]
+    fn step_produced_nodes_reserve_room_for_step_mark_without_truncating_labels() {
+        let mk_node = |kind: AssetKind, label: &str, has_mark: bool| AssetNode {
+            id: format!("asset.demo.{label}"),
+            kind,
+            label: label.to_string(),
+            step: has_mark.then(|| format!("build_{label}")),
+            family_count: (kind == AssetKind::Family).then_some(4),
+            issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
+        };
+        for label in [
+            "model",
+            "orders",
+            "airports",
+            "raw_models",
+            "california_housing_sample",
+        ] {
+            let unmarked = node_width(&mk_node(AssetKind::Table, label, false), &[]);
+            let marked = node_width(&mk_node(AssetKind::Table, label, true), &[]);
+            assert_eq!(
+                marked,
+                unmarked + STEP_MARK_PAD,
+                "{label}: marked card must add STEP_MARK_PAD"
+            );
+            let budget = ((marked - STEP_MARK_PAD - 12.0) / PX_PER_CHAR).max(1.0) as usize;
+            assert!(
+                label.chars().count() <= budget,
+                "{label} ({} chars) truncated in marked width {marked} (budget {budget})",
+                label.chars().count()
+            );
+        }
+        let family_label = "fetch_ncen \u{b7} extract_ncen";
+        let family_w = node_width(&mk_node(AssetKind::Family, family_label, true), &[]);
+        let family_budget =
+            ((family_w - 24.0 - STEP_MARK_PAD - 12.0) / PX_PER_CHAR).max(1.0) as usize;
+        assert!(
+            family_label.chars().count() <= family_budget,
+            "{family_label} truncated in family card width {family_w} (budget {family_budget})"
         );
     }
 }

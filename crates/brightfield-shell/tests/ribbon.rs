@@ -983,3 +983,274 @@ fn step_contextual_ribbon_omits_steps_sheet_and_offers_remove_step() {
         "remove-step must be available for a removable picked step on CanvasHolds::Step"
     );
 }
+
+/// Every command drawn on the ribbon's row carries its full label text inside
+/// its rect and zero buttons collapsed to icon-only.
+fn assert_all_visible_ribbon_commands_labelled(win: &Window, context: &str) {
+    assert_eq!(
+        win.app.ribbon_icon_only_count(),
+        0,
+        "{context}: ribbon collapsed {} command(s) to icon-only",
+        win.app.ribbon_icon_only_count()
+    );
+    let rects = win.app.ribbon_command_rects();
+    assert!(!rects.is_empty(), "{context}: ribbon drew no commands");
+    let reg = registry();
+    for (longname, rect) in rects {
+        let verb = reg
+            .iter()
+            .find(|v| v.longname == *longname)
+            .unwrap_or_else(|| panic!("{longname} is registered"));
+        let label = brightfield_shell::operation_ui::verb_label(verb);
+        let has_label = win
+            .drawn
+            .iter()
+            .any(|(text_rect, drawn)| rect.contains(text_rect.center()) && drawn == &label);
+        assert!(
+            has_label,
+            "{context}: command {longname:?} at {rect:?} did not draw its full label {label:?}"
+        );
+    }
+}
+
+#[test]
+fn shape_and_model_ribbons_keep_every_visible_command_labelled_at_1440x900() {
+    let mut win = scenes::data_file();
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    // Open the ribbon at 1440x900 and verify every stage tab keeps its visible
+    // commands fully labelled with zero icon-only collapse.
+    win.press("alt-r");
+    for stage in Stage::ALL {
+        win.click(tab(&win, RibbonPick::Stage(stage)).center());
+        win.settle();
+        assert_all_visible_ribbon_commands_labelled(&win, stage.label());
+        if let Some(more) = win.app.ribbon_overflow_rect() {
+            let row = win.app.region_rect(RIBBON_BAND).expect("the ribbon band");
+            assert!(
+                row.contains_rect(more),
+                "{}: More button at {more:?} left band {row:?}",
+                stage.label()
+            );
+            for (longname, rect) in win.app.ribbon_command_rects() {
+                let shared = rect.intersect(more);
+                assert!(
+                    shared.width() <= 0.0 || shared.height() <= 0.0,
+                    "{}: {longname} at {rect:?} overlaps More at {more:?}",
+                    stage.label()
+                );
+            }
+        }
+    }
+
+    // Shape overflows at 1440x900 into `More (N)`: opening it shows the
+    // overflowed commands with full labels, and Escape dismisses only the
+    // overflow popover while keeping the ribbon open.
+    win.click(tab(&win, RibbonPick::Stage(Stage::Shape)).center());
+    win.settle();
+    let more = win
+        .app
+        .ribbon_overflow_rect()
+        .expect("Shape tab must show More (N) overflow button at 1440x900");
+    assert!(!win.app.ribbon_overflow_open());
+    win.click(more.center());
+    win.settle();
+    assert!(
+        win.app.ribbon_overflow_open(),
+        "clicking More (N) did not open the overflow menu"
+    );
+    let menu_rect = win
+        .app
+        .ribbon_overflow_menu_rect()
+        .expect("overflow menu recorded its rect");
+    assert!(
+        menu_rect.top() >= more.bottom(),
+        "overflow menu {menu_rect:?} did not open below {more:?}"
+    );
+    // An overflowed Shape operation (`limit-rows`, which needs a selected
+    // column) renders with its full label inside the overflow popover; before
+    // a column is selected, hovering it shows its unavailable reason popover.
+    let limit_title = brightfield_shell::operation_ui::title("limit-rows");
+    let limit_rect = win
+        .drawn
+        .iter()
+        .find(|(r, text)| menu_rect.contains(r.center()) && text == &limit_title)
+        .map(|(r, _)| *r)
+        .unwrap_or_else(|| panic!("overflow menu did not list {limit_title:?}"));
+    let sentence = missing(&win, "limit-rows");
+    win.run(vec![vec![egui::Event::PointerMoved(limit_rect.center())]]);
+    win.settle();
+    assert!(
+        on_screen(&win, &sentence),
+        "hovering unavailable overflow item {limit_title:?} did not show {sentence:?}"
+    );
+    // Escape closes the overflow popover without collapsing the open ribbon.
+    win.key(egui::Key::Escape);
+    win.settle();
+    assert!(!win.app.ribbon_overflow_open());
+    assert!(!win.app.ribbon().collapsed);
+
+    // Focus a grid cell so `limit-rows` is available, reopen `More (N)`, and
+    // click `limit-rows` to verify it dispatches and closes the overflow menu.
+    scenes::hold_keys(&mut win, BindingContext::Grid, "limit-rows");
+    let more = win
+        .app
+        .ribbon_overflow_rect()
+        .expect("Shape tab still shows More (N)");
+    win.click(more.center());
+    win.settle();
+    assert!(win.app.ribbon_overflow_open());
+    let menu_rect = win
+        .app
+        .ribbon_overflow_menu_rect()
+        .expect("reopened overflow menu recorded its rect");
+    let limit_rect = win
+        .drawn
+        .iter()
+        .find(|(r, text)| menu_rect.contains(r.center()) && text == &limit_title)
+        .map(|(r, _)| *r)
+        .unwrap_or_else(|| panic!("reopened overflow menu did not list {limit_title:?}"));
+    win.applied.clear();
+    win.click(limit_rect.center());
+    win.settle();
+    assert!(
+        !win.app.ribbon_overflow_open(),
+        "clicking an available overflow item must close the overflow menu"
+    );
+    assert!(
+        win.applied.contains(&"limit-rows"),
+        "clicking {limit_title:?} in More did not apply limit-rows: {:?}",
+        win.applied
+    );
+    // Dismiss the opened Limit rows form before testing the collapsed dropdown.
+    win.key(egui::Key::Escape);
+    win.settle();
+
+    // Collapsed-ribbon dropdown also keeps every visible Shape command labelled
+    // and allows opening and dismissing its `More (N)` popover cleanly.
+    win.press("alt-r");
+    assert!(win.app.ribbon().collapsed);
+    win.click(tab(&win, RibbonPick::Stage(Stage::Shape)).center());
+    win.settle();
+    assert!(win.app.ribbon().dropdown);
+    assert_all_visible_ribbon_commands_labelled(&win, "Shape dropdown");
+    let more = win
+        .app
+        .ribbon_overflow_rect()
+        .expect("Shape dropdown must show More (N) at 1440x900");
+    pause(&mut win);
+    win.click(more.center());
+    win.settle();
+    assert!(win.app.ribbon_overflow_open());
+    assert!(win.app.ribbon().dropdown);
+    // First Escape closes the overflow menu; second Escape closes the dropdown.
+    win.key(egui::Key::Escape);
+    win.settle();
+    assert!(!win.app.ribbon_overflow_open());
+    assert!(win.app.ribbon().dropdown);
+    win.key(egui::Key::Escape);
+    win.settle();
+    assert!(!win.app.ribbon().dropdown);
+}
+
+#[test]
+fn focusing_a_grid_cell_keeps_ribbon_controls_labelled_with_keycaps_at_1440x900() {
+    let mut win = scenes::data_file();
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    win.press("alt-r");
+    win.press("cmd-alt-g");
+    win.click(tab(&win, RibbonPick::Stage(Stage::Shape)).center());
+    win.settle();
+    assert_all_visible_ribbon_commands_labelled(&win, "Shape before grid focus");
+
+    // Focus a grid cell so Grid-context single-letter shortcuts (`W`, `O`, `H`, `R`, ...)
+    // become live keycaps on the Shape ribbon.
+    scenes::hold_keys(&mut win, BindingContext::Grid, "filter-rows-at-cursor");
+    assert!(win.app.chart_doc().grid_cursor_on_cell());
+    assert_eq!(
+        win.app.dispatch_context(),
+        brightfield_keys::DispatchContext::GridFocused
+    );
+
+    // Zero commands may collapse into icon-only squares or single-letter
+    // shortcut pills: primary Shape commands stay fully labelled with keycaps.
+    assert_all_visible_ribbon_commands_labelled(&win, "Shape with grid cell focused");
+    let dispatch = win.app.dispatch_context();
+    let platform = brightfield_keys::KeyPlatform::host();
+    for verb in [
+        "filter-rows-at-cursor",
+        "sort-rows-at-cursor",
+        "hide-column",
+        "rename-column",
+    ] {
+        let expected_key = brightfield_shell::ribbon::keycap_of(verb, dispatch, platform)
+            .unwrap_or_else(|| panic!("{verb} must have a Grid-focused keycap"));
+        let rect = command(&win, verb)
+            .unwrap_or_else(|| panic!("{verb} must remain visible on Shape when grid is focused"));
+        assert!(
+            win.drawn
+                .iter()
+                .any(|(r, text)| rect.contains(r.center()) && text == &expected_key),
+            "{verb} at {rect:?} lost its keycap {expected_key:?} when grid was focused"
+        );
+    }
+
+    // The contextual Grid tab also keeps every command labelled when focused.
+    win.click(tab(&win, RibbonPick::Context).center());
+    win.settle();
+    assert_all_visible_ribbon_commands_labelled(&win, "Grid context tab with grid cell focused");
+}
+
+#[test]
+fn no_duplicate_encoding_or_column_list_controls_at_1440x900() {
+    use brightfield_workbench::arrangement::{INSPECTOR_RAIL, NAVIGATOR_RAIL};
+
+    let mut win = scenes::data_file();
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    // Open Split view (chart beside grid), expand spine to List, and switch
+    // the right rail to Inspector so all three regions are visible at 1440x900.
+    win.choose("split-canvas");
+    win.expand_spine();
+    let inspector_tab = win
+        .app
+        .named_controls()
+        .iter()
+        .find(|c| c.name == "Inspector")
+        .map(|c| c.rect.center())
+        .expect("right rail exposes the Inspector tab");
+    win.click(inspector_tab);
+    win.settle();
+
+    let nav = win.app.region_rect(NAVIGATOR_RAIL).expect("navigator rail");
+    let insp = win.app.region_rect(INSPECTOR_RAIL).expect("inspector rail");
+
+    // Chart encoding controls live on the shelf band, not in a duplicated
+    // ENCODING section of the right Inspector.
+    assert!(
+        win.app.shelf_band().is_some(),
+        "split view chart must draw its shelf band"
+    );
+    assert!(
+        !win.drawn
+            .iter()
+            .any(|(r, text)| insp.contains(r.center()) && text.eq_ignore_ascii_case("ENCODING")),
+        "right Inspector must not duplicate an ENCODING section"
+    );
+    assert!(
+        !win.drawn
+            .iter()
+            .any(|(r, text)| insp.contains(r.center()) && text.eq_ignore_ascii_case("FIELDS")),
+        "right Inspector must not duplicate a FIELDS section"
+    );
+    assert!(
+        !win.drawn
+            .iter()
+            .any(|(r, text)| nav.contains(r.center()) && text.eq_ignore_ascii_case("OUTLINE")),
+        "left navigator rail must not duplicate an OUTLINE column list"
+    );
+}

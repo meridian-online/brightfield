@@ -24,11 +24,12 @@
 //! 3. Tile focus and return: switching between all panels / all tiles and a single
 //!    focused tile and returning.
 //! 4. In-dashboard shelf and axis edits: worker-backed `bench_install_shelf_preview`
-//!    beside synchronous `ChartDoc::set_axis_row`, separating `main_thread_stall_ms`
+//!    beside worker-backed `ChartDoc::set_axis_row`, separating `main_thread_stall_ms`
 //!    from `settle_ms`.
 //! 5. Protocol run + dashboard open (for Protocol-backed dashboards): embedded `arc`
 //!    subprocess execution (`arc_run_ms`) reported separately from
-//!    `dashboard_open_ms`.
+//!    `dashboard_open_ms`, which times the app's full `Boot::open` path across
+//!    both `panels/` and `dashboards/` Protocols.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -54,7 +55,6 @@ use brightfield_spec::analysis::{
 };
 use brightfield_spec::ast::{MarkData, SpecValue};
 use brightfield_spec::edit::{self, ChartEdit};
-use brightfield_spec::layout::Rect;
 use brightfield_spec::{parse_spec, Format};
 use brightfield_sql::emit::{emit_sources, SourceKindTag};
 use brightfield_sql::ir::ScalarValue;
@@ -223,7 +223,7 @@ pub struct EditBenchResult {
     pub frames: Stats,
 }
 
-/// Operation 5: Protocol subprocess run (`arc`) and panel load timings.
+/// Operation 5: Protocol subprocess run (`arc`) and dashboard load timings.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProtocolRunResult {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -580,8 +580,8 @@ fn methodology() -> Vec<String> {
         "Dashboard open runs LiveDashboard::load_str + LiveDashboard::present end to end. Because LiveDashboard::present currently executes and composes every tile synchronously before returning one scene, first_tile_ms is reported honestly equal to all_tiles_ms alongside internal per-tile timings (tile_0_internal_ms, worst_tile_ms, worst_tile_id).".to_string(),
         "Bare DuckDB SQL floor executes the exact brightfield-sql-emitted SQL for every mark on raw duckdb::Connection instances (both serially on one connection and in parallel across one connection per tile synchronised on a start barrier), draining all Arrow batches.".to_string(),
         "Every dashboard workload renders through VelloRenderer::frame_ink before timing and fails loudly if the target reads back blank. Every crossfilter run asserts that sibling tile row count strictly decreases under the active selection and at least one mark re-queries.".to_string(),
-        "Shelf preview timing enables MeridianApp's background worker and measures bench_install_shelf_preview through bench_frames_until_settled so main_thread_stall_ms (longest frame) is separated from settle_ms (wall time until the preview lands). Synchronous ChartDoc::set_axis_row edits are timed through the same harness to surface main-thread blocking directly.".to_string(),
-        "Protocol-backed workloads copy the Protocol into an isolated temporary directory and invoke the embedded arc runner subprocess (BRIGHTFIELD_RUN_AS_ARC=1) when neither arcform.yaml nor models/*.sql references http_fetch or http(s):// URLs, reporting arc_run_ms separately from dashboard_open_ms. Staged Protocols carrying network references reuse their pre-built local database with zero network access.".to_string(),
+        "Shelf preview and axis-row edit timing both enable MeridianApp's background worker and run through bench_frames_until_settled_prepared so main_thread_stall_ms (longest frame) is separated from settle_ms (wall time until the edit lands).".to_string(),
+        "Protocol-backed workloads copy the Protocol into an isolated temporary directory and invoke the embedded arc runner subprocess (BRIGHTFIELD_RUN_AS_ARC=1) when neither arcform.yaml nor models/*.sql references http_fetch or http(s):// URLs, reporting arc_run_ms separately from dashboard_open_ms. dashboard_open_ms measures the app's full Boot::open path across both panels/ and dashboards/ Protocols (including protocol load, table snapshots, and initial dashboard composition). Staged Protocols carrying network references reuse their pre-built local database with zero network access.".to_string(),
     ]
 }
 
@@ -624,41 +624,180 @@ fn run_protocol_workload(
         (Some(round3(elapsed)), None)
     };
 
-    let open_started = Instant::now();
-    let panels = protocol_panels::load(&staged_dir, Rect::new(0.0, 0.0, 1440.0, 900.0))
-        .map_err(|e| format!("protocol_panels::load({name}): {}", e.message()))?;
-    let dashboard_open_ms = open_started.elapsed().as_secs_f64() * 1000.0;
-
-    let primary_idx = choose_primary_panel_index(&panels);
-    let tile = panels
-        .tiles
-        .get(primary_idx)
-        .ok_or_else(|| format!("protocol `{name}` has no panel files under panels/"))?;
-    let spec_text = protocol_panels::with_protocol_tables(&tile.source, panels.tables_dir())
-        .map_err(|e| format!("with_protocol_tables({name}): {e}"))?;
+    let opened = open_protocol_dashboard(name, &staged_dir)?;
 
     let spec_path = staged_dir.join("_bench_primary_panel.yaml");
-    std::fs::write(&spec_path, &spec_text)
+    std::fs::write(&spec_path, &opened.spec_text)
         .map_err(|e| format!("write {}: {e}", spec_path.display()))?;
 
-    let rows = count_primary_table_rows(&spec_text, Some(&staged_dir))?;
+    let rows = count_primary_table_rows(&opened.spec_text, Some(&staged_dir))?;
     let staged_manifest = staged_dir.join("arcform.yaml");
 
     measure_spec_workload(SpecWorkloadInput {
         name,
         tier,
         rows,
-        spec_text: &spec_text,
+        spec_text: &opened.spec_text,
         spec_path: &spec_path,
         base_dir: Some(&staged_dir),
-        protocol_manifest: Some(&staged_manifest),
+        protocol_manifest: opened.uses_panel_tiles.then_some(staged_manifest.as_path()),
         protocol_run: Some(ProtocolRunResult {
             arc_run_ms,
-            dashboard_open_ms: round3(dashboard_open_ms),
+            dashboard_open_ms: round3(opened.dashboard_open_ms),
             note,
         }),
         opts,
     })
+}
+
+/// Result of opening a staged Protocol through the app's [`Boot::open`] path.
+struct OpenedProtocolDashboard {
+    /// Holds [`Boot`] alive so temporary Parquet snapshots
+    /// (`ProtocolPanels::tables` or `Boot::run_table_copy`) remain on disk
+    /// while the workload's timings execute.
+    _boot: Boot,
+    /// Bound, chart-resolved YAML spec ready for `LiveDashboard::load_str`,
+    /// `measure_duckdb_floor`, `measure_crossfilter`, and full-window hooks.
+    spec_text: String,
+    /// Wall-clock open duration measured across [`Boot::open`].
+    dashboard_open_ms: f64,
+    /// Whether the Protocol opened through the `panels/` tile gallery
+    /// (`protocol_panels` tile switching) rather than directly onto a
+    /// `dashboards/` page (`plot_focus` switching).
+    uses_panel_tiles: bool,
+}
+
+/// Open a staged Protocol's dashboard through [`Boot::open_for_bench`],
+/// matching the app's own [`Boot::open`] dispatch across `panels/`
+/// (`protocol_panels::load`), one-step/generated saved dashboards
+/// (`load_saved_chart`), and agent-authored `dashboards/`
+/// (`open_agent_chart_or_graph_with`, preferring the richest brushable
+/// multi-plot dashboard when more than one exists)
+/// (`open_protocol_dashboard_loads_dashboards_folder_and_resolves_named_charts`,
+/// `open_protocol_dashboard_prefers_brushed_multi_plot_dashboard_over_single_plot`,
+/// `open_protocol_dashboard_loads_one_step_saved_dashboard`,
+/// `open_protocol_dashboard_preserves_panels_folder_route`,
+/// `open_protocol_dashboard_refuses_protocol_without_panels_or_dashboards`,
+/// `open_protocol_dashboard_reports_unopenable_dashboards_distinctly`).
+fn open_protocol_dashboard(
+    name: &str,
+    staged_dir: &Path,
+) -> Result<OpenedProtocolDashboard, String> {
+    let manifest_path = staged_dir.join("arcform.yaml");
+    let manifest_str = manifest_path
+        .to_str()
+        .ok_or_else(|| format!("manifest path is not UTF-8: {}", manifest_path.display()))?;
+
+    let open_started = Instant::now();
+    let opened =
+        Boot::open_for_bench(manifest_str).map_err(|e| format!("Boot::open({name}): {e}"))?;
+    let dashboard_open_ms = open_started.elapsed().as_secs_f64() * 1000.0;
+    let boot = opened.boot;
+
+    if let Some((_, problem)) = &boot.panels_problem {
+        return Err(format!(
+            "protocol_panels::load({name}): {}",
+            problem.message()
+        ));
+    }
+
+    if let Some(panels) = &boot.panels {
+        let primary_idx = choose_primary_panel_index(panels);
+        let tile = panels
+            .tiles
+            .get(primary_idx)
+            .ok_or_else(|| format!("protocol `{name}` has no panel files under panels/"))?;
+        if let Err(problems) = &tile.outcome {
+            let detail = problems
+                .iter()
+                .map(protocol_panels::PanelProblem::message)
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(format!(
+                "protocol `{name}` panel `{}` failed to draw: {detail}",
+                tile.file.display()
+            ));
+        }
+        let spec_text = protocol_panels::with_protocol_tables(&tile.source, panels.tables_dir())
+            .map_err(|e| format!("with_protocol_tables({name}): {e}"))?;
+        return Ok(OpenedProtocolDashboard {
+            _boot: boot,
+            spec_text,
+            dashboard_open_ms,
+            uses_panel_tiles: true,
+        });
+    }
+
+    if let (Some(chart_path), Some(_live)) = (boot.spec_path.as_deref(), boot.live.as_ref()) {
+        if let Some(drawn_over) = &boot.drawn_over {
+            let raw = std::fs::read_to_string(chart_path)
+                .map_err(|e| format!("read {}: {e}", chart_path.display()))?;
+            let resolved = drawn_over
+                .bind(&raw)
+                .map_err(|e| format!("dashboard_file::DrawnOver::bind({name}): {e}"))?;
+            if !resolved.missing.is_empty() {
+                return Err(format!(
+                    "protocol `{name}` dashboard `{}` references missing chart(s): {}",
+                    chart_path.display(),
+                    resolved.missing.join(", ")
+                ));
+            }
+            return Ok(OpenedProtocolDashboard {
+                _boot: boot,
+                spec_text: resolved.text,
+                dashboard_open_ms,
+                uses_panel_tiles: false,
+            });
+        }
+        if let Some(saved_spec_text) = opened.saved_spec_text {
+            return Ok(OpenedProtocolDashboard {
+                _boot: boot,
+                spec_text: saved_spec_text,
+                dashboard_open_ms,
+                uses_panel_tiles: false,
+            });
+        }
+    }
+
+    if brightfield_shell::protocol::offline_optin() {
+        return Err(format!(
+            "protocol `{name}` opened onto the graph because BRIGHTFIELD_PROTOCOL_OFFLINE is set; \
+             unset it to load dashboards/ through the app open path"
+        ));
+    }
+
+    let existing_files = list_yaml_files(staged_dir, "dashboards")
+        .into_iter()
+        .chain(list_yaml_files(staged_dir, "charts"))
+        .collect::<Vec<_>>();
+    if !existing_files.is_empty() {
+        return Err(format!(
+            "protocol `{name}` has dashboard/chart file(s) ({}) that could not open through \
+             Boot::open; ensure the Protocol has run and every table they read exists in its \
+             run database",
+            existing_files.join(", ")
+        ));
+    }
+
+    Err(format!(
+        "protocol `{name}` has no dashboard files under panels/ or dashboards/"
+    ))
+}
+
+fn list_yaml_files(dir: &Path, folder: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir.join(folder)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "yaml"))
+        .filter_map(|p| {
+            p.file_name()
+                .map(|n| format!("{folder}/{}", n.to_string_lossy()))
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 fn choose_primary_panel_index(panels: &protocol_panels::ProtocolPanels) -> usize {
@@ -908,7 +1047,7 @@ fn measure_spec_workload(input: SpecWorkloadInput<'_>) -> Result<DashboardWorklo
     } else {
         let ts = measure_tile_switch(spec_path, protocol_manifest, opts.frame_scale)?;
         let se = measure_worker_shelf_edit(spec_path, opts.frame_scale)?;
-        let ae = measure_sync_axis_edit(spec_path, opts.frame_scale)?;
+        let ae = measure_axis_edit(spec_path, opts.frame_scale)?;
         (Some(ts), Some(se), Some(ae))
     };
 
@@ -1332,20 +1471,26 @@ fn measure_tile_switch(
     if let Some(manifest) = protocol_manifest {
         let manifest_str = manifest.to_str().ok_or("manifest path is not UTF-8")?;
 
-        // Focus: All panels -> panel 0 live beside its grid.
+        // Focus: All panels -> panel 0 live beside its grid, on a worker thread
+        // as the live window runs.
         let boot_focus = Boot::open(manifest_str, Flow::default(), None)?;
         let focused = Arc::new(AtomicBool::new(false));
         let focused_trigger = Arc::clone(&focused);
-        let focus_stats = bench_frames_until_settled(
+        let focus_stats = bench_frames_until_settled_prepared(
             boot_focus,
             Mode::Light,
             scale,
             200,
+            |app| {
+                app.set_opening_protocols_on_a_worker(true);
+            },
             move |app| {
                 let ok = app.open_panel_with_grid(0);
                 focused_trigger.store(ok, Ordering::SeqCst);
             },
-            |app| app.panel_tiles().and_then(|t| t.selected()) == Some(0),
+            |app| {
+                !app.panel_tile_opening() && app.panel_tiles().and_then(|t| t.selected()) == Some(0)
+            },
         )?;
         if !focused.load(Ordering::SeqCst) {
             return Err(format!(
@@ -1354,7 +1499,7 @@ fn measure_tile_switch(
             ));
         }
 
-        // Return: focused panel 0 -> All panels (waits for PanelTiles reload to finish).
+        // Return: focused panel 0 -> All panels (waits for any PanelTiles reload to finish).
         let boot_return = Boot::open(manifest_str, Flow::default(), None)?;
         let returned = Arc::new(AtomicBool::new(false));
         let returned_trigger = Arc::clone(&returned);
@@ -1365,6 +1510,7 @@ fn measure_tile_switch(
             400,
             |app| {
                 let _ = app.open_panel_with_grid(0);
+                app.set_opening_protocols_on_a_worker(true);
             },
             move |app| {
                 let ok = app.back_to_panel_tiles();
@@ -1541,17 +1687,21 @@ fn measure_worker_shelf_edit(spec_path: &Path, scale: f32) -> Result<EditBenchRe
     })
 }
 
-fn measure_sync_axis_edit(spec_path: &Path, scale: f32) -> Result<EditBenchResult, String> {
+fn measure_axis_edit(spec_path: &Path, scale: f32) -> Result<EditBenchResult, String> {
     let spec_str = spec_path.to_str().ok_or("spec path is not UTF-8")?;
     let boot = Boot::open(spec_str, Flow::default(), None)?;
     let applied = Arc::new(AtomicBool::new(false));
     let applied_trigger = Arc::clone(&applied);
 
-    let stats = bench_frames_until_settled(
+    let stats = bench_frames_until_settled_prepared(
         boot,
         Mode::Light,
         scale,
-        30,
+        500,
+        |app| {
+            app.set_loading_shelf_pages_on_a_worker(true);
+            app.chart_doc_mut().set_shelf_pages_on_a_worker(true);
+        },
         move |app| {
             let ok = app.chart_doc_mut().set_axis_row(
                 0,
@@ -1563,20 +1713,20 @@ fn measure_sync_axis_edit(spec_path: &Path, scale: f32) -> Result<EditBenchResul
             );
             applied_trigger.store(ok, Ordering::SeqCst);
         },
-        |app| app.chart_doc().has_unsaved_edit(),
+        |app| !app.chart_doc().shelf_page_loading() && app.chart_doc().has_unsaved_edit(),
     )?;
 
     if !applied.load(Ordering::SeqCst) {
         return Err(format!(
-            "synchronous set_axis_row was refused on {}",
+            "worker set_axis_row was refused on {}",
             spec_path.display()
         ));
     }
 
     let frames = Stats::from_durations(&stats.frame_durations)
-        .ok_or_else(|| "synchronous axis edit recorded 0 frames".to_string())?;
+        .ok_or_else(|| "axis edit recorded 0 frames".to_string())?;
     Ok(EditBenchResult {
-        mode: "synchronous",
+        mode: "worker",
         main_thread_stall_ms: round3(stats.main_thread_stall_ms),
         settle_ms: round3(stats.settle_ms),
         frames_elapsed: stats.frames_elapsed,
@@ -1735,7 +1885,7 @@ fn render_markdown(record: &DashboardsRecord) -> String {
     let _ = writeln!(out, "\n## Tile Switch, Edits & Protocol Run\n");
     let _ = writeln!(
         out,
-        "| Workload | Tile focus/return (ms) | Worker shelf stall/settle (ms) | Sync axis stall/settle (ms) | arc run (ms) | Protocol open (ms) |"
+        "| Workload | Tile focus/return (ms) | Worker shelf stall/settle (ms) | Axis edit stall/settle (ms) | arc run (ms) | Protocol open (ms) |"
     );
     let _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | ---: |");
     for w in &record.workloads {
@@ -2185,6 +2335,408 @@ hconcat:
         assert_eq!(
             envs.get("ARCFORM_HISTORY_WAY"),
             Some(&Some("brightfield".to_string()))
+        );
+    }
+
+    /// Create a minimal pre-run Protocol in `dir` with two steps (`raw_orders`
+    /// -> `orders`) and a local DuckDB database under `build/orders_proto.duckdb`.
+    fn write_prebuilt_orders_protocol(dir: &Path) {
+        std::fs::create_dir_all(dir.join("models")).expect("models/");
+        std::fs::create_dir_all(dir.join("build")).expect("build/");
+        std::fs::write(
+            dir.join("arcform.yaml"),
+            r#"name: orders_proto
+db: build/orders_proto.duckdb
+engine: duckdb
+engine_version: '>=1.2'
+steps:
+  - name: raw_orders
+    sql: models/01_raw_orders.sql
+  - name: orders
+    sql: models/02_orders.sql
+"#,
+        )
+        .expect("arcform.yaml");
+        std::fs::write(
+            dir.join("models/01_raw_orders.sql"),
+            "CREATE OR REPLACE TABLE raw_orders AS SELECT i AS order_id, (i % 100)::DOUBLE AS amount, CASE (i % 4) WHEN 0 THEN 'north' WHEN 1 THEN 'south' WHEN 2 THEN 'east' ELSE 'west' END AS region FROM range(200) AS r(i);\n",
+        )
+        .expect("01_raw_orders.sql");
+        std::fs::write(
+            dir.join("models/02_orders.sql"),
+            "CREATE OR REPLACE TABLE orders AS SELECT order_id, amount, region FROM raw_orders;\n",
+        )
+        .expect("02_orders.sql");
+
+        let db_path = dir.join("build/orders_proto.duckdb");
+        let conn = duckdb::Connection::open(&db_path).expect("open protocol duckdb");
+        conn.execute_batch(
+            "CREATE OR REPLACE TABLE raw_orders AS \
+                 SELECT i AS order_id, (i % 100)::DOUBLE AS amount, \
+                 CASE (i % 4) WHEN 0 THEN 'north' WHEN 1 THEN 'south' WHEN 2 THEN 'east' ELSE 'west' END AS region \
+                 FROM range(200) AS r(i); \
+             CREATE OR REPLACE TABLE orders AS SELECT order_id, amount, region FROM raw_orders;",
+        )
+        .expect("populate protocol duckdb");
+    }
+
+    fn test_dashboards_opts<'a>(dir: &'a Path, machine: MachineProfile) -> DashboardsOpts<'a> {
+        DashboardsOpts {
+            repo_root: dir,
+            out_dir: dir,
+            data_dir: dir,
+            protocol_dirs: &[],
+            quick: true,
+            skip_frames: true,
+            warmup_frames: 0,
+            measured_frames: 0,
+            frame_scale: 1.0,
+            machine,
+            label: None,
+        }
+    }
+
+    fn test_machine_profile() -> MachineProfile {
+        MachineProfile {
+            cpu: "test".to_string(),
+            logical_cpus: "1".to_string(),
+            memory_gib: "1".to_string(),
+            os: "test".to_string(),
+            gpu_adapter: "test".to_string(),
+            rustc: "test".to_string(),
+            build_profile: "test".to_string(),
+            commit: "test".to_string(),
+            load_average: "0.00".to_string(),
+            captured_at: "2026-01-01T00:00:00Z".to_string(),
+            duckdb: "test".to_string(),
+        }
+    }
+
+    #[test]
+    fn open_protocol_dashboard_loads_dashboards_folder_and_resolves_named_charts() {
+        let staging = TempStaging::new("dashboards-folder").expect("temp dir");
+        let dir = staging.path().join("orders_proto");
+        write_prebuilt_orders_protocol(&dir);
+        std::fs::create_dir_all(dir.join("charts")).expect("charts/");
+        std::fs::create_dir_all(dir.join("dashboards")).expect("dashboards/");
+
+        // Chart referenced by name from `dashboards/overview.yaml`.
+        std::fs::write(
+            dir.join("charts/by_region.yaml"),
+            r#"plot:
+  - mark: barX
+    data: { from: orders, filterBy: $sel }
+    x: { count: }
+    y: region
+width: 320
+height: 200
+"#,
+        )
+        .expect("charts/by_region.yaml");
+
+        // Dashboard under `dashboards/` (no `panels/` directory at all) mixing
+        // an inline brush plot and a `chart:` reference.
+        std::fs::write(
+            dir.join("dashboards/overview.yaml"),
+            r#"params:
+  sel: { select: crossfilter }
+hconcat:
+  - plot:
+      - mark: rectY
+        data: { from: orders }
+        x: { bin: amount, steps: 10 }
+        y: { count: }
+      - select: intervalX
+        as: $sel
+    width: 320
+    height: 200
+  - chart: by_region
+"#,
+        )
+        .expect("dashboards/overview.yaml");
+
+        assert!(
+            !dir.join("panels").exists(),
+            "fixture must not have a panels/ directory"
+        );
+
+        let opened = open_protocol_dashboard("orders_proto", &dir)
+            .expect("dashboards/ Protocol must open through Boot::open");
+        assert!(
+            !opened.uses_panel_tiles,
+            "dashboards/ Protocol must not route through legacy panel_tiles switching"
+        );
+        assert!(
+            opened.dashboard_open_ms >= 0.0,
+            "dashboard_open_ms must be non-negative"
+        );
+
+        let mut live =
+            LiveDashboard::load_str(&opened.spec_text, Some(&dir)).expect("bound spec loads live");
+        let composed = live.present().expect("bound spec composes");
+        assert_eq!(
+            composed.plots.len(),
+            2,
+            "both inline plot and resolved `chart: by_region` must compose"
+        );
+        assert!(
+            composed.mark_faults.is_empty(),
+            "composed dashboard must have zero mark faults: {:?}",
+            composed.mark_faults
+        );
+
+        let floor = measure_duckdb_floor(&opened.spec_text, Some(&dir))
+            .expect("DuckDB floor must execute on resolved dashboards/ spec");
+        assert_eq!(floor.executed_sql.len(), 2);
+
+        let spec_path = dir.join("_test_dashboards.yaml");
+        std::fs::write(&spec_path, &opened.spec_text).expect("write spec");
+        let opts = test_dashboards_opts(&dir, test_machine_profile());
+        let cf = measure_crossfilter(
+            "orders_proto",
+            &opened.spec_text,
+            &spec_path,
+            Some(&dir),
+            5,
+            &opts,
+        )
+        .expect("crossfilter must reduce sibling rows across inline + named chart plots");
+        assert_eq!(cf.steps, 5);
+        assert!(
+            cf.filtered_rows < cf.unfiltered_rows,
+            "crossfilter must reduce sibling rows ({} < {})",
+            cf.filtered_rows,
+            cf.unfiltered_rows
+        );
+    }
+
+    #[test]
+    fn open_protocol_dashboard_preserves_panels_folder_route() {
+        let staging = TempStaging::new("panels-folder").expect("temp dir");
+        let dir = staging.path().join("orders_proto");
+        write_prebuilt_orders_protocol(&dir);
+        std::fs::create_dir_all(dir.join("panels")).expect("panels/");
+        std::fs::write(
+            dir.join("panels/dashboard.yaml"),
+            r#"params:
+  sel: { select: crossfilter }
+hconcat:
+  - plot:
+      - mark: rectY
+        data: { from: orders }
+        x: { bin: amount, steps: 10 }
+        y: { count: }
+      - select: intervalX
+        as: $sel
+    width: 320
+    height: 200
+  - plot:
+      - mark: barX
+        data: { from: orders, filterBy: $sel }
+        x: { count: }
+        y: region
+    width: 320
+    height: 200
+"#,
+        )
+        .expect("panels/dashboard.yaml");
+
+        let opened = open_protocol_dashboard("orders_proto", &dir)
+            .expect("panels/ Protocol must keep opening through Boot::open");
+        assert!(
+            opened.uses_panel_tiles,
+            "panels/ Protocol must keep protocol_panels tile switching"
+        );
+        let mut live =
+            LiveDashboard::load_str(&opened.spec_text, Some(&dir)).expect("bound spec loads live");
+        let composed = live.present().expect("bound spec composes");
+        assert_eq!(composed.plots.len(), 2);
+        assert!(composed.mark_faults.is_empty());
+    }
+
+    #[test]
+    fn open_protocol_dashboard_prefers_brushed_multi_plot_dashboard_over_single_plot() {
+        let staging = TempStaging::new("multi-dashboards").expect("temp dir");
+        let dir = staging.path().join("orders_proto");
+        write_prebuilt_orders_protocol(&dir);
+        std::fs::create_dir_all(dir.join("dashboards")).expect("dashboards/");
+
+        // First in alphabetical/graph order: a single-plot dashboard with no brush.
+        std::fs::write(
+            dir.join("dashboards/a_single.yaml"),
+            r#"plot:
+  - mark: barX
+    data: { from: orders }
+    x: { count: }
+    y: region
+width: 320
+height: 200
+"#,
+        )
+        .expect("dashboards/a_single.yaml");
+
+        // Second in alphabetical/graph order: a two-plot crossfiltered dashboard.
+        std::fs::write(
+            dir.join("dashboards/b_linked.yaml"),
+            r#"params:
+  sel: { select: crossfilter }
+hconcat:
+  - plot:
+      - mark: rectY
+        data: { from: orders }
+        x: { bin: amount, steps: 10 }
+        y: { count: }
+      - select: intervalX
+        as: $sel
+    width: 320
+    height: 200
+  - plot:
+      - mark: barX
+        data: { from: orders, filterBy: $sel }
+        x: { count: }
+        y: region
+    width: 320
+    height: 200
+"#,
+        )
+        .expect("dashboards/b_linked.yaml");
+
+        let opened = open_protocol_dashboard("orders_proto", &dir)
+            .expect("multi-dashboard Protocol must open through Boot::open_for_bench");
+        assert!(!opened.uses_panel_tiles);
+
+        let spec_path = dir.join("_test_multi_dashboards.yaml");
+        std::fs::write(&spec_path, &opened.spec_text).expect("write spec");
+        let opts = test_dashboards_opts(&dir, test_machine_profile());
+        let cf = measure_crossfilter(
+            "orders_proto",
+            &opened.spec_text,
+            &spec_path,
+            Some(&dir),
+            5,
+            &opts,
+        )
+        .expect("bench must select b_linked.yaml ahead of a_single.yaml for crossfiltering");
+        assert_eq!(cf.steps, 5);
+        assert!(cf.filtered_rows < cf.unfiltered_rows);
+    }
+
+    #[test]
+    fn open_protocol_dashboard_loads_one_step_saved_dashboard() {
+        let staging = TempStaging::new("one-step-saved").expect("temp dir");
+        let dir = staging.path().join("one_step_proto");
+        std::fs::create_dir_all(dir.join("models")).expect("models/");
+        std::fs::create_dir_all(dir.join("dashboards")).expect("dashboards/");
+
+        let mut csv = String::from("amount,region\n");
+        let regions = ["north", "south", "east", "west"];
+        for i in 0..100 {
+            let _ = writeln!(csv, "{},{}", i % 50, regions[i % regions.len()]);
+        }
+        std::fs::write(dir.join("orders.csv"), csv).expect("orders.csv");
+        std::fs::write(
+            dir.join("arcform.yaml"),
+            r#"name: one_step_proto
+engine: duckdb
+engine_version: '>=1.2'
+steps:
+  - name: orders
+    sql: models/01_orders.sql
+    depends_on:
+      - orders.csv
+"#,
+        )
+        .expect("arcform.yaml");
+        std::fs::write(
+            dir.join("models/01_orders.sql"),
+            "CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv('orders.csv');\n",
+        )
+        .expect("01_orders.sql");
+        // Saved dashboard matching the one-step table's slug under `dashboards/`,
+        // using a relative `file:` path resolved through `saved_chart_base`.
+        std::fs::write(
+            dir.join("dashboards/orders.yaml"),
+            r#"data:
+  orders: { file: "orders.csv" }
+params:
+  sel: { select: crossfilter }
+hconcat:
+  - plot:
+      - mark: rectY
+        data: { from: orders }
+        x: { bin: amount, steps: 10 }
+        y: { count: }
+      - select: intervalX
+        as: $sel
+    width: 320
+    height: 200
+  - plot:
+      - mark: barX
+        data: { from: orders, filterBy: $sel }
+        x: { count: }
+        y: region
+    width: 320
+    height: 200
+"#,
+        )
+        .expect("dashboards/orders.yaml");
+
+        let opened = open_protocol_dashboard("one_step_proto", &dir)
+            .expect("one-step saved dashboard must open through Boot::open_for_bench");
+        assert!(!opened.uses_panel_tiles);
+
+        let mut live =
+            LiveDashboard::load_str(&opened.spec_text, None).expect("bound spec is self-contained");
+        let composed = live.present().expect("one-step saved dashboard composes");
+        assert_eq!(composed.plots.len(), 2);
+        assert!(composed.mark_faults.is_empty());
+    }
+
+    #[test]
+    fn open_protocol_dashboard_refuses_protocol_without_panels_or_dashboards() {
+        let staging = TempStaging::new("no-dashboards").expect("temp dir");
+        let dir = staging.path().join("orders_proto");
+        write_prebuilt_orders_protocol(&dir);
+
+        let err = match open_protocol_dashboard("orders_proto", &dir) {
+            Ok(_) => panic!("Protocol with neither panels/ nor dashboards/ must return Err"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("panels/") && err.contains("dashboards/"),
+            "error should name both checked folders, got: {err}"
+        );
+    }
+
+    #[test]
+    fn open_protocol_dashboard_reports_unopenable_dashboards_distinctly() {
+        let staging = TempStaging::new("unrun-dashboard").expect("temp dir");
+        let dir = staging.path().join("orders_proto");
+        write_prebuilt_orders_protocol(&dir);
+        // Remove the prebuilt database so the Protocol has a dashboard on disk
+        // but no run database to draw it from.
+        std::fs::remove_dir_all(dir.join("build")).expect("remove build/");
+        std::fs::create_dir_all(dir.join("dashboards")).expect("dashboards/");
+        std::fs::write(
+            dir.join("dashboards/overview.yaml"),
+            r#"plot:
+  - mark: barX
+    data: { from: orders }
+    x: { count: }
+    y: region
+width: 320
+height: 200
+"#,
+        )
+        .expect("dashboards/overview.yaml");
+
+        let err = match open_protocol_dashboard("orders_proto", &dir) {
+            Ok(_) => panic!("unrun Protocol with dashboards/ must fail closed"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("dashboards/overview.yaml") && err.contains("could not open"),
+            "error should distinguish an unopenable dashboard from a missing folder, got: {err}"
         );
     }
 }

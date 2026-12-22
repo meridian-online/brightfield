@@ -66,9 +66,8 @@ const ICON_INSPECTOR: Icon = Icon("sliders");
 /// *inside* `ui`, alongside the live document controls, which have to stay
 /// reachable either way.
 const NOTHING_SELECTED_HEADLINE: &str = "Nothing selected";
-const NOTHING_SELECTED_BODY: &str = "Click a pane — the chart, the data grid, \
-     the spec editor — and this panel names it and lists what you can do \
-     with it.";
+const NOTHING_SELECTED_BODY: &str = "Click the chart, the data grid or the editor \
+     to see its name and what you can do with it.";
 
 // ---------------------------------------------------------------------------
 // Selection — the frame-fresh handle from the window
