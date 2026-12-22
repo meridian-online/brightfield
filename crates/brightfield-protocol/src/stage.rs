@@ -554,6 +554,26 @@ fn detect_ingest_drawers(
             })
             .collect();
 
+        // Prune produced intermediates to a fixed point so a node stays hidden
+        // only when every outgoing edge lands on `anchor` or another hidden
+        // node in this drawer (preventing false `anchor -> quarantine` edges or
+        // cycles when a downstream drawer intermediate is read outside:
+        // `ingest_drawer_prunes_upstream_intermediates_when_downstream_is_shared_outside`).
+        loop {
+            let before = hidden_nodes.len();
+            let snapshot = hidden_nodes.clone();
+            hidden_nodes.retain(|id| {
+                outgoing_by_node
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .all(|out| out.to == anchor || snapshot.contains(&out.to))
+            });
+            if hidden_nodes.len() == before {
+                break;
+            }
+        }
+
         // Hide upstream source/file inputs only when nothing outside this
         // drawer reads them AND every outgoing edge lands on a node already
         // hidden or on the anchor itself (preventing a 2-node cycle when an

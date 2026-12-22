@@ -3464,4 +3464,133 @@ steps:
             layout.positions[&desc_id],
         );
     }
+
+    #[test]
+    fn ingest_drawer_prunes_upstream_intermediates_when_downstream_is_shared_outside() {
+        // Case 1: outside step reads `orders__failed`; `raw_orders` must stay
+        // visible so Layer 2 never fabricates a false `orders -> orders__failed` edge.
+        let failed_yaml = r"
+name: shared_quarantine
+steps:
+  - name: load_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: sql/load_orders.sql
+  - name: silver_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: sql/silver_orders.sql
+  - name: failed_orders
+    stage: acquire
+    group: ingest/orders
+    tags: [plumbing]
+    sql: sql/failed_orders.sql
+  - name: audit_quarantine
+    stage: shape
+    sql: sql/audit_quarantine.sql
+";
+        let manifest = parse_manifest_str(failed_yaml).unwrap();
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "load_orders".to_string(),
+            Ok("CREATE TABLE raw_orders AS SELECT * FROM read_csv('orders.csv');".to_string()),
+        );
+        raw.insert(
+            "silver_orders".to_string(),
+            Ok("CREATE TABLE orders AS SELECT * FROM raw_orders;".to_string()),
+        );
+        raw.insert(
+            "failed_orders".to_string(),
+            Ok("CREATE TABLE orders__failed AS SELECT * FROM raw_orders WHERE false;".to_string()),
+        );
+        raw.insert(
+            "audit_quarantine".to_string(),
+            Ok("CREATE TABLE quarantine_report AS SELECT * FROM orders__failed;".to_string()),
+        );
+        let full = build_graph(&manifest, &raw);
+        let sql = crate::cte::manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+        let state = FoldState::default_for(&full, &input);
+        let folded = fold_graph(&full, &input, &state);
+        assert_graph_is_strictly_acyclic(&folded.graph);
+        let orders_id = "asset.shared_quarantine.orders".to_string();
+        let failed_id = "asset.shared_quarantine.orders__failed".to_string();
+        let raw_id = "asset.shared_quarantine.raw_orders".to_string();
+        assert!(
+            folded.graph.nodes.contains_key(&raw_id),
+            "raw_orders must stay visible when orders__failed is shared outside"
+        );
+        assert!(
+            !folded
+                .graph
+                .edges
+                .iter()
+                .any(|e| e.from == orders_id && e.to == failed_id),
+            "folded graph must not fabricate a false orders -> orders__failed edge: {:?}",
+            folded.graph.edges
+        );
+
+        // Case 2: tagged `ingest/x` chain `raw_x -> typed_x -> x` with an
+        // outside reader of `typed_x`; `raw_x` must stay visible so no
+        // `x <-> typed_x` cycle forms.
+        let chain_yaml = r"
+name: shared_typed
+steps:
+  - name: load_x
+    stage: acquire
+    group: ingest/x
+    tags: [plumbing]
+    sql: sql/load_x.sql
+  - name: type_x
+    stage: acquire
+    group: ingest/x
+    tags: [plumbing]
+    sql: sql/type_x.sql
+  - name: clean_x
+    stage: acquire
+    group: ingest/x
+    tags: [plumbing]
+    sql: sql/clean_x.sql
+  - name: audit_typed
+    stage: shape
+    sql: sql/audit_typed.sql
+";
+        let manifest2 = parse_manifest_str(chain_yaml).unwrap();
+        let mut raw2 = BTreeMap::new();
+        raw2.insert(
+            "load_x".to_string(),
+            Ok("CREATE TABLE raw_x AS SELECT 1 AS id;".to_string()),
+        );
+        raw2.insert(
+            "type_x".to_string(),
+            Ok("CREATE TABLE typed_x AS SELECT * FROM raw_x;".to_string()),
+        );
+        raw2.insert(
+            "clean_x".to_string(),
+            Ok("CREATE TABLE x AS SELECT * FROM typed_x;".to_string()),
+        );
+        raw2.insert(
+            "audit_typed".to_string(),
+            Ok("CREATE TABLE typed_audit AS SELECT * FROM typed_x;".to_string()),
+        );
+        let full2 = build_graph(&manifest2, &raw2);
+        let sql2 = crate::cte::manifest_sql(&raw2);
+        let input2 = crate::stage::ClassificationInput {
+            sql_sources: &sql2,
+            source_steps: &source_steps,
+        };
+        let state2 = FoldState::default_for(&full2, &input2);
+        let folded2 = fold_graph(&full2, &input2, &state2);
+        assert_graph_is_strictly_acyclic(&folded2.graph);
+        assert!(
+            folded2.graph.nodes.contains_key("asset.shared_typed.raw_x"),
+            "raw_x must stay visible when typed_x is shared outside"
+        );
+    }
 }
