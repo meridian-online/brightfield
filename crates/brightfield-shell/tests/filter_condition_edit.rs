@@ -157,14 +157,22 @@ impl Window {
         self.app.protocol_doc().filter_condition.as_ref()
     }
 
-    /// Show the Step section, with the condition field of `step` in it.
+    /// Show the Step section, with the condition of `step` in it.
     fn show_condition(&mut self, step: &str) {
         self.app.set_right_rail_tab(RightRailTab::Inspector);
         self.settle();
-        if self.ctx.read_response(condition_field_id(step)).is_none() {
+        assert_eq!(self.condition().map(|c| c.step.as_str()), Some(step));
+        // Drawn in capitals over the field and over the text that stands in
+        // for it.
+        let drawn = |w: &Self| {
+            let mut texts = w.texts.iter();
+            texts.any(|(_, t)| t.eq_ignore_ascii_case(CONDITION_LABEL))
+        };
+        if !drawn(self) {
             self.app.toggle_inspector_section(Section::Step);
             self.settle();
         }
+        assert!(drawn(self), "no condition is drawn: {:?}", self.texts);
     }
 
     /// Click the condition field of `step`, which takes the keyboard.
@@ -214,10 +222,6 @@ impl Window {
         self.run(click_at(chip.rect.center()));
         self.settle();
         assert_eq!(self.app.canvas_holds(), &CanvasHolds::Graph);
-    }
-
-    fn click_step(&mut self, step: &str) {
-        self.click_row(step, |role| role == SpineRole::Step);
     }
 
     /// Click the spine's row named `label` whose role is `of`.
@@ -531,7 +535,8 @@ fn an_untrusted_protocols_condition_is_text_and_not_a_field() {
     win.app.open_protocol_path(&win.ctx, &dir.to_string_lossy());
     win.settle();
     assert!(win.app.restricted().is_some());
-    win.click_step("big");
+    win.click_row("big", |role| role != SpineRole::Step);
+    win.show_condition("big");
     assert!(win.texts.iter().any(|(_, t)| t == "amount > 15"));
     assert!(win.ctx.read_response(condition_field_id("big")).is_none());
 }
