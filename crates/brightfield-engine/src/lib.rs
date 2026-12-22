@@ -887,9 +887,9 @@ impl Session {
     ///
     /// **The funnels that hand a statement to the connection call it** — the
     /// mark execute, the cube serve, the unsampled facts, the colour category
-    /// read, the band order read, the cube build, `query_arrow_raw`, and the
-    /// copy [`Session::materialise_source`] makes. Each of those eight is
-    /// driven once, and its contribution to the tally asserted, by
+    /// read, the band order read, the count behind a summed bar, the cube
+    /// build, `query_arrow_raw`, and the copy [`Session::materialise_source`]
+    /// makes. Each of those nine is driven once, and its contribution to the tally asserted, by
     /// `crates/brightfield-engine/tests/scan_tally_funnels.rs`. Nobody is
     /// counting unless [`Session::profile_sources_counting_scans`] or
     /// [`Session::begin_scan_tally`] is the enclosing caller; when one of them

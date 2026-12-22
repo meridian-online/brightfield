@@ -214,6 +214,7 @@ impl Session {
                 "SELECT (SELECT count(*) FROM ({rows}) AS __bf_bar_rows), \
                  (SELECT count(*) FROM ({sums}) AS __bf_sums)"
             );
+            self.record_scan(&sql);
             let counts = self.conn.query_row(&sql, [], |row| {
                 Ok(BarSumCounts {
                     rows: row.get(0)?,
