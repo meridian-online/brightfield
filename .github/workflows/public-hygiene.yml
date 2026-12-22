@@ -8,7 +8,7 @@ on:
 # Deliberately a workflow of its own rather than a job inside `test`:
 #
 # * `test` runs on `macos-15` with a long ceiling and a cold-ish build.
-#   The `planning-identifiers` job below builds nothing of the workspace: its
+#   The `claims-and-packaging` job below builds nothing of the workspace: its
 #   checks are `git grep` and short scripts over tracked files, and the one
 #   compile it makes is the `xtask` crate that runs them, which has a single
 #   dependency. It should be the first thing to go red, and it should still
@@ -24,16 +24,11 @@ on:
 # run uses, so these jobs run what that command runs, and a step name the
 # command does not carry fails here with a line naming it.
 jobs:
-  planning-identifiers:
+  claims-and-packaging:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # fetch-depth 0, the full history. No step below reads past this commit;
-      # a full fetch here is seconds, not minutes, because this job builds only
-      # the command.
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       # The toolchain the command is built with, the same pin as test.yml,
       # lint.yml and release.yml. The steps below build the `xtask` crate and

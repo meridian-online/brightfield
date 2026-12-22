@@ -40,14 +40,13 @@ impl std::fmt::Debug for LoadResult {
 ///
 /// The data path itself belongs to DuckDB (`httpfs`), so this is the ONLY
 /// network question the engine ever has: may a missing extension be
-/// downloaded? A spec over local CSV or Parquet files triggers no extension
-/// acquisition under either policy, because both readers are in the binary —
-/// CSV is DuckDB core and Parquet is linked by this crate's `parquet` feature —
-/// so for those the air-gapped promise does not depend on choosing
-/// [`NetworkPolicy::Disabled`]. A local JSON source (`read_json_auto`) or a
-/// spatial one (`ST_Read`) is not in that set: those readers are extensions
-/// this build does not link, and under [`NetworkPolicy::Auto`] DuckDB
-/// autoinstalls them on first use.
+/// downloaded? A spec over local CSV, Parquet or JSON files triggers no
+/// extension acquisition under either policy, because the readers are in the
+/// binary — CSV is DuckDB core, and Parquet and JSON are linked by this crate's
+/// `parquet` and `json` features — so for those the air-gapped promise does not
+/// depend on choosing [`NetworkPolicy::Disabled`]. A spatial source (`ST_Read`)
+/// is not in that set: its reader is an extension this build does not link, and
+/// under [`NetworkPolicy::Auto`] DuckDB autoinstalls it on first use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetworkPolicy {
     /// Extensions a spec needs may be installed (downloaded) on demand,
@@ -419,17 +418,20 @@ impl Engine {
             // purpose.
             //
             // What goes wrong without it: bringing a native type source up
-            // runs the extension's own registration code, and FineType's
-            // registers a macro whose body mentions `json`. DuckDB answers
-            // that by autoloading `json` — through the repository this engine
-            // has just pointed at `/dev/null`, so it can only succeed for an
-            // extension the machine already had. On a machine that has one it
-            // succeeds and nobody notices. On a machine that does not, DuckDB
-            // raises, and it raises inside the extension's `#[no_mangle]`
-            // registration frame, where there is no unwinding to catch:
-            // measured on a cold `HOME`, `SIGABRT` out of
+            // runs the extension's own registration code, and a macro
+            // registered there may mention an extension this build does not
+            // link. DuckDB answers that by autoloading it — through the
+            // repository this engine has just pointed at `/dev/null`, so it
+            // can only succeed for an extension the machine already had. On a
+            // machine that does not have it, DuckDB raises, and it raises
+            // inside the extension's `#[no_mangle]` registration frame, where
+            // there is no unwinding to catch. FineType's macro mentions
+            // `json`, and a build that did not link `json` was measured on a
+            // cold `HOME`: `SIGABRT` out of
             // `ExtensionHelper::LoadExternalExtension`, taking the process
-            // with it rather than returning the `Err` this match handles.
+            // with it rather than returning the `Err` this match handles. This
+            // crate links `json` now, so that macro needs no autoload; the
+            // switch stays for any other extension a type source may mention.
             //
             // So the failure mode is not "the type source did not come up",
             // which this function is built to survive — it is the whole

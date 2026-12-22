@@ -28,6 +28,9 @@ pub enum TypedSaid {
         table: String,
         /// How many rows the condition keeps, once counted.
         rows: Option<u64>,
+        /// Why the grid shows none of those rows, when reading them was
+        /// refused.
+        refused: Option<String>,
     },
     /// Keeping the statement would make a step of its own.
     SqlStep,
@@ -46,9 +49,18 @@ impl TypedSaid {
         match self {
             Self::Filter {
                 table,
-                rows: Some(rows),
-            } => format!("filter-rows on {table} \u{b7} {} rows", thousands(*rows)),
-            Self::Filter { table, rows: None } => format!("filter-rows on {table}"),
+                rows,
+                refused,
+            } => {
+                let mut line = format!("filter-rows on {table}");
+                if let Some(rows) = rows {
+                    line.push_str(&format!(" \u{b7} {} rows", thousands(*rows)));
+                }
+                if let Some(why) = refused {
+                    line.push_str(&format!(" \u{b7} not shown in the grid: {why}"));
+                }
+                line
+            }
             Self::SqlStep => "a SQL step".to_string(),
             Self::Replaces(name) => format!("replaces {name}"),
             Self::Refused(reason) => reason.clone(),
@@ -248,12 +260,22 @@ mod tests {
         let filter = |rows| TypedSaid::Filter {
             table: "california_housing".to_string(),
             rows,
+            refused: None,
         };
         assert_eq!(
             filter(Some(8_831)).line(),
             "filter-rows on california_housing \u{b7} 8,831 rows"
         );
         assert_eq!(filter(None).line(), "filter-rows on california_housing");
+        assert_eq!(
+            TypedSaid::Filter {
+                table: "california_housing".to_string(),
+                rows: Some(8_831),
+                refused: Some("too slow".to_string()),
+            }
+            .line(),
+            "filter-rows on california_housing \u{b7} 8,831 rows \u{b7} not shown in the grid: too slow"
+        );
         assert_eq!(TypedSaid::SqlStep.line(), "a SQL step");
         assert_eq!(
             TypedSaid::Replaces("california_housing_sql".to_string()).line(),
