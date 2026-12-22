@@ -210,6 +210,14 @@ pub struct AxisHit {
 }
 
 impl PlotHandle {
+    /// Whether the composition drew this plot. A plot it skipped
+    /// ([`crate::pipeline::PlotPlacement::Skip`]) stands in at no size, its
+    /// marks still listed.
+    #[must_use]
+    pub fn is_drawn(&self) -> bool {
+        self.rect.width > 0.0 && self.rect.height > 0.0
+    }
+
     /// **The axis part under `p`**, a point on the same plane as [`Self::rect`],
     /// or `None` when it is on no part.
     ///
