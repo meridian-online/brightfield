@@ -89,7 +89,8 @@ pub struct DraftAnswer {
     pub unread: Option<String>,
     /// Live join quality profile computed on the warm connection for a
     /// `join-tables` draft, when available.
-    pub join_profile: Option<brightfield_engine::join_profile::JoinProfile>,
+    /// `Err` carries why the join could not be profiled.
+    pub join_profile: Option<Result<brightfield_engine::join_profile::JoinProfile, String>>,
     /// Read-only diagnostic sub-grid page computed on the warm connection when
     /// a `TabMode::ReadOnlySubGrid` tab is active on a `join-tables` draft.
     pub join_subgrid: Option<GridPage>,
@@ -983,14 +984,24 @@ fn read(
         Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
             answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))?
         }
-        Err(why) => return Some(Err(why.to_string())),
+        Err(why) => {
+            return Some(Err(match (why, &ask.join) {
+                (PreviewRefusal::Engine(raw), Some(join)) => hooks
+                    .read_inside_until(is_stopped, || {
+                        warm.explain_join_error(&join.profile_req, &raw, &ask.stop)
+                    })?,
+                (why, _) => why.to_string(),
+            }))
+        }
     };
     if let (Ok(ref mut ans), Some(join)) = (&mut out, &ask.join) {
-        ans.join_profile = hooks
-            .read_inside_until(is_stopped, || {
-                warm.compute_join_profile(&join.profile_req, &ask.stop)
-            })?
-            .ok();
+        ans.join_profile = match hooks.read_inside_until(is_stopped, || {
+            warm.compute_join_profile(&join.profile_req, &ask.stop)
+        })? {
+            Ok(profile) => Some(Ok(profile)),
+            Err(PreviewRefusal::Superseded) => return None,
+            Err(why) => Some(Err(why.to_string())),
+        };
         if let Some(sub_sql) = join.subgrid_sql.as_ref() {
             let ctas = format!("CREATE OR REPLACE TABLE \"__bf_subgrid\" AS {sub_sql}");
             let sub_op = PreviewOp::Model(ctas);

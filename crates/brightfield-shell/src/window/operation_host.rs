@@ -3368,7 +3368,8 @@ impl MeridianApp {
         let (join_profile, join_subgrid) = answer
             .as_ref()
             .map(|a| (a.join_profile.clone(), a.join_subgrid.clone()))
-            .unwrap_or((None, None));
+            // A draft refused outright has no answer to carry the reason.
+            .unwrap_or_else(|| (refusal.clone().map(Err), None));
         if let Some(making) = self.charts.doc.making_mut() {
             let base_table = making.draft.on.clone();
             if let Some(patch) = making.patch.as_mut() {

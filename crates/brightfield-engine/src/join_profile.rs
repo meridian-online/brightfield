@@ -904,7 +904,7 @@ pub fn explain_join_error(conn: &Connection, req: &JoinProfileRequest, raw: &str
 }
 
 /// The message for the first equality clause whose two sides cannot be
-/// compared, or `None` when every clause compares cleanly.
+/// compared, or `None` when it finds no such clause.
 fn explain_key_type_mismatch(conn: &Connection, req: &JoinProfileRequest) -> Option<String> {
     let left_cols: Vec<String> = req.clauses.iter().map(|c| c.left_column.clone()).collect();
     let right_cols: Vec<String> = req.clauses.iter().map(|c| c.right_column.clone()).collect();

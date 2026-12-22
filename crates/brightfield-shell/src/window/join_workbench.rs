@@ -1837,7 +1837,7 @@ impl MeridianApp {
     /// `GridPage` from `DraftAnswer` into the active `GridDraft` workbench.
     pub(super) fn apply_join_draft_answer(
         &mut self,
-        profile: Option<JoinProfile>,
+        profile: Option<Result<JoinProfile, String>>,
         subgrid: Option<GridPage>,
     ) {
         if !matches!(
@@ -1847,10 +1847,20 @@ impl MeridianApp {
             return;
         }
         if let Some(state) = self.join_workbench.state.as_mut() {
-            if let Some(p) = profile {
-                state.profile = Some(p);
-                state.loading = false;
-                state.error = None;
+            match profile {
+                Some(Ok(p)) => {
+                    state.profile = Some(p);
+                    state.loading = false;
+                    state.error = None;
+                }
+                // A draft with no keys chosen yet is unfinished, not at fault.
+                Some(Err(why))
+                    if !state.clauses.is_empty() || state.is_custom_condition_active() =>
+                {
+                    state.show_profile_error(why);
+                    state.loading = false;
+                }
+                Some(Err(_)) | None => {}
             }
         }
         if let Some(page) = subgrid {

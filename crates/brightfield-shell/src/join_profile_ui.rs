@@ -316,6 +316,8 @@ pub struct JoinWorkbenchDrawn {
     pub unmatched_pill: Option<String>,
     pub prefix_shown: bool,
     pub venn_kinds: Vec<(JoinKind, egui::Rect)>,
+    /// Each drawn key picker: its side, the column it shows and its rect.
+    pub key_pickers: Vec<(CleanSide, String, egui::Rect)>,
     pub summary_bars: Vec<(BarSlice, String, egui::Rect)>,
     pub fanout_warning: Option<String>,
     /// The reason drawn when the join could not be profiled.
@@ -346,6 +348,7 @@ impl Default for JoinWorkbenchDrawn {
             unmatched_pill: None,
             prefix_shown: false,
             venn_kinds: Vec::new(),
+            key_pickers: Vec::new(),
             summary_bars: Vec::new(),
             fanout_warning: None,
             profile_error: None,
@@ -1724,7 +1727,7 @@ fn draw_clause_editor(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = spacing::SPACE_1;
             ui.spacing_mut().item_spacing.y = spacing::SPACE_1;
-            egui::ComboBox::from_id_salt(("bf-join-clause-left", idx))
+            let picker = egui::ComboBox::from_id_salt(("bf-join-clause-left", idx))
                 .width(combo_w)
                 .selected_text(&clause.left_column)
                 .show_ui(ui, |ui| {
@@ -1737,8 +1740,12 @@ fn draw_clause_editor(
                         }
                     }
                 });
+            if let Some(rect) = clipped_rect(ui, picker.response.rect) {
+                let shown = clause.left_column.clone();
+                out.drawn.key_pickers.push((CleanSide::Left, shown, rect));
+            }
             ui.label(egui::RichText::new("=").small().color(pal.text_secondary));
-            egui::ComboBox::from_id_salt(("bf-join-clause-right", idx))
+            let picker = egui::ComboBox::from_id_salt(("bf-join-clause-right", idx))
                 .width(combo_w)
                 .selected_text(&clause.right_column)
                 .show_ui(ui, |ui| {
@@ -1751,6 +1758,10 @@ fn draw_clause_editor(
                         }
                     }
                 });
+            if let Some(rect) = clipped_rect(ui, picker.response.rect) {
+                let shown = clause.right_column.clone();
+                out.drawn.key_pickers.push((CleanSide::Right, shown, rect));
+            }
             if clause_count > 1
                 && ui
                     .add(egui::Button::new(egui::RichText::new("\u{00d7}").small()).small())
