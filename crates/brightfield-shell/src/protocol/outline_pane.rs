@@ -13,8 +13,9 @@ use crate::text_ink;
 
 use super::spine::{Spine, SpineMarker, SpineRole, SpineRow};
 use super::{
-    hash_graph, ui_font, with_pending_steps, GraphChipDrawn, ProtocolDoc, RailGraphInput, SpineAsk,
-    SpineRowDrawn, SpineTables, ThinMarkDrawn, ThinMarkKind, ICON_OUTLINE, OUTLINE,
+    hash_graph, ui_font, with_pending_steps, CanvasHit, GraphChipDrawn, ProtocolDoc,
+    RailGraphInput, SpineAsk, SpineRowDrawn, SpineTables, ThinMarkDrawn, ThinMarkKind,
+    ICON_OUTLINE, OUTLINE,
 };
 
 /// Opacity applied to non-matching rows during active non-destructive
@@ -85,13 +86,34 @@ impl Item<ProtocolDoc> for OutlinePane {
                     override_hash,
                 };
                 let clicked = doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode);
-                if let Some(id) = clicked {
-                    if let Some(table) = o.tables.0.get(&id) {
-                        if table != &o.selected_table {
-                            doc.spine_ask = Some(SpineAsk::Table(table.clone()));
+                match clicked {
+                    Some(CanvasHit::Drawer(anchor)) => {
+                        doc.model.fold_state.toggle_drawer(&anchor);
+                        cx.request_repaint();
+                    }
+                    Some(CanvasHit::Node(id)) => match o.graph.nodes.get(&id).map(|n| n.kind) {
+                        Some(AssetKind::StageTile) => {
+                            doc.model.fold_state.toggle_stage(&id);
                             cx.request_repaint();
                         }
-                    }
+                        Some(AssetKind::GroupTile) => {
+                            doc.model.fold_state.toggle_group(&id);
+                            cx.request_repaint();
+                        }
+                        Some(AssetKind::Family) => {
+                            doc.model.fold_state.toggle_family(&id);
+                            cx.request_repaint();
+                        }
+                        _ => {
+                            if let Some(table) = o.tables.0.get(&id) {
+                                if table != &o.selected_table {
+                                    doc.spine_ask = Some(SpineAsk::Table(table.clone()));
+                                    cx.request_repaint();
+                                }
+                            }
+                        }
+                    },
+                    Some(CanvasHit::Chip(..)) | None => {}
                 }
             } else {
                 let graph = doc.model.displayed_graph().clone();
@@ -155,22 +177,54 @@ impl Item<ProtocolDoc> for OutlinePane {
                     doc.graph_pending_strip = None;
                     doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode)
                 };
-                if let Some(id) = clicked {
-                    let page = doc.model.row_pages().into_iter().find(|(d, _)| d == &id);
-                    if let Some((node, table)) = page {
-                        doc.canvas_pick =
-                            Some(crate::window::CanvasHolds::Dashboard { node, table });
-                    } else if doc.model.is_report_node(&id) {
-                        doc.canvas_pick =
-                            Some(crate::window::CanvasHolds::Report { node: id.clone() });
-                    } else if doc.model.has_views() && doc.model.is_tabular_node(&id) {
-                        doc.canvas_pick = Some(crate::window::CanvasHolds::View {
-                            node: id.clone(),
-                            view: super::NodeView::Grid,
-                        });
+                match clicked {
+                    Some(CanvasHit::Drawer(anchor)) => {
+                        doc.model.toggle_drawer_fold(&anchor);
+                        cx.request_repaint();
                     }
-                    doc.model.select_id(id);
-                    cx.request_repaint();
+                    Some(CanvasHit::Node(id)) => {
+                        match doc.model.displayed_graph().nodes.get(&id).map(|n| n.kind) {
+                            Some(AssetKind::StageTile) => {
+                                doc.model.select_id(id.clone());
+                                doc.model.toggle_stage_fold(&id);
+                                cx.request_repaint();
+                            }
+                            Some(AssetKind::GroupTile) => {
+                                doc.model.select_id(id.clone());
+                                doc.model.toggle_group_fold(&id);
+                                cx.request_repaint();
+                            }
+                            Some(AssetKind::Family) => {
+                                doc.model.select_id(id.clone());
+                                doc.model.toggle_family_fold(&id);
+                                cx.request_repaint();
+                            }
+                            _ => {
+                                let page =
+                                    doc.model.row_pages().into_iter().find(|(d, _)| d == &id);
+                                if let Some((node, table)) = page {
+                                    doc.canvas_pick =
+                                        Some(crate::window::CanvasHolds::Dashboard { node, table });
+                                } else if doc.model.is_report_node(&id) {
+                                    doc.canvas_pick = Some(crate::window::CanvasHolds::Report {
+                                        node: id.clone(),
+                                    });
+                                } else if doc.model.has_views() && doc.model.is_tabular_node(&id) {
+                                    doc.canvas_pick = Some(crate::window::CanvasHolds::View {
+                                        node: id.clone(),
+                                        view: super::NodeView::Grid,
+                                    });
+                                }
+                                doc.model.select_id(id);
+                                cx.request_repaint();
+                            }
+                        }
+                    }
+                    Some(CanvasHit::Chip(node, view)) => {
+                        doc.canvas_pick = Some(crate::window::CanvasHolds::View { node, view });
+                        cx.request_repaint();
+                    }
+                    None => {}
                 }
             }
             return;

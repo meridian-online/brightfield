@@ -78,7 +78,7 @@ use crate::design::Mode;
 use crate::one_step::{ColumnFacts, OneStepProtocol};
 use crate::shelf::{ColumnList, ListReport};
 
-pub(crate) use canvas_pane::graph_grammar_line;
+pub(crate) use canvas_pane::{graph_grammar_line, CanvasHit};
 pub(crate) use filter_bar::{
     draw_graph_filter_header, draw_spine_filter_strip, graph_filter_search_id,
 };
@@ -115,7 +115,7 @@ pub use spine::{
     ModelJoins, NodeView, PreviewedColumn, Spine, SpineMarker, SpineRole, SpineRow, MODEL_STEP,
 };
 
-use canvas_pane::{hit_test, CanvasHit, CanvasPane};
+use canvas_pane::{hit_test, CanvasPane};
 use console_panes::{LogPane, QualityPane, StepsPane};
 use inspector_pane::InspectorPane;
 use nav::protocol_key_table;
@@ -846,6 +846,9 @@ pub struct ProtocolDoc {
     /// on the last frame, in screen coordinates. Cleared at the head of each
     /// frame.
     pub rail_graph_nodes: Vec<RailGraphNodeDrawn>,
+    /// Where the rail DAG drew each collapsed plumbing drawer footer strip in
+    /// the last frame, in screen coordinates. Cleared at the head of each frame.
+    pub rail_graph_drawers: Vec<CanvasDrawerDrawn>,
     /// Where the rail DAG's image landed on screen in the last frame, when the
     /// navigator was in [`crate::spine::SpineWidth::Graph`] width. Cleared at the head of
     /// each frame.
@@ -1448,6 +1451,7 @@ impl ProtocolDoc {
             dirty_steps: BTreeSet::new(),
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
+            rail_graph_drawers: Vec::new(),
             rail_graph_rect: None,
             graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
@@ -1496,6 +1500,7 @@ impl ProtocolDoc {
             dirty_steps: BTreeSet::new(),
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
+            rail_graph_drawers: Vec::new(),
             rail_graph_rect: None,
             graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
@@ -1576,6 +1581,7 @@ impl ProtocolDoc {
         self.spine_filter_drawn = None;
         self.fold_toggle_consumed_click = false;
         self.canvas_drawers.clear();
+        self.rail_graph_drawers.clear();
         self.step_values = None;
     }
 
@@ -1646,6 +1652,7 @@ impl ProtocolDoc {
         self.spine_filter_drawn = None;
         self.fold_toggle_consumed_click = false;
         self.canvas_drawers.clear();
+        self.rail_graph_drawers.clear();
         self.step_values = None;
     }
 
@@ -1768,20 +1775,23 @@ impl ProtocolDoc {
 
     /// Draw the rail DAG inside `ui` over `input` (either the document's own or
     /// an override), painting the texture, focus ring, and returning any
-    /// clicked node id.
+    /// clicked hit (node card, collapsed plumbing drawer footer strip, or view
+    /// chip).
     pub(crate) fn draw_rail_graph_over(
         &mut self,
         ui: &mut egui::Ui,
         input: &RailGraphInput<'_>,
         focused_node: Option<&AssetId>,
         mode: Mode,
-    ) -> Option<AssetId> {
+    ) -> Option<CanvasHit> {
         let ppp = ui.ctx().pixels_per_point();
         let avail_w = ui.available_width();
         let (texture, disp, scale, layout) =
             self.present_rail_graph_over(input, ppp, mode, avail_w);
-        let mut clicked = None;
+        let mut hit = None;
+        let mut double_clicked = false;
         let mut nodes: Vec<RailGraphNodeDrawn> = Vec::new();
+        let mut drawers: Vec<CanvasDrawerDrawn> = Vec::new();
         let mut drawn_rect = None;
         egui::ScrollArea::both()
             .auto_shrink([false, false])
@@ -1813,19 +1823,58 @@ impl ProtocolDoc {
                         }
                     }
                 }
-                if resp.clicked() {
+                for (anchor, dr) in &layout.drawer_rects {
+                    let r = egui::Rect::from_min_size(
+                        rect.min + egui::vec2(dr.x as f32 * scale, dr.y as f32 * scale),
+                        egui::vec2(dr.width as f32 * scale, dr.height as f32 * scale),
+                    );
+                    drawers.push(CanvasDrawerDrawn {
+                        anchor: anchor.clone(),
+                        rect: r,
+                    });
+                }
+                let mut clicked_rail = false;
+                if resp.double_clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let lx = f64::from((p.x - rect.min.x) / scale);
                         let ly = f64::from((p.y - rect.min.y) / scale);
-                        if let Some(CanvasHit::Node(id)) = hit_test(&layout, lx, ly) {
-                            clicked = Some(id);
-                        }
+                        hit = hit_test(&layout, lx, ly);
+                        double_clicked = true;
+                        clicked_rail = true;
+                    }
+                } else if resp.clicked() {
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        let lx = f64::from((p.x - rect.min.x) / scale);
+                        let ly = f64::from((p.y - rect.min.y) / scale);
+                        hit = hit_test(&layout, lx, ly);
+                        clicked_rail = true;
                     }
                 }
+                if clicked_rail && double_clicked && self.fold_toggle_consumed_click {
+                    // Click 1 already toggled a folded tile or drawer footer and
+                    // rebuilt the layout; ignore click 2 so it cannot toggle
+                    // twice or act on a newly revealed node.
+                    self.fold_toggle_consumed_click = false;
+                    hit = None;
+                } else if clicked_rail && !double_clicked {
+                    self.fold_toggle_consumed_click = false;
+                }
             });
+        let is_fold_hit = match &hit {
+            Some(CanvasHit::Drawer(_)) => true,
+            Some(CanvasHit::Node(id)) => matches!(
+                input.graph.nodes.get(id).map(|n| n.kind),
+                Some(AssetKind::StageTile | AssetKind::GroupTile | AssetKind::Family)
+            ),
+            _ => false,
+        };
+        if is_fold_hit {
+            self.fold_toggle_consumed_click = !double_clicked;
+        }
         self.rail_graph_rect = drawn_rect;
         self.rail_graph_nodes = nodes;
-        clicked
+        self.rail_graph_drawers = drawers;
+        hit
     }
 
     /// Which step row index in `spine.rows` is focused in

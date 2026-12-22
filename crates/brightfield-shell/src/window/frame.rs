@@ -444,6 +444,7 @@ impl MeridianApp {
         self.charts.shelf.can_add_layer = self.can_add_layer();
         self.protocol.doc.thin_marks.clear();
         self.protocol.doc.rail_graph_nodes.clear();
+        self.protocol.doc.rail_graph_drawers.clear();
         self.protocol.doc.rail_graph_rect = None;
         self.protocol.doc.graph_pending_strip = None;
         self.protocol.doc.spine_width = self.spine_width;

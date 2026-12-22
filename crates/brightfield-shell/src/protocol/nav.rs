@@ -435,10 +435,10 @@ impl ProtocolModel {
         self.request_frame();
     }
 
-    /// Expand any collapsed stage, group, family, or plumbing drawer enclosing
-    /// steps currently marked [`SeamStatus::Failed`]. Returns `true` when
-    /// [`Self::fold_state`] changed.
-    pub fn apply_run_failure_auto_expand(&mut self) -> bool {
+    /// Expand any collapsed stage, group, family, or plumbing drawer in
+    /// `fold_state` enclosing steps currently marked [`SeamStatus::Failed`].
+    /// Returns `true` when `fold_state` changed.
+    pub fn auto_expand_failed_into(&self, fold_state: &mut FoldState) -> bool {
         let failed_steps: BTreeSet<StepId> = self
             .statuses
             .iter()
@@ -452,10 +452,17 @@ impl ProtocolModel {
             sql_sources: &self.sql_sources,
             source_steps: &self.source_steps,
         };
-        let changed = self
-            .fold_state
-            .auto_expand_failed(&self.graph_full, &input, &failed_steps);
+        fold_state.auto_expand_failed(&self.graph_full, &input, &failed_steps)
+    }
+
+    /// Expand any collapsed stage, group, family, or plumbing drawer enclosing
+    /// steps currently marked [`SeamStatus::Failed`]. Returns `true` when
+    /// [`Self::fold_state`] changed.
+    pub fn apply_run_failure_auto_expand(&mut self) -> bool {
+        let mut next = self.fold_state.clone();
+        let changed = self.auto_expand_failed_into(&mut next);
         if changed {
+            self.fold_state = next;
             self.rebuild_folded();
             self.request_frame();
         }

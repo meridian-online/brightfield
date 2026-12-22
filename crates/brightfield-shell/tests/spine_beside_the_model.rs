@@ -2006,3 +2006,107 @@ fn closing_stage_band_stays_closed_when_opening_model_for_same_dir() {
         "manually closed Acquire stage band must stay closed when opening Model view for the same directory: {acquire_header:?}"
     );
 }
+
+#[test]
+fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
+    use brightfield_shell::spine::SpineWidth;
+
+    let mut win = open_two_csv_with_failed_orders("model-pane-failed-run-auto-expand");
+    while win.app.spine_width() != SpineWidth::List {
+        cycle_spine_width(&mut win);
+    }
+
+    // At rest after a passing run, the ingest plumbing drawer anchored on
+    // `orders` starts collapsed and `load_orders` is not drawn as a DrawerStep.
+    let orders_drawer_anchor = win
+        .rows()
+        .into_iter()
+        .find(|r| {
+            r.role == SpineRole::PlumbingDrawer && r.badge_text.as_deref() == Some("12 failed")
+        })
+        .and_then(|r| r.id)
+        .expect("orders ingest plumbing drawer row");
+    assert!(
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_drawers
+            .contains(&orders_drawer_anchor),
+        "orders ingest drawer starts collapsed at rest"
+    );
+    assert!(
+        !win.app
+            .spine_rows()
+            .iter()
+            .any(|r| r.role == SpineRole::DrawerStep && r.label == "load_orders"),
+        "load_orders must not draw while its ingest drawer is collapsed"
+    );
+
+    // Break `load_orders`'s SQL and trigger a whole run from the Model pane.
+    let proto_dir = win.pane().protocol.dir.clone();
+    let load_sql = std::fs::read_dir(proto_dir.join("models"))
+        .expect("models dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains("load_orders"))
+        })
+        .expect("load_orders sql file");
+    std::fs::write(
+        &load_sql,
+        "CREATE OR REPLACE TABLE raw_orders AS SELECT * FROM nonexistent_broken_source_table;\n",
+    )
+    .expect("write failing load_orders sql");
+
+    win.app.open_queue().ask_verb("run-protocol");
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+
+    assert!(
+        win.app.model_pane_run().is_some(),
+        "failed run started from Model pane recorded a RunView"
+    );
+    assert!(
+        win.app
+            .protocol_model()
+            .fold_state
+            .open_drawers
+            .contains(&orders_drawer_anchor),
+        "failed load_orders step must auto-expand the collapsed orders ingest drawer: {:?}",
+        win.app.protocol_model().fold_state.open_drawers
+    );
+    assert!(
+        win.app
+            .spine_rows()
+            .iter()
+            .any(|r| r.role == SpineRole::DrawerStep && r.label == "load_orders"),
+        "failing load_orders DrawerStep row must be drawn in SpineWidth::List: {:?}",
+        win.app.spine_rows()
+    );
+
+    // Manually closing the drawer after the failed run must stay closed on
+    // subsequent frames for the same run id (auto-expand fires once per run).
+    let drawn_rows = win.app.spine_rows();
+    let orders_idx = drawn_rows
+        .iter()
+        .position(|r| r.role == SpineRole::Asset && r.label == "orders")
+        .expect("orders asset row drawn");
+    let drawn_drawer = drawn_rows[orders_idx + 1..]
+        .iter()
+        .find(|r| r.role == SpineRole::PlumbingDrawer)
+        .cloned()
+        .expect("orders ingest drawer row drawn");
+    win.click(drawn_drawer.fold_rect.unwrap_or(drawn_drawer.rect).center());
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    assert!(
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_drawers
+            .contains(&orders_drawer_anchor),
+        "manually closing the drawer stays closed for the same failed run id"
+    );
+}

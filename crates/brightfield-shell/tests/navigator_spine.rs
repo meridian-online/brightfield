@@ -480,7 +480,7 @@ fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
         (
             SpineRole::Asset,
             "./california_housing_sample.csv",
-            "CSV",
+            "",
             1,
             Some(StepMark::Ok),
         ),
@@ -494,7 +494,7 @@ fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
         (
             SpineRole::Asset,
             "california_housing_sample",
-            "CSV",
+            "",
             1,
             Some(StepMark::NotRun),
         ),

@@ -68,6 +68,11 @@ pub(super) struct ModelDoc {
     /// Cached Spine warning messages for committed join steps, keyed by
     /// lowercase step name.
     join_warnings: std::collections::BTreeMap<String, String>,
+    /// Run id for which failed-step fold auto-expansion has already been
+    /// applied to the shared [`brightfield_protocol::FoldState`], so user
+    /// manual folds stay closed on subsequent frames for the same run while
+    /// any newly failing run auto-expands enclosing drawers/groups/stages once.
+    last_auto_expanded_run_id: Option<String>,
 }
 
 /// Disk-backed cache key shared across resting and pick-revealed Model spines.
@@ -218,6 +223,20 @@ impl ModelDoc {
                     {
                         fold_state.open_groups.insert(group.id.clone());
                     }
+                }
+            }
+
+            // Auto-expand any collapsed drawer, group, stage, or family holding
+            // a failed step once per newly observed run id, leaving manual
+            // folds untouched on subsequent frames for the same run.
+            let current_run_id = model
+                .run()
+                .map(|r| r.run_id.clone())
+                .or_else(|| self.last_run.as_ref().map(|r| r.run_id.clone()));
+            if let Some(run_id) = current_run_id {
+                if self.last_auto_expanded_run_id.as_deref() != Some(run_id.as_str()) {
+                    self.last_auto_expanded_run_id = Some(run_id);
+                    model.auto_expand_failed_into(fold_state);
                 }
             }
 
@@ -444,18 +463,42 @@ pub(super) fn draw_model_navigator_rail(
                     override_hash: crate::protocol::hash_graph(&model_graph),
                 };
                 let clicked = protocol_doc.draw_rail_graph_over(&mut child, &input, None, mode);
-                if let Some(id) = clicked {
-                    rail_clicked = model_graph
-                        .nodes
-                        .get(&id)
-                        .and_then(|n| {
-                            spine.rows.iter().find_map(|r| {
-                                (r.id.as_ref() == Some(&id) || r.label == n.label)
-                                    .then(|| tables.table(r))
-                                    .flatten()
-                            })
-                        })
-                        .map(str::to_string);
+                match clicked {
+                    Some(crate::protocol::CanvasHit::Drawer(anchor)) => {
+                        protocol_doc.model.fold_state.toggle_drawer(&anchor);
+                        child.ctx().request_repaint();
+                    }
+                    Some(crate::protocol::CanvasHit::Node(id)) => {
+                        use brightfield_protocol::graph::AssetKind;
+                        match model_graph.nodes.get(&id).map(|n| n.kind) {
+                            Some(AssetKind::StageTile) => {
+                                protocol_doc.model.fold_state.toggle_stage(&id);
+                                child.ctx().request_repaint();
+                            }
+                            Some(AssetKind::GroupTile) => {
+                                protocol_doc.model.fold_state.toggle_group(&id);
+                                child.ctx().request_repaint();
+                            }
+                            Some(AssetKind::Family) => {
+                                protocol_doc.model.fold_state.toggle_family(&id);
+                                child.ctx().request_repaint();
+                            }
+                            _ => {
+                                rail_clicked = model_graph
+                                    .nodes
+                                    .get(&id)
+                                    .and_then(|n| {
+                                        spine.rows.iter().find_map(|r| {
+                                            (r.id.as_ref() == Some(&id) || r.label == n.label)
+                                                .then(|| tables.table(r))
+                                                .flatten()
+                                        })
+                                    })
+                                    .map(str::to_string);
+                            }
+                        }
+                    }
+                    Some(crate::protocol::CanvasHit::Chip(..)) | None => {}
                 }
             } else {
                 let model_steps: std::collections::BTreeSet<String> = spine
@@ -869,6 +912,7 @@ impl MeridianApp {
             known_stages,
             known_groups,
             join_warnings: std::collections::BTreeMap::new(),
+            last_auto_expanded_run_id: None,
         });
         // The canvas shows the model, so the ribbon shows the Model stage's commands rather
         // than Shape's, which a model with no grid open cannot take.
@@ -1556,6 +1600,7 @@ impl MeridianApp {
             )
         };
         model.last_run_said = Some(said.clone());
+        model.invalidate_spine();
         let landed = model.last_run.is_some();
         self.note_run_landed(&dir, finished.record.is_some());
         self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);

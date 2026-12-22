@@ -675,6 +675,7 @@ struct SpineEmitCtx<'a> {
     fold_state: &'a FoldState,
     folded: &'a FoldedGraph,
     open_drawer_hidden: &'a BTreeSet<AssetId>,
+    reveal_targets: &'a [&'a str],
     timings: &'a BTreeMap<String, Timing>,
     filter_signals: FilterSignals<'a>,
     emitted_nodes: BTreeSet<AssetId>,
@@ -736,13 +737,14 @@ impl ProtocolModel {
     /// through `folded.full_to_visible`.
     #[must_use]
     pub fn spine_with_joins(&self) -> Spine {
-        self.spine_with_joins_for(&self.fold_state, &self.folded)
+        self.spine_with_joins_for(&self.fold_state, &self.folded, &[])
     }
 
-    /// Build a Spine using a temporary derived [`FoldState`] that opens stage
-    /// bands and group bands enclosing any of `target_labels`
-    /// (case-insensitively), leaving `self.fold_state` and `self.folded`
-    /// untouched so resting folds return automatically when the pick closes
+    /// Build a Spine using a temporary derived [`FoldState`] that opens
+    /// plumbing drawers, parameterised families, stage bands, and group bands
+    /// enclosing any of `target_labels` (case-insensitively), leaving
+    /// `self.fold_state` and `self.folded` untouched so resting folds return
+    /// automatically when the pick closes
     /// (`candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick`).
     #[must_use]
     pub(crate) fn spine_revealing_tables(&self, target_labels: &[&str]) -> Spine {
@@ -750,40 +752,87 @@ impl ProtocolModel {
             return self.spine_with_joins();
         }
         let mut temp_fold = self.fold_state.clone();
-        let matches_target = |nid: &AssetId| {
+        let label_matches = |label: &str| {
+            target_labels
+                .iter()
+                .any(|target| label.eq_ignore_ascii_case(target))
+        };
+        let node_matches_in = |graph: &AssetGraph, nid: &AssetId| {
             self.graph_full
                 .nodes
                 .get(nid)
-                .or_else(|| self.folded.graph.nodes.get(nid))
-                .is_some_and(|node| {
-                    target_labels
-                        .iter()
-                        .any(|target| node.label.eq_ignore_ascii_case(target))
-                })
+                .or_else(|| graph.nodes.get(nid))
+                .is_some_and(|node| label_matches(&node.label))
         };
-        for band in &self.folded.bands {
-            if band.node_ids.iter().any(matches_target) {
+
+        // Layer 1 & 2 first: open any plumbing drawer whose hidden nodes
+        // contain a target table, and any parameterised family whose member
+        // steps produce a target table.
+        let mut opened_drawer_anchors: BTreeSet<AssetId> = BTreeSet::new();
+        for (anchor, drawer) in &self.folded.classification.drawers {
+            if drawer
+                .hidden_nodes
+                .iter()
+                .any(|nid| node_matches_in(&self.folded.graph, nid))
+            {
+                temp_fold.open_drawers.insert(anchor.clone());
+                opened_drawer_anchors.insert(anchor.clone());
+            }
+        }
+        for family in brightfield_protocol::families(&self.graph_full) {
+            let member_matches = self.graph_full.nodes.values().any(|node| {
+                node.step
+                    .as_deref()
+                    .is_some_and(|step| family.members.iter().any(|m| m == step))
+                    && label_matches(&node.label)
+            });
+            if member_matches {
+                temp_fold.open_families.insert(family.id);
+            }
+        }
+
+        let input = ClassificationInput {
+            sql_sources: &self.sql_sources,
+            source_steps: &self.source_steps,
+        };
+        let after_l1_l2 = (temp_fold != self.fold_state)
+            .then(|| fold_graph(&self.graph_full, &input, &temp_fold));
+        let band_source = after_l1_l2.as_ref().unwrap_or(&self.folded);
+
+        // Layer 3: open any stage band and group band enclosing a target table
+        // or the anchor of a drawer opened above.
+        let fold_before_l3 = temp_fold.clone();
+        let band_node_relevant = |nid: &AssetId| {
+            node_matches_in(&band_source.graph, nid) || opened_drawer_anchors.contains(nid)
+        };
+        for band in &band_source.bands {
+            if band.node_ids.iter().any(band_node_relevant) {
                 temp_fold.open_stages.insert(band.id.clone());
             }
             for group in &band.groups {
-                if group.node_ids.iter().any(matches_target) {
+                if group.node_ids.iter().any(band_node_relevant) {
                     temp_fold.open_stages.insert(band.id.clone());
                     temp_fold.open_groups.insert(group.id.clone());
                 }
             }
         }
-        if temp_fold == self.fold_state {
-            return self.spine_with_joins();
+
+        if temp_fold != fold_before_l3 {
+            let temp_folded = fold_graph(&self.graph_full, &input, &temp_fold);
+            self.spine_with_joins_for(&temp_fold, &temp_folded, target_labels)
+        } else if let Some(temp_folded) = after_l1_l2 {
+            self.spine_with_joins_for(&temp_fold, &temp_folded, target_labels)
+        } else {
+            self.spine_with_joins_for(&temp_fold, &self.folded, target_labels)
         }
-        let input = ClassificationInput {
-            sql_sources: &self.sql_sources,
-            source_steps: &self.source_steps,
-        };
-        let temp_folded = fold_graph(&self.graph_full, &input, &temp_fold);
-        self.spine_with_joins_for(&temp_fold, &temp_folded)
     }
 
-    fn spine_with_joins_for(&self, fold_state: &FoldState, folded: &FoldedGraph) -> Spine {
+    fn spine_with_joins_for(
+        &self,
+        fold_state: &FoldState,
+        folded: &FoldedGraph,
+        reveal_targets: &[&str],
+    ) -> Spine {
         let timings = self.spine_timings();
 
         // Nodes hidden inside currently-open drawers belong under their
@@ -812,6 +861,7 @@ impl ProtocolModel {
             fold_state,
             folded,
             open_drawer_hidden: &open_drawer_hidden,
+            reveal_targets,
             timings: &timings,
             filter_signals,
             emitted_nodes: BTreeSet::new(),
@@ -1449,7 +1499,39 @@ impl ProtocolModel {
             return;
         }
 
+        let mut revealed_hidden: BTreeSet<AssetId> = BTreeSet::new();
         for step_id in &drawer.steps {
+            let matching_tables: Vec<AssetId> = if ctx.reveal_targets.is_empty() {
+                Vec::new()
+            } else {
+                drawer
+                    .hidden_nodes
+                    .iter()
+                    .filter(|nid| {
+                        self.graph_full.nodes.get(*nid).is_some_and(|node| {
+                            node.kind.is_tabular()
+                                && node.step.as_deref() == Some(step_id.as_str())
+                                && ctx
+                                    .reveal_targets
+                                    .iter()
+                                    .any(|target| node.label.eq_ignore_ascii_case(target))
+                        })
+                    })
+                    .cloned()
+                    .collect()
+            };
+            if matching_tables.len() == 1 {
+                let nid = &matching_tables[0];
+                revealed_hidden.insert(nid.clone());
+                ctx.emitted_nodes.insert(nid.clone());
+                ctx.emitted_steps.insert(step_id.clone());
+                if let Some(asset_row) =
+                    self.build_asset_row(nid, stage, depth + 1, Some(step_id), ctx)
+                {
+                    ctx.rows.push(asset_row);
+                    continue;
+                }
+            }
             let mut step_row =
                 self.build_drawer_step_row(step_id, drawer, stage, depth + 1, ctx.timings);
             if self.filter_matches.active {
@@ -1457,6 +1539,34 @@ impl ProtocolModel {
                 step_row.dimmed = !matched;
             }
             ctx.rows.push(step_row);
+            for nid in &matching_tables {
+                revealed_hidden.insert(nid.clone());
+                ctx.emitted_nodes.insert(nid.clone());
+                if let Some(asset_row) = self.build_asset_row(nid, stage, depth + 2, None, ctx) {
+                    ctx.rows.push(asset_row);
+                }
+            }
+        }
+        if !ctx.reveal_targets.is_empty() {
+            for nid in &drawer.hidden_nodes {
+                if revealed_hidden.contains(nid) {
+                    continue;
+                }
+                let is_target = self.graph_full.nodes.get(nid).is_some_and(|node| {
+                    node.kind.is_tabular()
+                        && ctx
+                            .reveal_targets
+                            .iter()
+                            .any(|target| node.label.eq_ignore_ascii_case(target))
+                });
+                if is_target {
+                    ctx.emitted_nodes.insert(nid.clone());
+                    if let Some(asset_row) = self.build_asset_row(nid, stage, depth + 1, None, ctx)
+                    {
+                        ctx.rows.push(asset_row);
+                    }
+                }
+            }
         }
     }
 

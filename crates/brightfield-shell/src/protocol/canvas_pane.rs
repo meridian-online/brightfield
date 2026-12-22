@@ -272,7 +272,7 @@ fn node_rect(origin: egui::Pos2, r: &Rect) -> egui::Rect {
 
 /// What a click on the DAG canvas landed on.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum CanvasHit {
+pub(crate) enum CanvasHit {
     /// A node's card — clicking a collapsed tile/family toggles its fold;
     /// clicking a regular node selects it (double-clicking opens Grid/Report).
     Node(AssetId),

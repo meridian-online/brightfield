@@ -638,19 +638,68 @@ fn candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick() {
             let count = idx.to_string();
             record(dir, &name, "limit-rows", &[("count", count.as_str())]);
         }
+        // Add a pre-join key-clean step tagged `[plumbing, pre-join]` feeding a
+        // Join step (`joined_data`), followed by a Publish step (`final_pub`) so
+        // `shape_t1_clean_keys` sits inside a collapsed pre-join plumbing drawer
+        // on `joined_data` at rest while `final_pub` stays open in Publish.
+        let clean_req = StepRequest {
+            long_name: "limit-rows".to_string(),
+            on: Some("shape_t1".to_string()),
+            reads: Vec::new(),
+            args: vec![("count".to_string(), "5".to_string())],
+        };
+        operation::record_step(&runner(), dir, "shape_t1_clean_keys", &clean_req)
+            .expect("record shape_t1_clean_keys");
+        record(
+            dir,
+            "by_age_keys",
+            "summarise-rows",
+            &[("aggregates", "count(*) AS n"), ("group_by", "house_age")],
+        );
+        let join_req = StepRequest {
+            long_name: "join-tables".to_string(),
+            on: Some("shape_t1_clean_keys".to_string()),
+            reads: vec![("other".to_string(), "by_age_keys".to_string())],
+            args: vec![("using".to_string(), "house_age".to_string())],
+        };
+        operation::record_step(&runner(), dir, "joined_data", &join_req)
+            .expect("record joined_data");
         record(dir, "final_pub", "limit-rows", &[("count", "5")]);
 
-        // Tag `final_pub` as Publish stage so Acquire and Shape are non-final
-        // bands and start collapsed at rest (> 8 non-plumbing steps).
+        // Tag `shape_t1_clean_keys` as `[plumbing, pre-join]`, `joined_data` as
+        // `stage: join` (so `shape_t1_clean_keys` folds into `joined_data`'s
+        // collapsed pre-join drawer), and `final_pub` as `stage: publish` so
+        // `Acquire`, `Shape`, and `Join` start collapsed at rest (> 8 steps).
         let manifest_path = dir.join("arcform.yaml");
         let yaml = std::fs::read_to_string(&manifest_path).expect("read manifest");
         let tagged = yaml.replacen(
+            "- name: shape_t1_clean_keys\n",
+            "- name: shape_t1_clean_keys\n    tags: [plumbing, pre-join]\n",
+            1,
+        );
+        assert_ne!(
+            yaml, tagged,
+            "shape_t1_clean_keys step must exist in manifest"
+        );
+        let tagged_join = tagged.replacen(
+            "- name: joined_data\n",
+            "- name: joined_data\n    stage: join\n",
+            1,
+        );
+        assert_ne!(
+            tagged, tagged_join,
+            "joined_data step must exist in manifest"
+        );
+        let tagged_pub = tagged_join.replacen(
             "- name: final_pub\n",
             "- name: final_pub\n    stage: publish\n",
             1,
         );
-        assert_ne!(yaml, tagged, "final_pub step must exist in manifest");
-        std::fs::write(&manifest_path, tagged).expect("write tagged manifest");
+        assert_ne!(
+            tagged_join, tagged_pub,
+            "final_pub step must exist in manifest"
+        );
+        std::fs::write(&manifest_path, tagged_pub).expect("write tagged manifest");
 
         let run_out = brightfield_shell::run::arc_with_args(&runner(), dir, &["run"]);
         assert!(
@@ -665,6 +714,7 @@ fn candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick() {
     // directly from the open Publish band while Acquire and Shape stay collapsed.
     win.show_grid_of("final_pub");
     let resting_open_stages = win.app.protocol_model().fold_state.open_stages.clone();
+    let resting_open_drawers = win.app.protocol_model().fold_state.open_drawers.clone();
     assert!(
         !win.rows()
             .iter()
@@ -678,6 +728,23 @@ fn candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick() {
             .any(|r| r.role == SpineRole::Asset && r.label == ROOT),
         "{ROOT} should sit inside collapsed Acquire band at rest: {:?}",
         win.spine_labels()
+    );
+    assert!(
+        !win.rows()
+            .iter()
+            .any(|r| r.role == SpineRole::Asset && r.label == "shape_t1_clean_keys"),
+        "shape_t1_clean_keys should sit inside collapsed pre-join plumbing drawer at rest: {:?}",
+        win.spine_labels()
+    );
+    assert!(
+        win.app
+            .protocol_model()
+            .folded
+            .classification
+            .drawers
+            .values()
+            .any(|d| d.steps.iter().any(|s| s == "shape_t1_clean_keys")),
+        "shape_t1_clean_keys must be classified into a plumbing drawer at rest"
     );
 
     win.focus_grid();
@@ -728,11 +795,15 @@ fn candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick() {
         candidates.iter().any(|c| c == ROOT),
         "expected {ROOT} among candidates: {candidates:?}"
     );
+    assert!(
+        candidates.iter().any(|c| c == "shape_t1_clean_keys"),
+        "expected pre-join drawer table shape_t1_clean_keys among candidates: {candidates:?}"
+    );
     for name in &candidates {
         let row = table_row(&win, name);
         assert!(
             row.control,
-            "candidate {name} inside collapsed band must be clickable during SpinePick: {row:?}"
+            "candidate {name} inside collapsed band/drawer must be clickable during SpinePick: {row:?}"
         );
     }
     let in_front_row = table_row(&win, "final_pub");
@@ -740,12 +811,26 @@ fn candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick() {
     assert_eq!(
         win.app.protocol_model().fold_state.open_stages,
         resting_open_stages,
-        "SpinePick must not mutate resting FoldState"
+        "SpinePick must not mutate resting FoldState open_stages"
+    );
+    assert_eq!(
+        win.app.protocol_model().fold_state.open_drawers,
+        resting_open_drawers,
+        "SpinePick must not mutate resting FoldState open_drawers"
     );
 
-    // Clicking a revealed candidate inside the collapsed Shape band puts the
-    // pick cursor on it, and Enter takes it and automatically restores the
-    // resting collapsed bands.
+    // Clicking the revealed pre-join drawer candidate puts the pick cursor on
+    // it; clicking a revealed candidate inside the collapsed Shape band moves
+    // the cursor there, and Enter takes it and restores resting folds.
+    let drawer_target = table_row(&win, "shape_t1_clean_keys");
+    win.click(drawer_target.rect.center());
+    assert_eq!(
+        win.app
+            .spine_pick()
+            .and_then(|p| p.under_cursor().map(|c| c.table.clone())),
+        Some("shape_t1_clean_keys".to_string()),
+        "click on revealed pre-join drawer candidate moves pick cursor onto shape_t1_clean_keys"
+    );
     let target = table_row(&win, "shape_t3");
     win.click(target.rect.center());
     assert_eq!(
@@ -760,13 +845,25 @@ fn candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick() {
     assert_eq!(
         win.app.protocol_model().fold_state.open_stages,
         resting_open_stages,
-        "resting FoldState restored after SpinePick closes"
+        "resting open_stages restored after SpinePick closes"
+    );
+    assert_eq!(
+        win.app.protocol_model().fold_state.open_drawers,
+        resting_open_drawers,
+        "resting open_drawers restored after SpinePick closes"
     );
     assert!(
         !win.rows()
             .iter()
             .any(|r| r.role == SpineRole::Asset && r.label == "shape_t3"),
         "shape_t3 returns inside collapsed Shape band once pick ends: {:?}",
+        win.spine_labels()
+    );
+    assert!(
+        !win.rows()
+            .iter()
+            .any(|r| r.role == SpineRole::Asset && r.label == "shape_t1_clean_keys"),
+        "shape_t1_clean_keys returns inside collapsed pre-join drawer once pick ends: {:?}",
         win.spine_labels()
     );
 }

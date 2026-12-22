@@ -1235,3 +1235,123 @@ steps:
         check_win.app.availability_of("show-grid")
     );
 }
+
+#[test]
+fn graph_width_rail_clicks_expand_folded_stage_tile_and_plumbing_drawer() {
+    use brightfield_protocol::graph::AssetKind;
+    use brightfield_shell::protocol::load_protocol_str;
+
+    // 10 non-plumbing steps across Acquire, Shape, and Publish so Acquire and
+    // Shape start collapsed as StageTiles at rest, plus a pre-join key-clean
+    // plumbing drawer attached to the open Publish join anchor.
+    let mut manifest = String::from(
+        "name: rail_folds\nengine: duckdb\ndb: local.duckdb\nsteps:\n  - name: fetch_a\n    sql: models/fetch_a.sql\n    stage: acquire\n    produces: [src_a]\n  - name: fetch_b\n    sql: models/fetch_b.sql\n    stage: acquire\n    produces: [src_b]\n",
+    );
+    let mut models: Vec<(String, String)> = vec![
+        (
+            "models/fetch_a.sql".to_string(),
+            "CREATE TABLE src_a AS SELECT 1 AS id;".to_string(),
+        ),
+        (
+            "models/fetch_b.sql".to_string(),
+            "CREATE TABLE src_b AS SELECT 1 AS id;".to_string(),
+        ),
+    ];
+    for i in 1..=7 {
+        manifest.push_str(&format!(
+            "  - name: shape_{i}\n    sql: models/shape_{i}.sql\n    stage: shape\n    depends_on: [src_a]\n    produces: [shape_{i}]\n"
+        ));
+        models.push((
+            format!("models/shape_{i}.sql"),
+            format!("CREATE TABLE shape_{i} AS SELECT id FROM src_a;"),
+        ));
+    }
+    manifest.push_str(
+        "  - name: src_a_clean_keys\n    sql: models/src_a_clean_keys.sql\n    tags: [plumbing, pre-join]\n    depends_on: [src_a]\n    produces: [src_a_clean_keys]\n  - name: final_joined\n    sql: models/final_joined.sql\n    depends_on: [src_a_clean_keys, src_b]\n    produces: [final_joined]\n",
+    );
+    models.push((
+        "models/src_a_clean_keys.sql".to_string(),
+        "-- brightfield-clean-keys: {\"source_table\":\"src_a\",\"side\":\"left\",\"key_columns\":[\"id\"]}\nCREATE TABLE src_a_clean_keys AS SELECT id FROM src_a;".to_string(),
+    ));
+    models.push((
+        "models/final_joined.sql".to_string(),
+        "-- brightfield-join: {\"left_table\":\"src_a\",\"right_table\":\"src_b\",\"kind\":\"left\"}\nCREATE TABLE final_joined AS SELECT a.id FROM src_a_clean_keys a LEFT JOIN src_b b USING (id);".to_string(),
+    ));
+    let model_refs: Vec<(&str, &str)> = models
+        .iter()
+        .map(|(p, s)| (p.as_str(), s.as_str()))
+        .collect();
+    let inputs = load_protocol_str(&manifest, &model_refs).expect("load rail_folds manifest");
+    let mut win = Live::over(Boot::protocol(inputs, Flow::Vertical, None));
+    // Give plenty of height so every rail graph tile and drawer strip fits
+    // without vertical scrolling.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 1400.0));
+    win.settle();
+
+    // Switch navigator rail from List to Graph width.
+    win.press_cmd_shift_b();
+    assert_eq!(win.app.spine_width(), SpineWidth::Graph);
+
+    // 1. Click a folded StageTile in the rail Graph and assert it expands.
+    let stage_tile = win
+        .app
+        .rail_graph_nodes()
+        .iter()
+        .find(|n| {
+            win.app
+                .protocol_model()
+                .displayed_graph()
+                .nodes
+                .get(&n.id)
+                .is_some_and(|node| node.kind == AssetKind::StageTile)
+        })
+        .cloned()
+        .expect("at least one collapsed StageTile drawn in SpineWidth::Graph");
+    assert!(
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_stages
+            .contains(&stage_tile.id),
+        "StageTile {} starts collapsed",
+        stage_tile.id
+    );
+    win.click(stage_tile.rect.center());
+    assert!(
+        win.app
+            .protocol_model()
+            .fold_state
+            .open_stages
+            .contains(&stage_tile.id),
+        "clicking StageTile {} in SpineWidth::Graph must expand it in FoldState",
+        stage_tile.id
+    );
+
+    // 2. Click a collapsed plumbing drawer footer strip in the rail Graph and
+    // assert it expands.
+    let drawer = win
+        .app
+        .rail_graph_drawers()
+        .first()
+        .cloned()
+        .expect("collapsed plumbing drawer footer drawn in SpineWidth::Graph");
+    assert!(
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_drawers
+            .contains(&drawer.anchor),
+        "plumbing drawer on {} starts collapsed",
+        drawer.anchor
+    );
+    win.click(drawer.rect.center());
+    assert!(
+        win.app
+            .protocol_model()
+            .fold_state
+            .open_drawers
+            .contains(&drawer.anchor),
+        "clicking plumbing drawer footer on {} in SpineWidth::Graph must expand it in FoldState",
+        drawer.anchor
+    );
+}
