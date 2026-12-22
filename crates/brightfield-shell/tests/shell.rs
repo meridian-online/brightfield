@@ -316,6 +316,7 @@ mod shelf_settings_window;
 mod shelf_settings_write;
 mod shelf_undo;
 mod shipped_protocol_start;
+mod short_tile_names;
 mod sources_browser_view;
 mod spine_beside_the_model;
 mod spine_names_in_full;
