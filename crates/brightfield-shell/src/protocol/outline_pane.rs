@@ -82,6 +82,8 @@ impl Item<ProtocolDoc> for OutlinePane {
                     graph: &o.graph,
                     statuses: &o.statuses,
                     marks: &o.marks,
+                    row_counts: &o.row_counts,
+                    warning_badges: &o.warning_badges,
                     picked_step: None,
                     override_hash,
                 };
@@ -119,6 +121,8 @@ impl Item<ProtocolDoc> for OutlinePane {
                 let graph = doc.model.displayed_graph().clone();
                 let statuses = doc.model.statuses.clone();
                 let marks = doc.model.step_marks();
+                let row_counts = doc.model.graph_row_counts();
+                let warning_badges = doc.model.graph_warning_badges();
                 let focused = doc.model.selection_site();
                 let picked_step = doc.model.picked_step().cloned();
                 let pending = match doc.pending_steps.as_slice() {
@@ -142,6 +146,8 @@ impl Item<ProtocolDoc> for OutlinePane {
                     graph: &graph,
                     statuses: &statuses,
                     marks: &marks,
+                    row_counts: &row_counts,
+                    warning_badges: &warning_badges,
                     picked_step: picked_step.as_ref(),
                     override_hash: 0,
                 };

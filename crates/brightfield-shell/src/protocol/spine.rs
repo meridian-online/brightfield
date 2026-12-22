@@ -755,18 +755,40 @@ impl ProtocolModel {
     /// with every stage, group, parameterised family, and plumbing drawer
     /// expanded, without changing [`Self::fold_state`] or [`Self::folded`]
     /// (`thin_shows_one_mark_per_step_with_the_focused_one_marked`).
+    ///
+    /// Deduplicates `DrawerStep` rows whose step already has a mark on a
+    /// visible `Step` or merged `Asset` row (such as `silver_<table>` on an
+    /// ingest anchor, or `load_<table>` when `raw_<table>` stays visible) while
+    /// preserving quarantine diamond marks
+    /// (`thin_spine_quarantine_diamond_opens_orders_never_sibling_customers`).
     #[must_use]
     pub fn spine_for_thin(&self) -> Spine {
         let expand = FoldState::expand_all(&self.folded);
-        if expand == self.fold_state {
-            return self.spine_with_joins();
-        }
-        let input = ClassificationInput {
-            sql_sources: &self.sql_sources,
-            source_steps: &self.source_steps,
+        let mut spine = if expand == self.fold_state {
+            self.spine_with_joins()
+        } else {
+            let input = ClassificationInput {
+                sql_sources: &self.sql_sources,
+                source_steps: &self.source_steps,
+            };
+            let expanded = fold_graph(&self.graph_full, &input, &expand);
+            self.spine_with_joins_for(&expand, &expanded, &[])
         };
-        let expanded = fold_graph(&self.graph_full, &input, &expand);
-        self.spine_with_joins_for(&expand, &expanded, &[])
+        let top_level_steps: BTreeSet<String> = spine
+            .rows
+            .iter()
+            .filter_map(|r| match r.role {
+                SpineRole::Step => Some(r.label.clone()),
+                SpineRole::Asset => r.step.clone(),
+                _ => None,
+            })
+            .collect();
+        spine.rows.retain(|r| {
+            r.role != SpineRole::DrawerStep
+                || r.has_thin_quarantine()
+                || !top_level_steps.contains(&r.label)
+        });
+        spine
     }
 
     /// Build a Spine using a temporary derived [`FoldState`] that opens

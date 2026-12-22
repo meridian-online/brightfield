@@ -1725,6 +1725,19 @@ fn thin_spine_quarantine_diamond_opens_orders_never_sibling_customers() {
         cycle_spine_width(&mut win);
     }
 
+    // Thin width must draw at most one mark per step (never duplicating
+    // `silver_orders` or `silver_customers` from both the anchor row and the
+    // expanded ingest drawer).
+    let mut seen_steps = std::collections::BTreeSet::new();
+    for m in win.app.thin_marks() {
+        assert!(
+            seen_steps.insert(m.step.clone()),
+            "Thin width duplicated step mark {:?}: {:?}",
+            m.step,
+            win.app.thin_marks()
+        );
+    }
+
     let q_mark = win
         .app
         .thin_marks()
@@ -1755,6 +1768,37 @@ fn thin_spine_quarantine_diamond_opens_orders_never_sibling_customers() {
     assert!(
         !opened.eq_ignore_ascii_case("customers"),
         "Thin quarantine click fell through to unrelated sibling table customers"
+    );
+
+    // The Model/Grid SpineOverride must carry the rolled-up `"12 failed"`
+    // quarantine badge and row count for the `orders` anchor into Graph width.
+    let spine_override = win
+        .app
+        .protocol_doc()
+        .spine_override
+        .as_ref()
+        .expect("Grid opened from Model view installs SpineOverride");
+    let orders_node_id = spine_override
+        .graph
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label == "orders")
+        .map(|(id, _)| id.clone())
+        .expect("orders node in override graph");
+    assert_eq!(
+        spine_override
+            .warning_badges
+            .get(&orders_node_id)
+            .map(String::as_str),
+        Some("12 failed"),
+        "override Graph input must carry rolled-up '12 failed' quarantine badge on orders anchor: {:?}",
+        spine_override.warning_badges
+    );
+    assert_eq!(
+        spine_override.row_counts.get(&orders_node_id).copied(),
+        Some(20),
+        "override Graph input must carry measured row count on orders anchor: {:?}",
+        spine_override.row_counts
     );
 }
 

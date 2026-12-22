@@ -1003,6 +1003,8 @@ impl MeridianApp {
                     graph: held.graph.clone(),
                     statuses: held.statuses.clone(),
                     marks: held.marks.clone(),
+                    row_counts: held.row_counts.clone(),
+                    warning_badges: held.warning_badges.clone(),
                     compact_fold: held.compact_fold.clone(),
                     expand_all_fold: held.expand_all_fold.clone(),
                     thin_spine: held.thin_spine.clone(),

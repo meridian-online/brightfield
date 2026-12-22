@@ -940,6 +940,8 @@ pub(crate) struct RailGraphInput<'a> {
     pub graph: &'a AssetGraph,
     pub statuses: &'a BTreeMap<StepId, SeamStatus>,
     pub marks: &'a BTreeMap<StepId, meridian_egui::StepMark>,
+    pub row_counts: &'a BTreeMap<AssetId, u64>,
+    pub warning_badges: &'a BTreeMap<AssetId, String>,
     pub picked_step: Option<&'a StepId>,
     pub override_hash: u64,
 }
@@ -1289,6 +1291,10 @@ pub struct SpineOverride {
     pub statuses: BTreeMap<StepId, SeamStatus>,
     /// Per-step marks for [`Self::graph`].
     pub marks: BTreeMap<StepId, meridian_egui::StepMark>,
+    /// Measured row counts per asset for [`Self::graph`].
+    pub row_counts: BTreeMap<AssetId, u64>,
+    /// Rolled-up quarantine, warning, and step-failure badges for [`Self::graph`].
+    pub warning_badges: BTreeMap<AssetId, String>,
     /// Resting compact fold state for the overridden Protocol (applied when
     /// `Compact` is clicked in the Spine header).
     pub compact_fold: FoldState,
@@ -1769,15 +1775,7 @@ impl ProtocolDoc {
         };
         let marks_hash = hash_step_marks(input.marks);
         let picked_step_hash = hash_opt_step(input.picked_step);
-        let (row_counts, warning_badges) = if input.override_hash == 0 {
-            (
-                self.model.graph_row_counts(),
-                self.model.graph_warning_badges(),
-            )
-        } else {
-            (BTreeMap::new(), BTreeMap::new())
-        };
-        let metadata_hash = hash_graph_metadata(&row_counts, &warning_badges);
+        let metadata_hash = hash_graph_metadata(input.row_counts, input.warning_badges);
         let key = RailGraphKey {
             generation,
             filter_gen,
@@ -1805,8 +1803,8 @@ impl ProtocolDoc {
                 picked_step: input.picked_step,
                 filter_matches: (input.override_hash == 0 && self.model.filter_matches.active)
                     .then_some(&self.model.filter_matches),
-                row_counts: (input.override_hash == 0).then_some(&row_counts),
-                warning_badges: (input.override_hash == 0).then_some(&warning_badges),
+                row_counts: Some(input.row_counts),
+                warning_badges: Some(input.warning_badges),
             };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,

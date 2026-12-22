@@ -99,6 +99,11 @@ pub(super) struct ModelSpine {
     >,
     pub(super) marks:
         std::collections::BTreeMap<brightfield_protocol::graph::StepId, meridian_egui::StepMark>,
+    /// Measured row counts per asset for [`Self::graph`].
+    pub(super) row_counts: std::collections::BTreeMap<brightfield_protocol::graph::AssetId, u64>,
+    /// Rolled-up quarantine, warning, and step-failure badges for [`Self::graph`].
+    pub(super) warning_badges:
+        std::collections::BTreeMap<brightfield_protocol::graph::AssetId, String>,
     /// Compact resting fold state for this Protocol (`Compact` chip target).
     pub(super) compact_fold: brightfield_protocol::FoldState,
     /// Fully expanded fold state for this Protocol (`Expand all` chip target).
@@ -262,6 +267,8 @@ impl ModelDoc {
             };
             let thin_spine = model.spine_for_thin();
             let marks = model.step_marks();
+            let row_counts = model.graph_row_counts();
+            let warning_badges = model.graph_warning_badges();
             let graph = model.displayed_graph().clone();
             let statuses = model.statuses().clone();
             let made_with = crate::own_files::folder_made_with_steps(&self.doc.protocol.dir)
@@ -309,6 +316,8 @@ impl ModelDoc {
                 graph,
                 statuses,
                 marks,
+                row_counts,
+                warning_badges,
                 compact_fold,
                 expand_all_fold,
                 key: updated_key,
@@ -387,6 +396,8 @@ pub(super) fn draw_model_navigator_rail(
         model_graph,
         model_statuses,
         model_marks,
+        model_row_counts,
+        model_warning_badges,
         compact_fold,
         expand_all_fold,
     ) = {
@@ -400,6 +411,8 @@ pub(super) fn draw_model_navigator_rail(
             held.graph.clone(),
             held.statuses.clone(),
             held.marks.clone(),
+            held.row_counts.clone(),
+            held.warning_badges.clone(),
             held.compact_fold.clone(),
             held.expand_all_fold.clone(),
         )
@@ -478,6 +491,8 @@ pub(super) fn draw_model_navigator_rail(
                     graph: &model_graph,
                     statuses: &model_statuses,
                     marks: &model_marks,
+                    row_counts: &model_row_counts,
+                    warning_badges: &model_warning_badges,
                     picked_step: None,
                     override_hash: crate::protocol::hash_graph(&model_graph),
                 };
