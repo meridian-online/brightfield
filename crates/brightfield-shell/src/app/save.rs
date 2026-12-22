@@ -88,6 +88,12 @@ pub enum ChartSaveError {
         /// The filesystem's answer.
         error: std::io::Error,
     },
+    /// The chart file is there and this document never read it, so text typed
+    /// over the generated chart was not written over it.
+    NotRead {
+        /// The chart file, left as it is.
+        path: std::path::PathBuf,
+    },
     /// An edit could not be placed into the file's text, so none was written.
     Unplaced {
         /// The edit and the tile it was made on, as the private
@@ -112,6 +118,12 @@ impl std::fmt::Display for ChartSaveError {
             Self::Read { path, error } => {
                 write!(f, "Could not read {}: {error}.", path.display())
             }
+            Self::NotRead { path } => write!(
+                f,
+                "{} was not opened in this window, so it was left as it is. Open that chart to \
+                 change it.",
+                path.display()
+            ),
             Self::Unplaced { edit, refusal } => {
                 write!(
                     f,
@@ -267,6 +279,16 @@ impl ChartDoc {
         else {
             return Ok(None);
         };
+        // Text typed over the generated chart holds none of what is in a file this document never
+        // read, and no banner has said a Save replaces it, as one has for an unread chart
+        // (`text_typed_over_a_generated_chart_never_replaces_a_dashboard_the_window_did_not_read`).
+        if self.generated_text_saved
+            && self.stepped_back.is_none()
+            && replaced.is_some()
+            && !self.unread(&target)
+        {
+            return Err(ChartSaveError::NotRead { path: target });
+        }
         if !keep_countries_backdrop {
             placed = crate::protocol_panels::strip_countries_backdrop_layers(&placed);
         }

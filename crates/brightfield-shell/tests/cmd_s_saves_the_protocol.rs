@@ -471,6 +471,83 @@ fn cmd_s_in_the_editor_writes_text_typed_over_a_generated_chart_into_the_dashboa
     win.assert_the_dashboard_holds_the_text("Cmd+S in the editor");
 }
 
+/// Text typed after a step back to a kept version is what the save writes, not the version.
+#[test]
+fn text_typed_after_a_step_back_over_a_generated_chart_is_what_cmd_s_writes() {
+    let store = brightfield_protocol::HistoryStore::At(scratch().join("stepped"));
+    let mut win = Window::opened("generated_stepped");
+    win.app.set_history(Some(store.clone()));
+    win.click_into_the_editor();
+    win.type_text("# typed earlier\n");
+    win.leave_the_text();
+    win.click_in_the_inspector(SAVE_FILE);
+    win.close_request();
+    assert!(win.app.front_door_is_live(), "{}", win.said());
+    let dir = win.dir();
+    win.app.open_queue().push(OpenRequest::Path(dir));
+    win.settle();
+
+    let tab = win
+        .app
+        .rail_name_rect(LEDGER_RAIL, 2)
+        .expect("the ledger rail drew its Versions tab")
+        .center();
+    win.click(tab);
+    win.settle();
+    let listing = win.app.chart_doc().versions().listing().clone();
+    assert!(
+        win.app.chart_doc_mut().move_version_cursor(true),
+        "the panel lists the version the close kept: {listing:?}"
+    );
+    assert!(
+        win.app.chart_doc_mut().step_back_to_cursor(),
+        "stepped back to it: {}",
+        win.said()
+    );
+    win.settle();
+    assert!(win.app.chart_doc().stepped_back_to().is_some());
+
+    win.type_over_the_generated_chart();
+    win.cmd_s();
+    win.assert_the_dashboard_holds_the_text("Cmd+S after a step back");
+}
+
+/// A dashboard written while the window shows a chart that was never saved is one the window never
+/// read: the save leaves it as it is, says so, and keeps the typed text unsaved.
+#[test]
+fn text_typed_over_a_generated_chart_never_replaces_a_dashboard_the_window_did_not_read() {
+    let store = brightfield_protocol::HistoryStore::At(scratch().join("not_read"));
+    let mut win = Window::with_only_the_editor_unsaved("generated_not_read");
+    win.app.set_history(Some(store.clone()));
+    let file = win.dir().join("dashboards").join("generated_not_read.yaml");
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("dashboards/");
+    let authored = "# written by someone else\n";
+    std::fs::write(&file, authored).expect("the dashboard writes");
+
+    win.cmd_s();
+    assert_eq!(win.dashboard().as_deref(), Some(authored), "{}", win.said());
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "the text is unsaved"
+    );
+    assert!(
+        win.said().contains("was not opened in this window"),
+        "the window says why: {}",
+        win.said()
+    );
+
+    win.close_request();
+    if win.app.close_question().is_some() {
+        win.run(vec![press(egui::Key::D, egui::Modifiers::NONE)]);
+        win.settle();
+    }
+    assert_eq!(win.dashboard().as_deref(), Some(authored));
+    let kept = store.versions(&file).expect("the versions list");
+    let newest = kept.versions.first().expect("a version was kept");
+    let text = store.read_version(&file, &newest.id).expect("it reads");
+    assert!(text.contains("# typed in the editor"), "{text}");
+}
+
 /// The modification time of `arcform.yaml` and of each file under `panels/` and `models/`.
 fn modification_times(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
     let mut files = vec![dir.join("arcform.yaml")];

@@ -365,8 +365,12 @@ impl ChartDoc {
 
     /// Record that the editor saved its text into the generated file this
     /// document was composed from, which no file of the Protocol's holds yet.
+    /// The text came after any step back still held, so it is what a Save
+    /// writes in place of that version
+    /// (`text_typed_after_a_step_back_over_a_generated_chart_is_what_cmd_s_writes`).
     pub(crate) fn note_generated_text_saved(&mut self) {
         self.generated_text_saved = true;
+        self.stepped_back = None;
     }
 
     /// Whether text the editor saved is only in a generated file, for the close
