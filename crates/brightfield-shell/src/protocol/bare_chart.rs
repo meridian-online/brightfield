@@ -30,7 +30,7 @@ impl BareChart {
         }
     }
 
-    /// The data sources as a list in prose, or `None` for a spec with none.
+    /// The data sources as a list in prose, or `None` when `sources` is empty.
     fn sources_named(&self) -> Option<String> {
         let (named, rest) = self.sources.split_at(self.sources.len().min(SOURCES_NAMED));
         match (named, rest.len()) {
