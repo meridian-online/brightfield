@@ -291,6 +291,7 @@ const NEEDS_RUN: &[Requirement] = &[
         Need::Condition(Condition::NotRunning),
         "The Protocol is running. Wait for the run to finish.",
     ),
+    Requirement::of(Need::Condition(Condition::SecretsSupplied)),
 ];
 const NEEDS_RENAME: &[Requirement] = &[
     A_PROTOCOL,
@@ -320,6 +321,10 @@ const NEEDS_ROWS_TO_SHOW_STORED: &[Requirement] = &[Requirement::new(
     "Stored values needs a table's rows. Open a table in the grid first.",
 )];
 const NEEDS_GRAPH: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Graph))];
+const NEEDS_GRAPH_FILTER: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::Graph)),
+    Requirement::of(Need::Condition(Condition::GraphFilterDrawn)),
+];
 const NEEDS_CHART: &[Requirement] = &[A_CHART];
 const NEEDS_SELECTION: &[Requirement] = &[
     A_CHART,
@@ -594,16 +599,16 @@ pub fn registry() -> Vec<VerbEntry> {
         },
         VerbEntry {
             longname: "focus-jump",
-            label: "Jump to item",
-            needs: NEEDS_GRAPH,
+            label: "Find step or table",
+            needs: NEEDS_GRAPH_FILTER,
             tier: CommandTier::View,
             binding_specs: vec![ws("/")],
             scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Jump to an item by name",
-            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "/ = search/jump (vim, less)" }),
+            help: "Focus the Protocol search and filter input",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "/ = search/filter (vim, less)" }),
         },
         // ---- palette + help ----
         VerbEntry {
@@ -1325,12 +1330,12 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Open/close the detail under the cursor: a parameterised family's members, the CTEs inside a sql: step, or a run of single hand-offs folded to the asset it ends at",
-            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "za = toggle fold (vim fold family); one verb over both folds, resolved by what the cursor is on; a fold is a view change, never logged" }),
+            help: "Fold or unfold the focused stage, group, parameterised family, plumbing drawer, or SQL step CTEs",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "za = toggle fold (vim fold family); one verb resolved by what the cursor is on; a fold is a view change, never logged" }),
         },
         VerbEntry {
             longname: "protocol-drill-in",
-            label: "Drill in",
+            label: "Expand or open",
             needs: &[],
             tier: CommandTier::View,
             binding_specs: vec![proto("enter")],
@@ -1338,12 +1343,12 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Drill into the focused asset (push the drill stack)",
-            scores: Some(Scores { frequency: 4, mnemonic: 4, convention: 5, motor_note: "enter = dive (miller-columns); pushes a breadcrumb the drill stack tracks" }),
+            help: "Expand the focused folded tile or open the focused table or report",
+            scores: Some(Scores { frequency: 4, mnemonic: 4, convention: 5, motor_note: "enter = expand focused tile or open table/report view" }),
         },
         VerbEntry {
             longname: "protocol-drill-out",
-            label: "Drill out",
+            label: "Unwind focus",
             needs: &[],
             tier: CommandTier::View,
             binding_specs: vec![proto("escape")],
@@ -1351,8 +1356,8 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Pop one level off the drill stack",
-            scores: Some(Scores { frequency: 4, mnemonic: 4, convention: 5, motor_note: "esc = pop one level (Esc ladder); breadcrumb tracks the pop" }),
+            help: "Unwind search focus, active graph filters or lineage focus, or close the steps sheet",
+            scores: Some(Scores { frequency: 4, mnemonic: 4, convention: 5, motor_note: "esc = unwind one level (Esc ladder): search -> filters/lineage -> steps sheet" }),
         },
         VerbEntry {
             longname: "open-steps-sheet",
@@ -2139,7 +2144,7 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "⌘⌥ and M for model; ⌥M alone is the Model tab" }),
         },
         // Quick open finds a table or view by its DuckDB name from wherever the
-        // canvas is, where the node jump's `/` is the graph's alone.
+        // canvas is, where `/` focuses the Graph filter search on the graph alone.
         VerbEntry {
             longname: "quick-open",
             label: "Quick open",

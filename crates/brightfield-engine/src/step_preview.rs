@@ -2003,7 +2003,7 @@ impl crate::WarmPreview {
                         inspect: Some(target),
                         ..
                     } => previous = target.clone(),
-                    PreviewOp::Ddl { inspect: None, .. } => {}
+                    PreviewOp::Ddl { inspect: None, .. } | PreviewOp::Sink { .. } => {}
                     _ => previous = name.clone(),
                 }
             }
@@ -2014,7 +2014,7 @@ impl crate::WarmPreview {
                 preloaded,
                 created_views,
                 unpreviewable_views,
-                (previous, open.upstream.last().map(|(_, op)| op.clone())),
+                (previous, open.upstream.last().cloned()),
             )
         };
 

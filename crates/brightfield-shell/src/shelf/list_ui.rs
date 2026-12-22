@@ -123,6 +123,9 @@ pub struct TabsDrawn {
     pub rect: egui::Rect,
     /// Each tab, in the order drawn.
     pub tabs: Vec<TabDrawn>,
+    /// The tab whose word was clicked this frame. The list is on it from the
+    /// next frame.
+    pub clicked: Option<ListTab>,
 }
 
 /// One settings row as it was drawn.
@@ -457,7 +460,9 @@ impl ColumnList {
     /// Draw the list into `ui`, which it takes the whole width of, and answer
     /// the pointer: moving over a row moves the cursor there, which the chart
     /// draws as a preview, and a click on a row keeps it. The pointer and the
-    /// keys move one cursor, so the two routes end on the same rows.
+    /// keys move one cursor, so the two routes end on the same rows. A click on
+    /// a word of the tab strip turns the list to that tab, as `Tab` does
+    /// (`a_click_on_each_word_of_the_strip_turns_the_list_to_it`).
     ///
     /// The Meridian theme has to be applied to `ui`'s context, for the key
     /// chips' tokens and the faces. The row under the cursor wears a bar in the
@@ -466,28 +471,15 @@ impl ColumnList {
     /// `the_foot_prints_slash_while_the_rows_have_the_keys_and_not_while_the_query_has_them`.
     pub fn show(&mut self, ui: &mut egui::Ui, mode: Mode) -> ListDrawn {
         let mut drawn = self.show_tab(ui, mode);
-        // Read off the pointer and not from a widget: see `show_tabs`. While a
-        // field is open the pointer leaves the list where it is, as it does the
-        // rows.
-        let at = ui
-            .input(|i| i.pointer.primary_clicked())
-            .then_some(drawn.tabs.as_ref())
-            .flatten()
-            .and_then(|strip| {
-                strip.tabs.iter().find(|t| {
-                    let reach = egui::Rect::from_x_y_ranges(t.word.x_range(), strip.rect.y_range());
-                    ui.rect_contains_pointer(reach)
-                })
-            })
-            .map(|t| t.tab);
-        if let Some(tab) = at.filter(|_| self.field.is_none()) {
+        // Turned once the frame is drawn, so the strip and the rows under it
+        // are the same tab's.
+        if let Some(tab) = drawn.tabs.as_ref().and_then(|tabs| tabs.clicked) {
             self.turn_to(tab, &mut drawn.reports);
-            ui.ctx().request_repaint();
         }
         drawn
     }
 
-    /// The list on the tab it is turned to, for [`Self::show`].
+    /// Draw the list on the tab it is on.
     fn show_tab(&mut self, ui: &mut egui::Ui, mode: Mode) -> ListDrawn {
         let sem = semantic(mode.is_dark());
         let b = control::binding(spacing::ROW_DENSE);
@@ -959,15 +951,18 @@ impl ColumnList {
 
     /// The tab strip: *columns · settings · set N*, the open tab's word in the
     /// text ink over a bar in the channel's hue, the others in a quieter ink,
-    /// all over one rule. `Tab` turns the list, and so does a click on a word, which
-    /// [`Self::show`] reads off the pointer: a widget here would be a control that
-    /// took the keyboard with it.
+    /// all over one rule. A click on a word turns the list to it, and the word
+    /// under the pointer is in the text ink. The words take clicks and never the
+    /// keyboard's focus, so the list keeps its keys after one. While a row's
+    /// field is open a click on a word leaves the list on its tab
+    /// (`a_click_on_a_word_of_the_strip_with_a_field_open_turns_nothing`).
     fn show_tabs(&self, ui: &mut egui::Ui, mode: Mode) -> TabsDrawn {
         let sem = semantic(mode.is_dark());
         let painter = ui.painter().clone();
         let width = ui.available_width();
-        let (strip, _) =
+        let (strip, strip_response) =
             ui.allocate_exact_size(egui::vec2(width, spacing::ROW_GRID), egui::Sense::hover());
+        let strip_id = strip_response.id;
         painter.line_segment(
             [
                 egui::pos2(strip.left(), strip.bottom() - 0.5),
@@ -1027,7 +1022,8 @@ impl ColumnList {
         let clipped = painter.with_clip_rect(strip);
         let mut x = strip.left() + inset;
         let mut tabs = Vec::with_capacity(texts.len());
-        for (n, ((tab, _, ink), galley)) in texts.into_iter().zip(galleys).enumerate() {
+        let mut clicked = None;
+        for (n, ((tab, text, ink), galley)) in texts.into_iter().zip(galleys).enumerate() {
             if n > 0 {
                 x += gap;
                 let at = egui::pos2(x, strip.center().y - dot.size().y / 2.0);
@@ -1039,7 +1035,36 @@ impl ColumnList {
                 egui::pos2(x, strip.center().y - galley.size().y / 2.0),
                 galley.size(),
             );
-            clipped.galley(word.min, galley, ink);
+            // The strip's height, and half the way to the separators.
+            let hit = egui::Rect::from_min_max(
+                egui::pos2(word.left() - gap / 2.0, strip.top()),
+                egui::pos2(word.right() + gap / 2.0, strip.bottom()),
+            )
+            .intersect(strip);
+            let takes_pointer = self.field.is_none();
+            let sense = if takes_pointer {
+                egui::Sense::CLICK
+            } else {
+                egui::Sense::hover()
+            };
+            let response = ui.interact(hit, strip_id.with(tab.word()), sense);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::SelectableLabel,
+                    takes_pointer,
+                    open,
+                    text.clone(),
+                )
+            });
+            if takes_pointer && response.clicked() {
+                clicked = Some(tab);
+            }
+            if takes_pointer && !open && response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                clipped.galley_with_override_text_color(word.min, galley, primary);
+            } else {
+                clipped.galley(word.min, galley, ink);
+            }
             let bar = open.then(|| {
                 let bar = egui::Rect::from_min_max(
                     egui::pos2(
@@ -1057,7 +1082,11 @@ impl ColumnList {
             tabs.push(TabDrawn { tab, word, bar });
             x = word.right();
         }
-        TabsDrawn { rect: strip, tabs }
+        TabsDrawn {
+            rect: strip,
+            tabs,
+            clicked,
+        }
     }
 
     /// The settings page or the chart-wide set page: each row reads its name,

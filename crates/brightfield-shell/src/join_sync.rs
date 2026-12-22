@@ -21,10 +21,28 @@ use crate::join_sql::{
     BrightfieldCleanKeysHeader, BrightfieldJoinHeader, CleanSide,
 };
 use crate::operation::{
-    record_sql, record_step, remove_step, reorder_step_before, rewrite_sql, StepRemoval,
-    StepRequest,
+    record_sql_with_metadata, record_step_with_metadata, remove_step, reorder_step_before,
+    rewrite_sql, StepMetadata, StepRemoval, StepRequest,
 };
 use crate::run::Runner;
+
+const PRE_JOIN_TAGS: &[&str] = &["plumbing", "pre-join"];
+
+fn join_step_metadata() -> StepMetadata<'static> {
+    StepMetadata {
+        stage: Some("join"),
+        group: None,
+        tags: &[],
+    }
+}
+
+fn pre_join_clean_metadata(group: &str) -> StepMetadata<'_> {
+    StepMetadata {
+        stage: Some("join"),
+        group: Some(group),
+        tags: PRE_JOIN_TAGS,
+    }
+}
 
 /// Synthetic CTE names used during read-only schema-guard `DESCRIBE` checks so
 /// unrun clean steps can be evaluated over the existing source tables without
@@ -604,7 +622,7 @@ fn record_join_step_two_tier(
             reads: vec![("other".to_string(), right_src.to_string())],
             args,
         };
-        record_step(runner, dir, step_name, &req).map(|_| ())
+        record_step_with_metadata(runner, dir, step_name, &req, &join_step_metadata()).map(|_| ())
     } else {
         let header = cfg.to_join_header(
             left_clean.map(str::to_string),
@@ -612,7 +630,7 @@ fn record_join_step_two_tier(
         );
         let types_differ = key_pair_types_differ(dir, cfg);
         let sql = materialised_join_sql(step_name, &header, &types_differ);
-        record_sql(runner, dir, &sql, step_name).map(|_| ())
+        record_sql_with_metadata(runner, dir, &sql, step_name, &join_step_metadata()).map(|_| ())
     }
 }
 
@@ -765,40 +783,24 @@ pub fn materialise_model_join(
         }
     }
 
-    let mut created_steps = Vec::new();
-    let left_clean_step = if cfg.needs_left_clean() {
+    let left_clean_step = cfg.needs_left_clean().then(|| {
         let name = disambiguate_clean_step_name(
             &cfg.left_table,
             cfg.left_columns.first().map(String::as_str),
             &taken,
         );
         taken.insert(name.clone());
-        let sql = clean_step_sql(&name, &cfg.to_clean_header(CleanSide::Left));
-        record_sql(runner, dir, &sql, &name)?;
-        created_steps.push(name.clone());
-        Some(name)
-    } else {
-        None
-    };
-
-    let right_clean_step = if cfg.needs_right_clean() {
+        name
+    });
+    let right_clean_step = cfg.needs_right_clean().then(|| {
         let name = disambiguate_clean_step_name(
             &cfg.right_table,
             cfg.right_columns.first().map(String::as_str),
             &taken,
         );
         taken.insert(name.clone());
-        let sql = clean_step_sql(&name, &cfg.to_clean_header(CleanSide::Right));
-        if let Err(err) = record_sql(runner, dir, &sql, &name) {
-            rollback_steps(runner, dir, &created_steps);
-            return Err(err);
-        }
-        created_steps.push(name.clone());
-        Some(name)
-    } else {
-        None
-    };
-
+        name
+    });
     let step_name = cfg
         .step_name
         .as_deref()
@@ -815,6 +817,23 @@ pub fn materialise_model_join(
             },
             str::to_string,
         );
+    let clean_group = format!("join/{step_name}");
+    let clean_meta = pre_join_clean_metadata(&clean_group);
+
+    let mut created_steps = Vec::new();
+    if let Some(name) = &left_clean_step {
+        let sql = clean_step_sql(name, &cfg.to_clean_header(CleanSide::Left));
+        record_sql_with_metadata(runner, dir, &sql, name, &clean_meta)?;
+        created_steps.push(name.clone());
+    }
+    if let Some(name) = &right_clean_step {
+        let sql = clean_step_sql(name, &cfg.to_clean_header(CleanSide::Right));
+        if let Err(err) = record_sql_with_metadata(runner, dir, &sql, name, &clean_meta) {
+            rollback_steps(runner, dir, &created_steps);
+            return Err(err);
+        }
+        created_steps.push(name.clone());
+    }
 
     if let Err(err) = record_join_step_two_tier(
         runner,
@@ -1144,7 +1163,9 @@ fn prepare_clean_side(
     let new_name = disambiguate_clean_step_name(table, key_col, taken);
     taken.insert(new_name.clone());
     let sql = clean_step_sql(&new_name, &clean_header);
-    record_sql(ctx.runner, ctx.dir, &sql, &new_name)?;
+    let clean_group = format!("join/{}", ctx.step_name);
+    let clean_meta = pre_join_clean_metadata(&clean_group);
+    record_sql_with_metadata(ctx.runner, ctx.dir, &sql, &new_name, &clean_meta)?;
     newly_created.push(new_name.clone());
     reorder_step_before(ctx.runner, ctx.dir, &new_name, ctx.step_name)?;
 
@@ -1681,6 +1702,8 @@ pub fn record_grid_join_with_cleaning(
     let manifest = load_manifest(dir)?;
     let mut taken = manifest_step_names(&manifest);
     let mut created_steps = Vec::new();
+    let clean_group = format!("join/{step_name}");
+    let clean_meta = pre_join_clean_metadata(&clean_group);
 
     let left_clean_step = if cfg.needs_left_clean() {
         let name = disambiguate_clean_step_name(
@@ -1690,7 +1713,7 @@ pub fn record_grid_join_with_cleaning(
         );
         taken.insert(name.clone());
         let sql = clean_step_sql(&name, &cfg.to_clean_header(CleanSide::Left));
-        record_sql(runner, dir, &sql, &name)?;
+        record_sql_with_metadata(runner, dir, &sql, &name, &clean_meta)?;
         created_steps.push(name.clone());
         Some(name)
     } else {
@@ -1705,7 +1728,7 @@ pub fn record_grid_join_with_cleaning(
         );
         taken.insert(name.clone());
         let sql = clean_step_sql(&name, &cfg.to_clean_header(CleanSide::Right));
-        if let Err(err) = record_sql(runner, dir, &sql, &name) {
+        if let Err(err) = record_sql_with_metadata(runner, dir, &sql, &name, &clean_meta) {
             rollback_steps(runner, dir, &created_steps);
             return Err(err);
         }

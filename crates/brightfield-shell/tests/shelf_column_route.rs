@@ -479,16 +479,11 @@ impl Window {
         );
     }
 
-    /// Select the `index`th row of the node jump's list, as `/`, arrows and
-    /// `Enter` select it.
+    /// Select the `index`th row of the outline directly on the model.
     fn jump_to(&mut self, index: usize) {
-        self.press(egui::Key::Slash);
-        assert_eq!(self.app.open_overlay(), Some("jump"));
-        for _ in 0..index {
-            self.press(egui::Key::ArrowDown);
-        }
-        self.press(egui::Key::Enter);
-        assert_eq!(self.app.open_overlay(), None);
+        let id = self.app.protocol_model().outline()[index].id.clone();
+        self.app.protocol_model_mut().select_id(id);
+        self.settle();
     }
 }
 
@@ -563,17 +558,37 @@ fn z_x_puts_the_column_on_x_and_does_not_also_cycle_the_axis_lock() {
 }
 
 /// **AC3.** `z a` on a spine row still opens and closes its fold, through the
-/// keys on the window: the crosswalk's family, picked by the jump.
+/// keys on the window: the crosswalk's Acquire stage and ncen family.
 #[test]
 fn z_a_on_a_spine_row_still_folds_and_unfolds() {
     let mut win = Window::crosswalk();
+    let acquire = win
+        .app
+        .protocol_model()
+        .outline()
+        .iter()
+        .position(|r| r.id.starts_with("stage.") && r.id.contains(".acquire."))
+        .expect("the crosswalk folds Acquire at rest");
+    win.jump_to(acquire);
+    win.chord(egui::Key::A, "a");
+
+    let ncen_group = win
+        .app
+        .protocol_model()
+        .outline()
+        .iter()
+        .position(|r| r.id.starts_with("group.") && r.label == "sec_ncen")
+        .expect("the crosswalk lists sec_ncen group once Acquire opens");
+    win.jump_to(ncen_group);
+    win.chord(egui::Key::A, "a");
+
     let family = win
         .app
         .protocol_model()
         .outline()
         .iter()
         .position(|r| r.id.starts_with("family."))
-        .expect("the crosswalk lists a family");
+        .expect("the crosswalk lists a family once sec_ncen opens");
     win.jump_to(family);
     assert!(!win.app.protocol_model().is_expanded());
 
@@ -838,11 +853,14 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
             | "protocol-consumer"
             | "protocol-sibling-next"
             | "protocol-sibling-prev" => {
-                // The first node of the crosswalk's outline the verb moves from.
+                // Expand stages so both producer/consumer and sibling axes exist.
                 let mut moved = false;
-                let nodes = Window::crosswalk().app.protocol_model().outline().len();
+                let mut probe = Window::crosswalk();
+                probe.app.protocol_model_mut().expand_all_folds();
+                let nodes = probe.app.protocol_model().outline().len();
                 for index in 0..nodes {
                     let mut at = Window::crosswalk();
+                    at.app.protocol_model_mut().expand_all_folds();
                     at.jump_to(index);
                     let before = at.app.protocol_model().selected().cloned();
                     at.confirm(verb);
@@ -858,41 +876,48 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
             }
             "toggle-fold" => {
                 let mut at = Window::crosswalk();
-                let family = at
+                let stage = at
                     .app
                     .protocol_model()
                     .outline()
                     .iter()
-                    .position(|r| r.id.starts_with("family."))
-                    .expect("the crosswalk lists a family");
-                at.jump_to(family);
+                    .position(|r| r.id.starts_with("stage."))
+                    .expect("the crosswalk lists a folded StageTile at rest");
+                let before = at.app.protocol_model().fold_state.open_stages.len();
+                at.jump_to(stage);
                 at.confirm(verb);
                 assert!(
-                    at.app.protocol_model().is_expanded(),
+                    at.app.protocol_model().fold_state.open_stages.len() > before,
                     "{verb} opened no fold"
                 );
             }
             "protocol-drill-in" => {
                 let mut at = Window::crosswalk();
-                at.jump_to(1);
+                let stage = at
+                    .app
+                    .protocol_model()
+                    .outline()
+                    .iter()
+                    .position(|r| r.id.starts_with("stage."))
+                    .expect("the crosswalk lists a folded StageTile at rest");
+                let before = at.app.protocol_model().fold_state.open_stages.len();
+                at.jump_to(stage);
                 at.confirm(verb);
                 assert!(
-                    at.app.protocol_model().is_drilled(),
-                    "{verb} drilled into nothing"
+                    at.app.protocol_model().fold_state.open_stages.len() > before,
+                    "{verb} expanded no folded tile"
                 );
             }
             "protocol-drill-out" => {
                 let mut at = Window::crosswalk();
-                at.jump_to(1);
-                at.press(egui::Key::Enter);
-                assert!(
-                    at.app.protocol_model().is_drilled(),
-                    "Enter drilled into nothing"
-                );
+                at.app
+                    .protocol_model_mut()
+                    .set_filter_query("gleif".to_string());
+                assert!(at.app.protocol_model().has_active_filter());
                 at.confirm(verb);
                 assert!(
-                    !at.app.protocol_model().is_drilled(),
-                    "{verb} left the drill"
+                    !at.app.protocol_model().has_active_filter(),
+                    "{verb} did not clear active filter"
                 );
             }
             "open-steps-sheet" => {

@@ -74,6 +74,7 @@ fn a_data_file_protocol_holds_a_chart_its_rows_and_its_source() {
             Condition::FileToReload,
             Condition::ShelfDrawn,
             Condition::NotRunning,
+            Condition::SecretsSupplied,
         ],
     );
     assert!(!situation.selected.contains(&Selected::Graph));
@@ -96,7 +97,7 @@ fn a_data_file_protocol_holds_a_chart_its_rows_and_its_source() {
 
 #[test]
 fn the_crosswalk_puts_its_graph_on_the_canvas() {
-    let win = scenes::crosswalk();
+    let mut win = scenes::crosswalk();
     let situation = win.app.situation();
     holds(&situation, &[Selected::Protocol, Selected::Graph], &[]);
     assert!(
@@ -113,6 +114,72 @@ fn the_crosswalk_puts_its_graph_on_the_canvas() {
         win.app.availability_of("focus-jump"),
         Some(Availability::Available)
     );
+    // `/` in Protocol Graph context focuses the live search TextEdit in the
+    // canvas header rather than opening an overlay; typing updates filter.query
+    // without walking the DAG, and Escape clears and blurs it cleanly.
+    assert!(!win.app.protocol_model().filter_search_focused);
+    let before_cursor = win.app.protocol_model().selected().cloned();
+    win.press("/");
+    assert!(
+        win.app.protocol_model().filter_search_focused,
+        "/ must focus filter_search_focused on the Protocol graph"
+    );
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "/ must not open an overlay in Protocol Graph context"
+    );
+    win.frame(
+        egui::Modifiers::NONE,
+        vec![
+            scenes::press(egui::Key::J),
+            egui::Event::Text("j".to_owned()),
+        ],
+    );
+    assert!(
+        win.repaint_asked,
+        "editing the graph filter search query must request a repaint"
+    );
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().filter.query,
+        "j",
+        "typing while search is focused must update filter.query"
+    );
+    assert_eq!(
+        win.app.protocol_model().selected().cloned(),
+        before_cursor,
+        "bare j typed into search must not move DAG selection"
+    );
+    win.press("escape");
+    assert!(
+        !win.app.protocol_model().filter_search_focused,
+        "Escape must blur filter_search_focused first"
+    );
+    assert!(
+        win.app.protocol_model().filter.query.is_empty(),
+        "Escape while search is focused must clear filter.query"
+    );
+    // When the canvas header is too narrow to mount the search input
+    // (`avail < 60.0`), `/` clears `filter_search_focused` cleanly so bare
+    // navigation keys (`j`) are not swallowed by a hidden field.
+    let saved_screen = win.screen;
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 600.0));
+    win.settle();
+    let before_narrow = win.app.protocol_model().selected().cloned();
+    win.press("/");
+    assert!(
+        !win.app.protocol_model().filter_search_focused,
+        "narrow canvas header without room for search must clear filter_search_focused"
+    );
+    win.key(egui::Key::J);
+    assert_ne!(
+        win.app.protocol_model().selected().cloned(),
+        before_narrow,
+        "bare j must still move graph selection when narrow header suppresses search"
+    );
+    win.screen = saved_screen;
+    win.settle();
     // A shipped start keeps the name it came with.
     assert_eq!(
         win.app.availability_of("rename-protocol"),

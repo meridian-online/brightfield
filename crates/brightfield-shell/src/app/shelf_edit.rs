@@ -410,6 +410,24 @@ fn expression_names_only(
     named.len() == 1 && named.contains(column)
 }
 
+/// Whether `plot` is a histogram of one column whose long right tail opens a generated tile on
+/// a log x axis, by its profile in `table`. The generator writes that axis on no other shape,
+/// so a log axis on a scatter or a line is the explorer's.
+fn opened_on_log(plot: &brightfield_spec::ast::PlotNode, table: &[ColumnProfile]) -> bool {
+    use brightfield_spec::ast::ValueOrParamRef;
+    let binned = crate::shelf_edit::marks_of(plot).iter().any(|mark| {
+        mark.kind == MarkKind::RectY
+            && matches!(
+                mark.options.get("x"),
+                Some(ValueOrParamRef::Value(SpecValue::Bin { .. }))
+            )
+    });
+    binned
+        && table
+            .iter()
+            .any(|c| crate::dashboard::opens_on_log(c) && expression_names_only(plot, "x", &c.name))
+}
+
 /// The columns `value` names, into `out`.
 fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
     use brightfield_spec::ast::BinOperand;
@@ -913,7 +931,7 @@ impl ChartDoc {
                     PlotAxis::Y
                 };
                 let old = if layer == 0 {
-                    self.rule_written(plot, &spec, &path, axis)
+                    self.rule_written(plot, &spec, &path, axis, table)
                 } else {
                     crate::shelf_edit::RuleWritten::default()
                 };
@@ -2513,14 +2531,17 @@ impl ChartDoc {
     }
 
     /// What a generated tile writes on `axis` of the plot at `path` in `spec`, the page's plot
-    /// number `plot`, for the column the axis holds: the rule's tick format for it, and its name
+    /// number `plot`, for the column the axis holds: the rule's tick format for it, its name
     /// with and without the rule's unit. Empty where the axis holds no column the rule reads.
+    /// The log x axis is read apart from those ([`opened_on_log`]), off the profiles in
+    /// `table`, so a page with no tile columns finds it too.
     fn rule_written(
         &self,
         plot: usize,
         spec: &brightfield_spec::ast::Spec,
         path: &ComponentPath,
         axis: PlotAxis,
+        table: &[ColumnProfile],
     ) -> crate::shelf_edit::RuleWritten {
         let Some(node) = edit::plot_at_path(spec, &path.0) else {
             return crate::shelf_edit::RuleWritten::default();
@@ -2528,12 +2549,16 @@ impl ChartDoc {
         let Some(channels) = ShelfChannels::of_plot(node) else {
             return crate::shelf_edit::RuleWritten::default();
         };
+        let log_x = axis == PlotAxis::X && opened_on_log(node, table);
         let (binding, key) = match axis {
             PlotAxis::X => (&channels.x, "x"),
             PlotAxis::Y => (&channels.y, "y"),
         };
         let Some(column) = self.rule_column(plot, node, binding, key) else {
-            return crate::shelf_edit::RuleWritten::default();
+            return crate::shelf_edit::RuleWritten {
+                log_x,
+                ..Default::default()
+            };
         };
         let shown = self.column_facts.get(column).map(|f| &f.representation);
         let mut titles = vec![column.to_string()];
@@ -2543,6 +2568,7 @@ impl ChartDoc {
         crate::shelf_edit::RuleWritten {
             tick_format: shown.and_then(|r| r.tick_format.clone()),
             titles,
+            log_x,
         }
     }
 
@@ -2563,7 +2589,9 @@ impl ChartDoc {
             }
         };
         if edit.row == crate::shelf::SUMMARY_ROW {
-            self.rule_written(plot, spec, path, axis)
+            // No profiles: an axis with a summary row holds no bins, so its
+            // tile never opened on a log axis.
+            self.rule_written(plot, spec, path, axis, &[])
         } else {
             crate::shelf_edit::RuleWritten::default()
         }

@@ -43,11 +43,15 @@ Check these recurring Brightfield failure modes before committing:
 
 ## Docs
 
+`CONTRIBUTING.md` says what outside contributors may send, how they build and test, what the Mac App Store edition does not run, and how Brightfield is extended; read it before changing the build or test commands, the managed edition's limits, the pull request gate's handling of a fork, or an issue form.
+
 `docs/chrome.md` says what the window's chrome is for, its regions as they stand (the title band, the ribbon's row, the navigator rail, the canvas's pane header and split, the inspector, the console and the status band), the five things that would make it a failure, and the rulings behind it; read it before adding, moving or removing a region, changing what a band or rail carries, or adding a command's key.
 
 `docs/operation-forms.md` says how arc's operations are started, made, previewed, kept and saved in the window, what each needs and why, and how an operator's `op:` step is started, drawn in the shared schema form, checked, kept and saved through its slot; read it before changing an operation or an operator, its slot or key, the shared preview and keep path, the operator form, or adding either.
 
 `docs/model-joins.md` says how Model relationships and Protocol join steps stay synced, how direct Model-view join creation works across Diagram, List and Organise, how the collapsible 3-column Join Profile workbench and diagnostic Grid tabs work, and how inline pre-join key cleaning and schema-guarded in-place rewrites record explicit steps; read it before changing Model join creation, `join_sql.rs`, `join_sync.rs`, `join_profile.rs`, `join_profile_ui.rs`, `join_profile_worker.rs`, or `window/join_workbench.rs`.
+
+`docs/protocol-grouping-and-filtering.md` says how step `stage:`/`group:`/`tags:` metadata resolves across the canonical five stages and custom stages, how outcome-first plumbing drawers and the three-layer `FoldState` pipeline work (including the 8-step auto-fold threshold and auto-expand on run failure), how the Spine renders uniform left stage headers and merged `(Step, Asset)` rows, how open Graph cards and stacked tiles render with one neutral stage ink (`stages.custom`) and `KindBadge`s (colour in Brightfield means column kind only), and how quick-chip filtering, one-click lineage focus, and three-step `Escape` unwind behave; read it before changing `brightfield-protocol`'s `stage.rs`, `collapse.rs`, or `filter.rs`, `asset_scene.rs`, or `protocol/{spine,outline_pane,canvas_pane,filter_bar,nav}.rs`.
 
 `docs/palette-search.md` says how the palette finds an operation by its title, long name or another tool's word, where those words come from, how an operator is listed among the operations, its six ranking tiers, what a row's detail reads, its frecency and history file, and the rulings behind them; read it before changing the palette's matching or ranking, a row's detail, its history, or how the window names an operation.
 

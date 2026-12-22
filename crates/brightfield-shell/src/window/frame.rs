@@ -397,6 +397,7 @@ impl MeridianApp {
         self.settle_pending_foot_ask(&ctx);
         self.protocol.doc.canvas_holds = self.canvas_holds.clone();
         self.protocol.doc.returns_to = self.graph_reached_from.clone();
+        self.protocol.doc.bare_chart = self.bare_chart();
         // The outline's rows carry the columns of a step's preview while the
         // grid shows one over a table the window does not hold.
         let previewed = self.previewed_step_columns();
@@ -434,20 +435,25 @@ impl MeridianApp {
         // rail that is not there, which is the defect `canvas_panes` is cleared
         // per frame for.
         self.protocol.doc.spine_drawn.clear();
-        self.protocol.doc.spine_curves.clear();
+        self.protocol.doc.compact_chip = None;
+        self.protocol.doc.expand_all_chip = None;
         self.protocol.doc.new_chart_chip = None;
         self.protocol.doc.spine_body = None;
+        self.protocol.doc.filter_bar_drawn = None;
+        self.protocol.doc.spine_filter_drawn = None;
         self.charts.shelf.opened_this_frame = false;
         self.charts.shelf.can_add_layer = self.can_add_layer();
         self.protocol.doc.thin_marks.clear();
         self.protocol.doc.rail_graph_nodes.clear();
+        self.protocol.doc.rail_graph_drawers.clear();
         self.protocol.doc.rail_graph_rect = None;
         self.protocol.doc.graph_pending_strip = None;
         self.protocol.doc.spine_width = self.spine_width;
         self.protocol.doc.pending_steps = self.pending_spine_steps();
         self.protocol.doc.dirty_steps = self.dirty_step_sql_names();
-        // …and the canvas's record of the chips it drew, for the same reason.
+        // …and the canvas's record of the chips and drawers it drew, for the same reason.
         self.protocol.doc.canvas_chips.clear();
+        self.protocol.doc.canvas_drawers.clear();
         // …and the chart pane's record of its controls and the grid pane's two
         // switches, which a frame with the graph or the front door on the
         // canvas does not draw.
@@ -537,6 +543,29 @@ impl MeridianApp {
         // its list holds them, they are not the frame verbs' or an overlay
         // opener's.
         self.shelf_keys(&ctx, graph_on_canvas);
+        // Stepwise Escape unwind for the compact Spine filter strip when a
+        // non-Graph view holds the canvas: first press clears and blurs the
+        // Spine search field while keeping active chips; second press clears
+        // active chips (`spine_filter_search_escape_unwinds_query_then_chips`).
+        if !graph_on_canvas
+            && !self.front_door_is_live()
+            && self.overlay.is_none()
+            && !menus_open
+            && self.protocol.doc.model.spine_filter_open
+            && (self.protocol.doc.model.filter_search_focused
+                || (self
+                    .focused_pane()
+                    .is_some_and(|k| k.item == crate::protocol::OUTLINE)
+                    && self.protocol.doc.model.has_active_filter()))
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            let _ = self.protocol.doc.model.escape_step();
+            let search_id = crate::protocol::spine_filter_search_id();
+            if ctx.memory(|m| m.has_focus(search_id)) {
+                ctx.memory_mut(|m| m.surrender_focus(search_id));
+            }
+            ctx.request_repaint();
+        }
         self.take_pane_keys_answered();
         // The four-square's arrows and Enter, after the shelf's: while the band
         // holds the keys they are its own.
@@ -675,6 +704,15 @@ impl MeridianApp {
             self.set_active_tab();
         } else {
             self.graph_yank = None;
+        }
+        if !self.graph_filter_header_visible() {
+            if !self.protocol.doc.model.spine_filter_open {
+                self.protocol.doc.model.filter_search_focused = false;
+            }
+            let search_id = crate::protocol::graph_filter_search_id();
+            if ctx.memory(|m| m.has_focus(search_id)) {
+                ctx.memory_mut(|m| m.surrender_focus(search_id));
+            }
         }
 
         // Only the document on the canvas rasters. The other one's texture is
@@ -934,12 +972,29 @@ impl MeridianApp {
                 } => self.protocol.doc.model.label_of(node).map(str::to_string),
                 _ => None,
             };
+            let reveal_tables: Vec<String> = self
+                .protocol
+                .doc
+                .spine_pick
+                .as_ref()
+                .map(|pick| {
+                    std::iter::once(pick.in_front.clone())
+                        .chain(pick.candidates.iter().map(|(name, _)| name.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let fold_state = &mut self.protocol.doc.model.fold_state;
             self.model.as_mut().and_then(|model| {
                 let grid_table = model.grid_table.clone()?;
-                let held = model.spine();
+                let held = model.spine(fold_state, &reveal_tables);
                 let selected_table = canvas_table
                     .as_deref()
-                    .and_then(|label| held.tables.find_table(label))
+                    .and_then(|label| {
+                        held.all_tables
+                            .iter()
+                            .find(|t| t.eq_ignore_ascii_case(label))
+                            .map(String::as_str)
+                    })
                     .map_or(grid_table, str::to_string);
                 Some(Box::new(crate::protocol::SpineOverride {
                     spine: held.spine.clone(),
@@ -949,6 +1004,12 @@ impl MeridianApp {
                     graph: held.graph.clone(),
                     statuses: held.statuses.clone(),
                     marks: held.marks.clone(),
+                    row_counts: held.row_counts.clone(),
+                    warning_badges: held.warning_badges.clone(),
+                    compact_fold: held.compact_fold.clone(),
+                    expand_all_fold: held.expand_all_fold.clone(),
+                    thin_spine: held.thin_spine.clone(),
+                    thin_tables: held.thin_tables.clone(),
                 }))
             })
         } else {
@@ -981,7 +1042,11 @@ impl MeridianApp {
             let packs = self.missing_packs_shown().map(<[_]>::to_vec);
             let secrets = self.missing_secrets_shown().map(<[_]>::to_vec);
             (packs.is_some() || secrets.is_some()).then(|| {
-                let refused = self.banner_run_refused(secrets.is_some());
+                // The banner's Run button reads what every other Run route reads.
+                let refused = match self.availability_of(RUN_PROTOCOL) {
+                    Some(brightfield_keys::Availability::Missing(reason)) => Some(reason),
+                    _ => None,
+                };
                 (
                     packs.unwrap_or_default(),
                     secrets.unwrap_or_default(),
@@ -2252,6 +2317,34 @@ impl MeridianApp {
                                 charts.doc.grid_density = None;
                                 let (head, body) = chrome::rail_split(ui.max_rect());
                                 canvas_head(ui, head, &canvas_name, graph_counts.as_deref(), mode);
+                                let body = if !protocol.doc.model.show_sheet() {
+                                    let mut header_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(body)
+                                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                                    );
+                                    header_ui.shrink_clip_rect(body);
+                                    let used_h = crate::protocol::draw_graph_filter_header(
+                                        &mut header_ui,
+                                        &mut protocol.doc,
+                                        mode,
+                                    );
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(
+                                            body.min.x,
+                                            (body.min.y + used_h).min(body.max.y),
+                                        ),
+                                        body.max,
+                                    )
+                                } else {
+                                    protocol.doc.model.filter_search_focused = false;
+                                    protocol.doc.filter_bar_drawn = None;
+                                    let search_id = crate::protocol::graph_filter_search_id();
+                                    if ui.ctx().memory(|m| m.has_focus(search_id)) {
+                                        ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
+                                    }
+                                    body
+                                };
                                 let canvas_item = if protocol.doc.model.show_sheet() {
                                     STEPS
                                 } else {

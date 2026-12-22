@@ -255,8 +255,8 @@ pub fn protocol_window_size(layout: &Layout) -> (f32, f32) {
 /// sized once at boot and this binary has neither a zoom nor a fit-to-view to
 /// recover with. See
 /// [`ProtocolModel::boot_extent`](crate::protocol::ProtocolModel::boot_extent),
-/// which is where that envelope is defined, and where the states left to scroll
-/// are named and argued.
+/// which defines that envelope over the resting folded graph and its
+/// CTE-expanded twin while leaving an unfolded graph to scroll.
 #[must_use]
 pub fn protocol_window_size_for(dag_w: f32, dag_h: f32) -> (f32, f32) {
     let inset = chrome::pane_content_inset();
@@ -570,7 +570,7 @@ impl CanvasHolds {
             Self::View { node, .. } | Self::Dashboard { node, .. } | Self::Report { node } => {
                 row.role == SpineRole::Asset && row.id.as_ref() == Some(node)
             }
-            Self::Step { step } => row.role == SpineRole::Step && row.label == *step,
+            Self::Step { step } => row.step_id() == Some(step.as_str()),
             // A draft is no node of the graph, so no row of the spine is its.
             Self::Draft { .. } | Self::Graph | Self::Chart => false,
         }
@@ -1827,10 +1827,12 @@ impl Boot {
             // fitted the graph the window opens on and nothing else: every
             // state one keystroke away overflowed and stayed overflowed,
             // because a window is sized once and never resized. See
-            // `ProtocolModel::boot_extent`, which also names the two states
-            // the envelope deliberately leaves to scroll.
+            // `ProtocolModel::boot_extent`: it sizes for the resting folded
+            // graph and its CTE-expanded twin, leaving an unfolded graph to
+            // scroll.
             let (w, h) = ProtocolModel::boot_extent(&self.protocol, self.flow);
-            protocol_window_size_for(w as f32, h as f32)
+            let filter_h = crate::protocol::graph_filter_header_boot_height(&self.protocol);
+            protocol_window_size_for(w as f32, h as f32 + filter_h)
         } else if self.stacked_tiles.is_some() && self.drawn_over.is_none() {
             // A generated hero-and-column dashboard: the hero's pane and the
             // grid's beside it. See `generated_window_size`.
@@ -1860,7 +1862,7 @@ impl Boot {
         use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
         use brightfield_protocol::graph::AssetKind;
 
-        let graph = &inputs.graph_collapsed;
+        let graph = &inputs.graph_full;
         let mut candidates: Vec<(AssetId, AssetKind, String, AssetId, String)> =
             [AssetKind::Dashboard, AssetKind::Chart]
                 .into_iter()
@@ -2088,10 +2090,11 @@ impl Boot {
             return format!("protocol panels at {} (not opened)", dir.display());
         }
         if self.graph_on_canvas() {
+            let folded = self.protocol.resting_folded_graph();
             format!(
                 "protocol {} ({} collapsed / {} full nodes, {} steps, {:?} flow{})",
                 self.protocol.protocol,
-                self.protocol.graph_collapsed.nodes.len(),
+                folded.graph.nodes.len(),
                 self.protocol.graph_full.nodes.len(),
                 self.protocol.sheet_rows.len(),
                 self.flow,
@@ -2475,7 +2478,11 @@ impl MeridianApp {
         // separately: they are two readings of one file, and a window holding
         // one file's chart beside another file's Protocol is a state nothing
         // downstream is written for.
-        self.protocol.doc.open(boot.protocol);
+        if preserve_chrome {
+            self.protocol.doc.open_for_reload(boot.protocol, false);
+        } else {
+            self.protocol.doc.open(boot.protocol);
+        }
         if !preserve_chrome {
             self.casual_file_drop = self.opening_surface == OpeningSurface::RawSingleFile
                 && self.protocol.doc.model.source().is_some_and(|source| {

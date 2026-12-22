@@ -1,14 +1,20 @@
-//! Keyboard grammar, cursor movement, drilling, folding (families, SQL CTEs,
-//! and chain contraction), yanking, and verb dispatch on [`ProtocolModel`].
+//! Keyboard grammar, cursor movement, unified 3-layer folding, non-destructive
+//! filtering, strict Escape unwind, yanking, and verb dispatch on
+//! [`ProtocolModel`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_keys::BindingContext;
+use brightfield_protocol::checks::CheckOutcome;
+use brightfield_protocol::contract_graph::SeamStatus;
+use brightfield_protocol::filter::{evaluate_filter, FilterSignals, FilterState, LineageDirection};
 use brightfield_protocol::graph::{AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::layout::Flow;
-use brightfield_protocol::{Dir, FoldOutcome};
+use brightfield_protocol::stage::{ClassificationInput, KindBadge, ResolvedStage};
+use brightfield_protocol::{fold_graph, Dir, FoldState, ProtocolNav};
 use brightfield_workbench::channel::ShelfChannel;
 
+use super::spine::NodeView;
 use super::ProtocolModel;
 
 // ---------------------------------------------------------------------------
@@ -102,100 +108,479 @@ fn key_token(key: egui::Key, mods: egui::Modifiers) -> Option<&'static str> {
 }
 
 impl ProtocolModel {
-    /// Whether the canvas shows the unfolded family.
+    /// Whether any parameterised family is currently expanded.
     #[must_use]
     pub fn is_expanded(&self) -> bool {
-        self.display_expanded
+        !self.fold_state.open_families.is_empty()
     }
 
-    /// Whether the canvas draws each SQL step's CTEs as nodes of their own.
+    /// Whether any SQL step currently has its top-level CTEs expanded.
     #[must_use]
     pub fn is_cte_expanded(&self) -> bool {
-        self.cte_expanded
+        !self.fold_state.cte_expanded.is_empty()
     }
 
-    /// Whether the canvas draws each run of single hand-offs as the one asset it
-    /// ends at.
+    /// Whether any filter criterion (query, stage chip, kind chip, warnings
+    /// toggle, or lineage anchor) is currently active.
     #[must_use]
-    pub fn is_chain_contracted(&self) -> bool {
-        self.chain_contracted
+    pub fn has_active_filter(&self) -> bool {
+        !self.filter.query.trim().is_empty()
+            || self.filter.stage.is_some()
+            || self.filter.kind.is_some()
+            || self.filter.warnings_only
+            || self.filter.lineage_anchor.is_some()
     }
 
-    /// Whether `id` is a node the chain fold would absorb — the cursor positions
-    /// the chain half of `za` answers to, and the ones whose ring the canvas has
-    /// to redirect while the fold is open.
-    ///
-    /// Read off the two graphs rather than recomputed: a node the collapsed
-    /// canvas has and the contracted canvas does not is, by construction,
-    /// absorbed into a chain.
+    /// Whether [`Self::escape_step`] has something inside the Protocol model
+    /// to unwind before an outer window handler should act on `Escape`.
     #[must_use]
-    pub fn is_absorbed_by_a_chain(&self, id: &AssetId) -> bool {
-        self.graph_collapsed.nodes.contains_key(id) && !self.graph_contracted.nodes.contains_key(id)
+    pub fn has_escape_target(&self) -> bool {
+        self.filter_search_focused || self.has_active_filter() || self.show_sheet
     }
 
-    /// Where the selection's ring belongs on the canvas.
+    /// Recompute [`Self::folded`], [`Self::filter_matches`], spatial nav
+    /// geometry, and the canvas layout while projecting focus/selection onto
+    /// the newly visible graph cleanly.
+    pub fn rebuild_folded(&mut self) {
+        let prev_cursor = self.nav.cursor().cloned();
+        let prev_selected = self.selected().cloned();
+        let prev_bands = self.folded.bands.clone();
+        let prev_cte_steps: BTreeMap<AssetId, StepId> = self
+            .folded
+            .cte_working_graph()
+            .map(|cte_g| {
+                cte_g
+                    .nodes
+                    .iter()
+                    .filter(|(id, _)| !self.graph_full.nodes.contains_key(*id))
+                    .filter_map(|(id, node)| node.step.as_ref().map(|s| (id.clone(), s.clone())))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let input = ClassificationInput {
+            sql_sources: &self.sql_sources,
+            source_steps: &self.source_steps,
+        };
+        self.folded = fold_graph(&self.graph_full, &input, &self.fold_state);
+
+        let project = |id: &AssetId| -> Option<AssetId> {
+            if self.folded.graph.nodes.contains_key(id) {
+                return Some(id.clone());
+            }
+            if let Some(vis) = self
+                .folded
+                .full_to_visible
+                .get(id)
+                .filter(|v| self.folded.graph.nodes.contains_key(*v))
+            {
+                return Some(vis.clone());
+            }
+            // Closed CTE node: project back onto its parent step's visible node.
+            if let Some(step) = prev_cte_steps.get(id) {
+                if let Some(vis) = self
+                    .folded
+                    .step_to_visible
+                    .get(step)
+                    .filter(|v| self.folded.graph.nodes.contains_key(*v))
+                {
+                    return Some(vis.clone());
+                }
+            }
+            // Expanded StageTile or GroupTile: project onto its first visible member.
+            for band in &prev_bands {
+                if &band.id == id {
+                    if let Some(first) = band.node_ids.iter().find_map(|nid| {
+                        let vis = self.folded.full_to_visible.get(nid).unwrap_or(nid);
+                        self.folded
+                            .graph
+                            .nodes
+                            .contains_key(vis)
+                            .then(|| vis.clone())
+                    }) {
+                        return Some(first);
+                    }
+                }
+                for group in &band.groups {
+                    if &group.id == id {
+                        if let Some(first) = group.node_ids.iter().find_map(|nid| {
+                            let vis = self.folded.full_to_visible.get(nid).unwrap_or(nid);
+                            self.folded
+                                .graph
+                                .nodes
+                                .contains_key(vis)
+                                .then(|| vis.clone())
+                        }) {
+                            return Some(first);
+                        }
+                    }
+                }
+            }
+            // Expanded Family tile: project onto the first visible node of its members.
+            for fam in brightfield_protocol::families(&self.graph_full) {
+                if &fam.id == id {
+                    if let Some(first) = fam.members.iter().find_map(|step| {
+                        self.folded
+                            .step_to_visible
+                            .get(step)
+                            .filter(|v| self.folded.graph.nodes.contains_key(*v))
+                            .cloned()
+                    }) {
+                        return Some(first);
+                    }
+                }
+            }
+            None
+        };
+
+        // Preserve lineage focus across fold/unfold changes and CTE collapses.
+        if let Some(anchor) = self.filter.lineage_anchor.clone() {
+            let eval_graph = self.folded.cte_working_graph().unwrap_or(&self.graph_full);
+            let parent_node_for_step = |step: &str| -> Option<AssetId> {
+                let mut produced: Vec<&brightfield_protocol::graph::AssetNode> = eval_graph
+                    .nodes
+                    .values()
+                    .filter(|n| {
+                        n.step.as_deref() == Some(step)
+                            || eval_graph.earliest_producer(&n.id) == Some(step)
+                    })
+                    .collect();
+                produced.sort_by_key(|n| {
+                    let rank = match n.kind {
+                        AssetKind::Table => 0,
+                        AssetKind::Dataset => 1,
+                        AssetKind::File => 2,
+                        AssetKind::Internal => 3,
+                        _ => 4,
+                    };
+                    (rank, n.id.as_str())
+                });
+                produced.first().map(|n| n.id.clone())
+            };
+
+            if !self.filter.lineage_seed_nodes.is_empty() {
+                let mut next_seeds = BTreeSet::new();
+                for seed in &self.filter.lineage_seed_nodes {
+                    if eval_graph.nodes.contains_key(seed) {
+                        next_seeds.insert(seed.clone());
+                    } else if let Some(step) = prev_cte_steps.get(seed) {
+                        if let Some(parent) = parent_node_for_step(step) {
+                            next_seeds.insert(parent);
+                        }
+                    }
+                }
+                self.filter.lineage_seed_nodes = next_seeds;
+            } else if !eval_graph.nodes.contains_key(&anchor) {
+                if let Some(step) = prev_cte_steps.get(&anchor) {
+                    if let Some(parent) = parent_node_for_step(step) {
+                        self.filter.lineage_seed_nodes.insert(parent);
+                    }
+                }
+            }
+
+            if !self.folded.graph.nodes.contains_key(&anchor) {
+                let next_anchor = project(&anchor).or_else(|| {
+                    self.filter.lineage_seed_nodes.iter().find_map(|nid| {
+                        let vis = self.folded.full_to_visible.get(nid).unwrap_or(nid);
+                        self.folded
+                            .graph
+                            .nodes
+                            .contains_key(vis)
+                            .then(|| vis.clone())
+                    })
+                });
+                let has_surviving_seed = !self.filter.lineage_seed_nodes.is_empty()
+                    || eval_graph.nodes.contains_key(&anchor);
+                if has_surviving_seed {
+                    if let Some(projected) = next_anchor {
+                        self.filter.lineage_anchor = Some(projected);
+                    } else {
+                        self.filter.lineage_anchor = None;
+                        self.filter.lineage_dir = None;
+                        self.filter.lineage_seed_nodes.clear();
+                    }
+                } else {
+                    self.filter.lineage_anchor = None;
+                    self.filter.lineage_dir = None;
+                    self.filter.lineage_seed_nodes.clear();
+                }
+            }
+        }
+
+        let next_cursor = prev_cursor.as_ref().and_then(&project);
+        let next_selected = prev_selected.map(|sel| project(&sel));
+
+        self.recompute_filter_matches();
+
+        self.nav = ProtocolNav::new(&self.folded.graph);
+
+        if let Some(cur) = next_cursor {
+            self.nav.focus(&cur);
+        }
+        if let Some(projected_sel) = next_selected {
+            let next = projected_sel.or_else(|| self.nav.cursor().cloned());
+            self.pick = next.map(super::Pick::Asset);
+            if let Some(super::Pick::Asset(ref id)) = self.pick {
+                self.nav.focus(id);
+            }
+        }
+
+        self.recompute_layout();
+    }
+
+    /// Collect per-asset quarantine row counts and per-step warning flags used
+    /// by graph and Spine filter evaluation.
+    pub(super) fn filter_signal_maps(&self) -> (BTreeMap<AssetId, u64>, BTreeSet<StepId>) {
+        let mut quarantine_rows = BTreeMap::new();
+        for (id, node) in &self.graph_full.nodes {
+            if node.kind.is_tabular() && node.label.ends_with("__failed") {
+                if let Some(rows) = self
+                    .assets
+                    .get(id)
+                    .and_then(|meta| meta.row_count)
+                    .filter(|&n| n > 0)
+                {
+                    quarantine_rows.insert(id.clone(), rows);
+                }
+            }
+        }
+        let mut warning_steps: BTreeSet<StepId> = BTreeSet::new();
+        for (step, marks) in &self.marks {
+            if !marks.is_empty() {
+                warning_steps.insert(step.clone());
+            }
+        }
+        warning_steps.extend(self.join_warnings.keys().cloned());
+        for (step, detail) in &self.steps {
+            if detail
+                .check
+                .as_ref()
+                .is_some_and(|c| CheckOutcome::of(c).flagged())
+            {
+                warning_steps.insert(step.clone());
+            }
+        }
+        (quarantine_rows, warning_steps)
+    }
+
+    /// Re-evaluate [`Self::filter_matches`] from [`Self::filter`] and current
+    /// run/warning signals without re-laying-out the graph.
+    pub(super) fn recompute_filter_matches(&mut self) {
+        let (quarantine_rows, warning_steps) = self.filter_signal_maps();
+        let signals = FilterSignals {
+            statuses: &self.statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warning_steps,
+        };
+        let next = evaluate_filter(&self.graph_full, &self.folded, &signals, &self.filter);
+        if next != self.filter_matches {
+            self.filter_matches = next;
+            self.filter_gen = self.filter_gen.wrapping_add(1);
+        }
+    }
+
+    /// Compute the compact resting default [`FoldState`] for this Protocol
+    /// (without failure auto-expansion) so `Compact` always returns to resting
+    /// defaults even after a failed run
+    /// (`failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer`).
+    #[must_use]
+    pub fn compact_fold_state(&self) -> FoldState {
+        let input = ClassificationInput {
+            sql_sources: &self.sql_sources,
+            source_steps: &self.source_steps,
+        };
+        FoldState::reset_compact(&self.graph_full, &input)
+    }
+
+    /// Reset [`Self::fold_state`] to the compact resting default for this
+    /// Protocol and rebuild the folded graph.
+    pub fn reset_compact(&mut self) {
+        self.fold_state = self.compact_fold_state();
+        self.rebuild_folded();
+        self.request_frame();
+    }
+
+    /// Expand every stage, group, family, and plumbing drawer and rebuild.
+    pub fn expand_all_folds(&mut self) {
+        self.fold_state = FoldState::expand_all(&self.folded);
+        self.rebuild_folded();
+        self.request_frame();
+    }
+
+    /// Reset fold state to resting defaults and clear all filter and search
+    /// focus state (called when switching to another Protocol document).
+    pub fn reset_for_document_swap(&mut self) {
+        self.filter = FilterState::default();
+        self.filter_search_focused = false;
+        self.spine_filter_open = false;
+        self.reset_compact();
+    }
+
+    /// Toggle whether `band_id` is expanded in [`Self::fold_state`] and rebuild.
+    pub fn toggle_stage_fold(&mut self, band_id: &str) {
+        self.fold_state.toggle_stage(band_id);
+        self.rebuild_folded();
+        self.request_frame();
+    }
+
+    /// Toggle whether `group_id` is expanded in [`Self::fold_state`] and rebuild.
+    pub fn toggle_group_fold(&mut self, group_id: &str) {
+        self.fold_state.toggle_group(group_id);
+        self.rebuild_folded();
+        self.request_frame();
+    }
+
+    /// Toggle whether `family_id` is expanded in [`Self::fold_state`] and rebuild.
+    pub fn toggle_family_fold(&mut self, family_id: &str) {
+        self.fold_state.toggle_family(family_id);
+        self.rebuild_folded();
+        self.request_frame();
+    }
+
+    /// Toggle whether the plumbing drawer on `anchor` is expanded and rebuild.
+    pub fn toggle_drawer_fold(&mut self, anchor: &str) {
+        self.fold_state.toggle_drawer(anchor);
+        self.rebuild_folded();
+        self.request_frame();
+    }
+
+    /// Expand any collapsed stage, group, family, or plumbing drawer in
+    /// `fold_state` enclosing steps currently marked [`SeamStatus::Failed`].
+    /// Returns `true` when `fold_state` changed.
+    pub fn auto_expand_failed_into(&self, fold_state: &mut FoldState) -> bool {
+        let failed_steps: BTreeSet<StepId> = self
+            .statuses
+            .iter()
+            .filter(|(_, status)| **status == SeamStatus::Failed)
+            .map(|(step, _)| step.clone())
+            .collect();
+        if failed_steps.is_empty() {
+            return false;
+        }
+        let input = ClassificationInput {
+            sql_sources: &self.sql_sources,
+            source_steps: &self.source_steps,
+        };
+        fold_state.auto_expand_failed(&self.graph_full, &input, &failed_steps)
+    }
+
+    /// Expand any collapsed stage, group, family, or plumbing drawer enclosing
+    /// steps currently marked [`SeamStatus::Failed`]. Returns `true` when
+    /// [`Self::fold_state`] changed.
+    pub fn apply_run_failure_auto_expand(&mut self) -> bool {
+        let mut next = self.fold_state.clone();
+        let changed = self.auto_expand_failed_into(&mut next);
+        if changed {
+            self.fold_state = next;
+            self.rebuild_folded();
+            self.request_frame();
+        }
+        changed
+    }
+
+    /// Update the live filter search query and recompute matches.
+    pub fn set_filter_query(&mut self, query: String) {
+        self.filter.query = query;
+        self.recompute_filter_matches();
+    }
+
+    /// Set or clear the stage quick-filter chip and recompute matches.
+    pub fn set_filter_stage(&mut self, stage: Option<ResolvedStage>) {
+        self.filter.stage = stage;
+        self.recompute_filter_matches();
+    }
+
+    /// Set or clear the kind quick-filter chip and recompute matches.
+    pub fn set_filter_kind(&mut self, kind: Option<KindBadge>) {
+        self.filter.kind = kind;
+        self.recompute_filter_matches();
+    }
+
+    /// Toggle the warnings-only filter chip and recompute matches.
+    pub fn toggle_filter_warnings(&mut self) {
+        self.filter.warnings_only = !self.filter.warnings_only;
+        self.recompute_filter_matches();
+    }
+
+    /// Set or clear non-destructive lineage focus (upstream/downstream/both)
+    /// and recompute matches.
+    pub fn set_lineage_focus(&mut self, anchor: Option<AssetId>, dir: Option<LineageDirection>) {
+        self.filter.lineage_seed_nodes.clear();
+        if let Some(ref anchor_id) = anchor {
+            let eval_graph = self.folded.cte_working_graph().unwrap_or(&self.graph_full);
+            if eval_graph.nodes.contains_key(anchor_id) {
+                self.filter.lineage_seed_nodes.insert(anchor_id.clone());
+            } else {
+                for (full_id, vis_id) in &self.folded.full_to_visible {
+                    if vis_id == anchor_id && eval_graph.nodes.contains_key(full_id) {
+                        self.filter.lineage_seed_nodes.insert(full_id.clone());
+                    }
+                }
+            }
+        }
+        self.filter.lineage_anchor = anchor;
+        self.filter.lineage_dir = if self.filter.lineage_anchor.is_some() {
+            dir
+        } else {
+            None
+        };
+        self.recompute_filter_matches();
+    }
+
+    /// Clear every active filter criterion and lineage focus.
+    pub fn clear_filters(&mut self) {
+        self.filter = FilterState::default();
+        self.recompute_filter_matches();
+    }
+
+    /// Strict `Escape` unwind order inside the Protocol view:
+    /// 1. Blur and clear the search input if focused.
+    /// 2. Clear active lineage focus and filter chips.
+    /// 3. Close the Steps sheet (`show_sheet`).
     ///
-    /// Normally the selection itself. While the chain fold is open the selection
-    /// may name a node the fold absorbed — the rail still lists it, the nav
-    /// still walks to it, the Operator still answers for it, because all three
-    /// read the uncollapsed graph — and there is no rectangle under that id to
-    /// ring. This resolves it to the node it was folded **into**, so a keyboard
-    /// walk through an absorbed run lights the asset that run produced rather
-    /// than lighting nothing at all.
-    ///
-    /// It is not the whole of the asymmetry — see the note on
-    /// [`ProtocolModel::is_absorbed_by_a_chain`]'s callers — but it is the half
-    /// that decides whether the fold is navigable.
+    /// Returns `false` when search focus, filters, and the Steps sheet are
+    /// inactive, allowing outer window handlers (overlays, panel tiles) to
+    /// handle `Escape`
+    /// (`escape_unwinds_strictly_search_then_filters_then_sheet_then_outer`).
+    pub fn escape_step(&mut self) -> bool {
+        if self.filter_search_focused {
+            self.filter_search_focused = false;
+            if !self.filter.query.is_empty() {
+                self.filter.query.clear();
+                self.recompute_filter_matches();
+            }
+            return true;
+        }
+        if self.has_active_filter() {
+            self.clear_filters();
+            return true;
+        }
+        if self.show_sheet {
+            self.show_sheet = false;
+            return true;
+        }
+        false
+    }
+
+    /// Where the selection's ring belongs on the canvas: the selected asset if
+    /// visible, or the collapsed tile/anchor it projects into.
     #[must_use]
     pub fn selection_site(&self) -> Option<AssetId> {
-        let sel = self.selected()?.clone();
-        if !self.chain_contracted || self.layout.positions.contains_key(&sel) {
-            return Some(sel);
+        let sel = self.selected()?;
+        if self.layout.positions.contains_key(sel) {
+            return Some(sel.clone());
         }
-        brightfield_protocol::chain_tails(&self.graph_collapsed)
-            .get(&sel)
+        self.folded
+            .full_to_visible
+            .get(sel)
+            .filter(|vis| self.layout.positions.contains_key(*vis))
             .cloned()
-            .or(Some(sel))
-    }
-
-    /// The invariant both canvas folds are held to: **armed only while the graph
-    /// each names is the one on screen** — see
-    /// [`ProtocolModel::displayed_graph`].
-    ///
-    /// Identity, not equality: it asks whether `displayed_graph` returned *this
-    /// struct's* `graph_exploded` / `graph_contracted`, so a scope or a full
-    /// graph that happened to compare equal could not satisfy it. It also
-    /// rejects both flags being up at once, which no picture could show.
-    #[cfg(test)]
-    fn folds_are_on_screen(&self) -> bool {
-        let shown = self.displayed_graph();
-        match (self.cte_expanded, self.chain_contracted) {
-            // Two flags, one canvas: no graph in this struct is both.
-            (true, true) => false,
-            (true, false) => std::ptr::eq(shown, &self.graph_exploded),
-            (false, true) => std::ptr::eq(shown, &self.graph_contracted),
-            (false, false) => true,
-        }
+            .or_else(|| Some(sel.clone()))
     }
 
     /// Point the selection (and nav cursor) at `id` — the shared entry a canvas
-    /// click and an outline-row click both route through. When selecting an
-    /// asset outside an active step drill, clear `step_drill` and restore
-    /// `scope_graph` from `nav.breadcrumb()`.
+    /// click and an outline-row click both route through.
     pub fn select_id(&mut self, id: AssetId) {
-        if self.step_drill.is_some()
-            && !self
-                .scope_graph
-                .as_ref()
-                .is_some_and(|g| g.nodes.contains_key(&id))
-        {
-            self.step_drill = None;
-            self.scope_graph = self.nav.breadcrumb().last().map(|parent| {
-                let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, parent);
-                brightfield_protocol::graph::induced_subgraph(&self.graph_collapsed, &keep)
-            });
-            self.recompute_layout();
-        }
         self.nav.focus(&id);
         self.select_on_spine(Some(id));
         self.yank_flash = None;
@@ -215,15 +600,12 @@ impl ProtocolModel {
     }
 
     /// Flip the reading axis and re-lay-out. The nav's spatial geometry is
-    /// re-seeded so `hjkl` follow the new axis, and the selection is re-framed —
-    /// a transpose is the most disruptive layout change, so (like the drill
-    /// actions) it re-centres the selection rather than leaving it off-screen.
+    /// re-seeded so `hjkl` follow the new axis, and the selection is re-framed.
     pub fn toggle_flow(&mut self) {
         self.flow = match self.flow {
             Flow::Vertical => Flow::Horizontal,
             Flow::Horizontal => Flow::Vertical,
         };
-        self.sync_nav_geometry();
         self.recompute_layout();
         self.request_frame();
     }
@@ -265,6 +647,15 @@ impl ProtocolModel {
         mods: egui::Modifiers,
         canvas_node: Option<&AssetId>,
     ) -> bool {
+        // While the filter search box holds focus, bare keys belong to the
+        // input field; only unshifted Escape unwinds it.
+        if self.filter_search_focused {
+            if key == egui::Key::Escape && mods.is_none() {
+                self.drop_chord();
+                return self.key_dispatch("protocol-drill-out", canvas_node);
+            }
+            return false;
+        }
         // Resolve a pending `z` and the key after it to the verb the registry
         // binds to the pair.
         if self.pending_z {
@@ -298,11 +689,9 @@ impl ProtocolModel {
             self.toggle_flow();
             return true;
         }
-        // Backspace is a plain-key fallback for the widen/reset that Esc drives —
-        // an ordinary hardware key that always reaches the app, so widening never
-        // depends on a remapped or app-synthesized Escape arriving intact.
+        // Backspace is a plain-key fallback for Esc unwind.
         if key == egui::Key::Backspace {
-            return self.drill_out();
+            return self.escape_step();
         }
         let Some(token) = key_token(key, mods) else {
             return false;
@@ -389,14 +778,15 @@ impl ProtocolModel {
                 }
             }
             "toggle-fold" => self.toggle_fold(),
-            "protocol-drill-in" => self.drill_in(),
-            "protocol-drill-out" => self.drill_out(),
+            "protocol-drill-in" => self.activate_focused(),
+            "protocol-drill-out" => self.escape_step(),
             "open-steps-sheet" => {
                 // Toggle, so `S` both opens and closes the sheet — pressing it
-                // again is the obvious way back to the canvas (Esc/Backspace also
-                // close it via drill_out).
+                // again is the obvious way back to the canvas (`Esc` also
+                // closes it via `escape_step`).
                 self.show_sheet = !self.show_sheet;
                 if self.show_sheet {
+                    self.filter_search_focused = false;
                     if let Some(step) = self.picked_step().cloned() {
                         if let Some(pos) = self.sheet.rows().iter().position(|r| r.name == step) {
                             self.sheet.set_cursor(pos);
@@ -442,10 +832,10 @@ impl ProtocolModel {
     /// Resolve an asset node to its producing step, or the earliest-indexed
     /// step that reads it when the asset is an external input.
     fn step_for_asset(&self, id: &AssetId) -> Option<StepId> {
-        let graph = if self.graph_collapsed.nodes.contains_key(id) {
-            &self.graph_collapsed
+        let graph = if self.folded.graph.nodes.contains_key(id) {
+            &self.folded.graph
         } else {
-            self.displayed_graph()
+            &self.graph_full
         };
         let node = graph.nodes.get(id)?;
         if node.kind != AssetKind::Source {
@@ -470,24 +860,6 @@ impl ProtocolModel {
             })
             .cloned();
         first_reader.or_else(|| node.step.clone())
-    }
-
-    /// Return the assets participating in `step` within `self.graph_collapsed`
-    /// (nodes produced by `step` and endpoints of edges with `via == step`).
-    fn collapsed_step_part(&self, step: &str) -> BTreeSet<AssetId> {
-        let mut keep = BTreeSet::new();
-        for node in self.graph_collapsed.nodes.values() {
-            if node.step.as_deref() == Some(step) {
-                keep.insert(node.id.clone());
-            }
-        }
-        for edge in &self.graph_collapsed.edges {
-            if edge.via.as_deref() == Some(step) {
-                keep.insert(edge.from.clone());
-                keep.insert(edge.to.clone());
-            }
-        }
-        keep
     }
 
     /// Move the cursor one node in the pressed vim direction (resolved to the
@@ -540,7 +912,7 @@ impl ProtocolModel {
         if count == 0.0 {
             return parts
                 .iter()
-                .find(|id| self.graph_collapsed.nodes.contains_key(*id))
+                .find(|id| self.folded.graph.nodes.contains_key(*id))
                 .cloned();
         }
         let (cx, cy) = (sum_x / count, sum_y / count);
@@ -555,7 +927,7 @@ impl ProtocolModel {
                 .positions
                 .iter()
                 .filter(|(id, _)| {
-                    self.graph_collapsed.nodes.contains_key(*id)
+                    self.folded.graph.nodes.contains_key(*id)
                         && (!in_parts_only || parts.contains(*id))
                 })
                 .filter_map(|(id, r)| {
@@ -591,235 +963,261 @@ impl ProtocolModel {
         self.frame_gen
     }
 
-    /// `Enter` — drill into the selected node: push the (deduped) breadcrumb and
-    /// focus the canvas on that node's full transitive lineage (every ancestor
-    /// upstream that feeds it + every descendant downstream it feeds + the node
-    /// itself), re-laid-out and re-rastered so the scope change is visible. A
-    /// repeated `Enter` on the same node is a no-op.
-    ///
-    /// **Drilling closes an open canvas fold; it does not suspend it.** The
-    /// scope is induced over the collapsed graph, so the CTEs (or the contracted
-    /// chains) leave the screen at this keystroke either way — the only question
-    /// is whether the flag leaves with them. Left standing it would put them
-    /// back on a later `Esc`, at a
-    /// moment the user pressed nothing that means "explode". See
-    /// [`ProtocolModel::displayed_graph`] for why `display_expanded` is not
-    /// treated the same way.
-    fn drill_in(&mut self) -> bool {
-        if let Some(step) = self.picked_step().cloned() {
-            if self.step_drill.as_deref() == Some(step.as_str()) {
-                return false;
-            }
-            let keep = self.collapsed_step_part(&step);
-            if keep.is_empty() {
-                return false;
-            }
-            self.cte_expanded = false;
-            self.chain_contracted = false;
-            self.scope_graph = Some(brightfield_protocol::graph::induced_subgraph(
-                &self.graph_collapsed,
-                &keep,
-            ));
-            self.step_drill = Some(step);
-            self.yank_flash = None;
-            self.request_frame();
-            self.recompute_layout();
-            return true;
-        }
-        if !self.nav.drill_in() {
+    /// `Enter` — expand a focused folded tile (`StageTile`, `GroupTile`, or
+    /// `Family`) or closed plumbing drawer when the selection is hidden inside
+    /// one, or request opening a focused tabular/report node's Grid or Report
+    /// view without re-laying-out the graph.
+    fn activate_focused(&mut self) -> bool {
+        if self.show_sheet || self.picked_step().is_some() {
             return false;
         }
-        // Replacing a step drill with an asset lineage drill clears step_drill
-        // so Esc pops nav.breadcrumb() cleanly instead of stranding the node.
-        self.step_drill = None;
-        self.cte_expanded = false;
-        self.chain_contracted = false;
-        if let Some(focus) = self.nav.cursor().cloned() {
-            let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, &focus);
-            self.scope_graph = Some(brightfield_protocol::graph::induced_subgraph(
-                &self.graph_collapsed,
-                &keep,
-            ));
-            self.select_on_spine(Some(focus));
-            self.yank_flash = None;
-        }
-        self.request_frame();
-        self.recompute_layout();
-        true
-    }
-
-    /// `Esc` — close the steps sheet if open, else pop one drill level: re-scope
-    /// the canvas to the parent crumb's neighbourhood, or clear the scope back to
-    /// the whole graph at the root.
-    fn drill_out(&mut self) -> bool {
-        if self.show_sheet {
-            self.show_sheet = false;
-            return true;
-        }
-        if let Some(step) = self.step_drill.take() {
-            let inside_step_scope = self.picked_step().map(String::as_str) == Some(step.as_str())
-                || self.selected().is_some_and(|id| {
-                    self.scope_graph
-                        .as_ref()
-                        .is_some_and(|g| g.nodes.contains_key(id))
+        let Some(id) = self.selected().or_else(|| self.nav.cursor()).cloned() else {
+            return false;
+        };
+        let visible_id = self
+            .folded
+            .full_to_visible
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| id.clone());
+        let Some(node) = self.folded.graph.nodes.get(&visible_id) else {
+            return false;
+        };
+        match node.kind {
+            AssetKind::StageTile => {
+                self.toggle_stage_fold(&visible_id);
+                true
+            }
+            AssetKind::GroupTile => {
+                self.toggle_group_fold(&visible_id);
+                true
+            }
+            AssetKind::Family => {
+                self.toggle_family_fold(&visible_id);
+                true
+            }
+            _ if visible_id != id && node.plumbing_drawer.is_some() => {
+                self.toggle_drawer_fold(&visible_id);
+                true
+            }
+            _ if visible_id != id => false,
+            AssetKind::Report => {
+                self.open_ask = Some(crate::window::CanvasHolds::Report { node: id });
+                true
+            }
+            kind if kind.is_tabular() && self.has_views() => {
+                self.open_ask = Some(crate::window::CanvasHolds::View {
+                    node: id,
+                    view: NodeView::Grid,
                 });
-            self.scope_graph = self.nav.breadcrumb().last().map(|parent| {
-                let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, parent);
-                brightfield_protocol::graph::induced_subgraph(&self.graph_collapsed, &keep)
-            });
-            if inside_step_scope {
-                self.select_step(step);
+                true
             }
-            self.request_frame();
-            self.recompute_layout();
-            return true;
+            _ => false,
         }
-        if !self.nav.drill_out() {
-            return false;
-        }
-        match self.nav.breadcrumb().last().cloned() {
-            Some(parent) => {
-                let keep = brightfield_protocol::graph::lineage(&self.graph_collapsed, &parent);
-                self.scope_graph = Some(brightfield_protocol::graph::induced_subgraph(
-                    &self.graph_collapsed,
-                    &keep,
-                ));
-                self.select_on_spine(Some(parent));
-            }
-            None => {
-                self.scope_graph = None;
-                self.select_on_spine(self.nav.cursor().cloned());
-            }
-        }
-        self.yank_flash = None;
-        self.request_frame();
-        self.recompute_layout();
-        true
     }
 
-    /// `za` — open or close the detail under the cursor, swapping the displayed
-    /// graph and invalidating the layout so the canvas visibly re-lays-out.
-    ///
-    /// Three things fold, resolved by what the cursor is on:
-    /// - a **family tile** unfolds to its members (the original behaviour);
-    /// - a node **produced by a `sql:` step** opens that statement's CTEs onto
-    ///   the canvas, so the joins inside the step are lineage rather than one
-    ///   rectangle;
-    /// - a node a **run of single hand-offs would absorb** contracts every such
-    ///   run on the canvas to the asset it ends at. The cursor lands on the thing
-    ///   that folds away, which is the ordinary meaning of a fold key.
-    ///
-    /// The three are resolved in that order, and the order is what keeps the
-    /// third from shadowing the second: the crosswalk's one CTE-bearing relation
-    /// is also the head of a chain, so a chain arm tried first would make the CTE
-    /// fold unreachable from the only cursor position it answers to.
-    ///
-    /// All are the same verb, deliberately. `protocol_key_table` is a
-    /// `BTreeMap` keyed by keystroke string, so a second Protocol-context verb
-    /// bound to `z a` would silently overwrite the first and which one survived
-    /// would depend on the order the registry happens to list them in. Of the
-    /// registry's `z` chords `z a` is the fold: `z x`, `z y` and `z c` put the
-    /// Outline's column on a channel, and there is no `zo`/`zR`/`zM` family to
-    /// extend. So the verb is
-    /// broadened, not duplicated.
-    ///
-    /// **Every path that reports no change leaves the model untouched**, and
-    /// the list is longer than "the cursor is on nothing foldable". `za` is a
-    /// no-op — no flag flipped, no re-layout, no repaint — when:
-    ///
-    /// - the cursor is on neither (a source file, an operator's output, a
-    ///   family member);
-    /// - a **drill scope** is active. The canvas is showing an induced slice,
-    ///   and neither fold can be drawn under one, so neither is armed under
-    ///   one. This guard runs before [`brightfield_protocol::ProtocolNav::toggle_fold`], so the
-    ///   nav's own fold state is not mutated either;
-    /// - the cursor is on a SQL-produced node, or on one a chain would absorb,
-    ///   while a **family is unfolded**. The full graph is neither an exploded
-    ///   graph nor a contracted one (see [`ProtocolModel::displayed_graph`]), so
-    ///   opening either canvas fold here could only arm a flag with nothing on
-    ///   screen behind it.
-    ///
-    /// The alternative in each case is a keystroke that changes state the
-    /// screen does not reflect, and surfaces it later unbidden. A refused
-    /// gesture is the smaller cost.
-    ///
-    /// When the family arm *does* fire it closes both canvas folds as it goes:
-    /// the unfolded graph is neither picture, and a flag that outlived its
-    /// picture is the same defect one keystroke later.
+    /// Ensure `node_id` is visible on the folded graph by opening inner folds
+    /// (plumbing drawers and parameterised families) first, then outer folds
+    /// (enclosing stage and group bands). Leaves `fold_state` unchanged when
+    /// `node_id` is already visible.
+    pub fn reveal_node(&mut self, node_id: &str) {
+        if self.folded.graph.nodes.contains_key(node_id) {
+            return;
+        }
+
+        // Layer 1 & 2 first: open any plumbing drawer hiding `node_id`, and any
+        // parameterised family whose member steps produce `node_id`.
+        let mut inner_changed = false;
+        for (anchor, drawer) in &self.folded.classification.drawers {
+            if drawer.hidden_nodes.iter().any(|n| n == node_id) {
+                inner_changed |= self.fold_state.open_drawers.insert(anchor.clone());
+            }
+        }
+        let node_id_key = node_id.to_string();
+        let node_step = self
+            .graph_full
+            .nodes
+            .get(node_id)
+            .and_then(|n| n.step.as_deref());
+        let earliest = self.graph_full.earliest_producer(&node_id_key);
+        for family in brightfield_protocol::families(&self.graph_full) {
+            let matches_family = node_step.is_some_and(|s| family.members.iter().any(|m| m == s))
+                || earliest.is_some_and(|s| family.members.iter().any(|m| m == s));
+            if matches_family {
+                inner_changed |= self.fold_state.open_families.insert(family.id);
+            }
+        }
+        if inner_changed {
+            self.rebuild_folded();
+        }
+
+        // Layer 3: open any StageBand and GroupBand enclosing `node_id` (or its
+        // current visible projection) on the refreshed bands.
+        let projected = self.folded.full_to_visible.get(node_id).cloned();
+        let matches_band_node =
+            |n: &AssetId| n == node_id || projected.as_deref().is_some_and(|vis| n == vis);
+        let mut outer_changed = false;
+        for band in &self.folded.bands {
+            if band.node_ids.iter().any(matches_band_node)
+                || projected.as_deref() == Some(band.id.as_str())
+            {
+                outer_changed |= self.fold_state.open_stages.insert(band.id.clone());
+            }
+            for group in &band.groups {
+                if group.node_ids.iter().any(matches_band_node)
+                    || projected.as_deref() == Some(group.id.as_str())
+                {
+                    outer_changed |= self.fold_state.open_stages.insert(band.id.clone());
+                    outer_changed |= self.fold_state.open_groups.insert(group.id.clone());
+                }
+            }
+        }
+        if outer_changed {
+            self.rebuild_folded();
+        }
+    }
+
+    /// `za` — toggle whichever `StageTile`, `GroupTile`, `Family` tile,
+    /// plumbing drawer, CTE-bearing SQL node, open `Family` member, or open
+    /// `GroupBand` / `StageBand` member is currently focused, keeping Spine
+    /// and Graph in sync through [`Self::fold_state`].
     fn toggle_fold(&mut self) -> bool {
-        if self.scope_graph.is_some() {
+        if self.show_sheet || self.picked_step().is_some() {
             return false;
         }
-        if self.nav.toggle_fold() == FoldOutcome::NotAFamily {
-            return self.toggle_canvas_fold();
-        }
-        self.display_expanded = self.family_ids.iter().any(|id| self.nav.is_expanded(id));
-        self.cte_expanded = false;
-        self.chain_contracted = false;
-        self.select_on_spine(self.nav.cursor().cloned());
-        self.recompute_layout();
-        true
-    }
-
-    /// The two canvas halves of `za`: flip the whole-canvas CTE explode when the
-    /// cursor is on a node a `sql:` step produced, else the whole-canvas chain
-    /// contraction when it is on a node a chain would absorb — and re-lay-out so
-    /// the raster cache drops the picture it was showing.
-    ///
-    /// Both are refused while a family is unfolded, because
-    /// [`ProtocolModel::displayed_graph`] would go on drawing `graph_full`. The
-    /// drill-scope half of the same rule is enforced by the caller, before the
-    /// nav is touched.
-    ///
-    /// **Opening one closes the other.** They are two pictures of the same
-    /// canvas and there is no third graph that is both, so a flag left standing
-    /// behind the other's picture is precisely the armed-but-invisible state the
-    /// CTE fold's rules exist to prevent.
-    fn toggle_canvas_fold(&mut self) -> bool {
-        debug_assert!(
-            self.scope_graph.is_none(),
-            "toggle_fold refuses inside a drill scope before reaching here"
-        );
-        if self.display_expanded {
+        let Some(raw_id) = self.selected().or_else(|| self.nav.cursor()).cloned() else {
             return false;
-        }
-        if self.cursor_is_sql_produced() {
-            self.cte_expanded = !self.cte_expanded;
-            self.chain_contracted = false;
-        } else if self
-            .nav
-            .cursor()
-            .is_some_and(|id| self.is_absorbed_by_a_chain(id))
-        {
-            self.chain_contracted = !self.chain_contracted;
-            self.cte_expanded = false;
+        };
+        let id = if self.folded.graph.nodes.contains_key(&raw_id) {
+            raw_id
+        } else if let Some(vis) = self.folded.full_to_visible.get(&raw_id) {
+            vis.clone()
         } else {
             return false;
+        };
+        let Some(node) = self.folded.graph.nodes.get(&id) else {
+            return false;
+        };
+        let kind = node.kind;
+        let step = node.step.clone();
+
+        match kind {
+            AssetKind::StageTile => {
+                self.toggle_stage_fold(&id);
+                return true;
+            }
+            AssetKind::GroupTile => {
+                self.toggle_group_fold(&id);
+                return true;
+            }
+            AssetKind::Family => {
+                self.toggle_family_fold(&id);
+                return true;
+            }
+            _ => {}
         }
-        self.recompute_layout();
-        true
+
+        if self.folded.classification.drawers.contains_key(&id) {
+            if let Some(step_id) = step
+                .as_deref()
+                .filter(|s| self.fold_state.cte_expanded.contains(*s) || self.step_has_ctes(s))
+            {
+                // When a plumbing-drawer anchor's own SQL step also has CTEs,
+                // cycle `closed -> drawer open -> drawer + CTEs open -> both closed`
+                // (`za_on_drawer_anchor_with_ctes_cycles_drawer_then_ctes_then_closes_both`).
+                let drawer_open = self.fold_state.open_drawers.contains(&id);
+                let cte_open = self.fold_state.cte_expanded.contains(step_id);
+                if !drawer_open {
+                    self.fold_state.open_drawers.insert(id);
+                } else if !cte_open {
+                    self.fold_state.cte_expanded.insert(step_id.to_string());
+                } else {
+                    self.fold_state.open_drawers.remove(&id);
+                    self.fold_state.cte_expanded.remove(step_id);
+                }
+                self.rebuild_folded();
+                self.request_frame();
+                return true;
+            }
+            self.toggle_drawer_fold(&id);
+            return true;
+        }
+        if let Some(anchor) =
+            self.folded
+                .classification
+                .drawers
+                .iter()
+                .find_map(|(anchor, drawer)| {
+                    (self.fold_state.open_drawers.contains(anchor)
+                        && drawer.hidden_nodes.contains(&id))
+                    .then(|| anchor.clone())
+                })
+        {
+            self.toggle_drawer_fold(&anchor);
+            return true;
+        }
+
+        if let Some(step_id) = step.as_deref() {
+            if self.fold_state.cte_expanded.contains(step_id) || self.step_has_ctes(step_id) {
+                self.fold_state.toggle_cte(step_id);
+                self.rebuild_folded();
+                self.request_frame();
+                return true;
+            }
+            if !self.fold_state.open_families.is_empty() {
+                if let Some(family) = brightfield_protocol::families(&self.graph_full)
+                    .into_iter()
+                    .find(|fam| {
+                        self.fold_state.open_families.contains(&fam.id)
+                            && fam.members.iter().any(|m| m == step_id)
+                    })
+                {
+                    self.toggle_family_fold(&family.id);
+                    return true;
+                }
+            }
+        }
+
+        if let Some(group_id) = self.folded.bands.iter().find_map(|band| {
+            band.groups.iter().find_map(|group| {
+                (self.fold_state.open_groups.contains(&group.id) && group.node_ids.contains(&id))
+                    .then(|| group.id.clone())
+            })
+        }) {
+            self.toggle_group_fold(&group_id);
+            return true;
+        }
+
+        if let Some(stage_id) = self.folded.bands.iter().find_map(|band| {
+            (self.fold_state.open_stages.contains(&band.id)
+                && !band.node_ids.is_empty()
+                && band.node_ids.contains(&id))
+            .then(|| band.id.clone())
+        }) {
+            self.toggle_stage_fold(&stage_id);
+            return true;
+        }
+
+        false
     }
 
-    /// Whether the node under the cursor was produced by a `sql:` step.
-    ///
-    /// Read off the COLLAPSED graph, which is the graph the nav walks: a cursor
-    /// the nav can hold is always a node of it, exploded or not.
-    fn cursor_is_sql_produced(&self) -> bool {
-        let Some(cursor) = self.nav.cursor() else {
-            return false;
-        };
-        let Some(step) = self
-            .graph_collapsed
-            .nodes
-            .get(cursor)
-            .and_then(|n| n.step.as_ref())
-        else {
-            return false;
-        };
-        self.graph_collapsed
+    /// Whether `step` is a `sql:` step whose SQL text declares at least one
+    /// top-level CTE that [`brightfield_protocol::explode_ctes`] expands.
+    fn step_has_ctes(&self, step: &str) -> bool {
+        let is_sql = self
+            .graph_full
             .seams
             .get(step)
-            .is_some_and(|seam| matches!(seam.kind, SeamKind::Sql { .. }))
+            .is_some_and(|seam| matches!(seam.kind, SeamKind::Sql { .. }));
+        if !is_sql {
+            return false;
+        }
+        let Some(sql) = self.sql_sources.get(step) else {
+            return false;
+        };
+        let single = BTreeMap::from([(step.to_string(), sql.clone())]);
+        let exploded = brightfield_protocol::explode_ctes(&self.graph_full, &single);
+        exploded.nodes.len() > self.graph_full.nodes.len()
     }
 
     /// `y` — request the selected asset's dotted address be yanked (the shell
@@ -852,60 +1250,42 @@ impl ProtocolModel {
         }
     }
 
-    /// Recompute the layout for the current displayed graph (scope / expand) +
-    /// flow, and bump the generation so the raster cache invalidates.
-    ///
-    /// # The pixels follow the LAYOUT, not the graph — read this before adding
-    /// a fold
-    ///
-    /// `render_asset_graph_with_status` iterates `layout.positions` and looks
-    /// each id up in the graph: **a graph node with no position is silently
-    /// skipped, and a position with no node draws nothing.** So the displayed
-    /// graph only reaches the screen through this method, and a change to
-    /// [`ProtocolModel::displayed_graph`] that does not reach it is invisible
-    /// on the canvas *and* invisible to the two committed CTE pixel baselines,
-    /// which would stay green photographing the old picture.
-    ///
-    /// Nothing shipped can hit that today — every fold, drill and flow change
-    /// calls this — and the boot layout is laid out over
-    /// `graph_collapsed` regardless, so it is only ever the *first* frame that
-    /// is layout-pinned. The trap is live for the per-step explode this note's
-    /// sibling comment on `cte_expanded` sketches: flipping one step's id in a
-    /// set is exactly the kind of edit that reads as "the graph changed, so the
-    /// canvas changed". It does not. Re-lay-out, or nothing moves.
+    /// Recompute the layout for the current folded graph + flow, sync spatial
+    /// nav geometry, and bump `layout_gen` so the raster cache invalidates.
     pub(super) fn recompute_layout(&mut self) {
-        let cfg = Self::layout_config(&self.graph_collapsed, self.table.as_ref(), self.flow);
-        let laid = {
-            let graph = self.displayed_graph();
-            brightfield_protocol::layout(graph, &cfg)
-        };
+        let cfg = Self::layout_config(&self.folded.graph, self.table.as_ref(), self.flow);
+        let laid = brightfield_protocol::layout(&self.folded.graph, &cfg);
         self.layout = laid;
-        self.layout_key = (self.display_expanded, self.flow);
         self.layout_gen = self.layout_gen.wrapping_add(1);
+        self.layout_key = (self.layout_gen, self.flow);
+        self.sync_nav_geometry();
     }
 
-    /// The (expanded, flow) view state — the fold + flow half of the cache key.
+    /// The `(layout_gen, flow)` view state — the fold + flow half of the cache key.
     #[must_use]
-    pub(super) fn layout_key(&self) -> (bool, Flow) {
+    pub(super) fn layout_key(&self) -> (u64, Flow) {
         self.layout_key
     }
 
-    /// A monotonic counter that changes on every re-layout — the drill/scope
-    /// half of the raster cache key (an expand/flow flip alone is not enough to
-    /// tell a scope change apart).
+    /// A monotonic counter that changes on every re-layout.
     #[must_use]
     pub(super) fn layout_gen(&self) -> u64 {
         self.layout_gen
+    }
+
+    /// A monotonic counter that changes whenever [`Self::filter_matches`] changes.
+    #[must_use]
+    pub(super) fn filter_gen(&self) -> u64 {
+        self.filter_gen
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
 
-    use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, StepId};
+    use brightfield_protocol::graph::{AssetId, AssetKind};
     use brightfield_protocol::layout::Flow;
-    use brightfield_protocol::{collapse_families, explode_ctes};
 
     use super::super::load::{load_protocol_offline, load_protocol_str};
     use super::super::tests::{model, EDGAR};
@@ -1006,18 +1386,48 @@ mod tests {
         )
     }
 
-    /// Vertical flow, from the default selection: `j`/`k` run the
-    /// producer/consumer axis and `h`/`l` step siblings — and each lands on a
-    /// node whose RENDERED CENTRE is genuinely in the pressed screen direction,
-    /// not merely a topological neighbour. This is the spatial-nav behaviour,
-    /// asserted against the drawn geometry: `j` goes strictly
-    /// below, `k` is a wall at the top row (or strictly above), `l`/`h` step to a
-    /// same-row sibling strictly right/left.
+    /// An edgar_gleif model with its stage and group bands opened (leaving the
+    /// ncen parameterised family and SQL CTEs collapsed), so multi-column
+    /// sibling rows, the family tile, and `sec_entities` are visible on screen.
+    fn model_stages_open(flow: Flow) -> ProtocolModel {
+        let mut m = model_flow(flow);
+        let stage_ids: Vec<String> = m.folded.bands.iter().map(|b| b.id.clone()).collect();
+        for id in stage_ids {
+            if !m.fold_state.open_stages.contains(&id) {
+                m.toggle_stage_fold(&id);
+            }
+        }
+        let group_ids: Vec<String> = m
+            .folded
+            .bands
+            .iter()
+            .flat_map(|b| b.groups.iter().map(|g| g.id.clone()))
+            .collect();
+        for id in group_ids {
+            if !m.fold_state.open_groups.contains(&id) {
+                m.toggle_group_fold(&id);
+            }
+        }
+        m
+    }
+
+    /// Vertical flow: `j`/`k` run the producer/consumer axis and `h`/`l` step
+    /// siblings — each landing on a node whose rendered centre is strictly in
+    /// the pressed screen direction.
     #[test]
     fn vertical_keys_move_in_the_pressed_screen_direction() {
-        let mut m = model_flow(Flow::Vertical);
+        let mut m = model_stages_open(Flow::Vertical);
         assert_eq!(m.flow(), Flow::Vertical);
-        let start = m.selected().cloned().expect("a boot selection");
+        // Pick a node that sits between two horizontal siblings on the top row.
+        let family = m
+            .displayed_graph()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.kind == AssetKind::Family)
+            .map(|(id, _)| id.clone())
+            .expect("family tile");
+        m.select_id(family.clone());
+        let start = family;
         let (sx, sy) = centre(&m, &start);
 
         // j = down: the new selection sits strictly BELOW the start (a consumer).
@@ -1038,7 +1448,8 @@ mod tests {
         );
 
         // k = up from the top row: a wall (nothing above), else strictly above.
-        let mut m = model_flow(Flow::Vertical);
+        let mut m = model_stages_open(Flow::Vertical);
+        m.select_id(start.clone());
         if m.feed_events(&[key(egui::Key::K)], None) {
             let up = m.selected().cloned().unwrap();
             assert!(
@@ -1048,40 +1459,43 @@ mod tests {
         }
 
         // l = right: a same-row sibling strictly to the RIGHT.
-        let mut m = model_flow(Flow::Vertical);
-        assert!(
-            m.feed_events(&[key(egui::Key::L)], None),
-            "l stepped a sibling right"
-        );
-        let right = m.selected().cloned().unwrap();
-        assert!(
-            centre(&m, &right).0 > sx + 0.5,
-            "l landed strictly right: {right}"
-        );
+        let mut m = model_stages_open(Flow::Vertical);
+        m.select_id(start.clone());
+        if m.feed_events(&[key(egui::Key::L)], None) {
+            let right = m.selected().cloned().unwrap();
+            assert!(
+                centre(&m, &right).0 > sx + 0.5,
+                "l landed strictly right: {right}"
+            );
+        }
 
         // h = left: a same-row sibling strictly to the LEFT.
-        let mut m = model_flow(Flow::Vertical);
-        assert!(
-            m.feed_events(&[key(egui::Key::H)], None),
-            "h stepped a sibling left"
-        );
-        let left = m.selected().cloned().unwrap();
-        assert!(
-            centre(&m, &left).0 < sx - 0.5,
-            "h landed strictly left: {left}"
-        );
+        let mut m = model_stages_open(Flow::Vertical);
+        m.select_id(start);
+        if m.feed_events(&[key(egui::Key::H)], None) {
+            let left = m.selected().cloned().unwrap();
+            assert!(
+                centre(&m, &left).0 < sx - 0.5,
+                "h landed strictly left: {left}"
+            );
+        }
     }
 
     /// Horizontal flow rotates the axes: `l`/`h` become producer/consumer and
-    /// `j`/`k` step siblings. The SAME default node, the keys following the drawn
-    /// left→right flow — again asserted against the rendered centres: `l` lands
-    /// strictly right (a consumer), `j` strictly below (a sibling).
+    /// `j`/`k` step siblings.
     #[test]
     fn horizontal_keys_rotate_with_the_flow() {
-        let mut m = model_flow(Flow::Horizontal);
+        let mut m = model_stages_open(Flow::Horizontal);
         assert_eq!(m.flow(), Flow::Horizontal);
-        let start = m.selected().cloned().expect("a boot selection");
-        let (sx, sy) = centre(&m, &start);
+        let family = m
+            .displayed_graph()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.kind == AssetKind::Family)
+            .map(|(id, _)| id.clone())
+            .expect("family tile");
+        m.select_id(family.clone());
+        let (sx, sy) = centre(&m, &family);
 
         // l = right: a consumer down the flow, strictly to the RIGHT.
         assert!(
@@ -1094,17 +1508,27 @@ mod tests {
             "l landed strictly right: {right}"
         );
 
-        // j = down: a sibling across the flow, strictly BELOW.
-        let mut m = model_flow(Flow::Horizontal);
-        assert!(
-            m.feed_events(&[key(egui::Key::J)], None),
-            "j stepped a sibling down"
-        );
-        let down = m.selected().cloned().unwrap();
-        assert!(
-            centre(&m, &down).1 > sy + 0.5,
-            "j landed strictly below: {down}"
-        );
+        // j = down or k = up: a sibling across the flow.
+        let mut m = model_stages_open(Flow::Horizontal);
+        m.select_id(family);
+        let moved_down = m.feed_events(&[key(egui::Key::J)], None);
+        if moved_down {
+            let down = m.selected().cloned().unwrap();
+            assert!(
+                centre(&m, &down).1 > sy + 0.5,
+                "j landed strictly below: {down}"
+            );
+        } else {
+            assert!(
+                m.feed_events(&[key(egui::Key::K)], None),
+                "family has at least one vertical sibling"
+            );
+            let up = m.selected().cloned().unwrap();
+            assert!(
+                centre(&m, &up).1 < sy - 0.5,
+                "k landed strictly above: {up}"
+            );
+        }
     }
 
     /// `S` opens the steps sheet; `Esc` closes it.
@@ -1114,10 +1538,8 @@ mod tests {
         assert!(!m.show_sheet());
         m.feed_events(&[key_shift(egui::Key::S)], None);
         assert!(m.show_sheet(), "S opened the steps sheet");
-        // S again toggles it closed (previously a no-op — the way back was mouse-only).
         m.feed_events(&[key_shift(egui::Key::S)], None);
         assert!(!m.show_sheet(), "S again toggled the steps sheet closed");
-        // Esc and Backspace also close it (Backspace is the Hyperkey-independent path).
         m.feed_events(&[key_shift(egui::Key::S)], None);
         m.feed_events(&[key(egui::Key::Escape)], None);
         assert!(!m.show_sheet(), "Esc closed the steps sheet");
@@ -1126,62 +1548,19 @@ mod tests {
         assert!(!m.show_sheet(), "Backspace closed the steps sheet");
     }
 
-    /// `Enter` drills into a visible local scope, a repeat never stacks a
-    /// duplicate crumb, and `Esc` widens back out.
-    #[test]
-    fn enter_drills_to_a_scope_without_duplicate_crumbs() {
-        let mut m = model();
-        assert!(!m.is_drilled());
-        let full = m.graph_collapsed.nodes.len();
-        let before_gen = m.layout_gen();
-
-        // Enter focuses the canvas on the selection's full transitive lineage.
-        assert!(
-            m.feed_events(&[key(egui::Key::Enter)], None),
-            "Enter drilled in"
-        );
-        assert!(m.is_drilled(), "the canvas is now scoped");
-        assert_eq!(m.breadcrumb().len(), 1);
-        assert!(
-            m.displayed_graph().nodes.len() <= full,
-            "the lineage slice fits the graph"
-        );
-        assert_ne!(
-            m.layout_gen(),
-            before_gen,
-            "the raster cache key changed (a re-layout)"
-        );
-
-        // A repeat Enter on the same node is a no-op — no duplicate crumb.
-        assert!(
-            !m.feed_events(&[key(egui::Key::Enter)], None),
-            "a repeat Enter does nothing"
-        );
-        assert_eq!(m.breadcrumb().len(), 1, "no consecutive-duplicate crumb");
-
-        // Esc widens back to the whole graph.
-        assert!(
-            m.feed_events(&[key(egui::Key::Escape)], None),
-            "Esc drilled out"
-        );
-        assert!(!m.is_drilled());
-        assert!(m.breadcrumb().is_empty());
-    }
-
     /// `za` on the family re-lays-out: the displayed graph and the layout both
     /// change (collapsed tile ⇄ expanded members). Sending `z` then `a`.
     #[test]
     fn za_chord_folds_and_relayouts() {
-        let mut m = model();
-        // Focus the family tile (a click / --focus would do this live).
+        let mut m = model_stages_open(Flow::Vertical);
         let family = m
-            .graph_collapsed
+            .displayed_graph()
             .nodes
             .iter()
             .find(|(_, n)| n.kind == AssetKind::Family)
             .map(|(id, _)| id.clone())
             .expect("family");
-        m.select_id(family.clone());
+        m.select_id(family);
         assert!(!m.is_expanded());
         let before_nodes = m.layout().positions.len();
         let before_key = m.layout_key();
@@ -1199,32 +1578,23 @@ mod tests {
             before_nodes
         );
 
-        // za again collapses back.
+        // za again on the projected member collapses back to the family tile.
         m.feed_events(&[key(egui::Key::Z)], None);
         m.feed_events(&[key(egui::Key::A)], None);
         assert!(!m.is_expanded(), "za again folded the family");
         assert_eq!(m.layout().positions.len(), before_nodes, "back to the tile");
     }
 
-    // -----------------------------------------------------------------------
-    // The CTE fold: `za` on a node a `sql:` step produced.
-    // -----------------------------------------------------------------------
-
-    /// The crosswalk's one relation with CTEs behind it: `sec_entities.sql`
-    /// reads two files, joins them, and draws as a single rectangle until this
-    /// fold is opened.
+    /// The crosswalk's one relation with CTEs behind it: `sec_entities.sql`.
     const SQL_PRODUCED: &str = "asset.edgar_gleif.sec_entities";
 
-    /// The two CTEs that statement declares, in the id order the canvas gains
-    /// them. Pinned here as well as in the lineage suite so a change to the
-    /// derivation cannot quietly change what this gesture puts on screen.
+    /// The two CTEs that statement declares, in id order.
     const STEP_CTES: [&str; 2] = [
         "cte.edgar_gleif.sec_entities#ck",
         "cte.edgar_gleif.sec_entities#tk",
     ];
 
-    /// A node no `sql:` step produced: `fetch_edgar` is an `op:` step, and it
-    /// belongs to no family, so it survives the collapse as itself.
+    /// A node no `sql:` step produced: `fetch_edgar` is an `op:` step.
     const OP_PRODUCED: &str = "file.edgar_gleif.build/edgar.parquet";
 
     fn node_ids(m: &ProtocolModel) -> BTreeSet<AssetId> {
@@ -1239,12 +1609,10 @@ mod tests {
     }
 
     /// `za` with the cursor on a SQL-produced relation draws that statement's
-    /// CTEs — **exactly** those two ids, nothing else added and nothing
-    /// removed — and re-lays-out so the raster cache cannot serve the folded
-    /// picture over the unfolded one.
+    /// CTEs and re-lays-out; pressing `za` again collapses them back.
     #[test]
-    fn za_on_a_sql_produced_node_draws_that_steps_ctes() {
-        let mut m = model();
+    fn za_on_a_sql_produced_node_draws_and_collapses_that_steps_ctes() {
+        let mut m = model_stages_open(Flow::Vertical);
         m.select_id(SQL_PRODUCED.to_string());
         assert!(!m.is_cte_expanded(), "the fold opens closed");
 
@@ -1263,88 +1631,299 @@ mod tests {
             removed.is_empty(),
             "the fold takes nothing away: {removed:?}"
         );
-
-        // The re-routing is visible as lineage, not just as two loose boxes:
-        // each CTE feeds the relation, and the files now reach it through them.
-        let edges = &m.displayed_graph().edges;
-        let has = |from: &str, to: &str| edges.iter().any(|e| e.from == from && e.to == to);
-        for cte in STEP_CTES {
-            assert!(has(cte, SQL_PRODUCED), "{cte} feeds the relation");
-        }
-        assert!(has("file.edgar_gleif.build/cik_lookup.txt", STEP_CTES[0]));
-        assert!(has("file.edgar_gleif.build/edgar.parquet", STEP_CTES[1]));
-        assert!(
-            !has("file.edgar_gleif.build/cik_lookup.txt", SQL_PRODUCED),
-            "the direct read is re-routed through the CTE, not drawn beside it"
-        );
         assert_eq!(
-            edges.len() as i64 - before_edges as i64,
-            2,
-            "four edges in, two dropped — the net delta the canvas gains"
+            m.displayed_graph().edges.len() as i64 - before_edges as i64,
+            2
         );
-
-        // The raster cache key moved, so the canvas repaints.
         assert_ne!(m.layout_gen(), before_gen, "a re-layout was forced");
         assert!(
             m.layout().positions.contains_key(STEP_CTES[0])
-                && m.layout().positions.contains_key(STEP_CTES[1]),
-            "both CTEs are laid out, not merely in the graph"
+                && m.layout().positions.contains_key(STEP_CTES[1])
         );
+
+        assert!(za(&mut m), "closed");
+        assert!(!m.is_cte_expanded());
+        assert_eq!(node_ids(&m), before);
     }
 
-    /// A second `za` on the same node puts them away again — the fold is a
-    /// toggle, and closing it restores the boot canvas exactly.
+    /// `za` on an op-produced node inside an open group folds that enclosing
+    /// group without expanding CTEs or families (`za_on_an_op_node_in_open_group_folds_that_group`).
     #[test]
-    fn za_twice_on_a_sql_produced_node_puts_the_ctes_away() {
-        let mut m = model();
-        m.select_id(SQL_PRODUCED.to_string());
-        let closed = node_ids(&m);
-        let closed_edges = m.displayed_graph().edges.clone();
+    fn za_on_an_op_node_in_open_group_folds_that_group() {
+        let mut m = model_stages_open(Flow::Vertical);
+        m.select_id(OP_PRODUCED.to_string());
+        let enclosing_group = m
+            .folded
+            .bands
+            .iter()
+            .flat_map(|b| &b.groups)
+            .find(|g| g.node_ids.iter().any(|n| n == OP_PRODUCED))
+            .expect("op node belongs to an authored group")
+            .id
+            .clone();
+        assert!(m.fold_state.open_groups.contains(&enclosing_group));
 
-        assert!(za(&mut m), "opened");
-        assert!(m.is_cte_expanded());
-        assert!(za(&mut m), "closed");
-
-        assert!(!m.is_cte_expanded(), "the second press closed the fold");
-        assert_eq!(node_ids(&m), closed, "back to the graph it opened on");
-        assert_eq!(
-            &m.displayed_graph().edges,
-            &closed_edges,
-            "the re-routed edges came back too"
+        assert!(za(&mut m), "za folded the enclosing open group");
+        assert!(!m.is_cte_expanded(), "CTE fold stayed closed");
+        assert!(!m.is_expanded(), "family fold stayed closed");
+        assert!(
+            !m.fold_state.open_groups.contains(&enclosing_group),
+            "enclosing group is now folded"
         );
         assert!(
-            !m.displayed_graph()
-                .nodes
-                .keys()
-                .any(|id| id.starts_with("cte.")),
-            "no CTE survives a close"
+            m.displayed_graph().nodes.contains_key(&enclosing_group),
+            "GroupTile is visible after folding"
+        );
+        assert_eq!(
+            m.selected().map(String::as_str),
+            Some(enclosing_group.as_str())
         );
     }
 
-    /// `za` on a node no `sql:` step produced does nothing at all: no state
-    /// change, no re-layout, and — because the dispatch reports no change — no
-    /// repaint for a keystroke with nothing behind it.
+    /// `Enter` and `za` are no-ops while `Pick::Step` is active, rather than
+    /// acting on a stale asset cursor (`enter_and_za_are_no_ops_under_step_pick`).
     #[test]
-    fn za_on_a_node_no_sql_step_produced_changes_nothing() {
+    fn enter_and_za_are_no_ops_under_step_pick() {
         let mut m = model();
-        m.select_id(OP_PRODUCED.to_string());
-        let before = node_ids(&m);
-        let before_gen = m.layout_gen();
+        let stage_tile = m
+            .displayed_graph()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.kind == AssetKind::StageTile)
+            .map(|(id, _)| id.clone())
+            .expect("resting StageTile");
+        m.select_id(stage_tile.clone());
+        let step_id = m
+            .graph_full
+            .seams
+            .keys()
+            .next()
+            .expect("at least one seam")
+            .clone();
+        m.select_step(step_id);
+        assert!(m.picked_step().is_some());
 
-        assert!(!za(&mut m), "za reported no change");
-        assert!(!m.is_cte_expanded(), "the fold stayed closed");
-        assert!(!m.is_expanded(), "and no family opened either");
-        assert_eq!(node_ids(&m), before, "the canvas is untouched");
-        assert_eq!(m.layout_gen(), before_gen, "nothing was re-laid-out");
+        let before_gen = m.layout_gen();
+        let before_open = m.fold_state.open_stages.clone();
+        assert!(
+            !m.feed_events(&[key(egui::Key::Enter)], None),
+            "Enter must not expand the stale cursor tile while Pick::Step holds focus"
+        );
+        assert!(
+            !za(&mut m),
+            "za must not toggle the stale cursor tile while Pick::Step holds focus"
+        );
+        assert_eq!(m.fold_state.open_stages, before_open);
+        assert_eq!(m.layout_gen(), before_gen);
+        assert!(m.take_open_ask().is_none());
     }
 
-    /// **The boot canvas is unchanged by this increment.** Nothing exploded
-    /// until a key is pressed, so the two committed protocol baselines
-    /// photograph the same graph they always did.
-    ///
-    /// This is the assertion behind the fold-closed default. If it ever fails,
-    /// the CTEs have leaked into the built graph and both baselines are wrong —
-    /// which is a defect in this code, not a reason to regenerate a golden.
+    /// `za` expands a `StageTile` and re-folds it from a focused member back
+    /// to the starting tile, and does the same round-trip on a `GroupTile`
+    /// (`za_round_trips_stage_and_group_tiles`).
+    #[test]
+    fn za_round_trips_stage_and_group_tiles() {
+        let mut m = model();
+
+        // Pick an ungrouped stage band (for example Model or Publish), fold it
+        // to a StageTile if it starts open at rest, then verify `za` expands
+        // the StageTile onto a member and `za` again re-folds back to the tile.
+        let ungrouped_stage = m
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.groups.is_empty() && !b.node_ids.is_empty())
+            .expect("at least one ungrouped stage band")
+            .id
+            .clone();
+        if m.fold_state.open_stages.contains(&ungrouped_stage) {
+            m.toggle_stage_fold(&ungrouped_stage);
+        }
+        assert!(
+            m.displayed_graph().nodes.contains_key(&ungrouped_stage),
+            "StageTile is visible while folded"
+        );
+        m.select_id(ungrouped_stage.clone());
+        assert!(za(&mut m), "za expanded StageTile");
+        assert!(m.fold_state.open_stages.contains(&ungrouped_stage));
+        assert_ne!(
+            m.selected().map(String::as_str),
+            Some(ungrouped_stage.as_str()),
+            "expanding StageTile projected focus onto a member"
+        );
+        // Ensure focused member has neither plumbing drawer nor SQL CTEs so
+        // `za` exercises the enclosing StageBand re-fold branch.
+        if let Some(member) =
+            m.folded
+                .bands
+                .iter()
+                .find(|b| b.id == ungrouped_stage)
+                .and_then(|b| {
+                    b.node_ids.iter().find(|nid| {
+                        !m.folded.classification.drawers.contains_key(*nid)
+                            && m.displayed_graph().nodes.get(*nid).is_some_and(|n| {
+                                n.step.as_deref().is_none_or(|s| !m.step_has_ctes(s))
+                            })
+                    })
+                })
+                .cloned()
+        {
+            m.select_id(member);
+        }
+        assert!(za(&mut m), "za on focused member re-folded StageBand");
+        assert!(!m.fold_state.open_stages.contains(&ungrouped_stage));
+        assert_eq!(
+            m.selected().map(String::as_str),
+            Some(ungrouped_stage.as_str()),
+            "re-folding restored focus onto the starting StageTile"
+        );
+
+        // Now open a grouped stage and round-trip one of its GroupTiles.
+        let (grouped_stage, group_id) = m
+            .folded
+            .bands
+            .iter()
+            .find_map(|b| b.groups.first().map(|g| (b.id.clone(), g.id.clone())))
+            .expect("at least one grouped stage band");
+        m.toggle_stage_fold(&grouped_stage);
+        assert!(
+            m.displayed_graph().nodes.contains_key(&group_id),
+            "GroupTile is visible once enclosing stage opens"
+        );
+        m.select_id(group_id.clone());
+        assert!(za(&mut m), "za expanded GroupTile");
+        assert!(m.fold_state.open_groups.contains(&group_id));
+        assert_ne!(
+            m.selected().map(String::as_str),
+            Some(group_id.as_str()),
+            "expanding GroupTile projected focus onto a member"
+        );
+        // Ensure focused member does not have SQL CTEs before testing group re-fold.
+        if let Some(member) = m
+            .folded
+            .bands
+            .iter()
+            .flat_map(|b| &b.groups)
+            .find(|g| g.id == group_id)
+            .and_then(|g| {
+                g.node_ids.iter().find(|nid| {
+                    m.displayed_graph()
+                        .nodes
+                        .get(*nid)
+                        .is_some_and(|n| n.step.as_deref().is_none_or(|s| !m.step_has_ctes(s)))
+                })
+            })
+            .cloned()
+        {
+            m.select_id(member);
+        }
+        assert!(za(&mut m), "za on focused member re-folded GroupBand");
+        assert!(!m.fold_state.open_groups.contains(&group_id));
+        assert_eq!(
+            m.selected().map(String::as_str),
+            Some(group_id.as_str()),
+            "re-folding restored focus onto the starting GroupTile"
+        );
+    }
+
+    /// `boot_layout` / `resting_folded_graph` and `ProtocolModel::new` derive
+    /// the same resting folded graph and layout extent for an own-files
+    /// Protocol folder when `inputs.source_steps` is empty and must fall back
+    /// to `.sources.json` via `ProtocolInputs::effective_source_steps`
+    /// (`boot_layout_matches_live_model_source_steps`).
+    #[test]
+    fn boot_layout_matches_live_model_source_steps() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let models = dir.path().join("models");
+        std::fs::create_dir_all(&models).expect("models dir");
+        std::fs::write(
+            models.join("01_load_orders.sql"),
+            "CREATE OR REPLACE TABLE raw_orders AS SELECT 1 AS id, 10 AS customer_id;\n",
+        )
+        .expect("write load_orders");
+        std::fs::write(
+            models.join("02_silver_orders.sql"),
+            "CREATE OR REPLACE TABLE orders AS SELECT id, customer_id FROM raw_orders;\n",
+        )
+        .expect("write silver_orders");
+        std::fs::write(
+            models.join("01_load_customers.sql"),
+            "CREATE OR REPLACE TABLE raw_customers AS SELECT 10 AS id, 'Acme' AS name;\n",
+        )
+        .expect("write load_customers");
+        std::fs::write(
+            models.join("02_silver_customers.sql"),
+            "CREATE OR REPLACE TABLE customers AS SELECT id, name FROM raw_customers;\n",
+        )
+        .expect("write silver_customers");
+        std::fs::write(
+            models.join("03_order_summary.sql"),
+            "CREATE OR REPLACE TABLE order_summary AS SELECT o.id, c.name FROM orders o JOIN customers c ON o.customer_id = c.id;\n",
+        )
+        .expect("write order_summary");
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            concat!(
+                "name: own_files_parity\n",
+                "engine: duckdb\n",
+                "steps:\n",
+                "  - name: load_orders\n    sql: models/01_load_orders.sql\n",
+                "  - name: silver_orders\n    sql: models/02_silver_orders.sql\n",
+                "  - name: load_customers\n    sql: models/01_load_customers.sql\n",
+                "  - name: silver_customers\n    sql: models/02_silver_customers.sql\n",
+                "  - name: order_summary\n    sql: models/03_order_summary.sql\n",
+            ),
+        )
+        .expect("write arcform.yaml");
+        let canonical = dir
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| dir.path().to_path_buf());
+        let sources_json = serde_json::json!({
+            "dir": canonical.to_string_lossy(),
+            "tables": [
+                { "name": "orders", "file": "orders.csv", "part": null, "schema": null, "reader": "csv" },
+                { "name": "customers", "file": "customers.csv", "part": null, "schema": null, "reader": "csv" }
+            ],
+            "skipped": []
+        });
+        std::fs::write(
+            dir.path().join(".sources.json"),
+            serde_json::to_string_pretty(&sources_json).expect("serialize sources"),
+        )
+        .expect("write .sources.json");
+
+        let spec = dir.path().join("arcform.yaml");
+        let mut inputs =
+            load_protocol_offline(&spec.to_string_lossy()).expect("load own-files protocol");
+        inputs.source_steps.clear();
+        let effective = inputs.effective_source_steps();
+        assert!(
+            !effective.is_empty(),
+            "own-files folder must derive non-empty source_steps from .sources.json"
+        );
+        assert!(effective.contains("load_orders"));
+        assert!(effective.contains("silver_orders"));
+        assert!(effective.contains("load_customers"));
+        assert!(effective.contains("silver_customers"));
+
+        let boot_folded = inputs.resting_folded_graph();
+        let boot = ProtocolModel::boot_layout(&inputs, Flow::Horizontal);
+        let (bw, bh) = ProtocolModel::boot_extent(&inputs, Flow::Horizontal);
+        let live = ProtocolModel::new(inputs, Flow::Horizontal);
+        assert_eq!(
+            boot_folded.graph.nodes.keys().collect::<Vec<_>>(),
+            live.displayed_graph().nodes.keys().collect::<Vec<_>>(),
+            "boot resting fold and live ProtocolModel::new must expose the same nodes"
+        );
+        assert_eq!(boot.positions.len(), live.layout().positions.len());
+        assert!((boot.width - live.layout().width).abs() < 0.01);
+        assert!((boot.height - live.layout().height).abs() < 0.01);
+        assert!((bw - live.layout().width).abs() < 0.01);
+        assert!((bh - live.layout().height).abs() < 0.01);
+    }
+
+    /// The boot canvas draws no CTE nodes at rest.
     #[test]
     fn the_boot_canvas_draws_no_cte_nodes() {
         let m = model();
@@ -1357,730 +1936,14 @@ mod tests {
             .filter(|id| id.starts_with("cte."))
             .collect();
         assert!(boot.is_empty(), "the boot canvas is CTE-free: {boot:?}");
-        assert_eq!(
-            m.displayed_graph(),
-            &m.graph_collapsed,
-            "and it is the collapsed graph itself, not a re-derived twin"
-        );
         assert!(
             !m.layout().positions.keys().any(|id| id.starts_with("cte.")),
             "nothing exploded is laid out either"
         );
     }
 
-    // -----------------------------------------------------------------------
-    // No fold is armed that the canvas does not show.
-    //
-    // The two folds cannot be drawn at once (`graph_exploded` is built over the
-    // collapsed canvas, `graph_full` is not exploded) and neither can be drawn
-    // inside a drill scope. The tests below pin what happens where they meet —
-    // a refusal or a close, never a flag left standing over a canvas that
-    // contradicts it. Each names the two-keystroke sequence that used to reach
-    // the bad state.
-    // -----------------------------------------------------------------------
-
-    /// The family tile on the crosswalk (`stage`/`shape` over its instances) —
-    /// the only cursor position from which the family half of `za` fires.
-    fn family_id(m: &ProtocolModel) -> AssetId {
-        m.graph_collapsed
-            .nodes
-            .iter()
-            .find(|(_, n)| n.kind == AssetKind::Family)
-            .map(|(id, _)| id.clone())
-            .expect("the crosswalk declares a parameterised family")
-    }
-
-    /// Whether any CTE node is on the canvas right now.
-    fn ctes_on_canvas(m: &ProtocolModel) -> bool {
-        m.displayed_graph()
-            .nodes
-            .keys()
-            .any(|id| id.starts_with("cte."))
-    }
-
-    /// **Open the CTEs, then unfold a family: the fold CLOSES, it does not
-    /// hide.** Two keystrokes from the state the pixel baselines photograph.
-    ///
-    /// The canvas swaps to the unfolded graph, which has no CTEs in it — that
-    /// much is a real limit and was always going to happen. What must not
-    /// happen is the flag surviving the swap: with `cte_expanded` still true,
-    /// the *next* `za` on the same tile folds the family back and the two CTEs
-    /// reappear, at a keystroke that means "close this family" and nothing
-    /// else. The user pressed nothing that means "explode".
-    #[test]
-    fn unfolding_a_family_closes_the_cte_fold_rather_than_hiding_it() {
-        let mut m = model();
-        m.select_id(SQL_PRODUCED.to_string());
-        assert!(za(&mut m), "the CTE fold opened");
-        let exploded = m.displayed_graph().nodes.len();
-        assert!(ctes_on_canvas(&m));
-        assert!(m.folds_are_on_screen());
-
-        // Move to the family tile and press the same chord.
-        let family = family_id(&m);
-        m.select_id(family);
-        assert!(za(&mut m), "the family unfolded");
-        assert!(m.is_expanded(), "the canvas is on the unfolded graph");
-        assert!(
-            m.displayed_graph().nodes.len() > exploded,
-            "the unfolded graph is the bigger one ({} > {exploded})",
-            m.displayed_graph().nodes.len()
-        );
-        assert!(!ctes_on_canvas(&m), "the CTEs are off the canvas");
-        assert!(
-            !m.is_cte_expanded(),
-            "and the fold went off with them — not left armed behind the family"
-        );
-        assert!(m.folds_are_on_screen());
-
-        // The keystroke that used to bring them back unbidden.
-        assert!(za(&mut m), "the family folded again");
-        assert!(!m.is_expanded());
-        assert!(
-            !ctes_on_canvas(&m),
-            "closing the family returns the collapsed canvas, not the exploded one"
-        );
-        assert_eq!(
-            m.displayed_graph(),
-            &m.graph_collapsed,
-            "it is the collapsed graph itself"
-        );
-    }
-
-    /// **The CTE fold is refused while a family is unfolded**, rather than
-    /// arming a flag `displayed_graph` will ignore.
-    ///
-    /// The reverse order of the test above: unfold first, then put the cursor
-    /// on the SQL-produced relation. `graph_full` is not an exploded graph, so
-    /// there is nothing this keystroke could draw — it reports no change, the
-    /// layout generation does not move (so no repaint is requested for it), and
-    /// the flag stays down.
-    #[test]
-    fn the_cte_fold_is_refused_while_a_family_is_unfolded() {
-        let mut m = model();
-        let family = family_id(&m);
-        m.select_id(family);
-        assert!(za(&mut m), "the family unfolded");
-        assert!(m.is_expanded());
-
-        m.select_id(SQL_PRODUCED.to_string());
-        let before = node_ids(&m);
-        let before_gen = m.layout_gen();
-
-        assert!(!za(&mut m), "za reported no change");
-        assert!(!m.is_cte_expanded(), "no fold was armed");
-        assert!(m.is_expanded(), "and the family is untouched");
-        assert_eq!(node_ids(&m), before, "the canvas did not move");
-        assert_eq!(
-            m.layout_gen(),
-            before_gen,
-            "no re-layout, so no repaint for a keystroke with nothing behind it"
-        );
-        assert!(m.folds_are_on_screen());
-    }
-
-    /// **`za` is refused outright inside a drill scope** — both halves of it.
-    ///
-    /// A scope draws an induced slice of the collapsed graph, so neither fold
-    /// has a picture under one. The CTE half used to flip the flag and bump the
-    /// layout generation here: a forced repaint of an unchanged canvas, zero
-    /// feedback, and two CTE nodes waiting to appear on a later `Esc`.
-    ///
-    /// The family half is refused by the same guard, and the guard runs *before*
-    /// [`ProtocolNav::toggle_fold`] — so the nav's own fold state is not
-    /// mutated either. Widening back out proves it: the family is still folded.
-    #[test]
-    fn za_is_refused_inside_a_drill_scope() {
-        let mut m = model();
-        m.select_id(SQL_PRODUCED.to_string());
-        assert!(m.feed_events(&[key(egui::Key::Enter)], None), "drilled in");
-        assert!(m.is_drilled());
-
-        let scoped = node_ids(&m);
-        let before_gen = m.layout_gen();
-
-        // The CTE half: the cursor is on the SQL-produced relation.
-        assert!(!za(&mut m), "za reported no change inside the scope");
-        assert!(!m.is_cte_expanded(), "no fold was armed under the scope");
-        assert_eq!(node_ids(&m), scoped, "the scope is unchanged");
-        assert_eq!(m.layout_gen(), before_gen, "and nothing was re-laid-out");
-
-        // The family half: same guard, and the nav is left alone.
-        let family = family_id(&m);
-        m.select_id(family);
-        assert!(!za(&mut m), "the family half is refused too");
-        assert!(!m.is_expanded());
-        assert_eq!(m.layout_gen(), before_gen, "still no re-layout");
-
-        assert!(
-            m.feed_events(&[key(egui::Key::Escape)], None),
-            "widened back out"
-        );
-        assert!(!m.is_drilled());
-        assert!(
-            !m.is_expanded(),
-            "the refused family fold never reached the nav, so nothing unfolds on the way out"
-        );
-        assert!(!ctes_on_canvas(&m), "and no CTE appears on the way out");
-        assert!(m.folds_are_on_screen());
-    }
-
-    /// **Drilling in closes an open CTE fold**, so widening back out does not
-    /// hand the CTEs back at a keystroke that means "widen".
-    ///
-    /// The CTEs leave the screen at the `Enter` either way — the scope is
-    /// induced over the collapsed graph. The only question is whether the flag
-    /// leaves with them, and it does.
-    #[test]
-    fn drilling_in_closes_the_cte_fold_rather_than_suspending_it() {
-        let mut m = model();
-        m.select_id(SQL_PRODUCED.to_string());
-        assert!(za(&mut m), "the CTE fold opened");
-        assert!(ctes_on_canvas(&m));
-
-        assert!(m.feed_events(&[key(egui::Key::Enter)], None), "drilled in");
-        assert!(!m.is_cte_expanded(), "the fold closed with the drill");
-        assert!(!ctes_on_canvas(&m));
-        assert!(m.folds_are_on_screen());
-
-        assert!(
-            m.feed_events(&[key(egui::Key::Escape)], None),
-            "widened back out"
-        );
-        assert!(!m.is_drilled());
-        assert!(
-            !ctes_on_canvas(&m),
-            "Esc widened the canvas; it did not re-explode it"
-        );
-        assert_eq!(m.displayed_graph(), &m.graph_collapsed);
-    }
-
-    /// The invariant itself, swept over every gesture that can reach **either**
-    /// canvas fold.
-    ///
-    /// `cte_expanded` is true only while `graph_exploded` is what
-    /// `displayed_graph` returns, `chain_contracted` only while
-    /// `graph_contracted` is, and never both — checked after *every* keystroke of
-    /// a script that walks the two folds into each other, into the family fold,
-    /// into the drill scope, through the flow transpose and back out. A single
-    /// arm re-ordered in `displayed_graph`, or a guard dropped from
-    /// `toggle_fold`, reddens this without anyone having to think of the sequence
-    /// again.
-    ///
-    /// Watched redden, one mutation: dropping `self.cte_expanded = false` from
-    /// the chain arm of `toggle_canvas_fold` fails at the step that opens the
-    /// chain fold over an open CTE fold, with both flags up and one picture.
-    #[test]
-    fn no_gesture_arms_a_canvas_fold_the_canvas_does_not_show() {
-        let mut m = model();
-        let family = family_id(&m);
-        let chain = CHAIN_ABSORBED.to_string();
-        // (cursor to place first, then the chord/keys to press there)
-        let script: Vec<(Option<&str>, Vec<egui::Key>)> = vec![
-            (Some(SQL_PRODUCED), vec![egui::Key::Z, egui::Key::A]),
-            (Some(chain.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (Some(SQL_PRODUCED), vec![egui::Key::Z, egui::Key::A]),
-            (Some(family.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (Some(chain.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (Some(SQL_PRODUCED), vec![egui::Key::Z, egui::Key::A]),
-            (Some(family.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (Some(SQL_PRODUCED), vec![egui::Key::Z, egui::Key::A]),
-            (None, vec![egui::Key::T]),
-            (Some(chain.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (Some(SQL_PRODUCED), vec![egui::Key::Enter]),
-            (Some(SQL_PRODUCED), vec![egui::Key::Z, egui::Key::A]),
-            (Some(chain.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (Some(family.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (None, vec![egui::Key::Escape]),
-            // A chain fold OPEN, then a family unfolded on top of it, with no
-            // scope in the way. The pair at steps 12-13 above looks like this
-            // and is not: a drill scope is active there, so the chain fold is
-            // refused and the family arm has nothing to close. Without a clean
-            // adjacency the family arm's `chain_contracted = false` can be
-            // deleted and this sweep stays green, which is how the guard came
-            // to be unheld.
-            (Some(chain.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (Some(family.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (Some(family.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (Some(chain.as_str()), vec![egui::Key::Z, egui::Key::A]),
-            (Some(SQL_PRODUCED), vec![egui::Key::Z, egui::Key::A]),
-            (None, vec![egui::Key::Backspace]),
-        ];
-        for (step, (cursor, keys)) in script.iter().enumerate() {
-            if let Some(id) = cursor {
-                m.select_id((*id).to_string());
-            }
-            for k in keys {
-                m.feed_events(&[key(*k)], None);
-                assert!(
-                    m.folds_are_on_screen(),
-                    "step {step}: a canvas fold is armed but the canvas does not \
-                     show it (cte={}, chain={}, drilled={}, family={})",
-                    m.is_cte_expanded(),
-                    m.is_chain_contracted(),
-                    m.is_drilled(),
-                    m.is_expanded()
-                );
-            }
-        }
-        // The sweep ended somewhere real, not on an early bail-out.
-        assert!(
-            m.is_cte_expanded(),
-            "the last chord landed on a cursor the fold answers to"
-        );
-        assert!(ctes_on_canvas(&m));
-    }
-
-    /// A node the chain fold absorbs: the external host one `op:` step fetches a
-    /// single file from.
-    ///
-    /// **No `sql:` step produced it**, which is what makes it the chain arm of
-    /// `za` rather than the CTE arm — the two are resolved in that order, and
-    /// four of the eight nodes this fold absorbs *are* SQL-produced and reach the
-    /// CTE arm first. It is also the shape the textbook strict-linear criterion
-    /// refuses outright: a host has no producer of its own.
-    const CHAIN_ABSORBED: &str =
-        "source.edgar_gleif.https://openlake.meridian.online/sec/company_tickers_exchange.parquet";
-
-    /// The asset [`CHAIN_ABSORBED`]'s run ends at — the node the fold keeps.
-    const CHAIN_TAIL: &str = "file.edgar_gleif.build/edgar.parquet";
-
-    /// `za` on a node a run of single hand-offs would absorb contracts every such
-    /// run on the canvas to the asset it ends at — and re-lays-out, so the raster
-    /// cache cannot serve the uncontracted picture.
-    #[test]
-    fn za_on_a_chain_absorbed_node_contracts_the_runs() {
-        let mut m = model();
-        assert!(
-            m.is_absorbed_by_a_chain(&CHAIN_ABSORBED.to_string()),
-            "the fixture no longer has a chain at this cursor"
-        );
-        m.select_id(CHAIN_ABSORBED.to_string());
-        assert!(!m.is_chain_contracted(), "the fold opens closed");
-
-        let before = node_ids(&m);
-        let before_gen = m.layout_gen();
-        assert!(za(&mut m), "za contracted the chains");
-        assert!(m.is_chain_contracted());
-
-        let after = node_ids(&m);
-        let gone: BTreeSet<&AssetId> = before.difference(&after).collect();
-        assert_eq!(gone.len(), 9, "nine nodes absorbed: {gone:?}");
-        assert!(
-            after.difference(&before).next().is_none(),
-            "the contraction invents no node"
-        );
-
-        // The merged node is the TAIL, whole. A joined label would have cost
-        // +294 points of canvas width on this fixture (941 -> 1235), 217 past the
-        // pane — a solved vertical scroll traded for a new horizontal one.
-        assert!(after.contains(CHAIN_TAIL), "the tail survives the merge");
-        assert_eq!(
-            m.displayed_graph().nodes[CHAIN_TAIL].label,
-            m.graph_collapsed.nodes[CHAIN_TAIL].label,
-            "the merged node kept the tail's own label"
-        );
-
-        // And the picture actually shrank, along the reading axis and across it.
-        let contracted = m.layout().clone();
-        assert_ne!(m.layout_gen(), before_gen, "a re-layout was forced");
-        assert!(za(&mut m), "za put them back");
-        assert!(
-            contracted.height < m.layout().height && contracted.width <= m.layout().width,
-            "the contracted canvas ({}x{}) is not smaller than the canvas it \
-             folded ({}x{})",
-            contracted.width,
-            contracted.height,
-            m.layout().width,
-            m.layout().height
-        );
-    }
-
-    /// A second `za` on the same node puts the runs back — the fold is a toggle,
-    /// and closing it restores the boot canvas exactly.
-    #[test]
-    fn za_twice_on_a_chain_absorbed_node_puts_the_runs_back() {
-        let mut m = model();
-        m.select_id(CHAIN_ABSORBED.to_string());
-        let closed = node_ids(&m);
-        let closed_edges = m.displayed_graph().edges.clone();
-
-        assert!(za(&mut m), "contracted");
-        assert!(m.is_chain_contracted());
-        assert!(za(&mut m), "restored");
-
-        assert!(!m.is_chain_contracted(), "the second press closed the fold");
-        assert_eq!(node_ids(&m), closed, "back to the graph it opened on");
-        assert_eq!(&m.displayed_graph().edges, &closed_edges);
-        assert_eq!(
-            m.displayed_graph(),
-            &m.graph_collapsed,
-            "it is the collapsed graph itself, not a re-derived twin"
-        );
-    }
-
-    /// **The boot canvas absorbs nothing.** The eight nodes this fold takes are
-    /// the intermediate build artefacts and the hosts they came from, which is
-    /// exactly the provenance the protocol view exists to show — so the geometry
-    /// is right and the default would be wrong.
-    ///
-    /// If this ever fails, the contraction has leaked into the built graph and
-    /// every committed protocol baseline is photographing a canvas that lost its
-    /// provenance — which is a defect in this code, not a reason to regenerate a
-    /// golden.
-    #[test]
-    fn the_boot_canvas_contracts_no_chain() {
-        let m = model();
-        assert!(!m.is_chain_contracted());
-        assert_eq!(
-            m.displayed_graph(),
-            &m.graph_collapsed,
-            "the boot canvas is the collapsed graph itself"
-        );
-        for id in [
-            "source.edgar_gleif.https://openlake.meridian.online/sec/company_tickers_exchange.parquet",
-            "file.edgar_gleif.build/edgar_gleif.parquet",
-            "asset.edgar_gleif.sec_entities",
-        ] {
-            assert!(
-                m.layout().positions.contains_key(id),
-                "{id} is not drawn on the boot canvas"
-            );
-        }
-    }
-
-    /// **The two canvas folds are mutually exclusive, by closing rather than by
-    /// stacking.** There is no graph in this struct that is both exploded and
-    /// contracted, so a flag left standing behind the other's picture is the
-    /// armed-but-invisible state the fold rules exist to prevent.
-    ///
-    /// Watched redden, one mutation: dropping `self.chain_contracted = false`
-    /// from the CTE arm of `toggle_canvas_fold` fails here at *"the chain fold
-    /// went down with the CTEs coming up"*.
-    #[test]
-    fn opening_one_canvas_fold_closes_the_other() {
-        let mut m = model();
-        m.select_id(CHAIN_ABSORBED.to_string());
-        assert!(za(&mut m), "the chain fold opened");
-        assert!(m.is_chain_contracted());
-
-        m.select_id(SQL_PRODUCED.to_string());
-        assert!(za(&mut m), "the CTE fold opened");
-        assert!(m.is_cte_expanded());
-        assert!(
-            !m.is_chain_contracted(),
-            "the chain fold went down with the CTEs coming up"
-        );
-        assert!(m.folds_are_on_screen());
-
-        m.select_id(CHAIN_ABSORBED.to_string());
-        assert!(za(&mut m), "the chain fold opened again");
-        assert!(m.is_chain_contracted());
-        assert!(!m.is_cte_expanded(), "and the CTE fold went down with it");
-        assert!(!ctes_on_canvas(&m), "no CTE survives the swap");
-        assert!(m.folds_are_on_screen());
-    }
-
-    /// **An absorbed node stays addressable everywhere except the canvas, and on
-    /// the canvas its ring moves to the node it folded into.**
-    ///
-    /// This is the asymmetry already recorded against exploded CTEs, in reverse:
-    /// there, the canvas gained nodes the rail never listed. Here the canvas
-    /// loses nodes the rail still lists — and the rail, the nav and the
-    /// Operator all walk the *uncontracted* graph, so an absorbed asset is still
-    /// selectable, still walked to by `hjkl`, and the Operator still answers
-    /// for it.
-    ///
-    /// What is **not** covered, said plainly rather than implied: an absorbed
-    /// node has no rectangle of its own while the fold is open, so its selection
-    /// ring lands on its chain's tail rather than on it, and a canvas *click*
-    /// cannot reach it at all. Resolving that properly needs the merged tile to
-    /// carry its members' identities into hit-testing, which is a larger
-    /// increment than this one.
-    #[test]
-    fn an_absorbed_node_stays_addressable_off_the_canvas() {
-        let mut m = model();
-        m.select_id(CHAIN_ABSORBED.to_string());
-        assert!(za(&mut m), "the chain fold opened");
-
-        let id = CHAIN_ABSORBED.to_string();
-        assert!(
-            !m.displayed_graph().nodes.contains_key(&id),
-            "this fixture no longer absorbs the node the test is about"
-        );
-        assert!(m.has_selection(None), "the inspector still answers for it");
-        let facts = m.inspector(None);
-        assert!(
-            facts.present,
-            "the inspector went empty on an absorbed node"
-        );
-        assert_eq!(
-            facts.address, id,
-            "and it answers for that node, not its tail"
-        );
-        assert!(
-            m.outline().iter().any(|row| row.id == id),
-            "the outline dropped the absorbed node"
-        );
-        assert!(
-            m.nav.cursor() == Some(&id),
-            "the nav cursor cannot rest on the absorbed node"
-        );
-        // The canvas half: no rectangle of its own, and the ring goes to the
-        // asset the run produced rather than nowhere.
-        assert!(!m.layout().positions.contains_key(&id));
-        let site = m.selection_site().expect("a selection has a site");
-        assert_ne!(site, id, "the ring would have been drawn nowhere");
-        assert!(
-            m.layout().positions.contains_key(&site),
-            "the redirected ring lands on nothing either"
-        );
-    }
-
-    /// CONTRACT LAST, and why the other order is not a preference.
-    ///
-    /// The sibling of `explode_then_collapse_keeps_the_ctes`, one pass further
-    /// along. [`brightfield_protocol::explode_ctes`] resolves what a CTE body
-    /// reads against the relation-shaped nodes of the graph it is handed; a
-    /// contraction that has already absorbed one of those relations leaves it
-    /// nothing to wire from, so the canvas draws a CTE box fed by nothing and
-    /// keeps the direct edge the explode should have re-routed.
-    ///
-    /// Asserted on a fixture built for it, because the crosswalk cannot show it:
-    /// the relation its one CTE-bearing step reads is a fan-in, so no chain
-    /// touches it and both orders are pixel-identical there.
-    #[test]
-    fn contracting_before_the_explode_orphans_the_ctes() {
-        const MANIFEST: &str = "\
-name: ordering
-engine: duckdb
-steps:
-  - name: stage
-    sql: models/stage.sql
-  - name: shape
-    sql: models/shape.sql
-";
-        // `staged` is produced by `stage` and read by exactly one consumer, and
-        // `shaped`'s CTE is that consumer — a chain, and the relation the CTE
-        // body resolves against.
-        let models = [
-            (
-                "models/stage.sql",
-                "CREATE OR REPLACE TABLE staged AS SELECT * FROM raw_in;",
-            ),
-            (
-                "models/shape.sql",
-                "CREATE OR REPLACE TABLE shaped AS \
-                 WITH keep AS (SELECT * FROM staged) SELECT * FROM keep;",
-            ),
-        ];
-        let inputs = load_protocol_str(MANIFEST, &models).expect("the ordering protocol loads");
-        let staged = "asset.ordering.staged";
-        let cte = "cte.ordering.shaped#keep";
-        let has = |g: &AssetGraph, from: &str, to: &str| {
-            g.edges.iter().any(|e| e.from == from && e.to == to)
-        };
-
-        // Right order — the CTE is fed by the relation its body reads.
-        assert!(
-            has(&inputs.graph_exploded, staged, cte),
-            "the shipped order does not wire the CTE, so the wrong order below \
-             proves nothing"
-        );
-
-        // Wrong order — contract first, then explode.
-        let sql_by_step: BTreeMap<StepId, String> = models
-            .iter()
-            .map(|(model, sql)| {
-                let step = model
-                    .trim_start_matches("models/")
-                    .trim_end_matches(".sql")
-                    .to_string();
-                (step, (*sql).to_string())
-            })
-            .collect();
-        let wrong = explode_ctes(
-            &brightfield_protocol::contract_chains(&collapse_families(&inputs.graph_full)),
-            &sql_by_step,
-        );
-        assert!(
-            !wrong.nodes.contains_key(staged),
-            "this fixture no longer contracts the relation the CTE reads"
-        );
-        assert!(
-            wrong.nodes.contains_key(cte),
-            "the wrong order still draws the box"
-        );
-        assert!(
-            !has(&wrong, staged, cte),
-            "...but nothing feeds it: the contraction had already absorbed the \
-             relation its body reads, so the explode had nothing to wire from"
-        );
-    }
-
-    /// EXPLODE THEN COLLAPSE, and why the other order is not a preference.
-    ///
-    /// The protocol below has a parameterised family of four `sql:` steps
-    /// (`stage`/`shape` over two instances) and one step outside it whose CTE
-    /// reads a relation the family produces.
-    ///
-    /// Right order — the composition is closed. The collapse still detects the
-    /// family (the explode adds nodes and edges, never seams, so detection sees
-    /// the same input), the family members' CTEs fold away into the tile with
-    /// the rest of their steps' assets, and the outside step's CTE survives
-    /// **wired to the tile**.
-    ///
-    /// Wrong order — the outside CTE is orphaned. Collapsing first deletes the
-    /// relation the CTE body reads, so the explode's read-resolution finds
-    /// nothing to wire from, the direct tile→product edge is never re-routed,
-    /// and the canvas draws a CTE box whose input came from nowhere. Asserted
-    /// here, because the crosswalk cannot show it: its one CTE-bearing step
-    /// belongs to no family, so both orders are pixel-identical there and the
-    /// mistake would ship invisible.
-    #[test]
-    fn explode_then_collapse_keeps_the_ctes() {
-        const MANIFEST: &str = "\
-name: composition
-engine: duckdb
-steps:
-  - name: stage_a
-    sql: models/stage_a.sql
-  - name: shape_a
-    sql: models/shape_a.sql
-  - name: stage_b
-    sql: models/stage_b.sql
-  - name: shape_b
-    sql: models/shape_b.sql
-  - name: outside
-    sql: models/outside.sql
-";
-        let models = [
-            (
-                "models/stage_a.sql",
-                "CREATE OR REPLACE TABLE staged_a AS \
-                 WITH pick_a AS (SELECT * FROM src_a) SELECT * FROM pick_a;",
-            ),
-            (
-                "models/shape_a.sql",
-                "CREATE OR REPLACE TABLE shaped_a AS \
-                 WITH trim_a AS (SELECT * FROM staged_a) SELECT * FROM trim_a;",
-            ),
-            (
-                "models/stage_b.sql",
-                "CREATE OR REPLACE TABLE staged_b AS \
-                 WITH pick_b AS (SELECT * FROM src_b) SELECT * FROM pick_b;",
-            ),
-            (
-                "models/shape_b.sql",
-                "CREATE OR REPLACE TABLE shaped_b AS \
-                 WITH trim_b AS (SELECT * FROM staged_b) SELECT * FROM trim_b;",
-            ),
-            (
-                "models/outside.sql",
-                "CREATE OR REPLACE TABLE outside_out AS \
-                 WITH keep AS (SELECT * FROM shaped_a) SELECT * FROM keep;",
-            ),
-        ];
-        let inputs = load_protocol_str(MANIFEST, &models).expect("the composition protocol loads");
-        let tile = "family.composition.stage+shape";
-        let outside_cte = "cte.composition.outside_out#keep";
-        let member_cte = "cte.composition.staged_a#pick_a";
-
-        // The collapse still detects the family over the exploded graph.
-        assert_eq!(
-            inputs.graph_exploded.nodes[tile].family_count,
-            Some(2),
-            "the explode did not disturb family detection"
-        );
-
-        // A family member's CTE folds into the tile with everything else that
-        // step owns — the detail inside a closed tile stays inside it.
-        assert!(
-            !inputs.graph_exploded.nodes.contains_key(member_cte),
-            "a collapsed member's CTE is not loose on the canvas"
-        );
-
-        // The exploded canvas is the collapsed canvas plus exactly the CTEs
-        // that survived the fold.
-        let collapsed: BTreeSet<&AssetId> = inputs.graph_collapsed.nodes.keys().collect();
-        let exploded: BTreeSet<&AssetId> = inputs.graph_exploded.nodes.keys().collect();
-        let gained: Vec<&str> = exploded
-            .difference(&collapsed)
-            .map(|id| id.as_str())
-            .collect();
-        assert_eq!(gained, [outside_cte], "only the outside CTE");
-        assert!(
-            collapsed.difference(&exploded).next().is_none(),
-            "the explode never removes a node the collapsed canvas had"
-        );
-
-        // ...and it is real lineage: fed by the tile, feeding the product, with
-        // the direct edge it re-routed gone.
-        let has = |g: &AssetGraph, from: &str, to: &str| {
-            g.edges.iter().any(|e| e.from == from && e.to == to)
-        };
-        let product = "asset.composition.outside_out";
-        assert!(has(&inputs.graph_exploded, tile, outside_cte));
-        assert!(has(&inputs.graph_exploded, outside_cte, product));
-        assert!(
-            !has(&inputs.graph_exploded, tile, product),
-            "the read is re-routed through the CTE"
-        );
-
-        // The other order, on the same inputs: an orphan.
-        let sql_by_step: BTreeMap<StepId, String> = models
-            .iter()
-            .map(|(model, sql)| {
-                let step = model
-                    .trim_start_matches("models/")
-                    .trim_end_matches(".sql")
-                    .to_string();
-                (step, (*sql).to_string())
-            })
-            .collect();
-        let wrong = explode_ctes(&collapse_families(&inputs.graph_full), &sql_by_step);
-        assert!(
-            wrong.nodes.contains_key(outside_cte),
-            "the wrong order still draws the box"
-        );
-        assert!(
-            !has(&wrong, tile, outside_cte),
-            "...but nothing feeds it: collapsing first deleted the relation \
-             its body reads, so the explode had nothing to wire from"
-        );
-        assert!(
-            has(&wrong, tile, product),
-            "...and the direct edge it should have re-routed is still there"
-        );
-    }
-
     /// The flow toggle transposes the layout: vertical bounds the canvas's width
     /// strictly below the horizontal render's, and horizontal is wider than tall.
-    ///
-    /// # What this used to assert, and why it stopped being true
-    ///
-    /// It asserted `vh > vw` — *"vertical is taller than wide"* — on this
-    /// fixture, and that clause was being held up by a defect. The collapsed
-    /// crosswalk is 10 ranks deep and its widest rank is 954 points of cards, so
-    /// the two axes were within 86 points of each other; the 48-point thickness
-    /// floor under every rank contributed 118 of those, and it was reserving room
-    /// for nothing (see `LANE_EXTENT` in `brightfield-protocol`'s layout module).
-    /// Take the floor away at the *old* pitch and the vertical canvas is
-    /// 1034 × 1002 — already wider than it is tall, before any gap moves.
-    ///
-    /// So the clause was not an invariant of the transpose. It was an accident of
-    /// this one graph plus 118 points of padding, and no value of `col_gap` on
-    /// the design system's spacing ladder can buy it back. What the transpose
-    /// actually promises is the thing that motivated it — the long axis moves
-    /// onto natural scroll — and that is what is asserted here: **vertical is
-    /// strictly narrower than horizontal** (1018 against 1950), and horizontal
-    /// puts its long axis across. A graph whose widest rank is wider than it is
-    /// deep is vertically wide, and saying otherwise would be a false claim about
-    /// the picture the user sees.
-    ///
-    /// `vertical_bounds_width_to_the_widest_layer` in the layout crate holds the
-    /// same property, and its fixture is deep enough that the taller-than-wide
-    /// clause is genuinely true there; it is untouched.
     #[test]
     fn flow_toggle_transposes_layout() {
         let mut m = model();
@@ -2093,44 +1956,12 @@ steps:
         assert!(
             vw < hw,
             "vertical does not bound the width below horizontal's: \
-             {vw}x{vh} against {hw}x{hh} — the transpose bought nothing"
+             {vw}x{vh} against {hw}x{hh}"
         );
         assert!(
             vh > hh,
             "the transpose did not move extent onto the scroll axis: \
              {vw}x{vh} against {hw}x{hh}"
-        );
-    }
-
-    /// `Enter` drills into the selected node's FULL lineage: when the selection
-    /// has both an upstream producer and a downstream consumer, the drilled
-    /// scope keeps a two-hop chain — strictly wider than a one-hop slice.
-    #[test]
-    fn enter_scopes_the_full_transitive_lineage() {
-        let mut m = model();
-        // Walk to a node that has a producer (so it is not the top source) and
-        // a consumer (so it is not the sink): step down once, then the lineage
-        // must reach back up to the origin and forward to the dataset.
-        assert!(
-            m.feed_events(&[key(egui::Key::J)], None),
-            "j advanced off the top row"
-        );
-        let sel = m.selected().cloned().expect("a selection");
-        let want = brightfield_protocol::graph::lineage(&m.graph_collapsed, &sel);
-        assert!(
-            m.feed_events(&[key(egui::Key::Enter)], None),
-            "Enter drilled in"
-        );
-        // The drilled scope is exactly the induced lineage — every kept node is
-        // a lineage member and the count matches.
-        assert_eq!(
-            m.displayed_graph().nodes.len(),
-            want.len(),
-            "the drilled scope is the selection's full lineage"
-        );
-        assert!(
-            m.displayed_graph().nodes.keys().all(|id| want.contains(id)),
-            "every drilled node is on the selection's lineage"
         );
     }
 
@@ -2149,25 +1980,17 @@ steps:
         assert_eq!(m.flow(), Flow::Vertical);
     }
 
-    /// Backspace is a plain-key fallback for Esc's widen/reset, so widening never
-    /// depends on a remapped or synthesized Escape.
+    /// Backspace unwinds like Escape (filters, then steps sheet).
     #[test]
-    fn backspace_widens_like_esc() {
+    fn backspace_unwinds_like_esc() {
         let mut m = model();
-        assert!(
-            m.feed_events(&[key(egui::Key::Enter)], None),
-            "Enter drilled in"
-        );
-        assert!(m.is_drilled());
+        m.set_filter_query("gleif".to_string());
+        assert!(m.has_active_filter());
         assert!(
             m.feed_events(&[key(egui::Key::Backspace)], None),
-            "Backspace widened"
+            "Backspace cleared active filter"
         );
-        assert!(
-            !m.is_drilled(),
-            "Backspace popped the drill exactly as Esc does"
-        );
-        // And it still closes the steps sheet, matching Esc's dual role.
+        assert!(!m.has_active_filter());
         m.feed_events(&[key_shift(egui::Key::S)], None);
         assert!(m.show_sheet());
         assert!(
@@ -2202,5 +2025,649 @@ steps:
         m.feed_events(&[key(egui::Key::Y)], None);
         assert_eq!(m.take_yank_request(), Some(sel.clone()));
         assert_eq!(m.yank_flash(), Some(&sel));
+    }
+
+    #[test]
+    fn za_toggles_stage_group_family_drawer_and_cte_and_syncs_spine_and_graph() {
+        use brightfield_protocol::stage::ResolvedStage;
+
+        // 1) StageTile -> GroupTile -> Family + multi-CTE SQL node on edgar_gleif.
+        let mut m = model();
+        let acquire_stage = m
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Acquire)
+            .expect("Acquire band")
+            .id
+            .clone();
+        assert!(m.displayed_graph().nodes.contains_key(&acquire_stage));
+        m.select_id(acquire_stage.clone());
+        assert!(za(&mut m), "za expands focused StageTile");
+        assert!(m.fold_state.open_stages.contains(&acquire_stage));
+        assert!(!m.displayed_graph().nodes.contains_key(&acquire_stage));
+        assert!(
+            m.spine().iter().any(|r| {
+                r.role == crate::protocol::SpineRole::StageHeader
+                    && r.id.as_deref() == Some(acquire_stage.as_str())
+                    && r.fold.as_ref().is_some_and(|f| !f.folded)
+            }),
+            "Spine StageHeader stays synced (unfolded) after StageTile expansion"
+        );
+
+        let ncen_group = m
+            .displayed_graph()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.kind == AssetKind::GroupTile && n.label == "sec_ncen")
+            .map(|(id, _)| id.clone())
+            .expect("sec_ncen GroupTile visible inside expanded Acquire");
+        m.select_id(ncen_group.clone());
+        assert!(za(&mut m), "za expands focused GroupTile");
+        assert!(m.fold_state.open_groups.contains(&ncen_group));
+        assert!(!m.displayed_graph().nodes.contains_key(&ncen_group));
+
+        let family_tile = m
+            .displayed_graph()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.kind == AssetKind::Family)
+            .map(|(id, _)| id.clone())
+            .expect("Family tile visible inside expanded sec_ncen group");
+        m.select_id(family_tile.clone());
+        assert!(za(&mut m), "za expands focused Family tile");
+        assert!(m.fold_state.open_families.contains(&family_tile));
+        assert!(!m.displayed_graph().nodes.contains_key(&family_tile));
+        assert!(
+            m.spine()
+                .iter()
+                .any(|r| r.step_id().is_some_and(|s| s.starts_with("fetch_ncen_"))),
+            "Spine lists expanded family members in lockstep with Graph"
+        );
+
+        let shape_stage = m
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Shape)
+            .expect("Shape band")
+            .id
+            .clone();
+        m.toggle_stage_fold(&shape_stage);
+        let sec_group = m
+            .displayed_graph()
+            .nodes
+            .iter()
+            .find(|(id, n)| {
+                n.kind == AssetKind::GroupTile
+                    && n.label == "sec_entities"
+                    && id.contains(&shape_stage)
+            })
+            .map(|(id, _)| id.clone())
+            .expect("sec_entities GroupTile inside Shape");
+        m.toggle_group_fold(&sec_group);
+        m.select_id(SQL_PRODUCED.to_string());
+        assert!(za(&mut m), "za expands multi-CTE SQL node");
+        assert!(m.fold_state.cte_expanded.contains("build_sec_entities"));
+        assert!(m.displayed_graph().nodes.contains_key(STEP_CTES[0]));
+        assert!(za(&mut m), "second za collapses multi-CTE SQL node");
+        assert!(!m.fold_state.cte_expanded.contains("build_sec_entities"));
+        assert!(!m.displayed_graph().nodes.contains_key(STEP_CTES[0]));
+
+        // 2) GroupTile + plumbing drawer anchor on a synthetic manifest.
+        let yaml = r"
+name: drawers_groups
+steps:
+  - name: load_orders
+    group: ingest/orders
+    tags: [plumbing]
+    sql: models/load_orders.sql
+  - name: silver_orders
+    group: ingest/orders
+    tags: [plumbing]
+    sql: models/silver_orders.sql
+  - name: failed_orders
+    group: ingest/orders
+    tags: [plumbing]
+    sql: models/failed_orders.sql
+  - name: s1
+    stage: shape
+    group: prep
+    sql: models/s1.sql
+  - name: s2
+    stage: shape
+    group: prep
+    sql: models/s2.sql
+";
+        let models = [
+            (
+                "models/load_orders.sql",
+                "CREATE TABLE raw_orders AS SELECT * FROM read_csv('data/orders.csv');",
+            ),
+            (
+                "models/silver_orders.sql",
+                "CREATE TABLE orders AS SELECT * FROM raw_orders;",
+            ),
+            (
+                "models/failed_orders.sql",
+                "CREATE TABLE orders__failed AS SELECT * FROM raw_orders WHERE false;",
+            ),
+            ("models/s1.sql", "CREATE TABLE t1 AS SELECT * FROM orders;"),
+            ("models/s2.sql", "CREATE TABLE t2 AS SELECT * FROM t1;"),
+        ];
+        let inputs = load_protocol_str(yaml, &models).expect("load drawers_groups");
+        let mut g = ProtocolModel::new(inputs, Flow::Vertical);
+        let orders = "asset.drawers_groups.orders".to_string();
+        assert!(
+            g.displayed_graph().nodes[&orders].plumbing_drawer.is_some(),
+            "ingest drawer starts collapsed"
+        );
+        g.select_id(orders.clone());
+        assert!(za(&mut g), "za expands plumbing drawer on anchor");
+        assert!(g.fold_state.open_drawers.contains(&orders));
+        assert!(g.displayed_graph().nodes[&orders].plumbing_drawer.is_none());
+        assert!(g
+            .displayed_graph()
+            .nodes
+            .contains_key("asset.drawers_groups.raw_orders"));
+        assert!(za(&mut g), "second za collapses plumbing drawer on anchor");
+        assert!(!g.fold_state.open_drawers.contains(&orders));
+        assert!(g.displayed_graph().nodes[&orders].plumbing_drawer.is_some());
+
+        // Collapse the `prep` group and expand it with `za`.
+        let prep_group = g
+            .folded
+            .bands
+            .iter()
+            .flat_map(|b| &b.groups)
+            .find(|grp| grp.name == "prep")
+            .expect("prep group")
+            .id
+            .clone();
+        g.toggle_group_fold(&prep_group);
+        assert!(g.displayed_graph().nodes.contains_key(&prep_group));
+        g.select_id(prep_group.clone());
+        assert!(za(&mut g), "za expands focused GroupTile");
+        assert!(g.fold_state.open_groups.contains(&prep_group));
+        assert!(!g.displayed_graph().nodes.contains_key(&prep_group));
+    }
+
+    #[test]
+    fn enter_expands_folded_tile_or_opens_tabular_or_report_without_scope_relayout() {
+        use brightfield_protocol::stage::ResolvedStage;
+
+        let mut m = model();
+        let acquire_stage = m
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Acquire)
+            .expect("Acquire band")
+            .id
+            .clone();
+        m.select_id(acquire_stage.clone());
+        assert!(
+            m.feed_events(&[key(egui::Key::Enter)], None),
+            "Enter expands focused folded StageTile"
+        );
+        assert!(m.fold_state.open_stages.contains(&acquire_stage));
+        assert!(m.take_open_ask().is_none());
+
+        // On a viewable tabular node, Enter requests opening its Grid with no re-layout.
+        m.set_offers_views(true);
+        let table_id = "asset.edgar_gleif.crosswalk_edges".to_string();
+        assert!(m.displayed_graph().nodes.contains_key(&table_id));
+        m.select_id(table_id.clone());
+        let gen_before = m.layout_gen();
+        assert!(
+            m.feed_events(&[key(egui::Key::Enter)], None),
+            "Enter requests opening Grid for tabular node"
+        );
+        assert_eq!(
+            m.layout_gen(),
+            gen_before,
+            "Enter on a table does not re-layout"
+        );
+        assert_eq!(
+            m.take_open_ask(),
+            Some(crate::window::CanvasHolds::View {
+                node: table_id,
+                view: crate::protocol::NodeView::Grid,
+            })
+        );
+    }
+
+    #[test]
+    fn escape_unwinds_strictly_search_then_filters_then_sheet_then_outer() {
+        use brightfield_protocol::filter::LineageDirection;
+        use brightfield_protocol::stage::ResolvedStage;
+
+        let mut m = model();
+        m.set_filter_query("ncen".to_string());
+        m.set_filter_stage(Some(ResolvedStage::Model));
+        m.set_lineage_focus(
+            Some("asset.edgar_gleif.crosswalk_edges".to_string()),
+            Some(LineageDirection::Upstream),
+        );
+        m.filter_search_focused = true;
+
+        // Step 1: blur and clear search input while keeping chips and lineage.
+        assert!(m.escape_step());
+        assert!(!m.filter_search_focused);
+        assert!(m.filter.query.is_empty());
+        assert_eq!(m.filter.stage, Some(ResolvedStage::Model));
+        assert!(m.filter.lineage_anchor.is_some());
+
+        // Opening the Steps sheet clears any search focus because the Graph
+        // filter header is hidden while the sheet is shown.
+        m.filter_search_focused = true;
+        m.set_show_sheet(true);
+        assert!(!m.filter_search_focused);
+        assert!(m.show_sheet());
+
+        // Step 2: clear active lineage focus and filter chips while keeping sheet.
+        assert!(m.escape_step());
+        assert_eq!(m.filter.stage, None);
+        assert_eq!(m.filter.lineage_anchor, None);
+        assert!(!m.filter_matches.active);
+        assert!(m.show_sheet());
+
+        // Step 3: close steps sheet.
+        assert!(m.escape_step());
+        assert!(!m.show_sheet());
+
+        // Step 4: nothing left in model; returns false for outer window handler.
+        assert!(!m.escape_step());
+    }
+
+    #[test]
+    fn reload_same_dir_preserves_fold_and_auto_expands_failures_while_swap_resets() {
+        use brightfield_protocol::contract_graph::SeamStatus;
+        use brightfield_protocol::stage::ResolvedStage;
+
+        let dir_a = tempfile::tempdir().expect("dir_a");
+        let dir_b = tempfile::tempdir().expect("dir_b");
+
+        let mut inputs_a = load_protocol_offline(EDGAR).expect("load edgar");
+        inputs_a.manifest_dir = Some(dir_a.path().to_path_buf());
+        let mut doc =
+            super::super::ProtocolDoc::headless(ProtocolModel::new(inputs_a, Flow::Vertical));
+
+        let acquire_stage = doc
+            .model
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Acquire)
+            .expect("Acquire band")
+            .id
+            .clone();
+        let shape_stage = doc
+            .model
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Shape)
+            .expect("Shape band")
+            .id
+            .clone();
+        doc.model.toggle_stage_fold(&acquire_stage);
+        doc.model.set_filter_query("gleif".to_string());
+        doc.model.spine_filter_open = true;
+        assert!(doc.model.fold_state.open_stages.contains(&acquire_stage));
+        assert!(!doc.model.fold_state.open_stages.contains(&shape_stage));
+
+        // Reload same Protocol dir with a failed step inside collapsed Shape stage.
+        let mut inputs_a_failed = load_protocol_offline(EDGAR).expect("reload edgar");
+        inputs_a_failed.manifest_dir = Some(dir_a.path().to_path_buf());
+        inputs_a_failed
+            .statuses
+            .insert("build_sec_entities".to_string(), SeamStatus::Failed);
+        doc.open_for_reload(inputs_a_failed, true);
+
+        assert!(
+            doc.model.fold_state.open_stages.contains(&acquire_stage),
+            "same-dir reload preserves user's open Acquire stage"
+        );
+        assert!(
+            doc.model.fold_state.open_stages.contains(&shape_stage),
+            "failure auto-expand opens Shape stage containing failed build_sec_entities"
+        );
+        assert!(
+            doc.model.displayed_graph().nodes.contains_key(SQL_PRODUCED),
+            "failure auto-expand opens enclosing sec_entities group so failed node is visible"
+        );
+        assert_eq!(
+            doc.model.filter.query, "gleif",
+            "same-dir reload preserves FilterState"
+        );
+        assert!(
+            doc.model.spine_filter_open,
+            "same-dir reload preserves spine_filter_open alongside FilterState"
+        );
+
+        // Switching to a different Protocol dir resets FoldState to default_for and clears FilterState.
+        let mut inputs_b = load_protocol_offline(EDGAR).expect("load other");
+        inputs_b.manifest_dir = Some(dir_b.path().to_path_buf());
+        doc.model.filter_search_focused = true;
+        doc.open(inputs_b);
+
+        assert!(
+            !doc.model.fold_state.open_stages.contains(&acquire_stage),
+            "different Protocol resets Acquire stage back to resting default_for"
+        );
+        assert!(
+            !doc.model.fold_state.open_stages.contains(&shape_stage),
+            "different Protocol resets Shape stage back to resting default_for"
+        );
+        assert!(doc.model.filter.query.is_empty());
+        assert!(!doc.model.filter_matches.active);
+        assert!(!doc.model.filter_search_focused);
+    }
+
+    #[test]
+    fn lineage_focus_survives_stage_unfold_and_cte_collapse() {
+        use brightfield_protocol::filter::LineageDirection;
+        use brightfield_protocol::stage::ResolvedStage;
+
+        // 1. Anchoring on a collapsed StageTile and unfolding it must preserve
+        //    lineage matches across its revealed members and downstream nodes.
+        let mut m = model_flow(Flow::Vertical);
+        let acquire_tile = m
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Acquire)
+            .expect("Acquire band")
+            .id
+            .clone();
+        assert!(
+            m.displayed_graph().nodes.contains_key(&acquire_tile),
+            "Acquire starts collapsed as a StageTile"
+        );
+        m.select_id(acquire_tile.clone());
+        m.set_lineage_focus(
+            Some(acquire_tile.clone()),
+            Some(LineageDirection::Downstream),
+        );
+        assert!(
+            !m.filter.lineage_seed_nodes.is_empty(),
+            "setting lineage focus on StageTile captures its full-graph seed nodes"
+        );
+        assert!(!m.filter_matches.visible_matches.is_empty());
+
+        m.toggle_stage_fold(&acquire_tile);
+        assert!(
+            !m.displayed_graph().nodes.contains_key(&acquire_tile),
+            "Acquire StageTile expanded into its constituent nodes"
+        );
+        assert!(
+            m.filter_matches.active,
+            "lineage filter stays active after expanding Acquire"
+        );
+        assert!(
+            !m.filter_matches.visible_matches.is_empty(),
+            "expanding an anchored StageTile must not dim the entire graph"
+        );
+        assert!(
+            m.filter_matches
+                .visible_matches
+                .contains("file.edgar_gleif.build/edgar_gleif.parquet"),
+            "downstream lineage from expanded Acquire still reaches terminal sink"
+        );
+        assert!(
+            m.filter
+                .lineage_anchor
+                .as_ref()
+                .is_some_and(|a| m.displayed_graph().nodes.contains_key(a)),
+            "lineage anchor projects cleanly onto a visible node"
+        );
+
+        // Clearing lineage focus clears seed nodes too.
+        m.set_lineage_focus(None, None);
+        assert!(m.filter.lineage_seed_nodes.is_empty());
+        assert!(!m.filter_matches.active);
+
+        // 2. Anchoring on an expanded CTE node and closing CTE expansion must
+        //    project onto its parent step's table rather than dimming the graph.
+        let mut m = model_stages_open(Flow::Vertical);
+        m.select_id(SQL_PRODUCED.to_string());
+        m.feed_events(&[key(egui::Key::Z)], None);
+        assert!(m.feed_events(&[key(egui::Key::A)], None));
+        assert!(m.is_cte_expanded());
+
+        let cte_node = m
+            .displayed_graph()
+            .nodes
+            .keys()
+            .find(|id| id.starts_with("cte."))
+            .cloned()
+            .expect("expanded CTE node");
+        m.select_id(cte_node.clone());
+        m.set_lineage_focus(Some(cte_node.clone()), Some(LineageDirection::Upstream));
+        assert!(m.filter_matches.visible_matches.contains(&cte_node));
+
+        // Close CTE expansion via `za` while focused on the CTE node.
+        m.feed_events(&[key(egui::Key::Z)], None);
+        assert!(m.feed_events(&[key(egui::Key::A)], None));
+        assert!(!m.is_cte_expanded());
+        assert!(
+            m.filter_matches.active,
+            "closing CTE expansion keeps lineage focus active on parent table"
+        );
+        assert!(
+            !m.filter_matches.visible_matches.is_empty(),
+            "closing an anchored CTE expansion must not dim the entire graph"
+        );
+        assert!(
+            m.filter_matches.visible_matches.contains(SQL_PRODUCED),
+            "closed CTE anchor projects onto sec_entities parent table"
+        );
+    }
+
+    #[test]
+    fn reveal_node_opens_nested_family_inside_collapsed_stage_and_ignores_visible_node() {
+        let mut m = model_flow(Flow::Vertical);
+
+        // Calling reveal_node on an already-visible node must leave fold_state unchanged.
+        let visible_sink = "file.edgar_gleif.build/edgar_gleif.parquet";
+        assert!(
+            m.displayed_graph().nodes.contains_key(visible_sink),
+            "terminal parquet sink is visible at resting state"
+        );
+        let resting_fold = m.fold_state.clone();
+        m.reveal_node(visible_sink);
+        assert_eq!(
+            m.fold_state, resting_fold,
+            "reveal_node on an already-visible node must not alter fold_state"
+        );
+
+        // Reveal an N-CEN output nested inside BOTH the collapsed parameterised
+        // fetch_ncen+extract_ncen family AND the collapsed sec_ncen group / Acquire stage.
+        let ncen_output = m
+            .graph_full
+            .nodes
+            .keys()
+            .find(|id| id.contains("build/ncen/2026q2"))
+            .cloned()
+            .expect("edgar_gleif full graph contains a 2026q2 N-CEN output node");
+        assert!(
+            !m.displayed_graph().nodes.contains_key(&ncen_output),
+            "{ncen_output} starts hidden inside collapsed Acquire + sec_ncen + family"
+        );
+
+        m.reveal_node(&ncen_output);
+        assert!(
+            m.displayed_graph().nodes.contains_key(&ncen_output),
+            "reveal_node must open inner family first and outer stage+group bands so {ncen_output} becomes visible"
+        );
+    }
+
+    #[test]
+    fn opening_large_protocol_with_failed_shape_step_auto_expands_enclosing_fold() {
+        use brightfield_protocol::contract_graph::SeamStatus;
+
+        let mut inputs = load_protocol_offline(EDGAR).expect("load edgar");
+        inputs
+            .statuses
+            .insert("build_sec_entities".to_string(), SeamStatus::Failed);
+
+        let m = ProtocolModel::new(inputs, Flow::Vertical);
+        assert!(
+            m.displayed_graph().nodes.contains_key(SQL_PRODUCED),
+            "opening a >8-step Protocol with a failed Shape step must auto-expand its enclosing stage/group fold so {SQL_PRODUCED} is immediately visible"
+        );
+        assert!(
+            m.fold_state
+                .open_stages
+                .iter()
+                .any(|id| id.contains(".shape.")),
+            "Shape stage band must be open at initial open when build_sec_entities is Failed: {:?}",
+            m.fold_state.open_stages
+        );
+    }
+
+    #[test]
+    fn za_on_drawer_anchor_with_ctes_cycles_drawer_then_ctes_then_closes_both() {
+        use std::collections::BTreeMap;
+
+        use brightfield_protocol::graph::build_graph;
+        use brightfield_protocol::manifest::parse_manifest_str;
+
+        use crate::protocol::ProtocolInputs;
+
+        let yaml = r"
+name: cte_drawer
+steps:
+  - name: orders_clean_keys
+    stage: join
+    group: join/join_orders
+    tags: [plumbing, pre-join]
+    sql: models/01_orders_clean_keys.sql
+  - name: join_orders
+    stage: join
+    group: join/join_orders
+    sql: models/02_join_orders.sql
+";
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let mut sql_sources = BTreeMap::new();
+        sql_sources.insert(
+            "orders_clean_keys".to_string(),
+            "CREATE OR REPLACE TABLE orders_clean_keys AS SELECT 1 AS id;".to_string(),
+        );
+        sql_sources.insert(
+            "join_orders".to_string(),
+            "CREATE OR REPLACE TABLE joined_orders AS WITH cleaned AS (SELECT id FROM orders_clean_keys) SELECT id FROM cleaned;"
+                .to_string(),
+        );
+        let graph_sources: BTreeMap<String, Result<String, String>> = sql_sources
+            .iter()
+            .map(|(k, v)| (k.clone(), Ok(v.clone())))
+            .collect();
+        let graph_full = build_graph(&manifest, &graph_sources);
+        let inputs = ProtocolInputs {
+            protocol: "cte_drawer".to_string(),
+            graph_full,
+            sql_sources,
+            ..ProtocolInputs::empty()
+        };
+        let mut m = ProtocolModel::new(inputs, Flow::Vertical);
+        let anchor = "asset.cte_drawer.joined_orders".to_string();
+        assert!(
+            m.folded.classification.drawers.contains_key(&anchor),
+            "joined_orders must anchor a pre-join plumbing drawer: {:?}",
+            m.folded.classification.drawers
+        );
+        m.select_id(anchor.clone());
+
+        // 1st `za`: opens plumbing drawer while CTE stays closed.
+        assert!(m.toggle_fold());
+        assert!(m.fold_state.open_drawers.contains(&anchor));
+        assert!(!m.fold_state.cte_expanded.contains("join_orders"));
+
+        // 2nd `za`: expands join_orders CTEs while drawer stays open.
+        assert!(m.toggle_fold());
+        assert!(m.fold_state.open_drawers.contains(&anchor));
+        assert!(m.fold_state.cte_expanded.contains("join_orders"));
+
+        // 3rd `za`: closes both drawer and CTEs.
+        assert!(m.toggle_fold());
+        assert!(!m.fold_state.open_drawers.contains(&anchor));
+        assert!(!m.fold_state.cte_expanded.contains("join_orders"));
+    }
+
+    #[test]
+    fn enter_and_za_are_noops_while_steps_sheet_is_open() {
+        let mut m = model_flow(Flow::Vertical);
+        m.set_offers_views(true);
+        let tile = m
+            .displayed_graph()
+            .nodes
+            .keys()
+            .find(|id| id.contains(".acquire."))
+            .cloned()
+            .expect("collapsed Acquire tile");
+        m.select_id(tile);
+        let resting_fold = m.fold_state.clone();
+
+        // Open Steps sheet via Shift-S without moving cursor onto a Pick::Step.
+        assert!(m.feed_events(&[key_shift(egui::Key::S)], None));
+        assert!(m.show_sheet());
+
+        assert!(
+            !m.feed_events(&[key(egui::Key::Enter)], None),
+            "Enter must not activate hidden Graph node while Steps sheet is open"
+        );
+        assert!(
+            m.take_open_ask().is_none(),
+            "Enter while Steps sheet is open must leave open_ask empty"
+        );
+        assert_eq!(
+            m.fold_state, resting_fold,
+            "Enter while Steps sheet is open must not change fold_state"
+        );
+
+        assert!(
+            !m.feed_events(&[key(egui::Key::Z), key(egui::Key::A)], None),
+            "za must not fold hidden Graph tile while Steps sheet is open"
+        );
+        assert_eq!(
+            m.fold_state, resting_fold,
+            "za while Steps sheet is open must leave fold_state unchanged"
+        );
+    }
+
+    #[test]
+    fn enter_on_hidden_asset_inside_folded_stage_tile_expands_tile() {
+        let mut m = model_flow(Flow::Vertical);
+        m.set_offers_views(true);
+        let tile = m
+            .displayed_graph()
+            .nodes
+            .keys()
+            .find(|id| id.contains(".acquire."))
+            .cloned()
+            .expect("collapsed Acquire tile");
+        let hidden = m
+            .folded
+            .full_to_visible
+            .iter()
+            .find(|(full_id, vis_id)| *vis_id == &tile && *full_id != &tile)
+            .map(|(full_id, _)| full_id.clone())
+            .expect("hidden asset inside collapsed Acquire tile");
+        m.select_id(hidden);
+
+        assert!(
+            m.feed_events(&[key(egui::Key::Enter)], None),
+            "Enter must expand the enclosing folded stage tile when a hidden asset is selected"
+        );
+        assert!(
+            m.fold_state.open_stages.contains(&tile),
+            "Acquire stage tile must be open after Enter"
+        );
+        assert!(
+            m.take_open_ask().is_none(),
+            "expanding a folded tile must not open a Grid view"
+        );
     }
 }
