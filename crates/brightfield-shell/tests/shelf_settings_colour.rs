@@ -2188,15 +2188,13 @@ fn on_steps_over_the_pair_the_count_is_unread() {
 /// **A scale or domain the file writes that the shelf does not offer is read as
 /// the file's and left alone**: `symlog` and a `$param` read as written, set,
 /// and muted with the reason, so neither a step, `⌫` nor a click on the dot
-/// writes over them. Where the chart draws the file's word (`log`, `quantile`,
-/// a `$param`, the domain) the row does not warn; `symlog`, which it draws as
+/// writes over them. Where the chart draws the file's word (a `$param`,
+/// the domain) the row does not warn; `symlog`, which it draws as
 /// the linear ramp, warns.
 #[test]
 fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
     for (attrs, word, warns) in [
         ("colorScale: symlog", "symlog", true),
-        ("colorScale: log", "log", false),
-        ("colorScale: quantile", "quantile", false),
         ("colorScale: $scale", "$scale", false),
         ("params:\n  s: log\ncolorScale: $s", "$s", false),
         ("params:\n  s: symlog\ncolorScale: $s", "$s", true),
@@ -2252,4 +2250,161 @@ fn a_param_scale_holding_diverging_sets_the_pivot_row() {
     let pivot = named(&rows, PIVOT_ROW);
     assert!(pivot.reason.is_none(), "{:?}", pivot.reason);
     assert!(pivot.set, "a pivot of 7 against the profile's auto is set");
+}
+
+// ---------------------------------------------------------------------------
+// Quantile and log.
+// ---------------------------------------------------------------------------
+
+/// Colour's rows over a plot with `attrs` that drew `marks`.
+fn colour_rows_marked(attrs: &str, marks: &[MarkKind]) -> Vec<SettingRow> {
+    settings_over(attrs, &ramp_scales(), Some(marks))
+        .rows(ShelfChannel::Colour)
+        .to_vec()
+}
+
+/// **The scale row steps on from steps to quantile and log and back**, each
+/// read as its own word, set, and with no reason muting it.
+#[test]
+fn the_scale_row_steps_through_quantile_and_log() {
+    let steps = colour_row("colorScale: quantize\ncolorN: 5", SCALE_ROW, &ramp_scales());
+    let quantile = SettingValue::ColourScale(ColourScaleWrite::Quantile { count: 9 });
+    let log = SettingValue::ColourScale(ColourScaleWrite::Log);
+    assert_eq!(steps.stepped(1), Some(quantile.clone()));
+
+    let row = colour_row("colorScale: quantile", SCALE_ROW, &ramp_scales());
+    assert_eq!(
+        (row.value.as_str(), row.set, &row.reason),
+        ("quantile", true, &None)
+    );
+    assert_eq!(row.stepped(1), Some(log));
+    assert_eq!(
+        row.stepped(-1),
+        Some(SettingValue::ColourScale(ColourScaleWrite::Steps {
+            count: 5
+        }))
+    );
+
+    let row = colour_row("colorScale: log", SCALE_ROW, &ramp_scales());
+    assert_eq!(
+        (row.value.as_str(), row.set, &row.reason),
+        ("log", true, &None)
+    );
+    assert!(!row.takes_field(), "a log scale has no parameter to type");
+    assert!(
+        foot_sentence(&row).contains("Zero and below take its low end"),
+        "the foot says where a value with no logarithm goes"
+    );
+    assert_eq!(row.stepped(1), None, "log is the last");
+    assert_eq!(row.stepped(-1), Some(quantile));
+}
+
+/// **A quantile scale's count is nine until another is typed**, read on the
+/// scale row and on the steps row, which applies to it.
+#[test]
+fn a_quantile_scale_reads_nine_as_auto_and_takes_a_typed_count() {
+    for (attrs, count, set_by_hand) in [
+        ("colorScale: quantile", 9, false),
+        ("colorScale: quantile\ncolorN: 9", 9, false),
+        ("colorScale: quantile\ncolorN: 5", 5, true),
+    ] {
+        let scale = colour_row(attrs, SCALE_ROW, &ramp_scales());
+        assert_eq!(scale.colour.as_ref().and_then(|f| f.count), Some(count));
+        assert_eq!(scale.parameter_set(), set_by_hand, "{attrs}");
+        let steps = colour_row(attrs, STEPS_ROW, &ramp_scales());
+        assert_eq!(
+            (steps.value.clone(), steps.set, &steps.reason),
+            (count.to_string(), set_by_hand, &None),
+            "{attrs}"
+        );
+    }
+
+    let mut list = on_scale_row("colorScale: quantile\ncolorN: 9");
+    list.feed_events(&enter());
+    assert_eq!(list.field().map(|f| f.text.as_str()), Some("9"));
+    list.feed_events(&text("4"));
+    let reports = list.feed_events(&enter());
+    assert!(reports.contains(&set(STEPS_ROW, SettingValue::Count(4))));
+}
+
+/// **Quantile and log are offered only where the chart draws them**: a dot or a
+/// choropleth. On a cell or a hexbin, `l` stops at steps and a file that names
+/// one is read as the file's.
+#[test]
+fn quantile_and_log_are_offered_only_where_a_mark_draws_them() {
+    for (mark, offered) in [
+        (MarkKind::Dot, true),
+        (MarkKind::Geo, true),
+        (MarkKind::Hexbin, false),
+        (MarkKind::Cell, false),
+    ] {
+        let steps = named(
+            &colour_rows_marked("colorScale: quantize", &[mark]),
+            SCALE_ROW,
+        );
+        assert_eq!(steps.stepped(1).is_some(), offered, "{mark:?}");
+        for word in ["quantile", "log"] {
+            let rows = colour_rows_marked(&format!("colorScale: {word}"), &[mark]);
+            let scale = named(&rows, SCALE_ROW);
+            assert_eq!(scale.value, word);
+            assert_eq!(scale.reason.is_none(), offered, "{mark:?} {word}");
+        }
+    }
+}
+
+/// **The domain row follows the scale**: a quantile scale opens no field for
+/// typed ends and says when the file's are not used, a log one refuses an end at
+/// zero, and both still step to fixed.
+#[test]
+fn the_domain_row_takes_no_ends_a_quantile_or_log_scale_cannot_use() {
+    let flag = |row: &SettingRow| row.range.as_ref().and_then(|facts| facts.flag());
+
+    let quantile = colour_row("colorScale: quantile", DOMAIN_ROW, &ramp_scales());
+    assert!(!quantile.takes_field());
+    assert_eq!(
+        quantile.stepped(1),
+        Some(SettingValue::Word("fixed".into()))
+    );
+    let held = colour_row(
+        "colorScale: quantile\ncolorDomain: [0, 10]",
+        DOMAIN_ROW,
+        &ramp_scales(),
+    );
+    assert_eq!(
+        flag(&held).as_deref(),
+        Some("Quantiles are cut from the rows, so the range 0 to 10 is not used")
+    );
+
+    let log = colour_row("colorScale: log", DOMAIN_ROW, &ramp_scales());
+    assert!(log.takes_field());
+    let through_zero = "colorScale: log\ncolorDomain: [0, 10]";
+    let held = colour_row(through_zero, DOMAIN_ROW, &ramp_scales());
+    assert_eq!(
+        flag(&held).as_deref(),
+        Some("A log scale cannot include zero or cross it, so the range 0 to 10 is not used")
+    );
+    let above = "colorScale: log\ncolorDomain: [1, 10]";
+    assert_eq!(flag(&colour_row(above, DOMAIN_ROW, &ramp_scales())), None);
+
+    let mut list = on_named_row("colorScale: log", DOMAIN_ROW);
+    list.feed_events(&enter());
+    list.feed_events(&text("0"));
+    let reports = list.feed_events(&enter());
+    assert!(!reports.iter().any(|r| matches!(r, ListReport::Set(_))));
+    assert_eq!(
+        list.field().and_then(|f| f.refusal.clone()).as_deref(),
+        Some("A log scale cannot include zero or cross it, and 0 is not above zero.")
+    );
+}
+
+/// The scale row draws a quantile scale's count beside its word, muted at nine.
+#[test]
+fn the_scale_row_draws_a_quantile_scales_count() {
+    let muted = chrome::colour(semantic(false).text.muted);
+    let stage = Stage::new(Mode::Light);
+    let mut list = off_scale_row("colorScale: quantile\ncolorN: 9");
+    let frame = stage.draw(&mut list);
+    let row = drawn_row(&frame, SCALE_ROW);
+    assert_eq!(row_text(&frame, row), "quantile \u{b7} 9");
+    assert_eq!(ink_of_text(&frame, row, "\u{b7} 9"), muted);
 }

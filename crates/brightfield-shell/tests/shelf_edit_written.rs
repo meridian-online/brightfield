@@ -743,3 +743,100 @@ fn a_column_change_writes_a_pivot_only_on_a_diverging_plot() {
     let plot = plot_at_path(&opened.spec, &opened.hero.0).unwrap();
     assert!(!plot.attributes.contains_key("colorPivot"));
 }
+
+/// **Quantile and log write Mosaic's own words and take out what they leave**:
+/// from diverging, quantile names its count and the scheme and drops the pivot
+/// and the pair; log then drops the count; and linear drops the scale, with the
+/// scheme kept throughout.
+#[test]
+fn quantile_and_log_write_their_keys_and_take_out_the_others() {
+    let mut opened = open("scale_quantile_log");
+    let edits = put_colour(
+        &mut opened.spec,
+        &opened.hero,
+        "median_income",
+        &opened.table,
+    )
+    .expect("colour takes the column");
+    let coloured = write_all(&opened.text, &edits);
+    let hero = opened.hero.clone();
+    let mut spec = opened.spec.clone();
+    let diverging = ColourScaleWrite::Diverging {
+        pivot: Number::new(3.47),
+    };
+    let quantile = ColourScaleWrite::Quantile { count: 9 };
+    let from_diverging = [
+        (quantile, "colorScale: quantile", Some("colorN: 9")),
+        (ColourScaleWrite::Log, "colorScale: log", None),
+    ];
+    for (write, names, count) in &from_diverging {
+        let mut spec = spec.clone();
+        let text = scaled(&coloured, &mut spec, &hero, &diverging);
+        let text = scaled(&text, &mut spec, &hero, write);
+        assert!(text.contains(names), "{text}");
+        assert_eq!(text.contains("colorN"), count.is_some(), "{text}");
+        assert!(count.is_none_or(|line| text.contains(line)), "{text}");
+        assert!(text.contains("colorScheme: viridis"), "{text}");
+        assert!(!text.contains("colorPivot") && !text.contains("colorRange"));
+    }
+    let text = scaled(&coloured, &mut spec, &hero, &from_diverging[0].0);
+    let text = scaled(&text, &mut spec, &hero, &ColourScaleWrite::Log);
+    assert!(!text.contains("colorN"), "log takes the count out: {text}");
+    let text = scaled(&text, &mut spec, &hero, &ColourScaleWrite::Linear);
+    assert!(!text.contains("colorScale"), "{text}");
+    assert!(text.contains("colorScheme: viridis"), "{text}");
+}
+
+/// A column of names on colour takes out a quantile or log scale the shelf wrote.
+#[test]
+fn a_column_of_names_takes_out_a_quantile_or_log_scale() {
+    for write in [
+        ColourScaleWrite::Quantile { count: 9 },
+        ColourScaleWrite::Log,
+    ] {
+        let mut opened = open("names_quantile_log");
+        put_colour(
+            &mut opened.spec,
+            &opened.hero,
+            "median_income",
+            &opened.table,
+        )
+        .expect("colour takes the column");
+        put_colour_scale(&mut opened.spec, &opened.hero, &write).expect("the scale writes");
+        let mut table = opened.table.clone();
+        for column in &mut table {
+            if column.name == "population" {
+                column.type_name = "VARCHAR".to_string();
+            }
+        }
+        put_colour(&mut opened.spec, &opened.hero, "population", &table)
+            .expect("colour takes the names");
+        let plot = plot_at_path(&opened.spec, &opened.hero.0).expect("the hero");
+        for key in ["colorScale", "colorN"] {
+            assert!(!plot.attributes.contains_key(key), "{write:?}: {key}");
+        }
+    }
+}
+
+/// **A count typed under a `$param` scale is written beside the param**, which
+/// stays the scale's word.
+#[test]
+fn a_count_typed_under_a_param_scale_keeps_the_param() {
+    for (held, write) in [
+        ("quantile", ColourScaleWrite::Quantile { count: 4 }),
+        ("quantize", ColourScaleWrite::Steps { count: 4 }),
+    ] {
+        let source = format!(
+            "params:\n  s: {held}\ndata:\n  t:\n    - {{ a: 1 }}\nplot:\n  - mark: dot\n    data: {{ from: t }}\n    x: a\n    y: a\n    fill: a\ncolorScale: $s\ncolorScheme: blues\n"
+        );
+        let mut spec = parse_spec(&source, Format::Yaml).unwrap().spec;
+        let root = ComponentPath("root".to_string());
+        put_colour_scale(&mut spec, &root, &write).expect("the count writes");
+        let plot = plot_at_path(&spec, "root").expect("the root is its plot");
+        assert!(matches!(
+            plot.attributes.get("colorScale"),
+            Some(SpecValue::Param(_))
+        ));
+        assert_eq!(plot.attributes.get("colorN"), Some(&SpecValue::Integer(4)));
+    }
+}

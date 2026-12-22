@@ -75,7 +75,8 @@
 //!
 //! **Where brightfield's default differs from Mosaic's, the file names it.**
 //! Choosing diverging writes the pivot and choosing steps writes the count at
-//! once, because Mosaic's pivot is 0 and its steps are rounded thresholds; a
+//! once, because Mosaic's pivot is 0 and its steps are rounded thresholds; quantile
+//! writes its count too, nine unless one is typed, and log has none; a
 //! reset on pivot or steps writes the auto value back rather than taking the
 //! key out. A row tells a set value from the default by comparing values at
 //! the precision it displays. The auto pivot is zero where the column crosses
@@ -92,7 +93,11 @@
 //! a pin, DEV-0016) and takes two typed ends. Putting a different column on
 //! colour takes out a set domain, writes a diverging pivot again for the new
 //! column, and, for a column of names, takes out the scale the shelf wrote for
-//! a ramp. A scale or domain the shelf does not offer, such as `symlog` or a
+//! a ramp. A quantile scale is cut from the rows, so its domain row takes no
+//! typed ends, and a log scale's takes none at or below zero; ends the file
+//! holds that the scale cannot use are kept and the row says so. Quantile and
+//! log are offered where a dot or a choropleth is drawn, the marks that draw
+//! them. A scale or domain the shelf does not offer, such as `symlog` or a
 //! `$param`, reads on its row as the file's, set and muted, and the row writes
 //! nothing over it.
 //!
