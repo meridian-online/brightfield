@@ -8,16 +8,32 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-22
+
 ### Added
 
+- Clicking a step in the spine opens it on the canvas. A SQL step opens in an editor with a live preview of its rows, and `⌘S` keeps the edit; in a restricted Protocol it is read-only, with no preview. An operator step shows its values, and a check or measure step shows its result. `s` on the Protocol graph picks the step that makes the selected table and marks what it reads and writes.
+- `export-png` draws a Protocol's charts and dashboards, as well as its panels.
 - The mark's size and opacity are set on the chart shelf: `Tab` on the mark cell's list turns to its settings.
 - `export-png --theme light|dark` draws a chart, dashboard or panel in the dark theme as well as the light one, which stays the default.
+
+### Changed
+
+- A chart shelf's lists of columns, marks and settings open as a card on the cell you click, over the plot, rather than under the spine in the navigator rail.
+- The grid's compact header band names each column's type by its title on a row of its own.
+- When a ribbon tab's commands do not fit, the rest move into a `More` menu with their full labels, rather than shrinking to icons or keycaps.
+- Banners, refusals and other notices are reworded in plain language that says what to do next.
 
 ### Fixed
 
 - `export-data` finds a chart or dashboard in `charts/` and `dashboards/` as well as a panel in `panels/`, as `export-png` does. A dashboard writes every table its charts read. A name more than one folder holds now needs its folder in front.
 - A sorted bar over several rows a category orders its categories by their totals, and its `limit` counts categories. It counted rows, so a kept category could lose part of its total and one category could fill the whole limit.
 - Brightfield no longer links the private macOS window blur functions that App Review refuses in a Mac App Store build. Brightfield never used them.
+- Opening a tile from a Protocol's panel gallery, or changing an axis setting on the chart shelf, no longer freezes the window while the data loads.
+- A whole-number axis over a narrow range no longer prints the same label on two ticks.
+- Quitting while background work is still running no longer crashes, and macOS no longer stops the next launch to ask about reopening windows after an unexpected quit.
+- While a macOS folder picker sheet is open, the controls behind it no longer take clicks.
+- A point map moved to an area with no points keeps its frame over the country outlines.
 
 ## [0.1.10] - 2026-12-20
 
