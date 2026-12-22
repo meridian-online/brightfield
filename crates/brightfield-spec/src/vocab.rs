@@ -275,6 +275,27 @@ impl MarkKind {
         }
     }
 
+    /// The `(value, group)` positional channel pairs this mark draws a summary
+    /// over, or none for a kind that draws no summary on an axis.
+    ///
+    /// `y: {avg: wind}` with `x: weather` is one shape a weather, drawn at that
+    /// weather's average, as Mosaic groups a mark by its other plain channels.
+    /// A bar summarises along its length alone
+    /// ([`Self::band_aggregate_axes`]), and so do the marks that name an
+    /// orientation; a `dot` and a `line` take a summary on either axis.
+    ///
+    /// The parser's lift and `brightfield-sql`'s lowerers both read this list,
+    /// so a kind here is one whose rows are grouped before it is drawn.
+    #[must_use]
+    pub fn summary_axes(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::BarY | Self::LineY | Self::AreaY => &[("y", "x")],
+            Self::BarX | Self::LineX | Self::AreaX => &[("x", "y")],
+            Self::Dot | Self::Line => &[("y", "x"), ("x", "y")],
+            _ => &[],
+        }
+    }
+
     /// Whether a mark of this kind places its geometry through the plot's map
     /// projection when the plot names one.
     ///

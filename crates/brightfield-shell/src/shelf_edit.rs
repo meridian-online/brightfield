@@ -54,6 +54,8 @@
 //! the axis titles a projected plot does not draw may appear, which is the
 //! reload-from-disk gate's refusal and not this path's.
 
+mod summary;
+
 use std::fmt;
 
 use brightfield_engine::ColumnProfile;
@@ -72,6 +74,9 @@ use brightfield_spec::vocab::{ImplStatus, MarkKind};
 use crate::chart_kinds::{is_binnable_type, type_base, POINT_MAP_PROJECTION};
 use crate::dashboard::coordinate_pair;
 use crate::shelf::{auto_pivot, own_colour_range, ColourScaleWrite};
+pub use summary::{
+    axis_summary, put_summary, summary_word, AxisSummary, NO_SUMMARY, SUMMARY_STEPS,
+};
 
 /// The plot attribute a map is drawn through, as Mosaic spells it.
 const PROJECTION_KEY: &str = "projectionType";
@@ -95,6 +100,13 @@ pub enum ShelfRefusal {
     /// with no `for:`, so moving a colour legend cannot safely know whether a
     /// named chart shares or owns that legend when writing the file back.
     AmbiguousColourLegend,
+    /// The mark draws one figure a group, and the column put on its colour
+    /// would split each group.
+    ColourSplitsSummary {
+        /// Whether the figure is a count of rows, which has no column to go
+        /// back to and so no none to set.
+        counts_rows: bool,
+    },
 }
 
 impl fmt::Display for ShelfRefusal {
@@ -102,6 +114,12 @@ impl fmt::Display for ShelfRefusal {
         match self {
             ShelfRefusal::NoSuchColumn(name) => write!(f, "The table has no column named {name}."),
             ShelfRefusal::Edit(reason) => f.write_str(reason.clone().reason()),
+            ShelfRefusal::ColourSplitsSummary { counts_rows: true } => f.write_str(
+                "This chart counts the rows in each group, so it cannot be split by a colour column.",
+            ),
+            ShelfRefusal::ColourSplitsSummary { counts_rows: false } => f.write_str(
+                "This chart draws one figure for each group, so it cannot be split by a colour column. Set the summary on its x or y to none first.",
+            ),
             ShelfRefusal::AmbiguousColourLegend => f.write_str(
                 "This dashboard shows saved charts beside a colour legend that names no chart, so the chart shelf cannot move the legend. Say which chart the legend belongs to (`for:`) in the dashboard's file.",
             ),
@@ -124,7 +142,10 @@ impl std::error::Error for ShelfRefusal {}
 ///
 /// 1. a [`ChartEdit::SetChannel`] for each mark on the plot that binds the
 ///    channel to a value other than `column`, in the plot's mark order, or
-///    one for the first mark when no mark binds it;
+///    one for the first mark when no mark binds it. A mark that draws the
+///    channel as a summary keeps it over the new column, and a bar that comes
+///    to hold a column on each axis starts on the average, each written as a
+///    [`ChartEdit::SetMarkOption`];
 /// 2. a [`ChartEdit::RemovePlotAttribute`] of `projectionType` when the plot
 ///    held the coordinate pair before and does not after, or a
 ///    [`ChartEdit::SetPlotAttribute`] of it when the plot comes to hold the
@@ -301,20 +322,17 @@ pub fn put_column_over(
 
     let mut edits: Vec<ChartEdit> = moving
         .into_iter()
-        .filter(|&i| column_of(marks[i], channel) != Some(column))
-        .map(|mark_ordinal| ChartEdit::SetChannel {
-            plot: plot.clone(),
-            mark_ordinal,
-            channel: channel.to_string(),
-            column: column.to_string(),
-        })
+        .filter_map(|i| summary::column_edit(plot, i, marks[i], channel, column, table))
         .collect();
 
     // The edits go onto a copy first, so a refusal part-way leaves the spec
     // as it was.
+    let before: Vec<Mark> = marks.iter().map(|m| (*m).clone()).collect();
     let mut edited = spec.clone();
-    for e in &edits {
-        edit::apply_for_fresh_load(&mut edited, e).map_err(ShelfRefusal::Edit)?;
+    summary::apply_all(&mut edited, &edits)?;
+    if !edits.is_empty() {
+        let all: Vec<usize> = (0..before.len()).collect();
+        edits.extend(summary::settle(&mut edited, plot, &all, &before, table)?);
     }
     // A new column on the axis puts a range the file set for the old one back to
     // auto, which the same edit list carries so one `u` takes both back.
@@ -415,18 +433,21 @@ pub fn put_column_layer(
 
     let mut edits: Vec<ChartEdit> = moving
         .into_iter()
-        .filter(|&i| column_of(marks[i], channel) != Some(column))
-        .map(|mark_ordinal| ChartEdit::SetChannel {
-            plot: plot.clone(),
-            mark_ordinal,
-            channel: channel.to_string(),
-            column: column.to_string(),
-        })
+        .filter_map(|i| summary::column_edit(plot, i, marks[i], channel, column, table))
         .collect();
 
+    let before: Vec<Mark> = marks.iter().map(|m| (*m).clone()).collect();
     let mut edited = spec.clone();
-    for e in &edits {
-        edit::apply_for_fresh_load(&mut edited, e).map_err(ShelfRefusal::Edit)?;
+    summary::apply_all(&mut edited, &edits)?;
+    if !edits.is_empty() {
+        let layer_marks = &layer.mark_ordinals;
+        edits.extend(summary::settle(
+            &mut edited,
+            plot,
+            layer_marks,
+            &before,
+            table,
+        )?);
     }
     let changed = !edits.is_empty();
     if let Some((lon, lat)) = pair {
@@ -807,6 +828,12 @@ pub fn put_colour_layer(
         }
     };
 
+    if let Some(counts_rows) = painted
+        .iter()
+        .find_map(|&i| summary::colour_splits(marks[i], column))
+    {
+        return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
+    }
     let mut edits: Vec<ChartEdit> = painted
         .into_iter()
         .filter(|&i| column_of(marks[i], COLOUR_KEY) != Some(column))
@@ -1383,7 +1410,10 @@ pub fn offer_marks_for_layer(
 ///
 /// Each non-backdrop mark on the plot that carries the plot's primary mark
 /// kind (`primary_mark`) is retyped together, so a two-layer plot such as a
-/// ghost-and-highlighted scatter moves both layers in one edit batch. Asking
+/// ghost-and-highlighted scatter moves both layers in one edit batch. A mark
+/// that becomes a bar over a number in `table` starts on the average, a summary
+/// or a bar order the new kind cannot draw comes out, and a summary it can draw
+/// stays. Asking
 /// for the kind the plot already carries yields no edits and leaves `spec`
 /// equal.
 ///
@@ -1395,8 +1425,9 @@ pub fn put_mark(
     spec: &mut Spec,
     plot: &ComponentPath,
     new_kind: MarkKind,
+    table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
-    put_mark_layer(spec, plot, 0, new_kind)
+    put_mark_layer(spec, plot, 0, new_kind, table)
 }
 
 /// Change the mark kind of the marks in `layer_index` of [`shelf_layers`] to
@@ -1410,6 +1441,7 @@ pub fn put_mark_layer(
     plot: &ComponentPath,
     layer_index: usize,
     new_kind: MarkKind,
+    table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
@@ -1418,18 +1450,41 @@ pub fn put_mark_layer(
     if current == new_kind {
         return Ok(Vec::new());
     }
-    let edits: Vec<ChartEdit> = ordinals
-        .into_iter()
-        .map(|mark_ordinal| ChartEdit::ChangeMarkType {
+    let marks = marks_of(target);
+    let before: Vec<Mark> = marks.iter().map(|m| (*m).clone()).collect();
+    // What the new kind cannot draw comes out before the mark is retyped, so
+    // each edit in turn leaves a file that reads back as the chart drawn.
+    let mut edits: Vec<ChartEdit> = Vec::new();
+    for &mark_ordinal in &ordinals {
+        let mark = marks[mark_ordinal];
+        edits.extend(summary::undrawable(plot, mark_ordinal, mark, new_kind));
+        if let Some(ValueOrParamRef::Value(SpecValue::Sort { channel, .. })) =
+            mark.options.get("sort")
+        {
+            let band = new_kind.band_aggregate_axes().map(|(_, band)| band);
+            if band != Some(channel.as_str()) {
+                edits.push(ChartEdit::RemoveMarkOption {
+                    plot: plot.clone(),
+                    mark_ordinal,
+                    key: "sort".to_string(),
+                });
+            }
+        }
+        edits.push(ChartEdit::ChangeMarkType {
             plot: plot.clone(),
             mark_ordinal,
             new_kind,
-        })
-        .collect();
-    let mut edited = spec.clone();
-    for e in &edits {
-        edit::apply_for_fresh_load(&mut edited, e).map_err(ShelfRefusal::Edit)?;
+        });
     }
+    let mut edited = spec.clone();
+    summary::apply_all(&mut edited, &edits)?;
+    edits.extend(summary::settle(
+        &mut edited,
+        plot,
+        &ordinals,
+        &before,
+        table,
+    )?);
     *spec = edited;
     Ok(edits)
 }
@@ -1828,23 +1883,10 @@ fn mark_reason_for_layer(
     if y == ChannelState::Bin {
         return (kind != MarkKind::RectX).then(|| "cannot draw a binned y axis".to_string());
     }
-    if y == ChannelState::Aggregate {
-        if kind == MarkKind::BarY && x.is_bandable() {
-            if is_explicit_continuous_scale(plot, "xScale") {
-                return Some("x uses a continuous scale; barY needs a band x".to_string());
-            }
-            return None;
+    for (axis, held, across) in [("y", y, x), ("x", x, y)] {
+        if held == ChannelState::Aggregate {
+            return summarised_reason(kind, plot, primary, axis, across);
         }
-        return Some("cannot draw an aggregated y axis".to_string());
-    }
-    if x == ChannelState::Aggregate {
-        if kind == MarkKind::BarX && y.is_bandable() {
-            if is_explicit_continuous_scale(plot, "yScale") {
-                return Some("y uses a continuous scale; barX needs a band y".to_string());
-            }
-            return None;
-        }
-        return Some("cannot draw an aggregated x axis".to_string());
     }
 
     let has_data_from = matches!(primary.data, Some(MarkData::From { .. }));
@@ -2021,6 +2063,49 @@ fn mark_reason_for_layer(
             }
         }
         _ => Some(UNIMPLEMENTED_MARK_REASON.to_string()),
+    }
+}
+
+/// Why `kind` cannot draw `primary`'s summary on `axis`, with `across` the state
+/// of the other axis, or `None` when it can.
+fn summarised_reason(
+    kind: MarkKind,
+    plot: &PlotNode,
+    primary: &Mark,
+    axis: &str,
+    across: ChannelState,
+) -> Option<String> {
+    let retyped = Mark {
+        kind,
+        ..primary.clone()
+    };
+    if !brightfield_spec::analysis::mark_could_summarise(&retyped, axis) {
+        let names_a_column = summary::column_drawn(primary, axis).is_some();
+        return Some(if names_a_column {
+            format!("cannot draw a summary on {axis}; set it to none first")
+        } else {
+            format!("cannot draw a count on {axis}")
+        });
+    }
+    let (across_key, across_scale) = if axis == "y" {
+        ("x", "xScale")
+    } else {
+        ("y", "yScale")
+    };
+    let wire = kind.wire_name();
+    match kind {
+        MarkKind::BarX | MarkKind::BarY => {
+            if is_explicit_continuous_scale(plot, across_scale) {
+                return Some(format!(
+                    "{across_key} uses a continuous scale; {wire} needs a band {across_key}"
+                ));
+            }
+            (!across.is_bandable())
+                .then(|| format!("needs a categorical, date or numeric {across_key} column"))
+        }
+        MarkKind::AreaX | MarkKind::AreaY => (!across.is_f64())
+            .then(|| format!("needs a numeric, date or timestamp {across_key} column")),
+        _ => (!across.is_positionable()).then(|| format!("needs an {across_key} column")),
     }
 }
 
@@ -2298,7 +2383,7 @@ mod layer_tests {
         )
         .expect("set y on layer 1");
         put_colour_layer(&mut spec, &plot, 1, "tier", &targets).expect("set fill on layer 1");
-        put_mark_layer(&mut spec, &plot, 1, MarkKind::LineY).expect("retype layer 1");
+        put_mark_layer(&mut spec, &plot, 1, MarkKind::LineY, &targets).expect("retype layer 1");
 
         let p = plot_at_path(&spec, "root").expect("plot");
         let marks = marks_of(p);
@@ -2483,7 +2568,7 @@ mod layer_tests {
         .spec;
         let plot = ComponentPath("root".to_string());
 
-        put_mark_layer(&mut spec, &plot, 0, MarkKind::BarY).expect("retype layer 0 to barY");
+        put_mark_layer(&mut spec, &plot, 0, MarkKind::BarY, &[]).expect("retype layer 0 to barY");
         let p = plot_at_path(&spec, "root").expect("plot");
         let marks = marks_of(p);
         assert_eq!(marks[0].kind, MarkKind::BarY);

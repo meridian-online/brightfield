@@ -8,6 +8,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
+### Added
+
+- A number on a chart's x or y can be drawn as its average, total, count, smallest or largest for each group, chosen on its own cell of the chart shelf, which names the one in use (`wind, average`). Bars start on the average; dots, lines and areas draw every row until you choose a summary. `y: { count: column }` in a chart file now counts the rows that hold a value.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added

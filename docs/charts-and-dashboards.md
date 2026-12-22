@@ -107,7 +107,7 @@ A shelf cell's list (columns, marks or settings) is drawn in one place: a card 3
 
 Clicking the shelf's mark cell, pressing `m` while the shelf holds the keys, or stepping left from `x` with `h` opens the list of Mosaic marks as a card hung from the mark cell, as every shelf cell's list opens.
 
-- **Every Mosaic mark is listed.** Marks the shelf's current columns, types and projection can draw lead the list, with the plot's current mark tagged `now`. Marks that cannot draw on the plot as it stands (because of a map projection, binned or aggregated axes, missing channels, incompatible column types, an explicit continuous scale on a band axis, or because Brightfield does not draw that Mosaic mark yet) follow below a subtle divider in muted ink with a plain reason.
+- **Every Mosaic mark is listed.** Marks the shelf's current columns, types and projection can draw lead the list, with the plot's current mark tagged `now`. Marks that cannot draw on the plot as it stands (because of a map projection, a binned axis, a summary the mark cannot draw, missing channels, incompatible column types, an explicit continuous scale on a band axis, or because Brightfield does not draw that Mosaic mark yet) follow below a subtle divider in muted ink with a plain reason.
 - **Preview, keep, undo and save.** Moving the cursor onto an available mark previews it through `ChartDoc::preview_shelf_mark` without marking the window unsaved; moving onto a greyed-out mark drops any standing preview and prints its reason in the foot, and `Enter` or a click on a greyed-out mark does nothing. Keeping an available mark applies `ChartEdit::ChangeMarkType` across every non-backdrop layer carrying the plot's primary mark kind (`shelf_edit::put_mark`), records the change for `u` undo, and rewrites the `mark:` line in place on Save (`brightfield_protocol::chart_text::write_chart_edit`) while preserving surrounding comments.
 
 ## The mark's size and opacity
@@ -120,6 +120,19 @@ Clicking the shelf's mark cell, pressing `m` while the shelf holds the keys, or 
 - **The value goes on the marks the cell stands for** (`mark_cell_marks`, which a change of mark also reads): the open layer's marks of the kind the cell names. A ghost behind highlighted marks takes the same value, since a larger or solid ghost under faint marks would hide what the setting is for. Another layer keeps its own.
 - **A value equal to auto is the option taken out**, as on the axis rows. A size or opacity the file binds to a column, an expression or a `$param` reads as the file's own, and the row writes nothing over it, also where it is on another of the cell's marks than the one the row reads.
 - The edits are `ChartEdit::SetMarkOption` and `ChartEdit::RemoveMarkOption`, which Save writes as one line in the mark's own mapping with the file's comments kept.
+
+## A number drawn as a summary
+
+An axis of a chart can draw one figure a group in place of its column's own values: `y: { avg: wind }` beside `x: weather` is one bar a kind of weather, at its average wind. The cell says which after the column, `wind, average`, and a column name too long for the cell is cut before the summary is. A count of rows (`{ count: }`) reads `rows, count`.
+
+- **The summary row is the first of the axis's settings** and steps through none, average, total, count, smallest and largest with `h` and `l` or a click on its value. `Tab`, or a click on *settings* at the top of the list, turns to it. The file holds Mosaic's own words, `avg`, `sum`, `count`, `min` and `max`, and none writes the bare column back.
+- **A bar starts on the average.** A bar over raw rows draws every row of a group in one place, so the edit that first gives a bar a group and a number, by a column or by a change of mark, writes `avg` in the same undo step. `⌫` on the row goes back to it. A bar set to none keeps its rows when another column is put on it, and a file's own bar over plain columns is left as it is until one of those edits.
+- **Every other mark starts on its rows.** A dot, a line and an area draw a summary once one is chosen (`MarkKind::summary_axes`).
+- **The summary stays** when the axis takes another column of numbers and when the mark changes to one that can draw it. It gives way to a column that holds no numbers, to the column its groups are of, and to a new column over a count of rows.
+- **The row is there only where it can be used** (`shelf_edit::axis_summary`): not on a map, an axis of names or dates, an axis with nothing across from it, or a mark split by a colour column or a size column. For the same reason a colour column that would split a summarised mark is refused until the summary is set to none, and the mark list says so on a mark that cannot draw the summary.
+- **A range set for the old figures goes back to auto** when the summary changes, and a count takes out the format and the title a generated chart wrote for the column, as a count of prices is not in pounds.
+- `{ count: wind }` counts the rows that hold a wind, as in Mosaic, so stepping past count keeps the column.
+- **A summary on a dot, line or area is not dimmed by `select: highlight`**, since its rows are groups; the chart says so, as for a bar's average.
 
 ## Layering marks from a second table
 

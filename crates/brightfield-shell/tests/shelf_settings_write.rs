@@ -716,7 +716,18 @@ impl Window {
     /// the query for a row found by name.
     fn cursor_to_row(&mut self, name: &str) {
         if name == SCALE_ROW {
-            self.type_letter(egui::Key::J, "j");
+            // Under the title, which is under the summary where the axis has one.
+            for _ in 0..2 {
+                if self
+                    .app
+                    .protocol_model()
+                    .column_list()
+                    .and_then(|l| l.setting_cursor().map(|r| r.name))
+                    != Some(SCALE_ROW)
+                {
+                    self.type_letter(egui::Key::J, "j");
+                }
+            }
         } else {
             self.type_letter(egui::Key::Slash, "/");
             for ch in name.chars() {

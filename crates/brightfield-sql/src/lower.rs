@@ -1625,45 +1625,83 @@ impl MarkLower for BarLowerer {
                 sort,
             ));
         };
-        let Some(band) = opt_string(&mark.options, band_key).map(str::to_string) else {
-            return SimpleLowerer.lower(mark, ctx);
-        };
-        let (source, filter) = match &mark.data {
-            Some(MarkData::From { source, extras, .. }) => {
-                (source.clone(), data_filter_sql(extras))
-            }
-            _ => {
-                return Err(EmitError::UnsupportedMark {
-                    kind: "bar (an aggregating bar requires data: { from: ... })".to_string(),
-                })
-            }
-        };
-
-        // The data filter scopes the aggregated rows, and the band's null
-        // check keeps a NULL category from becoming a nameless bar. There are
-        // no pixel extents to scope, so the row WHERE is the only place either
-        // applies — the same shape `CellLowerer` emits.
-        let band_key = quoted_name(&band);
-        let row_filter = filter.map(|f| format!(" AND ({f})")).unwrap_or_default();
-        let filtered = QueryPlan::Filter {
-            input: Box::new(QueryPlan::Source { table: source }),
-            predicate: Predicate::Expr(format!("{band_key} IS NOT NULL{row_filter}")),
-        };
-        let aggregate = hex_aggregate_expr(&agg);
-        let value_alias = aggregate_output_column(&aggregate);
-        let aggregated = QueryPlan::Aggregation {
-            input: Box::new(filtered),
-            group_by: vec![band_key.clone()],
-            aggregates: vec![aggregate],
-        };
-        Ok(match sort {
-            Some(sort) => apply_mark_sort(aggregated, &value_alias, Some(&band_key), sort),
-            None => QueryPlan::Order {
-                input: Box::new(aggregated),
-                keys: vec![(band_key, SortDir::Asc)],
-            },
-        })
+        match grouped_plan(mark, &agg, band_key, sort)? {
+            Some(plan) => Ok(plan),
+            None => SimpleLowerer.lower(mark, ctx),
+        }
     }
+}
+
+/// Lowerer for the marks that draw a row each and can draw a summary instead:
+/// `dot`, `line`, `lineX`, `lineY`, `areaX` and `areaY`.
+///
+/// `y: {avg: wind}` with `x: weather` is grouped as [`BarLowerer`] groups it.
+/// With no aggregate on an axis [`MarkKind::summary_axes`] names, the rows pass
+/// through [`SimpleLowerer`] unchanged.
+pub struct SummaryLowerer;
+
+impl MarkLower for SummaryLowerer {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        for &(value_key, group_key) in mark.kind.summary_axes() {
+            let Some(agg) = opt_aggregate(&mark.options, value_key) else {
+                continue;
+            };
+            if let Some(plan) = grouped_plan(mark, &agg, group_key, None)? {
+                return Ok(plan);
+            }
+        }
+        SimpleLowerer.lower(mark, ctx)
+    }
+}
+
+/// The rows of `mark` grouped by the column on `group_key` with `agg` worked
+/// out for each group, in the order `sort` asks for or else the group's own.
+/// `None` where `group_key` holds no plain column to group by.
+fn grouped_plan(
+    mark: &Mark,
+    agg: &(AggregateFunc, Option<String>),
+    group_key: &str,
+    sort: Option<(bool, Option<u64>)>,
+) -> Result<Option<QueryPlan>, EmitError> {
+    let Some(band) = opt_string(&mark.options, group_key) else {
+        return Ok(None);
+    };
+    let (source, filter) = match &mark.data {
+        Some(MarkData::From { source, extras, .. }) => (source.clone(), data_filter_sql(extras)),
+        _ => {
+            return Err(EmitError::UnsupportedMark {
+                kind: format!(
+                    "{} (a summary requires data: {{ from: ... }})",
+                    mark.kind.wire_name()
+                ),
+            })
+        }
+    };
+
+    // The data filter scopes the aggregated rows, and the null check keeps a
+    // NULL category from becoming a nameless group. There are no pixel extents
+    // to scope, so the row WHERE is the only place either applies — the same
+    // shape `CellLowerer` emits.
+    let band_key = quoted_name(band);
+    let row_filter = filter.map(|f| format!(" AND ({f})")).unwrap_or_default();
+    let filtered = QueryPlan::Filter {
+        input: Box::new(QueryPlan::Source { table: source }),
+        predicate: Predicate::Expr(format!("{band_key} IS NOT NULL{row_filter}")),
+    };
+    let aggregate = hex_aggregate_expr(agg);
+    let value_alias = aggregate_output_column(&aggregate);
+    let aggregated = QueryPlan::Aggregation {
+        input: Box::new(filtered),
+        group_by: vec![band_key.clone()],
+        aggregates: vec![aggregate],
+    };
+    Ok(Some(match sort {
+        Some(sort) => apply_mark_sort(aggregated, &value_alias, Some(&band_key), sort),
+        None => QueryPlan::Order {
+            input: Box::new(aggregated),
+            keys: vec![(band_key, SortDir::Asc)],
+        },
+    }))
 }
 
 /// The `(descending, limit)` a parser-lifted [`SpecValue::Sort`] carries, or
@@ -1809,22 +1847,24 @@ impl MarkLower for HexgridLowerer {
 }
 
 /// The aggregate expression for a hexbin/cell fill aggregate, as a typed
-/// call. `count` folds to the reserved `__bf_count`; a column aggregate
+/// call. `count`, of rows or of a column's values, folds to the reserved
+/// `__bf_count`; a column aggregate
 /// aliases to its source column so the fill channel reads it. A
 /// column-taking aggregate with NO column degrades to count so the query is
 /// still valid (the parser should have caught this).
 fn hex_aggregate_expr(agg: &(AggregateFunc, Option<String>)) -> AggregateExpr {
-    let count = || {
+    let count = |of: Option<&String>| {
         AggregateExpr::Call(AggregateCall {
             func: AggregateFunction::Count,
-            args: vec!["*".to_string()],
+            args: vec![of.map_or_else(|| "*".to_string(), |col| quoted_name(col))],
             filter: None,
             cast: Some("DOUBLE".to_string()),
             alias: Some(HEX_COUNT_COL.to_string()),
         })
     };
     match agg {
-        (AggregateFunc::Count, _) | (_, None) => count(),
+        (AggregateFunc::Count, of) => count(of.as_ref()),
+        (_, None) => count(None),
         (func, Some(col)) => {
             let func = match func {
                 AggregateFunc::Sum => AggregateFunction::Sum,
@@ -1852,12 +1892,12 @@ fn hex_aggregate_expr(agg: &(AggregateFunc, Option<String>)) -> AggregateExpr {
 /// Marks not listed here fall back to DefaultLowerer (unsupported).
 pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
     vec![
-        (MarkKind::Dot, Box::new(SimpleLowerer)),
-        (MarkKind::Line, Box::new(SimpleLowerer)),
-        (MarkKind::LineY, Box::new(SimpleLowerer)),
-        (MarkKind::LineX, Box::new(SimpleLowerer)),
-        (MarkKind::AreaY, Box::new(SimpleLowerer)),
-        (MarkKind::AreaX, Box::new(SimpleLowerer)),
+        (MarkKind::Dot, Box::new(SummaryLowerer)),
+        (MarkKind::Line, Box::new(SummaryLowerer)),
+        (MarkKind::LineY, Box::new(SummaryLowerer)),
+        (MarkKind::LineX, Box::new(SummaryLowerer)),
+        (MarkKind::AreaY, Box::new(SummaryLowerer)),
+        (MarkKind::AreaX, Box::new(SummaryLowerer)),
         (MarkKind::RuleX, Box::new(SimpleLowerer)),
         (MarkKind::RuleY, Box::new(SimpleLowerer)),
         (MarkKind::Text, Box::new(SimpleLowerer)),

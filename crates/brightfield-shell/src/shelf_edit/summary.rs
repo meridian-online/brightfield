@@ -1,0 +1,331 @@
+//! A number on the shelf's x or y drawn as a summary: one figure a group.
+//!
+//! `y: { avg: wind }` with `x: weather` draws one shape a weather, at that
+//! weather's average wind. The words and the choices are here; which marks can
+//! draw one is the spec crate's
+//! ([`mark_could_summarise`](brightfield_spec::analysis::mark_could_summarise)),
+//! so the shelf writes no summary the saved file would not read back as one.
+//!
+//! **A bar starts on the average.** A bar over raw rows says nothing about a
+//! group, so the edit that first gives a bar a column on each axis writes `avg`
+//! beside it ([`settle`]). A bar whose summary was taken out keeps its rows
+//! when another column is put on it. Any other mark draws its rows until a
+//! summary is chosen, and keeps the one it has when its kind changes.
+
+use brightfield_engine::ColumnProfile;
+use brightfield_spec::analysis::{mark_could_summarise, ComponentPath};
+use brightfield_spec::ast::{AggregateFunc, Mark, PlotNode, Spec, SpecValue, ValueOrParamRef};
+use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
+use brightfield_spec::layout::PlotAxis;
+use brightfield_spec::vocab::MarkKind;
+
+use super::{
+    channel_key, classify_column, column_of, mark_cell_marks, marks_of, put_range_to_auto,
+    reads_selection, take_out_rule_written, ColClass, RuleWritten, ShelfRefusal, PROJECTION_KEY,
+};
+
+/// What the summary row reads while the axis draws its column's own values.
+pub const NO_SUMMARY: &str = "none";
+
+/// The summaries the row steps through, in order, each with the function the
+/// file writes.
+pub const SUMMARY_STEPS: [(&str, Option<AggregateFunc>); 6] = [
+    (NO_SUMMARY, None),
+    ("average", Some(AggregateFunc::Avg)),
+    ("total", Some(AggregateFunc::Sum)),
+    ("count", Some(AggregateFunc::Count)),
+    ("smallest", Some(AggregateFunc::Min)),
+    ("largest", Some(AggregateFunc::Max)),
+];
+
+/// The word the shelf says for `func`: `average` for `avg`.
+#[must_use]
+pub fn summary_word(func: AggregateFunc) -> &'static str {
+    SUMMARY_STEPS
+        .iter()
+        .find(|(_, f)| *f == Some(func))
+        .map_or(NO_SUMMARY, |(word, _)| word)
+}
+
+/// What one axis of a mark that can draw a summary holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AxisSummary {
+    /// The summary drawn, or `None` for the column's own values.
+    pub func: Option<AggregateFunc>,
+    /// The column summarised. `None` for a count of rows, which names none.
+    pub column: Option<String>,
+    /// Whether the mark is a bar, which starts on the average.
+    pub bar: bool,
+}
+
+impl AxisSummary {
+    /// What the axis draws until a summary is chosen, which the row's auto puts
+    /// back: the average on a bar, and the column's own values on another mark.
+    #[must_use]
+    pub fn starts_on(&self) -> Option<AggregateFunc> {
+        self.bar.then_some(AggregateFunc::Avg)
+    }
+}
+
+/// The aggregate `mark` holds on `channel`.
+fn aggregate_of<'a>(mark: &'a Mark, channel: &str) -> Option<(AggregateFunc, Option<&'a str>)> {
+    match mark.options.get(channel) {
+        Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, column })) => {
+            Some((*func, column.as_deref()))
+        }
+        _ => None,
+    }
+}
+
+/// The column `mark` draws on `channel`, plainly or through a summary.
+pub(super) fn column_drawn<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str> {
+    column_of(mark, channel).or_else(|| aggregate_of(mark, channel).and_then(|(_, column)| column))
+}
+
+/// What the summary row of `axis` reads on `layer_index` of `plot`, or `None`
+/// where the layer's mark can draw no summary there: a mark or a map that takes
+/// none, an axis with nothing beside it to group by, a mark split by a colour
+/// column, or an axis that holds the column the groups are of.
+#[must_use]
+pub fn axis_summary(plot: &PlotNode, layer_index: usize, axis: PlotAxis) -> Option<AxisSummary> {
+    if plot.attributes.contains_key(PROJECTION_KEY) {
+        return None;
+    }
+    let (kind, ordinals) = mark_cell_marks(plot, layer_index)?;
+    let marks = marks_of(plot);
+    let mark = ordinals
+        .iter()
+        .map(|&i| marks[i])
+        .find(|m| reads_selection(m))
+        .or_else(|| ordinals.first().map(|&i| marks[i]))?;
+    let channel = channel_key(axis);
+    if !mark_could_summarise(mark, channel) {
+        return None;
+    }
+    let bar = kind.band_aggregate_axes().is_some();
+    if let Some((func, column)) = aggregate_of(mark, channel) {
+        return Some(AxisSummary {
+            func: Some(func),
+            column: column.map(str::to_string),
+            bar,
+        });
+    }
+    let column = column_of(mark, channel)?;
+    (column_of(mark, other(channel)) != Some(column)).then(|| AxisSummary {
+        func: None,
+        column: Some(column.to_string()),
+        bar,
+    })
+}
+
+/// The positional channel across from `channel`.
+fn other(channel: &str) -> &'static str {
+    if channel == "x" {
+        "y"
+    } else {
+        "x"
+    }
+}
+
+/// **Draw the column on `axis` as `func`**, or as its own values for `None`, on
+/// each mark the layer's mark cell stands for, editing `spec` in place, and
+/// return the [`ChartEdit`]s applied.
+///
+/// A range the file set for the old figures goes back to auto in the same list,
+/// and so do the tick format and title a generated tile wrote for the column
+/// when the axis comes to count: a count of prices is not in pounds.
+///
+/// Where the row does not apply ([`axis_summary`]), and where a count of rows
+/// names no column to summarise, there are no edits.
+///
+/// # Errors
+///
+/// [`ShelfRefusal::Edit`] when `plot` names no plot or the layer has no mark.
+/// Either way `spec` is left as it was.
+pub fn put_summary(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    layer_index: usize,
+    axis: PlotAxis,
+    func: Option<AggregateFunc>,
+    old: &RuleWritten,
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let target =
+        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let (_, ordinals) =
+        mark_cell_marks(target, layer_index).ok_or(ShelfRefusal::Edit(RefuseReason::NoSuchMark))?;
+    if axis_summary(target, layer_index, axis).is_none() {
+        return Ok(Vec::new());
+    }
+    let channel = channel_key(axis);
+    let marks = marks_of(target);
+    let mut edits: Vec<ChartEdit> = ordinals
+        .into_iter()
+        .filter(|&i| mark_could_summarise(marks[i], channel))
+        .filter_map(|i| {
+            let column = column_drawn(marks[i], channel)?;
+            (aggregate_of(marks[i], channel).map(|(f, _)| f) != func)
+                .then(|| write(plot, i, channel, func, column))
+        })
+        .collect();
+    if edits.is_empty() {
+        return Ok(edits);
+    }
+    let mut edited = spec.clone();
+    apply_all(&mut edited, &edits)?;
+    edits.extend(put_range_to_auto(&mut edited, plot, axis)?);
+    if func == Some(AggregateFunc::Count) {
+        edits.extend(take_out_rule_written(&mut edited, plot, axis, old)?);
+    }
+    *spec = edited;
+    Ok(edits)
+}
+
+/// The edit that puts `column` on `channel` of the plot's mark `mark_ordinal`,
+/// as `func` or plainly.
+fn write(
+    plot: &ComponentPath,
+    mark_ordinal: usize,
+    channel: &str,
+    func: Option<AggregateFunc>,
+    column: &str,
+) -> ChartEdit {
+    match func {
+        Some(func) => ChartEdit::SetMarkOption {
+            plot: plot.clone(),
+            mark_ordinal,
+            key: channel.to_string(),
+            value: SpecValue::Aggregate {
+                func,
+                column: Some(column.to_string()),
+            },
+        },
+        None => ChartEdit::SetChannel {
+            plot: plot.clone(),
+            mark_ordinal,
+            channel: channel.to_string(),
+            column: column.to_string(),
+        },
+    }
+}
+
+pub(super) fn apply_all(spec: &mut Spec, edits: &[ChartEdit]) -> Result<(), ShelfRefusal> {
+    for e in edits {
+        edit::apply_for_fresh_load(spec, e).map_err(ShelfRefusal::Edit)?;
+    }
+    Ok(())
+}
+
+/// The edit that puts `column` on `channel` of `mark`, the plot's mark
+/// `mark_ordinal`, or `None` where it is there already.
+///
+/// A summary stays on the axis when its column changes, so `wind, total`
+/// becomes `rain, total`. It goes where the new column holds no numbers for it,
+/// and a count of rows, which named no column, gives way to the column.
+pub(super) fn column_edit(
+    plot: &ComponentPath,
+    mark_ordinal: usize,
+    mark: &Mark,
+    channel: &str,
+    column: &str,
+    table: &[ColumnProfile],
+) -> Option<ChartEdit> {
+    if column_drawn(mark, channel) == Some(column) {
+        return None;
+    }
+    let func = aggregate_of(mark, channel)
+        .filter(|(_, held)| held.is_some())
+        .map(|(func, _)| func)
+        .filter(|func| {
+            *func == AggregateFunc::Count || classify_column(column, table) == ColClass::Numeric
+        });
+    Some(write(plot, mark_ordinal, channel, func, column))
+}
+
+/// Whether `mark` is a bar already drawing a plain column on each axis: its
+/// summary was taken out, or its file wrote none.
+fn bar_of_rows(mark: &Mark) -> bool {
+    mark.kind.band_aggregate_axes().is_some()
+        && column_of(mark, "x").is_some()
+        && column_of(mark, "y").is_some()
+}
+
+/// The edits that follow a column or a mark put on the plot, made to `spec`
+/// after it: a bar that has just gained a column on each axis starts on the
+/// average, and a summary its mark can no longer draw goes back to its column.
+///
+/// `before` holds the plot's marks as they were, by the same ordinals.
+pub(super) fn settle(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    ordinals: &[usize],
+    before: &[Mark],
+    table: &[ColumnProfile],
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let target =
+        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let marks = marks_of(target);
+    let projected = target.attributes.contains_key(PROJECTION_KEY);
+    let mut edits = Vec::new();
+    for &i in ordinals {
+        let Some(mark) = marks.get(i) else { continue };
+        edits.extend(undrawable(plot, i, mark, mark.kind));
+        let Some((value, group)) = mark.kind.band_aggregate_axes() else {
+            continue;
+        };
+        let starts = !projected
+            && !before.get(i).is_some_and(bar_of_rows)
+            && mark_could_summarise(mark, value)
+            && column_of(mark, value) != column_of(mark, group);
+        if let Some(column) = column_of(mark, value)
+            .filter(|c| starts && classify_column(c, table) == ColClass::Numeric)
+        {
+            edits.push(write(plot, i, value, Some(AggregateFunc::Avg), column));
+        }
+    }
+    apply_all(spec, &edits)?;
+    Ok(edits)
+}
+
+/// The edits that take out of `mark` each summary a mark of `kind` could not
+/// draw in its place, leaving the column. A summary of the column its groups
+/// are of goes too, since each group is one value.
+pub(super) fn undrawable(
+    plot: &ComponentPath,
+    mark_ordinal: usize,
+    mark: &Mark,
+    kind: MarkKind,
+) -> Vec<ChartEdit> {
+    let retyped = Mark {
+        kind,
+        ..mark.clone()
+    };
+    ["x", "y"]
+        .into_iter()
+        .filter_map(|channel| {
+            let (_, column) = aggregate_of(mark, channel)?;
+            let column = column?;
+            (!mark_could_summarise(&retyped, channel)
+                || column_of(mark, other(channel)) == Some(column))
+            .then(|| write(plot, mark_ordinal, channel, None, column))
+        })
+        .collect()
+}
+
+/// Whether `column` on the colour of `mark` would split the groups of a summary
+/// it draws, which the chart cannot draw: `None` when it would not, and else
+/// whether the summary is a count of rows.
+pub(super) fn colour_splits(mark: &Mark, column: &str) -> Option<bool> {
+    ["x", "y"].into_iter().find_map(|channel| {
+        let (_, of) = aggregate_of(mark, channel)?;
+        if !mark_could_summarise(mark, channel) {
+            return None;
+        }
+        let mut coloured = mark.clone();
+        coloured.options.insert(
+            super::COLOUR_KEY.to_string(),
+            ValueOrParamRef::Value(SpecValue::String(column.to_string())),
+        );
+        (!mark_could_summarise(&coloured, channel)).then_some(of.is_none())
+    })
+}

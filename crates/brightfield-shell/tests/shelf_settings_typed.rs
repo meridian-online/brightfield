@@ -460,6 +460,15 @@ impl Window {
             Some(ListTab::Settings),
             "Tab did not turn x's list to its settings"
         );
+        // Income is a number across from another, so its summary comes first.
+        win.type_letter(egui::Key::J, "j");
+        assert_eq!(
+            win.app
+                .protocol_model()
+                .column_list()
+                .and_then(|l| l.setting_cursor().map(|r| r.name)),
+            Some(TITLE_ROW)
+        );
         win
     }
 

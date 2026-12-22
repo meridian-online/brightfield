@@ -465,6 +465,30 @@ impl ColumnList {
     /// while the rows have the keys and not while the query has them:
     /// `the_foot_prints_slash_while_the_rows_have_the_keys_and_not_while_the_query_has_them`.
     pub fn show(&mut self, ui: &mut egui::Ui, mode: Mode) -> ListDrawn {
+        let mut drawn = self.show_tab(ui, mode);
+        // Read off the pointer and not from a widget: see `show_tabs`. While a
+        // field is open the pointer leaves the list where it is, as it does the
+        // rows.
+        let at = ui
+            .input(|i| i.pointer.primary_clicked())
+            .then_some(drawn.tabs.as_ref())
+            .flatten()
+            .and_then(|strip| {
+                strip.tabs.iter().find(|t| {
+                    let reach = egui::Rect::from_x_y_ranges(t.word.x_range(), strip.rect.y_range());
+                    ui.rect_contains_pointer(reach)
+                })
+            })
+            .map(|t| t.tab);
+        if let Some(tab) = at.filter(|_| self.field.is_none()) {
+            self.turn_to(tab, &mut drawn.reports);
+            ui.ctx().request_repaint();
+        }
+        drawn
+    }
+
+    /// The list on the tab it is turned to, for [`Self::show`].
+    fn show_tab(&mut self, ui: &mut egui::Ui, mode: Mode) -> ListDrawn {
         let sem = semantic(mode.is_dark());
         let b = control::binding(spacing::ROW_DENSE);
         let painter = ui.painter().clone();
@@ -935,8 +959,9 @@ impl ColumnList {
 
     /// The tab strip: *columns · settings · set N*, the open tab's word in the
     /// text ink over a bar in the channel's hue, the others in a quieter ink,
-    /// all over one rule. It takes no pointer: `Tab` turns the list, and a strip
-    /// that took the pointer would be a control that took the keyboard with it.
+    /// all over one rule. `Tab` turns the list, and so does a click on a word, which
+    /// [`Self::show`] reads off the pointer: a widget here would be a control that
+    /// took the keyboard with it.
     fn show_tabs(&self, ui: &mut egui::Ui, mode: Mode) -> TabsDrawn {
         let sem = semantic(mode.is_dark());
         let painter = ui.painter().clone();

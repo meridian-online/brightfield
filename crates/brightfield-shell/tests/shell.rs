@@ -312,6 +312,7 @@ mod shelf_settings_set;
 mod shelf_settings_typed;
 mod shelf_settings_window;
 mod shelf_settings_write;
+mod shelf_summary;
 mod shelf_undo;
 mod shipped_protocol_start;
 mod sources_browser_view;

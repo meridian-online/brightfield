@@ -64,6 +64,14 @@
 //! stays muted with its reason and takes the triangle too. Putting the value or
 //! the scale back takes both marks away ([`SettingRow::warns`]).
 //!
+//! # A summary
+//!
+//! An axis drawn as one figure a group says which after its column, `wind,
+//! average`, and a name too long for the cell is cut before the summary is. The
+//! summary row, first in the axis's settings, changes it. The row is there only
+//! where the mark can draw a summary, so an axis of names, a map and a mark
+//! split by colour have none (`crate::shelf_edit::axis_summary`).
+//!
 //! # The mark's settings
 //!
 //! The mark's rows are size and opacity, listed as soon as `Tab` turns to the
@@ -128,7 +136,7 @@ use std::sync::OnceLock;
 
 use brightfield_keys::dispatch::{resolution_table, DispatchContext, ResolutionTable};
 use brightfield_keys::registry::{keymap_bindings, registry, BindingContext};
-use brightfield_spec::ast::{Mark, PlotNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{AggregateFunc, Mark, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::ScaleType;
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_workbench::channel::{self, ShelfChannel, BAND_HEIGHT};
@@ -138,7 +146,9 @@ use meridian_egui::{icons, key_chip};
 
 use crate::design::Mode;
 use crate::protocol::ui_font;
-use crate::shelf_edit::{column_of, marks_of, primary_mark, reads_selection, shelf_layers};
+use crate::shelf_edit::{
+    column_of, marks_of, primary_mark, reads_selection, shelf_layers, summary_word,
+};
 pub use crate::shelf_edit::{
     default_marks, offer_marks, offer_marks_for_layer, ListMark, ShelfLayer,
     UNIMPLEMENTED_MARK_REASON,
@@ -164,7 +174,7 @@ pub use settings::{
     AUTO, BAND_SCALE, COLOUR_SCALE_STEPS, CUSTOM_FORMAT, CUSTOM_RANGE, DEFAULT_FORMAT, DOMAIN_ROW,
     FIXED_DOMAIN, FORMAT_PRESETS, FORMAT_ROW, GRID_ROW, LEGEND_ROW, LEGEND_STEPS, LOG_CANNOT,
     MAX_DOT_SIZE, NO_TITLE, OFF, ON, OPACITY_ROW, OWN_PAIR, PIVOT_ROW, RANGE_ROW, REVERSE_ROW,
-    SCALE_ROW, SCALE_STEPS, SCHEME_ROW, SIZE_ROW, STEPS_ROW, TICKS_ROW, TIME_SCALE,
+    SCALE_ROW, SCALE_STEPS, SCHEME_ROW, SIZE_ROW, STEPS_ROW, SUMMARY_ROW, TICKS_ROW, TIME_SCALE,
     TITLE_NEEDS_TEXT, TITLE_ROW, ZERO_ROW,
 };
 
@@ -174,8 +184,8 @@ pub const ADD_A_COLUMN: &str = "add a column";
 /// The word that stands beside a column being previewed.
 pub const PREVIEW: &str = "preview";
 
-/// What a channel bound to something other than a plain column reads: an
-/// aggregate, a transform, an expression or a param.
+/// What a channel bound to something other than a column or a summary of one
+/// reads: a transform, an expression or a param.
 pub const AN_EXPRESSION: &str = "an expression";
 
 /// The channel a colour column is bound through, as a spec writes it.
@@ -200,9 +210,42 @@ pub enum Binding {
     Unset,
     /// A plain column, by name.
     Column(String),
-    /// Something that is not a plain column: an aggregate, a transform, an
+    /// One figure a group (`{ avg: wind }`).
+    Summary {
+        /// The figure.
+        func: AggregateFunc,
+        /// The column it is of, `None` for a count of rows.
+        column: Option<String>,
+    },
+    /// Something that is neither a plain column nor a summary: a transform, an
     /// expression or a param.
     Expression,
+}
+
+/// What a count of rows reads in place of a column's name: `rows, count`.
+pub const ROWS: &str = "rows";
+
+impl Binding {
+    /// The column held, plainly or through a summary.
+    #[must_use]
+    pub fn column(&self) -> Option<&str> {
+        match self {
+            Self::Column(name) => Some(name),
+            Self::Summary { column, .. } => column.as_deref(),
+            Self::Unset | Self::Expression => None,
+        }
+    }
+
+    /// The title brightfield draws on an axis that holds this and names none.
+    pub(crate) fn derived_title(&self) -> Option<&str> {
+        match self {
+            Self::Summary {
+                func: AggregateFunc::Count,
+                ..
+            } => Some("Count"),
+            _ => self.column(),
+        }
+    }
 }
 
 /// What the plot's mark takes on each of the band's channels.
@@ -303,6 +346,14 @@ impl ShelfChannels {
         match self.binding(channel) {
             None => (self.mark.clone(), false),
             Some(Binding::Column(name)) => (name.clone(), false),
+            Some(Binding::Summary { func, column }) => (
+                format!(
+                    "{}, {}",
+                    column.as_deref().unwrap_or(ROWS),
+                    summary_word(*func)
+                ),
+                false,
+            ),
             Some(Binding::Expression) => (AN_EXPRESSION.to_string(), false),
             Some(Binding::Unset) => (ADD_A_COLUMN.to_string(), true),
         }
@@ -334,6 +385,14 @@ fn binding(mark: &Mark, channel: &str) -> Binding {
         Some(name) => Binding::Column(name.to_string()),
         None => match mark.options.get(channel) {
             None | Some(ValueOrParamRef::Value(SpecValue::Null)) => Binding::Unset,
+            Some(ValueOrParamRef::Value(SpecValue::Aggregate { func, column }))
+                if channel != COLOUR_KEY =>
+            {
+                Binding::Summary {
+                    func: *func,
+                    column: column.clone(),
+                }
+            }
             Some(_) => Binding::Expression,
         },
     }
@@ -770,14 +829,21 @@ impl ShelfBand {
             if *on == channel {
                 // A settings row being typed previews no column, so the cell
                 // keeps the name it has.
-                let (value, empty) = if column.is_empty() {
+                // The channels are the page drawn's, so a previewed column drawn
+                // as a summary says which.
+                let drawn = self.channels.binding(channel);
+                let says_it = matches!(drawn, Some(Binding::Summary { .. }))
+                    && drawn.and_then(Binding::column) == Some(column);
+                let (value, empty) = if column.is_empty() || says_it {
                     self.channels.says(channel)
                 } else {
                     (column.clone(), false)
                 };
+                let tail = self.summary_tail(channel, &value);
                 return CellWords {
                     word,
                     value,
+                    tail,
                     previewed: true,
                     empty,
                     set,
@@ -787,14 +853,32 @@ impl ShelfBand {
             }
         }
         let (value, empty) = self.channels.says(channel);
+        let tail = self.summary_tail(channel, &value);
         CellWords {
             word,
             value,
+            tail,
             previewed: false,
             empty,
             set,
             warns,
             scale,
+        }
+    }
+
+    /// How many bytes at the end of `value`, what `channel`'s cell says, name the
+    /// summary: `, average`.
+    fn summary_tail(&self, channel: ShelfChannel, value: &str) -> usize {
+        match self.channels.binding(channel) {
+            Some(Binding::Summary { func, .. }) => {
+                let tail = format!(", {}", summary_word(*func));
+                if value.ends_with(&tail) {
+                    tail.len()
+                } else {
+                    0
+                }
+            }
+            _ => 0,
         }
     }
 
@@ -898,6 +982,9 @@ impl ShelfBand {
 struct CellWords {
     word: &'static str,
     value: String,
+    /// How many bytes of `value`'s end the cell keeps whole when it cuts the
+    /// value to its room: the summary, which is always in sight.
+    tail: usize,
     previewed: bool,
     empty: bool,
     /// Whether any of the channel's settings rows is the analyst's, which the
@@ -1039,14 +1126,20 @@ fn paint_words(
         }
     }
 
-    // The column's name, cut with an ellipsis where the cell has no more room.
+    // The column's name, cut with an ellipsis where the cell has no more room,
+    // and the summary after it, which gives up its own letters last.
     let room = (cell.right() - PAD - text_left).max(0.0);
-    let value = text_ink::fit(painter, &words.value, value_font, room, value_ink);
-    painter.galley(
-        egui::pos2(text_left, block_top + label_h + LINE_GAP),
-        value,
-        value_ink,
-    );
+    let value_top = block_top + label_h + LINE_GAP;
+    let (name, summary) = words.value.split_at(words.value.len() - words.tail);
+    let summary = (!summary.is_empty())
+        .then(|| text_ink::fit(painter, summary, value_font.clone(), room, value_ink));
+    let kept = summary.as_ref().map_or(0.0, |g| g.size().x);
+    let name = text_ink::fit(painter, name, value_font, (room - kept).max(0.0), value_ink);
+    let summary_left = text_left + name.size().x;
+    painter.galley(egui::pos2(text_left, value_top), name, value_ink);
+    if let Some(summary) = summary {
+        painter.galley(egui::pos2(summary_left, value_top), summary, value_ink);
+    }
     warning
 }
 
@@ -1172,6 +1265,7 @@ mod paint_words_tests {
             let words = CellWords {
                 word: "colour",
                 value: "a long column name".to_owned(),
+                tail: 0,
                 previewed: false,
                 empty: false,
                 set,
@@ -1228,5 +1322,48 @@ mod paint_words_tests {
                 );
             }
         }
+    }
+
+    /// A summarised number says its summary whole, and the column's name is
+    /// what is cut where the cell has no room for both.
+    #[test]
+    fn a_long_column_name_is_cut_and_its_summary_is_not() {
+        let ctx = egui::Context::default();
+        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(170.0, 40.0));
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            let summary = ", average";
+            let words = CellWords {
+                word: "y",
+                value: format!("a_very_long_column_name_that_never_fits{summary}"),
+                tail: summary.len(),
+                previewed: false,
+                empty: false,
+                set: false,
+                warns: false,
+                scale: None,
+            };
+            let _ = paint_words(ui, &painter, cell, ShelfChannel::Y, &words, Mode::Dark);
+        });
+        let drawn = |start: &str| {
+            out.shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text().starts_with(start) => {
+                        Some((text.galley.elided, text.pos.x, text.galley.size().x))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{start} is not drawn"))
+        };
+        let (name_cut, name_left, name_width) = drawn("a_very");
+        let (summary_cut, left, width) = drawn(", average");
+        assert!(name_cut, "the name fits, so this tests nothing");
+        assert!(!summary_cut, "the summary is cut");
+        assert!(name_left + name_width <= left + 0.5, "they overlap");
+        assert!(
+            left + width <= cell.right(),
+            "the summary runs off the cell"
+        );
     }
 }

@@ -6,6 +6,7 @@
 
 use brightfield_protocol::{write_chart_edit, ChartTextRefusal};
 use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::ast::AggregateFunc;
 use brightfield_spec::edit::{
     self, apply, plot_path_after, ChartEdit, LegendPlacement, RefuseReason,
 };
@@ -2428,4 +2429,50 @@ width: 300
         key: "opacity".to_string(),
     };
     assert!(write_chart_edit(text, &past).is_err(), "no such mark");
+}
+
+/// **A summary is written in Mosaic's terms on the axis's own line**, its
+/// comment kept, changed in place, and taken out by the bare column.
+#[test]
+fn a_summary_on_an_axis_is_written_in_braces_and_taken_out_by_its_column() {
+    let text = "\
+data:
+  t: { file: weather.csv }
+plot:
+  - mark: barY
+    data: { from: t }
+    x: weather
+    y: wind # in metres a second
+";
+    let summary = |func, column: &str| ChartEdit::SetMarkOption {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 0,
+        key: "y".to_string(),
+        value: SpecValue::Aggregate {
+            func,
+            column: Some(column.to_string()),
+        },
+    };
+    let y = |line: &str| text.replace("y: wind", line);
+
+    let avg = write_chart_edit(text, &summary(AggregateFunc::Avg, "wind")).expect("average");
+    assert_eq!(avg, y("y: { avg: wind }"));
+    let count = write_chart_edit(&avg, &summary(AggregateFunc::Count, "wind")).expect("count");
+    assert_eq!(count, y("y: { count: wind }"));
+    let none = write_chart_edit(&count, &channel("root", 0, "y", "wind")).expect("none");
+    assert_eq!(none, text);
+
+    // A name braces would read as more than a name is quoted.
+    for column in [
+        "wind, max",
+        "wind {kt}",
+        "wind: max",
+        "#wind",
+        "a \"b\"",
+        "12",
+    ] {
+        let written = write_chart_edit(text, &summary(AggregateFunc::Max, column))
+            .unwrap_or_else(|e| panic!("{column}: {e}"));
+        assert!(written.contains("y: { max: "), "{written}");
+    }
 }

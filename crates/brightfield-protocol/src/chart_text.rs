@@ -619,7 +619,7 @@ fn reads_back_as(
     let Ok(after) = parse_for_edit(written) else {
         return false;
     };
-    if after.spec != *expected {
+    if after.spec != *expected && as_written(expected).as_ref() != Some(&after.spec) {
         return false;
     }
     if check_paths {
@@ -632,6 +632,17 @@ fn reads_back_as(
                 .zip(expected_charts)
                 .all(|((_, a), (_, b))| a == b)
     }
+}
+
+/// `spec` as its own file would read back, or `None` where it cannot be written.
+///
+/// Whether `y: { count: }` is a summary depends on the mark's other keys, so an
+/// edit to one of those can leave `spec` holding a summary, or a plain map, that
+/// the same text parses the other way: a histogram whose x takes a plain column,
+/// until its mark is changed too. The written text is right in either case.
+fn as_written(spec: &Spec) -> Option<Spec> {
+    let text = serde_yaml::to_string(spec).ok()?;
+    parse_for_edit(&text).ok().map(|doc| doc.spec)
 }
 
 /// The key a plot's list of marks and other items is written under.
@@ -1164,6 +1175,25 @@ fn one_line(key: &str, value: &SpecValue) -> Result<String, ChartTextRefusal> {
             .map(|item| flow_scalar(item).ok_or_else(not_one_line))
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(format!("[{}]", spelled.join(", ")));
+    }
+    // A block mapping after `y: ` would not parse, so a summary is written in
+    // braces, as Mosaic's own examples write one.
+    if let SpecValue::Aggregate { func, column } = value {
+        let of = match column {
+            Some(name) => serialise_value(&SpecValue::String(name.clone()))
+                .ok()
+                .and_then(|s| s.strip_suffix('\n').map(str::to_string))
+                .filter(|s| {
+                    !s.contains(['\n', ',', '{', '}', '[', ']']) || s.starts_with(['"', '\''])
+                })
+                .or_else(|| flow_scalar(&SpecValue::String(name.clone())))
+                .ok_or_else(not_one_line)?,
+            None => String::new(),
+        };
+        return Ok(match of.as_str() {
+            "" => format!("{{ {}: }}", func.wire_name()),
+            of => format!("{{ {}: {of} }}", func.wire_name()),
+        });
     }
     let spelled = serialise_value(value).map_err(|_| not_one_line())?;
     match spelled.strip_suffix('\n') {

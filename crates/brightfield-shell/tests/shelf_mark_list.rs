@@ -303,7 +303,7 @@ plot:
     assert!(!find_mark(&marks, MarkKind::Dot).available());
     assert!(!find_mark(&marks, MarkKind::BarY).available());
 
-    // 4. Aggregated bar (barX): only barX can draw an aggregated x axis.
+    // 4. Aggregated bar (barX): barX and the marks that draw a summary on x.
     let agg_bar = parse_plot(
         r#"
 plot:
@@ -316,7 +316,8 @@ plot:
     let marks = offer_marks(&agg_bar, &[col("category", "VARCHAR")]);
     assert!(find_mark(&marks, MarkKind::BarX).available());
     assert!(!find_mark(&marks, MarkKind::BarY).available());
-    assert!(!find_mark(&marks, MarkKind::Dot).available());
+    assert!(find_mark(&marks, MarkKind::Dot).available());
+    assert!(!find_mark(&marks, MarkKind::Text).available());
 
     // 5. Explicit continuous scale on x disables barY and cell.
     let log_x = parse_plot(
@@ -568,7 +569,7 @@ fn every_mark_offered_on_the_housing_scatter_loads_and_renders_cleanly() {
     );
 
     for kind in available {
-        win.app.chart_doc_mut().preview_shelf_mark(0, kind);
+        win.app.chart_doc_mut().preview_shelf_mark(0, kind, &[]);
         assert!(
             win.app.chart_doc().chart_fault().is_none(),
             "previewing offered mark {kind:?} raised a fault: {:?}",
@@ -757,6 +758,7 @@ plot:
         &mut spec,
         &ComponentPath("root".to_string()),
         MarkKind::Line,
+        &[],
     )
     .expect("put_mark");
     assert_eq!(

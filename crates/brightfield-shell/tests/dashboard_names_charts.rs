@@ -313,7 +313,7 @@ hconcat:
     );
     assert!(
         app.chart_doc_mut()
-            .keep_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line),
+            .keep_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line, &[]),
         "mark edit on inline hero succeeds"
     );
     assert!(app.chart_doc().has_unsaved_work(), "edits are recorded");
@@ -418,7 +418,7 @@ hconcat:
     assert!(!app.chart_doc_mut().set_axis_row(0, &row));
     assert!(!app
         .chart_doc_mut()
-        .keep_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line,));
+        .keep_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line, &[]));
 
     // Editing plot 2 (a plot nested inside a vconcat named chart) is also refused.
     assert!(
