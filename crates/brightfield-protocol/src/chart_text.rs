@@ -80,6 +80,12 @@
 //!   keeping its quotes and any comment beside it, with the whole-spec
 //!   serialiser's spelling as fallback.
 //!
+//! - A [`ChartEdit::SetMarkOption`] and a [`ChartEdit::RemoveMarkOption`], the
+//!   edits the mark's size and opacity rows make on each layer they set. They
+//!   are the plot attribute edits' splices, made in the mark's own mapping, so
+//!   a comment on or above the line stays
+//!   (`a_mark_option_is_set_replaced_and_taken_out_and_the_comments_stay`).
+//!
 //! Add mark is refused by kind until it has a writer of its own.
 //!
 //! The splices are arcform's, so a placement move nests and lifts lines rather
@@ -87,13 +93,16 @@
 //! revision the workspace pins.
 //!
 //! **One gesture is several edits, written one at a time.** The shelf's edit
-//! on the generated map is a set channel on each of its two layers and a
-//! removal of its projection, and Save places each into the text the one
+//! on the generated map is a set channel on each of its two dot layers, a
+//! removal of its projection, and (when the map carries a countries backdrop)
+//! removal of that leading `geo` mark; Save places each into the text the one
 //! before it left. An added line lands after the last line of its mapping, so
 //! an attribute taken out and put back returns to its place when it was the
-//! mapping's last; the generator writes the map's projection last for that
-//! reason, and `putting_longitude_back_on_x_gives_the_text_the_generator_wrote`
-//! holds the round trip.
+//! mapping's last; on a backdrop-free map that round trip is byte-identical,
+//! and when a countries backdrop is re-inserted at mark 0 the hero's `plot:`
+//! list is rewritten while the restored text parses to the exact generated
+//! spec and leaves the surrounding sections verbatim
+//! (`putting_longitude_back_on_x_gives_the_text_the_generator_wrote`).
 //!
 //! **What is promised.** The text returned parses to exactly the spec
 //! [`apply_for_fresh_load`] makes of the parsed input. That is checked before
@@ -235,7 +244,9 @@ impl std::error::Error for ChartTextRefusal {}
 pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTextRefusal> {
     let (plot, key) = match edit {
         ChartEdit::SetPlotAttribute { plot, key, .. }
-        | ChartEdit::RemovePlotAttribute { plot, key } => (plot, key.as_str()),
+        | ChartEdit::RemovePlotAttribute { plot, key }
+        | ChartEdit::SetMarkOption { plot, key, .. }
+        | ChartEdit::RemoveMarkOption { plot, key, .. } => (plot, key.as_str()),
         ChartEdit::SetChannel { plot, channel, .. } => (plot, channel.as_str()),
         ChartEdit::ChangeMarkType { plot, .. } => (plot, "mark"),
         ChartEdit::AddColourLegend { plot }
@@ -297,6 +308,38 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
             }
             let mut path = route;
             path.push(PathPart::from(key.as_str()));
+            vec![vec![SpecEdit::Delete { path }]]
+        }
+        ChartEdit::SetMarkOption {
+            mark_ordinal,
+            key,
+            value,
+            ..
+        } => {
+            let index = plot_at_path(&parsed, &plot.0)
+                .and_then(|p| mark_item_index(p, *mark_ordinal))
+                .ok_or(ChartTextRefusal::Refused {
+                    reason: RefuseReason::NoSuchMark,
+                })?;
+            let mut mark = route;
+            mark.extend([PathPart::from(PLOT_LIST_KEY), PathPart::from(index)]);
+            let spelled = one_line(key, value)?;
+            vec![vec![set_key(text, mark, key, spelled)]]
+        }
+        ChartEdit::RemoveMarkOption {
+            mark_ordinal, key, ..
+        } => {
+            let index = plot_at_path(&parsed, &plot.0)
+                .and_then(|p| mark_item_index(p, *mark_ordinal))
+                .ok_or(ChartTextRefusal::Refused {
+                    reason: RefuseReason::NoSuchMark,
+                })?;
+            let mut path = route;
+            path.extend([
+                PathPart::from(PLOT_LIST_KEY),
+                PathPart::from(index),
+                PathPart::from(key.as_str()),
+            ]);
             vec![vec![SpecEdit::Delete { path }]]
         }
         ChartEdit::SetChannel {

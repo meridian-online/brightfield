@@ -591,7 +591,8 @@ fn single_file_protocol_reopen_restores_join_profile_and_key_cleaning() {
         !app.front_door_is_live() && app.model_pane().is_none()
     });
     assert!(loaded, "reopened single-file Protocol loaded");
-    // Click the `world_cities_joined_countries` asset row on the Spine to open its Grid.
+    // Click the `world_cities_joined_countries` Asset row directly on the Spine
+    // (interactive spine opens a table's grid on Asset click without a separate `grid` View row).
     let rows = reopened.app.spine_rows().to_vec();
     let asset_row = rows
         .iter()

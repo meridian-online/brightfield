@@ -1228,20 +1228,21 @@ fn another_arc_edit_meanwhile_is_not_put_back_when_the_history_is_full() {
 }
 
 /// **A long list of open places scrolls, and leaves the spine its room.** Each
-/// saved statement's grid is a place; with a dozen of them the list is taller
-/// than its share of the window, so it scrolls in that share, the spine's
-/// body starts under it, and the current place, the newest, is in view.
+/// saved statement's grid is a place; with sixteen of them the list overflows
+/// the taller share left by the collapsed ribbon, so it scrolls in that share,
+/// the spine's body starts under it, and the current place, the newest, is in
+/// view.
 #[test]
 fn a_long_list_of_places_scrolls_in_its_share_of_the_pane() {
     let mut win = Window::opened("remove_places");
     // Where the list starts, read while it is short and not scrolled.
     let top = win.app.places_drawn()[0].rect.top();
-    for n in 1..=12 {
+    for n in 1..=16 {
         win.saved_statement(&format!("select * from {} limit {n}", win.name));
     }
     let drawn = win.app.places_drawn().to_vec();
     assert!(
-        drawn.len() >= 12,
+        drawn.len() >= 16,
         "each saved statement is a place: {drawn:?}"
     );
     let spine = win.app.spine_body().expect("the spine is drawn");

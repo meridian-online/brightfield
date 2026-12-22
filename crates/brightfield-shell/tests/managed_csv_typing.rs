@@ -309,6 +309,31 @@ fn opening_a_csv_populates_semantic_column_types_and_surfaces_failed_cast_rows()
 
     app.chart_doc_mut().select_column("country");
     let _ = draw_frame(&mut app, &ctx, Vec::new(), egui::Modifiers::default());
+    // The right rail opens on the Columns tab by default; switch to Inspector
+    // before asserting the per-column Inspector fields (`FINETYPE`, semantic label).
+    let inspector_tab = app
+        .named_controls()
+        .iter()
+        .find(|c| c.name == "Inspector")
+        .map(|c| c.rect.center())
+        .expect("right rail exposes the Inspector tab");
+    let click = |pressed| egui::Event::PointerButton {
+        pos: inspector_tab,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    let _ = draw_frame(
+        &mut app,
+        &ctx,
+        vec![
+            egui::Event::PointerMoved(inspector_tab),
+            click(true),
+            click(false),
+        ],
+        egui::Modifiers::default(),
+    );
+    let _ = draw_frame(&mut app, &ctx, Vec::new(), egui::Modifiers::default());
     let texts = draw_frame(&mut app, &ctx, Vec::new(), egui::Modifiers::default());
     assert!(
         texts.iter().any(|t| t == "geography.location.country"),

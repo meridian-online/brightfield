@@ -694,6 +694,14 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
             .all(|r| r.lanes.node.is_none()),
         "stage/group headers and drawers do not claim gutter nodes"
     );
+    assert!(
+        rows[table].lanes.node.is_some(),
+        "the table Asset row occupies a graph lane"
+    );
+    assert!(
+        rows.iter().all(|r| r.role != SpineRole::View),
+        "interactive spine omits separate View rows: {rows:?}"
+    );
 }
 
 /// The housing boot with its load recorded as `status` after 2.3s, at the

@@ -303,6 +303,7 @@ mod shelf_settings_colour;
 mod shelf_settings_colour_window;
 mod shelf_settings_format;
 mod shelf_settings_format_auto;
+mod shelf_settings_mark;
 mod shelf_settings_pointer;
 mod shelf_settings_range;
 mod shelf_settings_range_log;

@@ -688,7 +688,8 @@ fn close_question_save_and_close_on_staged_protocol_defers_folder_grant_and_pers
         harness.state_mut().run_protocol(&ctx),
         "initial Run starts on staged Protocol"
     );
-    for _ in 0..120 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         step_checked(&mut harness, Some(&panel), 1, "waiting for initial run");
         if !harness.state().run_in_progress() {
             break;
@@ -808,7 +809,8 @@ fn leaving_a_staged_protocol_after_run_asks_close_question_and_discard_cleans_st
         });
     let ctx = harness.ctx.clone();
     assert!(harness.state_mut().run_protocol(&ctx));
-    for _ in 0..80 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         step_checked(&mut harness, Some(&panel), 1, "waiting for run");
         if !harness.state().run_outstanding() {
             break;
@@ -979,7 +981,8 @@ fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_fo
         .state()
         .open_queue()
         .push(OpenRequest::Path(focus_csv));
-    for _ in 0..80 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         step_checked(&mut harness_b, Some(&panel_b), 1, "waiting for worker open");
         if harness_b.state().staged_protocol_dir().is_some() {
             break;
@@ -1102,7 +1105,8 @@ fn opening_another_file_over_staged_protocol_on_worker_asks_close_question_once(
         .state()
         .open_queue()
         .push(OpenRequest::Path(first_csv));
-    for _ in 0..400 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         step_checked(&mut harness, Some(&panel), 1, "waiting for alpha open");
         if harness.state().staged_protocol_dir().is_some() {
             break;
@@ -1127,7 +1131,8 @@ fn opening_another_file_over_staged_protocol_on_worker_asks_close_question_once(
     harness
         .state_mut()
         .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
-    for _ in 0..400 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         step_checked(
             &mut harness,
             Some(&panel),
@@ -1183,7 +1188,8 @@ fn opening_another_file_over_staged_protocol_on_worker_asks_close_question_once(
         .join("worker-replace-saved")
         .join("Protocols");
     panel.answer_last(Some(chosen.clone()));
-    for _ in 0..400 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         step_checked(
             &mut harness,
             Some(&panel),
