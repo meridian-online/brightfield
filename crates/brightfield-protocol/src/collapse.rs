@@ -3269,4 +3269,130 @@ steps:
             "pre-join drawer step must not create a join/ GroupTile when opened"
         );
     }
+
+    #[test]
+    fn pre_join_drawer_on_multi_statement_and_cte_join_stays_acyclic() {
+        // Case 1: two-statement join (`CREATE TEMP TABLE m ...; CREATE TABLE joined ...`).
+        let multi_yaml = r"
+name: multi_stmt_join
+steps:
+  - name: orders_src
+    stage: acquire
+    sql: sql/orders_src.sql
+  - name: customers_src
+    stage: acquire
+    sql: sql/customers_src.sql
+  - name: clean_orders
+    stage: join
+    group: join/joined
+    tags: [plumbing, pre-join]
+    sql: sql/clean_orders.sql
+  - name: joined
+    stage: join
+    sql: sql/joined.sql
+";
+        let manifest = parse_manifest_str(multi_yaml).unwrap();
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "orders_src".to_string(),
+            Ok("CREATE TABLE orders AS SELECT 1 AS id;".to_string()),
+        );
+        raw.insert(
+            "customers_src".to_string(),
+            Ok("CREATE TABLE customers AS SELECT 1 AS id;".to_string()),
+        );
+        raw.insert(
+            "clean_orders".to_string(),
+            Ok(
+                "-- brightfield-clean-keys: joined\nCREATE TABLE orders_clean AS SELECT id FROM orders;"
+                    .to_string(),
+            ),
+        );
+        raw.insert(
+            "joined".to_string(),
+            Ok(
+                "CREATE TEMP TABLE mid AS SELECT o.id FROM orders_clean o JOIN customers c USING (id);\nCREATE TABLE joined AS SELECT * FROM mid;"
+                    .to_string(),
+            ),
+        );
+        let full = build_graph(&manifest, &raw);
+        let sql = crate::cte::manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+        let state = FoldState::default_for(&full, &input);
+        let folded = fold_graph(&full, &input, &state);
+        assert_graph_is_strictly_acyclic(&folded.graph);
+        let layout = crate::layout::layout(&folded.graph, &crate::layout::LayoutConfig::default());
+        let orders_pos = &layout.positions["asset.multi_stmt_join.orders"];
+        let joined_pos = &layout.positions["asset.multi_stmt_join.joined"];
+        assert!(
+            joined_pos.x > orders_pos.x,
+            "multi-statement join output must sit strictly after its input: orders={orders_pos:?}, joined={joined_pos:?}"
+        );
+
+        // Case 2: single-statement CTE join with CTEs expanded and pre-join drawer closed.
+        let cte_yaml = r"
+name: cte_join
+steps:
+  - name: orders_src
+    stage: acquire
+    sql: sql/orders_src.sql
+  - name: customers_src
+    stage: acquire
+    sql: sql/customers_src.sql
+  - name: clean_orders
+    stage: join
+    group: join/joined
+    tags: [plumbing, pre-join]
+    sql: sql/clean_orders.sql
+  - name: joined
+    stage: join
+    sql: sql/joined.sql
+";
+        let manifest_cte = parse_manifest_str(cte_yaml).unwrap();
+        let mut raw_cte = BTreeMap::new();
+        raw_cte.insert(
+            "orders_src".to_string(),
+            Ok("CREATE TABLE orders AS SELECT 1 AS id;".to_string()),
+        );
+        raw_cte.insert(
+            "customers_src".to_string(),
+            Ok("CREATE TABLE customers AS SELECT 1 AS id;".to_string()),
+        );
+        raw_cte.insert(
+            "clean_orders".to_string(),
+            Ok(
+                "-- brightfield-clean-keys: joined\nCREATE TABLE orders_clean AS SELECT id FROM orders;"
+                    .to_string(),
+            ),
+        );
+        raw_cte.insert(
+            "joined".to_string(),
+            Ok(
+                "CREATE TABLE joined AS WITH base AS (SELECT o.id FROM orders_clean o JOIN customers c USING (id)) SELECT * FROM base;"
+                    .to_string(),
+            ),
+        );
+        let full_cte = build_graph(&manifest_cte, &raw_cte);
+        let sql_cte = crate::cte::manifest_sql(&raw_cte);
+        let input_cte = crate::stage::ClassificationInput {
+            sql_sources: &sql_cte,
+            source_steps: &source_steps,
+        };
+        let mut state_cte = FoldState::default_for(&full_cte, &input_cte);
+        state_cte.cte_expanded.insert("joined".to_string());
+        let folded_cte = fold_graph(&full_cte, &input_cte, &state_cte);
+        assert_graph_is_strictly_acyclic(&folded_cte.graph);
+        let layout_cte =
+            crate::layout::layout(&folded_cte.graph, &crate::layout::LayoutConfig::default());
+        let orders_cte_pos = &layout_cte.positions["asset.cte_join.orders"];
+        let joined_cte_pos = &layout_cte.positions["asset.cte_join.joined"];
+        assert!(
+            joined_cte_pos.x > orders_cte_pos.x,
+            "CTE-expanded join with closed drawer must place joined strictly after orders: orders={orders_cte_pos:?}, joined={joined_cte_pos:?}"
+        );
+    }
 }

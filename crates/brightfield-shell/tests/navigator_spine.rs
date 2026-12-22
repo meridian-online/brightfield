@@ -3126,7 +3126,7 @@ fn spine_proper(win: &Live) -> Vec<SpineRowDrawn> {
 /// the `model` step sits inside the `Model` stage band counting its joins, and
 /// zero `NO JOIN` headings appear.
 #[test]
-fn joined_tables_lead_and_each_sits_beside_its_partner() {
+fn source_tables_sit_in_acquire_above_the_model_band() {
     let mut win = Live::open(star_boot(Some(&STAR_JOINS)));
     win.settle();
     let spine = spine_proper(&win);
@@ -3168,7 +3168,7 @@ fn joined_tables_lead_and_each_sits_beside_its_partner() {
 /// Protocol with a model file places `model` in the `Model` stage band with
 /// its join count.
 #[test]
-fn a_protocol_with_no_joins_keeps_todays_order() {
+fn a_model_file_adds_a_model_row_and_no_model_file_adds_none() {
     let mut no_model = Live::open(star_boot(None));
     no_model.settle();
     assert!(

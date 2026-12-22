@@ -830,15 +830,38 @@ fn attach_pre_join_drawers(
         };
         let mut allowed_steps = drawer.steps.clone();
         allowed_steps.extend(join_steps);
-        for node_id in candidates {
-            if !is_shared_outside(
-                graph,
-                &node_id,
-                Some(&anchor),
-                &allowed_steps,
-                outgoing_by_node,
-            ) {
-                drawer.hidden_nodes.insert(node_id);
+        // Hide a pre-join output only when nothing outside reads it AND every
+        // outgoing edge lands on the anchor or another hidden node in this
+        // drawer, iterated to a fixed point for chained pre-join outputs
+        // (preventing a cycle when a multi-statement or CTE-expanded join
+        // feeds an intermediate node before `anchor`:
+        // `pre_join_drawer_on_multi_statement_and_cte_join_stays_acyclic`).
+        loop {
+            let mut added = false;
+            for node_id in &candidates {
+                if drawer.hidden_nodes.contains(node_id) {
+                    continue;
+                }
+                let all_targets_folded = outgoing_by_node
+                    .get(node_id)
+                    .into_iter()
+                    .flatten()
+                    .all(|out| out.to == anchor || drawer.hidden_nodes.contains(&out.to));
+                if all_targets_folded
+                    && !is_shared_outside(
+                        graph,
+                        node_id,
+                        Some(&anchor),
+                        &allowed_steps,
+                        outgoing_by_node,
+                    )
+                    && drawer.hidden_nodes.insert(node_id.clone())
+                {
+                    added = true;
+                }
+            }
+            if !added {
+                break;
             }
         }
     }
