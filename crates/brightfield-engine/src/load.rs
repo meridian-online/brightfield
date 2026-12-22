@@ -418,17 +418,20 @@ impl Engine {
             // purpose.
             //
             // What goes wrong without it: bringing a native type source up
-            // runs the extension's own registration code, and FineType's
-            // registers a macro whose body mentions `json`. DuckDB answers
-            // that by autoloading `json` — through the repository this engine
-            // has just pointed at `/dev/null`, so it can only succeed for an
-            // extension the machine already had. On a machine that has one it
-            // succeeds and nobody notices. On a machine that does not, DuckDB
-            // raises, and it raises inside the extension's `#[no_mangle]`
-            // registration frame, where there is no unwinding to catch:
-            // measured on a cold `HOME`, `SIGABRT` out of
+            // runs the extension's own registration code, and a macro
+            // registered there may mention an extension this build does not
+            // link. DuckDB answers that by autoloading it — through the
+            // repository this engine has just pointed at `/dev/null`, so it
+            // can only succeed for an extension the machine already had. On a
+            // machine that does not have it, DuckDB raises, and it raises
+            // inside the extension's `#[no_mangle]` registration frame, where
+            // there is no unwinding to catch. FineType's macro mentions
+            // `json`, and a build that did not link `json` was measured on a
+            // cold `HOME`: `SIGABRT` out of
             // `ExtensionHelper::LoadExternalExtension`, taking the process
-            // with it rather than returning the `Err` this match handles.
+            // with it rather than returning the `Err` this match handles. This
+            // crate links `json` now, so that macro needs no autoload; the
+            // switch stays for any other extension a type source may mention.
             //
             // So the failure mode is not "the type source did not come up",
             // which this function is built to survive — it is the whole
