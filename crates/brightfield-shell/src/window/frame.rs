@@ -397,6 +397,7 @@ impl MeridianApp {
         self.settle_pending_foot_ask(&ctx);
         self.protocol.doc.canvas_holds = self.canvas_holds.clone();
         self.protocol.doc.returns_to = self.graph_reached_from.clone();
+        self.protocol.doc.bare_chart = self.bare_chart();
         // The outline's rows carry the columns of a step's preview while the
         // grid shows one over a table the window does not hold.
         let previewed = self.previewed_step_columns();

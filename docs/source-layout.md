@@ -196,10 +196,11 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 
 ## The protocol view's modules
 
-`crates/brightfield-shell/src/protocol.rs` holds the module's doc comment, child `mod` declarations and `pub use` re-exports keeping every public item at `crate::protocol::*`, `fixed_steps`, the `ProtocolModel` struct with its core construction, layout and accessors, the `ProtocolDoc` struct with its drawn-record types and rail-graph/thin-spine/canvas presentation methods, pane IDs and `protocol_registry`, `ui_font` and `mono_font`, `host_on_device`, and cross-module canvas-key and offline-pipeline tests. Its nine private child modules under `crates/brightfield-shell/src/protocol/` hold:
+`crates/brightfield-shell/src/protocol.rs` holds the module's doc comment, child `mod` declarations and `pub use` re-exports keeping every public item at `crate::protocol::*`, `fixed_steps`, the `ProtocolModel` struct with its core construction, layout and accessors, the `ProtocolDoc` struct with its drawn-record types and rail-graph/thin-spine/canvas presentation methods, pane IDs and `protocol_registry`, `ui_font` and `mono_font`, `host_on_device`, and cross-module canvas-key and offline-pipeline tests. Its ten private child modules under `crates/brightfield-shell/src/protocol/` hold:
 
 | Module | Holds |
 | --- | --- |
+| `bare_chart.rs` | `BareChart`, and what the navigator, Run log and Problems say over a chart opened with no Protocol behind it. |
 | `canvas_pane.rs` | `CanvasPane`, `frame_selection`, canvas hit testing (`node_rect`, `CanvasHit`, `inside`, `hit_test`), and `graph_grammar_line`. |
 | `console_panes.rs` | The console bottom-dock panes: `StepsPane`, `LogPane`, and `QualityPane`. |
 | `inspector_pane.rs` | `InspectorPane`, `checks_and_measures_ui`, `inspector_body`, `field`, `kind_gloss`, `run_state_field`, and inspector drawing tests. |
