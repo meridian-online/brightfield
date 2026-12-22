@@ -27,8 +27,6 @@ pub(super) struct ConditionRead {
     text: Option<String>,
     /// Whether the text as it stands is one filter condition.
     reads: bool,
-    /// The last condition that read as one, which the grid previews.
-    last_read: Option<String>,
 }
 
 /// `model` read as the filter arc generated for `step`.
@@ -87,7 +85,6 @@ impl MeridianApp {
         if from.is_some() && held.is_some_and(|c| c.from == from) {
             return;
         }
-        let before = self.step_pane.condition.take().and_then(|c| c.last_read);
         self.step_pane.condition = Some(match &from {
             None => ConditionRead {
                 step,
@@ -95,19 +92,27 @@ impl MeridianApp {
                 revision,
                 text: None,
                 reads: false,
-                last_read: None,
             },
             Some((saved, current)) => {
                 let text = condition_in(&step, saved, current).map(str::to_owned);
                 let reads = text.is_some() && filter_of(&step, current).is_some();
-                let last_read = if reads { text.clone() } else { before };
+                let edited = &mut self.step_pane.edited_conditions;
+                match &text {
+                    Some(text) if reads => {
+                        edited.insert(step.clone(), text.clone());
+                    }
+                    // Half-typed: the last condition that read stands.
+                    Some(_) => {}
+                    None => {
+                        edited.remove(&step);
+                    }
+                }
                 ConditionRead {
                     step,
                     from,
                     revision,
                     text,
                     reads,
-                    last_read,
                 }
             }
         });
@@ -129,14 +134,23 @@ impl MeridianApp {
 
     /// The condition the grid previews `step` with while an edit of it is
     /// unsaved: the last one that read as a condition, so rows stay on screen
-    /// while the next is typed.
+    /// while the next is typed. It is the step's own, whatever the Step section
+    /// describes.
     pub(super) fn edited_condition(&self, step: &str) -> Option<&str> {
-        let read = self.step_pane.condition.as_ref()?;
-        let (saved, current) = read.from.as_ref()?;
-        read.text.as_ref()?;
-        (read.step == step && saved != current)
-            .then_some(read.last_read.as_deref())
-            .flatten()
+        self.step_sql_buffer(step)
+            .filter(|b| b.saved != b.current)?;
+        let condition = self.step_pane.edited_conditions.get(step)?;
+        Some(condition.as_str())
+    }
+
+    /// `steps` with `step`'s unsaved condition in place of the one its file
+    /// holds, for a read of the rows the grid previews.
+    pub(super) fn put_edited_condition(&self, step: &str, steps: &mut [GeneratedStep]) {
+        if let Some(condition) = self.edited_condition(step) {
+            for s in steps.iter_mut().filter(|s| s.name == step) {
+                condition.clone_into(&mut s.argument);
+            }
+        }
     }
 
     /// Put what the condition field asked for into the step's SQL buffer. The

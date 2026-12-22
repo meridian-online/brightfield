@@ -1070,6 +1070,8 @@ pub(super) struct StepPaneState {
     pub(super) snap_revision: u64,
     /// The condition of the saved filter the Step section describes.
     pub(super) condition: Option<super::filter_condition::ConditionRead>,
+    /// By step, the last text of its condition that read as one.
+    pub(super) edited_conditions: BTreeMap<String, String>,
     pub(super) drawn_cte_chips: Vec<(String, egui::Rect)>,
     pub(super) drawn_final_chip: Option<egui::Rect>,
     pub(super) drawn_output_tabs: Vec<(AssetId, egui::Rect)>,
@@ -1099,6 +1101,7 @@ impl Default for StepPaneState {
             recognise_worker: RecogniseWorker::default(),
             snap_revision: 1,
             condition: None,
+            edited_conditions: BTreeMap::new(),
             drawn_cte_chips: Vec::new(),
             drawn_final_chip: None,
             drawn_output_tabs: Vec::new(),
@@ -1326,6 +1329,7 @@ impl MeridianApp {
         self.step_pane.save_error = None;
         self.step_pane.recognised_badge = None;
         self.step_pane.condition = None;
+        self.step_pane.edited_conditions.clear();
         self.step_pane.debounce = None;
         self.step_pane.drawn_cte_chips.clear();
         self.step_pane.drawn_final_chip = None;
@@ -1938,6 +1942,7 @@ impl MeridianApp {
             // (`an_unrun_filters_condition_previews_in_the_grid_and_saves_in_place`
             // in `tests/filter_condition_edit.rs`).
             let held = self.protocol.doc.model.selected().cloned();
+            let held_step = self.protocol.doc.model.selected_step().cloned();
             self.protocol.doc.open_for_reload(inputs, false);
             // The Editor reads the rewritten file again beside a grid the save
             // left in front (the same test).
@@ -1947,6 +1952,10 @@ impl MeridianApp {
                 graph.nodes.contains_key(id)
             }) {
                 self.protocol.doc.model.select_id(id);
+            } else if let Some(step) =
+                held_step.filter(|step| self.protocol.doc.model.knows_step(step))
+            {
+                self.protocol.doc.model.select_step(step);
             }
             self.protocol.doc.model.mark_steps_edited(saved_steps);
             self.restore_step_pick_after_open();

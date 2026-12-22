@@ -274,9 +274,6 @@ impl MeridianApp {
         self.poll_node_preview(&ctx);
         // Live SQL editor preview replies for `StepPane`.
         self.poll_step_preview(&ctx);
-        // The condition the Step section's field shows, before the grid asks
-        // for the preview that follows it.
-        self.sync_filter_condition();
         // A close that waited for those runs, now they have landed.
         self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);
@@ -690,8 +687,15 @@ impl MeridianApp {
         //
         // Nor while the front door is drawn: the grammar drives the DAG, and
         // the door is standing where the DAG would be.
+        //
+        // Nor while a field beside the graph holds the keyboard, or held it as
+        // the frame began: egui lets go of a field on Esc before this runs,
+        // and that Esc is the field's
+        // (`a_key_typed_in_the_condition_field_is_not_the_graphs` in
+        // `tests/filter_condition_edit.rs`).
         if graph_on_canvas && !door {
-            if self.overlay.is_none() {
+            let typing = self.keyboard_held || ctx.egui_wants_keyboard_input();
+            if self.overlay.is_none() && !typing {
                 let events = ctx.input(|i| i.events.clone());
                 let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
                 self.protocol
@@ -1507,6 +1511,9 @@ impl MeridianApp {
                 step_section_open || self.showing_op_step_in_step_pane(),
             );
             self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
+            // Read once this frame's keys have moved the selection, and before
+            // the grid asks for the preview that follows the condition.
+            self.sync_filter_condition();
             self.protocol.doc.filter_condition = self.filter_condition();
             let mut inspector_toggled = None;
             // What the inspector's own collapsed stub names itself with, read
@@ -1564,7 +1571,9 @@ impl MeridianApp {
             let has_preview = preview.is_some();
             let preview_step = preview.as_ref().map(|request| request.step.clone());
             let preview_source = preview.as_ref().and_then(|req| {
-                let source = self.typed_source(None)?;
+                let mut source = self.typed_source(None)?;
+                // The columns described are those of the rows the grid shows.
+                self.put_edited_condition(&req.step, &mut source.steps);
                 let model = &self.protocol.doc.model;
                 let node = match self.canvas_holds() {
                     CanvasHolds::View { node, .. } => Some(node),

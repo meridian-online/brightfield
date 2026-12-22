@@ -65,6 +65,17 @@ fn scratch(test: &str) -> PathBuf {
     dir
 }
 
+/// A bare press of `key`.
+fn press(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
 struct Window {
     app: MeridianApp,
     ctx: egui::Context,
@@ -156,8 +167,8 @@ impl Window {
         }
     }
 
-    /// Click the condition field of `step` and type `text` over what it holds.
-    fn type_condition(&mut self, step: &str, text: &str) {
+    /// Click the condition field of `step`, which takes the keyboard.
+    fn focus_condition(&mut self, step: &str) {
         let field = self
             .ctx
             .read_response(condition_field_id(step))
@@ -165,6 +176,12 @@ impl Window {
             .rect;
         self.run(click_at(field.center()));
         self.run(Vec::new());
+        assert!(self.ctx.memory(|m| m.has_focus(condition_field_id(step))));
+    }
+
+    /// Click the condition field of `step` and type `text` over what it holds.
+    fn type_condition(&mut self, step: &str, text: &str) {
+        self.focus_condition(step);
         self.chord(egui::Key::A);
         self.run(vec![egui::Event::Text(text.to_string())]);
         self.settle();
@@ -184,6 +201,19 @@ impl Window {
             .0;
         self.run(click_at(at + egui::vec2(3.0, 3.0)));
         self.settle();
+    }
+
+    /// Put the graph on the canvas from its chip on the spine.
+    fn show_graph(&mut self) {
+        let chip = self
+            .app
+            .spine_rows()
+            .iter()
+            .find_map(|r| r.chip)
+            .expect("the spine draws the graph's chip");
+        self.run(click_at(chip.rect.center()));
+        self.settle();
+        assert_eq!(self.app.canvas_holds(), &CanvasHolds::Graph);
     }
 
     fn click_step(&mut self, step: &str) {
@@ -207,7 +237,11 @@ impl Window {
             .spine_rows()
             .iter()
             .find(|r| of(r.role) && r.label == label)
-            .unwrap_or_else(|| panic!("no spine row for {label}"))
+            .unwrap_or_else(|| {
+                let rows = self.app.spine_rows().iter();
+                let rows: Vec<_> = rows.map(|r| (r.role, &r.label)).collect();
+                panic!("no spine row for {label}: {rows:?}")
+            })
             .rect
             .center();
         self.run(click_at(at));
@@ -303,6 +337,29 @@ fn an_unrun_filters_condition_previews_in_the_grid_and_saves_in_place() {
         "nothing is written"
     );
 
+    // The Columns tab describes the edited rows, all of one age.
+    win.type_condition(HOUSING_FILTER, "house_age > 51");
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    win.until("the edited rows' columns", |w| {
+        w.app.column_explorer_drawn().is_some_and(|drawn| {
+            let mut rows = drawn.rows.iter();
+            rows.any(|r| r.column == "house_age" && r.summary == "1 const")
+        })
+    });
+
+    // The Step section describing the data file leaves the grid's edit alone.
+    let file = format!("./{}", starts::HOUSING_FILE);
+    win.click_row(&file, |role| role == SpineRole::Asset);
+    assert_eq!(win.app.canvas_holds(), &canvas, "the grid stays in front");
+    win.app.set_right_rail_tab(RightRailTab::Inspector);
+    win.settle();
+    assert_eq!(win.condition(), None, "the Step section is the file's");
+    win.until("the edited rows", |w| {
+        w.least_age().is_some_and(|a| a > 51.0)
+    });
+    win.click_row(HOUSING_FILTER, |role| role == SpineRole::Asset);
+    win.show_condition(HOUSING_FILTER);
+
     // Text that is not a condition yet keeps the last rows that were.
     win.type_condition(HOUSING_FILTER, "house_age >");
     assert!(win.condition().is_some_and(|c| !c.reads));
@@ -391,6 +448,64 @@ fn a_ran_filters_condition_previews_in_the_step_pane_and_saves_in_place() {
     assert_eq!(read(&dir.join("models/load.sql")), load);
     assert_eq!(saves(&dir), before + 1, "one save is recorded");
     assert_eq!(win.app.canvas_holds(), &in_step_pane);
+}
+
+/// Over the graph, a key typed in the condition field is the field's, Esc with
+/// it. With the field left, the graph's keys move the selection, and the field
+/// follows it in the same frame.
+#[test]
+fn a_key_typed_in_the_condition_field_is_not_the_graphs() {
+    let dir = scratch("graph");
+    orders_protocol(&dir);
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = Window::over(Boot::empty());
+    win.app.open_protocol_path(&win.ctx, &dir.to_string_lossy());
+    win.settle();
+    win.click_row("big", |role| role != SpineRole::Step);
+    win.show_graph();
+    let filter = win
+        .app
+        .protocol_model()
+        .node_of_step_table("big")
+        .expect("the filter's table is a node")
+        .clone();
+    assert_eq!(win.app.protocol_model().selected(), Some(&filter));
+    win.show_condition("big");
+
+    // The graph's own keys, with no field holding the keyboard.
+    win.run(vec![press(egui::Key::H), press(egui::Key::K)]);
+    assert_ne!(win.app.protocol_model().selected(), Some(&filter));
+    assert_eq!(win.condition(), None, "the last filter's field is drawn");
+    win.run(vec![press(egui::Key::L), press(egui::Key::J)]);
+    assert_eq!(win.app.protocol_model().selected(), Some(&filter));
+    assert_eq!(win.condition().map(|c| c.step.as_str()), Some("big"));
+    win.settle();
+
+    // Esc leaves the field and not the selection.
+    win.focus_condition("big");
+    win.run(vec![press(egui::Key::Escape)]);
+    assert_eq!(win.app.protocol_model().selected(), Some(&filter));
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+    win.settle();
+
+    // `h` walks the graph towards the load, and here is a letter.
+    win.focus_condition("big");
+    win.run(vec![
+        press(egui::Key::H),
+        egui::Event::Text("h".to_string()),
+    ]);
+    win.settle();
+    assert_eq!(win.condition().map(|c| c.step.as_str()), Some("big"));
+    assert!(win
+        .condition()
+        .is_some_and(|c| c.edited && c.text.contains('h')));
+
+    // Saved from the graph, the step stays the one the Step section describes.
+    win.type_condition("big", "amount > 25");
+    win.show_graph();
+    win.chord(egui::Key::S);
+    assert!(read(&dir.join("models/big.sql")).contains("WHERE amount > 25;"));
+    assert_eq!(win.condition().map(|c| c.step.as_str()), Some("big"));
 }
 
 /// A Protocol not trusted yet shows the condition and takes no edit of it.
