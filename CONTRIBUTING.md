@@ -48,7 +48,8 @@ You need:
 
 - **Rust**, through [rustup](https://rustup.rs). [`rust-toolchain.toml`](rust-toolchain.toml) picks the version.
 - **A C++ compiler**, for DuckDB, which is built from source. On macOS, `xcode-select --install` provides it. The first build takes a while.
-- **For the full run of checks:** Python 3, [cargo-nextest](https://nexte.st), [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and the pinned DuckDB command line tool.
+- **For the window's end-to-end tests:** [cargo-nextest](https://nexte.st).
+- **For the full run of checks:** cargo-nextest, Python 3, [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and the pinned DuckDB command line tool.
 
 Run the app on an example:
 
@@ -66,7 +67,18 @@ cargo xtask ci --step clippy
 cargo test -p <the crate you changed>
 ```
 
-The full run of checks leaves out the end-to-end tests of `brightfield-shell`, the crate that holds the window. If you changed what the window does, run the tests you touched, as [Shell tests](docs/shell-tests.md) describes.
+Two crates need something else on that last line:
+
+- **`brightfield-render`** has tests that share the graphics device, so run them one at a time: `cargo test -p brightfield-render -- --test-threads=1`.
+- **`brightfield-shell`**, the crate that holds the window, has end-to-end tests that each need a process of their own, so `cargo test` over the whole crate is not supported. Run its unit tests, then the end-to-end files you touched with [cargo-nextest](https://nexte.st):
+
+  ```sh
+  cargo test -p brightfield-shell --lib
+  cargo nextest run -p brightfield-shell --test shell <file>::
+  cargo nextest run -p brightfield-shell --test gpu --test-threads 1 <file>::
+  ```
+
+  [Shell tests](docs/shell-tests.md) says which suite a file is in. The full run of checks leaves these end-to-end tests out, so run them yourself if you changed what the window does.
 
 Before you open a pull request, commit your work and run everything:
 
