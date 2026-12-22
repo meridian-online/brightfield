@@ -28,7 +28,7 @@ use brightfield_spec::number_format::NumberFormat;
 use brightfield_spec::vocab::{mark_option_is_consumed_by, MarkKind};
 use brightfield_workbench::channel::ShelfChannel;
 
-use super::{Binding, ShelfChannels, AN_EXPRESSION};
+use super::{binding, Binding, ShelfChannels, AN_EXPRESSION};
 use crate::shelf_edit::{mark_cell_marks, marks_of, number_value, reads_selection};
 
 // ---------------------------------------------------------------------------
@@ -327,8 +327,8 @@ const DOMAIN_QUANTILE_SAYS: &str = "Which rows the quantiles are cut from. Auto 
     the rows drawn, so a sweep elsewhere re-cuts them; fixed holds the first draw's.";
 
 /// The values colour's scale row steps through, in the order `l` steps them.
-/// `steps` is Mosaic's `quantize`. The last two are offered only where the chart
-/// draws them ([`ColourScaleFacts::offered`]).
+/// `steps` is Mosaic's `quantize`. [`ColourScaleFacts::offered`] leaves the last
+/// two off a chart whose colour they do not set.
 pub const COLOUR_SCALE_STEPS: [&str; 5] = ["linear", "diverging", "steps", "quantile", "log"];
 
 /// What the scheme row reads on a diverging scale that names no scheme: the
@@ -566,7 +566,7 @@ const LEFT_AS_WRITTEN: [&str; 4] = [
 ];
 
 /// A colour key's value the file writes as a word the shelf neither offers nor
-/// writes: a `colorScale` that is none of the scale row's, or a
+/// writes: a `colorScale` outside the words `offered` lists, or a
 /// `colorDomain` word other than `Fixed`, a `$param` included. The rows read it
 /// as the file's and write nothing over it.
 fn files_own_word(value: Option<&SpecValue>, offered: &[&str]) -> Option<String> {
@@ -1784,7 +1784,21 @@ fn colour_rows(
     let diverging = resolve_colour_scale_diverging(plot, &spec.params);
     let quantize = resolve_colour_scale_quantize(plot, &spec.params);
     // While no marks are handed in no judge speaks, and every scale is offered.
-    let log_quantile = marks.is_none_or(colour_log_quantile_applies);
+    let log_quantile = marks.is_none_or(|marks| {
+        // A backdrop or ghost layer in a literal ink builds no ramp, so the marks
+        // whose fill reads data are the ones asked.
+        let coloured: Vec<MarkKind> = marks_of(plot)
+            .into_iter()
+            .filter(|mark| binding(mark, "fill") != Binding::Unset)
+            .map(|mark| mark.kind)
+            .filter(|kind| marks.contains(kind))
+            .collect();
+        colour_log_quantile_applies(if coloured.is_empty() {
+            marks
+        } else {
+            &coloured
+        })
+    });
     let quantile = log_quantile && resolve_colour_scale_quantile(plot, &spec.params);
     let log = log_quantile && resolve_colour_scale_log(plot, &spec.params);
     let drawn_pivot = match drawn.get(Channel::Fill) {

@@ -2408,3 +2408,44 @@ fn the_scale_row_draws_a_quantile_scales_count() {
     assert_eq!(row_text(&frame, row), "quantile \u{b7} 9");
     assert_eq!(ink_of_text(&frame, row, "\u{b7} 9"), muted);
 }
+
+/// **A backdrop or ghost layer in a literal ink does not bring quantile and log
+/// with it**: over countries and grey dots, a hexbin filled by count stops at
+/// steps and reads a file's `log` as the file's, while dots filled by a column
+/// over the same countries are offered both.
+#[test]
+fn a_literal_filled_dot_or_country_does_not_offer_quantile_and_log() {
+    let scale = |top: &str, kind: MarkKind, word: &str| {
+        let source = format!(
+            "data:\n  t:\n    - {{ a: 1 }}\nplot:\n  - mark: geo\n    data: {{ from: t }}\n    fill: '#7f7a7530'\n  - mark: dot\n    data: {{ from: t }}\n    x: a\n    y: a\n    fill: '#b7b3ae'\n  - mark: {top}\n    data: {{ from: t }}\n    x: a\n    y: a\n{word}\n"
+        );
+        let spec = parse_spec(&source, Format::Yaml)
+            .expect("the spec parses")
+            .spec;
+        let plot = plot_at_path(&spec, "root").expect("the root is its plot");
+        let settings = ChannelSettings::of_plot_marked(
+            &spec,
+            plot,
+            "root",
+            &channels(),
+            &ramp_scales(),
+            &[MarkKind::Geo, MarkKind::Dot, kind],
+        );
+        named(settings.rows(ShelfChannel::Colour), SCALE_ROW)
+    };
+    let hexbin = "hexbin\n    fill: { count: }";
+    let dot = "dot\n    fill: a";
+    assert_eq!(
+        scale(hexbin, MarkKind::Hexbin, "colorScale: quantize").stepped(1),
+        None
+    );
+    assert!(scale(hexbin, MarkKind::Hexbin, "colorScale: log")
+        .reason
+        .is_some());
+    assert!(scale(dot, MarkKind::Dot, "colorScale: quantize")
+        .stepped(1)
+        .is_some());
+    assert!(scale(dot, MarkKind::Dot, "colorScale: log")
+        .reason
+        .is_none());
+}
