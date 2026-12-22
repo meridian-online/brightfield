@@ -2119,17 +2119,22 @@ impl ChartDoc {
         // thresholds differ from the default's, so the file names the count the
         // scale is drawn with, and auto is the default count by name.
         if let (ShelfChannel::Colour, crate::shelf::STEPS_ROW) = (edit.channel, edit.row) {
+            let quantile = edit::plot_at_path(before, &path.0).is_some_and(|plot| {
+                brightfield_spec::layout::resolve_colour_scale_quantile(plot, &before.params)
+            });
             let count = match &edit.value {
                 SettingValue::Count(count) => *count,
+                SettingValue::Auto if quantile => brightfield_spec::layout::DEFAULT_QUANTILE_STEPS,
                 SettingValue::Auto => brightfield_spec::layout::DEFAULT_COLOUR_STEPS,
                 _ => return Ok(None),
             };
+            let write = if quantile {
+                crate::shelf::ColourScaleWrite::Quantile { count }
+            } else {
+                crate::shelf::ColourScaleWrite::Steps { count }
+            };
             let mut spec = before.clone();
-            let edits = crate::shelf_edit::put_colour_scale(
-                &mut spec,
-                path,
-                &crate::shelf::ColourScaleWrite::Steps { count },
-            )?;
+            let edits = crate::shelf_edit::put_colour_scale(&mut spec, path, &write)?;
             return Ok((!edits.is_empty()).then_some((spec, edits)));
         }
         // The pivot is written by name for the same reason: Mosaic's is 0. Its
@@ -2158,7 +2163,7 @@ impl ChartDoc {
                 let edits = crate::shelf_edit::put_diverging_scheme(&mut spec, path, rdbu)?;
                 return Ok((!edits.is_empty()).then_some((spec, edits)));
             }
-            // On a linear or stepped scale over colours of the analyst's own, a
+            // On any other scale over colours of the analyst's own, a
             // scheme chosen, or `⌫`, takes the colours out: they are drawn in
             // place of any scheme.
             let own_colours = edit::plot_at_path(before, &path.0)

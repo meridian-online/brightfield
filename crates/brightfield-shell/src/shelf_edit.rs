@@ -64,7 +64,8 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::{
-    literal_attribute, resolve_colour_scale_diverging, DomainReading, PlotAxis,
+    literal_attribute, resolve_colour_scale_diverging, resolve_colour_scale_quantile,
+    resolve_colour_scale_quantize, DomainReading, PlotAxis,
 };
 use brightfield_spec::vocab::{ImplStatus, MarkKind};
 
@@ -738,7 +739,7 @@ pub fn put_setting(
 /// `colorPivot` is written again as the new column's auto pivot (taken out where
 /// the column has no profile to read one from). A column of names takes out the
 /// scale brightfield wrote for a ramp as well, since names paint by category: a
-/// literal `colorScale: diverging` or `quantize`, the numbers written beside it
+/// literal `colorScale` the scale row writes, the numbers written beside it
 /// as `colorPivot` and `colorN`, and its own pair. A `$param`, a scale the shelf
 /// does not write, and an analyst's own `colorRange` stay. A diverging scale, or a plot with a written range, is
 /// given no scheme, since neither draws one.
@@ -864,7 +865,10 @@ pub fn put_colour_layer(
             // write, and an analyst's own range stay.
             let shelfs_scale = matches!(
                 target.attributes.get("colorScale"),
-                Some(SpecValue::String(word)) if word == "diverging" || word == "quantize"
+                Some(SpecValue::String(word)) if matches!(
+                    word.as_str(),
+                    "diverging" | "quantize" | "quantile" | "log"
+                )
             );
             let written_number = |key: &str| {
                 matches!(
@@ -923,17 +927,19 @@ pub fn put_colour_layer(
 }
 
 /// Write colour's scale on the plot at `plot`: the keys the scale and its
-/// parameter take, and the keys the other two scales leave behind taken out.
+/// parameter take, and the keys the other scales leave behind taken out.
 ///
 /// Diverging names its pivot and brightfield's pair, and takes the scheme out,
 /// since the pair is the diverging scale's colours. Steps names its count and
 /// puts the scheme back where the plot names none, since a saved file names the
-/// scheme it is drawn in. Linear takes the scale's keys out and leaves the
-/// scheme.
+/// scheme it is drawn in; quantile writes the same keys under its own name. Log
+/// names itself alone and keeps a scheme as linear does. Linear takes the
+/// scale's keys out and leaves the scheme. A `$param` that already holds the
+/// scale a count is typed for stays (`a_count_typed_under_a_param_scale_keeps_the_param`).
 ///
 /// **A step of the scale keeps an analyst's own `colorRange`** (one that is not
 /// brightfield's pair): diverging writes the pair where the plot writes no range
-/// or writes the pair, and linear and steps take out the pair alone
+/// or writes the pair, and the other scales take out the pair alone
 /// (`choosing_the_pair_replaces_an_analysts_colours_and_a_scale_step_keeps_them`).
 /// An explicit choice on the scheme row replaces the analyst's colours
 /// ([`put_diverging_scheme`], [`put_scheme_over_range`]).
@@ -986,8 +992,30 @@ pub fn put_colour_scale(
                 wanted.push(set("colorRange", pair));
             }
         }
-        ColourScaleWrite::Steps { count } => {
-            wanted.push(set("colorScale", SpecValue::String("quantize".to_string())));
+        ColourScaleWrite::Log => {
+            wanted.push(set("colorScale", SpecValue::String("log".to_string())));
+            wanted.extend([remove("colorPivot"), remove("colorN")]);
+            if holds_pair {
+                wanted.push(remove("colorRange"));
+            }
+            if !names_scheme || holds_pair {
+                wanted.push(set(SCHEME_KEY, viridis()));
+            }
+        }
+        ColourScaleWrite::Steps { count } | ColourScaleWrite::Quantile { count } => {
+            let (word, held) = match write {
+                ColourScaleWrite::Quantile { .. } => (
+                    "quantile",
+                    resolve_colour_scale_quantile(target, &spec.params),
+                ),
+                _ => (
+                    "quantize",
+                    resolve_colour_scale_quantize(target, &spec.params),
+                ),
+            };
+            if !held {
+                wanted.push(set("colorScale", SpecValue::String(word.to_string())));
+            }
             wanted.push(set(
                 "colorN",
                 SpecValue::Integer(i64::try_from(*count).unwrap_or(5)),

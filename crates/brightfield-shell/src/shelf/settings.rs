@@ -7,7 +7,8 @@ use brightfield_render::mark::{zero_baseline_channel_for, DOT_RADIUS};
 use brightfield_render::past_ends::{grouped as grouped_count, EndCounts, PastEnds};
 use brightfield_render::scale::{log_ends_refused, Scale, ScaleSet, SequentialScheme};
 use brightfield_render::scene::{
-    axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_reverse_applies,
+    axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_log_quantile_applies,
+    colour_reverse_applies,
 };
 use brightfield_spec::ast::{
     Component, Mark, ParamNode, PlotNode, Spec, SpecValue, ValueOrParamRef,
@@ -17,16 +18,17 @@ use brightfield_spec::layout::{
     colour_domain, read_colour_scale, read_domains_in, read_plot_scales_in, read_tick_format,
     resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles, resolve_colour_pivot,
     resolve_colour_range, resolve_colour_reverse, resolve_colour_scale_diverging,
-    resolve_colour_scale_quantize, resolve_colour_scheme_name, resolve_colour_steps,
-    resolve_grid_lines, resolve_tick_counts, tick_count_target, AxisTitle, ColourDomain,
-    ColourScaleReading, DomainReading, ScaleReading, ScaleType, TickFormatReading,
-    DEFAULT_COLOUR_STEPS, DEFAULT_TICK_COUNT, MAX_COLOUR_STEPS, MAX_TICK_COUNT,
+    resolve_colour_scale_log, resolve_colour_scale_quantile, resolve_colour_scale_quantize,
+    resolve_colour_scheme_name, resolve_colour_steps, resolve_grid_lines, resolve_tick_counts,
+    tick_count_target, AxisTitle, ColourDomain, ColourScaleReading, DomainReading, ScaleReading,
+    ScaleType, TickFormatReading, DEFAULT_COLOUR_STEPS, DEFAULT_QUANTILE_STEPS, DEFAULT_TICK_COUNT,
+    MAX_COLOUR_STEPS, MAX_TICK_COUNT,
 };
 use brightfield_spec::number_format::NumberFormat;
 use brightfield_spec::vocab::{mark_option_is_consumed_by, MarkKind};
 use brightfield_workbench::channel::ShelfChannel;
 
-use super::{Binding, ShelfChannels, AN_EXPRESSION};
+use super::{binding, Binding, ShelfChannels, AN_EXPRESSION};
 use crate::shelf_edit::{mark_cell_marks, marks_of, number_value, reads_selection};
 
 // ---------------------------------------------------------------------------
@@ -61,8 +63,9 @@ const RANGE_NAMES: &str = "An axis of names has no range to set";
 /// Why the range row does not apply to an axis of dates, whose reader is not cut.
 const RANGE_DATES: &str = "Custom ranges on date axes are not supported yet";
 
-/// What the refusal of a range through zero on a log axis begins with.
-pub const LOG_CANNOT: &str = "A log axis cannot include zero or cross it";
+/// What the refusal of a range through zero on a log axis, or on a log colour
+/// scale, begins with.
+pub const LOG_CANNOT: &str = "A log scale cannot include zero or cross it";
 
 /// **The two ends of a range**, low first and finite by construction, so the
 /// equality the row model derives is total.
@@ -118,6 +121,10 @@ pub enum ColourScaleWrite {
     Diverging { pivot: Option<Number> },
     /// Stepped in `count` colours.
     Steps { count: usize },
+    /// Cut into `count` colours at the rows' own quantiles.
+    Quantile { count: usize },
+    /// Along the logarithm: `colorPivot` and `colorN` come out.
+    Log,
 }
 
 /// An end as the row writes it: no trailing zeros, and no exponent.
@@ -164,7 +171,7 @@ pub fn end_number(text: &str) -> Result<f64, String> {
         })
 }
 
-/// The sentence for a low end a log axis cannot draw.
+/// The sentence for a low end a log axis or colour scale cannot draw.
 pub(super) fn log_refusal(lo: f64) -> String {
     format!("{LOG_CANNOT}, and {} is not above zero.", end_text(lo))
 }
@@ -181,19 +188,31 @@ pub struct RangeFacts {
     pub drawn: Option<Ends>,
     /// The ends the file sets for the axis.
     pub set: Option<Ends>,
-    /// Whether the axis is a log scale, which takes no ends through zero.
+    /// Whether the axis, or colour, is on a log scale, which takes no ends
+    /// through zero.
     pub log: bool,
+    /// Whether colour is on a quantile scale, whose cuts are the rows' own and
+    /// which takes no typed ends. `false` on an axis.
+    pub quantile: bool,
     /// How many rows lie past each fixed end of the axis, matching the counts
     /// drawn at the axis's ends.
     pub past: EndCounts,
 }
 
 impl RangeFacts {
-    /// Why the ends the file sets cannot be drawn, where the axis is a log scale
-    /// and they reach zero: the row says so and the axis runs over its rows.
+    /// Why the ends the file sets are not drawn: a log scale cannot reach zero,
+    /// and a quantile colour scale is cut from its rows. The row says so, and
+    /// the scale runs over its rows.
     #[must_use]
     pub fn flag(&self) -> Option<String> {
         let set = self.set?;
+        if self.quantile {
+            return Some(format!(
+                "Quantiles are cut from the rows, so the range {} to {} is not used",
+                end_text(set.lo),
+                end_text(set.hi)
+            ));
+        }
         (self.log && log_ends_refused(set.lo)).then(|| {
             format!(
                 "{LOG_CANNOT}, so the range {} to {} is not used",
@@ -302,9 +321,15 @@ const DOMAIN_SAYS: &str = "The two values the colours run between. Auto fits \
 /// Why the domain row does not apply to a colour of names.
 const DOMAIN_NAMES: &str = "Colour by names has no ends to set";
 
+/// The foot's sentence for colour's domain row on a quantile scale, which takes
+/// no typed ends.
+const DOMAIN_QUANTILE_SAYS: &str = "Which rows the quantiles are cut from. Auto cuts \
+    the rows drawn, so a sweep elsewhere re-cuts them; fixed holds the first draw's.";
+
 /// The values colour's scale row steps through, in the order `l` steps them.
-/// `steps` is Mosaic's `quantize`.
-pub const COLOUR_SCALE_STEPS: [&str; 3] = ["linear", "diverging", "steps"];
+/// `steps` is Mosaic's `quantize`. [`ColourScaleFacts::offered`] leaves the last
+/// two off a chart whose colour they do not set.
+pub const COLOUR_SCALE_STEPS: [&str; 5] = ["linear", "diverging", "steps", "quantile", "log"];
 
 /// What the scheme row reads on a diverging scale that names no scheme: the
 /// pair brightfield draws, which a file holds as its three colours.
@@ -370,12 +395,24 @@ pub fn pivot_text(n: f64) -> String {
 const COLOUR_SCALE_SAYS: &str = "How values map onto colours: along one ramp, \
     diverging either side of a pivot, or cut into steps. Auto is linear.";
 
+/// The foot's sentence for colour's scale row on a quantile scale.
+const SCALE_QUANTILE_SAYS: &str =
+    "Each colour holds about as many rows as the next, however the values bunch. Auto is linear.";
+
+/// The foot's sentence for colour's scale row on a log scale.
+const SCALE_LOG_SAYS: &str =
+    "One ramp along the values' logarithm. Zero and below take its low end. Auto is linear.";
+
 /// The foot's sentence for colour's pivot row.
 const PIVOT_SAYS: &str = "The value at the middle of a diverging scale. Auto is \
     0 where the column crosses it, else the column's median.";
 
 /// The foot's sentence for colour's steps row.
 const STEPS_SAYS: &str = "How many colours a stepped scale cuts the values into. Auto is 5.";
+
+/// The foot's sentence for colour's steps row on a quantile scale.
+const QUANTILES_SAYS: &str =
+    "How many colours a quantile scale cuts the rows into, about as many rows in each. Auto is 9.";
 
 /// Why the pivot row does not apply to a scale that is not diverging.
 const PIVOT_OFF: &str = "Pivot applies only to a diverging scale";
@@ -505,7 +542,8 @@ const SCALE_UNBOUND: &str = "Nothing is on colour, so there is no scale to set";
 const DOMAIN_UNBOUND: &str = "Nothing is on colour, so there are no ends to set";
 
 /// Why the scale row leaves a scale the file writes that the shelf does not
-/// offer, such as `log`, `quantile` or a `$param`. A word no renderer here
+/// offer, such as a `$param`, or `log` and `quantile` on a chart whose marks do
+/// not draw them. A word no renderer here
 /// draws, such as `symlog`, is left as written too, and the row warns by its
 /// [`SettingRow::drawn_instead`].
 const SCALE_THE_FILES: &str =
@@ -528,7 +566,7 @@ const LEFT_AS_WRITTEN: [&str; 4] = [
 ];
 
 /// A colour key's value the file writes as a word the shelf neither offers nor
-/// writes: a `colorScale` other than linear, diverging or quantize, or a
+/// writes: a `colorScale` outside the words `offered` lists, or a
 /// `colorDomain` word other than `Fixed`, a `$param` included. The rows read it
 /// as the file's and write nothing over it.
 fn files_own_word(value: Option<&SpecValue>, offered: &[&str]) -> Option<String> {
@@ -624,7 +662,7 @@ fn quoted_back(typed: &str) -> String {
 }
 
 /// What the scale row reads after its word, fullest first: the pivot of a
-/// diverging scale, `about 3.47`, or the count of a stepped one, `\u{b7} 5`. A
+/// diverging scale, `about 3.47`, or the count of a stepped or quantile one, `\u{b7} 5`. A
 /// pivot gives way to the bare number where the row is too narrow for both the
 /// word and the chips. The domain row's auto value also takes the ends the
 /// colours were drawn over, `\u{b7} 0 \u{2013} 10`, muted.
@@ -653,7 +691,7 @@ pub(super) fn scale_parameter(row: &SettingRow) -> Option<Vec<String>> {
             let n = pivot_text(p);
             vec![format!("about {n}"), n]
         }),
-        "steps" => facts.count.map(|n| vec![format!("\u{b7} {n}")]),
+        "steps" | "quantile" => facts.count.map(|n| vec![format!("\u{b7} {n}")]),
         _ => None,
     }
 }
@@ -998,7 +1036,7 @@ impl SettingRow {
     /// Putting the value or the scale back takes the mark away.
     ///
     /// A row muted only because the shelf leaves the file's own word as written
-    /// (`colorScale: log`, a `$param`) does not warn: the chart draws what the
+    /// (a `$param`) does not warn: the chart draws what the
     /// file asks, and the shelf just does not offer that word. One whose word the
     /// chart cannot draw (`colorScale: symlog`) warns by its `drawn_instead`.
     #[must_use]
@@ -1021,9 +1059,10 @@ impl SettingRow {
     pub fn steps(&self) -> bool {
         self.reason.is_none()
             && match self.name {
-                SCALE_ROW if self.colour.is_some() => {
-                    COLOUR_SCALE_STEPS.contains(&self.value.as_str())
-                }
+                SCALE_ROW if self.colour.is_some() => self
+                    .colour
+                    .as_ref()
+                    .is_some_and(|f| f.offered().contains(&self.value.as_str())),
                 SCALE_ROW if self.linear_only_scale => {
                     (SCALE_STEPS.contains(&self.value.as_str()) && self.value != SCALE_STEPS[0])
                         || self.drawn_instead.is_some()
@@ -1039,10 +1078,13 @@ impl SettingRow {
 
     /// Whether `Enter` opens a field on this row: the rows that take typed text,
     /// the format, which takes it behind its presets, and colour's scale row on
-    /// a diverging or stepped scale, which takes its pivot or count.
+    /// a diverging, stepped or quantile scale, which takes its pivot or count.
+    /// Colour's domain row opens none on a quantile scale, which has no ends to
+    /// type.
     #[must_use]
     pub fn takes_field(&self) -> bool {
         self.reason.is_none()
+            && !self.range.as_ref().is_some_and(|facts| facts.quantile)
             && (self.kind == SettingKind::Typed
                 || self.name == FORMAT_ROW
                 || (self.name == SCALE_ROW
@@ -1052,7 +1094,7 @@ impl SettingRow {
                         .is_some_and(|f| match self.value.as_str() {
                             "diverging" => true,
                             // Colours the file writes set a stepped scale's count.
-                            "steps" => f.count.is_some(),
+                            "steps" | "quantile" => f.count.is_some(),
                             _ => false,
                         })))
     }
@@ -1104,18 +1146,21 @@ impl SettingRow {
             return Some(SettingValue::Word(LEGEND_STEPS[next].to_string()));
         }
         if self.name == SCALE_ROW && self.colour.is_some() {
-            let at = COLOUR_SCALE_STEPS.iter().position(|w| *w == self.value)?;
-            let next = at
-                .checked_add_signed(by)
-                .filter(|n| *n < COLOUR_SCALE_STEPS.len())?;
             let facts = self.colour.as_ref()?;
-            return Some(SettingValue::ColourScale(match COLOUR_SCALE_STEPS[next] {
+            let offered = facts.offered();
+            let at = offered.iter().position(|w| *w == self.value)?;
+            let next = at.checked_add_signed(by).filter(|n| *n < offered.len())?;
+            return Some(SettingValue::ColourScale(match offered[next] {
                 "diverging" => ColourScaleWrite::Diverging {
                     pivot: facts.auto_pivot.and_then(Number::new),
                 },
                 "steps" => ColourScaleWrite::Steps {
                     count: DEFAULT_COLOUR_STEPS,
                 },
+                "quantile" => ColourScaleWrite::Quantile {
+                    count: DEFAULT_QUANTILE_STEPS,
+                },
+                "log" => ColourScaleWrite::Log,
                 _ => ColourScaleWrite::Linear,
             }));
         }
@@ -1191,7 +1236,7 @@ impl SettingRow {
         };
         match self.value.as_str() {
             "diverging" => facts.pivot_set(),
-            "steps" => facts.steps_set(),
+            "steps" | "quantile" => facts.steps_set(),
             _ => false,
         }
     }
@@ -1278,8 +1323,15 @@ pub struct ColourScaleFacts {
     /// so that file reads auto. `None` where neither is known.
     pub auto_pivot: Option<f64>,
     /// The count the file writes, else the default. `None` off steps, and on a
-    /// stepped scale over colours the file writes, whose count they set.
+    /// stepped scale over colours the file writes, whose count they set. A
+    /// quantile scale has one either way: its colours are sampled along the
+    /// file's at the count.
     pub count: Option<usize>,
+    /// Whether the scale is cut at the rows' quantiles, whose auto count is its own.
+    pub quantile: bool,
+    /// Whether the chart's marks draw `log` and `quantile`, which the scale row
+    /// offers only then.
+    pub log_quantile: bool,
     /// Whether the scale is diverging, which the scheme row offers its own two
     /// schemes for.
     pub diverging: bool,
@@ -1302,12 +1354,31 @@ impl ColourScaleFacts {
         }
     }
 
-    /// Whether the count differs from brightfield's five. `None` counts, a
+    /// The values the scale row steps through on this chart.
+    #[must_use]
+    pub fn offered(&self) -> &'static [&'static str] {
+        if self.log_quantile {
+            &COLOUR_SCALE_STEPS
+        } else {
+            &COLOUR_SCALE_STEPS[..3]
+        }
+    }
+
+    /// brightfield's own count for the scale: nine quantiles, else five steps.
+    #[must_use]
+    pub fn auto_count(&self) -> usize {
+        if self.quantile {
+            DEFAULT_QUANTILE_STEPS
+        } else {
+            DEFAULT_COLOUR_STEPS
+        }
+    }
+
+    /// Whether the count differs from brightfield's own. `None` counts, a
     /// scale off steps or one whose colours set the count, are not set.
     #[must_use]
     pub fn steps_set(&self) -> bool {
-        self.count
-            .is_some_and(|count| count != DEFAULT_COLOUR_STEPS)
+        self.count.is_some_and(|count| count != self.auto_count())
     }
 }
 
@@ -1712,6 +1783,24 @@ fn colour_rows(
     let unbound = |reason: &str| (!bound).then(|| reason.to_string());
     let diverging = resolve_colour_scale_diverging(plot, &spec.params);
     let quantize = resolve_colour_scale_quantize(plot, &spec.params);
+    // While no marks are handed in no judge speaks, and every scale is offered.
+    let log_quantile = marks.is_none_or(|marks| {
+        // A backdrop or ghost layer in a literal ink builds no ramp, so the marks
+        // whose fill reads data are the ones asked.
+        let coloured: Vec<MarkKind> = marks_of(plot)
+            .into_iter()
+            .filter(|mark| binding(mark, "fill") != Binding::Unset)
+            .map(|mark| mark.kind)
+            .filter(|kind| marks.contains(kind))
+            .collect();
+        colour_log_quantile_applies(if coloured.is_empty() {
+            marks
+        } else {
+            &coloured
+        })
+    });
+    let quantile = log_quantile && resolve_colour_scale_quantile(plot, &spec.params);
+    let log = log_quantile && resolve_colour_scale_log(plot, &spec.params);
     let drawn_pivot = match drawn.get(Channel::Fill) {
         Some(Scale::Diverging { pivot, .. }) => Some(*pivot),
         _ => None,
@@ -1728,9 +1817,15 @@ fn colour_rows(
             moments.map(auto_pivot).or(drawn_pivot)
         },
         // Colours the file writes set a stepped scale's count, so there is no
-        // count to show, compare or type.
-        count: (quantize && drawn_colour_range(spec, plot).is_none())
-            .then(|| resolve_colour_steps(plot, &spec.params).unwrap_or(DEFAULT_COLOUR_STEPS)),
+        // count to show, compare or type. A quantile scale samples them.
+        count: if quantile {
+            Some(resolve_colour_steps(plot, &spec.params).unwrap_or(DEFAULT_QUANTILE_STEPS))
+        } else {
+            (quantize && drawn_colour_range(spec, plot).is_none())
+                .then(|| resolve_colour_steps(plot, &spec.params).unwrap_or(DEFAULT_COLOUR_STEPS))
+        },
+        quantile,
+        log_quantile,
         diverging,
         range: own_colour_range(spec, plot),
     };
@@ -1739,7 +1834,11 @@ fn colour_rows(
     // unset, as the legend row does.
     let files_scale = files_own_word(
         plot.attributes.get("colorScale"),
-        &["linear", "diverging", "quantize"],
+        if log_quantile {
+            &["linear", "diverging", "quantize", "quantile", "log"]
+        } else {
+            &["linear", "diverging", "quantize"]
+        },
     );
     let scale_word = if !bound {
         "linear"
@@ -1749,6 +1848,10 @@ fn colour_rows(
         "diverging"
     } else if quantize {
         "steps"
+    } else if quantile {
+        "quantile"
+    } else if log {
+        "log"
     } else {
         "linear"
     };
@@ -1775,7 +1878,11 @@ fn colour_rows(
             SCALE_ROW,
             scale_word.to_string(),
             scale_word != "linear",
-            COLOUR_SCALE_SAYS,
+            match scale_word {
+                "quantile" => SCALE_QUANTILE_SAYS,
+                "log" => SCALE_LOG_SAYS,
+                _ => COLOUR_SCALE_SAYS,
+            },
             unbound(SCALE_UNBOUND)
                 .or_else(|| files_scale.as_ref().map(|_| SCALE_THE_FILES.to_string()))
                 .or_else(|| names.then(|| SCALE_NAMES.to_string())),
@@ -1788,7 +1895,7 @@ fn colour_rows(
     // Over colours of the analyst's own, the chart draws one step per colour
     // and leaves `colorN` unread, so the steps row has no count to set.
     let own_steps = quantize && facts.count.is_none();
-    let steps_set = bound && quantize && !own_steps && facts.steps_set();
+    let steps_set = bound && !own_steps && facts.steps_set();
     let pivot = SettingRow {
         by_name: true,
         kind: SettingKind::Typed,
@@ -1809,9 +1916,9 @@ fn colour_rows(
             STEPS_ROW,
             facts.count.map(|n| n.to_string()).unwrap_or_default(),
             steps_set,
-            STEPS_SAYS,
+            if quantile { QUANTILES_SAYS } else { STEPS_SAYS },
             unbound(STEPS_UNBOUND)
-                .or_else(|| (!quantize).then(|| STEPS_OFF.to_string()))
+                .or_else(|| (!quantize && !quantile).then(|| STEPS_OFF.to_string()))
                 .or_else(|| own_steps.then(|| STEPS_OWN_COLOURS.to_string())),
         )
     };
@@ -1879,8 +1986,17 @@ fn colour_rows(
                 domain_min,
                 domain_max,
                 ..
+            }
+            | Scale::LogSequential {
+                domain_min,
+                domain_max,
+                ..
             },
         ) => Ends::new(*domain_min, *domain_max),
+        Some(Scale::Quantile { thresholds, .. }) => thresholds
+            .first()
+            .zip(thresholds.last())
+            .and_then(|(lo, hi)| Ends::new(*lo, *hi)),
         _ => None,
     };
     let domain = SettingRow {
@@ -1890,7 +2006,8 @@ fn colour_rows(
             key: "colorDomain",
             drawn: drawn_ends,
             set: set_ends,
-            log: false,
+            log,
+            quantile,
             past: EndCounts::default(),
         }),
         ..row(
@@ -1902,7 +2019,11 @@ fn colour_rows(
                 _ => AUTO.to_string(),
             },
             bound && (fixed || set_ends.is_some() || files_domain.is_some()),
-            DOMAIN_SAYS,
+            if quantile {
+                DOMAIN_QUANTILE_SAYS
+            } else {
+                DOMAIN_SAYS
+            },
             unbound(DOMAIN_UNBOUND)
                 .or_else(|| files_domain.as_ref().map(|_| DOMAIN_THE_FILES.to_string()))
                 .or_else(|| names.then(|| DOMAIN_NAMES.to_string())),
@@ -2075,6 +2196,7 @@ fn axis_rows(inputs: AxisRowInputs<'_>) -> Vec<SettingRow> {
             set: set_ends,
             log: matches!(scale_drawn, Some(Scale::Log { .. }))
                 || (scale_drawn.is_none() && scale == ScaleType::Log),
+            quantile: false,
             past: EndCounts::default(),
         }),
         ..row(
