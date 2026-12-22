@@ -361,6 +361,116 @@ fn save_spec_from_the_palette_writes_the_editors_file_and_not_the_protocol() {
     win.assert_only_the_file_saved(&spec, "save-spec");
 }
 
+/// Typed text and nothing else unsaved, in a Protocol whose chart was never saved: the editor's file
+/// is then the generated temporary one, and no file of the Protocol's holds the text.
+impl Window {
+    fn with_only_the_editor_unsaved(name: &str) -> Self {
+        let mut win = Self::opened(name);
+        win.type_over_the_generated_chart();
+        win
+    }
+
+    fn type_over_the_generated_chart(&mut self) {
+        assert_eq!(self.dashboard(), None, "no chart is saved");
+        self.click_into_the_editor();
+        self.type_text("# typed in the editor\n");
+        assert!(self.app.chart_doc().editor_buffer().is_some());
+    }
+
+    /// The text of the dashboard the Protocol keeps, if it keeps one.
+    fn dashboard(&self) -> Option<String> {
+        std::fs::read_to_string(
+            self.dir()
+                .join("dashboards")
+                .join(format!("{}.yaml", self.name)),
+        )
+        .ok()
+    }
+
+    /// Assert the typed text is in the Protocol's dashboard and nothing is left to save.
+    fn assert_the_dashboard_holds_the_text(&self, from: &str) {
+        let text = self
+            .dashboard()
+            .unwrap_or_else(|| panic!("{from} wrote no dashboard: {}", self.said()));
+        assert!(text.contains("# typed in the editor"), "{from}: {text}");
+        assert!(!self.app.title().contains(UNSAVED_MARK), "{from}");
+    }
+}
+
+#[test]
+fn text_saved_only_to_the_generated_file_stays_unsaved_until_the_protocol_is_saved() {
+    use brightfield_keys::Availability;
+
+    // Reopened from its folder: a file just dropped in closes without asking.
+    let mut win = Window::opened("generated_save_file");
+    let ctx = win.ctx.clone();
+    win.app
+        .leave(&ctx, brightfield_shell::window::Leaving::Home);
+    win.settle();
+    let dir = win.dir();
+    win.app.open_queue().push(OpenRequest::Path(dir));
+    win.settle();
+    win.type_over_the_generated_chart();
+    win.leave_the_text();
+    win.click_in_the_inspector(SAVE_FILE);
+    assert!(win.app.chart_doc().editor_buffer().is_none(), "file saved");
+    assert_eq!(win.dashboard(), None, "Save file wrote the Protocol");
+    assert!(win.app.title().contains(UNSAVED_MARK), "the mark stays");
+    assert_eq!(
+        win.app.availability_of("save-protocol"),
+        Some(Availability::Available)
+    );
+
+    win.close_request();
+    let question = win.app.close_question().expect("closing asks");
+    assert_eq!(
+        question.edits,
+        vec!["YAML editor \u{b7} generated_save_file.yaml edited".to_owned()]
+    );
+    win.run(vec![press(egui::Key::Escape, egui::Modifiers::NONE)]);
+    win.settle();
+
+    win.click_in_the_inspector(SAVE_PROTOCOL);
+    win.assert_the_dashboard_holds_the_text("Save Protocol after Save file");
+}
+
+/// A file just dropped in closes without asking and keeps its edits as a version, text the editor
+/// saved only to the generated file with them.
+#[test]
+fn closing_a_dropped_file_keeps_text_saved_only_to_the_generated_file_as_a_version() {
+    let store = brightfield_protocol::HistoryStore::At(scratch().join("versions"));
+    let mut win = Window::with_only_the_editor_unsaved("generated_closed");
+    win.app.set_history(Some(store.clone()));
+    win.leave_the_text();
+    win.click_in_the_inspector(SAVE_FILE);
+    assert!(win.app.chart_doc().editor_buffer().is_none(), "file saved");
+
+    win.close_request();
+    assert_eq!(win.app.open_overlay(), None, "the close asked");
+    assert!(win.app.front_door_is_live(), "{}", win.said());
+    assert_eq!(win.dashboard(), None, "the close wrote the Protocol");
+    let file = win.dir().join("dashboards").join("generated_closed.yaml");
+    let kept = store.versions(&file).expect("the versions list");
+    let newest = kept.versions.first().expect("a version was kept");
+    let text = store.read_version(&file, &newest.id).expect("it reads");
+    assert!(text.contains("# typed in the editor"), "{text}");
+}
+
+#[test]
+fn save_protocol_writes_text_typed_over_a_generated_chart_into_the_dashboard() {
+    let mut win = Window::with_only_the_editor_unsaved("generated_save_protocol");
+    win.leave_the_text();
+    win.click_in_the_inspector(SAVE_PROTOCOL);
+    win.assert_the_dashboard_holds_the_text("Save Protocol");
+}
+
+#[test]
+fn cmd_s_in_the_editor_writes_text_typed_over_a_generated_chart_into_the_dashboard() {
+    let mut win = Window::with_only_the_editor_unsaved("generated_cmd_s");
+    win.cmd_s();
+    win.assert_the_dashboard_holds_the_text("Cmd+S in the editor");
+}
+
 /// The modification time of `arcform.yaml` and of each file under `panels/` and `models/`.
 fn modification_times(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
     let mut files = vec![dir.join("arcform.yaml")];

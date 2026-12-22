@@ -1131,6 +1131,11 @@ impl EditorPane {
         if matches!(report, SaveReport::Written | SaveReport::ForcedWrite) {
             if let Some(path) = self.path().map(std::path::Path::to_path_buf) {
                 doc.watch.note_own_write(&path);
+                if doc.spec_path.as_deref() == Some(path.as_path())
+                    && crate::data_file::is_generated_spec(&path)
+                {
+                    doc.note_generated_text_saved();
+                }
             }
             doc.note_editor_saved();
         }

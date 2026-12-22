@@ -315,6 +315,7 @@ pub(crate) struct ChartStash {
     authored: Option<Authored>,
     stacked_tiles: Option<usize>,
     unread_chart: Option<std::path::PathBuf>,
+    generated_text_saved: bool,
     protocol_tables: Vec<String>,
     layer_profiles: std::collections::BTreeMap<String, Vec<brightfield_engine::ColumnProfile>>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
@@ -567,6 +568,12 @@ pub struct ChartDoc {
     /// keeps the unread text as the version it replaces; nothing is placed into the unread text.
     /// Cleared by the Save that replaces it, and whenever the document is replaced.
     unread_chart: Option<std::path::PathBuf>,
+    /// Whether the YAML editor saved its text into the generated file
+    /// [`Self::spec_path`] names ([`Self::note_generated_text_saved`]). That
+    /// file is a temporary one, so the text is unsaved work until a Save writes
+    /// it to a chart file of the Protocol's. Cleared by that Save, and whenever
+    /// the document is replaced.
+    generated_text_saved: bool,
     /// The next order stamp: one counter for kept statements and applied grid
     /// views, so what was made first can be recorded first.
     next_stamp: u64,
@@ -978,6 +985,7 @@ impl ChartDoc {
             editor_save_report: None,
             views_are_steps: true,
             unread_chart: None,
+            generated_text_saved: false,
             next_stamp: 0,
             grid_foot: crate::grid_foot::FootState::default(),
             grid_preview: None,
@@ -1093,6 +1101,7 @@ impl ChartDoc {
             editor_save_report: None,
             views_are_steps: true,
             unread_chart: None,
+            generated_text_saved: false,
             next_stamp: 0,
             grid_foot: crate::grid_foot::FootState::default(),
             grid_preview: None,
@@ -1263,6 +1272,7 @@ impl ChartDoc {
         self.ephemeral_grid_condition = None;
         self.views_are_steps = true;
         self.unread_chart = None;
+        self.generated_text_saved = false;
         self.pending_settled = false;
         self.typed.clear();
         self.typed_stamps.clear();
@@ -1372,6 +1382,7 @@ impl ChartDoc {
             authored: self.authored.take(),
             stacked_tiles: self.stacked_tiles.take(),
             unread_chart: self.unread_chart.take(),
+            generated_text_saved: std::mem::take(&mut self.generated_text_saved),
             protocol_tables: std::mem::take(&mut self.protocol_tables),
             layer_profiles: std::mem::take(&mut self.layer_profiles),
             drawn_over: self.drawn_over.take(),
@@ -1405,6 +1416,7 @@ impl ChartDoc {
         self.authored = stash.authored;
         self.stacked_tiles = stash.stacked_tiles;
         self.unread_chart = stash.unread_chart;
+        self.generated_text_saved = stash.generated_text_saved;
         self.protocol_tables = stash.protocol_tables;
         self.layer_profiles = stash.layer_profiles;
         self.drawn_over = stash.drawn_over;
@@ -1527,12 +1539,15 @@ impl ChartDoc {
     /// previewing and has not kept ([`Self::preview_shelf_column`]), nor a
     /// version the Versions panel's cursor is drawing
     /// ([`Self::move_version_cursor`]). A column kept while its page loads on a
-    /// worker is one from the keep. A Save that wrote the edits clears it
+    /// worker is one from the keep. Text the YAML editor saved into a generated
+    /// file is one too, since no file of the Protocol's holds it
+    /// ([`Self::note_generated_text_saved`]). A Save that wrote the edits clears it
     /// ([`Self::save_chart_at`]); one that could not leaves it.
     #[must_use]
     pub fn has_unsaved_edit(&self) -> bool {
         !self.pending_edits.is_empty()
             || self.stepped_back.is_some()
+            || self.generated_text_saved
             || self.shelf_load.as_ref().is_some_and(|l| l.keep.is_some())
     }
 

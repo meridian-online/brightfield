@@ -13,6 +13,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - With the YAML editor focused, the Inspector offers **Save file** and, where there is a Protocol to save, **Save Protocol**. The palette lists the same two saves as **Save editor changes** (`save-spec`) and **Save** (`save-protocol`); `save-spec` used to save the Protocol there and now writes only the editor's file.
 - In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
 
+### Fixed
+
+- `⌘S` in the YAML editor now saves the text into the Protocol when its chart has never been saved. It wrote only a temporary file, showed nothing left to save, and lost the text when the window closed.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added

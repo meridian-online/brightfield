@@ -818,6 +818,14 @@ impl MeridianApp {
         };
         edits.extend(
             self.editor_unsaved_name()
+                .or_else(|| {
+                    // Saved from the editor, but only into the generated file.
+                    let name = target.as_deref()?.file_name()?.to_string_lossy();
+                    self.charts
+                        .doc
+                        .generated_text_saved()
+                        .then(|| name.into_owned())
+                })
                 .map(|name| format!("YAML editor \u{b7} {name} edited")),
         );
         let chart_edits = edits.len();

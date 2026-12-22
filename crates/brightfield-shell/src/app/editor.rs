@@ -363,6 +363,18 @@ impl ChartDoc {
         std::mem::take(&mut self.editor_saved_notice)
     }
 
+    /// Record that the editor saved its text into the generated file this
+    /// document was composed from, which no file of the Protocol's holds yet.
+    pub(crate) fn note_generated_text_saved(&mut self) {
+        self.generated_text_saved = true;
+    }
+
+    /// Whether text the editor saved is only in a generated file, for the close
+    /// question to name.
+    pub(crate) const fn generated_text_saved(&self) -> bool {
+        self.generated_text_saved
+    }
+
     /// Record the YAML editor's unsaved buffer, or that it has none: the
     /// editor's to say, whenever its buffer changes.
     pub(crate) fn set_editor_buffer(&mut self, buffer: Option<(std::path::PathBuf, String)>) {
