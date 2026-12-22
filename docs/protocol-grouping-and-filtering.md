@@ -1,0 +1,80 @@
+# Protocol grouping, plumbing drawers, Spine stages and Graph filtering
+
+Large Protocols accumulate two distinct kinds of noise: ingestion and validation plumbing (raw loads, silver casts, quarantine tables, pre-join key cleans, and publish-side validation gates) and structural scale (dozens of analytical steps across multiple domains). Brightfield keeps every step explicit in `arcform.yaml` while presenting an outcome-first hierarchy across the Protocol Spine and the Workflow Graph, paired with non-destructive quick-chip filtering and one-click lineage focus. Read this before changing `brightfield-protocol`'s `stage.rs`, `collapse.rs`, or `filter.rs`, `meridian-design`'s `StagePalette`, `brightfield-render`'s `asset_scene.rs`, or `brightfield-shell`'s `protocol/{spine,outline_pane,canvas_pane,filter_bar,nav}.rs`.
+
+## Step metadata and stage resolution
+
+Every step in `arcform.yaml` may carry three optional metadata fields parsed and carried into both manifest-derived and emitted-contract `AssetGraph`s:
+
+- **`stage:`** assigns an analytical stage. Five canonical stages form the default left-to-right (or top-to-bottom) order: `Acquire`, `Shape`, `Join`, `Model`, and `Publish`. Any other non-empty string is preserved as a freeform `ResolvedStage::Custom(String)` and placed after the canonical stages in topological order.
+- **`group:`** assigns a named sub-group inside a stage (for example `ingest/orders`, `join/orders_with_customers`, or `edgar`). Two-level folding groups steps inside their stage by `group:`.
+- **`tags:`** attaches lightweight string tags such as `plumbing` or `pre-join`.
+
+When a step omits `stage:`, `brightfield_protocol::stage::classify_graph` resolves it deterministically through four tiers using `BTreeMap` and `BTreeSet`:
+
+1. **Authored `stage:`** on the step, matched ASCII case-insensitively against the five canonical names or kept verbatim as `ResolvedStage::Custom`.
+2. **Catalog operator default** via `arc::spec::default_stage_for_operator`, with one contextual refinement for `parquet_export`: an export that feeds downstream steps resolves to `Shape`, while a terminal `AssetKind::Dataset` export resolves to `Publish`.
+3. **SQL and structural rules**: ingest chains resolve to `Acquire`, join steps and pre-join key-clean steps (`-- brightfield-join:` / `-- brightfield-clean-keys:` headers or `pre-join` tags) resolve to `Join`, `check:` and `measure:` steps resolve to the stage of their target table (falling back to `Publish`), and all other SQL or command steps resolve to `Shape`.
+4. **Synthetic artefact nodes**: charts, dashboards, bound reports, and terminal datasets resolve to `Publish`.
+
+## Outcome-first plumbing drawers
+
+Plumbing steps exist to produce, clean, or verify an outcome table or dataset rather than to stand as separate analytical milestones. `classify_graph` attaches recognised plumbing steps to their outcome anchor node as a `PlumbingDrawer`, keeping them collapsed at rest while preserving every step and diagnostic one click away:
+
+- **Ingest chains (`ingest/<table>`).** Steps tagged `plumbing` under an `ingest/*` group fold into an ingest drawer beneath the clean outcome table (for example `load_countries`, `raw_countries`, `silver_countries`, and optional `countries__failed` folded under `countries`).
+- **Legacy structural ingest detection.** Existing own-files Protocols authored before `stage:` / `group:` / `tags:` existed still fold when a complete `load_<table> -> raw_<table> -> silver_<table>` chain (with optional `<table>__failed`) is present. Authored `raw_*` steps in getting-started Protocols that lack a paired `load_*` / `silver_*` chain are deliberately left unfolded.
+- **Pre-join key cleans (`join/<join_step>`).** Pre-join key-cleaning steps (`tags: [plumbing, pre-join]` or `-- brightfield-clean-keys:` headers) fold into a pre-join drawer beneath the consuming join step's output table (`1 pre-join key clean` or `N pre-join key cleans`).
+- **Publish sidecar gates.** Terminal `finetype_validate`, `frictionless_validate`, and `datapackage_describe` steps attached to a terminal dataset fold into a publish drawer beneath that dataset. Both manifest and contract paths preserve `finetype_validate` as an edge shield on the guarded edge and list all three gates in the Spine drawer without synthesising a Graph node for `frictionless_validate` on the contract path.
+
+## Three-layer folding, auto-fold threshold and run failures
+
+Folding is a pure, deterministic three-layer pass in `brightfield_protocol::collapse::fold_graph` driven by one shared `FoldState` (`open_stages`, `open_groups`, `open_families`, `open_drawers`, `cte_expanded`):
+
+1. **Layer 1 - Parameterised families.** Homogeneous parameter-variant families (steps fetching from the same external host or sharing a pure transform cycle) collapse into a `Family` tile that inherits its first constituent step's resolved stage and group.
+2. **Layer 2 - Plumbing drawers.** Closed plumbing drawers hide their constituent plumbing steps and internal intermediates behind the outcome anchor node, rewiring external inputs straight to the anchor and surfacing quarantine or failure badges on the anchor.
+3. **Layer 3 - Topological stage banding and two-level tiles.** Remaining nodes are partitioned into topological `StageBand`s (preserving DAG direction even when a later stage feeds back into an earlier stage name) and optional `GroupBand`s inside each stage. Closed stages render as stacked `StageTile` nodes (`Stage -> Group -> Step` drill-down); Brightfield draws no enclosing bounding-box hulls around open stages or groups, avoiding overlapping boxes on complex DAGs.
+
+At rest, `FoldState::resting_for` applies `AUTO_FOLD_STEP_THRESHOLD = 8` counted over non-plumbing steps:
+
+- **At `<= 8` non-plumbing steps**, every stage and group opens expanded (plumbing drawers remain collapsed at rest). Small Protocols such as getting-started examples show all analytical steps immediately with zero extra clicks.
+- **Above 8 non-plumbing steps**, `Acquire` and `Shape` stage bands default to collapsed while `Join`, `Model`, and `Publish` stay open so the analyst sees downstream outcomes first and drills into upstream preparation on demand.
+- **Auto-expand on run failure.** When a Protocol run records a failed step or check, any enclosing stage, group, family, or plumbing drawer containing that failing step opens automatically so the failure is never hidden behind a folded tile or drawer.
+
+## Navigator Spine in List and Thin widths
+
+In `SpineWidth::List` (248 pt default width, 160 pt minimum width), the Spine renders uniform left stage headers instead of bespoke model-first join curves or unjoined buckets (`model_first`, `UNJOINED_HEADING`, `join_curves`, and redundant `grid` view sub-rows are retired):
+
+- **Left stage headers and groups.** Each stage band renders a collapsible header with its stage label and count, followed by optional group headers and rows.
+- **Merged 1:1 `(Step, Asset)` rows.** When a step produces a single table or dataset, Spine merges the step and its output into one row carrying the asset name, row count, and status mark; step duration and timing move to row hover, the Inspector, and the Run log. Multi-output steps remain a parent step row with indented child asset rows beneath it.
+- **Plumbing drawer rows.** An outcome row with a plumbing drawer carries a collapsible drawer disclosure showing the plumbing count and trailing amber badges for quarantine rows or warnings. Clicking opens the drawer inline to expose raw loads, pre-join cleans, or publish gates.
+- **Five-glyph `StepMark` and warnings.** The five status glyphs (not run, running, ok, failed, stale) are unchanged; warnings and quarantine counts sit as trailing amber badges rather than inventing extra status shapes.
+- **Shared `FoldState` across Spine, Graph and Model view.** `ProtocolDoc` and `ModelDoc` (`SpineOverride`) share one `FoldState`, so folding a stage, group, family, or plumbing drawer in the Spine updates the Graph and persists when switching between Grid, Chart, Model, and Graph views.
+- **Header controls and `SpinePick`.** The Spine header provides `Compact` and `Expand all` controls (sized to remain legible down to 160 pt) alongside the `graph` chip. Temporary `SpinePick` mode (for example when picking a table for an operation) temporarily reveals candidate tables inside folded stages without mutating the analyst's resting `FoldState`.
+- **`SpineWidth::Thin` preservation.** Thin width keeps one mark per step regardless of drawer or stage fold state, including the warning-ink outlined diamond with a centre dot for a non-empty quarantine table (`<table>__failed`) so failed rows are never hidden in Thin width.
+
+## Open Graph cards and stacked tiles
+
+The Vello Graph renderer (`brightfield_render::asset_scene`) uses `meridian-design`'s contrast-gated `StagePalette` tokens in both Light and Dark modes:
+
+- **Open cards.** Every open analytical card carries an explicit stage eyebrow tinted from its `StagePalette`, a single `StepMark` beside the title, up to three automatic `KindBadge` pills (`Csv`, `Parquet`, `Json`, `Excel`, `Http`, `Dlt`, `Zip`, `Splink`, `Ml`, `FineType`, `Check`, `Python`, `Join`, `Sql`, `Shell`, `DuckDb`, `Chart`, `Dashboard`, `Report`) with a `+N` rollup badge when more than three apply, a trailing amber warning badge when warnings or quarantine rows exist, and a clickable plumbing-drawer footer strip on drawer anchors.
+- **Stacked tiles and pointer folding.** Collapsed `StageTile`, `GroupTile`, and `Family` tiles render with a stacked-card silhouette (`TILE_STACK_OFFSET`), summary counts, and stage styling. Clicking a tile's fold affordance or a card's drawer footer strip toggles that fold in place; a double-click guard ensures double-clicking a table card to open its Grid never accidentally toggles a neighbouring fold control.
+
+## Quick-chip filtering, lineage focus and keyboard flow
+
+`brightfield_protocol::filter::evaluate_filter` always evaluates active predicates against the full uncollapsed `AssetGraph` (including expanded CTE working graphs and nodeless steps) and projects matches back onto the visible `FoldedGraph`:
+
+- **Graph filter header.** When the Workflow Graph holds the canvas (and neither the Steps sheet nor an empty-Protocol placeholder is showing), `crates/brightfield-shell/src/protocol/filter_bar.rs` renders a bounded filter header at the top of the Graph canvas:
+  - **Substring search (`Find step or table...`)** matching node labels, step names, authored groups, tags, operator names, stage labels, and kind badge labels (case-insensitive).
+  - **Stage quick chips** (`All` plus each stage present in the Protocol's topological band order) and a **`Warnings`** toggle chip showing the distinct warning/quarantine count.
+  - **Contextual Kind chips** on a second row, automatically hidden on single-kind Protocols (`<= 1` distinct `KindBadge`) so simple SQL-only Protocols stay uncluttered.
+  - **One-click lineage strip** shown whenever a node is selected or lineage-anchored: `Upstream`, `Downstream`, `Both`, `Show all`, and `Clear`.
+- **Non-destructive dimming and hidden-match pills.** Non-matching cards, edges, and Spine rows dim in place to `FILTER_DIM_ALPHA` (`0.22` opacity) instead of reflowing the layout. Collapsed tiles and drawer anchors that contain matching hidden nodes stay undimmed and display an `N matches` pill so the analyst knows where to drill in.
+- **Compact Spine filter strip.** When the canvas holds Grid, Chart, Model, or Step view rather than the Graph, a compact `Filter` toggle chip sits in the Spine header and expands an inline Spine filter strip (search, stage chips, contextual kind chips, warnings toggle, clear) backed by the same `FilterState`.
+- **Keyboard shortcuts and strict three-step `Escape` unwind.**
+  - **`/` (`focus-jump`)** focuses the Graph filter search input (and is unavailable when the Graph filter header is hidden, such as on the Steps sheet or an empty Protocol).
+  - **`za` (`toggle-fold`)** toggles the focused `StageTile`, `GroupTile`, `Family` tile, or SQL CTE expansion (and is a no-op under `Pick::Step`).
+  - **`Enter`** expands a focused folded tile or opens the focused node.
+  - **`Escape`** unwinds strictly in three steps inside Protocol view before yielding to outer window handlers (overlays, panel tiles):
+    1. Blur and clear the filter search input if focused.
+    2. Clear active lineage focus and filter chips if any filter is active.
+    3. Close the Steps sheet if open.
