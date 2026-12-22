@@ -75,6 +75,19 @@
 //! written into the tile's comment, so the reader holding the spec can see it
 //! was counted by the day rather than the hour.
 //!
+//! # A long-tailed measure opens on a log axis
+//!
+//! A histogram cut into equal widths over a column with a long right tail puts
+//! nearly every row in its first bins and says little about them. So a
+//! histogram tile opens on `xScale: log`, which cuts its bins at equal ratios,
+//! when the column's skew is past 3, its minimum is above zero and its maximum
+//! is at least ten times that. The first two are
+//! [`crate::grid_scale::resolve`]'s `auto` rule, the one a column card draws
+//! by. A column reaching zero or below stays linear, since a log axis would
+//! leave those rows out, and so does one spanning less than a decade, over
+//! which a log axis can hold no tick. The tile's comment says when the rule
+//! chose the axis.
+//!
 //! # One selection, every tile
 //!
 //! Every tile drives and reads one `select: crossfilter` param named
@@ -107,11 +120,13 @@ use std::sync::OnceLock;
 use brightfield_engine::{ColumnProfile, SemanticType};
 use brightfield_protocol::display::FinetypeDisplays;
 use brightfield_protocol::silver::FinetypeTransforms;
+use brightfield_spec::layout::ScaleType;
 use brightfield_workbench::registry::{ChartKind, ChartKindId, Field, FieldType};
 
 use crate::chart_kinds;
 use crate::column_record::FieldRecord;
 use crate::data_file::{file_label, SOURCE};
+use crate::grid_scale::{self, GridScale};
 use crate::ranked_bars::RankedCategoryBars;
 use crate::representation::{representation_of, Representation, Scale};
 use crate::resample::{self, Step};
@@ -763,6 +778,7 @@ impl Dashboard {
             },
             grid: true,
             chosen: self.format_chosen_by(tile, &shown),
+            log_x: tile.kind == chart_kinds::BINNED_HISTOGRAM && profile.is_some_and(opens_on_log),
         }
     }
 
@@ -1177,6 +1193,18 @@ fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> 
         paired: None,
         backdrop: None,
         tooltip_columns: Vec::new(),
+    })
+}
+
+/// Whether `column`'s histogram opens on a log x axis: the `auto` rule of
+/// [`grid_scale::resolve`], a skew past 3 over a minimum above zero, and a
+/// maximum at least ten times that minimum. Over less than a decade a log axis
+/// can hold no tick, and a tile has only its axis to read values by. A column
+/// profiled with no moments stays linear.
+pub(crate) fn opens_on_log(column: &ColumnProfile) -> bool {
+    column.moments.as_ref().is_some_and(|m| {
+        grid_scale::resolve(GridScale::Auto, Some(m)).scale == ScaleType::Log
+            && m.max >= 10.0 * m.min
     })
 }
 
@@ -1904,7 +1932,11 @@ fn preview_tile_yaml(tile: &Tile, look: &Look, indent: usize, width: u32, height
     match tile_form(tile.kind) {
         Some(TileForm::Histogram) => {
             let _ = writeln!(out, "{pad}yLabel: null");
-            let _ = writeln!(out, "{pad}xTicks: 3");
+            // A log axis has a tick per decade, so a count there would only be
+            // reported as having no effect.
+            if !look.log_x {
+                let _ = writeln!(out, "{pad}xTicks: 3");
+            }
             let _ = writeln!(out, "{pad}yTicks: 3");
         }
         Some(TileForm::TimeBars) => {
@@ -1947,6 +1979,8 @@ struct Look {
     grid: bool,
     /// What chose the format, for the tile's comment.
     chosen: Option<String>,
+    /// Draw a histogram on a log x axis, as [`opens_on_log`] answers for its column.
+    log_x: bool,
 }
 
 impl Look {
@@ -2014,7 +2048,8 @@ fn divisor_text(divisor: f64) -> String {
 const GHOST_INK: meridian_design::colour::Rgba = meridian_design::scales::GRAY_LIGHT[7];
 
 /// [`histogram_tile_sized`] written as `look` says: the bin over the scaled
-/// expression, the title with its unit, the tick format and the gridlines.
+/// expression, the title with its unit, a log axis, the tick format and the
+/// gridlines.
 fn histogram_tile_framed(
     column: &str,
     look: &Look,
@@ -2034,6 +2069,9 @@ fn histogram_tile_framed(
         true,
         Some(&title),
     ));
+    if look.log_x {
+        let _ = writeln!(out, "{pad}  xScale: log");
+    }
     out.push_str(&look.axis_lines(&format!("{pad}  "), "x"));
     out
 }
@@ -2229,7 +2267,7 @@ fn time_bars_tile_framed(
 /// amount, and that `region` was ranked because no trusted label came back and
 /// DuckDB stored it as text — [`role_of`]'s call, not restated here. A tile
 /// written with a format says what chose it, and the scale its values are divided
-/// by.
+/// by, and a histogram opened on a log axis says its tail chose that.
 fn tile_comment(tile: &Tile, look: &Look) -> String {
     let because = match tile.chosen_by() {
         ChosenBy::Meaning { label, role } => {
@@ -2261,7 +2299,16 @@ fn tile_comment(tile: &Tile, look: &Look) -> String {
         Some(chosen) => format!("; {chosen}"),
         None => String::new(),
     };
-    format!("{}: {because} → {}{at}{format}", tile.column(), tile.kind())
+    let axis = if look.log_x {
+        "; its long right tail chose a log axis"
+    } else {
+        ""
+    };
+    format!(
+        "{}: {because} → {}{at}{format}{axis}",
+        tile.column(),
+        tile.kind()
+    )
 }
 
 /// A YAML scalar that cannot be read as anything but a string.
@@ -3396,6 +3443,70 @@ mod tests {
             "the ghost's ink is a scale step, so it cannot be typed by hand"
         );
         assert!(source.contains("xDomain: Fixed"), "{source}");
+    }
+
+    /// A number column whose profile carries `min` and `skew`.
+    fn tailed(name: &str, min: f64, skew: f64) -> ColumnProfile {
+        ColumnProfile {
+            moments: Some(brightfield_engine::ColumnMoments {
+                mean: 10.0,
+                median: 5.0,
+                upper_quartile: Some(15.0),
+                p5: Some(min),
+                lower_quartile: Some(2.0),
+                p95: Some(50.0),
+                skew: Some(skew),
+                sd: Some(12.0),
+                distinct: 900,
+                min,
+                max: 9_000.0,
+                distribution: brightfield_engine::Distribution::Values(vec![(min, 1)]),
+            }),
+            ..column(name, "DOUBLE", 900)
+        }
+    }
+
+    /// **A long right tail over positive values opens its histogram on a log
+    /// axis, and the tile says so.** A column whose tail starts at zero, one
+    /// with no long tail, one spanning less than a decade and one profiled
+    /// with no moments each stay linear.
+    #[test]
+    fn a_long_tailed_histogram_opens_on_a_log_axis_and_says_why() {
+        let log = of(&[tailed("amount", 1.0, 5.2)]).to_spec();
+        assert_eq!(log.matches("xScale: log").count(), 1, "{log}");
+        assert!(
+            log.contains("→ binned-histogram; its long right tail chose a log axis"),
+            "{log}"
+        );
+        let parsed = parse_spec(&log, Format::Yaml).expect("the generated spec parses");
+        assert!(parsed.warnings.is_empty(), "{:?}\n{log}", parsed.warnings);
+
+        for linear in [
+            tailed("amount", 0.0, 5.2),
+            tailed("amount", 1.0, 3.0),
+            tailed("amount", 1_000.0, 5.2),
+            column("amount", "DOUBLE", 900),
+        ] {
+            let spec = of(&[linear]).to_spec();
+            assert!(spec.contains("mark: rectY"), "no histogram:\n{spec}");
+            assert!(!spec.contains("xScale"), "{spec}");
+            assert!(!spec.contains("log axis"), "{spec}");
+        }
+    }
+
+    /// The compact preview asks a linear tile for three x ticks and a log tile
+    /// for none: a log axis is ticked by decade, and the composition reports a
+    /// count written on one as having no effect.
+    #[test]
+    fn a_preview_asks_no_tick_count_of_a_log_axis() {
+        let spec = of(&[
+            column("hero", "DOUBLE", 900),
+            tailed("tailed", 1.0, 5.2),
+            tailed("even", 1.0, 0.2),
+        ])
+        .to_preview_spec(3);
+        assert_eq!(spec.matches("xScale: log").count(), 1, "{spec}");
+        assert_eq!(spec.matches("xTicks: 3").count(), 1, "{spec}");
     }
 
     /// **The spec says why each tile is the tile it is**, and what it left out.

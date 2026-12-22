@@ -151,11 +151,13 @@ pub fn put_column(
     put_column_over(spec, plot, axis, column, table, &RuleWritten::default())
 }
 
-/// What a generated tile writes on an axis for the column it draws there, from
-/// the column's type: the rule's tick format, and the titles it names the axis
-/// by. A column put on the axis in its place takes out a key that still holds
-/// one of them, because a format or a unit chosen for the old column describes
-/// the new one falsely: `downloads` under `$,~f` would read `$1,200`.
+/// What a generated tile writes on an axis for the column it draws there: the
+/// rule's tick format and the titles it names the axis by, from the column's
+/// type, and a log x scale, from its long right tail. A column put on the axis
+/// in its place takes out a key that still holds one of them, because a format
+/// or a unit chosen for the old column describes the new one falsely:
+/// `downloads` under `$,~f` would read `$1,200`, and a column holding a zero
+/// has no place for it on a log axis.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuleWritten {
     /// The rule's tick format for the old column, as the tile writes it.
@@ -163,6 +165,9 @@ pub struct RuleWritten {
     /// The titles the tile names the old column's axis by: its name, and its
     /// name with its unit, `revenue (£bn)`.
     pub titles: Vec<String>,
+    /// Whether the tile opened the old column on a log x axis for its long
+    /// right tail.
+    pub log_x: bool,
 }
 
 /// One editable layer on a plot's shelf: a single non-backdrop mark, or an
@@ -261,8 +266,10 @@ pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
 /// (`a_column_put_on_the_scaled_tile_drops_the_unit_and_one_undo_puts_everything_back`),
 /// the axis's tick format (`xTickFormat` / `yTickFormat`)
 /// comes out when it equals `old.tick_format`, and its title (`xLabel` /
-/// `yLabel`) when it equals one of `old.titles`. A format or title that differs
-/// from those is the analyst's and stays
+/// `yLabel`) when it equals one of `old.titles`. An `xScale` of `log` comes out
+/// of the x axis when `old.log_x` says the tail chose it
+/// (`a_column_put_on_a_log_tile_takes_the_log_axis_out_and_one_undo_puts_it_back`).
+/// A format, title or scale that differs from those is the analyst's and stays
 /// (`a_format_the_analyst_typed_stays_when_the_column_changes`). A column
 /// already where it is put yields no edits.
 ///
@@ -477,8 +484,9 @@ fn title_key(axis: PlotAxis) -> &'static str {
     }
 }
 
-/// Take `axis`'s tick format and title out of the plot at `plot` where each
-/// still holds what `old` says the rule wrote, and return the edits applied.
+/// Take `axis`'s tick format, title and log scale out of the plot at `plot`
+/// where each still holds what `old` says the rule wrote, and return the edits
+/// applied.
 fn take_out_rule_written(
     spec: &mut Spec,
     plot: &ComponentPath,
@@ -498,6 +506,9 @@ fn take_out_rule_written(
         old.titles.iter().any(|t| t == text)
     }) {
         keys.push(title_key(axis));
+    }
+    if axis == PlotAxis::X && old.log_x && holds("xScale", &|text| text == "log") {
+        keys.push("xScale");
     }
     let mut edits = Vec::new();
     for key in keys {
