@@ -184,6 +184,7 @@ impl Window {
     }
 
     /// Draw frames until `pred` holds, or fail after a minute.
+    #[track_caller]
     fn until(&mut self, pred: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !pred(self) {
@@ -195,6 +196,7 @@ impl Window {
     }
 
     /// Draw frames until the grid's preview has been read.
+    #[track_caller]
     fn until_preview_read(&mut self) {
         self.until(|w| {
             w.app
@@ -285,7 +287,15 @@ impl Window {
 
     /// Click the asset row labelled `node` to open its grid, and wait for
     /// its preview.
+    #[track_caller]
     fn click_grid_under(&mut self, node: &str) {
+        self.click_asset(node);
+        self.until_preview_read();
+    }
+
+    /// Click the asset row labelled `node`, which opens its grid.
+    #[track_caller]
+    fn click_asset(&mut self, node: &str) {
         self.expand_spine();
         let rows = self.app.spine_rows().to_vec();
         let asset = rows
@@ -296,7 +306,6 @@ impl Window {
                 panic!("the rail drew no asset row labelled {node:?}: {drawn:?}")
             });
         self.click(asset.rect.center());
-        self.until_preview_read();
     }
 }
 
@@ -588,4 +597,33 @@ fn retyping_a_held_statement_a_key_at_a_time_corrects_it_in_place() {
     let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, [STEP], "the step was corrected in place");
     assert_eq!(steps[0].statement, corrected);
+}
+
+/// A count that was refused is read again when the step's grid comes back to
+/// the front, and not before.
+#[test]
+fn a_refused_row_count_is_read_again_when_its_step_comes_back_to_the_front() {
+    let root = TempDir::new("recount");
+    let (mut win, _f) = Window::housing(&root);
+    win.key(egui::Key::Space);
+    win.type_text(BY_AGE);
+    assert!(win.app.finish_typed_reads(Duration::from_secs(60)));
+    win.app.chart_doc().hold_preview_reads(true);
+    win.cmd_enter();
+    assert_eq!(win.app.typed_counts_pending(), 1);
+    // The data file is away while the count reads, so the count is refused.
+    let data = root.0.join("data").join(starts::HOUSING_FILE);
+    let away = root.0.join("away.parquet");
+    std::fs::rename(&data, &away).expect("the data file moves away");
+    win.app.chart_doc().hold_preview_reads(false);
+    win.until(|w| w.app.typed_counts_pending() == 0);
+    std::fs::rename(&away, &data).expect("the data file comes back");
+    win.settle();
+    assert_eq!(win.app.typed_counts_pending(), 0, "no read on every frame");
+    assert_eq!(win.app.chart_doc().typed_steps()[0].rows, None);
+
+    win.click_asset("california_housing");
+    assert_eq!(win.app.chart_doc().typed_steps()[0].rows, None);
+    win.click_grid_under(STEP);
+    win.until(|w| w.app.chart_doc().typed_steps()[0].rows == Some(52));
 }

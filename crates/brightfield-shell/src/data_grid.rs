@@ -541,7 +541,9 @@ pub struct TableDrawn {
     /// the widget — the number of rows the query behind this pane selected,
     /// not the number that fit on screen. Read rather than counted off the
     /// drawn cells for the reason the count exists at all: the table is
-    /// virtualised, so the cells are the window and this is the answer.
+    /// virtualised, so the cells are the window and this is the answer. For a
+    /// typed filter's preview it is the count of the rows the condition keeps,
+    /// though the table holds and scrolls through their first page.
     pub rows: u64,
     /// The height the table told the widget its header row is, in logical
     /// points — the dense rung for the plain header, and the band's summed
@@ -3853,22 +3855,17 @@ impl ChartDoc {
     }
 }
 
-/// A preview page as a [`RowSource`] of `total` rows. A step's preview is the
-/// whole of its page, so the table has no row past it to scroll to; a typed
-/// filter's is its first page of the `total` rows the condition keeps, which
-/// were counted off the frame, and the rows past the page draw blank.
+/// A preview page as a [`RowSource`] of the page's own rows, so the table has
+/// no row past the page to scroll to: nothing has read those, and they would
+/// draw blank.
 pub(crate) struct PreviewRows<'a> {
     page: &'a GridPage,
-    total: u64,
 }
 
 impl<'a> PreviewRows<'a> {
     /// The page as the whole table.
     pub(crate) fn whole(page: &'a GridPage) -> Self {
-        Self {
-            page,
-            total: page.rows.len() as u64,
-        }
+        Self { page }
     }
 }
 
@@ -3876,11 +3873,7 @@ impl RowSource for PreviewRows<'_> {
     fn prepare(&mut self, _visible: Range<u64>) {}
 
     fn total_rows(&self) -> u64 {
-        self.total
-    }
-
-    fn held_rows(&self) -> Range<u64> {
-        0..self.page.rows.len() as u64
+        self.page.rows.len() as u64
     }
 
     fn columns(&self) -> &[GridColumn] {
@@ -4827,18 +4820,16 @@ impl Item<ChartDoc> for DataGridItem {
         let mut patch_cursor_row: Option<std::collections::BTreeMap<String, Option<String>>> = None;
         let mut patch_dbl_row: Option<std::collections::BTreeMap<String, Option<String>>> = None;
         if let Some(typed) = &typed {
-            let mut source = match typed.rows {
-                Some(total) => PreviewRows {
-                    page: &typed.page,
-                    total,
-                },
-                None => PreviewRows::whole(&typed.page),
-            };
+            let mut source = PreviewRows::whole(&typed.page);
             names = source.columns().iter().map(|c| c.name.clone()).collect();
             let column_roles =
                 derive_column_roles(&names, view.condition.as_deref(), doc.making(), None);
-            drawn = Some(draw(ui, &mut source, &column_roles));
-            typed_empty = Some(source.total_rows() == 0);
+            let mut table = draw(ui, &mut source, &column_roles);
+            // The table scrolls through the page it holds; the rows recorded
+            // as drawn are the condition's, which the bands say.
+            table.rows = typed.rows.unwrap_or(table.rows);
+            typed_empty = Some(table.rows == 0);
+            drawn = Some(table);
             if doc.making().is_some_and(|m| m.patch.is_some()) {
                 let cursor = drawn
                     .as_ref()
