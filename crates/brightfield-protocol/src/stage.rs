@@ -96,7 +96,7 @@ impl ResolvedStage {
         }
     }
 
-    /// Lookup key for the design system's stage palette.
+    /// Canonical lowercase stage identifier used for tile IDs and widget keys.
     #[must_use]
     pub fn palette_key(&self) -> &str {
         match self {

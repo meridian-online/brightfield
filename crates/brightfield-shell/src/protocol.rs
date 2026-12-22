@@ -14,11 +14,13 @@
 //!   mapped to Protocol-context verbs *through the `brightfield-keys` registry*
 //!   (the binding table is the registry's, not a duplicated map) and drive the
 //!   framework-free [`ProtocolNav`] / [`StepsSheet`]: `h`/`l` producer/consumer,
-//!   `j`/`k` siblings, `za` fold, `Enter`/`Esc` drill, `S` steps, `y` yank.
-//! - **`za` re-lays-out the raster.** Folding the parameterised family under the
-//!   cursor swaps the displayed graph (collapsed tile ⇄ expanded members),
-//!   invalidates the raster cache, and re-presents through [`EguiCanvasHost`] —
-//!   the family *visibly* collapses/expands in the canvas.
+//!   `j`/`k` siblings, `za` toggle stage/group/family/CTE fold, `Enter` expand
+//!   or open, `/` focus filter search, `Esc` unwind search/filter/Steps sheet,
+//!   `S` steps, `y` yank.
+//! - **`za` re-lays-out the raster.** Folding a stage, group, parameterised
+//!   family, or SQL CTE under the cursor swaps the displayed graph, invalidates
+//!   the raster cache, and re-presents through [`EguiCanvasHost`] — the fold
+//!   *visibly* collapses/expands in the canvas.
 //!
 //! # What this file no longer does
 //!
@@ -305,8 +307,8 @@ pub struct ProtocolModel {
     column_pick: Option<String>,
     /// **Whether the Outline's cursor is on a column** rather than on a spine
     /// row: a column picked in the Columns tab, or selected on the dashboard,
-    /// puts it there, and a spine row selected by any gesture (a click, the
-    /// jump, `h j k l`, a drill or a fold) takes it off. The
+    /// puts it there, and a spine row selected by any gesture (a click,
+    /// `h j k l`, or a fold) takes it off. The
     /// column it is on is [`Self::selected_column`]. A column is put on a
     /// channel from here ([`Self::outline_column`]), so `z c` on a spine row
     /// puts no column, with or without one selected before it —
@@ -347,7 +349,15 @@ impl ProtocolModel {
             sql_sources: &inputs.sql_sources,
             source_steps: &source_steps,
         };
-        let fold_state = FoldState::default_for(&inputs.graph_full, &class_input);
+        let mut fold_state = FoldState::default_for(&inputs.graph_full, &class_input);
+        let failed_steps: BTreeSet<StepId> = inputs
+            .statuses
+            .iter()
+            .filter_map(|(step, status)| (*status == SeamStatus::Failed).then_some(step.clone()))
+            .collect();
+        if !failed_steps.is_empty() {
+            fold_state.auto_expand_failed(&inputs.graph_full, &class_input, &failed_steps);
+        }
         let folded = fold_graph(&inputs.graph_full, &class_input, &fold_state);
         let nav = ProtocolNav::new(&folded.graph);
         // **A data file opens with nothing selected.** The rail carries two
@@ -695,7 +705,7 @@ impl ProtocolModel {
 /// rather than inside the canvas pane.
 pub struct ProtocolDoc {
     /// The interaction model — GPU-free, unit-tested, and the only writer of
-    /// selection, fold and drill state.
+    /// selection, fold and filter state.
     pub model: ProtocolModel,
     /// The DAG raster: the host, the presented texture, and the key it was
     /// presented at.
@@ -1178,8 +1188,9 @@ pub struct GraphChipDrawn {
 
 /// Everything the DAG raster's pixels depend on.
 ///
-/// The generation catches a drill/scope re-layout an (expanded, flow) pair
-/// alone would miss; the device size catches a resize or a scale change; and
+/// The generation catches a stage, group, family, drawer, or CTE fold
+/// re-layout an (expanded, flow) pair alone would miss; the device size catches
+/// a resize or a scale change; and
 /// `dark` catches a theme switch, which since this increment changes most of
 /// the raster's colours rather than only the page tone behind them — a few
 /// solids (the issue badge, its glyph, the status tints) are paints and stay

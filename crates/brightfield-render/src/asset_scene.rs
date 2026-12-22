@@ -122,8 +122,15 @@ pub struct AssetInk {
     pub chip_label: Color,
     /// The word on the showing chip — `tabs.active_foreground`.
     pub chip_active_label: Color,
-    /// Stage pill palette resolved from [`meridian_design::semantic()`] for this mode.
-    pub stages: meridian_design::semantic::StagePalette,
+    /// Neutral stage pill ink resolved from `meridian_design::semantic(dark).stages.custom`.
+    /// Colour in Brightfield means only what kind of column something is;
+    /// stages are told apart by word and symbol, so each stage shares this one
+    /// contrast-gated warm grey.
+    pub stage_foreground: Color,
+    /// Neutral stage pill background resolved from `stages.custom.background`.
+    pub stage_background: Color,
+    /// Neutral stage pill border resolved from `stages.custom.border`.
+    pub stage_border: Color,
 }
 
 /// Opacity applied to non-matching nodes and incident edges during active filtering.
@@ -168,16 +175,25 @@ impl AssetInk {
             chip_active_border: ink(sem.borders.default_),
             chip_label: ink(sem.tabs.foreground),
             chip_active_label: ink(sem.tabs.active_foreground),
-            stages: sem.stages,
+            stage_foreground: ink(sem.stages.custom.foreground),
+            stage_background: ink(sem.stages.custom.background),
+            stage_border: ink(sem.stages.custom.border),
         }
     }
 
-    /// Resolve `(foreground, background, border)` for `stage` strictly from
-    /// [`Self::stages`] (which comes from `meridian_design::semantic(dark).stages`).
+    /// Resolve `(foreground, background, border)` for a stage.
+    ///
+    /// Colour in Brightfield means only what kind of column something is, so
+    /// each stage shares the one neutral contrast-gated ink from
+    /// `meridian_design::semantic(dark).stages.custom`
+    /// (`stage_ink_uses_neutral_custom_token_for_every_stage`).
     #[must_use]
-    pub fn stage_ink(&self, stage: &ResolvedStage) -> (Color, Color, Color) {
-        let s = self.stages.for_stage(stage.palette_key());
-        (ink(s.foreground), ink(s.background), ink(s.border))
+    pub fn stage_ink(&self, _stage: &ResolvedStage) -> (Color, Color, Color) {
+        (
+            self.stage_foreground,
+            self.stage_background,
+            self.stage_border,
+        )
     }
 
     /// The ink a seam chevron takes for its execution status — the two-channel
@@ -3051,7 +3067,7 @@ steps:
     }
 
     #[test]
-    fn asset_ink_resolves_all_stage_palettes_in_light_and_dark() {
+    fn stage_ink_uses_neutral_custom_token_for_every_stage() {
         use brightfield_protocol::stage::ResolvedStage;
 
         let cases = [
@@ -3065,18 +3081,17 @@ steps:
 
         for dark in [false, true] {
             let p = AssetInk::for_mode(dark);
-            let sem_stages = meridian_design::semantic(dark).stages;
-            assert_eq!(p.stages, sem_stages, "dark={dark}");
+            let neutral = meridian_design::semantic(dark).stages.custom;
+            let expected = (
+                ink(neutral.foreground),
+                ink(neutral.background),
+                ink(neutral.border),
+            );
             for stage in &cases {
-                let expected = sem_stages.for_stage(stage.palette_key());
                 assert_eq!(
                     p.stage_ink(stage),
-                    (
-                        ink(expected.foreground),
-                        ink(expected.background),
-                        ink(expected.border),
-                    ),
-                    "stage={stage:?} dark={dark}"
+                    expected,
+                    "each stage shares neutral stages.custom ink: stage={stage:?} dark={dark}"
                 );
             }
         }

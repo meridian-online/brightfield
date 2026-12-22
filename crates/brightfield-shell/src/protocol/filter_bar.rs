@@ -2,7 +2,7 @@
 //! compact Spine filter strip (when the canvas holds a view other than Graph).
 //!
 //! Colours, radii, heights, and gaps come from `meridian_design::semantic`
-//! (`StagePalette`, `Role::Warning`, `surfaces`, `borders`, `text`, `tabs`) and
+//! (`stages.custom`, `Role::Warning`, `surfaces`, `borders`, `text`, `tabs`) and
 //! the spacing/control ladders. Layouts stay bounded within their available
 //! width without registering off-screen hit rects
 //! (`narrow_viewports_bound_filter_bar_and_spine_filter_strip_without_overflow`).
@@ -229,13 +229,13 @@ fn neutral_chip_style(active: bool, mode: Mode) -> ChipStyle {
     }
 }
 
-fn stage_chip_style(stage: &ResolvedStage, active: bool, mode: Mode) -> ChipStyle {
+fn stage_chip_style(active: bool, mode: Mode) -> ChipStyle {
     let sem = semantic(mode.is_dark());
-    let token = sem.stages.for_stage(stage.palette_key());
+    let token = sem.stages.custom;
     if active {
         ChipStyle {
             fill: Some(chrome::colour(token.background)),
-            border: chrome::colour(token.border),
+            border: chrome::colour(sem.borders.default_),
             text: chrome::colour(token.foreground),
         }
     } else {
@@ -585,7 +585,7 @@ pub(crate) fn draw_graph_filter_header(
                         id: ui.id().with(("graph-stage", stage.palette_key())),
                         rect,
                         label,
-                        style: stage_chip_style(stage, active, mode),
+                        style: stage_chip_style(active, mode),
                         hover: &hover,
                     },
                     &mut drawn.controls,
@@ -1088,7 +1088,7 @@ pub(crate) fn draw_spine_filter_strip(
                         id: ui.id().with(("spine-stage", stage.palette_key())),
                         rect,
                         label: &label,
-                        style: stage_chip_style(stage, active, mode),
+                        style: stage_chip_style(active, mode),
                         hover: &hover,
                     },
                     &mut drawn.controls,

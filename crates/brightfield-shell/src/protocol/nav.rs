@@ -773,8 +773,8 @@ impl ProtocolModel {
             "protocol-drill-out" => self.escape_step(),
             "open-steps-sheet" => {
                 // Toggle, so `S` both opens and closes the sheet — pressing it
-                // again is the obvious way back to the canvas (Esc/Backspace also
-                // close it via drill_out).
+                // again is the obvious way back to the canvas (`Esc` also
+                // closes it via `escape_step`).
                 self.show_sheet = !self.show_sheet;
                 if self.show_sheet {
                     self.filter_search_focused = false;
@@ -2453,6 +2453,30 @@ steps:
         assert!(
             m.displayed_graph().nodes.contains_key(&ncen_output),
             "reveal_node must open inner family first and outer stage+group bands so {ncen_output} becomes visible"
+        );
+    }
+
+    #[test]
+    fn opening_large_protocol_with_failed_shape_step_auto_expands_enclosing_fold() {
+        use brightfield_protocol::contract_graph::SeamStatus;
+
+        let mut inputs = load_protocol_offline(EDGAR).expect("load edgar");
+        inputs
+            .statuses
+            .insert("build_sec_entities".to_string(), SeamStatus::Failed);
+
+        let m = ProtocolModel::new(inputs, Flow::Vertical);
+        assert!(
+            m.displayed_graph().nodes.contains_key(SQL_PRODUCED),
+            "opening a >8-step Protocol with a failed Shape step must auto-expand its enclosing stage/group fold so {SQL_PRODUCED} is immediately visible"
+        );
+        assert!(
+            m.fold_state
+                .open_stages
+                .iter()
+                .any(|id| id.contains(".shape.")),
+            "Shape stage band must be open at initial open when build_sec_entities is Failed: {:?}",
+            m.fold_state.open_stages
         );
     }
 }

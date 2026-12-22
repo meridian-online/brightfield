@@ -47,7 +47,7 @@ impl Item<ProtocolDoc> for CanvasPane {
             ICON_CANVAS,
             "Nothing to draw",
             "No protocol is open, or the graph in view holds no assets. \
-             Start from the example below, or widen the drill scope.",
+             Start from the example below.",
         );
         if let Some(start) = starts::for_pane(CANVAS) {
             empty = empty.with_next(Affordance::open(start.label, start.id));
@@ -118,10 +118,11 @@ impl Item<ProtocolDoc> for CanvasPane {
                 // chrome's second ring implementation; the hand-rolled 2px
                 // stroke at a 4px radius both replaced matched nothing else
                 // in the product.
-                // `selection_site`, not `selected`: while the chain fold is open
-                // the selection can name a node the fold absorbed, which the
-                // rail and the Operator still answer for and the canvas has
-                // no rectangle for. The ring goes on the node it folded into.
+                // `selection_site`, not `selected`: when a stage, group,
+                // family, or plumbing-drawer fold is collapsed, the selection
+                // can name a node the fold absorbed, which the rail and the
+                // Inspector still answer for while the canvas has no rectangle
+                // for it. The ring goes on the node or tile it folded into.
                 if let Some(sel) = doc.model.selection_site() {
                     if let Some(node) = doc.model.layout().positions.get(&sel).cloned() {
                         let r = node_rect(rect.min, &node);

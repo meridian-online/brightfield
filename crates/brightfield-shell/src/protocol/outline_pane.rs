@@ -1297,12 +1297,9 @@ fn stage_header_row(
         x += control::STEP_MARK + spacing::SPACE_2;
     }
 
-    // 3. Stage pill from `meridian_design::semantic(dark).stages`
-    let stage_key = row.stage.as_ref().map_or(
-        "shape",
-        brightfield_protocol::stage::ResolvedStage::palette_key,
-    );
-    let stage_ink = sem.stages.for_stage(stage_key);
+    // 3. Stage pill: one neutral contrast-gated ink (`stages.custom`) for every
+    // stage — colour in Brightfield means column kind only.
+    let stage_ink = sem.stages.custom;
     let pill_fg = tint(chrome::colour(stage_ink.foreground));
     let pill_bg = tint(chrome::colour(stage_ink.background));
     let pill_border = tint(chrome::colour(stage_ink.border));

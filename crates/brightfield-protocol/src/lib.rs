@@ -28,7 +28,6 @@
 //! `brightfield-render` (asset_scene) -> `brightfield-shell` (the Protocol
 //! panel and the headless shot).
 
-pub mod chain;
 pub mod chart_file;
 pub mod chart_history;
 pub mod chart_text;
@@ -57,7 +56,6 @@ pub mod stream;
 use std::fs;
 use std::path::Path;
 
-pub use chain::{chain_tails, contract_chains};
 pub use chart_history::{
     move_file_versions, pending_steps_in, record_unsaved, without_pending_steps, ChartChange,
     ChartVersion, ChartVersions, HistoryStore, NotListed, NotRecorded, PendingStep, VersionChange,

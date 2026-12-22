@@ -2474,7 +2474,10 @@ steps:
             .get("validate_orders")
             .cloned()
             .expect("validate_orders drawer anchor");
-        model.toggle_drawer_fold(&parquet_anchor);
+        assert!(
+            model.fold_state.open_drawers.contains(&parquet_anchor),
+            "ProtocolModel::new must auto-expand the publish drawer enclosing failed validate_orders"
+        );
 
         // Combined lineage focus on `orders` + query matching the nodeless
         // standalone check: `check_amount` and its stage header stay undimmed
