@@ -854,6 +854,21 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             limit,
             offset,
         },
+        // The same for a bar ranked over its rows: the categories are ranked,
+        // and the limit counted, over the rows the selection keeps.
+        QueryPlan::RankBands {
+            input,
+            band,
+            value,
+            dir,
+            limit,
+        } => QueryPlan::RankBands {
+            input: Box::new(apply_selection_filter(*input, predicate)),
+            band,
+            value,
+            dir,
+            limit,
+        },
         QueryPlan::Aggregation {
             input,
             group_by,
@@ -1678,6 +1693,7 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
         | QueryPlan::Bin { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_aggregates(input),
         QueryPlan::Source { .. } | QueryPlan::Singleton { .. } => false,
     }
@@ -1705,6 +1721,7 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::Projection { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_returns_rows(input),
         QueryPlan::Source { .. } => true,
     }

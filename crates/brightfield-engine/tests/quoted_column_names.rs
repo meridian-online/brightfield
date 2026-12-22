@@ -214,12 +214,13 @@ fn bar_lowerer_escapes_quoted_column_names() {
     let val = yaml_str(HOSTILE_VAL);
     let spec_yaml = format!(
         "{}plot:\n\
-         - mark: barX\n  data: {{ from: t }}\n  x: {val}\n  y: {cat}\n  sort: {{ y: -x, limit: 2 }}\n\
+         - mark: barX\n  data: {{ from: t }}\n  x: {val}\n  y: {cat}\n  sort: {{ y: -x, limit: 1 }}\n\
          - mark: barX\n  data: {{ from: t }}\n  x: {{ sum: {val} }}\n  y: {cat}\n  sort: {{ y: -x, limit: 2 }}\n\
          - mark: barY\n  data: {{ from: t }}\n  x: {cat}\n  y: {{ count: }}\n",
         numeric_data_yaml()
     );
     let results = run_all_marks(&spec_yaml, &["t"]);
+    // One category kept, with both of its rows.
     assert_eq!(results[0].0, 2);
     assert_eq!(results[1].0, 2);
     assert!(results[1].1.iter().any(|c| c == HOSTILE_CAT));

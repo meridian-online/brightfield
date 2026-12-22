@@ -130,6 +130,15 @@ A plot in Mosaic may hold marks that each read a different table (`data: { from:
 - **Adding a layer.** Clicking `+ Add layer` opens the Add layer sheet listing the tables and views in the Protocol not yet layered on the plot (hidden once every Protocol table is already on the plot). Choosing a table loads its rows from the held table, the Protocol's opening source, or the Protocol's last run (`rows_of_other_tables`), profiles its columns, appends a new mark via `ChartEdit::InsertMark` (`geo` when the table carries a `GEOMETRY` column, a coordinate-bound `dot` on a projected plot with a coordinate pair, a name-matched `dot` when both `x` and `y` names match, or an unbound `dot` otherwise), and switches the shelf to the new layer. If no run has produced that table yet, the window refuses with a toast and leaves the chart unchanged.
 - **Per-layer editing, undo, save, and graph edges.** Switching layers on the shelf updates the four channel cells and opens each column picker (`x`, `y`, `colour`) over that layer's own table's columns, so edits (`put_column_layer`, `put_colour_layer`, `put_mark_layer`) change only the active layer's mark(s). Adding and removing layers join the shelf undo stack (`u`) and Save's pending edits (`ChartEdit::InsertMark` / `ChartEdit::RemoveMark`). Saving writes the marks reading each table by name (with no absolute file path in `data:`), refreshes the Protocol graph (`add_chart_files`) when the chart file's read tables changed so the chart or dashboard node gains an edge from every table its marks read without disturbing routine saves, and reopening binds every layered table from the Protocol's last run.
 
+## A sorted bar over rows that share a category
+
+A `barY` or `barX` with a plain column for its value and `sort: { x: -y, limit: 10 }` orders its categories by the total of their rows, and the limit counts categories (`QueryPlan::RankBands`).
+
+- **The rows come back, not the totals.** A category that is kept keeps every row, in the table's order, so the renderer has the rows to draw and to colour.
+- **Equal totals fall back to the category's own order**, so a cut between two of them is the same on every run.
+- **Rows with no category are left out**, since they draw no bar and would take a place in the limit. A value that is not a finite number adds nothing to its category's total.
+- **A selection narrows the rows first.** The categories are ranked by what it leaves, as they are for a bar that writes an aggregate (`y: { sum: v }`).
+
 ## Rename chart
 
 Rename chart (`rename-chart`, ⇧F2, File menu) renames a draft, or a saved chart or dashboard file other than the opened table's own. It needs `Condition::ChartToRename`: *Rename chart needs a new or saved chart. Open one first.*

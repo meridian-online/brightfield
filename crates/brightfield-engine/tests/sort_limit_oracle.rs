@@ -19,8 +19,8 @@
 
 use brightfield_spec::{parse_spec, Format};
 use brightfield_sql::cube::derive_cube;
-use brightfield_sql::emit::{emit_all_queries, emit_sources, lower_mark_plan};
-use brightfield_sql::ir::{Predicate, QueryPlan, ScalarValue};
+use brightfield_sql::emit::{emit_all_queries, emit_query, emit_sources, lower_mark_plan};
+use brightfield_sql::ir::{Predicate, QueryPlan, ScalarValue, SelectionPredicate};
 use brightfield_sql::render::render_query;
 use duckdb::Connection;
 
@@ -184,8 +184,8 @@ fn tied_totals_fall_back_to_the_band_order() {
     assert_eq!(order(&limited), vec!["a", "b"]);
 }
 
-/// A pre-aggregated bar ranks by its value COLUMN, with no `GROUP BY`
-/// invented for it. The same wrapper over `SimpleLowerer`'s pass-through rows.
+/// A bar whose table already holds one row a category ranks by its value
+/// column, since each row is its category's total.
 #[test]
 fn a_pre_aggregated_bar_ranks_and_truncates_too() {
     let src = "data:\n  t:\n  - { cat: a, v: 2 }\n  - { cat: b, v: 9 }\n  \
@@ -198,6 +198,103 @@ fn a_pre_aggregated_bar_ranks_and_truncates_too() {
             .collect::<Vec<_>>(),
         vec!["b", "c"]
     );
+}
+
+/// The same eight rows drawn as they are: `mark` over `cat` and the plain
+/// column `v`, with a category's rows left for the renderer to stack.
+fn row_spec(mark: &str, limit: &str) -> String {
+    let (value, band) = match mark {
+        "barX" => ("x", "y"),
+        _ => ("y", "x"),
+    };
+    format!(
+        "data:\n  t:\n{ROWS}\nplot:\n- mark: {mark}\n  data: {{ from: t }}\n  \
+         {value}: v\n  {band}: cat\n  sort: {{ {band}: -{value}{limit} }}\n"
+    )
+}
+
+fn owned(rows: &[(&str, f64)]) -> Vec<Bar> {
+    rows.iter().map(|(b, v)| ((*b).to_string(), *v)).collect()
+}
+
+/// A bar over several rows a category ranks its categories by their totals,
+/// and its limit counts categories: every row of a kept category comes back,
+/// in the order the table holds them.
+///
+/// `c` holds the largest single row and is third by total, so a limit over the
+/// rows would keep it and drop part of `b`.
+#[test]
+fn a_bar_over_rows_that_share_a_category_keeps_the_largest_totals_whole() {
+    let kept = owned(&[("b", 4.0), ("b", 4.0), ("b", 4.0), ("q", 5.0), ("q", 4.0)]);
+    let rest = owned(&[("c", 6.0), ("a", 1.0), ("a", 2.0)]);
+    for mark in ["barX", "barY"] {
+        assert_eq!(bars(&row_spec(mark, ", limit: 2")), kept, "{mark}");
+        assert_eq!(
+            bars(&row_spec(mark, "")),
+            [kept.clone(), rest.clone()].concat(),
+            "{mark}: without a limit the categories are still in total order"
+        );
+    }
+}
+
+/// Ascending, the smallest totals are kept, and equal totals fall back to the
+/// category's own order.
+#[test]
+fn a_bar_over_rows_ranks_ascending_and_breaks_ties_by_category() {
+    let ascending = row_spec("barX", ", limit: 2").replace("-x", "x");
+    assert_eq!(
+        bars(&ascending),
+        owned(&[("a", 1.0), ("a", 2.0), ("c", 6.0)])
+    );
+    // `a` now totals 6 as well, over two rows to `c`'s one.
+    let tied = row_spec("barX", ", limit: 3").replace("cat: a, v: 2", "cat: a, v: 5");
+    assert_eq!(bars(&tied)[5..], owned(&[("a", 1.0), ("a", 5.0)]));
+}
+
+/// A selection narrows the rows before the categories are ranked, so the limit
+/// keeps the largest totals of what is selected. Over every row the two kept
+/// are `a` and `b`; over `g = 1` they are `b` and `q`.
+#[test]
+fn a_selection_ranks_the_categories_it_leaves() {
+    let src = "params:\n  brush: { select: intersect }\ndata:\n  t:\n  \
+               - { cat: a, v: 1, g: 1 }\n  - { cat: b, v: 2, g: 1 }\n  \
+               - { cat: b, v: 2, g: 1 }\n  - { cat: q, v: 3, g: 1 }\n  \
+               - { cat: a, v: 9, g: 2 }\nplot:\n- mark: barX\n  \
+               data: { from: t, filterBy: $brush }\n  x: v\n  y: cat\n  \
+               sort: { y: -x, limit: 2 }\n";
+    let spec = parse_spec(src, Format::Yaml).expect("spec parses").spec;
+    let conn = Connection::open_in_memory().expect("duckdb opens");
+    for ddl in emit_sources(&spec, None).expect("sources emit").statements {
+        conn.execute_batch(&ddl.sql).expect("ddl runs");
+    }
+    let kept = |selections: &[SelectionPredicate]| {
+        let query = emit_query(&spec, 0, None, Some(selections)).expect("mark emits");
+        rows(&conn, &query.sql)
+    };
+    assert_eq!(
+        kept(&[]),
+        owned(&[("a", 1.0), ("a", 9.0), ("b", 2.0), ("b", 2.0)])
+    );
+    let brush = vec![(
+        "brush".to_string(),
+        vec![(
+            "root/elsewhere".to_string(),
+            Predicate::Expr("\"g\" = 1".to_string()),
+        )],
+    )];
+    assert_eq!(kept(&brush), owned(&[("b", 2.0), ("b", 2.0), ("q", 3.0)]));
+}
+
+/// Rows with no category draw no bar, so they take no place in the limit. A
+/// value that is not a finite number draws nothing either, and leaves its
+/// category ranked by the rest of its rows.
+#[test]
+fn rows_that_draw_no_bar_take_no_place_in_the_limit() {
+    let src = "data:\n  t:\n    query: |\n      SELECT * FROM (VALUES (NULL, 99.0::DOUBLE), \
+               ('a', 'nan'::DOUBLE), ('a', 1.0), ('b', 7.0), ('c', 3.0)) AS t(cat, v)\n\
+               plot:\n- mark: barX\n  data: { from: t }\n  x: v\n  y: cat\n  \
+               sort: { y: -x, limit: 2 }\n";
+    assert_eq!(bars(src), owned(&[("b", 7.0), ("c", 3.0)]));
 }
 
 /// The pre-aggregation layer serves the same ranked, truncated bars the direct

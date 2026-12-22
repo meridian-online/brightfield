@@ -81,10 +81,10 @@ fn a_counting_bar_orders_by_the_reserved_count_column() {
     assert!(emitted.ends_with("LIMIT 3"), "{emitted}");
 }
 
-/// A pre-aggregated bar — a plain column on the value axis — ranks by that
-/// column. It takes `SimpleLowerer`'s pass-through plan and the same wrapper.
+/// A bar with a plain column on its value axis ranks its categories by the
+/// total of that column and returns their rows, not the totals.
 #[test]
-fn a_pre_aggregated_bar_ranks_by_its_value_column() {
+fn a_bar_over_a_plain_column_ranks_its_categories_by_their_totals() {
     let emitted = sql(
         "data:\n  t: [{ region: a, v: 1 }]\nplot:\n- mark: barX\n  data: { from: t }\n  \
          x: v\n  y: region\n  sort: { y: -x, limit: 2 }\n",
@@ -92,10 +92,16 @@ fn a_pre_aggregated_bar_ranks_by_its_value_column() {
     );
     assert_eq!(
         emitted,
-        "SELECT * FROM (SELECT * FROM (SELECT * FROM \"t\") AS _o \
-         ORDER BY \"v\" DESC, \"region\" ASC) AS _l LIMIT 2",
-        "the pass-through rows, ranked and truncated, with no GROUP BY \
-         invented for them"
+        "WITH __bf_band_rows AS (SELECT *, row_number() OVER () AS __bf_band_row \
+         FROM (SELECT * FROM \"t\") AS _i WHERE \"region\" IS NOT NULL), \
+         __bf_bands AS (SELECT \"region\" AS __bf_band, row_number() OVER (ORDER BY \
+         SUM(TRY_CAST(\"v\" AS DOUBLE)) FILTER (WHERE isfinite(TRY_CAST(\"v\" AS DOUBLE))) \
+         DESC NULLS LAST, \"region\" ASC) AS __bf_band_rank \
+         FROM __bf_band_rows GROUP BY \"region\") \
+         SELECT r.* EXCLUDE (__bf_band_row) FROM __bf_band_rows AS r \
+         JOIN __bf_bands AS b ON r.\"region\" = b.__bf_band WHERE b.__bf_band_rank <= 2 \
+         ORDER BY b.__bf_band_rank, r.__bf_band_row",
+        "the limit is on a category's rank, never on the rows"
     );
 }
 

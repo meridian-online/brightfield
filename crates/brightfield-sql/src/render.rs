@@ -255,6 +255,40 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
                 None => format!("SELECT * FROM ({inner}) AS _l LIMIT {limit}"),
             }
         }
+        // The categories are ranked in a grouped query of their own and joined
+        // back to the rows, so the ranking costs one row a category. Both read
+        // one named copy of the rows, so `input` is rendered, and its bindings
+        // recorded, once.
+        QueryPlan::RankBands {
+            input,
+            band,
+            value,
+            dir,
+            limit,
+        } => {
+            let inner = render_query(input, bindings);
+            let number = format!("TRY_CAST({value} AS DOUBLE)");
+            let dir = match dir {
+                SortDir::Asc => "ASC",
+                SortDir::Desc => "DESC",
+            };
+            let kept = limit
+                .map(|n| format!(" WHERE b.__bf_band_rank <= {n}"))
+                .unwrap_or_default();
+            format!(
+                "WITH __bf_band_rows AS (\
+                 SELECT *, row_number() OVER () AS __bf_band_row \
+                 FROM ({inner}) AS _i WHERE {band} IS NOT NULL), \
+                 __bf_bands AS (\
+                 SELECT {band} AS __bf_band, row_number() OVER (ORDER BY \
+                 SUM({number}) FILTER (WHERE isfinite({number})) {dir} NULLS LAST, \
+                 {band} ASC) AS __bf_band_rank \
+                 FROM __bf_band_rows GROUP BY {band}) \
+                 SELECT r.* EXCLUDE (__bf_band_row) FROM __bf_band_rows AS r \
+                 JOIN __bf_bands AS b ON r.{band} = b.__bf_band{kept} \
+                 ORDER BY b.__bf_band_rank, r.__bf_band_row"
+            )
+        }
         // The alias is what makes this a whole-ROW hash: `hash(_s)` over a
         // subquery alias hashes the row as a struct of the columns that
         // subquery projects. WHICH columns those are is therefore load-bearing,

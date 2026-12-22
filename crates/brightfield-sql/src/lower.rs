@@ -1578,9 +1578,11 @@ fn bin_spec_query(table: &str, value: &str, steps: i64, kind: ScaleType) -> Stri
 /// warning about, and there is no spec that parses as aggregating and lowers
 /// as `SELECT *`.
 ///
-/// A bar whose value channel is a plain column is pre-aggregated and
-/// delegates to [`SimpleLowerer`] unchanged, which is why `examples/bars.yaml`
-/// and `examples/bars-x.yaml` emit the same bytes as before.
+/// A bar whose value channel is a plain column delegates to [`SimpleLowerer`],
+/// so its rows reach the renderer as they are. Several of them may share a
+/// category, so a lifted `sort:` wraps those rows in a
+/// [`QueryPlan::RankBands`]: the categories are ordered by their totals, the
+/// `limit:` counts categories, and each one kept keeps all its rows.
 ///
 /// The aggregate is aliased to its source column (`count` to the reserved
 /// `__bf_count`) by the private `hex_aggregate_expr` — the convention hexbin
@@ -1592,16 +1594,17 @@ fn bin_spec_query(table: &str, value: &str, steps: i64, kind: ScaleType) -> Stri
 /// unspecified in DuckDB and the renderer draws in row order, so an unordered
 /// aggregation is a chart whose bars can move between runs.
 ///
-/// A lifted `sort:` ([`SpecValue::Sort`]) replaces that ordering with one on
-/// the VALUE — the ranked part of a ranked category bar — and its `limit:`
-/// becomes a [`QueryPlan::Limit`] above it, so the truncation happens after
-/// the ranking rather than to the rows feeding it. The band ordering stays as
-/// the tiebreak, because two categories with the same total would otherwise be
-/// back to the unspecified order this ordering exists to remove. Both halves
-/// reach the picture through ROW ORDER: `brightfield-render`'s
-/// `infer_column_scale` collects a band scale's categories in first-seen row
-/// order, so the query's row order is the order the bars are drawn in and the
-/// rows a limit kept are the only categories the launch scale has.
+/// On an aggregating bar a lifted `sort:` ([`SpecValue::Sort`]) replaces that
+/// ordering with one on the VALUE — the ranked part of a ranked category bar —
+/// and its `limit:` becomes a [`QueryPlan::Limit`] above it, so the truncation
+/// happens after the ranking rather than to the rows feeding it. The band
+/// ordering stays as the tiebreak, because two categories with the same total
+/// would otherwise be back to the unspecified order this ordering exists to
+/// remove. Both halves reach the picture through ROW ORDER:
+/// `brightfield-render`'s `infer_column_scale` collects a band scale's
+/// categories in first-seen row order, so the query's row order is the order
+/// the bars are drawn in and the rows a limit kept are the only categories the
+/// launch scale has.
 pub struct BarLowerer;
 
 impl MarkLower for BarLowerer {
@@ -1611,19 +1614,22 @@ impl MarkLower for BarLowerer {
         };
         let sort = opt_sort(&mark.options);
         let Some(agg) = opt_aggregate(&mark.options, value_key) else {
-            // Pre-aggregated bar — the rows pass through as before, ordered by
-            // the value column itself when the spec asked for an order.
+            // A plain value column: the rows pass through, and an order the
+            // spec asked for is an order of the categories by their totals.
             let plan = SimpleLowerer.lower(mark, ctx)?;
-            let Some((sort, value_col)) = sort.zip(opt_string(&mark.options, value_key)) else {
+            let column = |key| opt_string(&mark.options, key).map(quoted_name);
+            let (Some((descending, limit)), Some(value), Some(band)) =
+                (sort, column(value_key), column(band_key))
+            else {
                 return Ok(plan);
             };
-            let tiebreak = opt_string(&mark.options, band_key).map(quoted_name);
-            return Ok(apply_mark_sort(
-                plan,
-                &quoted_name(value_col),
-                tiebreak.as_deref(),
-                sort,
-            ));
+            return Ok(QueryPlan::RankBands {
+                input: Box::new(plan),
+                band,
+                value,
+                dir: sort_dir(descending),
+                limit,
+            });
         };
         let Some(band) = opt_string(&mark.options, band_key).map(str::to_string) else {
             return SimpleLowerer.lower(mark, ctx);
@@ -1657,7 +1663,7 @@ impl MarkLower for BarLowerer {
             aggregates: vec![aggregate],
         };
         Ok(match sort {
-            Some(sort) => apply_mark_sort(aggregated, &value_alias, Some(&band_key), sort),
+            Some(sort) => apply_mark_sort(aggregated, &value_alias, &band_key, sort),
             None => QueryPlan::Order {
                 input: Box::new(aggregated),
                 keys: vec![(band_key, SortDir::Asc)],
@@ -1677,6 +1683,15 @@ fn opt_sort(options: &IndexMap<String, ValueOrParamRef<SpecValue>>) -> Option<(b
     }
 }
 
+/// The direction a lifted `sort:` asks for.
+fn sort_dir(descending: bool) -> SortDir {
+    if descending {
+        SortDir::Desc
+    } else {
+        SortDir::Asc
+    }
+}
+
 /// The output column an aggregate expression writes, read off the expression
 /// itself rather than re-derived from the aggregate.
 ///
@@ -1693,8 +1708,7 @@ fn aggregate_output_column(aggregate: &AggregateExpr) -> String {
 /// Wrap `plan` in the `ORDER BY` — and the `LIMIT`, when one was written —
 /// that a lifted `sort:` asks for.
 ///
-/// `by` is the OUTPUT column the order reads: the aggregate's alias on the
-/// aggregating path, the value channel's own column on the pre-aggregated one.
+/// `by` is the OUTPUT column the order reads, the aggregate's alias.
 /// [`QueryPlan::Order`] renders its input as a subquery, so an alias is in
 /// scope there where it would not be in the aggregation's own `ORDER BY`.
 ///
@@ -1704,19 +1718,12 @@ fn aggregate_output_column(aggregate: &AggregateExpr) -> String {
 fn apply_mark_sort(
     plan: QueryPlan,
     by: &str,
-    tiebreak: Option<&str>,
+    tiebreak: &str,
     (descending, limit): (bool, Option<u64>),
 ) -> QueryPlan {
-    let dir = if descending {
-        SortDir::Desc
-    } else {
-        SortDir::Asc
-    };
-    let mut keys = vec![(by.to_string(), dir)];
-    if let Some(t) = tiebreak {
-        if t != by {
-            keys.push((t.to_string(), SortDir::Asc));
-        }
+    let mut keys = vec![(by.to_string(), sort_dir(descending))];
+    if tiebreak != by {
+        keys.push((tiebreak.to_string(), SortDir::Asc));
     }
     let ordered = QueryPlan::Order {
         input: Box::new(plan),

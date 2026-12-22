@@ -576,6 +576,31 @@ pub enum QueryPlan {
         offset: Option<usize>,
     },
 
+    /// The rows of `input`, with the categories in `band` ordered by the total
+    /// of `value` over each category's rows, and only the first `limit`
+    /// categories kept, every row of each.
+    ///
+    /// The rows are not added up, because the renderer stacks them and may
+    /// colour each its own way. Rows of one category come back in the order
+    /// `input` returned them. Equal totals are ordered by the category. A row
+    /// with no category draws no bar, so it is left out rather than taking a
+    /// place in the limit, and a value that is not a finite number is left out
+    /// of its category's total.
+    ///
+    /// A selection narrows `input`, so the categories are ranked by the rows it
+    /// keeps, as an aggregating bar's are.
+    RankBands {
+        input: Box<QueryPlan>,
+        /// The category column, as quoted SQL.
+        band: String,
+        /// The column totalled, as quoted SQL.
+        value: String,
+        /// Which end of the ranking comes first.
+        dir: SortDir,
+        /// How many categories are kept; `None` keeps them all.
+        limit: Option<u64>,
+    },
+
     /// A **pushed-down deterministic sample**: keep one row in `modulus`,
     /// chosen by a hash of the row's own bytes.
     ///
