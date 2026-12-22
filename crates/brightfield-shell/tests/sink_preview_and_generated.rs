@@ -20,6 +20,8 @@ use brightfield_shell::generated::{
 use brightfield_shell::operation_ui::draft::DraftModel;
 use brightfield_shell::secrets::GroupTemplate;
 
+use crate::support::operations::OpWindow;
+
 /// The model of a step that writes `orders`, with `sql` under the two lines
 /// arc opens a generated model with.
 fn model(sql: &str) -> String {
@@ -245,4 +247,75 @@ fn group_templates_gcs_and_azure_match_duckdb_slots() {
     }
     // A set saved for Google Cloud Storage under the S3 template still binds.
     assert!(GroupTemplate::S3R2.matches_group_hint("gcs"));
+}
+
+#[test]
+fn a_chart_over_an_export_is_refused_and_writes_nothing() {
+    use brightfield_keys::activity::{NEW_CHART, SHOW_CHART};
+    use brightfield_keys::Availability;
+
+    const SAMPLE: &str = "california_housing_sample.csv";
+    let mut win = OpWindow::on_copy_prepared(SAMPLE, |dir| {
+        let data = dir.join(SAMPLE);
+        let opened =
+            brightfield_shell::data_file::open(&data.to_string_lossy()).expect("the sample opens");
+        opened.protocol.save_to(dir).expect("the Protocol saves");
+        let manifest = dir.join("arcform.yaml");
+        let mut text = std::fs::read_to_string(&manifest).expect("the manifest reads");
+        text.push_str("  - name: export\n    sql: models/export.sql\n");
+        std::fs::write(&manifest, text).expect("the manifest writes");
+        std::fs::write(
+            dir.join("models/export.sql"),
+            "-- generated: write-delimited on california_housing_sample\n\
+             COPY california_housing_sample TO 'out.csv' (HEADER);\n",
+        )
+        .expect("the model writes");
+    });
+    let before = win.snapshot();
+    win.show_grid_of("export");
+    let node = win
+        .app
+        .node_in_focus()
+        .and_then(|focus| focus.table().cloned())
+        .expect("the export's grid is in front");
+    assert_eq!(
+        win.app.protocol_model().exporting_step(&node),
+        Some("export")
+    );
+
+    let missing = |why: &str| Some(Availability::Missing(why.to_string()));
+    for (verb, why) in [
+        (
+            NEW_CHART,
+            "export writes a file and makes no table to chart.",
+        ),
+        (
+            SHOW_CHART,
+            "export writes a file and makes no table to chart.",
+        ),
+        (
+            "save-rows-csv",
+            "export writes a file and makes no table to save.",
+        ),
+        (
+            "filter-rows-at-cursor",
+            "export writes a file and makes no table to work on.",
+        ),
+    ] {
+        assert_eq!(win.app.availability_of(verb), missing(why), "{verb}");
+    }
+
+    // Nor does asking past the greyed command start a run.
+    let ctx = win.ctx.clone();
+    assert!(!win.app.open_draft(&ctx, &node));
+    win.settle();
+    assert!(!win.app.node_preview_running());
+    assert_eq!(win.snapshot(), before);
+
+    // The table beside it is charted as before.
+    win.show_grid_of("california_housing_sample");
+    assert_eq!(
+        win.app.availability_of(NEW_CHART),
+        Some(Availability::Available)
+    );
 }

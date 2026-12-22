@@ -672,6 +672,9 @@ impl MeridianApp {
             protocol: source.map(|s| s.dir.clone()),
             takes_sources: self.protocol_taking_sources().is_some(),
             in_front,
+            no_table: step
+                .filter(|_| writes_file && !self.graph_on_canvas())
+                .map(|s| crate::generated::no_table_to(&s.name, "work on")),
             tables,
         }
     }

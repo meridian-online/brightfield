@@ -65,7 +65,7 @@ use std::path::{Path, PathBuf};
 use crate::one_step::{data_file_of_load, table_name, MODEL_PATH};
 
 /// The line arc opens a generated model with.
-const HEADER: &str = "-- generated:";
+pub(crate) const HEADER: &str = "-- generated:";
 
 /// The optional one-line JSON record arc writes directly beneath [`HEADER`].
 const OPERATION_RECORD: &str = "-- operation:";
@@ -927,6 +927,13 @@ pub fn is_sink_model(model: &str) -> bool {
 #[must_use]
 pub fn writes_file(step: &GeneratedStep) -> bool {
     matches!(step.effect, StepEffect::Generated(_)) && is_sink_model(&step.argument)
+}
+
+/// What the window says of a command that needs a table to `act` on, such as
+/// `chart`, over the step `step`, which writes a file.
+#[must_use]
+pub fn no_table_to(step: &str, act: &str) -> String {
+    format!("{step} writes a file and makes no table to {act}.")
 }
 
 /// What a step that writes a file says in place of its rows when its model is

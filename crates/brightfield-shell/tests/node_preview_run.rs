@@ -429,6 +429,56 @@ fn a_protocol_naming_no_database_is_previewed_the_same_way() {
     assert_eq!(win.app.protocol_model().last_run_label(), "last preview");
 }
 
+/// The step `export` with the model arc would generate for it, writing
+/// `prices` to `to`.
+const EXPORT: &str = "  - name: export\n    sql: models/export.sql\n";
+
+fn export_model(to: &str) -> String {
+    format!("-- generated: write-delimited on prices\nCOPY prices TO '{to}' (HEADER);\n")
+}
+
+#[test]
+fn a_protocol_with_an_export_previews_its_other_tables_without_writing_it() {
+    let (manifest, mut models) = bands_manifest();
+    let manifest = format!("{manifest}{EXPORT}");
+    // Outside the folder, where a run in a copy would write it too.
+    let out = scenes::scratch().join(format!("export-{}.csv", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let export = export_model(&out.to_string_lossy());
+    models.push(("models/export.sql", &export));
+    let dir = folder("export", &manifest, &models);
+    let mut win = open(&dir, &manifest, &models);
+    click_grid_under(&mut win, "price_bands");
+    until(&mut win, "the preview's rows", |win| draws(win, "7001"));
+    assert!(!out.exists(), "a preview wrote the export");
+    assert!(
+        records(&dir).is_empty(),
+        "the copy's run was recorded in the folder"
+    );
+}
+
+#[test]
+fn a_preview_that_needs_an_export_outside_the_folder_is_refused() {
+    use brightfield_shell::node_preview::{sample_run, Upstream};
+    let (manifest, models) = bands_manifest();
+    let manifest = format!("{manifest}{EXPORT}");
+    for to in ["../out.csv", "/nowhere/out.csv", "s3://bucket/out.csv"] {
+        let export = export_model(to);
+        let mut models = models.clone();
+        models.push(("models/export.sql", &export));
+        let dir = folder("export-outside", &manifest, &models);
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let needs = Upstream::new(["export".to_string()], Vec::new());
+        let runner = crate::support::operations::runner();
+        let refused = sample_run(&dir, &runner, scratch.path(), &needs)
+            .expect_err("the copy would write outside itself");
+        assert!(
+            refused.starts_with("export writes outside the Protocol's folder"),
+            "{to}: {refused}"
+        );
+    }
+}
+
 #[test]
 fn a_node_with_no_fetch_upstream_runs_without_an_unrelated_fetch() {
     let stub = Stub::declaring_length(b"not a zip archive".repeat(200));
