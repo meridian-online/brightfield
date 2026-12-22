@@ -7,6 +7,8 @@
 
 use crate::support::agent_protocol;
 use crate::support::hand_written;
+use crate::support::harness::runner;
+use crate::support::http_stub;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1871,18 +1873,55 @@ steps:
             && e.via.as_deref() == Some("summarise")
     }));
 
-    // The build still lacks the opendal runtime feature, so Run remains refused.
+    // arc knows both operators, so the full edition refuses neither step, and the managed
+    // edition refuses the uv step alone.
     let manifest = brightfield_shell::unknown_operator::load_manifest(dir.path()).expect("loads");
-    let beyond = brightfield_shell::beyond_edition::beyond_edition(
-        dir.path(),
-        &manifest,
-        brightfield_shell::edition::Edition::Full,
-    )
-    .expect("opendal_fetch is beyond a build without the opendal feature");
+    let beyond = |edition| {
+        brightfield_shell::beyond_edition::every_step_beyond(dir.path(), &manifest, edition)
+            .into_iter()
+            .map(|b| b.step)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        beyond.reason,
-        brightfield_shell::beyond_edition::Reason::UnknownOperator("opendal_fetch@1".to_string())
+        beyond(brightfield_shell::edition::Edition::Full),
+        [""; 0],
+        "the full edition refuses neither"
     );
+    assert_eq!(
+        beyond(brightfield_shell::edition::Edition::Managed),
+        ["summarise"]
+    );
+}
+
+/// arc lists `opendal_fetch` whether or not its `opendal` feature is on, and needs the feature to
+/// run it, so a run is what shows the window's child process has it.
+#[test]
+fn a_run_fetches_an_opendal_step_into_the_protocols_folder() {
+    agent_protocol::arc_stores();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let served = b"id,name\n1,Two Birds\n".to_vec();
+    let stub = http_stub::Stub::declaring_length(served.clone());
+    std::fs::write(
+        dir.path().join("arcform.yaml"),
+        format!(
+            r#"name: opendal_run
+engine: duckdb
+steps:
+  - name: fetch_breweries
+    op: opendal_fetch@1
+    with:
+      from: "{}"
+      to: raw/breweries.csv
+"#,
+            stub.url_of("breweries.csv")
+        ),
+    )
+    .expect("write manifest");
+
+    let finished = run::Run::begin(&runner(), dir.path(), || {}).wait();
+    assert!(finished.succeeded, "the run succeeds:\n{}", finished.log);
+    let fetched = std::fs::read(dir.path().join("raw/breweries.csv")).expect("the file is there");
+    assert_eq!(fetched, served);
 }
 
 /// Write a Protocol into `dir` that loads `codes` from a CSV, measures it, and
