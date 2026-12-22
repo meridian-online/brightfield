@@ -81,8 +81,8 @@ fn a_counting_bar_orders_by_the_reserved_count_column() {
     assert!(emitted.ends_with("LIMIT 3"), "{emitted}");
 }
 
-/// A pre-aggregated bar — a plain column on the value axis — ranks by that
-/// column. It takes `SimpleLowerer`'s pass-through plan and the same wrapper.
+/// A bar with a plain column on the value axis ranks its bands by the total of
+/// their rows and keeps each band it keeps whole.
 #[test]
 fn a_bar_over_plain_rows_ranks_its_bands_by_their_totals() {
     let emitted = sql(
@@ -96,7 +96,9 @@ fn a_bar_over_plain_rows_ranks_its_bands_by_their_totals() {
          (SELECT *, SUM(TRY_CAST(\"v\" AS DOUBLE)) \
          FILTER (WHERE isfinite(TRY_CAST(\"v\" AS DOUBLE))) \
          OVER (PARTITION BY \"region\") AS __bf_band_total, \
-         row_number() OVER () AS __bf_band_row FROM (SELECT * FROM \"t\") AS _r) AS _t \
+         row_number() OVER () AS __bf_band_row FROM \
+         (SELECT * FROM (SELECT * FROM \"t\") AS _f WHERE \"region\" IS NOT NULL) \
+         AS _r) AS _t \
          QUALIFY dense_rank() OVER (ORDER BY __bf_band_total DESC, \"region\" ASC) <= 2 \
          ORDER BY __bf_band_total DESC, \"region\" ASC, __bf_band_row ASC",
         "every row of the top two bands, with no GROUP BY invented for them"

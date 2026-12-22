@@ -1579,9 +1579,10 @@ fn bin_spec_query(table: &str, value: &str, steps: i64, kind: ScaleType) -> Stri
 /// warning about, and there is no spec that parses as aggregating and lowers
 /// as `SELECT *`.
 ///
-/// A bar whose value channel is a plain column is pre-aggregated and
-/// delegates to [`SimpleLowerer`] unchanged, which is why `examples/bars.yaml`
-/// and `examples/bars-x.yaml` emit the same bytes as before.
+/// A bar whose value channel is a plain column delegates to [`SimpleLowerer`],
+/// and the renderer stacks the rows that share a category. With a lifted
+/// `sort:` its categories are ranked by the total of their rows, each kept
+/// whole ([`QueryPlan::RankBands`]).
 ///
 /// The aggregate is aliased to its source column (`count` to the reserved
 /// `__bf_count`) by the private `hex_aggregate_expr` — the convention hexbin
@@ -1593,7 +1594,8 @@ fn bin_spec_query(table: &str, value: &str, steps: i64, kind: ScaleType) -> Stri
 /// unspecified in DuckDB and the renderer draws in row order, so an unordered
 /// aggregation is a chart whose bars can move between runs.
 ///
-/// A lifted `sort:` ([`SpecValue::Sort`]) replaces that ordering with one on
+/// On an aggregating bar, and on one over plain rows that writes its own ends,
+/// a lifted `sort:` ([`SpecValue::Sort`]) replaces that ordering with one on
 /// the VALUE — the ranked part of a ranked category bar — and its `limit:`
 /// becomes a [`QueryPlan::Limit`] above it, so the truncation happens after
 /// the ranking rather than to the rows feeding it. The band ordering stays as
@@ -1621,9 +1623,16 @@ impl MarkLower for BarLowerer {
             // A bar that stacks its rows is ranked by the stacks it draws.
             if let Some(StackedBar { band, value }) = stacked_bar(mark) {
                 let (descending, limit) = sort;
-                return Ok(QueryPlan::RankBands {
+                let band = quoted_name(&band);
+                // Rows with no category draw no bar, so they take no place
+                // among the ones a limit keeps.
+                let named = QueryPlan::Filter {
                     input: Box::new(plan),
-                    band: quoted_name(&band),
+                    predicate: Predicate::Expr(format!("{band} IS NOT NULL")),
+                };
+                return Ok(QueryPlan::RankBands {
+                    input: Box::new(named),
+                    band,
                     value: quoted_name(&value),
                     dir: if descending {
                         SortDir::Desc
