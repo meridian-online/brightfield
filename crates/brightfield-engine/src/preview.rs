@@ -1592,7 +1592,7 @@ pub struct WarmPreview {
     /// The table the last read made, dropped before the next.
     pub(crate) drafted: Option<String>,
     /// The last table the open made, which a chain read's first step reads,
-    /// with the last step the open was given (`None` for none).
+    /// with the last step the open was given, if it was given one.
     pub(crate) top: (String, Option<(String, PreviewOp)>),
     /// The tables chain reads have made after the open and not dropped, in
     /// the order they were made: a later chain read that asks for one of
