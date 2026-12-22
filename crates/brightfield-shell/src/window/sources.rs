@@ -568,7 +568,7 @@ impl MeridianApp {
         if protocol.sources.tables.len() > 1 {
             self.open_model_pane_with(ctx, protocol, runner, true, false);
         } else {
-            match crate::data_file::open_one_table(&protocol) {
+            match crate::data_file::open_one_table_in_mode(&protocol, self.mode) {
                 Ok(opened) => {
                     self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
                 }

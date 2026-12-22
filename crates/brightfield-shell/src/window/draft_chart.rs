@@ -74,6 +74,17 @@ impl MeridianApp {
             .is_some_and(crate::four_square::FourSquare::is_composing)
     }
 
+    /// Where the suggestion four-square drew cell `cell` on the last frame, in
+    /// window points, while the four-square is on the canvas.
+    #[must_use]
+    pub fn four_square_cell_rect(&self, cell: usize) -> Option<egui::Rect> {
+        self.four_square_shown()?
+            .drawn()
+            .get(cell)
+            .copied()
+            .filter(|rect| rect.is_positive())
+    }
+
     /// How many suggestion four-square cells have a composed picture ready.
     /// A test hook.
     #[must_use]
@@ -547,6 +558,7 @@ impl MeridianApp {
                 })
                 .collect(),
         );
+        let _ = live.set_mode(self.mode);
         let mut composed = live.present()?;
         if picked.is_none() {
             composed.diagnostics.diagnostics.clear();

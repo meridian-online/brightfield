@@ -1180,6 +1180,7 @@ pub(super) fn compose_from_results(
                 &marks,
                 &channel_maps,
                 &scales,
+                tick_counts,
                 &tick_formats,
             );
             let shapes = shape_layer(

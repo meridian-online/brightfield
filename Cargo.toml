@@ -149,8 +149,13 @@ debug = "line-tables-only"
 # `bundled`, and a feature cannot be switched off once one crate turns it on, so
 # the switch has to live in the crate's build script. vendor/libduckdb-sys/
 # BRIGHTFIELD.md lists the change and how to carry it to a new version.
+#
+# winit as crates.io publishes 0.30.13, without the private CoreGraphics
+# functions it calls to blur a window on macOS, which App Review refuses to see
+# linked. vendor/winit/BRIGHTFIELD.md lists the change and when to drop it.
 [patch.crates-io]
 libduckdb-sys = { path = "vendor/libduckdb-sys" }
+winit = { path = "vendor/winit" }
 
 # DuckDB's C++ is built without debug info in a dev build, and so as DuckDB's
 # release build is. From 1.20000.0, libduckdb-sys defines DuckDB's `DEBUG` when

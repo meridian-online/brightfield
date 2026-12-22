@@ -253,6 +253,11 @@ jobs:
       - name: the vendored libduckdb-sys is the published crate and its one change
         run: cargo xtask ci --step vendored-libduckdb-sys
 
+      # vendor/winit is crates.io's winit without the private macOS functions
+      # App Review refuses, held to the published crate the same way.
+      - name: the vendored winit is the published crate and its one change
+        run: cargo xtask ci --step vendored-winit
+
   # THE ONE GATE IN THIS WORKFLOW WHOSE CHECK READS RUSTC. It became a job of
   # its own so the job above could run with no toolchain; that job installs
   # one now, to build the command, and this job stays its own check on a pull

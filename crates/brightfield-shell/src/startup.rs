@@ -59,6 +59,7 @@ use brightfield_workbench::persist::{self, LoadOutcome, SavedLayout};
 use brightfield_workbench::{window_tree, Workspace};
 
 use crate::app::chart_registry;
+use crate::design::Mode;
 use crate::protocol::protocol_registry;
 
 /// The environment variable that relocates the config directory, for tests and
@@ -219,8 +220,25 @@ pub fn opening_boot(
     flow: brightfield_protocol::layout::Flow,
     sample: Option<brightfield_sql::ir::SampleRate>,
 ) -> Result<crate::window::Boot, String> {
+    opening_boot_in_mode(spec, opened, flow, sample, Mode::Light)
+}
+
+/// [`opening_boot`], composing the opening document's first chart scene
+/// directly in `mode` so a dark-mode launch does not compose once in light and
+/// again on the first frame.
+///
+/// # Errors
+///
+/// As [`opening_boot`].
+pub fn opening_boot_in_mode(
+    spec: Option<&str>,
+    opened: Option<&str>,
+    flow: brightfield_protocol::layout::Flow,
+    sample: Option<brightfield_sql::ir::SampleRate>,
+    mode: Mode,
+) -> Result<crate::window::Boot, String> {
     if let Some(spec) = spec {
-        return crate::window::Boot::open_sampled(spec, flow, None, sample);
+        return crate::window::Boot::open_sampled_in_mode(spec, flow, None, sample, mode);
     }
     let Some(id) = opened else {
         return Ok(crate::window::Boot::empty());
@@ -250,8 +268,10 @@ pub fn opening_boot(
             return Ok(crate::window::Boot::empty());
         }
     }
-    Ok(crate::window::Boot::start(id, flow).unwrap_or_else(|e| {
-        eprintln!("could not reopen {id}: {e}");
-        crate::window::Boot::empty()
-    }))
+    Ok(
+        crate::window::Boot::start_in_mode(id, flow, mode).unwrap_or_else(|e| {
+            eprintln!("could not reopen {id}: {e}");
+            crate::window::Boot::empty()
+        }),
+    )
 }

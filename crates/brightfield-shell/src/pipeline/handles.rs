@@ -1,7 +1,7 @@
 //! Composed plot handles, axis hit targets, hover layers, and map shape layers.
 
 use arrow::record_batch::RecordBatch;
-use brightfield_render::axis::{AxisTargets, PlotAxes};
+use brightfield_render::axis::{tick_format_as_drawn, AxisTargets, PlotAxes};
 use brightfield_render::canvas_host::SurfaceRect;
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::layout::ChartLayout;
@@ -316,8 +316,10 @@ pub struct HoverLayer {
     /// on a `dot` mark (such as auto-inferred identity columns on geographic
     /// point maps), in declared order.
     pub tooltip_channels: Vec<(String, String)>,
-    /// The tick formats the plot wrote for its positional axes, which a readout prints a value
-    /// on that axis with.
+    /// The tick formats a readout prints a value on each positional axis with. For
+    /// [`HoverKind::Rows`] they are the ones the axes draw with ([`tick_format_as_drawn`]); for
+    /// [`HoverKind::Bin`] they are the ones the plot wrote, since a bin's edges take their
+    /// decimals from the bin's own step.
     pub tick_formats: brightfield_spec::layout::TickFormats,
     /// Whether this layer reads rows or histogram bins.
     pub kind: HoverKind,
@@ -733,6 +735,7 @@ pub(super) fn hover_layer(
     marks: &[&brightfield_spec::ast::Mark],
     maps: &[ChannelMap],
     scales: &ScaleSet,
+    tick_counts: brightfield_spec::layout::TickCounts,
     tick_formats: &brightfield_spec::layout::TickFormats,
 ) -> Option<HoverLayer> {
     let has_narrowing = group_marks.iter().any(|&mi| narrows(marks[mi]));
@@ -763,11 +766,18 @@ pub(super) fn hover_layer(
         .iter()
         .filter(|(c, _)| matches!(c, Channel::X | Channel::Y))
         .count();
+    let as_drawn = |channel, target, format: &Option<_>| {
+        let format = format.as_ref()?;
+        Some(tick_format_as_drawn(scales.get(channel)?, target, format))
+    };
     (positional == 2).then(|| HoverLayer {
         mark,
         channels,
         tooltip_channels,
-        tick_formats: tick_formats.clone(),
+        tick_formats: brightfield_spec::layout::TickFormats {
+            x: as_drawn(Channel::X, tick_counts.x_target(), &tick_formats.x),
+            y: as_drawn(Channel::Y, tick_counts.y_target(), &tick_formats.y),
+        },
         kind: HoverKind::Rows,
     })
 }

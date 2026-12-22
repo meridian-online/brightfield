@@ -902,6 +902,7 @@ pub const STORE_PATHS: &[&str] = &[
     "scripts/store-signing.sh",
     "packaging/store/**",
     "packaging/Info.plist",
+    "vendor/winit/**",
     ".github/workflows/store.yml",
 ];
 

@@ -27,6 +27,7 @@ mod bar_orientation;
 #[cfg(feature = "bench-hooks")]
 mod bench_hooks;
 mod binned_histogram;
+mod clip;
 mod close_question_baseline;
 mod colour_literals;
 mod column_explorer_baseline;

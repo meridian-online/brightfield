@@ -18,6 +18,8 @@
 #     what DuckDB v2.0.1's release prints, which arc checks, and its built-in
 #     FineType answers finetype_version() matching packaging/finetype-pin.env;
 #   - no .duckdb_extension file is anywhere in the bundle;
+#   - no program or library in the bundle imports a CGS or SLS function, the
+#     private window server interfaces App Review refuses;
 #   - Brightfield and its helper copy link Meridian's DuckDB by @rpath and find
 #     it in Contents/Frameworks;
 #   - FineType's manifest names files, none of them an extension file, and
@@ -44,8 +46,8 @@
 # Then it shows the checks can fail: a copy of the bundle with one helper
 # re-signed with the app's entitlements, a copy carrying an extension file, a
 # copy whose GEOS notice is gone, a copy declaring macOS 11.0, a copy carrying
-# the full edition's identifier, and a copy declaring the wrong category are
-# each refused.
+# the full edition's identifier, a copy declaring the wrong category, and a
+# copy with a helper that imports a private function are each refused.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -139,6 +141,21 @@ check() {
   got="$(find "$app" -name '*.duckdb_extension')"
   if [ -z "$got" ]; then ok "no .duckdb_extension file in the bundle"
   else bad "extension files in the bundle: $got"; fi
+
+  # App Review scans every binary for these, called or not (vendor/winit's
+  # BRIGHTFIELD.md). A binary nm cannot read fails rather than passing unread.
+  local macho imports private="" scanned=0
+  while IFS= read -r macho; do
+    file -b "$macho" | grep -q 'Mach-O' || continue
+    if ! imports="$(nm -u "$macho" 2>/dev/null)"; then
+      private="$private ${macho#"$app"/}:unreadable"; continue
+    fi
+    scanned=$((scanned + 1))
+    got="$(grep -oE '(^|[[:space:]])_(CGS|SLS)[A-Z][A-Za-z0-9_]*' <<<"$imports" | sort -u | tr -d ' \t' | tr '\n' ' ')"
+    if [ -n "$got" ]; then private="$private ${macho#"$app"/}:${got% }"; fi
+  done < <(find "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Frameworks" -type f 2>/dev/null)
+  if [ -z "$private" ] && [ "$scanned" -gt 0 ]; then ok "none of the bundle's $scanned binaries imports a private CGS or SLS function"
+  else bad "private window server imports in $scanned binaries read:${private:- no binary found}"; fi
 
   local exe
   for exe in "$app/Contents/MacOS/brightfield" "$app/Contents/Helpers/brightfield-helper"; do
@@ -325,6 +342,16 @@ refused="$(check "$SCRATCH/wrong-category.app")"
 if grep -q "^FAIL Info.plist's LSApplicationCategoryType" <<<"$refused"; then
   echo "ok   refused"
 else echo "FAIL a bundle declaring the wrong app category passed"; status=1; fi
+
+echo "== the checks refuse a bundle with a helper that imports a private function"
+cp -R "$APP" "$SCRATCH/private-api.app"
+printf 'extern int CGSMainConnectionID(void);\nint main(void) { return CGSMainConnectionID(); }\n' > "$SCRATCH/private.c"
+if cc -Wl,-U,_CGSMainConnectionID -o "$SCRATCH/private-api.app/Contents/Helpers/private-probe" "$SCRATCH/private.c"; then
+  refused="$(check "$SCRATCH/private-api.app")"
+  if grep -q '^FAIL private window server imports.*Contents/Helpers/private-probe:_CGSMainConnectionID' <<<"$refused"; then
+    echo "ok   refused"
+  else echo "FAIL a bundle with a private import passed"; status=1; fi
+else echo "FAIL could not build a program with a private import"; status=1; fi
 
 if [ "$status" -eq 0 ]; then echo "package-store-selftest: all checks passed"
 else echo "package-store-selftest: FAILED" >&2; fi
