@@ -1242,7 +1242,12 @@ impl MeridianApp {
     fn step_exists_in_protocol_or_typed(&self, step: &str) -> bool {
         self.protocol.doc.model.knows_step(step)
             || self.charts.doc.typed_steps().iter().any(|t| t.name == step)
-            || self.model.as_ref().is_some_and(|m| m.knows_step(step))
+            // The pane's own list answers while the pane is shown. Behind the grid, the grid's
+            // document lists the steps, and a run or a save reads that again first.
+            || self
+                .model
+                .as_ref()
+                .is_some_and(|m| m.shown() && m.knows_step(step))
     }
 
     /// Drop buffers and side-state for steps absent from both the Protocol

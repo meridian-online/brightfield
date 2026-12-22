@@ -2819,6 +2819,160 @@ fn a_derived_tables_mark_opens_its_step_and_its_name_opens_its_rows() {
     );
 }
 
+/// Run the Protocol and wait for its run to land.
+fn run_and_land(win: &mut Window) {
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "the run did not start");
+    land(win);
+}
+
+/// Wait for the run under way to land.
+fn land(win: &mut Window) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while win.app.run_outstanding() {
+        assert!(std::time::Instant::now() < deadline, "the run never landed");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.frame(Vec::new());
+    }
+    win.frame(Vec::new());
+}
+
+/// **After a run, going back from a step shows the rows that run made**, and over unsaved edits
+/// the rows stay as they were with a banner saying which run they are from.
+#[test]
+fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
+    let mut win = Window::over_own_files();
+    let dir = win.pane().protocol.dir.clone();
+    let recorded = "CREATE OR REPLACE TABLE sales_named AS SELECT id, name FROM sales";
+    for args in [
+        &["sql", "record", "--name", "sales_named", recorded][..],
+        &["run"][..],
+    ] {
+        let out = brightfield_shell::run::arc_with_args(&runner(), &dir, args);
+        assert!(out.succeeded, "{}\n{}", out.stdout, out.stderr);
+    }
+    touch_manifest(&dir);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    let open_rows = |win: &mut Window| {
+        let at = win.drawn_row("sales_named").name_rect.center();
+        win.click(at);
+        win.frame(Vec::new());
+        assert_eq!(step_on_canvas(win), None);
+        assert_eq!(win.app.model_grid_table(), Some("sales_named"));
+        win.app
+            .chart_doc()
+            .grid_drawn()
+            .expect("the grid drew")
+            .rows
+    };
+    let open_step = |win: &mut Window| {
+        let at = win.drawn_row("sales_named").step_rect.expect("its mark");
+        win.click(at.center());
+        assert_eq!(step_on_canvas(win).as_deref(), Some("sales_named"));
+    };
+    let rows = open_rows(&mut win);
+    open_step(&mut win);
+    let ctx = win.ctx.clone();
+    let doubled = |times: usize| {
+        let all = vec!["SELECT id, name FROM sales"; times].join(" UNION ALL ");
+        format!("CREATE OR REPLACE TABLE sales_named AS {all};\n")
+    };
+    win.app.set_step_sql_text(&ctx, "sales_named", &doubled(2));
+    run_and_land(&mut win);
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("sales_named"));
+    assert_eq!(open_rows(&mut win), rows * 2, "{:?}", said(&win));
+
+    // Run saves the edits it finds, so these are made once it has landed.
+    open_step(&mut win);
+    win.app.set_step_sql_text(&ctx, "sales_named", &doubled(3));
+    run_and_land(&mut win);
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("1 = 1".to_string()),
+            order: None,
+        });
+    win.frame(Vec::new());
+    assert!(win.app.chart_doc().has_unsaved_work(), "nothing is unsaved");
+    assert_eq!(open_rows(&mut win), rows * 2);
+    assert!(win.app.chart_doc().has_unsaved_work(), "the edits went");
+    assert_eq!(
+        said(&win),
+        ["sales_named shows rows from before the last run"]
+    );
+}
+
+/// Going back from a step to a table whose saved chart was on the canvas goes back to the chart.
+#[test]
+fn going_back_from_a_step_goes_back_to_the_saved_chart() {
+    use brightfield_shell::window::CanvasHolds;
+    let mut win = Window::over_own_files();
+    let dir = win.pane().protocol.dir.clone();
+    let chart = brightfield_model::panel_capture::table_dashboard_file(&dir, "sales");
+    std::fs::create_dir_all(chart.parent().unwrap()).unwrap();
+    std::fs::write(
+        &chart,
+        "data:\n  opened:\n    file: .grid/sales.parquet\nplot:\n  - mark: dot\n    data:\n      from: opened\n    x: id\n    y: id\n",
+    )
+    .unwrap();
+    click_row(&mut win, "sales");
+    win.frame(Vec::new());
+    let held = win.app.canvas_holds().clone();
+    assert!(
+        matches!(held, CanvasHolds::Dashboard { .. } | CanvasHolds::Chart),
+        "the saved chart did not open: {held:?}, {:?}",
+        said(&win)
+    );
+    for close in [true, false] {
+        click_row(&mut win, "silver_sales");
+        assert_eq!(step_on_canvas(&win).as_deref(), Some("silver_sales"));
+        if close {
+            close_key(&mut win);
+        } else {
+            click_row(&mut win, "sales");
+        }
+        assert_eq!(win.app.canvas_holds(), &held, "closed: {close}");
+    }
+}
+
+/// A step taken out of the manifest while its SQL is edited over the model loses its buffer when
+/// a run reads the manifest again.
+#[test]
+fn a_step_removed_from_the_manifest_loses_its_unsaved_sql_when_a_run_lands() {
+    let mut win = Window::over_own_files();
+    let dir = win.pane().protocol.dir.clone();
+    std::fs::write(
+        dir.join("models/no_empty_sales.sql"),
+        "SELECT * FROM sales WHERE false;\n",
+    )
+    .unwrap();
+    let manifest = dir.join("arcform.yaml");
+    let without = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        format!("{without}- name: no_empty_sales\n  check: models/no_empty_sales.sql\n  risk: a sale with no name\n  depends_on:\n  - silver_sales\n"),
+    )
+    .unwrap();
+    touch_manifest(&dir);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    click_row(&mut win, "no_empty_sales");
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("no_empty_sales"));
+    std::fs::write(&manifest, without).unwrap();
+    touch_manifest(&dir);
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "the run did not start");
+    win.app
+        .set_step_sql_text(&ctx, "no_empty_sales", "SELECT 1 WHERE false;\n");
+    assert!(win.app.has_dirty_step_sql(), "the edit was not taken");
+    land(&mut win);
+    assert!(
+        !win.app.has_dirty_step_sql(),
+        "a step the Protocol no longer has kept its unsaved SQL"
+    );
+}
+
 /// Date the manifest in `dir` ahead, so a change within the clock's grain is seen.
 fn touch_manifest(dir: &Path) {
     std::fs::File::options()

@@ -1167,6 +1167,7 @@ impl MeridianApp {
                 self.clear_model_copy_cooldown();
                 if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
                     model.invalidate_spine();
+                    model.grid_before_run = model.in_grid.is_some();
                 }
                 let keep = self.moved_rows().map(|(path, _)| path.to_path_buf());
                 self.table_sessions.drop_except(keep.as_deref());

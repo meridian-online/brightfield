@@ -17,6 +17,9 @@ use super::{
     rail_collapse, remembered_id, Boot, MeridianApp, Overlay, ProtocolOpenTelemetry,
 };
 
+/// The banner over rows from before the last run, kept for the unsaved edits they hold.
+const GRID_BEFORE_RUN: &str = "model-grid-before-run";
+
 /// The model pane's document and its live item, while the window holds an own-files Protocol.
 ///
 /// It is kept, as the panel tiles are, while the inspector's Open in grid puts rows on the
@@ -38,6 +41,12 @@ pub(super) struct ModelDoc {
     /// The join whose joined rows the grid holds while the pane waits behind it: `None` while the
     /// pane is on the canvas, and for a table's rows.
     grid_join: Option<String>,
+    /// What the canvas held over the grid's document when a step opened in front of it, for the
+    /// way back. `None` until one opens, and again when that document goes.
+    behind_step: Option<super::CanvasHolds>,
+    /// Whether a run landed since the grid's document was opened, so its rows may be from before
+    /// it.
+    pub(super) grid_before_run: bool,
     /// The places the reader has been while the window holds the model, listed above its spine:
     /// the pane, and each table's or join's rows it opened in the grid. Kept with the pane, so
     /// they go when it does.
@@ -1010,6 +1019,8 @@ impl MeridianApp {
             last_run_said: None,
             grid_table: None,
             grid_join: None,
+            behind_step: None,
+            grid_before_run: false,
             places: crate::spine::OpenPlaces::default(),
             spine: None,
             reveal_spine: None,
@@ -1565,6 +1576,8 @@ impl MeridianApp {
                 let showing = format!("Table {table_name}");
                 model.grid_table = Some(table_name);
                 model.grid_join = None;
+                model.behind_step = None;
+                model.grid_before_run = false;
                 model.in_grid = Some(showing);
                 self.model = Some(model);
                 self.notifications
@@ -1637,6 +1650,11 @@ impl MeridianApp {
         self.notifications.dismiss(banner);
         self.protocol.doc.model.select_step(step.to_string());
         self.graph_reached_from = None;
+        if !matches!(self.canvas_holds, super::CanvasHolds::Step { .. }) {
+            if let Some(model) = self.model.as_mut() {
+                model.behind_step = Some(self.canvas_holds.clone());
+            }
+        }
         self.canvas_holds = super::CanvasHolds::Step {
             step: step.to_string(),
         };
@@ -1645,9 +1663,11 @@ impl MeridianApp {
     }
 
     /// **Go back from a step to the rows it opened over**, when `place` is those rows: the grid's
-    /// document stayed in place behind the step, so the canvas moves alone and unsaved edits there
-    /// are as they were left. Answers `false`, moving nothing, for any other place, and once the
-    /// grid has moved on to a derived table, whose rows are not the place's.
+    /// document stayed in place behind the step, so the canvas moves alone, to the grid or the chart
+    /// it held, and unsaved edits there are as they were left. Answers `false`, moving nothing,
+    /// for any other place, once the grid has moved on to a derived table, whose rows are not the
+    /// place's, and after a run with nothing unsaved there, so the caller opens the new rows. Over
+    /// unsaved edits the rows from before the run stay, and a banner says so.
     pub(super) fn back_to_rows_behind_step(
         &mut self,
         ctx: &egui::Context,
@@ -1670,11 +1690,39 @@ impl MeridianApp {
         else {
             return false;
         };
+        let before_run = self.model.as_ref().is_some_and(|m| m.grid_before_run);
+        if before_run && !self.has_evictable_chart_or_editor_work() {
+            return false;
+        }
+        if before_run {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(GRID_BEFORE_RUN),
+                    Severity::Warning,
+                    format!("{} shows rows from before the last run", place.node()),
+                )
+                .body(
+                    "It holds unsaved edits, so its rows were not read again. Save or undo the \
+                     edits, then open the table again from the Model to see the new rows.",
+                ),
+            );
+        }
         self.graph_reached_from = None;
-        self.canvas_holds = super::CanvasHolds::View {
-            node,
-            view: crate::protocol::NodeView::Grid,
-        };
+        let held = self.model.as_mut().and_then(|m| m.behind_step.take());
+        self.canvas_holds = held
+            .filter(|holds| {
+                matches!(
+                    holds,
+                    super::CanvasHolds::View { .. }
+                        | super::CanvasHolds::Dashboard { .. }
+                        | super::CanvasHolds::Draft { .. }
+                        | super::CanvasHolds::Chart
+                ) && self.canvas_is_held(holds)
+            })
+            .unwrap_or(super::CanvasHolds::View {
+                node,
+                view: crate::protocol::NodeView::Grid,
+            });
         ctx.request_repaint();
         true
     }
@@ -1706,6 +1754,8 @@ impl MeridianApp {
             self.drop_editor_buffer();
         }
         self.notifications.dismiss(banner);
+        self.notifications
+            .dismiss(NotificationId::new(GRID_BEFORE_RUN));
         let Some(mut model) = self.model.take() else {
             return false;
         };
@@ -1717,6 +1767,8 @@ impl MeridianApp {
         model.in_grid = None;
         model.grid_table = None;
         model.grid_join = None;
+        model.behind_step = None;
+        model.grid_before_run = false;
         model.doc.forget_raster();
         self.model = Some(model);
         self.ribbon
