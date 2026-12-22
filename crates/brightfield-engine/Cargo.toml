@@ -27,7 +27,16 @@ brightfield-sql = { workspace = true }
 # from that crate's dev-dependency, so
 # `the_local_starts_open_with_the_network_denied_and_a_cold_extension_cache` in
 # the shell's `tests/front_door.rs` guards the starts, not this declaration.
-duckdb = { workspace = true, features = ["parquet"] }
+#
+# `json` links the extension `json_serialize_sql` is in, which every check of
+# typed SQL parses with (`read_only_statement`). Without it the first check on a
+# machine with a cold extension cache downloads the extension, on a connection a
+# preview's stop does not reach, and a machine with no network cannot preview
+# typed SQL. dovetail declares it too, so a build of the shell has it either
+# way; a build of this crate alone has it from here, which
+# `the_gate_fetches_no_extension` in `tests/typed_statement.rs` holds when run
+# with `-p brightfield-engine`.
+duckdb = { workspace = true, features = ["json", "parquet"] }
 serde_json = { workspace = true }
 # The geo lowering's context takes its maps as `IndexMap`s, and a session holds
 # the tables its maps take their outlines through a key from as one.
