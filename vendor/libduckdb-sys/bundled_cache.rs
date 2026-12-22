@@ -93,7 +93,7 @@ pub fn store_root(
     }
 }
 
-/// Everything that decides a bundled build's output, as labelled parts in a
+/// The inputs that decide a bundled build's output, as labelled parts in a
 /// fixed order.
 pub struct Recipe {
     hasher: Sha256,

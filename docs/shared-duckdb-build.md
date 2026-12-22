@@ -4,7 +4,7 @@
 
 ## What it does
 
-The bundled build keeps finished DuckDB libraries in a store, a directory outside any checkout. An entry is named by a hash of everything that decides the compiled output. The build script works that hash out, links the entry when the store has it, and otherwise compiles exactly as the published crate does and then copies the result into the store.
+The bundled build keeps finished DuckDB libraries in a store, a directory outside any checkout. An entry is named by a hash of the inputs that decide the compiled output, listed below. The build script works that hash out, links the entry when the store has it, and otherwise compiles exactly as the published crate does and then copies the result into the store.
 
 The code is `vendor/libduckdb-sys/bundled_cache.rs` (the store) and `vendor/libduckdb-sys/build_bundled_cc.rs` (the build script's use of it). `vendor/libduckdb-sys/BRIGHTFIELD.md` lists them among Brightfield's changes to the crate.
 
