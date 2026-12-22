@@ -854,6 +854,27 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             limit,
             offset,
         },
+        // The totals bands are ranked by are totals of the rows the selection
+        // keeps, sampled or not.
+        QueryPlan::RankBands {
+            input,
+            band,
+            value,
+            dir,
+            limit,
+        } => QueryPlan::RankBands {
+            input: Box::new(apply_selection_filter(*input, predicate)),
+            band,
+            value,
+            dir,
+            limit,
+        },
+        QueryPlan::Sample { input, modulus } if matches!(*input, QueryPlan::RankBands { .. }) => {
+            QueryPlan::Sample {
+                input: Box::new(apply_selection_filter(*input, predicate)),
+                modulus,
+            }
+        }
         QueryPlan::Aggregation {
             input,
             group_by,
@@ -1678,6 +1699,7 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
         | QueryPlan::Bin { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_aggregates(input),
         QueryPlan::Source { .. } | QueryPlan::Singleton { .. } => false,
     }
@@ -1705,6 +1727,7 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::Projection { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_returns_rows(input),
         QueryPlan::Source { .. } => true,
     }

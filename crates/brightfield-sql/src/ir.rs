@@ -569,6 +569,25 @@ pub enum QueryPlan {
         keys: Vec<(String, SortDir)>,
     },
 
+    /// The rows of the top `limit` bands, bands ordered by the total of their
+    /// rows: what `sort: { y: -x, limit: n }` asks of a bar that stacks the
+    /// rows sharing a category. An `ORDER BY` and `LIMIT` over the rows would
+    /// rank a band by its largest row and cut a stack short.
+    ///
+    /// Rows keep their order within a band, and a tie between two totals is
+    /// broken by the band. The totals are measured on `input`, so a selection
+    /// belongs beneath this node.
+    RankBands {
+        input: Box<QueryPlan>,
+        /// The band column, quoted.
+        band: String,
+        /// The column added up, quoted.
+        value: String,
+        dir: SortDir,
+        /// How many bands to keep; `None` keeps them all.
+        limit: Option<usize>,
+    },
+
     /// `LIMIT` / `OFFSET` clause.
     Limit {
         input: Box<QueryPlan>,

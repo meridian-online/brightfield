@@ -97,6 +97,7 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
     match plan {
         QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
         | QueryPlan::Projection { input, .. }
         | QueryPlan::Filter { input, .. } => axis_pushdown(input, column),
         QueryPlan::Aggregation { group_by, .. } => {

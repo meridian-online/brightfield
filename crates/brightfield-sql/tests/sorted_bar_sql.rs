@@ -84,7 +84,7 @@ fn a_counting_bar_orders_by_the_reserved_count_column() {
 /// A pre-aggregated bar — a plain column on the value axis — ranks by that
 /// column. It takes `SimpleLowerer`'s pass-through plan and the same wrapper.
 #[test]
-fn a_pre_aggregated_bar_ranks_by_its_value_column() {
+fn a_bar_over_plain_rows_ranks_its_bands_by_their_totals() {
     let emitted = sql(
         "data:\n  t: [{ region: a, v: 1 }]\nplot:\n- mark: barX\n  data: { from: t }\n  \
          x: v\n  y: region\n  sort: { y: -x, limit: 2 }\n",
@@ -92,10 +92,14 @@ fn a_pre_aggregated_bar_ranks_by_its_value_column() {
     );
     assert_eq!(
         emitted,
-        "SELECT * FROM (SELECT * FROM (SELECT * FROM \"t\") AS _o \
-         ORDER BY \"v\" DESC, \"region\" ASC) AS _l LIMIT 2",
-        "the pass-through rows, ranked and truncated, with no GROUP BY \
-         invented for them"
+        "SELECT * EXCLUDE (__bf_band_total, __bf_band_row) FROM \
+         (SELECT *, SUM(TRY_CAST(\"v\" AS DOUBLE)) \
+         FILTER (WHERE isfinite(TRY_CAST(\"v\" AS DOUBLE))) \
+         OVER (PARTITION BY \"region\") AS __bf_band_total, \
+         row_number() OVER () AS __bf_band_row FROM (SELECT * FROM \"t\") AS _r) AS _t \
+         QUALIFY dense_rank() OVER (ORDER BY __bf_band_total DESC, \"region\" ASC) <= 2 \
+         ORDER BY __bf_band_total DESC, \"region\" ASC, __bf_band_row ASC",
+        "every row of the top two bands, with no GROUP BY invented for them"
     );
 }
 

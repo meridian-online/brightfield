@@ -301,10 +301,10 @@ pub struct Session {
     /// path gets forgotten and a brush quietly restores the full picture under
     /// a notice that still says otherwise.
     sample: Option<SampleRate>,
-    /// For each statement that adds up a bar's rows, with the modulus it was
-    /// weighed against: whether the bar is drawn from it. See
-    /// `Session::sums_bar_rows`.
-    bar_sums: std::cell::RefCell<HashMap<(String, u32), bool>>,
+    /// For each stacked bar, the last statement that added up its rows and what
+    /// it counted, `None` where DuckDB refused it. See
+    /// `Session::bar_sum_marks`.
+    bar_sums: std::cell::RefCell<HashMap<usize, (String, Option<execute::BarSumCounts>)>>,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///

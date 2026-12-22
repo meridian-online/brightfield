@@ -16,6 +16,20 @@ use crate::facts::{
 
 use super::{CachedStatement, Session};
 
+/// The rows past which a stacked bar is added up in SQL even when the session
+/// samples nothing, and the most marks a bar added up may draw. Ten times
+/// fewer than a page can draw, so a bar never spends the page's budget.
+const SUMMED_BAR_ROWS: u64 = 10_000;
+
+/// What [`Session::bar_sum_marks`] measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BarSumCounts {
+    /// The rows the bar stacks.
+    rows: u64,
+    /// The marks it draws once they are added up.
+    marks: u64,
+}
+
 impl Session {
     /// Emit the SQL query that [`Self::execute_mark`] would run for `index`
     /// under the session's current param, selection, and navigation state,
@@ -150,29 +164,34 @@ impl Session {
         BarSumPass::for_mark(brightfield_sql::emit::collect_marks(&self.spec).get(index)?)
     }
 
-    /// Whether the bar at `index` has its rows added up in SQL where another
-    /// row-level mark would be sampled.
+    /// Whether the bar at `index` has its rows added up in SQL, rather than
+    /// drawn one by one or sampled.
     ///
     /// A stacked bar ends at the total of its rows, so a bar over one row in
     /// sixteen ends at about a sixteenth of it, and nothing on the chart says
     /// so. Adding the rows up in SQL draws the whole total from as many rows
     /// as there are categories and colours.
     ///
-    /// Asked when the session has a rate, and answered yes when the sums are
-    /// no more marks than the sample would keep. A bar over a column of
-    /// distinct ids has a category a row, so adding up saves nothing, and it
-    /// is sampled as it was before. A statement DuckDB refuses (a value that
-    /// is not a number) answers no as well.
+    /// See [`Self::bar_sum_marks`] for which bars qualify. One that does is
+    /// added up when the session has a rate, and when it holds more than
+    /// [`SUMMED_BAR_ROWS`] rows even without one, so that a large bar takes no
+    /// part in choosing the rate for the marks beside it.
+    fn sums_bar_rows(&self, index: usize, params: Option<&ParamValues>) -> bool {
+        self.bar_sum_marks(index, params)
+            .is_some_and(|counts| self.sample.is_some() || counts.rows > SUMMED_BAR_ROWS)
+    }
+
+    /// The rows of the bar at `index` and the marks it draws once they are
+    /// added up, or `None` when adding them up is no use: the mark is not a
+    /// stacked bar, it would still draw more than [`SUMMED_BAR_ROWS`] marks,
+    /// or it has nearly a category a row. A statement DuckDB refuses (a value
+    /// that is not a number) answers `None` as well.
     ///
     /// Measured once per statement, over the mark's rows before any brush or
-    /// zoom, so a gesture asks nothing.
-    fn sums_bar_rows(&self, index: usize, params: Option<&ParamValues>) -> bool {
-        let Some(rate) = self.sample else {
-            return false;
-        };
-        let Some(pass) = self.bar_sum_pass(index) else {
-            return false;
-        };
+    /// zoom, so a gesture asks nothing. Kept by mark, so that dragging a
+    /// parameter the statement names replaces the answer.
+    fn bar_sum_marks(&self, index: usize, params: Option<&ParamValues>) -> Option<BarSumCounts> {
+        let pass = self.bar_sum_pass(index)?;
         let emit = |passes: &[Box<dyn Pass>]| {
             emit_query_keyed(
                 &self.spec,
@@ -184,27 +203,33 @@ impl Session {
                 &self.geometry_keys,
             )
         };
-        let (Ok(rows), Ok(sums)) = (emit(&[]), emit(&[Box::new(pass)])) else {
-            return false;
+        let (rows, sums) = (emit(&[]).ok()?.sql, emit(&[Box::new(pass)]).ok()?.sql);
+        let known = match self.bar_sums.borrow().get(&index) {
+            Some((statement, counts)) if *statement == sums => Some(*counts),
+            _ => None,
         };
-        let key = (sums.sql, rate.modulus());
-        if let Some(known) = self.bar_sums.borrow().get(&key) {
-            return *known;
-        }
-        let sql = format!(
-            "SELECT (SELECT count(*) FROM ({}) AS __bf_sums) * {} \
-             <= (SELECT count(*) FROM ({}) AS __bf_bar_rows)",
-            key.0, key.1, rows.sql
-        );
-        let answer = match self.conn.query_row(&sql, [], |row| row.get::<_, bool>(0)) {
-            Ok(answer) => answer,
-            Err(e) => {
-                eprintln!("warning: cannot add up the rows of bar mark {index}, sampling it: {e}");
-                false
-            }
-        };
-        self.bar_sums.borrow_mut().insert(key, answer);
-        answer
+        let counts = known.unwrap_or_else(|| {
+            let sql = format!(
+                "SELECT (SELECT count(*) FROM ({rows}) AS __bf_bar_rows), \
+                 (SELECT count(*) FROM ({sums}) AS __bf_sums)"
+            );
+            let counts = self.conn.query_row(&sql, [], |row| {
+                Ok(BarSumCounts {
+                    rows: row.get(0)?,
+                    marks: row.get(1)?,
+                })
+            });
+            let counts = match counts {
+                Ok(counts) => Some(counts),
+                Err(e) => {
+                    eprintln!("warning: cannot add up the rows of bar mark {index}: {e}");
+                    None
+                }
+            };
+            self.bar_sums.borrow_mut().insert(index, (sums, counts));
+            counts
+        });
+        counts.filter(|c| c.marks <= SUMMED_BAR_ROWS && c.marks.saturating_mul(2) <= c.rows)
     }
 
     /// What a sampled mark's plot needs to stay honest: the row count the
@@ -426,7 +451,8 @@ impl Session {
     /// One primitive per materialised row of each ROW-LEVEL mark, summed. An
     /// aggregating mark contributes none — its rows are bins, its picture is
     /// O(bins), and the emitter refuses to sample it anyway. A dot mark across
-    /// two views is two marks and therefore two primitives per row.
+    /// two views is two marks and therefore two primitives per row. A stacked
+    /// bar whose rows are added up in SQL adds one primitive a sum.
     ///
     /// Which marks are row-level is asked of the EMITTER rather than
     /// re-derived: the plan is emitted with a rate and without, and the mark is
@@ -466,6 +492,13 @@ impl Session {
 
         let mut total = 0_u64;
         for index in 0..self.mark_index_map.len() {
+            // A bar added up whatever the rate draws its sums, not its rows.
+            if let Some(counts) = self.bar_sum_marks(index, params) {
+                if counts.rows > SUMMED_BAR_ROWS {
+                    total = total.saturating_add(counts.marks);
+                    continue;
+                }
+            }
             // The navigation passes ride on both sides for the reason
             // `unsampled_mark_facts` gives: the question is whether the RATE
             // reached this mark, and an extent present on only one side would
@@ -1420,6 +1453,69 @@ plot:
             .collect();
         assert_eq!(bar_rows(&mut session), expected);
         assert!(session.unsampled_mark_facts(0).is_none());
+    }
+
+    /// A bar over many rows takes no part in choosing the page's rate: beside
+    /// it, a scatter small enough to draw whole is drawn whole.
+    #[test]
+    fn a_large_bar_adds_its_sums_to_the_estimate() {
+        let yaml = BARS.replace("range(4096)", "range(200000)").replace(
+            "  t:\n",
+            "  few:\n    query: SELECT i AS a FROM range(1000) AS s(i)\n  t:\n",
+        ) + "  - mark: dot\n    data: { from: few }\n    x: a\n    y: a\n";
+        let mut session = bar_session(&yaml);
+        assert_eq!(session.drawn_primitive_estimate().unwrap(), 1_008);
+        let total: f64 = bar_rows(&mut session)
+            .iter()
+            .filter(|(k, _)| k == "k0")
+            .map(|(_, v)| v)
+            .sum();
+        assert_eq!(total, 50_000.0);
+        assert_eq!(bar_rows(&mut session).len(), 8);
+        // Few enough rows to draw one by one are counted one by one.
+        let small = bar_session(BARS);
+        assert_eq!(small.drawn_primitive_estimate().unwrap(), 4_096);
+    }
+
+    /// A ranked bar that is added up keeps the categories with the largest
+    /// totals, each whole.
+    #[test]
+    fn a_ranked_bar_is_summed_over_the_categories_it_keeps() {
+        let ranked = BARS.replace("barY", "barX").replace(
+            "x: k\n    y: v",
+            "x: v\n    y: k\n    sort: { y: -x, limit: 1 }",
+        );
+        let mut session = bar_session(&ranked);
+        assert_eq!(bar_rows(&mut session).len(), 1_024);
+        session.set_sample(SampleRate::from_exponent(4));
+        assert_eq!(
+            bar_rows(&mut session),
+            [("k0".to_string(), 512.0), ("k0".to_string(), 512.0)]
+        );
+    }
+
+    /// The highlighted part of a bar is summed apart from the rest of it.
+    #[test]
+    fn a_highlighted_bar_is_summed_in_two_parts() {
+        let yaml = BARS.replace("    fill: c\n", "") + "  - select: highlight\n    by: $brush\n";
+        let yaml = format!("params:\n  brush: {{ select: intersect }}\n{yaml}");
+        let mut session = bar_session(&yaml);
+        session.set_sample(SampleRate::from_exponent(4));
+        assert_eq!(bar_rows(&mut session).len(), 4, "nothing highlighted");
+        session.set_selection_state(
+            "brush",
+            ComponentPath("elsewhere".to_string()),
+            brightfield_sql::ir::Predicate::Expr("id < 1024".to_string()),
+        );
+        let batches = session.execute_mark(0).expect("the bar's rows");
+        assert!(batches[0].column_by_name("__bf_selected").is_some());
+        let mut k0: Vec<f64> = bar_rows(&mut session)
+            .into_iter()
+            .filter(|(k, _)| k == "k0")
+            .map(|(_, v)| v)
+            .collect();
+        k0.sort_by(f64::total_cmp);
+        assert_eq!(k0, [256.0, 768.0]);
     }
 
     /// A bar with a category a row has nothing to add up, so it is sampled.

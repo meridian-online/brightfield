@@ -7,6 +7,7 @@
 
 use indexmap::IndexMap;
 
+use brightfield_spec::analysis::{stacked_bar, StackedBar};
 use brightfield_spec::ast::{
     AggregateFunc, BinOperand, Mark, MarkData, ParamNode, SelectionNode, SpecValue, ValueOrParamRef,
 };
@@ -1611,12 +1612,27 @@ impl MarkLower for BarLowerer {
         };
         let sort = opt_sort(&mark.options);
         let Some(agg) = opt_aggregate(&mark.options, value_key) else {
-            // Pre-aggregated bar — the rows pass through as before, ordered by
-            // the value column itself when the spec asked for an order.
+            // A bar over plain rows: they pass through, ordered when the spec
+            // asked for an order.
             let plan = SimpleLowerer.lower(mark, ctx)?;
             let Some((sort, value_col)) = sort.zip(opt_string(&mark.options, value_key)) else {
                 return Ok(plan);
             };
+            // A bar that stacks its rows is ranked by the stacks it draws.
+            if let Some(StackedBar { band, value }) = stacked_bar(mark) {
+                let (descending, limit) = sort;
+                return Ok(QueryPlan::RankBands {
+                    input: Box::new(plan),
+                    band: quoted_name(&band),
+                    value: quoted_name(&value),
+                    dir: if descending {
+                        SortDir::Desc
+                    } else {
+                        SortDir::Asc
+                    },
+                    limit: limit.map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+                });
+            }
             let tiebreak = opt_string(&mark.options, band_key).map(quoted_name);
             return Ok(apply_mark_sort(
                 plan,
