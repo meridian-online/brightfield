@@ -14,6 +14,7 @@ use crate::facts::{
     MarkFacts,
 };
 
+use super::load::error_is_network_shaped;
 use super::{CachedStatement, Session};
 
 /// The rows past which a stacked bar is added up in SQL even when the session
@@ -30,10 +31,17 @@ pub(super) struct BarSumCounts {
     marks: u64,
 }
 
+/// Whether `cause` says the statement was cancelled, as a newer interaction
+/// does to the query in flight.
+fn error_is_interrupt(cause: &duckdb::Error) -> bool {
+    cause.to_string().to_lowercase().contains("interrupt")
+}
+
 impl Session {
     /// Emit the SQL query that [`Self::execute_mark`] would run for `index`
     /// under the session's current param, selection, and navigation state,
-    /// without executing it against DuckDB.
+    /// without executing it. A stacked bar's rows are counted first, once per
+    /// statement, because the count decides which query it gets.
     ///
     /// # Errors
     ///
@@ -190,7 +198,9 @@ impl Session {
     ///
     /// Measured once per statement, over the mark's rows before any brush or
     /// zoom, so a gesture asks nothing. Kept by mark, so that dragging a
-    /// parameter the statement names replaces the answer.
+    /// parameter the statement names replaces the answer. A count that was
+    /// cancelled or lost its connection is not kept, and the next emit asks
+    /// again.
     fn bar_sum_marks(&self, index: usize, params: Option<&ParamValues>) -> Option<BarSumCounts> {
         let pass = self.bar_sum_pass(index, params)?;
         let emit = |passes: &[Box<dyn Pass>]| {
@@ -223,6 +233,7 @@ impl Session {
             });
             let counts = match counts {
                 Ok(counts) => Some(counts),
+                Err(e) if error_is_interrupt(&e) || error_is_network_shaped(&e) => return None,
                 Err(e) => {
                     eprintln!("warning: cannot add up the rows of bar mark {index}: {e}");
                     None
@@ -1527,6 +1538,45 @@ plot:
             .map(|(k, v)| (k.to_string(), v))
             .collect();
         assert_eq!(bar_rows(&mut session), expected);
+    }
+
+    /// A count that a newer interaction cancels is asked again, so the bar is
+    /// still summed afterwards.
+    #[test]
+    fn a_cancelled_count_does_not_stop_a_bar_being_summed() {
+        let mut session = bar_session(BARS);
+        session.set_sample(SampleRate::from_exponent(4));
+        // Ten billion pairs, which no count gets through before it is cancelled.
+        session
+            .conn
+            .execute_batch(
+                "CREATE OR REPLACE VIEW t AS \
+                 SELECT 'k0' AS k, 'c0' AS c, 1.0 AS v, a.range AS id \
+                 FROM range(100000) a, range(100000) b \
+                 WHERE (a.range + b.range) % 2 = 0",
+            )
+            .expect("a slow table");
+        let handle = session.interrupt_handle();
+        let (done, over) = std::sync::mpsc::channel::<()>();
+        let cancel = std::thread::spawn(move || {
+            let wait = std::time::Duration::from_millis(20);
+            while over.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                handle.interrupt();
+            }
+        });
+        let counts = session.bar_sum_marks(0, None);
+        drop(done);
+        cancel.join().expect("the cancelling thread");
+        assert_eq!(counts, None, "the count was cancelled");
+        session
+            .conn
+            .execute_batch(
+                "CREATE OR REPLACE VIEW t AS \
+                 SELECT 'k' || (i % 4)::VARCHAR AS k, 'c0' AS c, 1.0 AS v, i AS id \
+                 FROM range(4096) AS t(i)",
+            )
+            .expect("a quick table");
+        assert_eq!(bar_rows(&mut session).len(), 4, "a sum for each category");
     }
 
     /// The highlighted part of a bar is summed apart from the rest of it.
