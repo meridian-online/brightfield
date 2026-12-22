@@ -214,7 +214,7 @@ fn default_app_body(ui: &mut egui::Ui) -> Option<bool> {
     let sem = meridian_design::semantic(ui.visuals().dark_mode);
     ui.label(
         "CSV, Parquet and DuckDB files will open in Brightfield when you double-click them. \
-         macOS asks you to confirm each kind of file.",
+         macOS asks about each kind of file: choose Use, not Keep.",
     );
     ui.label(
         egui::RichText::new("You can do this later in Preferences.")
@@ -230,7 +230,7 @@ fn default_app_body(ui: &mut egui::Ui) -> Option<bool> {
         );
         let make_clicked = make.clicked;
         make.response
-            .on_hover_text("macOS shows its own confirmation for each kind");
+            .on_hover_text("macOS asks about each kind. Choose Use, not Keep.");
         let not_now_clicked =
             meridian_egui::button(ui, meridian_egui::Button::new(DEFAULT_APP_NOT_NOW)).clicked;
         if make_clicked {
