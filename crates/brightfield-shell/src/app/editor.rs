@@ -808,8 +808,9 @@ impl ChartDoc {
     }
 
     /// The clauses [`Self::publish_grid_condition`] would publish to a page
-    /// loaded from `spec`: what that page is first composed under, so the
-    /// publish that follows finds them held and composes nothing.
+    /// loaded from `spec`. The page is first composed under them, so the
+    /// publish that follows finds them held and does not compose it again
+    /// (`a_rebuild_under_a_grid_filter_composes_once`).
     pub(super) fn grid_clauses_for(
         &self,
         spec: &brightfield_spec::ast::Spec,
