@@ -78,6 +78,10 @@ pub struct StepSqlBuffer {
     pub path: Option<PathBuf>,
 }
 
+/// What a step the model writes says above its SQL, which is read-only there.
+pub const MODEL_WRITES_THIS_STEP: &str =
+    "Read-only: the model writes this step. Change the model to change it.";
+
 /// Live preview state shown in the bottom pane of `StepPane`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepPreviewStatus {
@@ -1050,6 +1054,9 @@ impl RecogniseWorker {
 /// Persistent window state for `StepPane`.
 pub(super) struct StepPaneState {
     pub(super) buffers: BTreeMap<StepId, StepSqlBuffer>,
+    /// Steps with unsaved SQL that the open document no longer lists and the manifest on disk has
+    /// not ruled out ([`MeridianApp::reconcile_step_buffers_with_model`]).
+    kept_unlisted: BTreeSet<StepId>,
     pub(super) last_protocol_dir: Option<PathBuf>,
     pub(super) split_ratio: f32,
     pub(super) editor: BTreeMap<StepId, StepEditorState>,
@@ -1079,6 +1086,7 @@ impl Default for StepPaneState {
     fn default() -> Self {
         Self {
             buffers: BTreeMap::new(),
+            kept_unlisted: BTreeSet::new(),
             last_protocol_dir: None,
             split_ratio: DEFAULT_SPLIT_RATIO,
             editor: BTreeMap::new(),
@@ -1183,25 +1191,102 @@ impl MeridianApp {
     pub(super) fn step_sql_writable(&self) -> bool {
         self.restricted.is_none()
             && self.held_untrusted().is_none()
-            && self.editable_protocol_dir().is_some()
+            && (self.model.is_some() || self.editable_protocol_dir().is_some())
+    }
+
+    /// Whether the model writes `step`'s SQL: a silver or failed step of a Protocol of several
+    /// files, which each run and each save of the model writes afresh, so an edit to it would not
+    /// last. True of the pane's own Protocol and of the grid opened from it.
+    fn model_writes_step(&self, step: &str) -> bool {
+        self.over_a_model() && crate::own_files::is_model_step(step)
+    }
+
+    fn over_a_model(&self) -> bool {
+        self.model.is_some()
+            || self
+                .protocol
+                .doc
+                .model
+                .source()
+                .is_some_and(|source| source.model_grid.is_some())
+    }
+
+    /// Whether `step`'s SQL may be edited and saved here.
+    fn step_writable(&self, step: &str) -> bool {
+        self.step_sql_writable() && !self.model_writes_step(step)
+    }
+
+    /// Run `swap`, which replaces the window's document with one of the same Protocol by way of
+    /// an empty one, and keep the steps' unsaved SQL across it: between the two the window holds
+    /// no Protocol, which would drop it. A preview under way is stopped, and the next step drawn
+    /// asks for its own.
+    pub(super) fn keeping_step_sql<T>(&mut self, swap: impl FnOnce(&mut Self) -> T) -> T {
+        let mut held = std::mem::take(&mut self.step_pane);
+        held.worker.reset();
+        held.debounce = None;
+        held.last_step_drawn = None;
+        let out = swap(self);
+        self.step_pane = held;
+        out
+    }
+
+    /// Put `step` on the canvas to answer for its unsaved SQL, over the model pane when the
+    /// window holds one.
+    fn show_step_to_settle(&mut self, ctx: &egui::Context, step: &str) {
+        if self.model.is_some() {
+            self.open_model_step(ctx, step);
+            return;
+        }
+        self.canvas_holds = CanvasHolds::Step {
+            step: step.to_owned(),
+        };
+        self.protocol.doc.model.select_step(step.to_owned());
     }
 
     fn step_exists_in_protocol_or_typed(&self, step: &str) -> bool {
         self.protocol.doc.model.knows_step(step)
+            || self.step_pane.kept_unlisted.contains(step)
             || self.charts.doc.typed_steps().iter().any(|t| t.name == step)
+            // The pane's own list answers while the pane is shown. Behind the grid, the grid's
+            // document lists the steps, and a run or a save reads that again first.
+            || self
+                .model
+                .as_ref()
+                .is_some_and(|m| m.shown() && m.knows_step(step))
+    }
+
+    /// Whether the manifest on disk rules `step` out: it parses and does not list it. One that is
+    /// missing or does not parse, as while another program writes it, rules nothing out.
+    fn manifest_rules_out(&self, step: &str) -> bool {
+        let Some(dir) = self.step_protocol_dir() else {
+            return true;
+        };
+        arc::spec::Manifest::load(&dir).is_ok_and(|m| m.steps.iter().all(|s| s.name != step))
     }
 
     /// Drop buffers and side-state for steps absent from both the Protocol
     /// manifest and pending `TypedStep` list. Dirty manifest-backed drafts push
     /// a warning toast; dropped pending `TypedStep` drafts clear quietly.
+    ///
+    /// Unsaved SQL is kept until the manifest on disk rules its step out
+    /// ([`Self::manifest_rules_out`]). Until then the step counts as one the Protocol has, so the
+    /// unsaved marks and the close question still speak for it.
     pub(super) fn reconcile_step_buffers_with_model(&mut self) {
-        let removed: Vec<(String, bool, bool)> = self
+        self.step_pane.kept_unlisted.clear();
+        let mut removed: Vec<(String, bool, bool)> = self
             .step_pane
             .buffers
             .iter()
             .filter(|(step, _)| !self.step_exists_in_protocol_or_typed(step))
             .map(|(step, buf)| (step.clone(), buf.dirty, buf.path.is_some()))
             .collect();
+        removed.retain(|(step, dirty, had_path)| {
+            let kept = *dirty && *had_path && !self.manifest_rules_out(step);
+            if kept {
+                self.step_pane.kept_unlisted.insert(step.clone());
+            }
+            !kept
+        });
         for (step, dirty, had_path) in removed {
             self.step_pane.buffers.remove(&step);
             self.step_pane.editor.remove(&step);
@@ -1312,6 +1397,7 @@ impl MeridianApp {
     /// in `tests/step_pane.rs`).
     pub(super) fn reset_step_pane_state(&mut self, incoming_dir: Option<PathBuf>) {
         self.step_pane.buffers.clear();
+        self.step_pane.kept_unlisted.clear();
         self.step_pane.editor.clear();
         self.step_pane.last_analysis = None;
         self.step_pane.last_schema = None;
@@ -1400,6 +1486,7 @@ impl MeridianApp {
     pub(super) fn refresh_clean_step_buffers(&mut self) {
         self.reconcile_step_buffers_with_model();
         let writable = self.step_sql_writable();
+        let over_a_model = self.over_a_model();
         let Some(dir) = self.step_protocol_dir() else {
             return;
         };
@@ -1411,7 +1498,7 @@ impl MeridianApp {
             .map(|t| (t.name.clone(), t.statement.clone()))
             .collect();
         for (step, buf) in &mut self.step_pane.buffers {
-            buf.writable = writable;
+            buf.writable = writable && !(over_a_model && crate::own_files::is_model_step(step));
             if buf.dirty {
                 continue;
             }
@@ -1445,7 +1532,7 @@ impl MeridianApp {
     /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`.
     fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
         if !self.step_pane.buffers.contains_key(step) {
-            let writable = self.step_sql_writable();
+            let writable = self.step_writable(step);
             let loaded = if let Some(typed) = self
                 .charts
                 .doc
@@ -1871,8 +1958,7 @@ impl MeridianApp {
                     )
                     .body(msg),
                 );
-                self.canvas_holds = CanvasHolds::Step { step: step.clone() };
-                self.protocol.doc.model.select_step(step);
+                self.show_step_to_settle(ctx, &step);
                 ctx.request_repaint();
             } else {
                 self.focus_step_with_save_error(ctx, &step, msg);
@@ -1898,10 +1984,7 @@ impl MeridianApp {
 
     fn focus_step_with_save_error(&mut self, ctx: &egui::Context, step: &str, err: String) {
         self.step_pane.save_error = Some((step.to_owned(), err.clone()));
-        self.canvas_holds = CanvasHolds::Step {
-            step: step.to_owned(),
-        };
-        self.protocol.doc.model.select_step(step.to_owned());
+        self.show_step_to_settle(ctx, step);
         self.notifications.raise(
             Notification::new(
                 NotificationId::new(STEP_SQL_BANNER),
@@ -1914,6 +1997,13 @@ impl MeridianApp {
     }
 
     fn reload_manifest_after_step_sql_save(&mut self, saved_steps: &[String]) {
+        if let Some(model) = self.model.as_mut() {
+            model.invalidate_spine();
+            // The pane on the canvas lays its steps out itself, over no document of the grid's.
+            if model.shown() {
+                return;
+            }
+        }
         let source = self.protocol.doc.model.source().cloned();
         let Some(dir) = self.step_protocol_dir() else {
             return;
@@ -1970,8 +2060,7 @@ impl MeridianApp {
             .find(|(s, b)| b.dirty && b.conflict_armed && self.step_exists_in_protocol_or_typed(s))
             .map(|(s, _)| (s.clone(), ()))
         {
-            self.canvas_holds = CanvasHolds::Step { step: step.clone() };
-            self.protocol.doc.model.select_step(step);
+            self.show_step_to_settle(ctx, &step);
             self.note_run_not_started();
             ctx.request_repaint();
             return Some(false);
@@ -1996,7 +2085,7 @@ impl MeridianApp {
         let Some((rel, disk)) = resolve_manifest_step_sql_path(&dir, step) else {
             return Err(format!("Could not read SQL file for {step}"));
         };
-        let writable = self.step_sql_writable();
+        let writable = self.step_writable(step);
         self.step_pane.buffers.insert(
             step.to_owned(),
             StepSqlBuffer {
@@ -2106,7 +2195,9 @@ impl MeridianApp {
                 step.as_ref() == Some(s) && current_preview_sql == Some(stmt.as_str())
             })
             .map(|(_, _, b)| b.clone());
-        let is_read_only = !self.step_sql_writable();
+        let is_read_only = step
+            .as_deref()
+            .map_or_else(|| !self.step_sql_writable(), |s| !self.step_writable(s));
 
         StepPaneSnapshot {
             step,
@@ -2198,7 +2289,7 @@ impl MeridianApp {
         top_ui.shrink_clip_rect(top_rect);
 
         if is_sql_editable {
-            let access = if self.step_sql_writable() {
+            let access = if self.step_writable(step) {
                 Access::Editable
             } else {
                 Access::ReadOnly
@@ -2258,11 +2349,20 @@ impl MeridianApp {
                         action.reload_step = Some(step.to_owned());
                     }
                 }
-                if let Some(notice) = conflict_msg.as_deref().or(save_err.as_deref()) {
+                let model_writes = self
+                    .model_writes_step(step)
+                    .then_some(MODEL_WRITES_THIS_STEP);
+                if let Some(notice) = conflict_msg
+                    .as_deref()
+                    .or(save_err.as_deref())
+                    .or(model_writes)
+                {
                     let tone_ink = if conflict_msg.is_some() {
                         chrome::tone_colour(Tone::Warning, mode)
-                    } else {
+                    } else if save_err.is_some() {
                         chrome::tone_colour(Tone::Critical, mode)
+                    } else {
+                        to_color32(sem.text.secondary)
                     };
                     let remaining = bar_ui.available_rect_before_wrap();
                     bar_ui.add_sized(
