@@ -620,13 +620,13 @@ impl MeridianApp {
             let still = self
                 .model
                 .as_ref()
-                .is_some_and(|m| m.place_shown() == closed);
+                .is_some_and(|m| m.place_shown(&self.canvas_holds) == closed);
             if !moved && still {
                 return;
             }
         }
         if let Some(model) = self.model.as_mut() {
-            let current = model.place_shown();
+            let current = model.place_shown(&self.canvas_holds);
             model.places = after;
             model.places.open(current);
         }
@@ -634,22 +634,33 @@ impl MeridianApp {
 
     /// **Put `place` on the canvas over the model**, answering whether it is
     /// shown: back to the pane for the model, and on to the rows for a table
-    /// or a join, from the pane. Unsaved edits in the grid hold the way back,
-    /// as they hold a click on the spine.
+    /// or a join, from the pane. A step opens over whichever grid is there, and
+    /// the rows it opened over come back as they were left.
+    /// Unsaved edits in the grid hold the way back, as they hold a click on
+    /// the spine.
     fn show_model_place(&mut self, ctx: &egui::Context, place: &crate::spine::ModelPlace) -> bool {
         use crate::spine::ModelPlace;
         use brightfield_render::model_scene::Selection;
         let Some(model) = self.model.as_ref() else {
             return false;
         };
-        if model.place_shown() == *place {
+        if model.place_shown(&self.canvas_holds) == *place {
+            return true;
+        }
+        if let ModelPlace::Step(step) = place {
+            let shown = self.open_model_step(ctx, step);
+            self.sync_places();
+            return shown;
+        }
+        if self.back_to_rows_behind_step(ctx, place) {
+            self.sync_places();
             return true;
         }
         if self.model_behind_grid() && !self.back_to_model() {
             return false;
         }
         let shown = match place {
-            ModelPlace::Model => true,
+            ModelPlace::Model | ModelPlace::Step(_) => true,
             ModelPlace::Table(name) => {
                 self.open_model_in_grid(ctx, &Selection::Dataset(name.clone()))
             }
@@ -738,7 +749,7 @@ impl MeridianApp {
             let _ = model.spine(&mut self.protocol.doc.model.fold_state, &[]);
             let mut kept = std::mem::take(&mut model.places);
             kept.retain(|place| model.has_place(place));
-            kept.open(model.place_shown());
+            kept.open(model.place_shown(&self.canvas_holds));
             model.places = kept;
             return;
         }
@@ -791,8 +802,9 @@ impl MeridianApp {
         }
         let unsaved = self.charts.doc.has_unsaved_work();
         if let Some(held) = self.model.as_ref() {
-            // The model's tab carries the dot while the pane holds a draft, and
-            // the rows' tab while the grid's dashboard holds unsaved edits.
+            // The model's tab carries the dot while the pane holds a draft, the
+            // rows' tab while the grid's dashboard holds unsaved edits, a step
+            // in front of it or not, and a step's while its own SQL does.
             let draft = self.model_draft_unsaved();
             let current = held.places.current();
             return held
@@ -806,7 +818,8 @@ impl MeridianApp {
                     current: current == Some(i),
                     dirty: match place {
                         crate::spine::ModelPlace::Model => draft,
-                        _ => unsaved && current == Some(i),
+                        crate::spine::ModelPlace::Step(step) => self.step_pane.is_step_dirty(step),
+                        rows => unsaved && *rows == held.place_behind_a_step(),
                     },
                 })
                 .collect();

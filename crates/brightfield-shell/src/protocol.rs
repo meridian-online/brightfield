@@ -102,7 +102,7 @@ pub use nav::{
     REMOVE_STEP,
 };
 pub(crate) use outline_pane::{
-    apply_fold_to_state, caption_font, spine_list_ui, step_target_table,
+    apply_fold_to_state, caption_font, row_ask, spine_list_ui, step_target_table,
 };
 pub use outline_pane::{
     places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineListDrawn,
@@ -1286,8 +1286,11 @@ pub struct SpineOverride {
     pub spine: Spine,
     pub caption: String,
     /// The table whose rows the canvas holds: its row is the selected one and carries the
-    /// on-canvas bar.
-    pub selected_table: String,
+    /// on-canvas bar. `None` while the canvas holds a step.
+    pub selected_table: Option<String>,
+    /// The step the canvas holds: its rows are the selected ones. `None` while the canvas holds
+    /// a table's rows.
+    pub selected_step: Option<StepId>,
     /// Which row stands for each of the model's tables: the rows that answer a click.
     pub tables: SpineTables,
     /// The overridden Protocol's graph, used when the navigator rail is in
@@ -1349,10 +1352,7 @@ impl SpineTables {
         if row.role != SpineRole::Asset {
             return None;
         }
-        row.id
-            .as_ref()
-            .and_then(|id| self.0.get(id))
-            .map(String::as_str)
+        row.id.as_ref().and_then(|id| self.table_for_id(id))
     }
 
     /// The table recorded for asset id `id`, when present.
@@ -1447,6 +1447,8 @@ pub enum SpineAsk {
     Model,
     /// The rows of this table.
     Table(String),
+    /// This step's SQL beside its output.
+    Step(StepId),
 }
 
 impl ProtocolDoc {
@@ -2045,8 +2047,17 @@ impl ProtocolDoc {
         let overridden = self.spine_override.clone();
         let (spine, focused_step) = match &overridden {
             Some(o) => {
-                let focused =
-                    preceding_step_for_table(&o.thin_spine, &o.thin_tables, &o.selected_table);
+                let focused = match (&o.selected_step, &o.selected_table) {
+                    (Some(step), _) => o
+                        .thin_spine
+                        .rows
+                        .iter()
+                        .position(|r| r.is_thin_step() && r.step_id() == Some(step.as_str())),
+                    (None, Some(table)) => {
+                        preceding_step_for_table(&o.thin_spine, &o.thin_tables, table)
+                    }
+                    (None, None) => None,
+                };
                 (o.thin_spine.clone(), focused)
             }
             None => {
@@ -2079,13 +2090,22 @@ impl ProtocolDoc {
                 self.spine_ask = Some(SpineAsk::Model);
                 return true;
             }
-            if let Some(table) = step_target_table(&spine, idx, &o.thin_tables) {
-                if table != o.selected_table {
-                    self.spine_ask = Some(SpineAsk::Table(table));
-                    return true;
+            // A mark opens its step's table, and a step that makes none opens
+            // itself, as on a Protocol's own spine.
+            let ask = match step_target_table(&spine, idx, &o.thin_tables) {
+                Some(table) => {
+                    (Some(&table) != o.selected_table.as_ref()).then_some(SpineAsk::Table(table))
                 }
+                None => row
+                    .step_id()
+                    .filter(|step| Some(*step) != o.selected_step.as_deref())
+                    .map(|step| SpineAsk::Step(step.to_string())),
+            };
+            if ask.is_none() {
+                return false;
             }
-            return false;
+            self.spine_ask = ask;
+            return true;
         }
         if let Some((_, q_asset, ..)) = &row.quarantine_step {
             let asset_id = q_asset.clone();
