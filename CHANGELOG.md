@@ -27,6 +27,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
 - The NYC yellow taxi example opens without a warning: its trip-distance histogram counts on a linear axis, where the bars can be compared.
 
+### Fixed
+
+- A table is drawn as a map only when FineType labels a longitude and a latitude column, or two columns are named as them. Two ordinary measures whose values happened to fit degrees, such as a rating from 0 to 1 beside a duration of 60 to 180 minutes, used to draw one.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added
