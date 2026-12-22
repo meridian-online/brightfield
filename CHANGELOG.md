@@ -26,6 +26,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Fixed
 
 - `⌘S` in the YAML editor now saves the text into the Protocol when its chart has never been saved. It wrote only a temporary file, showed nothing left to save, and lost the text when the window closed.
+- Choosing Keep when macOS asks about making Brightfield the default app no longer shows "The file couldn't be opened" for each kind of file. The banner says which files kept their app and how to change that, and the question says beforehand to choose Use.
 - A Protocol you have not trusted yet now shows the charts in its `charts/` and `dashboards/` folders, drawn from the results it came with. Before, only charts in `panels/` were shown.
 - A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
 - The NYC yellow taxi example opens without a warning: its trip-distance histogram counts on a linear axis, where the bars can be compared.
