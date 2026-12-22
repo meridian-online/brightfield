@@ -45,7 +45,7 @@ At rest, `FoldState::default_for` applies `AUTO_FOLD_STEP_THRESHOLD = 8` counted
 In `SpineWidth::List` (248 pt default width, 160 pt minimum width), the Spine renders uniform left stage headers instead of bespoke model-first join curves or unjoined buckets (`model_first`, `UNJOINED_HEADING`, `join_curves`, and redundant `grid` view sub-rows are retired):
 
 - **Left stage headers and groups.** Each stage band renders a collapsible header with its stage label and count, followed by optional group headers and rows.
-- **Merged 1:1 `(Step, Asset)` rows.** When a step produces a single table or dataset, Spine merges the step and its output into one row carrying the asset name, row count, and status mark; step duration and timing move to row hover, the Inspector, and the Run log. Multi-output steps remain a parent step row with indented child asset rows beneath it.
+- **Merged 1:1 `(Step, Asset)` rows.** When a step produces a single table or dataset, Spine merges the step and its output into one row carrying the asset name, row count, and status mark; step duration and timing move to row hover, the Step pane header, and the Run log. Multi-output steps remain a parent step row with indented child asset rows beneath it.
 - **Plumbing drawer rows.** An outcome row with a plumbing drawer carries a collapsible drawer disclosure showing the plumbing count and trailing amber badges for quarantine rows or warnings. Clicking opens the drawer inline to expose raw loads, pre-join cleans, or publish gates.
 - **Five-glyph `StepMark` and warnings.** The five status glyphs (not run, running, ok, failed, stale) are unchanged; warnings and quarantine counts sit as trailing amber badges rather than inventing extra status shapes.
 - **Shared `FoldState` across Spine, Graph and Model view.** `ProtocolDoc` and `ModelDoc` (`SpineOverride`) share one `FoldState`, so folding a stage, group, family, or plumbing drawer in the Spine updates the Graph and persists when switching between Grid, Chart, Model, and Graph views.
@@ -72,7 +72,7 @@ Colour in Brightfield means only what kind of column something is: stages are to
 - **Compact Spine filter strip.** When the canvas holds a Protocol's Grid, Chart, or Step view rather than the Graph (and not the Model view or a Grid opened from the Model view), a compact `Filter` toggle chip sits in the Spine header and expands an inline Spine filter strip (search, stage chips, contextual kind chips, warnings toggle, clear) backed by the same `FilterState`.
 - **Keyboard shortcuts and strict three-step `Escape` unwind.**
   - **`/` (`focus-jump`)** focuses the Graph filter search input (and is unavailable when the Graph filter header is hidden, such as on the Steps sheet or an empty Protocol).
-  - **`za` (`toggle-fold`)** toggles the focused `StageTile`, `GroupTile`, `Family` tile, or SQL CTE expansion (and is a no-op under `Pick::Step`).
+  - **`za` (`toggle-fold`)** toggles the focused `StageTile`, `GroupTile`, `Family` tile, plumbing drawer, or SQL CTE expansion (cycling drawer then CTEs then closing both on a drawer anchor whose SQL declares CTEs; no-op under `Pick::Step`).
   - **`Enter`** expands a focused folded tile or opens the focused node.
   - **`Escape`** unwinds strictly in three steps inside Protocol view before yielding to outer window handlers (overlays, panel tiles):
     1. Blur and clear the filter search input if focused.

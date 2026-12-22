@@ -290,34 +290,17 @@ pub fn evaluate_filter(
         )
     });
 
-    // Collect node targets of failed/warning steps that produce no asset nodes
-    // (such as validation gates or SQL checks).
-    let mut nodeless_warning_targets: BTreeSet<AssetId> = BTreeSet::new();
-    if filter.warnings_only {
-        let mut steps_with_nodes: BTreeSet<&str> = BTreeSet::new();
-        for (id, node) in &eval_graph.nodes {
-            if let Some(step) = node.step.as_deref() {
-                steps_with_nodes.insert(step);
-            }
-            if let Some(step) = eval_graph.earliest_producer(id) {
-                steps_with_nodes.insert(step);
-            }
+    // Evaluate every nodeless step (checks, measures, validation gates, and
+    // other write-nothing operators) against all active predicates together and
+    // project matches onto their target/anchor node in `visible_matches` and
+    // `hidden_match_counts`, keeping `matched_full_nodes` to asset nodes only.
+    let mut steps_with_nodes: BTreeSet<&str> = BTreeSet::new();
+    for (id, node) in &eval_graph.nodes {
+        if let Some(step) = node.step.as_deref() {
+            steps_with_nodes.insert(step);
         }
-        for (step_id, seam) in &eval_graph.seams {
-            if !step_has_warning(step_id, signals) || steps_with_nodes.contains(step_id.as_str()) {
-                continue;
-            }
-            if let Some(target) = &seam.gate_target {
-                nodeless_warning_targets.insert(target.clone());
-            } else if let Some(anchor) = folded.classification.step_to_drawer_anchor.get(step_id) {
-                nodeless_warning_targets.insert(anchor.clone());
-            } else {
-                for edge in &eval_graph.edges {
-                    if edge.via.as_deref() == Some(step_id.as_str()) {
-                        nodeless_warning_targets.insert(edge.from.clone());
-                    }
-                }
-            }
+        if let Some(step) = eval_graph.earliest_producer(id) {
+            steps_with_nodes.insert(step);
         }
     }
 
@@ -367,10 +350,7 @@ pub fn evaluate_filter(
                 .quarantine_rows
                 .get(id)
                 .is_some_and(|&rows| rows > 0);
-            let is_warn = node.issue.is_some()
-                || step_warn
-                || quarantine_warn
-                || nodeless_warning_targets.contains(id);
+            let is_warn = node.issue.is_some() || step_warn || quarantine_warn;
             if !is_warn {
                 continue;
             }
@@ -385,6 +365,41 @@ pub fn evaluate_filter(
         if folded.graph.nodes.contains_key(visible_id) {
             visible_matches.insert(visible_id.clone());
             if visible_id != full_id {
+                *hidden_match_counts.entry(visible_id.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    for (step_id, seam) in &eval_graph.seams {
+        if steps_with_nodes.contains(step_id.as_str()) {
+            continue;
+        }
+        if !nodeless_step_matches(
+            eval_graph,
+            folded,
+            signals,
+            filter,
+            &query,
+            lineage_set.as_ref(),
+            step_id,
+        ) {
+            continue;
+        }
+        let target = seam
+            .gate_target
+            .as_ref()
+            .or_else(|| folded.classification.step_to_drawer_anchor.get(step_id))
+            .or_else(|| {
+                eval_graph
+                    .edges
+                    .iter()
+                    .find(|edge| edge.via.as_deref() == Some(step_id.as_str()))
+                    .map(|edge| &edge.from)
+            });
+        if let Some(target_id) = target {
+            let visible_id = folded.full_to_visible.get(target_id).unwrap_or(target_id);
+            if folded.graph.nodes.contains_key(visible_id) {
+                visible_matches.insert(visible_id.clone());
                 *hidden_match_counts.entry(visible_id.clone()).or_insert(0) += 1;
             }
         }
@@ -437,7 +452,28 @@ pub fn step_matches_filter(
         return false;
     }
 
-    if let Some(lineage) = &matches.lineage_nodes {
+    let query = filter.query.trim().to_ascii_lowercase();
+    nodeless_step_matches(
+        eval_graph,
+        folded,
+        signals,
+        filter,
+        &query,
+        matches.lineage_nodes.as_ref(),
+        step_id,
+    )
+}
+
+fn nodeless_step_matches(
+    eval_graph: &AssetGraph,
+    folded: &FoldedGraph,
+    signals: &FilterSignals<'_>,
+    filter: &FilterState,
+    query: &str,
+    lineage_nodes: Option<&BTreeSet<AssetId>>,
+    step_id: &str,
+) -> bool {
+    if let Some(lineage) = lineage_nodes {
         let in_lineage = folded
             .classification
             .step_to_drawer_anchor
@@ -478,8 +514,7 @@ pub fn step_matches_filter(
         }
     }
 
-    let query = filter.query.trim().to_ascii_lowercase();
-    if !query.is_empty() && !step_matches_query(eval_graph, folded, step_id, &query) {
+    if !query.is_empty() && !step_matches_query(eval_graph, folded, step_id, query) {
         return false;
     }
 
@@ -1148,12 +1183,23 @@ steps:
         ));
 
         // 3. Kind chip match / non-match (`Check` for SQL checks, `FineType`
-        // for `finetype_validate`).
+        // for `finetype_validate`), projecting nodeless matches onto Graph
+        // `visible_matches` and `hidden_match_counts`.
         let kind_check = FilterState {
             kind: Some(KindBadge::Check),
             ..FilterState::default()
         };
         let m_kind_check = evaluate_filter(&full, &folded, &signals, &kind_check);
+        assert!(
+            m_kind_check.visible_matches.contains(&orders_id),
+            "Check kind filter must highlight guarded orders card on the Graph: {:?}",
+            m_kind_check.visible_matches
+        );
+        assert_eq!(
+            m_kind_check.hidden_match_counts.get(&orders_id).copied(),
+            Some(1),
+            "Check kind filter must count matching nodeless check_amount on orders"
+        );
         assert!(step_matches_filter(
             &full,
             &folded,
@@ -1175,6 +1221,17 @@ steps:
             ..FilterState::default()
         };
         let m_kind_ft = evaluate_filter(&full, &folded, &signals, &kind_ft);
+        let parquet_anchor = "file.gate_check_filter.build/orders.parquet".to_string();
+        assert!(
+            m_kind_ft.visible_matches.contains(&parquet_anchor),
+            "FineType kind filter must highlight publish drawer anchor on the Graph: {:?}",
+            m_kind_ft.visible_matches
+        );
+        assert_eq!(
+            m_kind_ft.hidden_match_counts.get(&parquet_anchor).copied(),
+            Some(2),
+            "FineType kind filter must count both matching publish-drawer gates (validate_orders and schema_gate) on their drawer anchor"
+        );
         assert!(step_matches_filter(
             &full,
             &folded,
@@ -1251,6 +1308,15 @@ steps:
         assert!(
             !m_lin_orders.matched_full_nodes.contains(&orders_id),
             "anchor table orders must not match query 'check_amount'"
+        );
+        assert!(
+            m_lin_orders.visible_matches.contains(&orders_id),
+            "query 'check_amount' must project onto guarded orders card on the Graph"
+        );
+        assert_eq!(
+            m_lin_orders.hidden_match_counts.get(&orders_id).copied(),
+            Some(1),
+            "query 'check_amount' must record 1 hidden match on orders"
         );
         assert!(
             m_lin_orders

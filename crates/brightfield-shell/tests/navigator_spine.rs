@@ -752,8 +752,8 @@ fn housing_with_a_timed_load(status: SeamStatus) -> Boot {
 }
 
 /// **A merged 1:1 step+table row shows its row count and step mark**, while
-/// preserving its step timing metadata for the Run log, Inspector, and wide
-/// layouts where the timeline column fits beside the row count.
+/// surfacing its measured step duration on row hover as well as in the Step
+/// pane header and Run log.
 #[test]
 fn merged_step_table_row_shows_row_count_and_step_mark() {
     let mut win = Live::open(housing_with_a_timed_load(SeamStatus::Failed));
@@ -779,6 +779,44 @@ fn merged_step_table_row_shows_row_count_and_step_mark() {
     let table = win.row("california_housing_sample");
     assert_eq!(table.kind, "19,028 rows");
     assert_eq!(table.mark, Some(StepMark::Failed));
+
+    // Hovering the merged row renders its step duration tooltip once the pointer
+    // rests over the row past egui's tooltip delay.
+    let hover_at = table.rect.center();
+    let t0 = win.ctx.input(|i| i.time);
+    let _ = win.ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win.screen),
+            time: Some(t0 + 0.05),
+            events: vec![egui::Event::PointerMoved(hover_at)],
+            ..Default::default()
+        },
+        |ui| win.app.draw(ui),
+    );
+    let mut hovered_shapes = Vec::new();
+    for dt in [0.5_f64, 1.2, 2.0] {
+        let raw = egui::RawInput {
+            screen_rect: Some(win.screen),
+            time: Some(t0 + dt),
+            ..Default::default()
+        };
+        hovered_shapes = win.ctx.run_ui(raw, |ui| win.app.draw(ui)).shapes;
+    }
+    let hovered_texts = texts(&hovered_shapes);
+    assert!(
+        hovered_texts.iter().any(|t| t.0.contains("Duration: 2.3s")),
+        "hovering merged step/table row must show Duration: 2.3s tooltip, got {hovered_texts:?}"
+    );
+    // Move pointer away so the resting row assertion sees no tooltip.
+    let _ = win.ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win.screen),
+            time: Some(t0 + 2.5),
+            events: vec![egui::Event::PointerMoved(egui::pos2(0.0, 0.0))],
+            ..Default::default()
+        },
+        |ui| win.app.draw(ui),
+    );
 
     let painted = texts(&win.shapes());
     assert!(

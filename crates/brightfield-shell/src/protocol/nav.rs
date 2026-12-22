@@ -1097,6 +1097,27 @@ impl ProtocolModel {
         }
 
         if self.folded.classification.drawers.contains_key(&id) {
+            if let Some(step_id) = step
+                .as_deref()
+                .filter(|s| self.fold_state.cte_expanded.contains(*s) || self.step_has_ctes(s))
+            {
+                // When a plumbing-drawer anchor's own SQL step also has CTEs,
+                // cycle `closed -> drawer open -> drawer + CTEs open -> both closed`
+                // (`za_on_drawer_anchor_with_ctes_cycles_drawer_then_ctes_then_closes_both`).
+                let drawer_open = self.fold_state.open_drawers.contains(&id);
+                let cte_open = self.fold_state.cte_expanded.contains(step_id);
+                if !drawer_open {
+                    self.fold_state.open_drawers.insert(id);
+                } else if !cte_open {
+                    self.fold_state.cte_expanded.insert(step_id.to_string());
+                } else {
+                    self.fold_state.open_drawers.remove(&id);
+                    self.fold_state.cte_expanded.remove(step_id);
+                }
+                self.rebuild_folded();
+                self.request_frame();
+                return true;
+            }
             self.toggle_drawer_fold(&id);
             return true;
         }
@@ -2478,5 +2499,74 @@ steps:
             "Shape stage band must be open at initial open when build_sec_entities is Failed: {:?}",
             m.fold_state.open_stages
         );
+    }
+
+    #[test]
+    fn za_on_drawer_anchor_with_ctes_cycles_drawer_then_ctes_then_closes_both() {
+        use std::collections::BTreeMap;
+
+        use brightfield_protocol::graph::build_graph;
+        use brightfield_protocol::manifest::parse_manifest_str;
+
+        use crate::protocol::ProtocolInputs;
+
+        let yaml = r"
+name: cte_drawer
+steps:
+  - name: orders_clean_keys
+    stage: join
+    group: join/join_orders
+    tags: [plumbing, pre-join]
+    sql: models/01_orders_clean_keys.sql
+  - name: join_orders
+    stage: join
+    group: join/join_orders
+    sql: models/02_join_orders.sql
+";
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let mut sql_sources = BTreeMap::new();
+        sql_sources.insert(
+            "orders_clean_keys".to_string(),
+            "CREATE OR REPLACE TABLE orders_clean_keys AS SELECT 1 AS id;".to_string(),
+        );
+        sql_sources.insert(
+            "join_orders".to_string(),
+            "CREATE OR REPLACE TABLE joined_orders AS WITH cleaned AS (SELECT id FROM orders_clean_keys) SELECT id FROM cleaned;"
+                .to_string(),
+        );
+        let graph_sources: BTreeMap<String, Result<String, String>> = sql_sources
+            .iter()
+            .map(|(k, v)| (k.clone(), Ok(v.clone())))
+            .collect();
+        let graph_full = build_graph(&manifest, &graph_sources);
+        let inputs = ProtocolInputs {
+            protocol: "cte_drawer".to_string(),
+            graph_full,
+            sql_sources,
+            ..ProtocolInputs::empty()
+        };
+        let mut m = ProtocolModel::new(inputs, Flow::Vertical);
+        let anchor = "asset.cte_drawer.joined_orders".to_string();
+        assert!(
+            m.folded.classification.drawers.contains_key(&anchor),
+            "joined_orders must anchor a pre-join plumbing drawer: {:?}",
+            m.folded.classification.drawers
+        );
+        m.select_id(anchor.clone());
+
+        // 1st `za`: opens plumbing drawer while CTE stays closed.
+        assert!(m.toggle_fold());
+        assert!(m.fold_state.open_drawers.contains(&anchor));
+        assert!(!m.fold_state.cte_expanded.contains("join_orders"));
+
+        // 2nd `za`: expands join_orders CTEs while drawer stays open.
+        assert!(m.toggle_fold());
+        assert!(m.fold_state.open_drawers.contains(&anchor));
+        assert!(m.fold_state.cte_expanded.contains("join_orders"));
+
+        // 3rd `za`: closes both drawer and CTEs.
+        assert!(m.toggle_fold());
+        assert!(!m.fold_state.open_drawers.contains(&anchor));
+        assert!(!m.fold_state.cte_expanded.contains("join_orders"));
     }
 }

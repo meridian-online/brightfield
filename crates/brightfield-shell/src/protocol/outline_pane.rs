@@ -1785,8 +1785,7 @@ fn drawer_step_row(
             .clone()
             .on_hover_cursor(egui::CursorIcon::PointingHand);
     }
-    if !row.marks.is_empty() {
-        let words = row.marks.join("\n\n");
+    if let Some(words) = spine_row_hover_text(row) {
         let _ = response.clone().on_hover_text(words);
     }
 
@@ -2106,15 +2105,16 @@ fn spine_row(
         badge_rect = painted;
     }
 
-    let flag = if row.marks.is_empty() {
-        None
-    } else {
-        let words = row.marks.join("\n\n");
+    if let Some(words) = spine_row_hover_text(row) {
         if response.enabled() {
             response.clone().on_hover_text(words);
         } else {
             response.clone().on_disabled_hover_text(words);
         }
+    }
+    let flag = if row.marks.is_empty() {
+        None
+    } else {
         // When the trailing `"N warn"` badge already rendered, reuse its rect
         // as the warning flag metadata so the badge and `!` dot never collide
         // at 160-240 pt widths.
@@ -2180,6 +2180,22 @@ fn spine_row(
             edit,
         },
     )
+}
+
+/// Hover tooltip text for a step, merged step/asset, or drawer-step Spine row:
+/// combines measured step duration (when present) and any open-standard marks
+/// (`merged_step_table_row_shows_row_count_and_step_mark`).
+fn spine_row_hover_text(row: &SpineRow) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(timing) = &row.timing {
+        if !timing.duration.is_empty() {
+            parts.push(format!("Duration: {}", timing.duration));
+        }
+    }
+    if !row.marks.is_empty() {
+        parts.push(row.marks.join("\n\n"));
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// The warning flag a step row draws after its name when the step lacks
