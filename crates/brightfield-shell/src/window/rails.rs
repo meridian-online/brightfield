@@ -575,6 +575,13 @@ impl MeridianApp {
         &self.protocol.doc.rail_graph_nodes
     }
 
+    /// The collapsed plumbing drawer footer strips drawn in the navigator's
+    /// Graph width on the last frame.
+    #[must_use]
+    pub fn rail_graph_drawers(&self) -> &[crate::protocol::CanvasDrawerDrawn] {
+        &self.protocol.doc.rail_graph_drawers
+    }
+
     /// Where the rail DAG image landed on screen on the last frame.
     #[must_use]
     pub fn rail_graph_rect(&self) -> Option<egui::Rect> {

@@ -199,7 +199,7 @@ impl Window {
         self.app
             .spine_rows()
             .iter()
-            .find(|r| r.role == SpineRole::Step && r.label == step)
+            .find(|r| r.matches_step(step))
             .map(|r| r.rect)
             .unwrap_or_else(|| {
                 panic!(
@@ -207,26 +207,30 @@ impl Window {
                     self.app
                         .spine_rows()
                         .iter()
-                        .map(|r| format!("{:?} {}", r.role, r.label))
+                        .map(|r| format!("{:?} {} ({:?})", r.role, r.label, r.step))
                         .collect::<Vec<_>>()
                 )
             })
     }
 
-    /// Select what the step `step` makes, by a click on the first asset row
-    /// under its step row in the spine.
+    /// Select what the step `step` makes, by a click on its merged 1:1 row or
+    /// the first asset row under its standalone step row in the spine.
     fn select_made_by(&mut self, step: &str) {
         self.step_row(step);
         let rows = self.app.spine_rows().to_vec();
         let at = rows
             .iter()
-            .position(|r| r.role == SpineRole::Step && r.label == step)
+            .position(|r| r.matches_step(step))
             .expect("step row drawn");
-        let made = rows[at + 1..]
-            .iter()
-            .find(|r| r.role == SpineRole::Asset)
-            .unwrap_or_else(|| panic!("no asset row under {step}"))
-            .rect;
+        let made = if rows[at].role == SpineRole::Asset {
+            rows[at].rect
+        } else {
+            rows[at + 1..]
+                .iter()
+                .find(|r| r.role == SpineRole::Asset)
+                .unwrap_or_else(|| panic!("no asset row under {step}"))
+                .rect
+        };
         self.click(made.center());
         assert_eq!(
             self.app
@@ -605,6 +609,77 @@ fn a_write_nothing_step_is_edited_from_its_spine_rows_menu() {
     assert!(text.contains(HEADER), "the comment is kept:\n{text}");
 }
 
+/// **A publish-drawer gate step (`finetype_validate` attached to an exported
+/// dataset) is also edited from its Spine drawer-step row's secondary-click
+/// menu**.
+#[test]
+fn a_publish_drawer_gate_step_is_edited_from_its_spine_rows_menu() {
+    let (_held, root) = isolate("edit_publish_drawer_gate");
+    let dir = umap_protocol(
+        &root,
+        "umap",
+        concat!(
+            "  - name: export_out\n",
+            "    op: parquet_export@1\n",
+            "    with:\n",
+            "      input: projected\n",
+            "      dest: build/published.parquet\n",
+            "  - name: validate\n",
+            "    op: finetype_validate@1\n",
+            "    with:\n",
+            "      parquet: build/published.parquet\n",
+            "      schema: schema.finetype.json\n",
+        ),
+    );
+    trust::Store::current().trust(&dir).expect("trust dir");
+
+    let mut win = Window::empty(&root.join("history"));
+    win.open_protocol(&dir);
+    let drawer = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::PlumbingDrawer)
+        .expect("exported dataset carries a collapsed publish-gates drawer")
+        .rect;
+    win.click(drawer.center());
+
+    let gate_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::DrawerStep && r.matches_step("validate"))
+        .expect("validate step appears as a DrawerStep inside the open publish drawer")
+        .rect;
+    win.pointer(gate_row.center(), egui::PointerButton::Secondary);
+    win.click_text(EDIT_STEP);
+    win.wait_for_edit_form();
+
+    let making = win.app.making_operator().expect("form open");
+    assert_eq!(making.mode, OperatorFormMode::Edit);
+    assert_eq!(making.draft.step_name, "validate");
+
+    let making = win.app.making_operator_mut().expect("form open");
+    making.draft.with.insert(
+        "schema".to_string(),
+        serde_json::json!("contracts/out.finetype.json"),
+    );
+    making.revalidate();
+    win.settle();
+    win.click_text("Save changes");
+
+    assert!(
+        win.app.making_operator().is_none(),
+        "Save changes closes the form; said={:?}",
+        win.app.operation_said()
+    );
+    let text = manifest_text(&dir);
+    assert!(
+        text.contains("schema: contracts/out.finetype.json"),
+        "the new schema path is written:\n{text}"
+    );
+}
+
 /// **An untrusted Protocol draws Edit step disabled, saying why, and writes
 /// nothing**; asked anyway, it refuses with the same sentence.
 #[test]
@@ -681,7 +756,7 @@ fn an_unknown_operator_is_refused_calmly() {
         .protocol_model()
         .spine()
         .into_iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "later")
+        .find(|r| r.step_id() == Some("later"))
         .map(|r| r.marks)
         .unwrap_or_default();
     let first = marks

@@ -1,19 +1,24 @@
-//! The Protocol spine and outline: data types, lane geometry, model-first
-//! join ordering, and the [`ProtocolModel`] methods that build spine and
-//! outline rows.
+//! The Protocol spine and outline: uniform left stage headers, merged 1:1
+//! `(Step, Asset)` rows, multi-output step groups, plumbing drawers, lane
+//! geometry, and the [`ProtocolModel`] methods that build spine and outline
+//! rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use brightfield_protocol::checks::CheckOutcome;
+use brightfield_protocol::collapse::{fold_graph, FoldState, FoldedGraph, GroupBand, StageBand};
 use brightfield_protocol::contract::StepKind;
 use brightfield_protocol::contract_graph::{SeamStatus, StepView};
+use brightfield_protocol::filter::FilterSignals;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::panel::{kind_label, outline_rows, OutlineRow};
-use brightfield_protocol::{collapse_families_except, StepRow};
+use brightfield_protocol::stage::{ClassificationInput, KindBadge, PlumbingDrawer, ResolvedStage};
+use brightfield_protocol::StepRow;
 use brightfield_workbench::subject::RunState;
 
-use crate::spine::{Lanes, SpineFold, SpineState, StepTimes, Timing};
+use crate::spine::{Lanes, SpineFold, SpineFoldKind, SpineState, StepTimes, Timing};
 
 use super::load::{column_row_id, NOT_RECORDED};
 use super::run_state::{run_state_recorded, status_word, step_status_word};
@@ -74,11 +79,10 @@ impl NodeView {
         Self::ALL.into_iter().find(|view| view.label() == label)
     }
 
-    /// The words a node's chips carry, in the order they are drawn — the same
-    /// order the spine lists the view rows in.
+    /// The words a node's chips carry, in the order they are drawn.
     ///
-    /// The one place the graph's chips and the rail's rows are declared from,
-    /// so a third view added to [`Self::ALL`] reaches both.
+    /// The one place the graph's chips are declared from, so a new view added
+    /// to [`Self::ALL`] flows through to card feet (`every_view_reads_back_from_the_word_the_chip_carries`).
     #[must_use]
     pub fn chip_labels() -> Vec<String> {
         Self::ALL
@@ -110,39 +114,38 @@ pub enum SpineMarker {
     /// file records, `crate::grid_foot::paint_unrecorded_dot`, so one mark
     /// means one thing in both places.
     Unrecorded,
-    /// No marker — a caption, a view of a node, a column of a table.
+    /// No marker — a caption, header, drawer, or column of a table.
     None,
 }
 
-/// Which band of the navigator rail's Protocol pane a row belongs to.
+/// Which band or element of the navigator rail's Protocol pane a row represents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpineRole {
     /// A caption naming the band under it.
     Caption,
-    /// An asset the Protocol reads or makes.
+    /// A uniform left stage header (`Acquire`, `Shape`, `Join`, `Model`, `Publish`, or custom).
+    StageHeader,
+    /// An authored group header inside an expanded stage band.
+    GroupHeader,
+    /// A collapsible dashed inset plumbing drawer beneath an outcome node.
+    PlumbingDrawer,
+    /// A constituent step listed inside an expanded plumbing drawer.
+    DrawerStep,
+    /// An asset the Protocol reads or makes (including merged 1:1 `(Step, Asset)` rows).
     Asset,
-    /// The step that stands between one asset and the next.
+    /// A parent step row for a multi-output step or a nodeless step (check, measure, gate).
     Step,
-    /// One view of the node above it.
-    View,
     /// The model step: the joins a Protocol's model makes between its tables,
-    /// listed under the tables it joins.
+    /// placed inside the `Model` stage band.
     Model,
-    /// The heading the sources with no join are listed under, after the model
-    /// step.
-    Unjoined,
     /// A pending draft step for an unrecorded grid-footer `where` or `order by`
     /// transformation waiting to be saved with `⌘S`.
     Pending,
 }
 
-/// **The joins a Protocol's model makes between its tables**: what the spine
-/// leads with ([`ProtocolModel::spine_with_joins`]).
-///
-/// Read from the model file a Protocol of several sources keeps beside its
-/// manifest ([`ModelJoins::read`]). A Protocol with no model file has none,
-/// and its spine keeps the outline's order, as one whose model makes no join
-/// does.
+/// **The joins a Protocol's model makes between its tables**: read from the
+/// model file a Protocol of several sources keeps beside its manifest
+/// ([`ModelJoins::read`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelJoins {
     /// The model's tables, each a table one of the Protocol's steps makes, in
@@ -180,94 +183,94 @@ impl ModelJoins {
     }
 }
 
-/// The spine with the curves its gutter draws: [`ProtocolModel::spine_with_joins`].
+/// The Protocol spine as a list of rows derived from [`FoldedGraph`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spine {
     /// The rows, in the order the pane lists them.
     pub rows: Vec<SpineRow>,
-    /// One curve per join between two tables the spine lists: the index in
-    /// [`Self::rows`] of the row of the table the join reads from, then of the
-    /// table it finds a row in. Empty when the spine keeps the outline's order.
-    pub join_curves: Vec<(usize, usize)>,
 }
 
 /// One row of the Protocol pane's spine, before anything has drawn it.
 ///
-/// Derived by [`ProtocolModel::spine`], which is where the ordering rule lives:
-/// the assets in outline order, each preceded by the step that produces it, and
-/// a node's views listed under it — and, on a Protocol whose model joins its
-/// tables, each table's rows moved so the joined tables lead
-/// ([`ProtocolModel::spine_with_joins`]).
+/// Derived by [`ProtocolModel::spine_with_joins`] walking `self.folded.bands`
+/// in topological stage-band order with uniform left stage headers, merged 1:1
+/// `(Step, Asset)` rows, multi-output step sub-lists, and collapsible plumbing
+/// drawers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpineRow {
-    /// What the row is called — an asset's label, a step's name, a view's word.
+    /// What the row is called — a stage label, group name, drawer summary,
+    /// asset's label, or step's name.
     pub label: String,
     /// What the row is, in words: `file`, `table`, `dashboard`,
-    /// `sql · not run`, `view`. The list draws [`Self::output`] at the row's
-    /// trailing end and the state as a mark, so this is the model's account
-    /// of the row rather than text the list draws.
+    /// `sql · not run`, `stage`, `group`, `drawer`.
     pub kind: String,
-    /// How far the row is indented: `0` for an asset or a step, `1` for a view
-    /// of the asset above it.
+    /// Indentation level: `0` for a stage header, `1` for top-level members or
+    /// group headers inside a stage, `2+` for group members, multi-output child
+    /// assets, drawers, and expanded drawer steps.
     pub depth: u8,
     /// The marker at the row's leading end.
     pub marker: SpineMarker,
-    /// Which band the row belongs to.
+    /// Which band or element the row represents.
     pub role: SpineRole,
     /// Whether this row is the current selection — the cursor fill and its
     /// bar, and never the on-canvas bar.
     pub selected: bool,
-    /// The asset a click addresses: the asset itself on an asset row — a
-    /// dashboard's own node on a dashboard's row — the node a view belongs to
-    /// on a view row, `None` on a step row.
+    /// The asset or tile id this row addresses: the asset id on an asset row,
+    /// the band/group tile id on a stage/group header, or the anchor asset id
+    /// on a plumbing drawer; `None` on a standalone step or model row.
     pub id: Option<AssetId>,
-    /// The view a click puts on the canvas, on a view row.
-    pub view: Option<NodeView>,
+    /// Producing step id on a merged 1:1 `(Step, Asset)` row, or `None` on
+    /// standalone asset, header, drawer, or step rows.
+    pub step: Option<StepId>,
+    /// Resolved analytical stage for this row.
+    pub stage: Option<ResolvedStage>,
+    /// Trailing amber warning or quarantine badge (for example `"12 failed"` or `"1 warn"`).
+    pub badge_text: Option<String>,
+    /// Short kind badge label (for example `"Parquet"`, `"CSV"`, `"Splink"`, `"SQL"`).
+    pub kind_badge: Option<String>,
+    /// Number of hidden filter matches inside this collapsed header, tile, or drawer.
+    pub hidden_matches: usize,
+    /// Whether active non-destructive filtering dims this row (~22% ink alpha).
+    pub dimmed: bool,
+    /// Rolled-up member/step count badge (`×N`) on a stage header, group header,
+    /// or collapsed family tile.
+    pub count_badge: Option<usize>,
     /// Whether the row is drawn struck through: the step is removed and the
     /// removal not yet saved, on the step's row and the rows of what it makes.
     pub struck: bool,
-    /// The step's state, on a step row: the fact [`Self::kind`] spells in
-    /// words, as the state the spine's mark draws. `None` on the other rows.
+    /// The step's (or rolled-up header/drawer's) state drawn by the spine's
+    /// mark. `None` on rows with no run state of their own.
     pub state: Option<SpineState>,
-    /// What the row's thing produced: a table's row count, or how many tables
-    /// a step that ran made. `None` on a row whose thing a run has not measured.
+    /// What the row's thing produced (or a collapsed stage header's quiet
+    /// summary): a table's row count, or how many tables a multi-output step
+    /// made. `None` when unmeasured.
     pub output: Option<String>,
-    /// Measured row count on an asset row when known (used to surface failed-rows
-    /// quarantine cues without parsing [`Self::output`]).
+    /// Measured row count on an asset or quarantine row when known.
     pub row_count: Option<u64>,
+    /// On a collapsed [`SpineRole::PlumbingDrawer`] or an expanded
+    /// [`SpineRole::DrawerStep`] producing a non-empty `__failed` quarantine
+    /// table, carries `(step_id, asset_id, table_label, failed_rows,
+    /// step_state)` so [`crate::spine::SpineWidth::Thin`] keeps its quarantine
+    /// diamond mark and click-to-grid target.
+    pub quarantine_step: Option<(StepId, AssetId, String, u64, SpineState)>,
     /// When the step ran within the run and how long it took, on a step row
     /// whose record measured it.
     pub timing: Option<Timing>,
-    /// The fold control, on a parameterised family's row while it is folded
-    /// and on the first row of its members while it is unfolded.
+    /// The fold control on a stage header, group header, plumbing drawer,
+    /// collapsed family tile, or the first row of an unfolded family.
     pub fold: Option<SpineFold>,
     /// Where the row sits in the gutter that draws the graph's edges.
     pub lanes: Lanes,
-    /// On a step row, what the step lacks against the open standard and how
-    /// to fix it, one sentence per mark ([`StepMark::words`]). The row draws a
-    /// warning flag after its name and says these on hover. Empty on a row
-    /// that is not a step and on a step that meets the standard.
+    /// On a step or merged row, what the step lacks against the open standard
+    /// and how to fix it, one sentence per mark ([`StepMark::words`]).
     pub marks: Vec<String>,
     /// The words the list draws for the row's name, when they are not
-    /// [`Self::label`].
-    ///
-    /// Used in two cases:
-    /// - A step row whose name is the name of the table it makes, as a typed
-    ///   SQL step's is, draws the step's kind (`sql`), the way the load step
-    ///   reads `load` above its table, so the step and its table do not read
-    ///   as one name listed twice.
-    /// - A file row whose label starts with `./` (the prefix a manifest adds
-    ///   to mark a path-like `depends_on` entry) drops that leading `./` for
-    ///   display so long file names fit the navigator rail without spending
-    ///   two characters on syntax.
-    ///
-    /// [`Self::label`] stays the step's or asset's own name, which is what
-    /// identifies it.
+    /// [`Self::label`] (for example dropping leading `./` on manifest file paths).
     pub shown: Option<String>,
 }
 
 /// Core identity and display fields for constructing a [`SpineRow`] before
-/// run state, output, timing, fold, and lane geometry are attached.
+/// run state, badges, output, timing, fold, and lane geometry are attached.
 struct PlainSpineRow {
     label: String,
     kind: String,
@@ -276,7 +279,6 @@ struct PlainSpineRow {
     role: SpineRole,
     selected: bool,
     id: Option<AssetId>,
-    view: Option<NodeView>,
     struck: bool,
 }
 
@@ -287,8 +289,46 @@ impl SpineRow {
         self.shown.as_deref().unwrap_or(&self.label)
     }
 
-    /// A row with no state, output, timing, fold or lanes, which the spine
-    /// fills in afterwards where they apply.
+    /// The step id this row represents: `label` on [`SpineRole::Step`] and
+    /// [`SpineRole::DrawerStep`] rows, or [`Self::step`] on a merged 1:1
+    /// `(Step, Asset)` row.
+    #[must_use]
+    pub fn step_id(&self) -> Option<&str> {
+        match self.role {
+            SpineRole::Step | SpineRole::DrawerStep => Some(&self.label),
+            SpineRole::Asset => self.step.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether this row renders a step mark in [`crate::spine::SpineWidth::Thin`]:
+    /// standalone steps, expanded drawer steps, merged 1:1 `(Step, Asset)` rows,
+    /// and the model row.
+    #[must_use]
+    pub fn is_thin_step(&self) -> bool {
+        matches!(
+            self.role,
+            SpineRole::Step | SpineRole::DrawerStep | SpineRole::Model
+        ) || (self.role == SpineRole::Asset && self.step.is_some())
+    }
+
+    /// Whether this row carries a non-empty quarantine step mark for
+    /// [`crate::spine::SpineWidth::Thin`]: on a [`SpineRole::DrawerStep`] whose
+    /// step produces a non-empty `__failed` table, or on a collapsed
+    /// [`SpineRole::PlumbingDrawer`] when drawers are folded
+    /// (`thin_spine_keeps_quarantine_diamond_when_drawer_is_open`).
+    #[must_use]
+    pub fn has_thin_quarantine(&self) -> bool {
+        self.quarantine_step.is_some()
+            && match self.role {
+                SpineRole::DrawerStep => true,
+                SpineRole::PlumbingDrawer => self.fold.as_ref().is_none_or(|f| f.folded),
+                _ => false,
+            }
+    }
+
+    /// A row with no state, badges, output, timing, fold or lanes, which the
+    /// spine fills in afterwards where they apply.
     fn plain(row: PlainSpineRow) -> Self {
         Self {
             label: row.label,
@@ -298,11 +338,18 @@ impl SpineRow {
             role: row.role,
             selected: row.selected,
             id: row.id,
-            view: row.view,
+            step: None,
+            stage: None,
+            badge_text: None,
+            kind_badge: None,
+            hidden_matches: 0,
+            dimmed: false,
+            count_badge: None,
             struck: row.struck,
             state: None,
             output: None,
             row_count: None,
+            quarantine_step: None,
             timing: None,
             fold: None,
             lanes: Lanes::default(),
@@ -330,44 +377,66 @@ pub(super) fn rows_output(n: u64) -> String {
     }
 }
 
-/// Fill in the gutter's lanes for `rows`, the spine of `graph`.
-///
-/// Each asset row, step row and the model step's row is a node. A step row stands above the
-/// asset it makes, so an edge runs from each asset to the step row of an asset
-/// made from it, and from each step row down to its asset; an asset with no
-/// step row of its own is reached directly.
-fn fill_lanes(graph: &AssetGraph, rows: &mut [SpineRow]) {
-    let mut asset_row: BTreeMap<&AssetId, usize> = BTreeMap::new();
+/// Fill in the gutter's lanes for `rows`, mapping `full`'s edges through
+/// `folded.full_to_visible` so gutter lines connect only visible rows and
+/// never dangle.
+fn fill_lanes(full: &AssetGraph, folded: &FoldedGraph, rows: &mut [SpineRow]) {
+    let mut visible_row: BTreeMap<&AssetId, usize> = BTreeMap::new();
     for (at, row) in rows.iter().enumerate() {
         if row.role == SpineRole::Asset {
             if let Some(id) = &row.id {
-                asset_row.entry(id).or_insert(at);
+                if folded.graph.nodes.contains_key(id) {
+                    visible_row.entry(id).or_insert(at);
+                }
             }
         }
     }
-    let step_row = |at: usize| {
-        if at == 0 || rows[at - 1].role != SpineRole::Step {
-            return None;
-        }
-        let produces_asset = rows[at]
-            .id
-            .as_ref()
-            .and_then(|id| graph.nodes.get(id))
-            .is_some_and(|node| node.step.as_deref() == Some(rows[at - 1].label.as_str()));
-        produces_asset.then_some(at - 1)
-    };
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    for &at in asset_row.values() {
-        if let Some(step) = step_row(at) {
-            edges.push((step, at));
+    // Map each multi-output child asset row back to its parent `SpineRole::Step` row.
+    let mut parent_step_of: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut current_parent: Option<(usize, u8)> = None;
+    for (at, row) in rows.iter().enumerate() {
+        match row.role {
+            SpineRole::Step => {
+                current_parent = Some((at, row.depth));
+            }
+            SpineRole::Asset => {
+                if let Some((step_idx, step_depth)) = current_parent {
+                    if row.depth == step_depth.saturating_add(1) && row.step.is_none() {
+                        parent_step_of.insert(at, step_idx);
+                    } else {
+                        current_parent = None;
+                    }
+                }
+            }
+            SpineRole::PlumbingDrawer | SpineRole::DrawerStep => {}
+            _ => {
+                current_parent = None;
+            }
         }
     }
-    for edge in &graph.edges {
-        let (Some(&from), Some(&to)) = (asset_row.get(&edge.from), asset_row.get(&edge.to)) else {
+
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for (&child_at, &step_at) in &parent_step_of {
+        if child_at > step_at {
+            edges.push((step_at, child_at));
+        }
+    }
+    for edge in &full.edges {
+        let from_vis = folded.full_to_visible.get(&edge.from).unwrap_or(&edge.from);
+        let to_vis = folded.full_to_visible.get(&edge.to).unwrap_or(&edge.to);
+        if from_vis == to_vis {
+            continue;
+        }
+        let (Some(&from_at), Some(&to_at)) = (visible_row.get(from_vis), visible_row.get(to_vis))
+        else {
             continue;
         };
-        edges.push((from, step_row(to).unwrap_or(to)));
+        let target = parent_step_of.get(&to_at).copied().unwrap_or(to_at);
+        if target > from_at {
+            edges.push((from_at, target));
+        }
     }
+
     let nodes: Vec<Option<usize>> = rows
         .iter()
         .enumerate()
@@ -388,17 +457,9 @@ fn fill_lanes(graph: &AssetGraph, rows: &mut [SpineRow]) {
 }
 
 /// The separator a caption row puts between its clauses.
-///
-/// Wider than the separator a step row's kind uses, because a caption is read
-/// as a set of fields rather than as a phrase — the space is what makes the
-/// band's name and its count read as two things rather than as one run-on line.
 const CAPTION_SEPARATOR: &str = "   \u{b7}   ";
 
 /// The nodes of `graph` a grid can list — each tabular node, in id order.
-///
-/// Where the spine's view rows and the graph's view chips are both declared
-/// from, so a node that has a `grid` row has a `grid` chip and the other way
-/// round.
 pub(super) fn viewable_nodes(graph: &AssetGraph) -> impl Iterator<Item = &AssetId> {
     graph
         .nodes
@@ -415,36 +476,17 @@ pub(crate) fn caption(clauses: &[&str]) -> String {
 /// The model step row's label.
 pub const MODEL_STEP: &str = "model";
 
-/// The first clause of the heading the sources with no join are listed under.
-pub const UNJOINED_HEADING: &str = "NO JOIN";
-
-/// One asset's rows on the spine, before [`model_first`] orders them: the step
-/// that produced it, the asset's own row, and its views.
-struct SpineUnit {
-    /// The asset.
-    node: AssetId,
-    /// What the asset's own row is called.
-    label: String,
-    /// Whether the asset is a table, as each of a model's tables is.
-    tabular: bool,
-    /// Where the asset's own row is in [`Self::rows`].
-    at: usize,
-    /// The rows, in the order the spine lists them.
-    rows: Vec<SpineRow>,
-}
-
 /// Build a pending draft [`SpineRow`] for an unrecorded grid-footer filter or
 /// sort, carrying its tooltip in `marks` and `unsaved` as its trailing output.
 pub(crate) fn pending_step_row(pending: &crate::spine::PendingSpineStep) -> SpineRow {
     let mut row = SpineRow::plain(PlainSpineRow {
         label: pending.label().to_string(),
         kind: format!("pending \u{b7} {}", pending.summary),
-        depth: 0,
+        depth: 1,
         marker: SpineMarker::Unrecorded,
         role: SpineRole::Pending,
         selected: false,
         id: None,
-        view: None,
         struck: false,
     });
     row.shown = Some(pending.summary.clone());
@@ -454,10 +496,9 @@ pub(crate) fn pending_step_row(pending: &crate::spine::PendingSpineStep) -> Spin
 }
 
 /// Splice a [`SpineRole::Pending`] draft row into `spine` immediately beneath
-/// `pending.parent_table`'s unit (after its asset row, any view rows, and any
-/// earlier pending rows), inheriting that table's gutter lane so a dashed
-/// connector leads into it, and shifting any downstream `join_curves` row
-/// indices to stay aligned.
+/// `pending.parent_table`'s asset row (after any plumbing drawer and earlier
+/// pending rows belonging to it), inheriting that table's gutter lane so a
+/// dashed connector leads into it.
 pub(crate) fn with_pending_step(
     mut spine: Spine,
     pending: &crate::spine::PendingSpineStep,
@@ -468,11 +509,15 @@ pub(crate) fn with_pending_step(
     });
     let insert_at = if let Some(idx) = parent_idx {
         let parent_lane = spine.rows[idx].lanes.node.unwrap_or(0);
+        row.depth = spine.rows[idx].depth;
         row.lanes.node = Some(parent_lane);
         row.lanes.from_above.push(parent_lane);
         let mut after = idx + 1;
         while after < spine.rows.len()
-            && matches!(spine.rows[after].role, SpineRole::View | SpineRole::Pending)
+            && matches!(
+                spine.rows[after].role,
+                SpineRole::PlumbingDrawer | SpineRole::DrawerStep | SpineRole::Pending
+            )
         {
             if !spine.rows[after].lanes.through.contains(&parent_lane) {
                 spine.rows[after].lanes.through.push(parent_lane);
@@ -496,14 +541,6 @@ pub(crate) fn with_pending_step(
         row.lanes.through = through.into_iter().collect();
     }
     spine.rows.insert(insert_at, row);
-    for (from, to) in &mut spine.join_curves {
-        if *from >= insert_at {
-            *from += 1;
-        }
-        if *to >= insert_at {
-            *to += 1;
-        }
-    }
     spine
 }
 
@@ -519,13 +556,13 @@ pub(crate) fn with_pending_steps(
     spine
 }
 
-/// Mark spine step rows whose in-memory SQL buffer holds unsaved edits.
+/// Mark spine rows whose in-memory SQL buffer holds unsaved edits.
 pub(crate) fn with_dirty_steps(mut spine: Spine, dirty: &BTreeSet<StepId>) -> Spine {
     if dirty.is_empty() {
         return spine;
     }
     for row in &mut spine.rows {
-        if row.role == SpineRole::Step && dirty.contains(&row.label) {
+        if row.step_id().is_some_and(|s| dirty.contains(s)) {
             row.output = Some(match row.output.take() {
                 Some(prev) if !prev.contains("unsaved") => format!("{prev} \u{b7} unsaved"),
                 Some(prev) => prev,
@@ -541,222 +578,17 @@ pub(crate) fn model_step_row(joins: usize) -> SpineRow {
     let mut row = SpineRow::plain(PlainSpineRow {
         label: MODEL_STEP.to_string(),
         kind: format!("model \u{b7} {}", counted(joins, "join")),
-        depth: 0,
-        // The model is in its file from the moment a join is made, so it is
-        // drawn as a thing that is there.
+        depth: 1,
         marker: SpineMarker::Filled,
         role: SpineRole::Model,
         selected: false,
         id: None,
-        view: None,
         struck: false,
     });
+    row.stage = Some(ResolvedStage::Model);
+    row.state = Some(SpineState::Ok);
     row.output = Some(counted(joins, "join"));
     row
-}
-
-/// The heading over the sources with no join: how many there are.
-fn unjoined_row(sources: usize) -> SpineRow {
-    SpineRow::plain(PlainSpineRow {
-        label: caption(&[UNJOINED_HEADING, &counted(sources, "source")]),
-        kind: String::new(),
-        depth: 0,
-        marker: SpineMarker::None,
-        role: SpineRole::Unjoined,
-        selected: false,
-        id: None,
-        view: None,
-        struck: false,
-    })
-}
-
-/// The tables `joins` joins, in the order the spine leads with them: breadth
-/// first from the table with the most joins, ties broken by name, each table's
-/// neighbours in name order, and again from the next such table for a group
-/// joined to none of the tables already listed.
-fn join_order<'a>(joins: &[(&'a str, &'a str)]) -> Vec<&'a str> {
-    let mut degree: BTreeMap<&'a str, usize> = BTreeMap::new();
-    let mut next: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
-    for &(from, to) in joins {
-        *degree.entry(from).or_default() += 1;
-        *degree.entry(to).or_default() += 1;
-        next.entry(from).or_default().insert(to);
-        next.entry(to).or_default().insert(from);
-    }
-    let mut order = Vec::with_capacity(degree.len());
-    let mut seen: BTreeSet<&'a str> = BTreeSet::new();
-    while let Some(start) = degree
-        .iter()
-        .filter(|(table, _)| !seen.contains(*table))
-        .max_by(|(a, da), (b, db)| da.cmp(db).then(b.cmp(a)))
-        .map(|(table, _)| *table)
-    {
-        seen.insert(start);
-        let mut queue = std::collections::VecDeque::from([start]);
-        while let Some(table) = queue.pop_front() {
-            order.push(table);
-            for &neighbour in next.get(table).into_iter().flatten() {
-                if seen.insert(neighbour) {
-                    queue.push_back(neighbour);
-                }
-            }
-        }
-    }
-    order
-}
-
-/// `node` and every asset of `parents` it is made from.
-fn lineage<'a>(
-    parents: &BTreeMap<&'a AssetId, Vec<&'a AssetId>>,
-    node: &'a AssetId,
-) -> BTreeSet<&'a AssetId> {
-    let mut seen = BTreeSet::from([node]);
-    let mut stack = vec![node];
-    while let Some(at) = stack.pop() {
-        for &parent in parents.get(at).into_iter().flatten() {
-            if seen.insert(parent) {
-                stack.push(parent);
-            }
-        }
-    }
-    seen
-}
-
-/// The spine of `units`, led by the tables `model` joins: the order
-/// [`ProtocolModel::spine_with_joins`] gives, and the reasons for it.
-fn model_first(graph: &AssetGraph, units: Vec<SpineUnit>, model: &ModelJoins) -> Spine {
-    // The unit of each of the model's tables the spine lists.
-    let table_unit: BTreeMap<&str, usize> = model
-        .tables
-        .iter()
-        .filter_map(|table| {
-            units
-                .iter()
-                .position(|u| u.tabular && u.label == *table)
-                .map(|at| (table.as_str(), at))
-        })
-        .collect();
-    let joins: Vec<(&str, &str)> = model
-        .joins
-        .iter()
-        .map(|(from, to)| (from.as_str(), to.as_str()))
-        .filter(|(from, to)| {
-            from != to && table_unit.contains_key(from) && table_unit.contains_key(to)
-        })
-        .collect();
-    if joins.is_empty() {
-        return Spine {
-            rows: units.into_iter().flat_map(|u| u.rows).collect(),
-            join_curves: Vec::new(),
-        };
-    }
-    let joined = join_order(&joins);
-    let mut loose: Vec<(usize, &str)> = table_unit
-        .iter()
-        .filter(|(table, _)| !joined.contains(*table))
-        .map(|(table, &at)| (at, *table))
-        .collect();
-    loose.sort_unstable();
-    let blocks: Vec<&str> = joined
-        .iter()
-        .copied()
-        .chain(loose.iter().map(|&(_, table)| table))
-        .collect();
-
-    // Where each unit goes, as a rank in the order the spine lists them: each
-    // joined table's own rows first, then the rows after the model step, then
-    // each source with no join, then the rows that read one of those.
-    let after_model = joined.len();
-    let rank_of_block = |block: usize| {
-        if block < after_model {
-            block
-        } else {
-            block + 1
-        }
-    };
-    let last = blocks.len() + 1;
-    let ranks: Vec<usize> = {
-        let mut parents: BTreeMap<&AssetId, Vec<&AssetId>> = BTreeMap::new();
-        for edge in &graph.edges {
-            parents.entry(&edge.to).or_default().push(&edge.from);
-        }
-        let unit_of: BTreeMap<&AssetId, usize> = units
-            .iter()
-            .enumerate()
-            .map(|(at, u)| (&u.node, at))
-            .collect();
-        let mut ranks: Vec<Option<usize>> = vec![None; units.len()];
-        // A table's own rows: what it is made from, the first table listed
-        // taking an asset two are made from.
-        for (block, table) in blocks.iter().enumerate() {
-            for node in lineage(&parents, &units[table_unit[table]].node) {
-                if let Some(&at) = unit_of.get(node) {
-                    ranks[at].get_or_insert(rank_of_block(block));
-                }
-            }
-        }
-        let tables: BTreeSet<&AssetId> = table_unit.values().map(|&at| &units[at].node).collect();
-        // The rest, in the outline's order, which lists what an asset is made
-        // from before it, so each one's ancestors are placed already.
-        for at in 0..units.len() {
-            if ranks[at].is_some() {
-                continue;
-            }
-            let node = &units[at].node;
-            let ancestors: Vec<&AssetId> = lineage(&parents, node)
-                .into_iter()
-                .filter(|a| *a != node)
-                .collect();
-            let highest = ancestors
-                .iter()
-                .filter_map(|a| unit_of.get(a).and_then(|&u| ranks[u]))
-                .max();
-            let rank = if ancestors.iter().any(|a| tables.contains(a)) {
-                // Made from a table of the model: after the model step, or
-                // after every source with no join when it reads one of those.
-                match highest.map_or(after_model, |h| h.max(after_model)) {
-                    rank if rank > after_model && rank < last => last,
-                    rank => rank,
-                }
-            } else {
-                // Made beside a table from what that table is made from, such
-                // as the failed-rows table: with those rows.
-                highest.unwrap_or(after_model)
-            };
-            ranks[at] = Some(rank);
-        }
-        ranks
-            .into_iter()
-            .map(|r| r.unwrap_or(after_model))
-            .collect()
-    };
-
-    let table_of: BTreeMap<usize, &str> = table_unit.iter().map(|(t, &at)| (at, *t)).collect();
-    let mut placed: Vec<Vec<(usize, SpineUnit)>> = (0..=last).map(|_| Vec::new()).collect();
-    for (at, unit) in units.into_iter().enumerate() {
-        placed[ranks[at]].push((at, unit));
-    }
-    let mut rows: Vec<SpineRow> = Vec::new();
-    let mut table_row: BTreeMap<&str, usize> = BTreeMap::new();
-    for (rank, group) in placed.into_iter().enumerate() {
-        if rank == after_model {
-            rows.push(model_step_row(joins.len()));
-        }
-        if rank == after_model + 1 && !loose.is_empty() {
-            rows.push(unjoined_row(loose.len()));
-        }
-        for (at, unit) in group {
-            if let Some(table) = table_of.get(&at) {
-                table_row.insert(*table, rows.len() + unit.at);
-            }
-            rows.extend(unit.rows);
-        }
-    }
-    let join_curves = joins
-        .iter()
-        .map(|(from, to)| (table_row[from], table_row[to]))
-        .collect();
-    Spine { rows, join_curves }
 }
 
 /// `n` and its noun, pluralised — `1 step`, `9 columns`.
@@ -765,19 +597,6 @@ pub(super) fn counted(n: usize, noun: &str) -> String {
         format!("{n} {noun}")
     } else {
         format!("{n} {noun}s")
-    }
-}
-
-/// What a step is, as a spine row names a step whose own name says nothing the
-/// table under it does not: the operation it runs, or `sql`. `None` for a
-/// command or a step the graph cannot read, which keep their names.
-fn step_kind_name(graph: &AssetGraph, step: &StepId) -> Option<String> {
-    match graph.seams.get(step).map(|seam| &seam.kind) {
-        Some(SeamKind::Op { name, .. }) => Some(name.clone()),
-        Some(SeamKind::Sql { .. }) => Some("sql".to_string()),
-        Some(SeamKind::Check { .. }) => Some("check".to_string()),
-        Some(SeamKind::Measure { .. }) => Some("measure".to_string()),
-        Some(SeamKind::Command | SeamKind::Opaque) | None => None,
     }
 }
 
@@ -815,11 +634,6 @@ pub(super) fn synth_sheet_rows(graph: &AssetGraph) -> Vec<StepRow> {
                 label: seam.step.clone(),
                 kind,
                 detail,
-                // The offline path has no run behind it, so a step here is
-                // unrun — and it says the words. An em dash said the same
-                // thing in a spelling the status rail, the inspector and
-                // `status_word` do not use, so the sheet a reader checks the
-                // others against was the one surface spelling it differently.
                 status: "not run",
                 live_state: None,
                 skip_reason: None,
@@ -829,19 +643,63 @@ pub(super) fn synth_sheet_rows(graph: &AssetGraph) -> Vec<StepRow> {
         .collect()
 }
 
+/// Worst-wins priority for rolling up multiple step states onto a header or
+/// drawer's single canonical [`SpineState`].
+fn state_priority(state: SpineState) -> u8 {
+    match state {
+        SpineState::Failed => 4,
+        SpineState::Running => 3,
+        SpineState::Stale => 2,
+        SpineState::NotRun => 1,
+        SpineState::Ok => 0,
+    }
+}
+
+fn rollup_states(states: impl IntoIterator<Item = SpineState>) -> Option<SpineState> {
+    let mut best: Option<SpineState> = None;
+    for s in states {
+        best = match best {
+            None => Some(s),
+            Some(prev) => {
+                if state_priority(s) > state_priority(prev) {
+                    Some(s)
+                } else {
+                    Some(prev)
+                }
+            }
+        };
+    }
+    best
+}
+
+fn format_kinds_summary(kinds: &[KindBadge], limit: usize) -> Option<String> {
+    if kinds.is_empty() {
+        return None;
+    }
+    let parts: Vec<&'static str> = kinds.iter().take(limit).map(|k| k.label()).collect();
+    Some(parts.join(" \u{b7} "))
+}
+
+/// Mutable emission cursor threaded through band/group/node builders inside
+/// [`ProtocolModel::spine_with_joins`].
+struct SpineEmitCtx<'a> {
+    fold_state: &'a FoldState,
+    folded: &'a FoldedGraph,
+    open_drawer_hidden: &'a BTreeSet<AssetId>,
+    reveal_targets: &'a [&'a str],
+    timings: &'a BTreeMap<String, Timing>,
+    filter_signals: FilterSignals<'a>,
+    emitted_nodes: BTreeSet<AssetId>,
+    emitted_steps: BTreeSet<StepId>,
+    rows: Vec<SpineRow>,
+}
+
 impl ProtocolModel {
     /// The outline rows in topological order (over the collapsed graph), with
     /// the table's own columns listed under it.
-    ///
-    /// The columns are spliced here rather than derived by
-    /// [`brightfield_protocol::outline_rows`] because they are not in the
-    /// graph and must not be: an asset graph is what the *lineage* says, and a
-    /// column list is what the *engine measured*. Keeping the second out of
-    /// the first is what stops a manifest read off disk growing a column list
-    /// no profile stands behind — see [`super::ProtocolInputs::columns`].
     #[must_use]
     pub fn outline(&self) -> Vec<OutlineRow> {
-        let rows = outline_rows(&self.graph_collapsed, &self.statuses, self.selected());
+        let rows = outline_rows(&self.folded.graph, &self.statuses, self.selected());
         let Some(table) = self.table.as_ref() else {
             return rows;
         };
@@ -878,138 +736,1530 @@ impl ProtocolModel {
         out
     }
 
-    /// **The spine**: the Protocol as an ordered list of what it reads, what it
-    /// does to it, and what that makes.
-    ///
-    /// The assets in [`outline_rows`]' order, each preceded by the step that
-    /// produces it, and — under each tabular node of a Protocol that holds a
-    /// table — that node's views. A step with two produced assets is drawn once
-    /// before each of them: the row says *this asset came through this step*,
-    /// which is a fact about the pair rather than about the step alone.
-    ///
-    /// **A dashboard is an asset row, not a view row**: it is a node of the
-    /// graph, so it comes out of [`outline_rows`] like the file and the table,
-    /// after the table it reads, at the asset depth, with the kind and the
-    /// marker any asset carries. A generated dashboard has no producing step,
-    /// so no step row stands above it and it reads as existing — Brightfield
-    /// composed it when the file opened.
-    ///
-    /// **Views are listed where the Protocol holds a table**, because a
-    /// view is something the canvas can hold, and a Protocol read from a
-    /// manifest gives its canvas to its graph: `graph_takes_the_canvas` answers
-    /// the graph while no chart is open. A `grid` row there would be a row
-    /// whose click the next frame's reconciliation takes back.
-    ///
-    /// For Protocols not opened through arc's reading, the order is the
-    /// outline's topological order and is not re-derived here: the rail, the
-    /// canvas and the render proof read one topological order. A Protocol opened through
-    /// [`super::load_protocol_through_arc`] instead orders units by manifest step
-    /// index so steps with no data declaration, in-place changes, and shared
-    /// targets stay in the Protocol's run order. A Protocol whose model joins
-    /// its tables moves each table's rows as a whole, and keeps that order
-    /// inside each: see [`ProtocolModel::spine_with_joins`].
+    /// **The spine**: uniform left stage headers in topological band order,
+    /// authored group headers, merged 1:1 `(Step, Asset)` rows, multi-output
+    /// parent step + indented assets, and collapsible plumbing drawers.
     #[must_use]
     pub fn spine(&self) -> Vec<SpineRow> {
         self.spine_with_joins().rows
     }
 
-    /// **The spine, led by the model**: on a Protocol whose model joins its
-    /// tables ([`ModelJoins`]), the joined tables come first, each followed by
-    /// the tables it joins, then the model step, then the sources with no join
-    /// under a heading; with one curve in the gutter per join.
-    ///
-    /// The joined tables are read breadth first from the table with the most
-    /// joins, ties broken by name, and each table's neighbours in name order;
-    /// a second group of joined tables, joined to none of the first, follows
-    /// from its own table with the most joins. The sources with no join keep
-    /// the outline's order among themselves.
-    ///
-    /// **A table moves with every row that is its own**: the asset rows it is
-    /// made from, each with the step above it, and the rows made beside it from
-    /// those, such as the failed-rows table, so the file, its load and the
-    /// table read down together as they do on a Protocol of one source. An
-    /// asset two tables are made from, such as a workbook two sheets are read
-    /// out of, goes with the first of them the spine lists, so it still stands
-    /// above both. An asset made from a table of the model stands after the
-    /// model step, or after the sources with no join when it reads one of those,
-    /// so no row stands above an asset it is made from.
-    ///
-    /// A Protocol with no model, or a model that joins no two tables the spine
-    /// lists, keeps the outline's order (or manifest run order when opened
-    /// through [`super::load_protocol_through_arc`]), with no model step, heading or
-    /// curve.
+    /// Build the folded spine from [`Self::folded`] with gutter lanes mapped
+    /// through `folded.full_to_visible`.
     #[must_use]
     pub fn spine_with_joins(&self) -> Spine {
-        let graph = self.spine_graph();
-        let units = self.spine_units(&graph);
-        let mut spine = match self.model_joins.as_ref() {
-            Some(model) => model_first(&graph, units, model),
-            None => Spine {
-                rows: units.into_iter().flat_map(|unit| unit.rows).collect(),
-                join_curves: Vec::new(),
-            },
+        self.spine_with_joins_for(&self.fold_state, &self.folded, &[])
+    }
+
+    /// Build a fold-independent spine for [`crate::spine::SpineWidth::Thin`]
+    /// with every stage, group, parameterised family, and plumbing drawer
+    /// expanded, without changing [`Self::fold_state`] or [`Self::folded`]
+    /// (`thin_shows_one_mark_per_step_with_the_focused_one_marked`).
+    ///
+    /// Deduplicates `DrawerStep` rows whose step already has a mark on a
+    /// visible `Step` or merged `Asset` row (such as `silver_<table>` on an
+    /// ingest anchor, or `load_<table>` when `raw_<table>` stays visible) while
+    /// preserving quarantine diamond marks
+    /// (`thin_spine_quarantine_diamond_opens_orders_never_sibling_customers`).
+    #[must_use]
+    pub fn spine_for_thin(&self) -> Spine {
+        let expand = FoldState::expand_all(&self.folded);
+        let mut spine = if expand == self.fold_state {
+            self.spine_with_joins()
+        } else {
+            let input = ClassificationInput {
+                sql_sources: &self.sql_sources,
+                source_steps: &self.source_steps,
+            };
+            let expanded = fold_graph(&self.graph_full, &input, &expand);
+            self.spine_with_joins_for(&expand, &expanded, &[])
         };
-        fill_lanes(&graph, &mut spine.rows);
-        // An unfolded family carries its control on the first row of its
-        // members, so the family folds again from where it opened.
-        if !self.spine_expanded.is_empty() {
+        let top_level_steps: BTreeSet<String> = spine
+            .rows
+            .iter()
+            .filter_map(|r| match r.role {
+                SpineRole::Step => Some(r.label.clone()),
+                SpineRole::Asset => r.step.clone(),
+                _ => None,
+            })
+            .collect();
+        spine.rows.retain(|r| {
+            r.role != SpineRole::DrawerStep
+                || r.has_thin_quarantine()
+                || !top_level_steps.contains(&r.label)
+        });
+        spine
+    }
+
+    /// Build a Spine using a temporary derived [`FoldState`] that opens
+    /// plumbing drawers, parameterised families, stage bands, and group bands
+    /// enclosing any of `target_labels` (case-insensitively), leaving
+    /// `self.fold_state` and `self.folded` untouched so resting folds return
+    /// automatically when the pick closes
+    /// (`candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick`).
+    #[must_use]
+    pub(crate) fn spine_revealing_tables(&self, target_labels: &[&str]) -> Spine {
+        if target_labels.is_empty() {
+            return self.spine_with_joins();
+        }
+        let mut temp_fold = self.fold_state.clone();
+        let label_matches = |label: &str| {
+            target_labels
+                .iter()
+                .any(|target| label.eq_ignore_ascii_case(target))
+        };
+        let node_matches_in = |graph: &AssetGraph, nid: &AssetId| {
+            self.graph_full
+                .nodes
+                .get(nid)
+                .or_else(|| graph.nodes.get(nid))
+                .is_some_and(|node| label_matches(&node.label))
+        };
+
+        // Layer 1 & 2 first: open any plumbing drawer whose hidden nodes
+        // contain a target table, and any parameterised family whose member
+        // steps produce a target table.
+        let mut opened_drawer_anchors: BTreeSet<AssetId> = BTreeSet::new();
+        for (anchor, drawer) in &self.folded.classification.drawers {
+            if drawer
+                .hidden_nodes
+                .iter()
+                .any(|nid| node_matches_in(&self.folded.graph, nid))
+            {
+                temp_fold.open_drawers.insert(anchor.clone());
+                opened_drawer_anchors.insert(anchor.clone());
+            }
+        }
+        for family in brightfield_protocol::families(&self.graph_full) {
+            let member_matches = self.graph_full.nodes.values().any(|node| {
+                node.step
+                    .as_deref()
+                    .is_some_and(|step| family.members.iter().any(|m| m == step))
+                    && label_matches(&node.label)
+            });
+            if member_matches {
+                temp_fold.open_families.insert(family.id);
+            }
+        }
+
+        let input = ClassificationInput {
+            sql_sources: &self.sql_sources,
+            source_steps: &self.source_steps,
+        };
+        let after_l1_l2 = (temp_fold != self.fold_state)
+            .then(|| fold_graph(&self.graph_full, &input, &temp_fold));
+        let band_source = after_l1_l2.as_ref().unwrap_or(&self.folded);
+
+        // Layer 3: open any stage band and group band enclosing a target table
+        // or the anchor of a drawer opened above.
+        let fold_before_l3 = temp_fold.clone();
+        let band_node_relevant = |nid: &AssetId| {
+            node_matches_in(&band_source.graph, nid) || opened_drawer_anchors.contains(nid)
+        };
+        for band in &band_source.bands {
+            if band.node_ids.iter().any(band_node_relevant) {
+                temp_fold.open_stages.insert(band.id.clone());
+            }
+            for group in &band.groups {
+                if group.node_ids.iter().any(band_node_relevant) {
+                    temp_fold.open_stages.insert(band.id.clone());
+                    temp_fold.open_groups.insert(group.id.clone());
+                }
+            }
+        }
+
+        if temp_fold != fold_before_l3 {
+            let temp_folded = fold_graph(&self.graph_full, &input, &temp_fold);
+            self.spine_with_joins_for(&temp_fold, &temp_folded, target_labels)
+        } else if let Some(temp_folded) = after_l1_l2 {
+            self.spine_with_joins_for(&temp_fold, &temp_folded, target_labels)
+        } else {
+            self.spine_with_joins_for(&temp_fold, &self.folded, target_labels)
+        }
+    }
+
+    fn spine_with_joins_for(
+        &self,
+        fold_state: &FoldState,
+        folded: &FoldedGraph,
+        reveal_targets: &[&str],
+    ) -> Spine {
+        let timings = self.spine_timings();
+
+        // Nodes hidden inside currently-open drawers belong under their
+        // `PlumbingDrawer` row rather than at top level of a stage band.
+        let mut open_drawer_hidden: BTreeSet<AssetId> = BTreeSet::new();
+        for anchor in &fold_state.open_drawers {
+            if let Some(drawer) = folded.classification.drawers.get(anchor) {
+                for nid in &drawer.hidden_nodes {
+                    open_drawer_hidden.insert(nid.clone());
+                }
+            }
+        }
+
+        let (quarantine_rows, warning_steps) = if self.filter_matches.active {
+            self.filter_signal_maps()
+        } else {
+            (BTreeMap::new(), BTreeSet::new())
+        };
+        let filter_signals = FilterSignals {
+            statuses: &self.statuses,
+            quarantine_rows: &quarantine_rows,
+            warning_steps: &warning_steps,
+        };
+
+        let mut ctx = SpineEmitCtx {
+            fold_state,
+            folded,
+            open_drawer_hidden: &open_drawer_hidden,
+            reveal_targets,
+            timings: &timings,
+            filter_signals,
+            emitted_nodes: BTreeSet::new(),
+            emitted_steps: BTreeSet::new(),
+            rows: Vec::new(),
+        };
+
+        let has_model_band = folded.bands.iter().any(|b| b.stage == ResolvedStage::Model);
+        let mut model_emitted = false;
+
+        for band in &folded.bands {
+            // When a model file exists and there is no dedicated Model stage
+            // band in the graph, insert a synthetic Model stage band in
+            // canonical stage order (after Join, before Publish).
+            if !has_model_band
+                && !model_emitted
+                && self.model_joins.is_some()
+                && band.stage.canonical_rank() > ResolvedStage::Model.canonical_rank()
+            {
+                self.push_synthetic_model_band(&mut ctx.rows);
+                model_emitted = true;
+            }
+            let attach_model =
+                band.stage == ResolvedStage::Model && !model_emitted && self.model_joins.is_some();
+            if attach_model {
+                model_emitted = true;
+            }
+            self.emit_stage_band(band, attach_model, &mut ctx);
+        }
+
+        if !model_emitted && self.model_joins.is_some() {
+            self.push_synthetic_model_band(&mut ctx.rows);
+        }
+
+        // Emit any nodeless non-drawer steps whose resolved stage had no asset
+        // band in `folded.bands` (for example a standalone SQL `check:` or
+        // `measure:` whose target stage is `Publish` on a table-only Protocol).
+        let mut band_steps: BTreeSet<&str> = BTreeSet::new();
+        for band in &folded.bands {
+            for s in &band.step_ids {
+                band_steps.insert(s.as_str());
+            }
+        }
+        let mut unattached: Vec<(usize, StepId, ResolvedStage)> = self
+            .graph_full
+            .seams
+            .values()
+            .filter(|seam| {
+                !ctx.emitted_steps.contains(&seam.step)
+                    && !band_steps.contains(seam.step.as_str())
+                    && !folded
+                        .classification
+                        .step_to_drawer_anchor
+                        .contains_key(&seam.step)
+                    && !self.graph_full.nodes.contains_key(&seam.step)
+            })
+            .map(|seam| {
+                let stage = folded
+                    .classification
+                    .step_stages
+                    .get(&seam.step)
+                    .cloned()
+                    .unwrap_or(ResolvedStage::Publish);
+                (seam.index, seam.step.clone(), stage)
+            })
+            .collect();
+        unattached.sort_by(|a, b| {
+            (a.2.canonical_rank(), a.0, &a.1).cmp(&(b.2.canonical_rank(), b.0, &b.1))
+        });
+        let mut by_stage: Vec<(ResolvedStage, Vec<StepId>)> = Vec::new();
+        for (_, step_id, stage) in unattached {
+            if let Some((_, list)) = by_stage.last_mut().filter(|(s, _)| s == &stage) {
+                list.push(step_id);
+            } else {
+                by_stage.push((stage, vec![step_id]));
+            }
+        }
+        for (stage, step_ids) in by_stage {
+            let state = self.rolled_up_state(&step_ids, &[]);
+            let mut header = SpineRow::plain(PlainSpineRow {
+                label: stage.display_label().into_owned(),
+                kind: "stage".to_string(),
+                depth: 0,
+                marker: SpineMarker::None,
+                role: SpineRole::StageHeader,
+                selected: false,
+                id: None,
+                struck: false,
+            });
+            header.stage = Some(stage.clone());
+            header.state = Some(state);
+            header.count_badge = Some(step_ids.len());
+            header.dimmed = self.filter_matches.active
+                && !step_ids
+                    .iter()
+                    .any(|s| self.step_matches_filter(s, &ctx.filter_signals));
+            ctx.rows.push(header);
+            for step_id in step_ids {
+                ctx.emitted_steps.insert(step_id.clone());
+                let row = self.build_standalone_step_row(&step_id, &stage, 1, &ctx);
+                ctx.rows.push(row);
+            }
+        }
+
+        // An unfolded parameterised family carries its fold control on the
+        // first row of its members (whether standalone Step or merged 1:1 Asset).
+        if !fold_state.open_families.is_empty() {
             for family in brightfield_protocol::families(&self.graph_full) {
-                if !self.spine_expanded.contains(&family.id) {
+                if !fold_state.open_families.contains(&family.id) {
                     continue;
                 }
-                if let Some(row) = spine
-                    .rows
-                    .iter_mut()
-                    .find(|row| row.role == SpineRole::Step && family.members.contains(&row.label))
-                {
+                if let Some(row) = ctx.rows.iter_mut().find(|row| {
+                    row.step_id()
+                        .is_some_and(|step| family.members.iter().any(|m| m == step))
+                }) {
                     row.fold = Some(SpineFold {
                         family: family.id,
+                        kind: SpineFoldKind::Family,
                         folded: false,
                         members: family.count,
                     });
                 }
             }
         }
-        spine
+
+        fill_lanes(&self.graph_full, folded, &mut ctx.rows);
+        Spine { rows: ctx.rows }
     }
 
-    /// The graph the spine lists: the collapsed graph, with each family the
-    /// spine has unfolded ([`Self::toggle_spine_fold`]) listed by its members.
-    ///
-    /// A family the collapsed graph keeps open, as a model built with its
-    /// collapsed graph set to the full one keeps every family, stays open.
-    pub(super) fn spine_graph(&self) -> std::borrow::Cow<'_, AssetGraph> {
-        if self.spine_expanded.is_empty() {
-            return std::borrow::Cow::Borrowed(&self.graph_collapsed);
+    fn model_matches_filter(&self) -> bool {
+        if !self.filter_matches.active {
+            return true;
         }
-        let mut open = self.spine_expanded.clone();
-        open.extend(
-            brightfield_protocol::families(&self.graph_full)
-                .into_iter()
-                .map(|family| family.id)
-                .filter(|id| !self.graph_collapsed.nodes.contains_key(id)),
+        if self.filter.warnings_only || self.filter.lineage_anchor.is_some() {
+            return false;
+        }
+        if let Some(stage) = &self.filter.stage {
+            if *stage != ResolvedStage::Model {
+                return false;
+            }
+        }
+        if self.filter.kind.is_some() {
+            return false;
+        }
+        let q = self.filter.query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        let stage_label = ResolvedStage::Model.display_label().to_ascii_lowercase();
+        MODEL_STEP.contains(&q) || stage_label.contains(&q)
+    }
+
+    fn push_synthetic_model_band(&self, rows: &mut Vec<SpineRow>) {
+        let Some(model_joins) = &self.model_joins else {
+            return;
+        };
+        let dimmed = self.filter_matches.active && !self.model_matches_filter();
+        let mut header = SpineRow::plain(PlainSpineRow {
+            label: ResolvedStage::Model.display_label().into_owned(),
+            kind: "stage".to_string(),
+            depth: 0,
+            marker: SpineMarker::None,
+            role: SpineRole::StageHeader,
+            selected: false,
+            id: None,
+            struck: false,
+        });
+        header.stage = Some(ResolvedStage::Model);
+        header.state = Some(SpineState::Ok);
+        header.count_badge = Some(1);
+        header.dimmed = dimmed;
+        rows.push(header);
+        let mut model_row = model_step_row(model_joins.joins.len());
+        model_row.dimmed = dimmed;
+        rows.push(model_row);
+    }
+
+    fn emit_stage_band(&self, band: &StageBand, attach_model: bool, ctx: &mut SpineEmitCtx<'_>) {
+        let band_open = ctx.fold_state.open_stages.contains(&band.id);
+        let band_state = self.rolled_up_state(&band.step_ids, &band.node_ids);
+        let band_badge = self.rolled_up_badge(&band.step_ids, &band.node_ids);
+        let extra_model = usize::from(attach_model);
+        let count = band.step_ids.len().max(band.node_ids.len()) + extra_model;
+
+        let hidden_matches = if band_open {
+            0
+        } else {
+            self.filter_matches
+                .hidden_match_counts
+                .get(&band.id)
+                .copied()
+                .unwrap_or(0)
+        };
+        let band_has_visible = (attach_model && self.model_matches_filter())
+            || band.node_ids.iter().any(|nid| {
+                let vis = ctx.folded.full_to_visible.get(nid).unwrap_or(nid);
+                self.filter_matches.visible_matches.contains(vis)
+                    || self
+                        .filter_matches
+                        .hidden_match_counts
+                        .get(vis)
+                        .copied()
+                        .unwrap_or(0)
+                        > 0
+                    || ctx
+                        .folded
+                        .classification
+                        .drawers
+                        .get(nid)
+                        .is_some_and(|drawer| self.drawer_has_match(drawer, &ctx.filter_signals))
+            })
+            || band
+                .step_ids
+                .iter()
+                .any(|sid| self.step_matches_filter(sid, &ctx.filter_signals));
+        let dimmed = if self.filter_matches.active {
+            if band_open {
+                !band_has_visible
+            } else {
+                !self.filter_matches.visible_matches.contains(&band.id)
+                    && hidden_matches == 0
+                    && !(attach_model && self.model_matches_filter())
+            }
+        } else {
+            false
+        };
+
+        let quiet_summary = (!band_open).then(|| {
+            if !band.groups.is_empty() {
+                counted(band.groups.len(), "group")
+            } else {
+                let kinds = self.rollup_band_kinds(&band.node_ids, &band.step_ids);
+                format_kinds_summary(&kinds, 2).unwrap_or_default()
+            }
+        });
+        let quiet_summary = quiet_summary.filter(|s| !s.is_empty());
+
+        let mut header = SpineRow::plain(PlainSpineRow {
+            label: band.stage.display_label().into_owned(),
+            kind: "stage".to_string(),
+            depth: 0,
+            marker: SpineMarker::None,
+            role: SpineRole::StageHeader,
+            selected: self.selected() == Some(&band.id),
+            id: Some(band.id.clone()),
+            struck: false,
+        });
+        header.stage = Some(band.stage.clone());
+        header.state = Some(band_state);
+        header.output = quiet_summary;
+        header.badge_text = (!band_open).then_some(band_badge).flatten();
+        header.hidden_matches = hidden_matches;
+        header.dimmed = dimmed;
+        header.count_badge = Some(count);
+        header.fold = Some(SpineFold {
+            family: band.id.clone(),
+            kind: SpineFoldKind::Stage,
+            folded: !band_open,
+            members: count,
+        });
+        ctx.rows.push(header);
+
+        if !band_open {
+            return;
+        }
+
+        let mut node_to_group: BTreeMap<&AssetId, usize> = BTreeMap::new();
+        let mut group_step_set: BTreeSet<&StepId> = BTreeSet::new();
+        for (g_idx, group) in band.groups.iter().enumerate() {
+            for nid in &group.node_ids {
+                node_to_group.insert(nid, g_idx);
+            }
+            for sid in &group.step_ids {
+                group_step_set.insert(sid);
+            }
+        }
+
+        let visible_band_nodes: Vec<AssetId> = band
+            .node_ids
+            .iter()
+            .filter(|nid| !ctx.open_drawer_hidden.contains(*nid))
+            .cloned()
+            .collect();
+
+        // Count visible non-source outputs per producing step within this band
+        // so multi-output steps (>= 2 assets, e.g. `load.sql`) render as parent
+        // step + indented child assets, while 1:1 pairs merge into one row.
+        let step_outputs = self.visible_outputs_by_step(&visible_band_nodes);
+
+        let mut emitted_groups: BTreeSet<usize> = BTreeSet::new();
+
+        for node_id in &visible_band_nodes {
+            if ctx.emitted_nodes.contains(node_id) {
+                continue;
+            }
+            if let Some(&g_idx) = node_to_group.get(node_id) {
+                if emitted_groups.insert(g_idx) {
+                    let group = &band.groups[g_idx];
+                    self.emit_group_band(band, group, &step_outputs, ctx);
+                }
+                continue;
+            }
+            self.emit_node_unit(node_id, &band.stage, 1, &step_outputs, ctx);
+        }
+
+        // Nodeless non-drawer steps belonging directly to this stage band
+        // (for example SQL checks, measures, or write-nothing operators not
+        // folded into a publish-gates drawer).
+        for step_id in &band.step_ids {
+            if ctx.emitted_steps.contains(step_id)
+                || group_step_set.contains(step_id)
+                || self
+                    .folded
+                    .classification
+                    .step_to_drawer_anchor
+                    .contains_key(step_id)
+                || self.graph_full.nodes.contains_key(step_id)
+                || !self.graph_full.seams.contains_key(step_id)
+            {
+                continue;
+            }
+            ctx.emitted_steps.insert(step_id.clone());
+            let row = self.build_standalone_step_row(step_id, &band.stage, 1, ctx);
+            ctx.rows.push(row);
+        }
+
+        if attach_model {
+            if let Some(model_joins) = &self.model_joins {
+                let mut model_row = model_step_row(model_joins.joins.len());
+                model_row.dimmed = self.filter_matches.active && !self.model_matches_filter();
+                ctx.rows.push(model_row);
+            }
+        }
+    }
+
+    fn emit_group_band(
+        &self,
+        band: &StageBand,
+        group: &GroupBand,
+        step_outputs: &BTreeMap<StepId, Vec<AssetId>>,
+        ctx: &mut SpineEmitCtx<'_>,
+    ) {
+        let group_open = ctx.fold_state.open_groups.contains(&group.id);
+        let group_state = self.rolled_up_state(&group.step_ids, &group.node_ids);
+        let group_badge = self.rolled_up_badge(&group.step_ids, &group.node_ids);
+        let kinds = self.rollup_band_kinds(&group.node_ids, &group.step_ids);
+        let count = group.step_ids.len().max(group.node_ids.len());
+
+        let hidden_matches = if group_open {
+            0
+        } else {
+            self.filter_matches
+                .hidden_match_counts
+                .get(&group.id)
+                .copied()
+                .unwrap_or(0)
+        };
+        let group_has_visible = group.node_ids.iter().any(|nid| {
+            let vis = ctx.folded.full_to_visible.get(nid).unwrap_or(nid);
+            self.filter_matches.visible_matches.contains(vis)
+                || self
+                    .filter_matches
+                    .hidden_match_counts
+                    .get(vis)
+                    .copied()
+                    .unwrap_or(0)
+                    > 0
+                || ctx
+                    .folded
+                    .classification
+                    .drawers
+                    .get(nid)
+                    .is_some_and(|drawer| self.drawer_has_match(drawer, &ctx.filter_signals))
+        }) || group
+            .step_ids
+            .iter()
+            .any(|sid| self.step_matches_filter(sid, &ctx.filter_signals));
+        let dimmed = if self.filter_matches.active {
+            if group_open {
+                !group_has_visible
+            } else {
+                !self.filter_matches.visible_matches.contains(&group.id) && hidden_matches == 0
+            }
+        } else {
+            false
+        };
+
+        let mut header = SpineRow::plain(PlainSpineRow {
+            label: group.name.clone(),
+            kind: "group".to_string(),
+            depth: 1,
+            marker: SpineMarker::None,
+            role: SpineRole::GroupHeader,
+            selected: self.selected() == Some(&group.id),
+            id: Some(group.id.clone()),
+            struck: false,
+        });
+        header.stage = Some(band.stage.clone());
+        header.state = Some(group_state);
+        header.kind_badge = kinds.first().map(|k| k.label().to_string());
+        header.badge_text = (!group_open).then_some(group_badge).flatten();
+        header.hidden_matches = hidden_matches;
+        header.dimmed = dimmed;
+        header.count_badge = Some(count);
+        header.fold = Some(SpineFold {
+            family: group.id.clone(),
+            kind: SpineFoldKind::Group,
+            folded: !group_open,
+            members: count,
+        });
+        ctx.rows.push(header);
+
+        if !group_open {
+            for nid in &group.node_ids {
+                ctx.emitted_nodes.insert(nid.clone());
+            }
+            for sid in &group.step_ids {
+                ctx.emitted_steps.insert(sid.clone());
+            }
+            return;
+        }
+
+        for nid in &group.node_ids {
+            if ctx.open_drawer_hidden.contains(nid) || ctx.emitted_nodes.contains(nid) {
+                continue;
+            }
+            self.emit_node_unit(nid, &band.stage, 2, step_outputs, ctx);
+        }
+
+        for step_id in &group.step_ids {
+            if ctx.emitted_steps.contains(step_id)
+                || self
+                    .folded
+                    .classification
+                    .step_to_drawer_anchor
+                    .contains_key(step_id)
+                || self.graph_full.nodes.contains_key(step_id)
+                || !self.graph_full.seams.contains_key(step_id)
+            {
+                continue;
+            }
+            ctx.emitted_steps.insert(step_id.clone());
+            let row = self.build_standalone_step_row(step_id, &band.stage, 2, ctx);
+            ctx.rows.push(row);
+        }
+    }
+
+    fn emit_node_unit(
+        &self,
+        node_id: &AssetId,
+        stage: &ResolvedStage,
+        base_depth: u8,
+        step_outputs: &BTreeMap<StepId, Vec<AssetId>>,
+        ctx: &mut SpineEmitCtx<'_>,
+    ) {
+        let Some(node) = ctx
+            .folded
+            .graph
+            .nodes
+            .get(node_id)
+            .or_else(|| self.graph_full.nodes.get(node_id))
+        else {
+            return;
+        };
+
+        // `step` means "produced by" except on a `Source` node (where it names
+        // the step that fetches from that host).
+        let producer = node
+            .step
+            .as_ref()
+            .filter(|_| node.kind != AssetKind::Source);
+
+        // Hide an unrun/empty companion failed-rows table when it is not folded
+        // inside a plumbing drawer (single-file drop cleanliness).
+        if let Some(step) = producer {
+            let status = self
+                .statuses
+                .get(step)
+                .copied()
+                .unwrap_or(SeamStatus::NotRun);
+            let known_empty = match self.assets.get(node_id) {
+                None => true,
+                Some(meta) => meta.row_count == Some(0),
+            };
+            if crate::own_files::is_failed_rows(step, &node.label)
+                && !matches!(status, SeamStatus::Failed | SeamStatus::Running)
+                && known_empty
+            {
+                ctx.emitted_nodes.insert(node_id.clone());
+                ctx.emitted_steps.insert(step.clone());
+                return;
+            }
+        }
+
+        // Multi-output step (`>= 2` non-plumbing produced assets): render as a
+        // parent `SpineRole::Step` row followed by indented child `Asset` rows.
+        if let Some(step) = producer {
+            if let Some(outputs) = step_outputs.get(step) {
+                if outputs.len() >= 2 && !ctx.emitted_steps.contains(step) {
+                    ctx.emitted_steps.insert(step.clone());
+                    let mut parent = self.build_standalone_step_row(step, stage, base_depth, ctx);
+                    let any_child_match = outputs
+                        .iter()
+                        .any(|oid| self.filter_matches.visible_matches.contains(oid));
+                    parent.dimmed = self.filter_matches.active && !any_child_match;
+                    ctx.rows.push(parent);
+
+                    for child_id in outputs {
+                        if !ctx.emitted_nodes.insert(child_id.clone()) {
+                            continue;
+                        }
+                        if let Some(child_row) =
+                            self.build_asset_row(child_id, stage, base_depth + 1, None, ctx)
+                        {
+                            ctx.rows.push(child_row);
+                            self.emit_drawer_if_any(child_id, stage, base_depth + 2, ctx);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
+        // Single-output 1:1 `(Step, Asset)` merge or unproduced asset/family tile.
+        ctx.emitted_nodes.insert(node_id.clone());
+        if node.kind == AssetKind::Family {
+            for member in &node.tile_steps {
+                ctx.emitted_steps.insert(member.clone());
+            }
+        }
+        let merged_step = producer.filter(|step| {
+            ctx.emitted_steps.insert((*step).clone());
+            true
+        });
+        if let Some(asset_row) = self.build_asset_row(node_id, stage, base_depth, merged_step, ctx)
+        {
+            ctx.rows.push(asset_row);
+            self.emit_drawer_if_any(node_id, stage, base_depth + 1, ctx);
+        }
+    }
+
+    fn emit_drawer_if_any(
+        &self,
+        anchor: &AssetId,
+        stage: &ResolvedStage,
+        depth: u8,
+        ctx: &mut SpineEmitCtx<'_>,
+    ) {
+        let Some(drawer) = ctx.folded.classification.drawers.get(anchor) else {
+            return;
+        };
+        let drawer_open = ctx.fold_state.open_drawers.contains(anchor);
+        let drawer_state = self.rolled_up_state(&drawer.steps, &drawer.hidden_nodes);
+        let drawer_badge = self.rolled_up_badge(&drawer.steps, &drawer.hidden_nodes);
+        let kinds_str = format_kinds_summary(&drawer.kinds, 3);
+        let hidden_matches = if drawer_open {
+            0
+        } else {
+            self.filter_matches
+                .hidden_match_counts
+                .get(anchor)
+                .copied()
+                .unwrap_or(0)
+        };
+        let dimmed = if self.filter_matches.active {
+            if drawer_open {
+                !self.drawer_has_match(drawer, &ctx.filter_signals)
+            } else {
+                !self.filter_matches.visible_matches.contains(anchor) && hidden_matches == 0
+            }
+        } else {
+            false
+        };
+
+        let mut drawer_row = SpineRow::plain(PlainSpineRow {
+            label: drawer.label.clone(),
+            kind: "drawer".to_string(),
+            depth,
+            marker: SpineMarker::None,
+            role: SpineRole::PlumbingDrawer,
+            selected: false,
+            id: Some(anchor.clone()),
+            struck: false,
+        });
+        drawer_row.stage = Some(stage.clone());
+        drawer_row.state = Some(drawer_state);
+        drawer_row.kind_badge = kinds_str;
+        drawer_row.badge_text = drawer_badge;
+        drawer_row.hidden_matches = hidden_matches;
+        drawer_row.dimmed = dimmed;
+        drawer_row.fold = Some(SpineFold {
+            family: anchor.clone(),
+            kind: SpineFoldKind::Drawer,
+            folded: !drawer_open,
+            members: drawer.steps.len(),
+        });
+        // Populate `quarantine_step` whether the drawer is open or collapsed so
+        // Thin width keeps its quarantine diamond clickable after expanding a
+        // drawer in List width (`thin_spine_keeps_quarantine_diamond_when_drawer_is_open`).
+        for nid in &drawer.hidden_nodes {
+            let Some(node) = self.graph_full.nodes.get(nid) else {
+                continue;
+            };
+            if !node.label.ends_with("__failed") {
+                continue;
+            }
+            let Some(rows_n) = self
+                .assets
+                .get(nid)
+                .and_then(|m| m.row_count)
+                .filter(|&n| n > 0)
+            else {
+                continue;
+            };
+            if let Some(q_step) = &node.step {
+                let status = self
+                    .statuses
+                    .get(q_step)
+                    .copied()
+                    .unwrap_or(SeamStatus::NotRun);
+                let q_state = self.step_spine_state(q_step, status, self.typed.get(q_step));
+                drawer_row.quarantine_step = Some((
+                    q_step.clone(),
+                    nid.clone(),
+                    node.label.clone(),
+                    rows_n,
+                    q_state,
+                ));
+                break;
+            }
+        }
+        ctx.rows.push(drawer_row);
+
+        if !drawer_open {
+            return;
+        }
+
+        let mut revealed_hidden: BTreeSet<AssetId> = BTreeSet::new();
+        for step_id in &drawer.steps {
+            let matching_tables: Vec<AssetId> = if ctx.reveal_targets.is_empty() {
+                Vec::new()
+            } else {
+                drawer
+                    .hidden_nodes
+                    .iter()
+                    .filter(|nid| {
+                        self.graph_full.nodes.get(*nid).is_some_and(|node| {
+                            node.kind.is_tabular()
+                                && node.step.as_deref() == Some(step_id.as_str())
+                                && ctx
+                                    .reveal_targets
+                                    .iter()
+                                    .any(|target| node.label.eq_ignore_ascii_case(target))
+                        })
+                    })
+                    .cloned()
+                    .collect()
+            };
+            if matching_tables.len() == 1 {
+                let nid = &matching_tables[0];
+                revealed_hidden.insert(nid.clone());
+                ctx.emitted_nodes.insert(nid.clone());
+                ctx.emitted_steps.insert(step_id.clone());
+                if let Some(asset_row) =
+                    self.build_asset_row(nid, stage, depth + 1, Some(step_id), ctx)
+                {
+                    ctx.rows.push(asset_row);
+                    continue;
+                }
+            }
+            let mut step_row =
+                self.build_drawer_step_row(step_id, drawer, stage, depth + 1, ctx.timings);
+            if self.filter_matches.active {
+                let matched = self.step_matches_filter(step_id, &ctx.filter_signals);
+                step_row.dimmed = !matched;
+            }
+            ctx.rows.push(step_row);
+            for nid in &matching_tables {
+                revealed_hidden.insert(nid.clone());
+                ctx.emitted_nodes.insert(nid.clone());
+                if let Some(asset_row) = self.build_asset_row(nid, stage, depth + 2, None, ctx) {
+                    ctx.rows.push(asset_row);
+                }
+            }
+        }
+        if !ctx.reveal_targets.is_empty() {
+            for nid in &drawer.hidden_nodes {
+                if revealed_hidden.contains(nid) {
+                    continue;
+                }
+                let is_target = self.graph_full.nodes.get(nid).is_some_and(|node| {
+                    node.kind.is_tabular()
+                        && ctx
+                            .reveal_targets
+                            .iter()
+                            .any(|target| node.label.eq_ignore_ascii_case(target))
+                });
+                if is_target {
+                    ctx.emitted_nodes.insert(nid.clone());
+                    if let Some(asset_row) = self.build_asset_row(nid, stage, depth + 1, None, ctx)
+                    {
+                        ctx.rows.push(asset_row);
+                    }
+                }
+            }
+        }
+    }
+
+    fn build_drawer_step_row(
+        &self,
+        step_id: &StepId,
+        drawer: &PlumbingDrawer,
+        stage: &ResolvedStage,
+        depth: u8,
+        timings: &BTreeMap<String, Timing>,
+    ) -> SpineRow {
+        let status = self
+            .statuses
+            .get(step_id)
+            .copied()
+            .unwrap_or(SeamStatus::NotRun);
+        let typed = self.typed.get(step_id);
+        let struck = self.removing.contains(step_id);
+        let mut row = self.make_step_row(&self.graph_full, timings, step_id, status, typed, struck);
+        row.role = SpineRole::DrawerStep;
+        row.depth = depth;
+        // Always show the step's actual name inside an expanded plumbing drawer.
+        row.shown = None;
+        row.stage = Some(stage.clone());
+        row.kind_badge = self
+            .folded
+            .classification
+            .step_kinds
+            .get(step_id)
+            .and_then(|ks| ks.first())
+            .map(|k| k.label().to_string());
+
+        // Surface quarantine count when this drawer step produces a `__failed`
+        // table holding quarantined rows, and attach `quarantine_step` so
+        // fold-independent Thin width renders the quarantine diamond mark.
+        let mut quarantine_rows = 0u64;
+        let mut quarantine_asset: Option<(AssetId, String)> = None;
+        for nid in &drawer.hidden_nodes {
+            let Some(node) = self.graph_full.nodes.get(nid) else {
+                continue;
+            };
+            if node.step.as_deref() == Some(step_id.as_str()) && node.label.ends_with("__failed") {
+                if let Some(n) = self.assets.get(nid).and_then(|m| m.row_count) {
+                    quarantine_rows = quarantine_rows.saturating_add(n);
+                    if n > 0 && quarantine_asset.is_none() {
+                        quarantine_asset = Some((nid.clone(), node.label.clone()));
+                    }
+                }
+            }
+        }
+        if quarantine_rows > 0 {
+            if let Some((q_nid, q_label)) = quarantine_asset {
+                let q_state = row.state.unwrap_or(SpineState::NotRun);
+                row.quarantine_step =
+                    Some((step_id.clone(), q_nid, q_label, quarantine_rows, q_state));
+            }
+            row.row_count = Some(quarantine_rows);
+            row.output = Some(rows_output(quarantine_rows));
+            row.badge_text = Some(format!(
+                "{} failed",
+                crate::column_header::thousands(quarantine_rows)
+            ));
+        } else if !row.marks.is_empty() {
+            row.badge_text = Some(format!("{} warn", row.marks.len()));
+        } else if self
+            .steps
+            .get(step_id)
+            .and_then(|s| s.check.as_ref())
+            .is_some_and(|c| CheckOutcome::of(c).flagged())
+        {
+            row.badge_text = Some("1 warn".to_string());
+        }
+        row
+    }
+
+    fn build_standalone_step_row(
+        &self,
+        step_id: &StepId,
+        stage: &ResolvedStage,
+        depth: u8,
+        ctx: &SpineEmitCtx<'_>,
+    ) -> SpineRow {
+        let status = self
+            .statuses
+            .get(step_id)
+            .copied()
+            .unwrap_or(SeamStatus::NotRun);
+        let typed = self.typed.get(step_id);
+        let struck = self.removing.contains(step_id);
+        let mut row = self.make_step_row(
+            &self.graph_full,
+            ctx.timings,
+            step_id,
+            status,
+            typed,
+            struck,
         );
-        std::borrow::Cow::Owned(collapse_families_except(&self.graph_full, &open))
+        row.depth = depth;
+        row.stage = Some(stage.clone());
+        row.kind_badge = self
+            .folded
+            .classification
+            .step_kinds
+            .get(step_id)
+            .and_then(|ks| ks.first())
+            .map(|k| k.label().to_string());
+        if !row.marks.is_empty() {
+            row.badge_text = Some(format!("{} warn", row.marks.len()));
+        } else if self
+            .steps
+            .get(step_id)
+            .and_then(|s| s.check.as_ref())
+            .is_some_and(|c| CheckOutcome::of(c).flagged())
+        {
+            row.badge_text = Some("1 warn".to_string());
+        }
+        if self.filter_matches.active {
+            row.dimmed = !self.step_matches_filter(step_id, &ctx.filter_signals);
+        }
+        row
+    }
+
+    fn build_asset_row(
+        &self,
+        node_id: &AssetId,
+        stage: &ResolvedStage,
+        depth: u8,
+        merged_step: Option<&StepId>,
+        ctx: &SpineEmitCtx<'_>,
+    ) -> Option<SpineRow> {
+        let node = ctx
+            .folded
+            .graph
+            .nodes
+            .get(node_id)
+            .or_else(|| self.graph_full.nodes.get(node_id))?;
+
+        let producer = node
+            .step
+            .as_ref()
+            .filter(|_| node.kind != AssetKind::Source);
+        let typed = producer.and_then(|s| self.typed.get(s));
+        let struck = producer.is_some_and(|s| self.removing.contains(s));
+
+        let exists = match node.kind {
+            AssetKind::Family | AssetKind::StageTile | AssetKind::GroupTile => false,
+            AssetKind::Source => true,
+            AssetKind::Report => node.issue.is_none(),
+            _ => {
+                producer.is_none()
+                    || self
+                        .assets
+                        .get(node_id)
+                        .is_some_and(|meta| meta.materialized || meta.in_place)
+            }
+        };
+        let (kind, marker) = match typed {
+            Some(Some(rows)) => (
+                format!(
+                    "{} \u{b7} {} rows",
+                    kind_label(node.kind),
+                    crate::column_header::thousands(*rows)
+                ),
+                SpineMarker::Unrecorded,
+            ),
+            Some(None) => (kind_label(node.kind).to_string(), SpineMarker::Unrecorded),
+            None if exists => (kind_label(node.kind).to_string(), SpineMarker::Filled),
+            None => (kind_label(node.kind).to_string(), SpineMarker::Hollow),
+        };
+
+        let in_drawer = merged_step.is_some_and(|s| {
+            ctx.folded
+                .classification
+                .step_to_drawer_anchor
+                .contains_key(s)
+        });
+        let selected = self.selected() == Some(node_id)
+            || (!in_drawer && merged_step.is_some_and(|s| self.picked_step() == Some(s)));
+
+        let mut row = SpineRow::plain(PlainSpineRow {
+            label: node.label.clone(),
+            kind,
+            depth,
+            marker,
+            role: SpineRole::Asset,
+            selected,
+            id: Some(node_id.clone()),
+            struck,
+        });
+        row.stage = Some(stage.clone());
+        if node.kind == AssetKind::File {
+            row.shown = file_row_shown(&node.label);
+        }
+
+        // Primary kind badge: keep file and plain table rows uncluttered before
+        // a run so long filenames (which already carry their extension) and
+        // table names read in full at the 248 pt default rail width.
+        let primary_kind = ctx
+            .folded
+            .classification
+            .node_kinds
+            .get(node_id)
+            .and_then(|ks| ks.first())
+            .or_else(|| node.kinds.first())
+            .or_else(|| {
+                merged_step
+                    .and_then(|s| ctx.folded.classification.step_kinds.get(s))
+                    .and_then(|ks| ks.first())
+            })
+            .copied()
+            .filter(|badge| match node.kind {
+                AssetKind::File => false,
+                AssetKind::Table | AssetKind::Internal => !matches!(
+                    badge,
+                    KindBadge::Csv
+                        | KindBadge::Parquet
+                        | KindBadge::Json
+                        | KindBadge::Excel
+                        | KindBadge::Sql
+                        | KindBadge::DuckDb
+                ),
+                _ => true,
+            })
+            .map(|k| k.label().to_string());
+        row.kind_badge = primary_kind;
+
+        // Attach merged 1:1 step metadata (state, timing, marks).
+        if let Some(step) = merged_step {
+            row.step = Some(step.clone());
+            let status = self
+                .statuses
+                .get(step)
+                .copied()
+                .unwrap_or(SeamStatus::NotRun);
+            let mut step_state = self.step_spine_state(step, status, typed);
+            if step_state == SpineState::NotRun && exists && typed.is_none() {
+                step_state = SpineState::Ok;
+            }
+            row.state = Some(step_state);
+            row.timing = ctx.timings.get(step).cloned();
+            if let Some(marks) = self.marks.get(step) {
+                row.marks.extend(marks.iter().map(StepMark::words));
+            }
+            if let Some(warning) = self.join_warnings.get(step) {
+                if !row.marks.contains(warning) {
+                    row.marks.push(warning.clone());
+                }
+            }
+        }
+
+        if node.kind == AssetKind::Report {
+            row.output = Some(kind_label(AssetKind::Report).to_string());
+        } else {
+            let rows_measured = match typed {
+                Some(typed_rows) => *typed_rows,
+                None => self.assets.get(node_id).and_then(|meta| meta.row_count),
+            };
+            row.row_count = rows_measured;
+            row.output = if typed.is_some() && rows_measured.is_none() {
+                Some(NOT_RECORDED.to_string())
+            } else {
+                rows_measured.map(rows_output)
+            };
+        }
+
+        if node.kind != AssetKind::Family {
+            if let Some(issue) = node.issue.as_ref() {
+                if !row.marks.iter().any(|m| m == issue) {
+                    row.marks.push(issue.clone());
+                }
+            }
+        }
+
+        if node.kind == AssetKind::Family {
+            let count = node.family_count.unwrap_or(0);
+            row.fold = Some(SpineFold {
+                family: node_id.clone(),
+                kind: SpineFoldKind::Family,
+                folded: true,
+                members: count,
+            });
+            row.count_badge = Some(count);
+            row.state = Some(self.rolled_up_state(&node.tile_steps, &[]));
+            row.badge_text = self.rolled_up_badge(&node.tile_steps, &[]);
+            row.hidden_matches = self
+                .filter_matches
+                .hidden_match_counts
+                .get(node_id)
+                .copied()
+                .unwrap_or(0);
+        }
+
+        // Trailing amber quarantine / warning badge on the row (preserve a
+        // collapsed Family tile's rolled-up badge set above).
+        if row.badge_text.is_none() {
+            if node.label.ends_with("__failed") {
+                if let Some(n) = row.row_count.filter(|&n| n > 0) {
+                    row.badge_text = Some(format!("{} failed", crate::column_header::thousands(n)));
+                }
+            } else if !row.marks.is_empty() {
+                row.badge_text = Some(format!("{} warn", row.marks.len()));
+            }
+        }
+
+        if self.filter_matches.active {
+            row.dimmed = !self.filter_matches.visible_matches.contains(node_id)
+                && !self.filter_matches.matched_full_nodes.contains(node_id)
+                && row.hidden_matches == 0;
+        }
+
+        Some(row)
+    }
+
+    fn visible_outputs_by_step(&self, visible_nodes: &[AssetId]) -> BTreeMap<StepId, Vec<AssetId>> {
+        let mut by_step: BTreeMap<StepId, Vec<AssetId>> = BTreeMap::new();
+        for nid in visible_nodes {
+            let Some(node) = self
+                .folded
+                .graph
+                .nodes
+                .get(nid)
+                .or_else(|| self.graph_full.nodes.get(nid))
+            else {
+                continue;
+            };
+            if node.kind == AssetKind::Source {
+                continue;
+            }
+            if let Some(step) = &node.step {
+                by_step.entry(step.clone()).or_default().push(nid.clone());
+            }
+        }
+        by_step
+    }
+
+    fn step_spine_state(
+        &self,
+        step: &StepId,
+        status: SeamStatus,
+        typed: Option<&Option<u64>>,
+    ) -> SpineState {
+        let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind())
+        });
+        let effective = self.edits.apply(step, recorded);
+        if typed.is_some() {
+            SpineState::NotRun
+        } else {
+            crate::spine::spine_state(status, effective)
+        }
+    }
+
+    fn rolled_up_state(&self, step_ids: &[StepId], node_ids: &[AssetId]) -> SpineState {
+        let mut step_set: BTreeSet<&str> = BTreeSet::new();
+        for s in step_ids {
+            step_set.insert(s.as_str());
+        }
+        for nid in node_ids {
+            if let Some(drawer) = self.folded.classification.drawers.get(nid) {
+                for s in &drawer.steps {
+                    step_set.insert(s.as_str());
+                }
+            }
+            if let Some(node) = self.graph_full.nodes.get(nid) {
+                if node.kind != AssetKind::Source {
+                    if let Some(s) = &node.step {
+                        step_set.insert(s.as_str());
+                    }
+                }
+            }
+        }
+        let mut states = Vec::new();
+        for s in step_set {
+            let step_id = s.to_string();
+            let status = self
+                .statuses
+                .get(&step_id)
+                .copied()
+                .unwrap_or(SeamStatus::NotRun);
+            let typed = self.typed.get(&step_id);
+            states.push(self.step_spine_state(&step_id, status, typed));
+        }
+        if let Some(state) = rollup_states(states) {
+            return state;
+        }
+        // Pure input/source band with no steps: filled if all nodes exist.
+        let all_exist = !node_ids.is_empty()
+            && node_ids.iter().all(|nid| {
+                self.graph_full.nodes.get(nid).is_some_and(|n| {
+                    matches!(n.kind, AssetKind::Source | AssetKind::File)
+                        || (n.kind == AssetKind::Report && n.issue.is_none())
+                        || self
+                            .assets
+                            .get(nid)
+                            .is_some_and(|m| m.materialized || m.in_place)
+                })
+            });
+        if all_exist {
+            SpineState::Ok
+        } else {
+            SpineState::NotRun
+        }
+    }
+
+    /// Row counts keyed by visible asset id for Graph card metadata rows.
+    pub(crate) fn graph_row_counts(&self) -> BTreeMap<AssetId, u64> {
+        let mut counts = BTreeMap::new();
+        for (id, node) in &self.folded.graph.nodes {
+            if matches!(
+                node.kind,
+                AssetKind::StageTile | AssetKind::GroupTile | AssetKind::Family | AssetKind::Report
+            ) {
+                continue;
+            }
+            let typed_rows = node
+                .step
+                .as_ref()
+                .and_then(|step| self.typed.get(step))
+                .and_then(|rows| *rows);
+            let rows = typed_rows.or_else(|| self.assets.get(id).and_then(|meta| meta.row_count));
+            if let Some(n) = rows {
+                counts.insert(id.clone(), n);
+            }
+        }
+        counts
+    }
+
+    /// Trailing amber warning or quarantine badges keyed by visible asset id
+    /// for open Graph cards and folded tiles.
+    pub(crate) fn graph_warning_badges(&self) -> BTreeMap<AssetId, String> {
+        let mut badges = BTreeMap::new();
+        let failed_step_label = |count: usize| -> Option<String> {
+            match count {
+                0 => None,
+                1 => Some("1 step failed".to_string()),
+                n => Some(format!("{n} steps failed")),
+            }
+        };
+        let count_failed_steps = |steps: &BTreeSet<&str>| -> usize {
+            steps
+                .iter()
+                .filter(|s| self.statuses.get(**s) == Some(&SeamStatus::Failed))
+                .count()
+        };
+
+        for (id, node) in &self.folded.graph.nodes {
+            let badge = match node.kind {
+                AssetKind::StageTile => self
+                    .folded
+                    .bands
+                    .iter()
+                    .find(|band| band.id == *id)
+                    .and_then(|band| {
+                        let mut failed_candidates: BTreeSet<&str> =
+                            band.step_ids.iter().map(String::as_str).collect();
+                        for nid in &band.node_ids {
+                            if let Some(drawer) = self.folded.classification.drawers.get(nid) {
+                                failed_candidates.extend(drawer.steps.iter().map(String::as_str));
+                            }
+                        }
+                        failed_step_label(count_failed_steps(&failed_candidates))
+                            .or_else(|| self.rolled_up_badge(&band.step_ids, &band.node_ids))
+                    }),
+                AssetKind::GroupTile => self
+                    .folded
+                    .bands
+                    .iter()
+                    .flat_map(|band| band.groups.iter())
+                    .find(|group| group.id == *id)
+                    .and_then(|group| {
+                        let mut failed_candidates: BTreeSet<&str> =
+                            group.step_ids.iter().map(String::as_str).collect();
+                        for nid in &group.node_ids {
+                            if let Some(drawer) = self.folded.classification.drawers.get(nid) {
+                                failed_candidates.extend(drawer.steps.iter().map(String::as_str));
+                            }
+                        }
+                        failed_step_label(count_failed_steps(&failed_candidates))
+                            .or_else(|| self.rolled_up_badge(&group.step_ids, &group.node_ids))
+                    }),
+                AssetKind::Family => {
+                    let failed_candidates: BTreeSet<&str> =
+                        node.tile_steps.iter().map(String::as_str).collect();
+                    failed_step_label(count_failed_steps(&failed_candidates))
+                        .or_else(|| self.rolled_up_badge(&node.tile_steps, &[]))
+                }
+                _ => {
+                    // On an open card, do not add a redundant failure badge for
+                    // the card's own producing step (its own `StepMark::Failed`
+                    // already shows it), but DO surface failed steps inside an
+                    // attached plumbing drawer that have no visible Graph card
+                    // of their own (closed drawer steps and nodeless publish
+                    // gates:
+                    // `graph_warning_badges_surface_failed_steps_on_folded_tiles_and_nodeless_drawer_gates`).
+                    let drawer_failed =
+                        self.folded
+                            .classification
+                            .drawers
+                            .get(id)
+                            .and_then(|drawer| {
+                                let drawer_open = self.fold_state.open_drawers.contains(id);
+                                let failed_candidates: BTreeSet<&str> = drawer
+                                    .steps
+                                    .iter()
+                                    .filter(|s| node.step.as_deref() != Some(s.as_str()))
+                                    .filter(|s| {
+                                        !drawer_open
+                                            || !self
+                                                .folded
+                                                .graph
+                                                .nodes
+                                                .values()
+                                                .any(|n| n.step.as_deref() == Some(s.as_str()))
+                                    })
+                                    .map(String::as_str)
+                                    .collect();
+                                failed_step_label(count_failed_steps(&failed_candidates))
+                            });
+                    drawer_failed.or_else(|| {
+                        let step_slice: Vec<StepId> = node.step.iter().cloned().collect();
+                        let node_slice = [id.clone()];
+                        self.rolled_up_badge(&step_slice, &node_slice)
+                    })
+                }
+            };
+            if let Some(label) = badge {
+                badges.insert(id.clone(), label);
+            }
+        }
+        badges
+    }
+
+    fn rolled_up_badge(&self, step_ids: &[StepId], node_ids: &[AssetId]) -> Option<String> {
+        let mut checked_nodes: BTreeSet<&str> = BTreeSet::new();
+        let mut checked_steps: BTreeSet<&str> = BTreeSet::new();
+        for s in step_ids {
+            checked_steps.insert(s.as_str());
+        }
+        for nid in node_ids {
+            checked_nodes.insert(nid.as_str());
+            if let Some(drawer) = self.folded.classification.drawers.get(nid) {
+                for hidden in &drawer.hidden_nodes {
+                    checked_nodes.insert(hidden.as_str());
+                }
+                for ds in &drawer.steps {
+                    checked_steps.insert(ds.as_str());
+                }
+            }
+        }
+        let mut total_failed_rows = 0u64;
+        let mut issue_count = 0usize;
+        for nid in checked_nodes {
+            if let Some(node) = self.graph_full.nodes.get(nid) {
+                if node.label.ends_with("__failed") {
+                    if let Some(n) = self
+                        .assets
+                        .get(nid)
+                        .and_then(|m| m.row_count)
+                        .filter(|&n| n > 0)
+                    {
+                        total_failed_rows = total_failed_rows.saturating_add(n);
+                    }
+                }
+                if node.issue.is_some() {
+                    issue_count += 1;
+                }
+            }
+        }
+        if total_failed_rows > 0 {
+            return Some(format!(
+                "{} failed",
+                crate::column_header::thousands(total_failed_rows)
+            ));
+        }
+        let mut warn_count = issue_count;
+        for s in checked_steps {
+            let has_mark = self.marks.get(s).is_some_and(|m| !m.is_empty());
+            let has_join_warn = self.join_warnings.contains_key(s);
+            let has_check_warn = self
+                .steps
+                .get(s)
+                .and_then(|v| v.check.as_ref())
+                .is_some_and(|c| CheckOutcome::of(c).flagged());
+            if has_mark || has_join_warn || has_check_warn {
+                warn_count += 1;
+            }
+        }
+        (warn_count > 0).then(|| format!("{warn_count} warn"))
+    }
+
+    fn rollup_band_kinds(&self, node_ids: &[AssetId], step_ids: &[StepId]) -> Vec<KindBadge> {
+        let mut kinds: BTreeSet<KindBadge> = BTreeSet::new();
+        for nid in node_ids {
+            if let Some(ks) = self.folded.classification.node_kinds.get(nid) {
+                kinds.extend(ks.iter().copied());
+            }
+            if let Some(drawer) = self.folded.classification.drawers.get(nid) {
+                kinds.extend(drawer.kinds.iter().copied());
+            }
+        }
+        for sid in step_ids {
+            if let Some(ks) = self.folded.classification.step_kinds.get(sid) {
+                kinds.extend(ks.iter().copied());
+            }
+        }
+        kinds.into_iter().collect()
+    }
+
+    fn drawer_has_match(&self, drawer: &PlumbingDrawer, signals: &FilterSignals<'_>) -> bool {
+        self.filter_matches.visible_matches.contains(&drawer.anchor)
+            || drawer
+                .hidden_nodes
+                .iter()
+                .any(|nid| self.filter_matches.matched_full_nodes.contains(nid))
+            || drawer
+                .steps
+                .iter()
+                .any(|s| self.step_matches_filter(s, signals))
+    }
+
+    fn step_matches_filter(&self, step_id: &str, signals: &FilterSignals<'_>) -> bool {
+        brightfield_protocol::filter::step_matches_filter(
+            &self.graph_full,
+            &self.folded,
+            signals,
+            &self.filter,
+            &self.filter_matches,
+            step_id,
+        )
+    }
+
+    /// The uncollapsed full asset graph of this Protocol.
+    #[must_use]
+    pub fn full_graph(&self) -> &AssetGraph {
+        &self.graph_full
     }
 
     /// Replace the cached join quality warning marks shown on committed join
     /// Spine rows.
     pub fn set_join_warnings(&mut self, warnings: BTreeMap<StepId, String>) {
         self.join_warnings = warnings;
-    }
-
-    /// The families the spine lists unfolded, by their tiles' ids.
-    #[must_use]
-    pub fn spine_expanded(&self) -> &BTreeSet<AssetId> {
-        &self.spine_expanded
-    }
-
-    /// Fold the family whose tile is `family` on the spine if it is unfolded,
-    /// and unfold it if it is folded. The canvas keeps its own fold.
-    pub fn toggle_spine_fold(&mut self, family: &str) {
-        if !self.spine_expanded.remove(family) {
-            self.spine_expanded.insert(family.to_string());
-        }
+        self.recompute_filter_matches();
     }
 
     /// Each step's timing, read from the run record's measurements.
@@ -1050,14 +2300,11 @@ impl ProtocolModel {
             run_state_recorded(Some(s.state), s.skip_reason_kind())
         });
         let effective = self.edits.apply(step, recorded);
-        // A step made from typed SQL is in no run's record yet.
         let state = if typed.is_some() {
             SpineState::NotRun
         } else {
             crate::spine::spine_state(status, effective)
         };
-        // A step whose file the system refused says so, over whatever its last run recorded:
-        // that run read a file this one cannot.
         let unreadable = brightfield_protocol::graph::degrades(graph)
             .iter()
             .any(|d| {
@@ -1073,7 +2320,6 @@ impl ProtocolModel {
             None if state == SpineState::Stale => (effective.label(), SpineMarker::Hollow),
             None if status == SeamStatus::Ok => (status_word(status), SpineMarker::Filled),
             None => (
-                // A stale step took the arm above, so this one is not.
                 step_status_word(
                     status,
                     self.steps.get(step).and_then(StepView::skip_reason_kind),
@@ -1082,14 +2328,11 @@ impl ProtocolModel {
                 SpineMarker::Hollow,
             ),
         };
-        // What a step that ran made: how many tables.
         let made = graph
             .nodes
             .values()
             .filter(|n| n.step.as_ref() == Some(step) && n.kind.is_tabular())
             .count();
-        // A check or measure is read from its manifest as SQL; the record
-        // says which it is.
         let kind_word = match self.steps.get(step).map(|s| s.kind) {
             Some(StepKind::Check) => "check",
             Some(StepKind::Measure) => "measure",
@@ -1098,12 +2341,11 @@ impl ProtocolModel {
         let mut step_row = SpineRow::plain(PlainSpineRow {
             label: step.clone(),
             kind: format!("{kind_word} \u{b7} {word}"),
-            depth: 0,
+            depth: 1,
             marker,
             role: SpineRole::Step,
             selected: self.picked_step().is_some_and(|p| p == step),
             id: None,
-            view: None,
             struck,
         });
         step_row.state = Some(state);
@@ -1117,19 +2359,6 @@ impl ProtocolModel {
                 step_row.marks.push(warning.clone());
             }
         }
-        // A step named as the table it makes is drawn by its kind, so the two
-        // rows do not read as one name listed twice.
-        let names_its_table = graph
-            .nodes
-            .values()
-            .any(|n| n.step.as_ref() == Some(step) && n.kind.is_tabular() && n.label == *step);
-        if names_its_table {
-            step_row.shown = step_kind_name(graph, step);
-        }
-        // A step made from typed SQL says so where a step that ran says
-        // what it made, since its mark alone reads as any step not run.
-        // A check makes no table, so it says how it fared, and a measure how
-        // many numbers it took.
         let recorded = self.steps.get(step);
         step_row.output = if typed.is_some() {
             Some(NOT_RECORDED.to_string())
@@ -1147,288 +2376,22 @@ impl ProtocolModel {
         step_row
     }
 
-    /// The spine's rows of `graph` in the outline's order, one [`SpineUnit`]
-    /// per asset, or in manifest run order with step-only units for steps that
-    /// own no asset node when opened through [`super::load_protocol_through_arc`].
-    fn spine_units(&self, graph: &AssetGraph) -> Vec<SpineUnit> {
-        let timings = self.spine_timings();
-        let assets = outline_rows(graph, &self.statuses, self.selected());
-        let mut units = Vec::with_capacity(assets.len());
-        let mut listed_steps: BTreeSet<StepId> = BTreeSet::new();
-        for row in assets {
-            let mut rows = Vec::with_capacity(2 + NodeView::ALL.len());
-            let node = graph.nodes.get(&row.id);
-            // **`step` means "produced by" except on a `Source` node**, which
-            // `a_manifest_of_many_steps_puts_each_step_above_the_asset_it_produced`
-            // holds by walking the crosswalk's own rows. On a source node it
-            // names the step that FETCHES FROM that host —
-            // `build_graph` hangs the fetch's own name on the URL it reads — so
-            // a step row above a source would draw the lineage backwards: the
-            // step is downstream of the host, not upstream of it.
-            let step = node
-                .and_then(|n| n.step.as_ref())
-                .filter(|_| row.kind != AssetKind::Source);
-            // The step that keeps the values that did not cast, and the table it makes, are
-            // listed only once that table holds rows: until a value fails they are a pair of rows
-            // on every Protocol made from a file that say nothing. The Protocol and its run are
-            // unchanged; this is only what the spine lists.
-            //
-            // Left off only while the table is known to hold no rows: the step has not run, or
-            // its run recorded the table empty. A step that failed is listed with its failure,
-            // and one skipped as current is judged by the row count its record carries, which
-            // arc measures for a skipped step's table too.
-            let known_empty = match self.assets.get(&row.id) {
-                None => true,
-                Some(meta) => meta.row_count == Some(0),
-            };
-            if step.is_some_and(|step| crate::own_files::is_failed_rows(step, &row.label))
-                && !matches!(row.status, SeamStatus::Failed | SeamStatus::Running)
-                && known_empty
-            {
-                continue;
-            }
-            let typed = step.and_then(|step| self.typed.get(step));
-            let struck = step.is_some_and(|step| self.removing.contains(step));
-            if let Some(step) = step {
-                listed_steps.insert(step.clone());
-                rows.push(self.make_step_row(graph, &timings, step, row.status, typed, struck));
-            }
-            let exists = match row.kind {
-                // A family tile stands for the assets a collapse absorbed. It
-                // is not one of them and nothing materialises it, so it is
-                // never a thing that is there.
-                AssetKind::Family => false,
-                // A host the run reads from: an external input, and the
-                // Protocol has it before the first step runs.
-                AssetKind::Source => true,
-                // A bound report exists whenever its Markdown file parsed
-                // cleanly; a parse/read issue renders it hollow with a flag.
-                AssetKind::Report => node.is_some_and(|n| n.issue.is_none()),
-                // Everything else exists when nothing in this Protocol
-                // produces it — an input off disk — or when a run recorded it
-                // materialised, or left it in place by skipping its step as
-                // current.
-                _ => {
-                    step.is_none()
-                        || self
-                            .assets
-                            .get(&row.id)
-                            .is_some_and(|meta| meta.materialized || meta.in_place)
-                }
-            };
-            let (kind, marker) = match typed {
-                Some(Some(rows)) => (
-                    format!(
-                        "{} \u{b7} {} rows",
-                        kind_label(row.kind),
-                        crate::column_header::thousands(*rows)
-                    ),
-                    SpineMarker::Unrecorded,
-                ),
-                Some(None) => (kind_label(row.kind).to_string(), SpineMarker::Unrecorded),
-                None if exists => (kind_label(row.kind).to_string(), SpineMarker::Filled),
-                None => (kind_label(row.kind).to_string(), SpineMarker::Hollow),
-            };
-            let at = rows.len();
-            let mut asset_row = SpineRow::plain(PlainSpineRow {
-                label: row.label.clone(),
-                kind,
-                depth: 0,
-                marker,
-                role: SpineRole::Asset,
-                selected: row.selected,
-                id: Some(row.id.clone()),
-                view: None,
-                struck,
-            });
-            if row.kind == AssetKind::File {
-                asset_row.shown = file_row_shown(&row.label);
-            }
-            if row.kind == AssetKind::Report {
-                asset_row.output = Some(kind_label(AssetKind::Report).to_string());
-                if let Some(issue) = node.and_then(|n| n.issue.as_ref()) {
-                    asset_row.marks.push(issue.clone());
-                }
-            } else {
-                let rows_measured = match typed {
-                    Some(typed_rows) => *typed_rows,
-                    None => self.assets.get(&row.id).and_then(|meta| meta.row_count),
-                };
-                asset_row.row_count = rows_measured;
-                asset_row.output = rows_measured.map(rows_output);
-            }
-            if row.kind == AssetKind::Family {
-                asset_row.fold = Some(SpineFold {
-                    family: row.id.clone(),
-                    folded: true,
-                    members: node.and_then(|n| n.family_count).unwrap_or(0),
-                });
-            }
-            rows.push(asset_row);
-            units.push(SpineUnit {
-                node: row.id,
-                label: row.label,
-                tabular: row.kind.is_tabular(),
-                at,
-                rows,
-            });
-        }
-        // On a Protocol opened through arc's reading, manifest steps (including
-        // write-nothing and gate steps such as `finetype_validate`, steps that
-        // change an existing asset via upsert/update, and earlier creators of a
-        // shared asset that own no asset node of their own) appear in the spine
-        // in manifest run order
-        // (`write_nothing_operator_step_overlays_step_only_row_without_bogus_table_node`).
-        if self.reading.is_some() {
-            let family_nodes: BTreeSet<&AssetId> = graph
-                .nodes
-                .iter()
-                .filter(|(_, n)| n.kind == AssetKind::Family)
-                .map(|(id, _)| id)
-                .collect();
-            for seam in graph.seams.values() {
-                if listed_steps.contains(&seam.step) || family_nodes.contains(&seam.step) {
-                    continue;
-                }
-                let status = self
-                    .statuses
-                    .get(&seam.step)
-                    .copied()
-                    .unwrap_or(SeamStatus::NotRun);
-                let typed = self.typed.get(&seam.step);
-                let struck = self.removing.contains(&seam.step);
-                let step_row =
-                    self.make_step_row(graph, &timings, &seam.step, status, typed, struck);
-                units.push(SpineUnit {
-                    node: format!("step-only.{}", seam.step),
-                    label: seam.step.clone(),
-                    tabular: false,
-                    at: 0,
-                    rows: vec![step_row],
-                });
-            }
-            let unit_key = |unit: &SpineUnit, pos: usize| -> (usize, u8, usize) {
-                if let Some(step_name) = unit
-                    .rows
-                    .iter()
-                    .find(|r| r.role == SpineRole::Step)
-                    .map(|r| &r.label)
-                {
-                    let idx = graph.seams.get(step_name).map_or(usize::MAX, |s| s.index);
-                    return (idx, 1, pos);
-                }
-                if let Some(node) = graph.nodes.get(&unit.node) {
-                    if node.kind == AssetKind::Family {
-                        let idx = graph.seams.get(&node.id).map_or(usize::MAX, |s| s.index);
-                        return (idx, 1, pos);
-                    }
-                    // External input asset: place just before the earliest step that reads it.
-                    let first_consumer = graph
-                        .edges
-                        .iter()
-                        .filter(|e| e.from == unit.node && e.to != unit.node)
-                        .filter_map(|e| e.via.as_ref().and_then(|v| graph.seams.get(v)))
-                        .map(|s| s.index)
-                        .min();
-                    if let Some(idx) = first_consumer {
-                        return (idx, 0, pos);
-                    }
-                    // Uncreated asset modified in place (e.g. change before create): place after
-                    // the earliest step that writes to it.
-                    let first_writer = graph
-                        .edges
-                        .iter()
-                        .filter(|e| e.to == unit.node)
-                        .filter_map(|e| e.via.as_ref().and_then(|v| graph.seams.get(v)))
-                        .map(|s| s.index)
-                        .min();
-                    if let Some(idx) = first_writer {
-                        return (idx, 2, pos);
-                    }
-                }
-                (usize::MAX, 0, pos)
-            };
-            let mut indexed: Vec<(usize, SpineUnit)> = units.into_iter().enumerate().collect();
-            indexed.sort_by_key(|(pos, unit)| unit_key(unit, *pos));
-            units = indexed.into_iter().map(|(_, unit)| unit).collect();
-        } else {
-            // A `check:` step or a write-nothing `op:` step (such as
-            // `finetype_validate`) makes no asset node, so it is not among the
-            // outline's asset rows; list it as a step-only row in manifest
-            // order so the spine shows kept and recorded checks and operator
-            // steps on a data-file Protocol too (without altering offline
-            // manifest baselines where `self.source` is absent and nothing is
-            // typed).
-            let mut step_only: Vec<_> = graph
-                .seams
-                .values()
-                .filter(|seam| {
-                    !listed_steps.contains(&seam.step)
-                        && (matches!(seam.kind, SeamKind::Check { .. } | SeamKind::Measure { .. })
-                            || (matches!(seam.kind, SeamKind::Op { .. })
-                                && (self.typed.contains_key(&seam.step) || self.source.is_some())))
-                })
-                .collect();
-            step_only.sort_by_key(|seam| seam.index);
-            for seam in step_only {
-                let status = self
-                    .statuses
-                    .get(&seam.step)
-                    .copied()
-                    .unwrap_or(SeamStatus::NotRun);
-                let typed = self.typed.get(&seam.step);
-                let struck = self.removing.contains(&seam.step);
-                let step_row =
-                    self.make_step_row(graph, &timings, &seam.step, status, typed, struck);
-                units.push(SpineUnit {
-                    node: format!("step-only.{}", seam.step),
-                    label: seam.step.clone(),
-                    tabular: false,
-                    at: 0,
-                    rows: vec![step_row],
-                });
-            }
-        }
-        units
-    }
-
-    /// How many distinct steps the spine lists — the count
-    /// [`ProtocolModel::spine_caption`] and the graph canvas head's
-    /// [`ProtocolModel::graph_counts`] both draw from, so a step named once in
-    /// two places is counted the same way twice.
-    ///
-    /// Counted over the spine's own step rows, deduplicated by step name, so
-    /// the count answers for the list under it rather than for a step map the
-    /// collapsed graph may not draw every member of.
+    /// How many distinct steps the Protocol declares — shared by
+    /// [`ProtocolModel::spine_caption`] and [`ProtocolModel::graph_counts`].
     #[must_use]
     pub fn step_count(&self) -> usize {
-        let steps: BTreeSet<String> = self
-            .spine()
-            .into_iter()
-            .filter(|row| row.role == SpineRole::Step)
-            .map(|row| row.label)
-            .collect();
-        steps.len()
+        self.graph_full.seams.len()
     }
 
-    /// How many nodes the collapsed graph draws — the graph canvas head's
-    /// other count.
-    ///
-    /// `graph_collapsed`, not [`ProtocolModel::displayed_graph`]:
-    /// [`ProtocolModel::spine`] reads `graph_collapsed` too, so this agrees
-    /// with the `SPINE` caption beneath it on a fresh boot, and the two part
-    /// ways after a drill or a family unfold this band does not follow.
-    /// Counts the tiles the canvas draws, not the assets the manifest
-    /// declares — a `Family` tile stands for however many instances it
-    /// collapsed and counts once.
+    /// How many nodes the folded graph draws — the graph canvas head's other
+    /// count.
     #[must_use]
     pub fn node_count(&self) -> usize {
-        self.graph_collapsed.nodes.len()
+        self.folded.graph.nodes.len()
     }
 
     /// The graph canvas head's trailing counts when the graph holds the canvas:
-    /// `<n> nodes \u{b7} <m> step(s)`, singular or plural read off the graph
-    /// rather than typed at the call site.
+    /// `<n> nodes · <m> step(s)`.
     #[must_use]
     pub fn graph_counts(&self) -> String {
         format!(
@@ -1438,7 +2401,7 @@ impl ProtocolModel {
         )
     }
 
-    /// The spine's caption: how many **steps** the spine lists.
+    /// The spine's caption: how many **steps** the Protocol declares.
     #[must_use]
     pub fn spine_caption(&self) -> String {
         caption(&["SPINE", &counted(self.step_count(), "step")])
@@ -1513,37 +2476,34 @@ steps:
     }
 
     #[test]
-    fn with_pending_step_shifts_downstream_join_curves() {
+    fn with_pending_step_inserts_beneath_parent_table_and_carries_lane() {
         use super::{with_pending_step, PlainSpineRow, Spine, SpineMarker, SpineRow};
         use crate::spine::{PendingSpineStep, PendingStepKind};
 
         let mut table_a = SpineRow::plain(PlainSpineRow {
             label: "orders".to_string(),
             kind: "table".to_string(),
-            depth: 0,
+            depth: 1,
             marker: SpineMarker::Filled,
             role: SpineRole::Asset,
             selected: false,
             id: Some("asset.orders".to_string()),
-            view: None,
             struck: false,
         });
         table_a.lanes.node = Some(0);
         let mut table_b = SpineRow::plain(PlainSpineRow {
             label: "customers".to_string(),
             kind: "table".to_string(),
-            depth: 0,
+            depth: 1,
             marker: SpineMarker::Filled,
             role: SpineRole::Asset,
             selected: false,
             id: Some("asset.customers".to_string()),
-            view: None,
             struck: false,
         });
         table_b.lanes.from_above = vec![0];
         let spine = Spine {
             rows: vec![table_a, table_b],
-            join_curves: vec![(0, 1)],
         };
         let pending = PendingSpineStep {
             kind: PendingStepKind::Filter,
@@ -1556,6 +2516,324 @@ steps:
         assert_eq!(next.rows[1].role, SpineRole::Pending);
         assert_eq!(next.rows[1].lanes.through, vec![0]);
         assert_eq!(next.rows[2].label, "customers");
-        assert_eq!(next.join_curves, vec![(0, 2)]);
+    }
+
+    #[test]
+    fn nodeless_gate_and_check_filter_dimming_stays_in_sync_with_protocol_filter() {
+        use brightfield_protocol::contract_graph::SeamStatus;
+        use brightfield_protocol::filter::{FilterState, LineageDirection};
+        use brightfield_protocol::layout::Flow;
+        use brightfield_protocol::stage::KindBadge;
+
+        let yaml = r#"
+name: spine_nodeless_filter
+steps:
+  - name: load_orders
+    sql: models/load_orders.sql
+  - name: load_other
+    sql: models/load_other.sql
+  - name: check_amount
+    check: checks/check_amount.sql
+    risk: negative amounts fail review
+    depends_on: [load_orders]
+  - name: export_orders
+    op: parquet_export@1
+    depends_on: [load_orders]
+    with:
+      input: orders
+      dest: build/orders.parquet
+  - name: validate_orders
+    op: finetype_validate@1
+    with:
+      parquet: build/orders.parquet
+      schema: schemas/orders.finetype.json
+"#;
+        let models = [
+            (
+                "models/load_orders.sql",
+                "CREATE TABLE orders AS SELECT 1 AS id, 10 AS amount;",
+            ),
+            (
+                "models/load_other.sql",
+                "CREATE TABLE other_tbl AS SELECT 2 AS id;",
+            ),
+            (
+                "checks/check_amount.sql",
+                "SELECT * FROM orders WHERE amount < 0;",
+            ),
+        ];
+        let mut inputs = load_protocol_str(yaml, &models).expect("parse manifest");
+        inputs
+            .statuses
+            .insert("validate_orders".to_string(), SeamStatus::Failed);
+        inputs
+            .statuses
+            .insert("check_amount".to_string(), SeamStatus::NotRun);
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        let orders_id = "asset.spine_nodeless_filter.orders".to_string();
+        let parquet_anchor = model
+            .folded
+            .classification
+            .step_to_drawer_anchor
+            .get("validate_orders")
+            .cloned()
+            .expect("validate_orders drawer anchor");
+        assert!(
+            model.fold_state.open_drawers.contains(&parquet_anchor),
+            "ProtocolModel::new must auto-expand the publish drawer enclosing failed validate_orders"
+        );
+
+        // Combined lineage focus on `orders` + query matching the nodeless
+        // standalone check: `check_amount` and its stage header stay undimmed
+        // while `validate_orders` and `orders` dim.
+        model.filter = FilterState {
+            query: "check_amount".to_string(),
+            lineage_anchor: Some(orders_id.clone()),
+            lineage_dir: Some(LineageDirection::Both),
+            ..FilterState::default()
+        };
+        model.recompute_filter_matches();
+        let rows = model.spine();
+        let check_row = rows
+            .iter()
+            .find(|r| r.role == SpineRole::Step && r.label == "check_amount")
+            .expect("standalone check_amount row");
+        assert!(
+            !check_row.dimmed,
+            "nodeless check_amount must stay undimmed under lineage(orders) + query('check_amount')"
+        );
+        let check_stage = check_row.stage.clone().expect("check_amount stage");
+        let check_header = rows
+            .iter()
+            .find(|r| r.role == SpineRole::StageHeader && r.stage.as_ref() == Some(&check_stage))
+            .expect("Stage header for check_amount");
+        assert!(!check_header.dimmed);
+        let gate_row = rows
+            .iter()
+            .find(|r| r.role == SpineRole::DrawerStep && r.label == "validate_orders")
+            .expect("validate_orders drawer step");
+        assert!(gate_row.dimmed);
+
+        // Warnings-only + FineType kind: failed `validate_orders` stays
+        // undimmed while unrun `check_amount` dims.
+        model.filter = FilterState {
+            warnings_only: true,
+            kind: Some(KindBadge::FineType),
+            ..FilterState::default()
+        };
+        model.recompute_filter_matches();
+        let warn_rows = model.spine();
+        let warn_gate = warn_rows
+            .iter()
+            .find(|r| r.role == SpineRole::DrawerStep && r.label == "validate_orders")
+            .expect("validate_orders drawer step");
+        let unrun_check = warn_rows
+            .iter()
+            .find(|r| r.role == SpineRole::Step && r.label == "check_amount")
+            .expect("check_amount step");
+        assert!(!warn_gate.dimmed);
+        assert!(unrun_check.dimmed);
+    }
+
+    #[test]
+    fn collapsed_family_row_rolls_up_member_warning_badge_and_hidden_matches() {
+        use brightfield_protocol::marks::StepMark;
+
+        use crate::protocol::load_protocol_offline;
+        use crate::spine::SpineFoldKind;
+
+        let edgar_yaml = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/protocol/edgar_gleif/arcform.yaml"
+        );
+        let mut inputs = load_protocol_offline(edgar_yaml).expect("load edgar_gleif");
+        inputs.marks.insert(
+            "fetch_ncen_2026q2".to_string(),
+            vec![StepMark::UnknownOperator {
+                name: "custom_fetch".to_string(),
+                version: "1".to_string(),
+            }],
+        );
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        // Open Acquire stage and its `sec_ncen` group while keeping the
+        // parameterised `fetch_ncen` family itself collapsed.
+        let (acquire_id, ncen_group_id) = model
+            .folded
+            .bands
+            .iter()
+            .find_map(|band| {
+                band.groups
+                    .iter()
+                    .find(|g| g.name == "sec_ncen")
+                    .map(|g| (band.id.clone(), g.id.clone()))
+            })
+            .expect("edgar_gleif Acquire band with sec_ncen group");
+        model.toggle_stage_fold(&acquire_id);
+        model.toggle_group_fold(&ncen_group_id);
+
+        let fam_row = model
+            .spine()
+            .into_iter()
+            .find(|r| {
+                r.fold
+                    .as_ref()
+                    .is_some_and(|f| f.kind == SpineFoldKind::Family && f.folded)
+            })
+            .expect("collapsed parameterised Family row inside open sec_ncen group");
+        assert_eq!(
+            fam_row.badge_text.as_deref(),
+            Some("1 warn"),
+            "collapsed Family row must roll up member warning badge: {fam_row:?}"
+        );
+
+        model.set_filter_query("2026q2".to_string());
+        let filtered_fam = model
+            .spine()
+            .into_iter()
+            .find(|r| {
+                r.fold
+                    .as_ref()
+                    .is_some_and(|f| f.kind == SpineFoldKind::Family && f.folded)
+            })
+            .expect("collapsed Family row under filter");
+        assert!(
+            filtered_fam.hidden_matches >= 1,
+            "collapsed Family row must report hidden matches for matching member: {filtered_fam:?}"
+        );
+        assert!(
+            !filtered_fam.dimmed,
+            "collapsed Family row with hidden match stays undimmed"
+        );
+    }
+
+    #[test]
+    fn open_asset_row_surfaces_node_issue_as_warn_badge_and_hover_mark() {
+        use std::collections::BTreeMap;
+
+        use brightfield_protocol::graph::build_graph;
+        use brightfield_protocol::manifest::parse_manifest_str;
+
+        use crate::protocol::ProtocolInputs;
+
+        let yaml = r"
+name: issue_row
+steps:
+  - name: build_orders
+    stage: shape
+    sql: models/build_orders.sql
+";
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let mut sql_sources = BTreeMap::new();
+        sql_sources.insert(
+            "build_orders".to_string(),
+            Ok("CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;".to_string()),
+        );
+        let mut graph_full = build_graph(&manifest, &sql_sources);
+        let orders_id = "asset.issue_row.orders".to_string();
+        graph_full
+            .nodes
+            .get_mut(&orders_id)
+            .expect("orders node")
+            .issue = Some("not materialised: step build_orders failed".to_string());
+        let inputs = ProtocolInputs {
+            protocol: "issue_row".to_string(),
+            graph_full,
+            ..ProtocolInputs::empty()
+        };
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+        let row = model
+            .spine()
+            .into_iter()
+            .find(|r| r.id.as_deref() == Some(orders_id.as_str()))
+            .expect("orders row in Spine");
+        assert_eq!(row.badge_text.as_deref(), Some("1 warn"));
+        assert!(
+            row.marks
+                .iter()
+                .any(|m| m == "not materialised: step build_orders failed"),
+            "open asset row must expose node.issue in marks for hover text: {:?}",
+            row.marks
+        );
+    }
+
+    #[test]
+    fn graph_warning_badges_surface_failed_steps_on_folded_tiles_and_nodeless_drawer_gates() {
+        use brightfield_protocol::contract_graph::SeamStatus;
+        use brightfield_protocol::stage::ResolvedStage;
+
+        use crate::protocol::load_protocol_offline;
+
+        let edgar_yaml = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/protocol/edgar_gleif/arcform.yaml"
+        );
+
+        // 1. Failed Acquire step folded back into its Acquire StageTile shows
+        //    `"1 step failed"` on the tile, while an open card whose own step
+        //    failed gets no redundant step-failed badge.
+        let mut inputs = load_protocol_offline(edgar_yaml).expect("load edgar_gleif");
+        inputs
+            .statuses
+            .insert("fetch_ncen_2026q2".to_string(), SeamStatus::Failed);
+        inputs
+            .statuses
+            .insert("build_sec_entities".to_string(), SeamStatus::Failed);
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        // `build_sec_entities` auto-expanded Shape + sec_entities on open: its
+        // own open card already paints `StepMark::Failed`, so no redundant
+        // `"1 step failed"` badge is added on that card.
+        let open_badges = model.graph_warning_badges();
+        let sec_entities_id = "file.edgar_gleif.build/sec_entities.parquet";
+        assert!(
+            open_badges
+                .get(sec_entities_id)
+                .is_none_or(|b| !b.contains("step failed")),
+            "open card whose own step failed must not get redundant step-failed badge: {:?}",
+            open_badges.get(sec_entities_id)
+        );
+        // Re-folding back to compact puts Acquire back into a StageTile, which
+        // must carry `"1 step failed"`.
+        model.reset_compact();
+        let acquire_tile = model
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Acquire)
+            .expect("Acquire band")
+            .id
+            .clone();
+        let compact_badges = model.graph_warning_badges();
+        assert_eq!(
+            compact_badges.get(&acquire_tile).map(String::as_str),
+            Some("1 step failed"),
+            "re-folded Acquire StageTile with failed step must show '1 step failed': {compact_badges:?}"
+        );
+
+        // 2. Failed nodeless publish gate (`validate` / `finetype_validate`)
+        //    surfaces `"1 step failed"` on the terminal Dataset anchor card
+        //    both when its publish drawer is auto-opened and when closed.
+        let mut gate_inputs = load_protocol_offline(edgar_yaml).expect("load edgar_gleif");
+        gate_inputs
+            .statuses
+            .insert("validate".to_string(), SeamStatus::Failed);
+        let mut gate_model = ProtocolModel::new(gate_inputs, Flow::Vertical);
+        let sink_id = "file.edgar_gleif.build/edgar_gleif.parquet".to_string();
+        assert_eq!(
+            gate_model
+                .graph_warning_badges()
+                .get(&sink_id)
+                .map(String::as_str),
+            Some("1 step failed"),
+            "failed nodeless publish gate must show '1 step failed' on Dataset anchor while drawer is open"
+        );
+        gate_model.reset_compact();
+        assert_eq!(
+            gate_model
+                .graph_warning_badges()
+                .get(&sink_id)
+                .map(String::as_str),
+            Some("1 step failed"),
+            "failed nodeless publish gate must show '1 step failed' on Dataset anchor while drawer is closed"
+        );
     }
 }
