@@ -9,7 +9,7 @@ use duckdb::arrow::record_batch::RecordBatch;
 use crate::error::EngineError;
 use crate::facts::{
     band_columns, categorical_columns, facet_columns, positional_columns, read_categories,
-    read_mark_facts, MarkFacts,
+    read_facet_values, read_mark_facts, MarkFacts,
 };
 
 use super::{CachedStatement, Session};
@@ -334,19 +334,20 @@ impl Session {
             }
         }
 
-        // The values a split plot has a panel for, as text of any type: a year
-        // splits a chart as well as a name does.
+        // The values a split plot has a panel for, in the column's own type: a
+        // year or a time splits a chart as well as a name does. Rows with no value
+        // have a panel too, so that is one of the values.
         for (side, col) in facet_columns(&self.spec, index) {
             let sql = format!(
-                "SELECT DISTINCT CAST({col} AS VARCHAR) AS \"__bf_cat\" FROM ({}) AS __bf_facets \
-                 WHERE {col} IS NOT NULL",
+                "SELECT DISTINCT {col} AS \"__bf_cat\" FROM ({}) AS __bf_facets",
                 unsampled.sql
             );
             self.preagg.log_sql(&sql);
             self.record_scan(&sql);
-            match read_categories(&self.conn, &sql, index) {
-                Ok(values) if !values.is_empty() => out.facet_values.push((side, values)),
-                Ok(_) => {}
+            match read_facet_values(&self.conn, &sql, index) {
+                Ok(batches) => out
+                    .facet_values
+                    .extend(batches.into_iter().map(|batch| (side.clone(), batch))),
                 Err(e) => eprintln!("warning: unsampled split of mark {index}: {e}"),
             }
         }
@@ -1356,36 +1357,42 @@ plot:
             .expect("the facts query runs")
     }
 
-    /// The one row of `rare` is dropped by most samples, and the numbers that
-    /// split the plot down are read as text as the names are.
+    /// The one row of `rare` is dropped by most samples. A time comes back as a
+    /// time, so it is named the way the drawn rows' times are.
     #[test]
     fn a_split_marks_facts_hold_every_value_it_is_split_by() {
+        use duckdb::arrow::array::StringArray;
+        use duckdb::arrow::datatypes::DataType;
         let yaml = "
 data:
   t:
     type: table
-    query: SELECT i AS a, i AS b, CASE WHEN i = 7 THEN 'rare' ELSE 'usual' END AS g,
-      2020 + i % 3 AS y FROM range(1024) AS t(i)
+    query: SELECT i AS a, i AS b, CASE WHEN i = 7 THEN 'rare' WHEN i > 8 THEN 'usual' END AS g,
+      TIMESTAMP '2024-01-01' + to_days((i % 3)::INTEGER) AS y FROM range(1024) AS t(i)
 plot:
   - { mark: dot, data: { from: t }, x: a, y: b, fx: g, fy: y }
 ";
-        let mut held = facts_of(&mut facts_session(yaml)).facet_values;
-        for (_, values) in &mut held {
-            values.sort();
-        }
-        let side = |key: &str, values: &[&str]| {
-            (
-                key.to_string(),
-                values.iter().map(ToString::to_string).collect(),
-            )
+        let held = facts_of(&mut facts_session(yaml)).facet_values;
+        let of = |side: &str| {
+            held.iter()
+                .filter(|(key, _)| key == side)
+                .map(|(_, batch)| batch.column(0))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(
-            held,
-            [
-                side("fx", &["rare", "usual"]),
-                side("fy", &["2020", "2021", "2022"])
-            ]
-        );
+        let mut names: Vec<Option<&str>> = of("fx")
+            .into_iter()
+            .flat_map(|col| {
+                let col = col.as_any().downcast_ref::<StringArray>().expect("text");
+                col.iter()
+            })
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, [None, Some("rare"), Some("usual")]);
+        let times = of("fy");
+        assert_eq!(times.iter().map(|col| col.len()).sum::<usize>(), 3);
+        assert!(times
+            .iter()
+            .all(|col| matches!(col.data_type(), DataType::Timestamp(..))));
     }
 
     /// A mark that names a column and is drawn whole all the same would
@@ -1403,11 +1410,11 @@ plot:
   - {{ mark: dot, data: {{ from: t }}, x: a, y: b, fx: g{mark} }}
 {plot}"
             );
-            facts_of(&mut facts_session(&yaml)).facet_values.len()
+            facts_of(&mut facts_session(&yaml)).facet_values.is_empty()
         };
-        assert_eq!(held("", ""), 1);
-        assert_eq!(held(", facet: null", ""), 0);
-        assert_eq!(held("", "projectionType: mercator\n"), 0);
+        assert!(!held("", ""));
+        assert!(held(", facet: null", ""));
+        assert!(held("", "projectionType: mercator\n"));
     }
 
     /// The statement the facts are measured over, as the cache keys on it.

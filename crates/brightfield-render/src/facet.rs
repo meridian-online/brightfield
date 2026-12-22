@@ -108,13 +108,14 @@ fn row_keys(batch: &RecordBatch, column: &str) -> Option<Vec<(FacetKey, String)>
 
 /// The values a plot is split by, measured over the whole table by a plot
 /// drawn from a sample: a value every one of whose rows the sample left out
-/// still has a panel. Each list is the column cast to text.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// still has a panel. Each batch is one column of the values in the type the
+/// rows hold them in, so both are named by [`row_keys`] and spelt alike.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeasuredFacets {
     /// The `fx` columns' values.
-    pub fx: Vec<String>,
+    pub fx: Vec<RecordBatch>,
     /// The `fy` columns' values.
-    pub fy: Vec<String>,
+    pub fy: Vec<RecordBatch>,
 }
 
 /// The values a plot is split by: `fx` across, `fy` down.
@@ -146,21 +147,14 @@ impl FacetValues {
         }
         for (side, measured) in [(&mut out.fx, &measured.fx), (&mut out.fy, &measured.fy)] {
             let Some(side) = side else { continue };
-            let numbers = side.keys().any(|k| matches!(k, FacetKey::Number(_)));
-            for text in measured {
-                let key = match text.parse::<f64>() {
-                    Ok(value) if numbers && value.is_finite() => FacetKey::number(value),
-                    _ if numbers => continue,
-                    _ => FacetKey::Label(text.clone()),
+            for batch in measured {
+                let schema = batch.schema();
+                let Some(column) = schema.fields().first() else {
+                    continue;
                 };
-                let label = if numbers {
-                    text.strip_suffix(".0").unwrap_or(text)
-                } else if text.is_empty() {
-                    "(empty)"
-                } else {
-                    text
-                };
-                side.entry(key).or_insert_with(|| label.to_string());
+                for (key, label) in row_keys(batch, column.name()).unwrap_or_default() {
+                    side.entry(key).or_insert(label);
+                }
             }
         }
         // A side with no value at all (every layer's batch is empty) splits
@@ -403,7 +397,7 @@ fn divide(length: f64, count: usize, least: f64) -> (usize, f64, f64) {
 mod tests {
     use std::sync::Arc;
 
-    use arrow::array::{Float64Array, Int64Array, StringArray};
+    use arrow::array::{Float64Array, Int64Array, StringArray, TimestampMicrosecondArray};
     use arrow::datatypes::{Field, Schema};
 
     use super::*;
@@ -420,12 +414,15 @@ mod tests {
         }
     }
 
-    fn values(batch: &RecordBatch, measured: &[&str]) -> FacetValues {
+    fn values(drawn: &RecordBatch, measured: Option<Arc<dyn Array>>) -> FacetValues {
         let measured = MeasuredFacets {
-            fx: measured.iter().map(ToString::to_string).collect(),
+            fx: measured
+                .map(|col| batch("measured", col))
+                .into_iter()
+                .collect(),
             fy: Vec::new(),
         };
-        FacetValues::of([(batch, &across("k"))], &measured).expect("a split")
+        FacetValues::of([(drawn, &across("k"))], &measured).expect("a split")
     }
 
     fn layout() -> ChartLayout {
@@ -444,30 +441,48 @@ mod tests {
                 Some(10),
             ])),
         );
-        let grid = FacetGrid::new(values(&b, &[]), layout());
+        let grid = FacetGrid::new(values(&b, None), layout());
         assert_eq!(grid.column_names(), ["-3", "2", "10", "(no value)"]);
         assert!(grid.row_names().is_empty());
         let floats = batch("k", Arc::new(Float64Array::from(vec![0.5, -1.5, -0.5])));
-        let grid = FacetGrid::new(values(&floats, &[]), layout());
+        let grid = FacetGrid::new(values(&floats, None), layout());
         assert_eq!(grid.column_names(), ["-1.5", "-0.5", "0.5"]);
     }
 
     /// A sample can drop every row of a rare value. Its panel comes back, and
-    /// a value both hold, spelt `2` in one and `2.0` in the other, has one.
+    /// a value both hold has one panel whatever its type: a time was once spelt
+    /// one way by the rows and another by the measured list.
     #[test]
     fn a_value_the_sample_left_out_still_has_a_panel() {
-        let b = batch("k", Arc::new(StringArray::from(vec!["b", "a"])));
-        let grid = FacetGrid::new(values(&b, &["a", "b", "c"]), layout());
-        assert_eq!(grid.column_names(), ["a", "b", "c"]);
-        let b = batch("k", Arc::new(Float64Array::from(vec![2.0])));
-        let grid = FacetGrid::new(values(&b, &["2.0", "7.0"]), layout());
-        assert_eq!(grid.column_names(), ["2", "7"]);
+        let names = |drawn: Arc<dyn Array>, whole: Arc<dyn Array>| {
+            let held = values(&batch("k", drawn), Some(whole));
+            let grid = FacetGrid::new(held, layout());
+            grid.column_names()
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let text = |v: Vec<&str>| Arc::new(StringArray::from(v));
+        assert_eq!(
+            names(text(vec!["b", "a"]), text(vec!["a", "b", "c"])),
+            ["a", "b", "c"]
+        );
+        let numbers = |v: Vec<f64>| Arc::new(Float64Array::from(v));
+        assert_eq!(
+            names(numbers(vec![2.0]), numbers(vec![7.0, 2.0])),
+            ["2", "7"]
+        );
+        let day = 86_400_000_000;
+        let times = |v: Vec<i64>| Arc::new(TimestampMicrosecondArray::from(v));
+        assert_eq!(names(times(vec![0]), times(vec![day, 0])).len(), 2);
+        let zoned = |v: Vec<i64>| Arc::new(TimestampMicrosecondArray::from(v).with_timezone("UTC"));
+        assert_eq!(names(zoned(vec![0]), zoned(vec![day, 0])).len(), 2);
     }
 
     #[test]
     fn each_row_lands_in_its_own_panel_and_no_other() {
         let b = batch("k", Arc::new(StringArray::from(vec!["b", "a", "b", "c"])));
-        let grid = FacetGrid::new(values(&b, &[]), layout());
+        let grid = FacetGrid::new(values(&b, None), layout());
         let panels: Vec<(Option<usize>, Vec<usize>)> = grid
             .split(&b, &across("k"))
             .into_iter()
@@ -491,7 +506,7 @@ mod tests {
     fn panels_are_equal_and_fill_the_plot_area() {
         let b = batch("k", Arc::new(StringArray::from(vec!["a", "b", "c"])));
         let outer = layout();
-        let grid = FacetGrid::new(values(&b, &[]), outer);
+        let grid = FacetGrid::new(values(&b, None), outer);
         let rects: Vec<Rect> = (0..3).map(|c| grid.panel_rect(c, 0)).collect();
         assert!((rects[0].x0 - outer.plot_x_start()).abs() < 1e-9);
         assert!((rects[2].x1 - outer.plot_x_end()).abs() < 1e-9);
@@ -509,7 +524,7 @@ mod tests {
     fn panels_that_do_not_fit_are_counted() {
         let many: Vec<String> = (0..200).map(|i| format!("v{i:03}")).collect();
         let b = batch("k", Arc::new(StringArray::from(many)));
-        let grid = FacetGrid::new(values(&b, &[]), layout());
+        let grid = FacetGrid::new(values(&b, None), layout());
         let (drawn, total) = grid.left_out().expect("200 do not fit");
         assert_eq!((drawn, total), (grid.drawn().0, 200));
         assert!(grid.panel_rect(0, 0).width() >= MIN_PANEL.0);

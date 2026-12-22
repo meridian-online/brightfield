@@ -597,7 +597,7 @@ pub(super) fn compose_from_results(
                             "fx" => &mut measured_facets.fx,
                             _ => &mut measured_facets.fy,
                         };
-                        held.extend(values.iter().cloned());
+                        held.push(values.clone());
                     }
                     // The band channels' unsampled ORDER, keyed and unioned the
                     // same way, and kept apart from the sets above because it is a

@@ -18,7 +18,7 @@ use crate::channel::Channel;
 use crate::facet::{FacetGrid, PanelRows, NAME_GAP};
 use crate::grid::{render_x_grid, render_y_grid};
 use crate::ink::ChartInk;
-use crate::mark::HighlightState;
+use crate::mark::{hold_opacity_range, HighlightState};
 use crate::past_ends::axis_count_reserves;
 use crate::scale::ScaleSet;
 use crate::text::{draw_text, measure_width, TextAnchor, LABEL_SIZE};
@@ -105,6 +105,7 @@ impl Layer {
             render_entry(&mut scene, entry, scales);
             return Self::Whole(Box::new(scene));
         }
+        let channel_map = hold_opacity_range(entry.channel_map, entry.batch);
         Self::Split(
             grid.split(entry.batch, facets)
                 .into_iter()
@@ -125,6 +126,7 @@ impl Layer {
                     let mut scene = Scene::new();
                     let part = ChartData {
                         batch: &panel.batch,
+                        channel_map: &channel_map,
                         highlight: highlight.as_ref(),
                         ..*entry
                     };

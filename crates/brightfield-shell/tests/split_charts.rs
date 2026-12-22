@@ -286,3 +286,18 @@ fn the_names_keep_their_row_over_a_crowded_bar_chart() {
     let (whole, split) = (top("", title), top(", fx: g", title));
     assert!(split >= whole + names, "{split} against {whole}");
 }
+
+/// Both small charts hold a dot of 10, and only the second holds one of 1000:
+/// scaled a chart at a time, the first chart's 10 would be solid.
+#[test]
+fn opacity_is_scaled_over_every_small_chart_together() {
+    let split = compose(
+        "data:\n  pts:\n    - { g: a, x: 0, y: 0, load: 10 }\n    - { g: a, x: 50, y: 50, load: 10 }\n    \
+         - { g: b, x: 50, y: 50, load: 10 }\n    - { g: b, x: 100, y: 100, load: 1000 }\n\
+         plot:\n  - { mark: dot, data: { from: pts }, x: x, y: y, fx: g, fill: red, r: 6, opacity: load }\n\
+         width: 660\nheight: 300\n",
+    );
+    let picture = Picture::of(split, "opacity");
+    assert!(picture.red(0, 2).is_empty(), "a load of 10 is faint");
+    assert!(!picture.red(1, 2).is_empty(), "a load of 1000 is solid");
+}

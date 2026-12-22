@@ -47,10 +47,10 @@ pub struct MarkFacts {
     /// refused.
     pub band_categories: Vec<(String, Vec<String>)>,
     /// Every value of each column the mark is split into small multiples by,
-    /// keyed `fx` or `fy` and cast to text whatever the column holds: a sample
-    /// that leaves out all of one value's rows would otherwise leave out its
-    /// panel.
-    pub facet_values: Vec<(String, Vec<String>)>,
+    /// keyed `fx` or `fy` and in the column's own type, so they are named as the
+    /// rows' values are: a sample that leaves out all of one value's rows would
+    /// otherwise leave out its panel.
+    pub facet_values: Vec<(String, duckdb::arrow::record_batch::RecordBatch)>,
 }
 
 /// The x and y channel column expressions of the mark at `index`, quoted for
@@ -177,6 +177,23 @@ pub(crate) fn read_categories(
         }
     }
     Ok(out)
+}
+
+/// Run one split column's distinct-values query, keeping the column's type.
+pub(crate) fn read_facet_values(
+    conn: &Connection,
+    sql: &str,
+    mark_index: usize,
+) -> Result<Vec<duckdb::arrow::record_batch::RecordBatch>, EngineError> {
+    let fail = |cause: duckdb::Error| EngineError::QueryFailed {
+        mark_index,
+        mark_kind: "unsampled-split".to_string(),
+        sql: sql.to_string(),
+        cause,
+    };
+    let mut stmt = conn.prepare(sql).map_err(fail)?;
+    let batches = stmt.query_arrow(duckdb::params![]).map_err(fail)?;
+    Ok(batches.filter(|batch| batch.num_rows() > 0).collect())
 }
 
 /// Run the facts query and read its one row.

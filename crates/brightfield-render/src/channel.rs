@@ -209,6 +209,7 @@ pub struct ChannelMap {
     inset: Option<f64>,
     opacity: Option<f64>,
     opacity_column: Option<String>,
+    opacity_range: Option<(f64, f64)>,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
     projection: MarkProjection,
@@ -652,6 +653,19 @@ impl ChannelMap {
     #[must_use]
     pub fn opacity_column(&self) -> Option<&str> {
         self.opacity_column.as_deref()
+    }
+
+    /// Hold a column's opacities to `range` (clear at its first end, solid at
+    /// its second) in place of the range of the rows drawn. A layer drawn a
+    /// panel at a time sets it, so a value looks the same in each.
+    pub fn set_opacity_range(&mut self, range: (f64, f64)) {
+        self.opacity_range = Some(range);
+    }
+
+    /// The range [`ChannelMap::set_opacity_range`] held, if any.
+    #[must_use]
+    pub fn opacity_range(&self) -> Option<(f64, f64)> {
+        self.opacity_range
     }
 
     /// Set the owning plot's explicit `rDomain: [d0, d1]` for radial scaling.
