@@ -332,34 +332,36 @@ impl Window {
             .collect()
     }
 
-    /// The step row labelled `step`.
+    /// The step row representing `step` (standalone or merged 1:1 asset row).
     fn step_row(&self, step: &str) -> Option<SpineRowDrawn> {
-        self.rows()
-            .into_iter()
-            .find(|r| r.role == SpineRole::Step && r.label == step)
+        self.rows().into_iter().find(|r| r.matches_step(step))
     }
 
     /// With the graph on the canvas, select what the step `step` makes by a click on its row,
-    /// the asset row under the step's.
+    /// the asset row under the step's (or the merged 1:1 row itself).
     fn select_made_by(&mut self, step: &str) {
         self.graph_to_canvas();
         self.click_made_by(step);
         self.graph_to_canvas();
     }
 
-    /// Click the asset row under the step `step`'s row, whatever the canvas holds.
+    /// Click the asset row for `step`, whatever the canvas holds.
     fn click_made_by(&mut self, step: &str) {
         self.expand_spine();
         let rows = self.rows();
         let at = rows
             .iter()
-            .position(|r| r.role == SpineRole::Step && r.label == step)
+            .position(|r| r.matches_step(step))
             .unwrap_or_else(|| panic!("the spine drew no row for {step}: {:?}", self.labels()));
-        let made = rows[at + 1..]
-            .iter()
-            .find(|r| r.role == SpineRole::Asset)
-            .unwrap_or_else(|| panic!("no asset row under {step}: {:?}", self.labels()))
-            .clone();
+        let made = if rows[at].role == SpineRole::Asset {
+            rows[at].clone()
+        } else {
+            rows[at + 1..]
+                .iter()
+                .find(|r| r.role == SpineRole::Asset)
+                .unwrap_or_else(|| panic!("no asset row under {step}: {:?}", self.labels()))
+                .clone()
+        };
         self.click(made.rect.center());
         assert_eq!(
             self.app
@@ -507,13 +509,23 @@ fn a_load_step_and_the_model_step_cannot_be_removed() {
         brightfield_shell::boundaries::COUNTRIES,
         brightfield_shell::boundaries::COUNTRY_NAMES,
     ];
+    // Expand the ingest plumbing drawer so fixed ingest steps (`load_*`,
+    // `silver_*`, `failed_*`) are also visible alongside outcome rows.
+    win.expand_spine();
+    let drawers: Vec<egui::Pos2> = win
+        .rows()
+        .into_iter()
+        .filter(|r| r.role == SpineRole::PlumbingDrawer)
+        .filter_map(|r| r.fold_rect.map(|rect| rect.center()))
+        .collect();
+    for pos in drawers {
+        win.click(pos);
+    }
     let fixed: Vec<String> = win
         .rows()
         .into_iter()
-        .filter(|r| {
-            r.role == SpineRole::Step && r.label != step && !countries.contains(&r.label.as_str())
-        })
-        .map(|r| r.label)
+        .filter_map(|r| r.step)
+        .filter(|s| s != &step && !countries.contains(&s.as_str()))
         .collect();
     let load = format!("load_{}", win.name);
     assert!(
@@ -521,23 +533,68 @@ fn a_load_step_and_the_model_step_cannot_be_removed() {
         "the spine draws the load: {:?}",
         win.labels()
     );
+    // Outcome table row (`win.name`, produced by the fixed ingest chain) cannot
+    // be removed via palette or `d d`.
+    let outcome_step = win
+        .rows()
+        .into_iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == win.name)
+        .and_then(|r| r.step)
+        .expect("outcome table row carries its producing fixed step");
     for other in &fixed {
         assert!(
             *other == load || other.starts_with("silver_") || other.starts_with("failed_"),
             "a step the Protocol was made with: {other}"
         );
-        win.select_made_by(other);
+    }
+    win.select_made_by(&outcome_step);
+    assert!(
+        !win.palette_rows().iter().any(|r| r == "remove-step"),
+        "the palette offers no removal of {outcome_step}"
+    );
+    win.d_d();
+    assert!(
+        win.step_row(&outcome_step).is_some_and(|r| !r.struck) && !win.marked(),
+        "d d on {outcome_step} removes nothing"
+    );
+    assert_eq!(win.manifest(), before);
+
+    // Every fixed drawer step (`load_*` and any `failed_*` rows inside the open
+    // ingest drawer) must also be refused by both the palette and `d d`.
+    let drawer_fixed: Vec<String> = fixed
+        .iter()
+        .filter(|s| {
+            win.step_row(s)
+                .is_some_and(|r| r.role == SpineRole::DrawerStep)
+        })
+        .cloned()
+        .collect();
+    assert!(
+        drawer_fixed.contains(&load),
+        "load step must be checked as an open drawer step: {drawer_fixed:?}"
+    );
+    for other in &drawer_fixed {
+        win.graph_to_canvas();
+        let row = win
+            .step_row(other)
+            .unwrap_or_else(|| panic!("missing drawer step row for {other}"));
+        win.click(row.rect.center());
+        assert_eq!(
+            win.app.protocol_model().selected_step().map(String::as_str),
+            Some(other.as_str()),
+            "clicking drawer step row selected {other}"
+        );
         assert!(
             !win.palette_rows().iter().any(|r| r == "remove-step"),
-            "the palette offers no removal of {other}"
+            "the palette offers no removal of fixed drawer step {other}"
         );
         win.d_d();
         assert!(
             win.step_row(other).is_some_and(|r| !r.struck) && !win.marked(),
-            "d d on {other} removes nothing"
+            "d d on fixed drawer step {other} removes nothing"
         );
+        assert_eq!(win.manifest(), before);
     }
-    assert_eq!(win.manifest(), before);
 
     // The step kept from typed SQL is offered it.
     win.select_made_by(&step);

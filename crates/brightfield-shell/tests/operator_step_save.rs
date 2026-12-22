@@ -303,11 +303,11 @@ fn single_file_protocol_overlays_removes_and_saves_parquet_export_operator_step(
         graph.edges
     );
 
-    // Spine shows step and output asset with the not-recorded dot.
+    // Spine shows merged step+output asset with the not-recorded dot.
     let spine = win.app.protocol_model().spine();
     let step_row = spine
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "export_orders")
+        .find(|r| r.step_id() == Some("export_orders"))
         .expect("export_orders step row on spine");
     assert_eq!(step_row.marker, SpineMarker::Unrecorded);
     let asset_row = spine
@@ -379,7 +379,7 @@ fn single_file_protocol_overlays_removes_and_saves_parquet_export_operator_step(
     let spine_after = win.app.protocol_model().spine();
     let saved_step_row = spine_after
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "export_orders")
+        .find(|r| r.step_id() == Some("export_orders"))
         .expect("saved export_orders step row stays on spine after adopt");
     assert_ne!(saved_step_row.marker, SpineMarker::Unrecorded);
     assert!(
@@ -398,7 +398,7 @@ fn single_file_protocol_overlays_removes_and_saves_parquet_export_operator_step(
             .protocol_model()
             .spine()
             .iter()
-            .any(|r| r.role == SpineRole::Step && r.label == "export_orders"),
+            .any(|r| r.step_id() == Some("export_orders")),
         "reopened protocol keeps export_orders on spine"
     );
 }
@@ -445,7 +445,7 @@ fn trusted_manifest_opened_protocol_overlays_prompts_close_saves_and_pre_run_sav
     let spine = win.app.protocol_model().spine();
     let step_row = spine
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "fetch_feed")
+        .find(|r| r.step_id() == Some("fetch_feed"))
         .expect("fetch_feed step row on spine");
     assert_eq!(step_row.marker, SpineMarker::Unrecorded);
     let file_row = spine

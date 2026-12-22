@@ -1156,7 +1156,7 @@ impl MeridianApp {
         };
         match reloaded {
             Ok(inputs) => {
-                self.protocol.doc.open(inputs);
+                self.protocol.doc.open_for_reload(inputs, true);
                 self.restore_step_pick_after_open();
                 self.refresh_clean_step_buffers();
                 // What the folder holds has changed, so a node whose preview

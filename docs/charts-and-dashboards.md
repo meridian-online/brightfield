@@ -4,7 +4,7 @@ A chart is a node of the Protocol graph with a file of its own, and a dashboard 
 
 ## What a chart and a dashboard are
 
-- **A chart** is a Mosaic spec holding one plot, saved as `charts/<name>.yaml` in the Protocol's folder. Its node id is `chart.<protocol>.<slug>`. It is a spine row under each table or view its `data:` block reads. The graph has one edge from each such table, since a plot's marks may each read a different table.
+- **A chart** is a Mosaic spec holding one plot, saved as `charts/<name>.yaml` in the Protocol's folder. Its node id is `chart.<protocol>.<slug>`. It is one spine row in the `Publish` stage. The graph has one edge from each table or view its `data:` block reads, since a plot's marks may each read a different table.
 - **A dashboard** arranges charts by name, and may also hold plots written into its own file. It is saved as `dashboards/<name>.yaml`, with node id `dashboard.<protocol>.<slug>`. Its edges run from each chart it names, and from each table that one of its own plots reads.
 - **Why chart and dashboard nodes.** Hugh's reason, when he approved the design: "Yes, that matches how I see analysts working". A chart is something an explorer makes about one result. A dashboard is where several such charts are put together.
 - **The folders.** Hugh's view of the split: "Yes, that split makes sense". `panels/` is kept free for the Panel, which is a dashboard that ends in an action.

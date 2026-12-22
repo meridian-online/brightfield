@@ -18,6 +18,12 @@ fn table(label: &str) -> AssetNode {
         step: None,
         family_count: None,
         issue: None,
+        stage: None,
+        group: None,
+        kinds: Vec::new(),
+        plumbing_drawer: None,
+        tile_steps: Vec::new(),
+        tile_group_count: None,
     }
 }
 
