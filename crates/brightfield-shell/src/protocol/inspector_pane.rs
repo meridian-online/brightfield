@@ -110,6 +110,13 @@ impl Item<ProtocolDoc> for InspectorPane {
                 cx.request_repaint();
             }
         }
+        if let Some(condition) = doc.filter_condition.clone() {
+            let refusal = doc.edit_step_refusal.as_deref();
+            if let Some(edit) = condition_ui(ui, condition, refusal, mode) {
+                doc.condition_edit = Some(edit);
+                cx.request_repaint();
+            }
+        }
         if asset_facts_present {
             let facts = doc.model.inspector(doc.canvas_holds.node());
             let checks = doc.model.checks_on(&facts.address);
@@ -238,6 +245,95 @@ fn edit_step_ui(ui: &mut egui::Ui, refusal: Option<&str>, mode: Mode) -> bool {
         );
     }
     clicked
+}
+
+/// The heading over a saved filter's condition.
+pub const CONDITION_LABEL: &str = "Condition";
+
+/// The condition field's button that puts the saved condition back.
+pub const REVERT_CONDITION: &str = "Revert";
+
+/// A saved filter's condition, as the Step section's field shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterCondition {
+    /// The filter step.
+    pub step: String,
+    /// Its condition as it stands, saved or not.
+    pub text: String,
+    /// Whether the step's SQL differs from its file.
+    pub edited: bool,
+    /// Whether the text reads as one filter condition.
+    pub reads: bool,
+}
+
+/// What the condition field asked for on a frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConditionEdit {
+    /// The filter step.
+    pub step: String,
+    /// The condition as typed, or `None` to put the saved one back.
+    pub text: Option<String>,
+}
+
+/// The condition field of the filter `step`, the same whichever way the step
+/// came to be inspected, so typing goes on when the canvas moves to it.
+#[must_use]
+pub fn condition_field_id(step: &str) -> egui::Id {
+    egui::Id::new(("filter-condition", step))
+}
+
+/// **A saved filter's condition**, as a field where the Protocol may be
+/// written and as text with `refusal`, the reason, where it may not. An
+/// unsaved edit says how to save it and offers [`REVERT_CONDITION`].
+fn condition_ui(
+    ui: &mut egui::Ui,
+    condition: FilterCondition,
+    refusal: Option<&str>,
+    mode: Mode,
+) -> Option<ConditionEdit> {
+    if let Some(refusal) = refusal {
+        field(ui, mode, CONDITION_LABEL, &condition.text, refusal, true);
+        return None;
+    }
+    let sem = semantic(mode.is_dark());
+    let FilterCondition {
+        step,
+        mut text,
+        edited,
+        reads,
+    } = condition;
+    section_label(ui, mode, CONDITION_LABEL);
+    let typed = egui::TextEdit::multiline(&mut text)
+        .id(condition_field_id(&step))
+        .font(mono_font())
+        .text_color(chrome::colour(sem.text.primary))
+        .desired_width(f32::INFINITY)
+        .desired_rows(1)
+        .show(ui)
+        .response
+        .changed();
+    let said = if !reads {
+        "This does not read as one filter condition. Saved as it is, the step becomes a SQL step."
+            .to_string()
+    } else if edited {
+        format!(
+            "Not saved yet. {} saves it.",
+            crate::inspector::save_words()
+        )
+    } else {
+        "The step keeps the rows this is true for.".to_string()
+    };
+    let ink = if reads {
+        chrome::colour(sem.text.muted)
+    } else {
+        chrome::tone_colour(Tone::Warning, mode)
+    };
+    ui.label(egui::RichText::new(said).font(ui_font()).color(ink));
+    let reverted = edited && ui.button(REVERT_CONDITION).clicked();
+    (typed || reverted).then_some(ConditionEdit {
+        step,
+        text: (!reverted).then_some(text),
+    })
 }
 
 /// Muted line drawn in the Step section while `arc step describe` is in flight.

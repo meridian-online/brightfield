@@ -1,0 +1,205 @@
+//! **A saved filter's condition, edited in the Inspector's Step section.**
+//!
+//! The field and `StepPane`'s SQL editor write one buffer
+//! ([`super::step_pane::StepSqlBuffer`]): the field shows the text between
+//! arc's `WHERE` and the closing `;` of the step's model, and an edit puts the
+//! typed text back between them. So the unsaved mark, Save, a Run's save
+//! first, the check for a change on disk and the close question are the
+//! buffer's own, and `arc sql rewrite` writes the step in place.
+
+use super::{CanvasHolds, MeridianApp};
+use crate::generated::{parse_generated, GeneratedStep, KnownOperation, StepEffect};
+use crate::protocol::{ConditionEdit, FilterCondition};
+
+/// The condition of the filter the Step section describes, read once for each
+/// text its buffer holds.
+#[derive(Clone, Debug)]
+pub(super) struct ConditionRead {
+    step: String,
+    /// The buffer's saved and current text this was read from, or `None`
+    /// where the step's SQL could not be read.
+    from: Option<(String, String)>,
+    /// `StepPane`'s revision when it was read, so a step whose file could not
+    /// be read is tried again after a reload and not on every frame.
+    revision: u64,
+    /// The condition as it stands, or `None` where the step is not a filter
+    /// arc wrote, or its SQL has been edited outside the condition.
+    text: Option<String>,
+    /// Whether the text as it stands is one filter condition.
+    reads: bool,
+    /// The last condition that read as one, which the grid previews.
+    last_read: Option<String>,
+}
+
+/// `model` read as the filter arc generated for `step`.
+fn filter_of(step: &str, model: &str) -> Option<GeneratedStep> {
+    parse_generated(step, model)
+        .ok()
+        .filter(|read| read.effect == StepEffect::Operation(KnownOperation::FilterRows))
+}
+
+/// What stands before and after the condition in `saved`, the model arc wrote
+/// for the filter `step`.
+fn around_condition<'a>(step: &str, saved: &'a str) -> Option<(&'a str, &'a str)> {
+    let condition = filter_of(step, saved)?.argument;
+    let statement = saved.trim_end().strip_suffix(';')?;
+    let before = statement.strip_suffix(condition.as_str())?;
+    Some((before, &saved[statement.len()..]))
+}
+
+/// The condition `current` holds, when it differs from `saved` in nothing else.
+fn condition_in<'a>(step: &str, saved: &str, current: &'a str) -> Option<&'a str> {
+    let (before, after) = around_condition(step, saved)?;
+    current.strip_prefix(before)?.strip_suffix(after)
+}
+
+impl MeridianApp {
+    /// Read the condition of the saved filter the Step section describes, when
+    /// the step or its buffer changed since it was last read. Runs before the
+    /// grid's preview is asked for, which follows the edited condition.
+    pub(super) fn sync_filter_condition(&mut self) {
+        let model = &self.protocol.doc.model;
+        let step = model
+            .inspected_sql_step(self.canvas_holds.node())
+            .filter(|step| !model.is_typed(step))
+            .map(str::to_owned);
+        let Some(step) = step else {
+            self.step_pane.condition = None;
+            return;
+        };
+        let revision = self.step_pane.snap_revision;
+        if self
+            .step_pane
+            .condition
+            .as_ref()
+            .is_some_and(|c| c.step != step)
+        {
+            self.step_pane.condition = None;
+        }
+        let held = self.step_pane.condition.as_ref();
+        if held.is_some_and(|c| c.from.is_none() && c.revision == revision) {
+            return;
+        }
+        let from = self
+            .ensure_step_buffer(&step)
+            .map(|b| (b.saved.clone(), b.current.clone()));
+        let held = self.step_pane.condition.as_ref();
+        if from.is_some() && held.is_some_and(|c| c.from == from) {
+            return;
+        }
+        let before = self.step_pane.condition.take().and_then(|c| c.last_read);
+        self.step_pane.condition = Some(match &from {
+            None => ConditionRead {
+                step,
+                from,
+                revision,
+                text: None,
+                reads: false,
+                last_read: None,
+            },
+            Some((saved, current)) => {
+                let text = condition_in(&step, saved, current).map(str::to_owned);
+                let reads = text.is_some() && filter_of(&step, current).is_some();
+                let last_read = if reads { text.clone() } else { before };
+                ConditionRead {
+                    step,
+                    from,
+                    revision,
+                    text,
+                    reads,
+                    last_read,
+                }
+            }
+        });
+    }
+
+    /// The condition field the Step section draws this frame: `None` where the
+    /// step it describes is not a saved filter arc wrote, or its SQL has been
+    /// edited outside the condition.
+    pub(super) fn filter_condition(&self) -> Option<FilterCondition> {
+        let read = self.step_pane.condition.as_ref()?;
+        let (saved, current) = read.from.as_ref()?;
+        Some(FilterCondition {
+            step: read.step.clone(),
+            text: read.text.clone()?,
+            edited: saved != current,
+            reads: read.reads,
+        })
+    }
+
+    /// The condition the grid previews `step` with while an edit of it is
+    /// unsaved: the last one that read as a condition, so rows stay on screen
+    /// while the next is typed.
+    pub(super) fn edited_condition(&self, step: &str) -> Option<&str> {
+        let read = self.step_pane.condition.as_ref()?;
+        let (saved, current) = read.from.as_ref()?;
+        read.text.as_ref()?;
+        (read.step == step && saved != current)
+            .then_some(read.last_read.as_deref())
+            .flatten()
+    }
+
+    /// Put what the condition field asked for into the step's SQL buffer. The
+    /// grid in front previews the change where it previews this step; anywhere
+    /// else the step opens in `StepPane`, which does.
+    pub(super) fn apply_condition_edit(&mut self, ctx: &egui::Context, edit: &ConditionEdit) {
+        let step = edit.step.as_str();
+        let Some(saved) = self.step_sql_buffer(step).map(|b| b.saved.clone()) else {
+            return;
+        };
+        let text = match &edit.text {
+            Some(condition) => {
+                let Some((before, after)) = around_condition(step, &saved) else {
+                    return;
+                };
+                format!("{before}{condition}{after}")
+            }
+            None => saved,
+        };
+        self.set_step_sql_text(ctx, step, &text);
+        ctx.request_repaint();
+        let on_canvas = matches!(self.canvas_holds(), CanvasHolds::Step { step: s } if s == step)
+            || self.preview_request().is_some_and(|p| p.step == step);
+        if edit.text.is_none() || on_canvas || !self.deselect_panel_tile_cleanly() {
+            return;
+        }
+        self.protocol.doc.model.select_step(step.to_owned());
+        self.graph_reached_from = None;
+        self.canvas_holds = CanvasHolds::Step {
+            step: step.to_owned(),
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAVED: &str = "-- generated: filter-rows on orders\n\
+        -- operation: {\"arguments\":{\"where\":\"amount > 5\"},\"on\":\"orders\",\"operation\":\"filter-rows\"}\n\
+        CREATE OR REPLACE TABLE \"big\" AS\nSELECT *\nFROM orders\nWHERE amount > 5;\n";
+
+    #[test]
+    fn the_condition_is_the_text_between_where_and_the_semicolon() {
+        assert_eq!(condition_in("big", SAVED, SAVED), Some("amount > 5"));
+        let edited = SAVED.replace("WHERE amount > 5;", "WHERE amount > ;");
+        assert_eq!(condition_in("big", SAVED, &edited), Some("amount > "));
+    }
+
+    #[test]
+    fn sql_edited_outside_the_condition_has_no_condition_to_draw() {
+        let edited = SAVED.replace("SELECT *", "SELECT id");
+        assert_eq!(condition_in("big", SAVED, &edited), None);
+    }
+
+    #[test]
+    fn a_step_that_is_not_arcs_filter_has_no_condition() {
+        let own = "CREATE OR REPLACE TABLE big AS\nSELECT *\nFROM orders\nWHERE amount > 5;\n";
+        assert_eq!(condition_in("big", own, own), None);
+        let sort = SAVED
+            .replace("filter-rows", "sort-rows")
+            .replace("WHERE amount > 5;", "ORDER BY amount;");
+        assert!(parse_generated("big", &sort).is_ok(), "the sort reads");
+        assert_eq!(condition_in("big", &sort, &sort), None);
+    }
+}

@@ -84,6 +84,22 @@ Each value's key is in full ink with a "set" tag when the step sets it, in muted
 
 `tests/operator_step_edit.rs` covers both entry points, the save, Esc and Cancel, Run's save first, and both refusals.
 
+## A saved filter's condition
+
+Under a saved filter step's facts the Step section draws **Condition**, a field holding the condition the step keeps rows by, so an analyst changes a filter without opening its SQL. Read this before changing the field, what it edits, or where its preview is drawn. The code is `window/filter_condition.rs`, and the field is `condition_ui` in `protocol/inspector_pane.rs`.
+
+- **One buffer, two ways in.** The field edits the same unsaved text `StepPane`'s SQL editor does (`StepSqlBuffer`): the part of arc's model between `WHERE` and the closing `;`. So `⌘S`, a Run's save first, the unsaved mark, the close question and the refusal over a file changed on disk are the ones that text already has, and an edit made in one shows in the other. A second edit of its own would have needed each of those again, and could have disagreed with the SQL beside it.
+- **Save in place.** Save runs `arc sql rewrite`, which reads the edited statement as `filter-rows` again and writes arc's model for it. The condition is in the step's model file, so `arcform.yaml` is left byte for byte, and arc records a version.
+- **Where the preview is drawn.** While the grid in front previews this step, as it does before a run reaches the step, it previews the edited condition and the canvas stays where it is. Anywhere else, as over the table a run made, the first edit opens the step in `StepPane`, whose rows follow the edit. A run's table is what that run made, so the grid never draws an edit over it. A hand-written Protocol that has never run has no rows for the step to read, and `StepPane` names the step to run first.
+- **While it does not read as a condition**, the grid keeps the rows of the last one that did, and the field says the step would become a SQL step if saved as it is. That is what arc makes of a statement past what `filter-rows` covers, such as one with an `ORDER BY` typed after the condition. A statement DuckDB cannot parse is refused at Save in arc's words.
+- **Revert** puts the saved text back.
+- **When it is text and not a field.** On a restricted, untrusted or read-only Protocol the condition is drawn as text with the reason **Edit step** gives.
+- **When it is not drawn.** The step is not a filter arc wrote, it is kept and not yet saved (its form or the foot row corrects it), or its SQL has been edited outside the condition, which leaves no single condition to show.
+
+A sort's order and the values of other generated steps are not edited here: the pinned arc reads only a filter back from SQL, so rewriting any other would turn it into a SQL step.
+
+`tests/filter_condition_edit.rs` covers both previews, Save, Revert and an untrusted Protocol.
+
 ## A table's checks and measures
 
 A Protocol can ask questions of its own data with two step kinds of arc's: a check, one query returning the rows that are wrong, which passes when it returns none, and a measure, one query returning one row of named numbers. arc records both in the run record (its `b5/1` contract): a check step's entry carries what it found (its name, its `risk:` line, its severity, whether it passed, how many rows it returned, the first 20 of them as text and their column names, and DuckDB's message when its query did not run), and a measure step's entry, like every table-producing step's, carries its numbers, the table's own as `table:<t>.row_count` and `table:<t>.bytes`. arc's architecture document, "Checks and measures", is the contract. The window reads it in three places whenever a Protocol opens or a run lands, because the analyst is who should find out when a check an agent wrote starts warning.

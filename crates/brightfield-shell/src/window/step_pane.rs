@@ -1068,6 +1068,8 @@ pub(super) struct StepPaneState {
     worker: StepPreviewWorker,
     recognise_worker: RecogniseWorker,
     pub(super) snap_revision: u64,
+    /// The condition of the saved filter the Step section describes.
+    pub(super) condition: Option<super::filter_condition::ConditionRead>,
     pub(super) drawn_cte_chips: Vec<(String, egui::Rect)>,
     pub(super) drawn_final_chip: Option<egui::Rect>,
     pub(super) drawn_output_tabs: Vec<(AssetId, egui::Rect)>,
@@ -1096,6 +1098,7 @@ impl Default for StepPaneState {
             worker: StepPreviewWorker::default(),
             recognise_worker: RecogniseWorker::default(),
             snap_revision: 1,
+            condition: None,
             drawn_cte_chips: Vec::new(),
             drawn_final_chip: None,
             drawn_output_tabs: Vec::new(),
@@ -1322,6 +1325,7 @@ impl MeridianApp {
         self.step_pane.conflict_notice = None;
         self.step_pane.save_error = None;
         self.step_pane.recognised_badge = None;
+        self.step_pane.condition = None;
         self.step_pane.debounce = None;
         self.step_pane.drawn_cte_chips.clear();
         self.step_pane.drawn_final_chip = None;
@@ -1443,7 +1447,7 @@ impl MeridianApp {
     }
 
     /// Ensure `step` has a buffer loaded from disk or pending `TypedStep`.
-    fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
+    pub(super) fn ensure_step_buffer(&mut self, step: &str) -> Option<&mut StepSqlBuffer> {
         if !self.step_pane.buffers.contains_key(step) {
             let writable = self.step_sql_writable();
             let loaded = if let Some(typed) = self
@@ -1928,7 +1932,19 @@ impl MeridianApp {
             ),
         };
         if let Ok(inputs) = reloaded {
+            // Laying the Protocol out again selects its first source, so what
+            // was selected is put back, and a filter saved from the grid keeps
+            // its Step section
+            // (`an_unrun_filters_condition_previews_in_the_grid_and_saves_in_place`
+            // in `tests/filter_condition_edit.rs`).
+            let held = self.protocol.doc.model.selected().cloned();
             self.protocol.doc.open_for_reload(inputs, false);
+            if let Some(id) = held.filter(|id| {
+                let graph = self.protocol.doc.model.displayed_graph();
+                graph.nodes.contains_key(id)
+            }) {
+                self.protocol.doc.model.select_id(id);
+            }
             self.protocol.doc.model.mark_steps_edited(saved_steps);
             self.restore_step_pick_after_open();
             self.refresh_clean_step_buffers();

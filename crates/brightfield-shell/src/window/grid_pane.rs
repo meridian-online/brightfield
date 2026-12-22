@@ -1326,6 +1326,17 @@ impl MeridianApp {
         if matches!(step.effect, StepEffect::Operator { .. }) {
             return None;
         }
+        // An unsaved edit of this filter's condition is previewed in place of
+        // the condition its file holds.
+        let edited = self.edited_condition(&step.name).map(|condition| {
+            let mut generated = generated.clone();
+            for s in generated.steps.iter_mut().filter(|s| s.name == step.name) {
+                s.argument = condition.to_owned();
+            }
+            generated
+        });
+        let generated = edited.as_ref().unwrap_or(generated);
+        let step = generated.steps.iter().find(|s| s.name == step.name)?;
         let relation =
             crate::generated::step_produced_table(step).unwrap_or_else(|| step.name.clone());
         if !model.is_typed(&step.name) {

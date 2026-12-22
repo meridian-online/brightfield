@@ -274,6 +274,9 @@ impl MeridianApp {
         self.poll_node_preview(&ctx);
         // Live SQL editor preview replies for `StepPane`.
         self.poll_step_preview(&ctx);
+        // The condition the Step section's field shows, before the grid asks
+        // for the preview that follows it.
+        self.sync_filter_condition();
         // A close that waited for those runs, now they have landed.
         self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);
@@ -1504,6 +1507,7 @@ impl MeridianApp {
                 step_section_open || self.showing_op_step_in_step_pane(),
             );
             self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
+            self.protocol.doc.filter_condition = self.filter_condition();
             let mut inspector_toggled = None;
             // What the inspector's own collapsed stub names itself with, read
             // here for the reason `grid_title` below is: before the borrows
@@ -2907,6 +2911,10 @@ impl MeridianApp {
         // **Edit step** from the Step section or a step row's menu.
         if let Some(step) = self.protocol.doc.take_edit_step_ask() {
             self.start_edit_operator_step(&step, &ctx);
+        }
+        // An edit of the condition field in the Step section.
+        if let Some(edit) = self.protocol.doc.take_condition_edit() {
+            self.apply_condition_edit(&ctx, &edit);
         }
         self.status_rail_ui(ui, status_slot, graph_on_canvas, &mut requests);
         self.controls = self.name_controls(std::mem::take(&mut bar.controls));
