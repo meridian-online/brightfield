@@ -153,6 +153,8 @@ pub enum ValueShape {
     },
     /// A path or a URL to a file.
     Path,
+    /// Where the step writes: a path or an address of a file or a folder.
+    OutputPath,
     /// Text arc gives no kind.
     Text,
 }
@@ -306,6 +308,7 @@ fn shape_of(property: &serde_json::Value) -> ValueShape {
             Some("type") => ValueShape::Sql(SqlKind::Type),
             Some("column") => ValueShape::Column,
             Some("path") => ValueShape::Path,
+            Some("output_path") => ValueShape::OutputPath,
             _ => ValueShape::Text,
         },
     }
@@ -2209,6 +2212,19 @@ impl StepDescriptions {
     pub fn forget(&mut self) {
         self.entries.clear();
         self.pool = None;
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_read_and_a_path_written_are_two_shapes() {
+        let shape = |kind: &str| shape_of(&serde_json::json!({"type": "string", "x-kind": kind}));
+        assert_eq!(shape("path"), ValueShape::Path);
+        assert_eq!(shape("output_path"), ValueShape::OutputPath);
+        assert_eq!(shape("a_later_kind"), ValueShape::Text);
     }
 }
 

@@ -675,6 +675,8 @@ fn read(
             model: custom_sql.clone(),
             notes: Vec::new(),
             extensions: Vec::new(),
+            preview_sql: None,
+            outputs: Vec::new(),
         }
     } else {
         match draft_model(runner, &ask.name, &ask.request) {
@@ -733,6 +735,10 @@ fn read(
         source.extensions_for_chain(&upstream_chain, &model.extensions, Some(&draft_sql));
     let ctx = source.ensure_context();
 
+    let sink = model.sink_op();
+    if let Some(PreviewOp::NotPreviewed(why)) = sink {
+        return answer(empty(), 0, 0, Vec::new(), Some(why));
+    }
     // A draft that reads a file makes its table from that file, which the
     // warm connection, shut since it opened, cannot reach. It answers with
     // arc's model and no rows, and says when the rows are read.
@@ -967,7 +973,7 @@ fn read(
         Some(pred) => wrap_ctas_with_ephemeral_where(&draft_sql, pred).unwrap_or(draft_sql),
         None => draft_sql,
     };
-    let op = PreviewOp::Model(preview_sql);
+    let op = sink.unwrap_or(PreviewOp::Model(preview_sql));
     let read_result = hooks.read_inside_until(is_stopped, || {
         warm.read(
             &ask.name,

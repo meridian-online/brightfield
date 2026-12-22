@@ -375,31 +375,49 @@ impl MeridianApp {
         );
         when(self.places_shown(), Condition::PlacesShown);
         let own_table = self.holds_protocol_tables();
-        when(own_table, Condition::DraftOpens);
+        let focused_table = focus.as_ref().and_then(|f| f.table());
+        // A step that writes a file has rows to preview and no table: moving to
+        // one for a chart would run the Protocol, and write the file.
+        let exporting = focused_table.and_then(|node| protocol.exporting_step(node));
+        when(own_table && exporting.is_none(), Condition::DraftOpens);
         when(
-            own_table
-                || (!matches!(self.canvas_holds, CanvasHolds::Chart)
-                    && self
-                        .tiles
+            exporting.is_none()
+                && (own_table
+                    || (!matches!(self.canvas_holds, CanvasHolds::Chart)
+                        && self
+                            .tiles
+                            .as_ref()
+                            .and_then(crate::panel_tiles::PanelTiles::panels)
+                            .is_some())
+                    || focus
                         .as_ref()
-                        .and_then(crate::panel_tiles::PanelTiles::panels)
-                        .is_some())
-                || focus
-                    .as_ref()
-                    .is_some_and(|f| self.chart_held_over(f).is_some()),
+                        .is_some_and(|f| self.chart_held_over(f).is_some())),
             Condition::ChartOpens,
         );
         when(self.has_chart_to_rename(), Condition::ChartToRename);
         when(self.has_chart_to_place(), Condition::ChartToPlace);
         when(self.canvas_splits(), Condition::CanvasSplits);
-        let focused_table = focus.as_ref().and_then(|f| f.table());
-        let node_run = focused_table
-            .is_some_and(|node| self.held_protocol_dir().is_some() && protocol.node_has_run(node));
+        let node_run = exporting.is_none()
+            && focused_table.is_some_and(|node| {
+                self.held_protocol_dir().is_some() && protocol.node_has_run(node)
+            });
         let table_rows = focused_table.and_then(|node| protocol.node_row_count(node));
         let fits_sheet = table_rows.is_none_or(crate::export::fits_a_sheet);
         when(node_run, Condition::NodeRun);
         when(fits_sheet, Condition::RowsFitASheet);
         let mut instead = Vec::new();
+        if let Some(step) = exporting {
+            for (need, to) in [
+                (Condition::ChartOpens, "chart"),
+                (Condition::DraftOpens, "chart"),
+                (Condition::NodeRun, "save"),
+            ] {
+                instead.push((
+                    brightfield_keys::Need::Condition(need),
+                    crate::generated::no_table_to(step, to),
+                ));
+            }
+        }
         match self.report_export_readiness() {
             crate::window::ReportExportReadiness::Ready { .. } => {
                 when(true, Condition::ReportToExport);

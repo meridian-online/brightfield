@@ -148,6 +148,11 @@ impl MeridianApp {
         if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
             return false;
         }
+        // New chart is greyed over a step that writes a file, which makes no
+        // table; no other way in opens a draft over one.
+        if self.protocol.doc.model.exporting_step(table).is_some() {
+            return false;
+        }
         if self.protocol.doc.model.table() != Some(table)
             && !self.move_to_node(ctx, table, NodeActivity::Chart)
         {

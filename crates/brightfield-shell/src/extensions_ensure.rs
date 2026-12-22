@@ -183,7 +183,10 @@ pub fn collect_preview_extensions(
                 PreviewOp::Model(sql)
                 | PreviewOp::Statement(sql)
                 | PreviewOp::Ddl { model: sql, .. }
-                | PreviewOp::ReadColumnar { model: sql, .. } => {
+                | PreviewOp::ReadColumnar { model: sql, .. }
+                | PreviewOp::Sink {
+                    preview_sql: sql, ..
+                } => {
                     for ext in sql_loaded_extensions(sql) {
                         push(&ext);
                     }
