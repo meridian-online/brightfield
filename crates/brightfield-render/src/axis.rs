@@ -3801,7 +3801,7 @@ mod tests {
     /// fails too.
     #[test]
     fn a_number_y_axis_keeps_its_labels_apart_at_various_heights() {
-        let mut thinned = 0;
+        let mut thinned = [0; 2];
         for plot_height in [24.0_f64, 40.0, 55.0, 70.0, 90.0, 120.0, 200.0, 400.0] {
             let margins = Margins::default();
             let layout = ChartLayout::with_margins(
@@ -3818,15 +3818,18 @@ mod tests {
                     range_end,
                 },
                 Scale::Log {
-                    domain_min: 1.0,
+                    domain_min: 2.0,
                     domain_max: 60.0,
                     range_start,
                     range_end,
                 },
             ];
-            for scale in &scales {
+            for (scale, thinned) in scales.iter().zip(&mut thinned) {
                 let ticks = compute_ticks(scale, 5);
-                assert!(ticks.len() >= 2, "fixture check: {scale:?} has an axis");
+                assert!(
+                    ticks.len() > 2,
+                    "fixture check: {scale:?} has ticks to thin"
+                );
                 let mut scene = Scene::new();
                 render_y_axis(&mut scene, &layout, &ticks, None, ChartInk::LIGHT);
 
@@ -3854,13 +3857,16 @@ mod tests {
                     );
                 }
                 if spans.len() < ticks.len() {
-                    thinned += 1;
+                    *thinned += 1;
                 }
                 if plot_height >= 400.0 {
                     assert_eq!(spans.len(), ticks.len(), "a tall axis labels every tick");
                 }
             }
         }
-        assert!(thinned > 0, "fixture check: no height crowded the labels");
+        assert!(
+            thinned.iter().all(|&heights| heights > 0),
+            "fixture check: some height crowds each scale's labels, got {thinned:?}"
+        );
     }
 }
