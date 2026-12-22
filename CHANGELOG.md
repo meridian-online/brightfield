@@ -23,6 +23,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Fixed
 
 - A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
+- With a filter typed in the grid, changing a chart's scale, column or mark, or showing one of its versions, runs the chart's queries once instead of twice, unless a chart on the page has a fixed domain.
 
 ## [0.1.11] - 2026-12-22
 
