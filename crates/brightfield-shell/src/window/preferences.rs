@@ -6,7 +6,6 @@ use std::path::PathBuf;
 
 use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
-use super::front_door::count_protocols;
 use super::{
     classify_protocol_run_outcome, consume_token, DefaultAppQuestion, Leaving, MeridianApp,
     Overlay, OPEN_PREFERENCES,
@@ -531,9 +530,10 @@ impl MeridianApp {
 
     /// Make `dir` the Protocols folder, as the Preferences sheet's Choose… does once the folder
     /// picker answers ([`crate::protocols_dir::set_root`]). The door's tree reads the new folder
-    /// on its next frame. When the old folder holds Protocols, the sheet offers once to move them
-    /// across ([`Self::answer_move_offer`]). A folder refused, by the system or for being inside
-    /// the old one or holding it, is said in a banner, and the old setting stays.
+    /// on its next frame. When the old folder holds Protocols the new one does not list already, the
+    /// sheet offers once to move them across ([`crate::protocols_dir::count_to_move`],
+    /// [`Self::answer_move_offer`]). A folder refused, by the system or for being inside the old
+    /// one, is said in a banner, and the old setting stays.
     pub fn choose_protocols_folder(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
         let old = crate::protocols_dir::root();
         let set = match protocols_dir_override() {
@@ -571,13 +571,7 @@ impl MeridianApp {
         }
         self.forget_door_listing();
         let new = crate::protocols_dir::root();
-        let same = old == new
-            || matches!((old.canonicalize(), new.canonicalize()), (Ok(a), Ok(b)) if a == b);
-        let count = if same {
-            0
-        } else {
-            count_protocols(&crate::door_tree::read(&old))
-        };
+        let count = crate::protocols_dir::count_to_move(&old, &new);
         self.open_preferences();
         if let Some(Overlay::Preferences(sheet)) = self.overlay.as_mut() {
             sheet.offer = (count > 0).then_some(crate::preferences::MoveOffer {

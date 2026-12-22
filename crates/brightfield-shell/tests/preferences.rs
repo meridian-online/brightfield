@@ -658,16 +658,67 @@ fn a_refused_new_folder_says_how_and_keeps_the_old() {
 }
 
 #[test]
-fn a_folder_inside_the_old_one_or_around_it_is_refused() {
+fn a_folder_inside_the_old_one_is_refused() {
     let _serial = serial();
     let (old, _new) = roots("nested");
     let inner = old.join("inner");
     std::fs::create_dir_all(&inner).unwrap();
     let inside = protocols_dir::set_root(&inner).expect_err("a folder inside the old one");
     assert!(inside.contains("inside"), "{inside}");
-    let around = protocols_dir::set_root(old.parent().unwrap()).expect_err("a folder around it");
-    assert!(around.contains("inside"), "{around}");
     assert_eq!(protocols_dir::root(), old);
+}
+
+/// A subfolder set by mistake is put right from Preferences: the folder holding it is taken, and
+/// what the subfolder holds is listed there already, so nothing is offered to move.
+#[test]
+fn a_folder_around_the_old_one_is_taken_and_lists_its_protocols_where_they_are() {
+    let _serial = serial();
+    let (old, _new) = roots("around");
+    let parent = old.parent().unwrap().to_path_buf();
+    let mut win = Window::opened("stays_put");
+    let dir = win.dir().expect("a Protocol");
+    win.home();
+    win.choose(&parent);
+    assert_eq!(protocols_dir::root(), parent, "{}", win.said());
+    assert_eq!(win.banner(PREFERENCES_BANNER), None);
+    assert_eq!(win.app.move_offer(), None, "nothing needs to move");
+    assert!(dir.join("arcform.yaml").is_file(), "it stayed in {dir:?}");
+    assert!(
+        win.tree_rows().contains(&"stays_put".to_string()),
+        "the door lists it under the new folder: {:?}",
+        win.tree_rows()
+    );
+}
+
+/// The door's tree looks for nothing inside a Protocol, so when the subfolder set by mistake is
+/// itself a Protocol, one made in it would drop out of the list, and the move is offered.
+#[test]
+fn protocols_the_folder_around_would_not_list_are_offered_a_move_up() {
+    let _serial = serial();
+    let (old, _new) = roots("around_a_protocol");
+    let parent = old.parent().unwrap().to_path_buf();
+    let mut win = Window::opened("made_inside");
+    win.home();
+    std::fs::write(old.join("arcform.yaml"), "name: old\n").expect("the old folder is a Protocol");
+    win.choose(&parent);
+    assert_eq!(protocols_dir::root(), parent, "{}", win.said());
+    assert_eq!(
+        win.app.move_offer(),
+        Some((old.as_path(), parent.as_path())),
+        "{}",
+        win.said()
+    );
+    win.answer_offer(true);
+    let to = parent.join("made_inside");
+    assert_eq!(
+        win.report().moved,
+        vec![(old.join("made_inside"), to.clone())],
+        "{}",
+        win.said()
+    );
+    assert!(to.join("arcform.yaml").is_file());
+    assert!(old.join("arcform.yaml").is_file(), "the old folder stays");
+    assert!(in_recents(&win.app, &to), "its Recents row followed");
 }
 
 /// The Preferences file in this file's config folder.
