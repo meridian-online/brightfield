@@ -124,7 +124,7 @@ pub fn missing_split_column<'a>(
 /// The values a plot is split by, measured over the whole table by a plot
 /// drawn from a sample: a value every one of whose rows the sample left out
 /// still has a panel. Each batch is one column of the values in the type the
-/// rows hold them in, so both are named by [`row_keys`] and spelt alike.
+/// rows hold them in, so both are named by `row_keys` and spelt alike.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeasuredFacets {
     /// The `fx` columns' values.
