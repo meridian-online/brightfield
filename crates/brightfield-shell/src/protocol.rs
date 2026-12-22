@@ -1654,14 +1654,7 @@ impl ProtocolDoc {
     /// Protocol.
     pub fn open(&mut self, inputs: ProtocolInputs) {
         self.model = ProtocolModel::new(inputs, self.model.flow());
-        self.canvas.invalidate();
-        self.invalidate_rail_graph();
-        self.filter_bar_drawn = None;
-        self.spine_filter_drawn = None;
-        self.fold_toggle_consumed_click = false;
-        self.canvas_drawers.clear();
-        self.rail_graph_drawers.clear();
-        self.step_values = None;
+        self.forget_what_was_drawn();
     }
 
     /// Reload `inputs` after a run or save: when `inputs` belongs to the same
@@ -1727,6 +1720,13 @@ impl ProtocolDoc {
         if auto_expand_failures {
             self.model.apply_run_failure_auto_expand();
         }
+        self.forget_what_was_drawn();
+    }
+
+    /// Drop what was drawn of, or asked about, the graph just replaced
+    /// (`a_closed_protocols_condition_is_not_kept` in
+    /// `tests/filter_condition_edit.rs`).
+    fn forget_what_was_drawn(&mut self) {
         self.canvas.invalidate();
         self.invalidate_rail_graph();
         self.filter_bar_drawn = None;

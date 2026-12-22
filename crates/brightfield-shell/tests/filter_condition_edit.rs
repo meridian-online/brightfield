@@ -540,3 +540,28 @@ fn an_untrusted_protocols_condition_is_text_and_not_a_field() {
     assert!(win.texts.iter().any(|(_, t)| t == "amount > 15"));
     assert!(win.ctx.read_response(condition_field_id("big")).is_none());
 }
+
+/// The front door draws no Step section, so nothing there would replace the
+/// condition of the Protocol just closed.
+#[test]
+fn a_closed_protocols_condition_is_not_kept() {
+    let dir = scratch("closed");
+    orders_protocol(&dir);
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = Window::over(Boot::empty());
+    win.app.open_protocol_path(&win.ctx, &dir.to_string_lossy());
+    win.settle();
+    win.click_row("big", |role| role != SpineRole::Step);
+    win.show_condition("big");
+    // Home's key, cmd-shift-h.
+    win.run(vec![egui::Event::Key {
+        key: egui::Key::H,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    }]);
+    win.settle();
+    assert!(win.app.front_door_is_live());
+    assert_eq!(win.condition(), None, "the closed Protocol's is kept");
+}
