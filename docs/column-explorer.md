@@ -113,7 +113,7 @@ The explorer itself (`column_explorer.rs`) is painting over profiles and reads n
 
 ## A card on `log` or `symlog`
 
-Each numeric card has its own scale switch. The choice is per card, forgotten with the card, and never saved. It resolves by `grid_scale::resolve`, a rule of the card's own; the grid's header band has no scale switch:
+Each numeric card has its own scale switch. The choice is per card, forgotten with the card, and never saved. It resolves by `grid_scale::resolve`, a rule a generated dashboard's histogram tile starts from too (`docs/charts-and-dashboards.md`); the grid's header band has no scale switch:
 
 - **`auto`** draws `log`, noting `log x`, when the column's skew is past 3 and its minimum is above zero, and `linear` otherwise.
 - **`log`** draws `log` when the minimum is above zero, and otherwise `linear` with the note `linear: has zeros or negatives`.
