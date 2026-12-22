@@ -1805,14 +1805,53 @@ fn dropping_a_materialised_join_removes_its_unshared_step_from_manifest() {
 
     assert!(win.app.back_to_model(), "{}", win.said());
     win.settle();
+    // Advance past any toast so the bottom-right Drop button in the Model
+    // workbench is unobstructed, dock the join workbench, click Drop, then
+    // confirm `Also remove step <step_name>` (non-workbench `ModelAction::Drop`
+    // intentionally keeps the Protocol step on disk).
+    win.time += 15.0;
     let ctx = win.ctx.clone();
-    win.app.perform_model_action(&ctx, ModelAction::Drop(join));
+    win.app
+        .perform_model_action(&ctx, ModelAction::InspectJoin(join));
     win.settle();
+    let drop_rect = win
+        .app
+        .join_workbench_drawn()
+        .and_then(|d| {
+            d.action_buttons
+                .iter()
+                .find(|(label, _)| label == "Drop")
+                .map(|(_, r)| *r)
+        })
+        .expect("Drop button drew in Model workbench");
+    win.click(drop_rect.center());
+
+    let confirm_label = format!("Also remove step {step_name}");
+    let mut confirm_pos = None;
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1440.0, 900.0),
+        )),
+        time: Some(win.time + 1.0),
+        ..Default::default()
+    };
+    let _ = win.ctx.run_ui(raw, |ui| {
+        win.app.draw(ui);
+        confirm_pos = brightfield_shell::text_ink::frame_text(ui.ctx())
+            .into_iter()
+            .rev()
+            .find(|t| t.text.contains(&confirm_label))
+            .map(|t| t.visible.center());
+    });
+    let confirm_pos =
+        confirm_pos.unwrap_or_else(|| panic!("expected confirmation button {confirm_label:?}"));
+    win.click(confirm_pos);
 
     let manifest = arc::spec::Manifest::load(&win.dir()).expect("manifest loads after drop");
     assert!(
         !manifest.steps.iter().any(|s| s.name == step_name),
-        "dropping a materialised join must remove its unshared step {step_name} from arcform.yaml"
+        "dropping a materialised join and confirming step removal must remove its unshared step {step_name} from arcform.yaml"
     );
 }
 

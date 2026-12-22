@@ -101,15 +101,17 @@ pub struct PlotHandle {
     /// **The shapes this plot's `geo` layer drew**, when it has one — what a
     /// click on a shape and its tip read. See [`ShapeLayer`].
     pub shapes: Option<ShapeLayer>,
-    /// **This plot's navigated extent has no data beneath it** — its own
-    /// marks queried clean and drew zero rows apiece, and it stayed placed
-    /// (see the empty-under-navigation fallback in `compose_from_results`)
-    /// rather than being dropped. `false` for the overwhelming common case:
-    /// a plot with real marks drawn, whether navigated or not.
+    /// **This plot's navigated extent has no data beneath it** — its data
+    /// (non-backdrop) marks queried clean and drew zero rows apiece, and it
+    /// stayed placed (see the empty-under-navigation fallback in
+    /// `compose_from_results`) rather than being dropped. A point map's
+    /// countries backdrop (`geo` over the bundled countries source) may still
+    /// be drawn underneath. `false` for the overwhelming common case: a plot
+    /// whose data marks drew real rows, whether navigated or not.
     ///
     /// A fact about the composition rather than an instruction to any
     /// reader: the plot's axes still say where the navigated extent is, and
-    /// this says that nothing is there.
+    /// this says that no data rows sit inside it.
     pub navigated_empty: bool,
     /// **The column on this plot's fill channel**, from the first mark drawn
     /// that names one. Read off the drawn mark's channel map, on the same

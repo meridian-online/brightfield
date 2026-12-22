@@ -43,8 +43,8 @@ const LOGGED_AT: &str = "logged_at";
 const ROWS: i64 = 24;
 
 /// The mark the hero map's colour goes on: the layer that reads through the
-/// selection, after the ghost layer.
-const HIGHLIGHTED: usize = 1;
+/// selection, after the countries backdrop (0) and the ghost layer (1).
+const HIGHLIGHTED: usize = 2;
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

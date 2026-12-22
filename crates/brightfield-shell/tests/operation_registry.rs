@@ -588,12 +588,22 @@ fn every_place_names_an_operation_by_its_title() {
             win.settle_reads();
             win.settle();
         }
-        assert!(
-            win.texts.iter().any(|t| t == &title),
-            "Operation section heading for {} should draw {title:?}: {:?}",
-            ui.long_name,
-            win.texts
-        );
+        // `join-tables` opens the docked Join Profile workbench instead of an
+        // Inspector Operation section, leaving the right rail on `Columns`.
+        if ui.long_name == "join-tables" {
+            assert!(
+                win.texts.iter().any(|t| t.starts_with("Join Profile:")),
+                "join-tables should open the docked Join Profile workbench: {:?}",
+                win.texts
+            );
+        } else {
+            assert!(
+                win.texts.iter().any(|t| t == &title),
+                "Operation section heading for {} should draw {title:?}: {:?}",
+                ui.long_name,
+                win.texts
+            );
+        }
         win.key(egui::Key::Escape);
         win.settle();
         win.show_grid_of(&table);

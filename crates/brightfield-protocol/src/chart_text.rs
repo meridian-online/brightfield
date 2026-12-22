@@ -87,13 +87,16 @@
 //! revision the workspace pins.
 //!
 //! **One gesture is several edits, written one at a time.** The shelf's edit
-//! on the generated map is a set channel on each of its two layers and a
-//! removal of its projection, and Save places each into the text the one
+//! on the generated map is a set channel on each of its two dot layers, a
+//! removal of its projection, and (when the map carries a countries backdrop)
+//! removal of that leading `geo` mark; Save places each into the text the one
 //! before it left. An added line lands after the last line of its mapping, so
 //! an attribute taken out and put back returns to its place when it was the
-//! mapping's last; the generator writes the map's projection last for that
-//! reason, and `putting_longitude_back_on_x_gives_the_text_the_generator_wrote`
-//! holds the round trip.
+//! mapping's last; on a backdrop-free map that round trip is byte-identical,
+//! and when a countries backdrop is re-inserted at mark 0 the hero's `plot:`
+//! list is rewritten while the restored text parses to the exact generated
+//! spec and leaves the surrounding sections verbatim
+//! (`putting_longitude_back_on_x_gives_the_text_the_generator_wrote`).
 //!
 //! **What is promised.** The text returned parses to exactly the spec
 //! [`apply_for_fresh_load`] makes of the parsed input. That is checked before

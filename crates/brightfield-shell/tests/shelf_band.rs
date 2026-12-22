@@ -415,10 +415,11 @@ fn colour_is_read_from_the_layer_the_shelf_writes_it_on() {
 #[test]
 fn a_colour_written_as_a_literal_is_no_column_and_reads_as_empty() {
     let mut opened = open();
-    // `fill: steelblue` on the highlighted layer is the mark's constant ink.
+    // `fill: steelblue` on the highlighted layer is the mark's constant ink
+    // (mark 0 is the countries backdrop, mark 1 is the ghost layer, mark 2 is highlighted).
     let literal = ChartEdit::SetChannel {
         plot: opened.hero.clone(),
-        mark_ordinal: 1,
+        mark_ordinal: 2,
         channel: "fill".to_string(),
         column: "steelblue".to_string(),
     };
@@ -431,7 +432,7 @@ fn a_colour_written_as_a_literal_is_no_column_and_reads_as_empty() {
     // A string that is not a colour is a column.
     let column = ChartEdit::SetChannel {
         plot: opened.hero.clone(),
-        mark_ordinal: 1,
+        mark_ordinal: 2,
         channel: "fill".to_string(),
         column: "weather".to_string(),
     };

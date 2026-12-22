@@ -218,13 +218,21 @@ fn window(fixture: &str, ops: &[&'static OperationUi]) -> OpWindow {
     win.show_grid_of(&table);
     win.focus_grid();
     // Each description is asked for and waited on, so a gesture below starts
-    // its operation on the first try.
+    // its operation on the first try. Pass a real column from the fixture
+    // (one with missing values for `WITH_NULLS`) so column-conditioned
+    // operations such as `fill-nulls` pass availability checks and trigger
+    // description fetches.
+    let warmup_column = if fixture == WITH_NULLS {
+        Some("house_age")
+    } else {
+        Some("median_income")
+    };
     let ctx = win.ctx.clone();
     for op in ops {
         for _ in 0..600 {
             let started = win
                 .app
-                .start_operation_spec(&ctx, op, Start::Cell, Some("x"));
+                .start_operation_spec(&ctx, op, Start::Cell, warmup_column);
             let pending = win
                 .app
                 .operation_said()
