@@ -19,8 +19,14 @@
 	<string>online.meridian.brightfield.direct</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<!-- The full edition's name in Finder, Spotlight, Launchpad, the Dock and
+	     Open With, matching the bundle's own file name, Brightfield Studio.app.
+	     scripts/package-store.sh sets both to Brightfield on the Store
+	     edition's copy, so the two read apart when both are installed. -->
 	<key>CFBundleName</key>
-	<string>Brightfield</string>
+	<string>Brightfield Studio</string>
+	<key>CFBundleDisplayName</key>
+	<string>Brightfield Studio</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<!-- scripts/package.sh overwrites the three placeholders below with

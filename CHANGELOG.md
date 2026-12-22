@@ -15,6 +15,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Changed
 
 - In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
+- The downloaded and Homebrew app is now `Brightfield Studio.app`, so it reads apart from the Mac App Store's `Brightfield.app` in Spotlight, Launchpad, the Dock and Open With when both are installed. The `brightfield` command, `brew install meridian-online/tap/brightfield` and your settings are unchanged. Homebrew replaces the old app when it upgrades. If you installed from the disk image, delete the old `Brightfield.app` after you drag the new one in, unless it came from the App Store. A Dock icon kept from the old app needs adding again.
 
 ## [0.1.11] - 2026-12-22
 

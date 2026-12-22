@@ -8,7 +8,7 @@ The goal is a tool that can interactively visualise and explore datasets from th
 
 ## Quick Start
 
-Install the released app on macOS with Homebrew. This puts the notarised `Brightfield.app` in `/Applications`, which Gatekeeper accepts as notarised, and a `brightfield` command on your path:
+Install the released app on macOS with Homebrew. This puts the notarised `Brightfield Studio.app` in `/Applications`, which Gatekeeper accepts as notarised, and a `brightfield` command on your path:
 
 ```sh
 brew install meridian-online/tap/brightfield

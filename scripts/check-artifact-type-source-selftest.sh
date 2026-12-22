@@ -477,7 +477,7 @@ else
 	make_image() {
 		local name="$1" nobundle="${2:-}"
 		local stage="$TMP/image-$name"
-		local app="$stage/Brightfield.app"
+		local app="$stage/Brightfield Studio.app"
 		rm -rf "$stage"
 		mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 		make_exe "$app/Contents/MacOS/brightfield" 0
@@ -485,7 +485,7 @@ else
 		local kb
 		kb=$(du -sk "$stage" | awk '{print $1}')
 		rm -f "$TMP/$name.dmg"
-		hdiutil create -volname Brightfield -srcfolder "$stage" \
+		hdiutil create -volname "Brightfield Studio" -srcfolder "$stage" \
 			-size "$((kb + 65536))k" -format ULFO -ov "$TMP/$name.dmg" >/dev/null
 		printf '%s\n' "$TMP/$name.dmg"
 	}
@@ -503,7 +503,7 @@ else
 
 	img_none="$(make_image none --no-bundle)"
 	expect_fail "an image whose app carries no type source" \
-		"carries no type source at Brightfield.app/Contents/Resources/finetype" \
+		"carries no type source at Brightfield Studio.app/Contents/Resources/finetype" \
 		"$img_none" "$TARGET"
 fi
 

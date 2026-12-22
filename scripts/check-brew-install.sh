@@ -248,7 +248,7 @@ if [[ -n "$APPDIR" ]]; then
 else
 	APPDIR="/Applications"
 fi
-APP="$APPDIR/Brightfield.app"
+APP="$APPDIR/Brightfield Studio.app"
 
 echo
 echo "--- brew ${install_args[*]} $TAP/$CASK_NAME"

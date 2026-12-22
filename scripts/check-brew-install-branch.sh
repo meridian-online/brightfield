@@ -136,7 +136,7 @@ else
 	APPDIR="/Applications"
 	APPDIR_ARGS=()
 fi
-APP="$APPDIR/Brightfield.app"
+APP="$APPDIR/Brightfield Studio.app"
 LIB_REL="Contents/Resources/finetype/finetype.dylib"
 
 export HOMEBREW_NO_AUTO_UPDATE=1
@@ -202,14 +202,14 @@ attach "$GOOD_BASE/${NAME}.dmg" "$WORK/mnt-packaged" -readonly || {
 }
 ditto "$WORK/mnt-packaged" "$STAGE" || exit 2
 detach "$WORK/mnt-packaged" || exit 2
-cp "$STAGE/Brightfield.app/$LIB_REL" "$PACKAGED_LIB" || {
+cp "$STAGE/Brightfield Studio.app/$LIB_REL" "$PACKAGED_LIB" || {
 	echo "check-brew-install-branch: the image's app carries no $LIB_REL" >&2
 	exit 2
 }
 
 # One byte of the library's machine code inverted: the offset of
 # __TEXT,__text plus a page, well inside the code.
-LIB="$STAGE/Brightfield.app/$LIB_REL"
+LIB="$STAGE/Brightfield Studio.app/$LIB_REL"
 text_off="$(otool -l "$LIB" | awk '
 	$1 == "sectname" && $2 == "__text" { inside = 1; next }
 	inside && $1 == "offset" { print $2; exit }')"
@@ -234,8 +234,8 @@ fi
 # attribute, which cannot be removed; an unattended check must not raise a
 # dialog.
 codesign --force --sign - "$LIB" 2>/dev/null &&
-	codesign --force --sign - "$STAGE/Brightfield.app" 2>/dev/null &&
-	codesign --verify --deep --strict "$STAGE/Brightfield.app" || {
+	codesign --force --sign - "$STAGE/Brightfield Studio.app" 2>/dev/null &&
+	codesign --verify --deep --strict "$STAGE/Brightfield Studio.app" || {
 	echo "check-brew-install-branch: could not re-sign the tampered app ad hoc" >&2
 	exit 2
 }
@@ -246,7 +246,7 @@ fi
 # An explicit size, as scripts/package.sh gives it: with -srcfolder alone,
 # hdiutil fails intermittently on this payload.
 stage_kb="$(du -sk "$STAGE" | awk '{print $1}')"
-hdiutil create -quiet -volname Brightfield -srcfolder "$STAGE" -size "$((stage_kb + 65536))k" \
+hdiutil create -quiet -volname "Brightfield Studio" -srcfolder "$STAGE" -size "$((stage_kb + 65536))k" \
 	-format UDZO -ov "$BAD_BASE/${NAME}.dmg" >/dev/null || {
 	echo "check-brew-install-branch: could not build the tampered image" >&2
 	exit 2
@@ -281,7 +281,7 @@ publish() {
 	"$HERE/write-brightfield-cask.sh" "$TAG" "file://$base" "$sha" "$sha" >"$cask" || return 2
 	"$HERE/check-cask-layout.sh" "$cask" >/dev/null || return 2
 	if [[ "$shape" == symlinked ]]; then
-		sed 's|^  binary "brightfield.wrapper.sh", target: "brightfield"$|  binary "#{appdir}/Brightfield.app/Contents/MacOS/brightfield", target: "brightfield"|' \
+		sed 's|^  binary "brightfield.wrapper.sh", target: "brightfield"$|  binary "#{appdir}/Brightfield Studio.app/Contents/MacOS/brightfield", target: "brightfield"|' \
 			"$cask" >"$cask.new" && mv "$cask.new" "$cask"
 		if grep -q 'binary "brightfield.wrapper.sh"' "$cask"; then
 			echo "check-brew-install-branch: could not swap the shim out of the cask" >&2

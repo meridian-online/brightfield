@@ -130,17 +130,17 @@ install)
 		[[ "${!i}" == "--appdir" ]] && { j=$((i + 1)); appdir="${!j}"; }
 	done
 	v="$(sed -n 's/^  version "\(.*\)"$/\1/p' "$FAKE_TAPDIR/Casks/brightfield.rb" | head -1)"
-	mkdir -p "$FAKE_PREFIX/bin" "$FAKE_PREFIX/Caskroom/brightfield/$v" "$appdir/Brightfield.app/Contents/MacOS"
+	mkdir -p "$FAKE_PREFIX/bin" "$FAKE_PREFIX/Caskroom/brightfield/$v" "$appdir/Brightfield Studio.app/Contents/MacOS"
 	printf '%s\n' "${FAKE_INSTALLED_VERSION:-$v}" >"$FAKE_PREFIX/installed-version"
-	cp "$FAKE_BIN_TEMPLATE" "$appdir/Brightfield.app/Contents/MacOS/brightfield"
+	cp "$FAKE_BIN_TEMPLATE" "$appdir/Brightfield Studio.app/Contents/MacOS/brightfield"
 	cp "$FAKE_BIN_TEMPLATE" "$FAKE_PREFIX/Caskroom/brightfield/$v/brightfield.wrapper.sh"
-	chmod +x "$appdir/Brightfield.app/Contents/MacOS/brightfield" "$FAKE_PREFIX/Caskroom/brightfield/$v/brightfield.wrapper.sh"
+	chmod +x "$appdir/Brightfield Studio.app/Contents/MacOS/brightfield" "$FAKE_PREFIX/Caskroom/brightfield/$v/brightfield.wrapper.sh"
 	if [[ -n "${FAKE_LINK_STALE:-}" ]]; then
 		mkdir -p "$FAKE_PREFIX/Caskroom/brightfield/0.0.1"
 		cp "$FAKE_BIN_TEMPLATE" "$FAKE_PREFIX/Caskroom/brightfield/0.0.1/brightfield.wrapper.sh"
 		ln -s "$FAKE_PREFIX/Caskroom/brightfield/0.0.1/brightfield.wrapper.sh" "$FAKE_PREFIX/bin/brightfield"
 	elif [[ -n "${FAKE_LINK_TO_APP:-}" ]]; then
-		ln -s "$appdir/Brightfield.app/Contents/MacOS/brightfield" "$FAKE_PREFIX/bin/brightfield"
+		ln -s "$appdir/Brightfield Studio.app/Contents/MacOS/brightfield" "$FAKE_PREFIX/bin/brightfield"
 	else
 		ln -s "$FAKE_PREFIX/Caskroom/brightfield/$v/brightfield.wrapper.sh" "$FAKE_PREFIX/bin/brightfield"
 	fi
@@ -259,19 +259,19 @@ has "the log carries that check's exit code" "brightfield --check-type-source ex
 has "the log carries the engine check's exit code" "brightfield --check-engine exit=0"
 has "the log carries the link's target" "brightfield.wrapper.sh"
 has "the log names the version that was installed" "installed: brightfield 0.1.6"
-has "spctl read the app in the default application directory" "spctl -a -vv -t exec /Applications/Brightfield.app"
+has "spctl read the app in the default application directory" "spctl -a -vv -t exec /Applications/Brightfield Studio.app"
 lacks "no brew test is run: casks have none" "brew test"
 
 run 0 "--appdir reaches the install and the Gatekeeper check" -- --tag v0.1.6 --appdir "$TMP/apps"
 has "brew installs into that directory" "--appdir $TMP/apps"
-has "spctl reads the app there" "spctl -a -vv -t exec $TMP/apps/Brightfield.app"
+has "spctl reads the app there" "spctl -a -vv -t exec $TMP/apps/Brightfield Studio.app"
 
 # From inside $TMP, so the stand-in install lands there and not in the checkout.
 cd "$TMP" || exit 1
 run 0 "a relative --appdir is made absolute" -- --tag v0.1.6 --appdir rel-apps
 cd "$ROOT" || exit 1
 has "brew installs into the absolute path" "--appdir $TMP/rel-apps"
-has "spctl reads the app there" "spctl -a -vv -t exec $TMP/rel-apps/Brightfield.app"
+has "spctl reads the app there" "spctl -a -vv -t exec $TMP/rel-apps/Brightfield Studio.app"
 
 # ---------------------------------------------------------------------------
 # 2. The fault, and each check red on its own.
