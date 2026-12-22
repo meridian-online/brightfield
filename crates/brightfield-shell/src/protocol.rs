@@ -43,6 +43,7 @@
 //! [`ProtocolDoc`] adds the canvas host the panes share, and
 //! [`crate::window::MeridianApp`] wires the document to the dock.
 
+mod bare_chart;
 mod canvas_pane;
 mod console_panes;
 mod inspector_pane;
@@ -74,6 +75,7 @@ use crate::design::Mode;
 use crate::one_step::{ColumnFacts, OneStepProtocol};
 use crate::shelf::{ColumnList, ListReport};
 
+pub use bare_chart::BareChart;
 pub(crate) use canvas_pane::graph_grammar_line;
 pub use inspector_pane::{
     ASKING_STEP_VALUES, CHECKS_LABEL, EDIT_STEP, MEASURES_LABEL, REASON_LABEL,
@@ -852,6 +854,10 @@ pub struct ProtocolDoc {
     /// window has already answered, which is the defect
     /// [`crate::window::graph_takes_the_canvas`] exists to prevent one level up.
     pub canvas_holds: crate::window::CanvasHolds,
+    /// The chart the window holds with no Protocol behind it, or `None` over a
+    /// Protocol, the model or the front door. Set by the window each frame,
+    /// and read by the empty states of the navigator, Run log and Problems.
+    pub bare_chart: Option<BareChart>,
     /// The rows the Protocol pane drew in the last frame this document was
     /// drawn in, in draw order — captions, spine rows and, while a shelf
     /// cell's list is open, its column rows alike.
@@ -1476,6 +1482,7 @@ impl ProtocolDoc {
             places: Vec::new(),
             places_drawn: Vec::new(),
             place_ask: None,
+            bare_chart: None,
             spine_override: None,
             spine_ask: None,
             edit_step_refusal: None,
@@ -1519,6 +1526,7 @@ impl ProtocolDoc {
             places: Vec::new(),
             places_drawn: Vec::new(),
             place_ask: None,
+            bare_chart: None,
             spine_override: None,
             spine_ask: None,
             edit_step_refusal: None,
