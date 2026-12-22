@@ -66,10 +66,11 @@ pub enum ListReport {
     /// `u`, or `⌘Z` from the query: take back the last kept column, which is
     /// the window's to do, as the kept columns are the window's.
     Undo,
-    /// `Tab` turned the list to this tab. A column the cursor was previewing
-    /// belongs to the columns, so the window backs it out when the list turns
-    /// to the settings; turning back, the list reports the column its cursor
-    /// lands on as it does when the query moves it.
+    /// `Tab`, or a click on the tab's word, turned the list to this tab. A
+    /// column the cursor was previewing belongs to the columns, so the window
+    /// backs it out when the list turns to the settings; turning back, the list
+    /// reports the column its cursor lands on as it does when the query moves
+    /// it.
     Turned(ListTab),
     /// A settings row was stepped, by `h` `l` or a click on its value, set to a
     /// value typed into its field and kept by `Enter`, or put back to auto by
@@ -736,33 +737,39 @@ impl ColumnList {
     /// (`tab_turns_the_x_list_to_its_settings_and_tab_again_turns_it_back`).
     ///
     /// A channel the list was handed no settings rows for stays on its columns.
-    /// The query is kept across each turn and narrows the rows of the tab it turns to. Turning away from the columns
-    /// reports [`ListReport::Turned`], so the window backs out a preview that
-    /// belongs to the columns; turning back, the cursor goes where the columns'
-    /// own rule puts it (the column the channel holds, or the best match for a
-    /// query still typed), and a column that is not the held one is reported as
-    /// a move, so the chart previews it again.
     fn turn(&mut self, out: &mut Vec<ListReport>) {
+        let next = match self.tab {
+            ListTab::Columns => ListTab::Settings,
+            ListTab::Settings => ListTab::Set,
+            ListTab::Set => ListTab::Columns,
+        };
+        self.turn_to(next, out);
+    }
+
+    /// Turn the list to `tab`, as `Tab` does to the next one and a click on a
+    /// word of the strip does to the tab it names. The tab the list is already
+    /// on is left as it is, and so is a list with no settings rows.
+    ///
+    /// The query is kept across each turn and narrows the rows of the tab it
+    /// turns to. Turning away from the columns reports [`ListReport::Turned`],
+    /// so the window backs out a preview that belongs to the columns; turning
+    /// back, the cursor goes where the columns' own rule puts it (the column the
+    /// channel holds, or the best match for a query still typed), and a column
+    /// that is not the held one is reported as a move, so the chart previews it
+    /// again.
+    pub(super) fn turn_to(&mut self, tab: ListTab, out: &mut Vec<ListReport>) {
+        if tab == self.tab || !self.has_settings() {
+            return;
+        }
         self.set_pinned = None;
-        match self.tab {
-            ListTab::Columns if self.has_settings() => {
-                self.tab = ListTab::Settings;
-                self.row = self.setting_order().first().copied();
-                self.scroll = true;
-                out.push(ListReport::Turned(ListTab::Settings));
-            }
-            ListTab::Columns => {}
-            ListTab::Settings => {
-                self.tab = ListTab::Set;
-                self.set_row = self.set_order().first().copied();
-                self.scroll = true;
-                out.push(ListReport::Turned(ListTab::Set));
-            }
-            ListTab::Set => {
-                self.tab = ListTab::Columns;
+        self.tab = tab;
+        self.scroll = true;
+        out.push(ListReport::Turned(tab));
+        match tab {
+            ListTab::Settings => self.row = self.setting_order().first().copied(),
+            ListTab::Set => self.set_row = self.set_order().first().copied(),
+            ListTab::Columns => {
                 self.cursor = self.held();
-                self.scroll = true;
-                out.push(ListReport::Turned(ListTab::Columns));
                 self.requery(out);
             }
         }

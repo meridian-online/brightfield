@@ -28,7 +28,6 @@
 //! `brightfield-render` (asset_scene) -> `brightfield-shell` (the Protocol
 //! panel and the headless shot).
 
-pub mod chain;
 pub mod chart_file;
 pub mod chart_history;
 pub mod chart_text;
@@ -39,6 +38,7 @@ pub mod contract_graph;
 pub mod cte;
 pub mod display;
 pub mod error;
+pub mod filter;
 pub mod graph;
 pub mod layout;
 pub mod manifest;
@@ -50,19 +50,22 @@ pub mod report_file;
 pub mod sheet;
 pub mod silver;
 pub mod sql_assets;
+pub mod stage;
 pub mod stream;
 
 use std::fs;
 use std::path::Path;
 
-pub use chain::{chain_tails, contract_chains};
 pub use chart_history::{
     move_file_versions, pending_steps_in, record_unsaved, without_pending_steps, ChartChange,
     ChartVersion, ChartVersions, HistoryStore, NotListed, NotRecorded, PendingStep, VersionChange,
     VersionList, Who, PENDING_STEPS_HEADING,
 };
 pub use chart_text::{write_chart_edit, ChartTextRefusal};
-pub use collapse::{collapse_families, collapse_families_except, families, FamilyTile};
+pub use collapse::{
+    collapse_families, collapse_families_except, families, fold_graph, topological_stage_bands,
+    FamilyTile, FoldState, FoldedGraph, GroupBand, StageBand, AUTO_FOLD_STEP_THRESHOLD,
+};
 pub use contract::{
     parse_contract, Contract, SkipReason, SUPPORTED_CONTRACT_FAMILIES, SUPPORTED_CONTRACT_VERSION,
 };
@@ -72,6 +75,10 @@ pub use contract_graph::{
 };
 pub use cte::{contract_sql, cte_id, explode_ctes, manifest_sql};
 pub use error::Error;
+pub use filter::{
+    evaluate_filter, step_matches_filter, FilterMatches, FilterSignals, FilterState,
+    LineageDirection,
+};
 pub use graph::{
     build_graph_from_reading, degrades, AssetGraph, AssetKind, AssetNode, Degradation, Degrade,
     Edge, Seam, SeamKind,
@@ -86,6 +93,10 @@ pub use panel::{
     OutlineRow, StepFacts,
 };
 pub use sheet::{StepRow, StepsSheet, UP_TO_DATE};
+pub use stage::{
+    classify_graph, rollup_kinds, ClassificationInput, GraphClassification, KindBadge,
+    PlumbingDrawer, PlumbingKind, ResolvedStage,
+};
 pub use stream::{fold_stream, StreamReader, StreamState};
 
 /// Build a [`ContractView`] from raw Protocol+Run contract bytes — the default

@@ -64,6 +64,13 @@
 //! **A second file is a further root** ([`PreviewOp::ReadFile`]): a step that
 //! reads a local file is loaded with the data file, before the connection is
 //! shut, and held to the same size limit.
+//!
+//! **A step that writes a file is previewed by its rows** ([`PreviewOp::Sink`]):
+//! the read-only query whose rows the step will write is run on the shut
+//! connection, in place of the statement that writes them
+//! (`sink_preview_returns_exact_rows_and_count_without_writing_to_disk` in
+//! `tests/preview_sink.rs`). The step makes no table, so a step after it in the
+//! chain reads what the sink read.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -120,6 +127,17 @@ impl FileReader {
             Self::Json => "read_json_auto",
         }
     }
+}
+
+/// What a [`PreviewOp::Sink`] writes when its step runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SinkOutputKind {
+    /// One local file.
+    File,
+    /// A local folder of files, such as a partitioned export.
+    Directory,
+    /// A remote address.
+    Url,
 }
 
 /// One step of a previewed chain: what it does to the rows of the step before
@@ -186,6 +204,23 @@ pub enum PreviewOp {
         /// Table or view to query when this DDL is the final step previewed.
         inspect: Option<String>,
         /// Plain sentence shown when `inspect` is `None`.
+        summary: String,
+    },
+    /// A step that writes a file, a folder or a remote address. The preview
+    /// reads the rows the step would write and writes nothing.
+    /// [`crate::read_only_statement`] is asked first, and text it refuses does
+    /// not run
+    /// (`sink_preview_refuses_mutating_or_copy_preview_sql_before_duckdb` in
+    /// `tests/preview_sink.rs`).
+    Sink {
+        /// The query returning the rows the step writes, in their order.
+        preview_sql: String,
+        /// The path or address the step writes to, for display. The preview
+        /// never opens it.
+        destination: String,
+        /// Whether the destination is a file, a folder or a remote address.
+        output_kind: SinkOutputKind,
+        /// One sentence saying what a run writes and where.
         summary: String,
     },
     /// A step the preview does not make, with the sentence saying why. A read
@@ -509,7 +544,7 @@ pub fn preview_first_page_stoppable(
 /// The first `limit` rows of the table `last`, which `op` made (`None` for the
 /// root table): in a sort's own order with each column by position after it,
 /// in the order a statement or a model made them, and otherwise in
-/// `ORDER BY ALL`.
+/// `ORDER BY ALL`. A sink's rows are read in its query's own order.
 fn first_page(
     conn: &Connection,
     last: &str,
@@ -525,7 +560,20 @@ fn first_page(
     {
         return Err(PreviewRefusal::Engine(summary.clone()));
     }
-    let rows_sql = format!("SELECT * FROM {}", quote(last));
+    reading(conn, last, op, Scans::One, refused, |table| {
+        page_of_table(conn, table, op, limit, refused)
+    })
+}
+
+/// The first `limit` rows of `table`, in the order [`first_page`] gives `op`.
+fn page_of_table(
+    conn: &Connection,
+    table: &str,
+    op: Option<&PreviewOp>,
+    limit: u64,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Vec<RecordBatch>, PreviewRefusal> {
+    let rows_sql = format!("SELECT * FROM {}", quote(table));
     let sql = match op {
         Some(PreviewOp::OrderBy(order)) => {
             let width: i64 = conn
@@ -544,7 +592,8 @@ fn first_page(
             | PreviewOp::ReadDelimited { .. }
             | PreviewOp::ListFiles { .. }
             | PreviewOp::ReadColumnar { .. }
-            | PreviewOp::Ddl { .. },
+            | PreviewOp::Ddl { .. }
+            | PreviewOp::Sink { .. },
         ) => {
             format!("{rows_sql} LIMIT {limit}")
         }
@@ -558,6 +607,55 @@ fn first_page(
         batches.push(RecordBatch::new_empty(schema));
     }
     Ok(batches)
+}
+
+/// The names a sink's query is read under, for as long as one read takes: a
+/// view's for one scan, a table's for several.
+const SINK_VIEW: &str = "__bf_sink";
+const SINK_ROWS: &str = "__bf_sink_rows";
+
+/// How many times a read goes over a sink's rows.
+#[derive(Clone, Copy)]
+enum Scans {
+    /// Once, so the query runs only as far as the read needs.
+    One,
+    /// More than once, so the query is run once and its rows kept for the
+    /// read: a query that samples would give each scan other rows.
+    Many,
+}
+
+/// Hands `read` the name to read the last step's rows from: `last`, the table
+/// the chain made last, or for a [`PreviewOp::Sink`], which makes no table, a
+/// temporary view or table of its query, as `scans` says, dropped after the
+/// read.
+///
+/// The query is a body of its own and not a subquery because
+/// [`crate::read_only_statement`] accepts text ending in a `;` or a `--`
+/// comment, which a closing bracket could not follow.
+fn reading<T>(
+    conn: &Connection,
+    last: &str,
+    op: Option<&PreviewOp>,
+    scans: Scans,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+    read: impl FnOnce(&str) -> Result<T, PreviewRefusal>,
+) -> Result<T, PreviewRefusal> {
+    let Some(PreviewOp::Sink { preview_sql, .. }) = op else {
+        return read(last);
+    };
+    crate::read_only_statement(preview_sql).map_err(PreviewRefusal::Engine)?;
+    let (kind, rows) = match scans {
+        Scans::One => ("VIEW", SINK_VIEW),
+        Scans::Many => ("TABLE", SINK_ROWS),
+    };
+    conn.execute_batch(&format!(
+        "CREATE OR REPLACE TEMP {kind} {rows} AS\n{preview_sql}"
+    ))
+    .map_err(refused)?;
+    let out = read(rows);
+    // A drop the watch interrupted leaves one the next such read replaces.
+    let _ = conn.execute_batch(&format!("DROP {kind} IF EXISTS temp.{rows};"));
+    out
 }
 
 /// The rows in the table `table`, counted.
@@ -630,7 +728,10 @@ pub fn preview_row_count_stoppable(
             {
                 return Err(PreviewRefusal::Engine(summary.clone()));
             }
-            count_rows(conn, last, refused)
+            let op = chain.last().map(|(_, op)| op);
+            reading(conn, last, op, Scans::One, refused, |table| {
+                count_rows(conn, table, refused)
+            })
         },
     )
 }
@@ -669,7 +770,7 @@ pub fn preview_profile_stoppable(
             extensions,
         },
         bounds,
-        |conn, last, _, refused_in| {
+        |conn, last, refused, refused_in| {
             let target = match chain.last() {
                 Some((
                     name,
@@ -680,6 +781,11 @@ pub fn preview_profile_stoppable(
                     },
                 )) if name.eq_ignore_ascii_case(table) => {
                     return Err(PreviewRefusal::Engine(summary.clone()));
+                }
+                Some((name, op @ PreviewOp::Sink { .. })) if name.eq_ignore_ascii_case(table) => {
+                    return reading(conn, last, Some(op), Scans::Many, refused, |rows| {
+                        profile_of_table(conn, rows, refused_in)
+                    });
                 }
                 Some((name, _)) if name.eq_ignore_ascii_case(table) => last,
                 _ => table,
@@ -749,7 +855,7 @@ fn with_chain<T>(
                 inspect: Some(target),
                 ..
             } => previous = target.clone(),
-            PreviewOp::Ddl { inspect: None, .. } => {}
+            PreviewOp::Ddl { inspect: None, .. } | PreviewOp::Sink { .. } => {}
             _ => previous = name.clone(),
         }
     }
@@ -1375,7 +1481,8 @@ pub(crate) fn load_preview_extensions(
 
 /// Makes the step `name` as a table: `op` over `previous`, the table made just
 /// before it. A [`PreviewOp::ReadFile`] was loaded by [`load_and_shut`] and is
-/// left as it is.
+/// left as it is. A [`PreviewOp::Sink`] makes no table: its query is checked here
+/// and run when its own rows are read.
 pub(crate) fn make_step(
     conn: &Connection,
     previous: &str,
@@ -1429,6 +1536,9 @@ pub(crate) fn make_step(
         | PreviewOp::ReadDelimited { .. }
         | PreviewOp::ListFiles { .. }
         | PreviewOp::ReadColumnar { .. } => return Ok(()),
+        PreviewOp::Sink { preview_sql, .. } => {
+            return crate::read_only_statement(preview_sql).map_err(PreviewRefusal::Engine)
+        }
         PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
     };
     conn.execute_batch(&create).map_err(refused)?;
@@ -1482,8 +1592,8 @@ pub struct WarmPreview {
     /// The table the last read made, dropped before the next.
     pub(crate) drafted: Option<String>,
     /// The last table the open made, which a chain read's first step reads,
-    /// with the step that made it (`None` for the root table).
-    pub(crate) top: (String, Option<PreviewOp>),
+    /// with the last step the open was given, if it was given one.
+    pub(crate) top: (String, Option<(String, PreviewOp)>),
     /// The tables chain reads have made after the open and not dropped, in
     /// the order they were made: a later chain read that asks for one of
     /// them, made the same way over the same table, reads it as it is.
@@ -1638,7 +1748,7 @@ impl WarmPreview {
                         previous = target.clone();
                         made.insert(target.to_lowercase());
                     }
-                    PreviewOp::Ddl { inspect: None, .. } => {}
+                    PreviewOp::Ddl { inspect: None, .. } | PreviewOp::Sink { .. } => {}
                     _ => {
                         previous = name.clone();
                         made.insert(name.to_lowercase());
@@ -1658,7 +1768,7 @@ impl WarmPreview {
                 made = live;
             }
         }
-        let top = (previous, upstream.last().map(|(_, op)| op.clone()));
+        let top = (previous, upstream.last().cloned());
         Ok(Self {
             conn,
             root_table: root_table.to_owned(),
@@ -1718,10 +1828,7 @@ impl WarmPreview {
         limit: u64,
         stop: &PreviewStop,
     ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
-        let op = steps
-            .last()
-            .map(|(_, op)| op.clone())
-            .or_else(|| self.top.1.clone());
+        let op = self.last_step(steps).map(|(_, op)| op);
         self.on_chain(steps, stop, |conn, last, refused, _| {
             first_page(conn, last, op.as_ref(), limit, refused)
         })
@@ -1738,8 +1845,11 @@ impl WarmPreview {
         steps: &[(String, PreviewOp)],
         stop: &PreviewStop,
     ) -> Result<u64, PreviewRefusal> {
+        let op = self.last_step(steps).map(|(_, op)| op);
         self.on_chain(steps, stop, |conn, last, refused, _| {
-            count_rows(conn, last, refused)
+            reading(conn, last, op.as_ref(), Scans::One, refused, |table| {
+                count_rows(conn, table, refused)
+            })
         })
     }
 
@@ -1757,9 +1867,21 @@ impl WarmPreview {
         table: &str,
         stop: &PreviewStop,
     ) -> Result<(u64, Vec<crate::ColumnProfile>), PreviewRefusal> {
-        self.on_chain(steps, stop, |conn, _, _, refused_in| {
-            profile_of_table(conn, table, refused_in)
+        let sink = self.last_step(steps).filter(|(name, op)| {
+            name.eq_ignore_ascii_case(table) && matches!(op, PreviewOp::Sink { .. })
+        });
+        let sink = sink.map(|(_, op)| op);
+        self.on_chain(steps, stop, |conn, _, refused, refused_in| {
+            reading(conn, table, sink.as_ref(), Scans::Many, refused, |table| {
+                profile_of_table(conn, table, refused_in)
+            })
         })
+    }
+
+    /// The step whose rows a chain read of `steps` reads: the last of them, or
+    /// the last step the open made when there are none.
+    fn last_step(&self, steps: &[(String, PreviewOp)]) -> Option<(String, PreviewOp)> {
+        steps.last().or(self.top.1.as_ref()).cloned()
     }
 
     /// Makes `steps` after what the open made, as [`WarmPreview::chain_page`]
@@ -1823,8 +1945,20 @@ impl WarmPreview {
         if let Some(last) = self.drafted.take() {
             drop_relation(&self.conn, &last, refused)?;
         }
+        self.drop_left_under_sinks(steps, refused)?;
         let mut previous = self.top.0.clone();
         for (name, op) in steps {
+            if matches!(op, PreviewOp::Sink { .. }) {
+                make_step(
+                    &self.conn,
+                    &previous,
+                    name,
+                    op,
+                    &self.loaded_query_farm,
+                    refused,
+                )?;
+                continue;
+            }
             let made = self.extras.iter().any(|extra| {
                 extra.name.eq_ignore_ascii_case(name)
                     && extra.op == *op
@@ -1872,6 +2006,33 @@ impl WarmPreview {
         Ok(previous)
     }
 
+    /// Drops each table an earlier read left under the name of a sink in
+    /// `steps`, since a sink makes none to take its place. It runs before any
+    /// of `steps` is made, because the tables they make are the ones a sink's
+    /// query reads. A name another of `steps` makes a table under is left to
+    /// that step.
+    fn drop_left_under_sinks(
+        &mut self,
+        steps: &[(String, PreviewOp)],
+        refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+    ) -> Result<(), PreviewRefusal> {
+        let is_sink = |op: &PreviewOp| matches!(op, PreviewOp::Sink { .. });
+        if !steps.iter().any(|(_, op)| is_sink(op)) {
+            return Ok(());
+        }
+        let live = live_relations(&self.conn).map_err(refused)?;
+        for (name, _) in steps.iter().filter(|(_, op)| is_sink(op)) {
+            let folded = name.to_lowercase();
+            let remade = steps
+                .iter()
+                .any(|(other, op)| !is_sink(op) && other.eq_ignore_ascii_case(name));
+            if live.contains(&folded) && !remade && !self.made.contains(&folded) {
+                self.drop_extra(name, refused)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Drops the table `name`, whether or not a chain read made it (a failed
     /// read may have left one), and every table chain reads made from it.
     fn drop_extra(
@@ -1911,7 +2072,8 @@ impl WarmPreview {
     }
 
     /// Refuses a step this connection does not make after it opens: one that
-    /// reads a file, or one named for a table the open made.
+    /// reads a file, or one named for a table the open made. A sink makes no
+    /// table, so its name stands in no table's place.
     fn may_make(&self, name: &str, op: &PreviewOp) -> Result<(), PreviewRefusal> {
         if matches!(
             op,
@@ -1924,7 +2086,7 @@ impl WarmPreview {
                 "a file is read when the preview opens, and not after".to_owned(),
             ));
         }
-        if self.made.contains(&name.to_lowercase()) {
+        if !matches!(op, PreviewOp::Sink { .. }) && self.made.contains(&name.to_lowercase()) {
             return Err(PreviewRefusal::Engine(format!(
                 "{name} is a table this step reads from, so the step cannot be previewed under that name"
             )));
@@ -1942,7 +2104,9 @@ impl WarmPreview {
     /// transaction arc's model opened has that transaction rolled back, so the
     /// next read starts clean.
     ///
-    /// A step named for a table the open made, in any case, is refused before
+    /// A [`PreviewOp::Sink`] makes no table: its query is read as it stands.
+    ///
+    /// Any other step named for a table the open made, in any case, is refused before
     /// a table is dropped: making it would replace a table the draft's later
     /// reads stand on.
     ///
@@ -1998,6 +2162,11 @@ impl WarmPreview {
         self.drop_extras(refused)?;
         if let Some(last) = self.drafted.take() {
             drop_relation(&self.conn, &last, refused)?;
+        }
+        if matches!(op, PreviewOp::Sink { .. }) {
+            return reading(&self.conn, name, Some(op), Scans::Many, refused, |rows| {
+                warm_page_of(&self.conn, rows, on, limit, refused)
+            });
         }
         // Noted before the step runs, so a table a failed read left is
         // dropped by the next.

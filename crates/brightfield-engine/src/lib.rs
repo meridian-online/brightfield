@@ -69,7 +69,8 @@ pub use preview::{
     sample_join_candidates_in_db, write_patch_parquet, DdlPreview, FileReader, JoinColumnStats,
     JoinPairOverlap, JoinSampleRequest, JoinSampleStats, JoinStorageFamily, PreviewBounds,
     PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
-    VettedPolicy, VettedSource, WarmPage, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
+    SinkOutputKind, VettedPolicy, VettedSource, WarmPage, WarmPreview, PREVIEW_DEADLINE,
+    PREVIEW_FILE_LIMIT_BYTES,
 };
 pub use profile::{
     Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,

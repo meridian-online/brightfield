@@ -136,7 +136,11 @@ fn write_of(parent: &Path, named: &Path, sources: SourceSet) -> Result<OwnProtoc
             let file = format!("models/01_{step}.sql");
             let sql = format!("{}\n", sources::load_sql(table, &dir));
             std::fs::write(dir.join(&file), sql).map_err(|e| step_file_error(&dir, &file, &e))?;
-            let _ = writeln!(manifest, "  - name: {step}\n    sql: {file}");
+            let _ = writeln!(
+                manifest,
+                "  - name: {step}\n    sql: {file}\n    stage: acquire\n    group: {}\n    tags:\n      - plumbing",
+                quoted_yaml(&format!("ingest/{}", table.name))
+            );
             let _ = writeln!(manifest, "    produces:\n      - raw_{}", table.name);
         }
         let path = dir.join("arcform.yaml");
@@ -412,13 +416,7 @@ pub fn add_sources_with(
             std::fs::write(&to, sql).map_err(|e| step_file_error(&next.dir, &file, &e))?;
             steps.insert(
                 at,
-                serde_yaml::from_str(&format!(
-                    "name: {}\nsql: {}\nproduces:\n  - {}\n",
-                    quoted_yaml(&step),
-                    quoted_yaml(&file),
-                    quoted_yaml(&format!("raw_{}", table.name))
-                ))
-                .map_err(|e| e.to_string())?,
+                ingest_step_mapping(&step, &file, &table.name, &format!("raw_{}", table.name))?,
             );
         }
         let out = serde_yaml::to_string(&manifest).map_err(|e| e.to_string())?;
@@ -661,7 +659,9 @@ fn accept_join(model: &Model, join: &AcceptedJoin) -> Result<Model, String> {
 }
 
 /// Whether `step` is the step that keeps the values of a table that did not cast, and `table` the
-/// `<name>__failed` table it makes: the pair the spine leaves out while the table holds no rows.
+/// `<name>__failed` table it makes: folded into the source's ingest plumbing drawer at rest
+/// (surfacing an amber count only once the table holds rows) and omitted outside a drawer while
+/// empty.
 #[must_use]
 pub(crate) fn is_failed_rows(step: &str, table: &str) -> bool {
     match (
@@ -883,6 +883,23 @@ pub fn run_preview(dir: &Path, runner: &Runner) -> Result<(), String> {
     }
 }
 
+/// Build the manifest mapping for a generated ingest step (`load_`, `silver_`, or `failed_`).
+fn ingest_step_mapping(
+    step: &str,
+    file: &str,
+    table: &str,
+    produces: &str,
+) -> Result<serde_yaml::Value, String> {
+    serde_yaml::from_str(&format!(
+        "name: {}\nsql: {}\nstage: acquire\ngroup: {}\ntags:\n  - plumbing\nproduces:\n  - {}\n",
+        quoted_yaml(step),
+        quoted_yaml(file),
+        quoted_yaml(&format!("ingest/{table}")),
+        quoted_yaml(produces)
+    ))
+    .map_err(|e| e.to_string())
+}
+
 /// The datasets that may have a silver table: the source tables, then each dataset of `model` with
 /// a combination, in model order and without repeats. A combined dataset has no source table of
 /// its own, because it is built from its parts' raw tables by a query.
@@ -982,16 +999,7 @@ pub fn write_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> {
             std::fs::write(p.dir.join(&file), format!("{sql};\n"))
                 .map_err(|e| step_file_error(&p.dir, &file, &e))?;
             written.insert(file.clone());
-            steps.insert(
-                at,
-                serde_yaml::from_str(&format!(
-                    "name: {}\nsql: {}\nproduces:\n  - {}\n",
-                    quoted_yaml(&step),
-                    quoted_yaml(&file),
-                    quoted_yaml(&produces)
-                ))
-                .map_err(|e| e.to_string())?,
-            );
+            steps.insert(at, ingest_step_mapping(&step, &file, &name, &produces)?);
             at += 1;
         }
     }
@@ -2664,6 +2672,114 @@ mod tests {
         assert_eq!(
             field_of("region").unwrap().meta.finetype.as_deref(),
             Some("geography.location.region")
+        );
+    }
+
+    #[test]
+    fn generated_ingest_steps_carry_stage_group_and_plumbing_tag() {
+        use brightfield_ossie::{
+            Dataset, DatasetMeta, DecidedBy, Field, FieldMeta, ModelMeta, Role,
+        };
+
+        let parent = tempfile::tempdir().expect("tempdir");
+        let csv = parent.path().join("orders.csv");
+        std::fs::write(&csv, "id,amount\n1,10\n").expect("write csv");
+        let sources = SourceSet {
+            tables: vec![SourceTable {
+                name: "orders".into(),
+                file: csv,
+                part: None,
+                schema: None,
+                reader: Reader::Csv,
+            }],
+            skipped: Vec::new(),
+        };
+        let p = write_of(parent.path(), Path::new("orders.csv"), sources).expect("write_of");
+        let model = Model {
+            name: "orders".into(),
+            description: None,
+            metrics: Vec::new(),
+            extras: Default::default(),
+            datasets: vec![Dataset {
+                name: "orders".into(),
+                description: None,
+                metrics: Vec::new(),
+                extras: Default::default(),
+                source: "raw_orders".into(),
+                primary_key: vec!["id".into()],
+                fields: vec![Field {
+                    name: "id".into(),
+                    expression_sql: "id".into(),
+                    dialects: Vec::new(),
+                    dialects_only: false,
+                    datatype: None,
+                    meta: FieldMeta {
+                        finetype: None,
+                        decided_by: DecidedBy::Dovetail,
+                        other: serde_json::Map::new(),
+                    },
+                    extras: Default::default(),
+                    other_extensions: Vec::new(),
+                }],
+                meta: DatasetMeta {
+                    role: Role::Event,
+                    role_evidence: Vec::new(),
+                    role_scores: None,
+                    folded_into: None,
+                    fold_column: None,
+                    combined_into: None,
+                    combination: None,
+                    excluded: false,
+                    decided_by: DecidedBy::Dovetail,
+                    source_file: "orders.csv".into(),
+                    source_part: None,
+                    rows: Some(1),
+                    other: serde_json::Map::new(),
+                },
+                other_extensions: Vec::new(),
+            }],
+            relationships: Vec::new(),
+            meta: ModelMeta {
+                generator: "test".into(),
+                pass: None,
+                typing: None,
+                sample_rows: None,
+                rejected: Vec::new(),
+                skipped_sources: Vec::new(),
+                other: serde_json::Map::new(),
+            },
+            other_extensions: Vec::new(),
+        };
+        write_silver(&p, &model).expect("write_silver");
+
+        let manifest = arc::spec::Manifest::load(&p.dir).expect("Manifest::load round-trip");
+        for name in ["load_orders", "silver_orders", "failed_orders"] {
+            let step = manifest
+                .steps
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("expected step {name} in manifest"));
+            assert_eq!(step.stage.as_deref(), Some("acquire"), "{name}");
+            assert_eq!(step.group.as_deref(), Some("ingest/orders"), "{name}");
+            assert_eq!(step.tags, vec!["plumbing".to_string()], "{name}");
+        }
+
+        // Also check the YAML mapping helper shared by add_sources_with and write_silver.
+        let mapping = ingest_step_mapping(
+            "load_extra",
+            "models/01_load_extra.sql",
+            "extra",
+            "raw_extra",
+        )
+        .expect("ingest_step_mapping");
+        assert_eq!(mapping["stage"].as_str(), Some("acquire"));
+        assert_eq!(mapping["group"].as_str(), Some("ingest/extra"));
+        assert_eq!(
+            mapping["tags"].as_sequence().map(|seq| seq
+                .iter()
+                .filter_map(serde_yaml::Value::as_str)
+                .collect::<Vec<_>>()),
+            Some(vec!["plumbing"])
         );
     }
 }
