@@ -1388,6 +1388,28 @@ plot:
         );
     }
 
+    /// A mark that names a column and is drawn whole all the same would
+    /// otherwise add that column's values as panels with nothing in them.
+    #[test]
+    fn a_mark_drawn_whole_has_no_values_to_split_by() {
+        let held = |mark: &str, plot: &str| {
+            let yaml = format!(
+                "
+data:
+  t:
+    type: table
+    query: SELECT i AS a, i AS b, i % 3 AS g FROM range(1024) AS t(i)
+plot:
+  - {{ mark: dot, data: {{ from: t }}, x: a, y: b, fx: g{mark} }}
+{plot}"
+            );
+            facts_of(&mut facts_session(&yaml)).facet_values.len()
+        };
+        assert_eq!(held("", ""), 1);
+        assert_eq!(held(", facet: null", ""), 0);
+        assert_eq!(held("", "projectionType: mercator\n"), 0);
+    }
+
     /// The statement the facts are measured over, as the cache keys on it.
     fn facts_statement(session: &Session) -> String {
         let selections = session.selection_predicates_for_emit();

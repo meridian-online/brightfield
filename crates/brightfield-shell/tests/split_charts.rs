@@ -263,3 +263,26 @@ fn a_split_that_is_not_drawn_is_named() {
         "{lines:?}"
     );
 }
+
+/// Twenty bars in a short plot take what the margins can spare, and the row of
+/// names above the small charts is not spare: with it squeezed, the names run
+/// off the top or over the heading.
+#[test]
+fn the_names_keep_their_row_over_a_crowded_bar_chart() {
+    let rows: String = (0..40)
+        .map(|i| format!("    - {{ g: g{}, a: {i}, b: b{:02} }}\n", i % 2, i / 2))
+        .collect();
+    let top = |split: &str, title: &str| {
+        let spec = format!(
+            "data:\n  pts:\n{rows}plot:\n  - {{ mark: barX, data: {{ from: pts }}, x: a, y: b{split} }}\n\
+             {title}width: 660\nheight: 300\n"
+        );
+        compose(&spec).plots[0].layout.margins.top
+    };
+    let names = 18.0;
+    assert!(top("", "") < names, "the plot is crowded enough to squeeze");
+    assert!(top(", fx: g", "") >= names);
+    let title = "title: Heading\n";
+    let (whole, split) = (top("", title), top(", fx: g", title));
+    assert!(split >= whole + names, "{split} against {whole}");
+}

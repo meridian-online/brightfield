@@ -131,20 +131,14 @@ pub(crate) fn band_columns(spec: &Spec, index: usize) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The columns the mark at `index` names in `fx` and `fy`, as `(wire name,
-/// quoted SQL identifier)`.
+/// The columns the mark at `index` is split by, as `(wire name, quoted SQL
+/// identifier)`; none for a mark or a plot that is drawn whole.
 pub(crate) fn facet_columns(spec: &Spec, index: usize) -> Vec<(String, String)> {
-    let marks = brightfield_sql::emit::collect_marks(spec);
-    let Some(mark) = marks.get(index) else {
-        return Vec::new();
-    };
-    ["fx", "fy"]
+    let facets = brightfield_sql::emit::enclosing_plot_facets(spec, index);
+    [("fx", facets.fx), ("fy", facets.fy)]
         .into_iter()
-        .filter_map(|key| match mark.options.get(key) {
-            Some(ValueOrParamRef::Value(v)) => v
-                .as_str()
-                .map(|c| (key.to_string(), format!("\"{}\"", c.replace('"', "\"\"")))),
-            _ => None,
+        .filter_map(|(side, column)| {
+            column.map(|c| (side.to_string(), format!("\"{}\"", c.replace('"', "\"\""))))
         })
         .collect()
 }

@@ -1774,6 +1774,16 @@ const BAND_TOP_COL: &str = "__bf_band_top";
 /// See [`BAND_TOP_COL`].
 const BAND_RANK_COL: &str = "__bf_band_rank";
 
+/// Whether `columns` are those of one of the two projections
+/// [`apply_split_sort`] ranks a split bar's bands with.
+pub(crate) fn ranks_bands(columns: &[String]) -> bool {
+    columns.iter().any(|column| {
+        [BAND_TOP_COL, BAND_RANK_COL]
+            .iter()
+            .any(|name| column.ends_with(&format!(" AS {name}")))
+    })
+}
+
 /// The `(descending, limit)` a parser-lifted [`SpecValue::Sort`] carries, or
 /// `None` when the mark wrote no `sort:` the parser could lift.
 fn opt_sort(options: &IndexMap<String, ValueOrParamRef<SpecValue>>) -> Option<(bool, Option<u64>)> {

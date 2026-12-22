@@ -184,11 +184,20 @@ impl FacetValues {
                 + 2.0
         });
         Margins {
-            top: margins
-                .top
-                .max(if self.fx.is_some() { NAME_ROW } else { 0.0 }),
+            top: margins.top.max(self.names_height()),
             right: margins.right.max(names),
             ..margins
+        }
+    }
+
+    /// The height the `fx` names take above the panels; 0 for a plot split only
+    /// down the page.
+    #[must_use]
+    pub fn names_height(&self) -> f64 {
+        if self.fx.is_some() {
+            NAME_ROW
+        } else {
+            0.0
         }
     }
 

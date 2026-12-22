@@ -18,7 +18,8 @@ use crate::ir::{
     SelectionPredicate,
 };
 use crate::lower::{
-    compile_selection, default_lowerers, find_lowerer, quoted_name, GeometryKey, LowerCtx,
+    compile_selection, default_lowerers, find_lowerer, quoted_name, ranks_bands, GeometryKey,
+    LowerCtx,
 };
 use crate::passes::apply_passes;
 use crate::render::render_query;
@@ -476,7 +477,11 @@ fn collect_mark_stack_offsets(spec: &Spec) -> Vec<brightfield_spec::layout::Stac
 
 /// The columns the mark at `mark_index` is split into small multiples by,
 /// judged against the plot that holds it; empty for a mark with no plot.
-fn enclosing_plot_facets(spec: &Spec, mark_index: usize) -> brightfield_spec::layout::MarkFacets {
+#[must_use]
+pub fn enclosing_plot_facets(
+    spec: &Spec,
+    mark_index: usize,
+) -> brightfield_spec::layout::MarkFacets {
     fn walk(
         component: &Component,
         plot: Option<&brightfield_spec::ast::PlotNode>,
@@ -901,9 +906,9 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             input: Box::new(QueryPlan::Filter { input, predicate }),
             aggregates,
         },
-        // A split bar's ranking of its bands sits above the grouping, and the
-        // selection narrows the rows the ranking is of.
-        QueryPlan::Projection { input, columns } if plan_aggregates(&input) => {
+        // A split bar's ranking of its bands sits above its rows, grouped or
+        // not, and the selection narrows the rows the ranking is of.
+        QueryPlan::Projection { input, columns } if ranks_bands(&columns) => {
             QueryPlan::Projection {
                 input: Box::new(apply_selection_filter(*input, predicate)),
                 columns,
@@ -912,10 +917,12 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
         QueryPlan::Filter {
             input,
             predicate: outer,
-        } if plan_aggregates(&input) => QueryPlan::Filter {
-            input: Box::new(apply_selection_filter(*input, predicate)),
-            predicate: outer,
-        },
+        } if matches!(&*input, QueryPlan::Projection { columns, .. } if ranks_bands(columns)) => {
+            QueryPlan::Filter {
+                input: Box::new(apply_selection_filter(*input, predicate)),
+                predicate: outer,
+            }
+        }
         // The rows are grouped inside the join, and that is where a selection
         // narrows them: every shape stays in the result and only its value
         // moves. Above the join the rows' own columns are not in scope.

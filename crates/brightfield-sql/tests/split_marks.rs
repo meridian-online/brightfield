@@ -4,6 +4,7 @@
 
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_sql::emit::emit_query;
+use brightfield_sql::ir::Predicate;
 
 /// `mark` as the one layer of a plot, emitted on one line.
 fn sql(mark: &str, plot: &str) -> String {
@@ -88,4 +89,32 @@ fn a_limit_on_a_split_bar_keeps_bands_and_not_rows() {
     assert!(!bar.contains("LIMIT"), "{bar}");
     assert!(bar.contains("PARTITION BY \"site\""), "{bar}");
     assert!(bar.contains("__bf_band_rank <= 2"), "{bar}");
+}
+
+/// The two bands kept are the largest of the selected rows, whether the mark
+/// groups its rows or draws them as they come: the selection is applied to the
+/// table, beneath the ranking.
+#[test]
+fn a_selection_narrows_the_rows_a_split_bars_bands_are_ranked_by() {
+    for value in ["load", "{ sum: load }"] {
+        let yaml = format!(
+            "plot:\n- {{ mark: barY, data: {{ from: t, filterBy: $sel }}, x: site, y: {value}, \
+             fx: year, sort: {{ x: -y, limit: 2 }} }}\n"
+        );
+        let spec = parse_spec(&yaml, Format::Yaml).expect("parses").spec;
+        let selected = [(
+            "sel".to_string(),
+            vec![(
+                "elsewhere".to_string(),
+                Predicate::Expr("picked = 1".to_string()),
+            )],
+        )];
+        let sql = emit_query(&spec, 0, None, Some(&selected))
+            .expect("emits")
+            .sql;
+        let at = |text: &str| sql.find(text).unwrap_or_else(|| panic!("{text}: {sql}"));
+        // An inner query is written after the columns of the one around it.
+        assert!(at("picked = 1") > at("__bf_band_top"), "{sql}");
+        assert!(at("picked = 1") < at("__bf_band_rank <= 2"), "{sql}");
+    }
 }

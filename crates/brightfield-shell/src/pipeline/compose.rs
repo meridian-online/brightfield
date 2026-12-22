@@ -809,21 +809,25 @@ pub(super) fn compose_from_results(
                 })
                 .collect();
             let plot_sample = chart_data.iter().find_map(|d| d.sample);
-            let title_top_floor = titles.plot.as_deref().map_or(0.0, |title| {
-                brightfield_render::axis::heading_text_height(title, rect.width)
-            });
             // The values a plot whose marks name `fx` or `fy` is split by, read
             // before the margins are settled because their names take some.
             let split = FacetValues::of(
                 chart_data.iter().map(|d| (d.batch, d.channel_map.facets())),
                 &measured_facets,
             );
+            // What the top margin may not be squeezed below: the heading, and
+            // under it the row of `fx` names.
+            let names_height = split.as_ref().map_or(0.0, FacetValues::names_height);
+            let title_top_floor = names_height
+                + titles.plot.as_deref().map_or(0.0, |title| {
+                    brightfield_render::axis::heading_text_height(title, rect.width)
+                });
             let band_y_count = band_y_category_count(&chart_data)
                 * split.as_ref().map_or(1, |values| values.counts().1);
             let band_top_floor = if titles.plot.is_some() {
                 title_top_floor + 2.0
             } else {
-                6.0
+                names_height.max(6.0)
             };
             let base_bottom_floor = brightfield_render::axis::x_axis_bottom_floor(
                 titles.x.is_some(),
