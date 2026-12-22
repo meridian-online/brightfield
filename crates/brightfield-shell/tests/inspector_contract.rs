@@ -1459,10 +1459,14 @@ steps:
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.matches_step("bands"))
         .cloned()
         .expect("bands step row");
-    win.click(bands_row.rect.center());
+    let bands_target = bands_row
+        .step_rect
+        .expect("bands step open target")
+        .center();
+    win.click(bands_target);
     win.settle();
     assert_eq!(
         win.app.canvas_holds(),
@@ -1529,10 +1533,15 @@ steps:
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "enrich")
+        .find(|r| r.matches_step("enrich"))
         .cloned()
         .expect("enrich step row");
-    win.click(enrich_row.rect.center());
+    win.click(
+        enrich_row
+            .step_rect
+            .expect("enrich step open target")
+            .center(),
+    );
     win.settle();
     assert_eq!(
         win.app.inspector_sections(),
@@ -1585,10 +1594,15 @@ steps:
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.matches_step("bands"))
         .cloned()
         .expect("bands step row");
-    win.click(bands_row.rect.center());
+    win.click(
+        bands_row
+            .step_rect
+            .expect("bands step open target")
+            .center(),
+    );
     win.settle();
     let pill_rect = win
         .drawn

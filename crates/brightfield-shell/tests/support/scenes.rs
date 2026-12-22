@@ -534,7 +534,8 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::RowsFitASheet
             | Condition::ReportToExport
             | Condition::WhereEditable
-            | Condition::TwoModelTables => true,
+            | Condition::TwoModelTables
+            | Condition::GraphFilterDrawn => true,
             Condition::ChartToRename => open_a_draft(win),
             Condition::ChartToPlace => save_a_chart(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),

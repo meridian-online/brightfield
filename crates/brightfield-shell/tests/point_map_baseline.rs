@@ -351,14 +351,18 @@ fn brightfield_shot_point_map_regions_omit_unrelated_codes_and_numeric_ranges() 
             countries_parquet.display(),
             csv_path.display(),
         );
-        let path = dir.join(name);
+        // One file name in a folder each: the rails name the open file, and the
+        // captures below are compared whole.
+        let folder = dir.join(name);
+        std::fs::create_dir_all(&folder).expect("create the spec's folder");
+        let path = folder.join("map.yaml");
         std::fs::write(&path, spec).expect("write spec");
         path
     };
 
-    let noisy_spec = write_spec("noisy.yaml", &noisy_csv_path, false);
-    let clean_spec = write_spec("clean.yaml", &clean_csv_path, false);
-    let off_spec = write_spec("off.yaml", &clean_csv_path, true);
+    let noisy_spec = write_spec("noisy", &noisy_csv_path, false);
+    let clean_spec = write_spec("clean", &clean_csv_path, false);
+    let off_spec = write_spec("off", &clean_csv_path, true);
 
     let shot_bin = PathBuf::from(
         std::env::var("CARGO_BIN_EXE_brightfield-shot").expect("cargo exposes brightfield-shot"),

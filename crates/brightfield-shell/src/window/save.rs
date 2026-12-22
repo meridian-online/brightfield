@@ -1061,7 +1061,7 @@ impl MeridianApp {
                             crate::generated::step_produced_table(step),
                         )
                     });
-                self.protocol.doc.open(inputs);
+                self.protocol.doc.open_for_reload(inputs, false);
                 self.restore_step_pick_after_open();
                 self.refresh_clean_step_buffers();
                 if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {

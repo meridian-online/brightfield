@@ -267,28 +267,19 @@ fn the_palette_runs_the_confirmed_verb() {
     );
 }
 
-/// `/` opens the node jump over the outline; arrow + enter moves the
-/// model's selection to the confirmed row.
+/// `/` focuses the Protocol search/filter input on the graph rather than
+/// opening the retired jump overlay, and Escape unwinds it cleanly.
 #[test]
-fn the_jump_moves_the_selection_to_the_confirmed_node() {
+fn slash_focuses_protocol_filter_search_and_escape_blurs() {
     let mut win = Window::crosswalk();
-    let outline: Vec<_> = win.app.protocol_model().outline();
-    assert!(outline.len() > 1, "the fixture is too small to jump within");
+    assert!(!win.app.protocol_model().filter_search_focused);
 
     win.key(egui::Key::Slash);
-    assert_eq!(win.app.open_overlay(), Some("jump"));
-
-    // An empty query keeps topological order, so the second row is a known
-    // target.
-    win.key(egui::Key::ArrowDown);
-    win.key(egui::Key::Enter);
-
     assert_eq!(win.app.open_overlay(), None);
-    assert_eq!(
-        win.app.protocol_model().selected(),
-        Some(&outline[1].id),
-        "the selection did not land on the confirmed row"
-    );
+    assert!(win.app.protocol_model().filter_search_focused);
+
+    win.key(egui::Key::Escape);
+    assert!(!win.app.protocol_model().filter_search_focused);
 }
 
 // ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
 use crate::inspector::RetypeHandle;
+use crate::protocol::BareChart;
 
 use super::{hero_shelf_channels, CanvasHolds, MeridianApp};
 
@@ -60,6 +61,38 @@ fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
 }
 
 impl MeridianApp {
+    /// The chart or dashboard this window holds with no Protocol behind it,
+    /// as a Mosaic spec opened by name and a shipped chart start are. `None`
+    /// on the front door, over the model or a Protocol's panel tiles, and
+    /// over any Protocol, one with no steps or tables yet included.
+    pub(super) fn bare_chart(&self) -> Option<BareChart> {
+        let model = &self.protocol.doc.model;
+        let protocol_open = model.has_assets()
+            || !model.sheet().is_empty()
+            || model.manifest_dir().is_some()
+            || model.source().is_some()
+            || self.tiles.is_some()
+            || self.model.is_some()
+            || self.empty_protocol.is_some()
+            || self.restricted.is_some();
+        let chart = &self.charts.doc;
+        if protocol_open || chart.is_empty() {
+            return None;
+        }
+        Some(BareChart {
+            file: chart
+                .spec_path
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned()),
+            dashboard: chart.composed.plots.len() > 1,
+            sources: chart
+                .live_spec()
+                .map(|spec| spec.data.keys().cloned().collect())
+                .unwrap_or_default(),
+        })
+    }
+
     /// **Whether this window has a Protocol for Save to write**: the same
     /// question [`Self::save_protocol`] answers by returning `None`, and what
     /// decides whether the YAML editor offers the Protocol's save beside its
@@ -307,6 +340,10 @@ impl MeridianApp {
         when(
             self.fetching.is_none() && self.has_data_to_reload(),
             Condition::FileToReload,
+        );
+        when(
+            self.graph_filter_header_visible(),
+            Condition::GraphFilterDrawn,
         );
         // The band is drawn where `carve_shelf_band` draws it: in the hero's
         // pane group, with the shelf on and the hero's channels to read. A

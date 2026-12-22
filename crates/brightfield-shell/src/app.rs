@@ -1841,7 +1841,7 @@ impl ChartDoc {
         page: egui::Rect,
         plot: &crate::pipeline::PlotHandle,
     ) -> egui::Rect {
-        if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 {
+        if !plot.is_drawn() {
             return egui::Rect::NOTHING;
         }
         plot_window_rect(page, plot)
@@ -1879,7 +1879,7 @@ impl ChartDoc {
         self.composed
             .plots
             .iter()
-            .filter(|plot| plot.rect.width > 0.0 && plot.rect.height > 0.0)
+            .filter(|plot| plot.is_drawn())
             .count()
     }
 

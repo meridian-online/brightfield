@@ -606,13 +606,21 @@ fn a_typed_statement_no_operation_covers_is_kept_saved_reopened_and_run() {
     assert_eq!(win.app.chart_doc().grid_preview().unwrap().step(), STEP);
     let unrecorded = win.markers_of(STEP);
     assert!(
-        unrecorded.len() >= 2 && unrecorded.iter().all(|m| *m == SpineMarker::Unrecorded),
-        "the step and its table carry the not-recorded mark: {unrecorded:?}"
+        !unrecorded.is_empty() && unrecorded.iter().all(|m| *m == SpineMarker::Unrecorded),
+        "the merged step/table row carries the not-recorded mark: {unrecorded:?}"
     );
     win.expand_spine();
     let rows = win.app.spine_rows();
-    let last_of = |label: &str| rows.iter().rposition(|r| r.label == label).unwrap();
-    let first_of = |label: &str| rows.iter().position(|r| r.label == label).unwrap();
+    let last_of = |label: &str| {
+        rows.iter()
+            .rposition(|r| r.label == label || r.matches_step(label))
+            .unwrap()
+    };
+    let first_of = |label: &str| {
+        rows.iter()
+            .position(|r| r.label == label || r.matches_step(label))
+            .unwrap()
+    };
     assert!(
         last_of(ROOT) < first_of(STEP) && last_of("load") < first_of(STEP),
         "the kept step stands after every recorded one"

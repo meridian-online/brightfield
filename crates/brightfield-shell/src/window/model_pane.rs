@@ -42,13 +42,46 @@ pub(super) struct ModelDoc {
     /// the pane, and each table's or join's rows it opened in the grid. Kept with the pane, so
     /// they go when it does.
     pub(super) places: crate::spine::OpenPlaces<crate::spine::ModelPlace>,
-    /// The Protocol's spine as the pane's model makes it, built on a frame and kept until the
-    /// model, the run or the manifest's modification time moves on.
+    /// The Protocol's resting spine as the pane's model makes it, built on a
+    /// frame and kept until the model, the run, the shared fold state, or the
+    /// manifest's modification time moves on.
     spine: Option<ModelSpine>,
+    /// Separate cached spine built while a `SpinePick` temporarily reveals
+    /// candidate tables inside collapsed bands, kept apart from [`Self::spine`]
+    /// so `sync_places` and `frame.rs` never evict each other within a frame
+    /// (`spine_pick_over_model_grid_does_not_thrash_model_spine_cache`).
+    reveal_spine: Option<ModelSpine>,
+    /// Cached `ProtocolModel` loaded from disk for [`ModelBaseKey`], shared
+    /// between [`Self::spine`] and [`Self::reveal_spine`] so alternating
+    /// between resting and pick-revealed spines skips redundant
+    /// `agent_protocol_inputs` loads
+    /// (`spine_pick_over_model_grid_does_not_thrash_model_spine_cache`).
+    spine_model: Option<(ModelBaseKey, ProtocolModel, brightfield_protocol::FoldState)>,
+    /// Count of `agent_protocol_inputs` loads performed for this `ModelDoc`
+    /// (test hook for verifying cache stability).
+    spine_load_count: u64,
+    /// Stage and group ids already observed on disk so brand-new bands added by
+    /// a manifest edit or save can inherit their resting default visibility
+    /// without overriding explicit user folds.
+    known_stages: std::collections::BTreeSet<String>,
+    known_groups: std::collections::BTreeSet<String>,
     /// Cached Spine warning messages for committed join steps, keyed by
     /// lowercase step name.
     join_warnings: std::collections::BTreeMap<String, String>,
+    /// Run id for which failed-step fold auto-expansion has already been
+    /// applied to the shared [`brightfield_protocol::FoldState`], so user
+    /// manual folds stay closed on subsequent frames for the same run while
+    /// any newly failing run auto-expands enclosing drawers/groups/stages once.
+    last_auto_expanded_run_id: Option<String>,
 }
+
+/// Disk-backed cache key shared across resting and pick-revealed Model spines.
+type ModelBaseKey = (
+    u64,
+    Option<String>,
+    Option<std::time::SystemTime>,
+    Option<std::time::SystemTime>,
+);
 
 /// The Protocol's spine kept for the model pane, with the key it was built for.
 pub(super) struct ModelSpine {
@@ -66,22 +99,46 @@ pub(super) struct ModelSpine {
     >,
     pub(super) marks:
         std::collections::BTreeMap<brightfield_protocol::graph::StepId, meridian_egui::StepMark>,
-    /// The pane's model generation, the id of the last run the pane started when it has, the
-    /// manifest's modification time, and the runs folder's modification time. A save or run from a
-    /// table's grid updates the manifest or runs folder without moving either of the first two.
+    /// Measured row counts per asset for [`Self::graph`].
+    pub(super) row_counts: std::collections::BTreeMap<brightfield_protocol::graph::AssetId, u64>,
+    /// Rolled-up quarantine, warning, and step-failure badges for [`Self::graph`].
+    pub(super) warning_badges:
+        std::collections::BTreeMap<brightfield_protocol::graph::AssetId, String>,
+    /// Compact resting fold state for this Protocol (`Compact` chip target).
+    pub(super) compact_fold: brightfield_protocol::FoldState,
+    /// Fully expanded fold state for this Protocol (`Expand all` chip target).
+    pub(super) expand_all_fold: brightfield_protocol::FoldState,
+    /// Fold-independent spine used by [`crate::spine::SpineWidth::Thin`] so
+    /// folded stages, groups, families, and drawers keep their marks visible.
+    pub(super) thin_spine: crate::protocol::Spine,
+    /// Table row mapping for [`Self::thin_spine`].
+    pub(super) thin_tables: crate::protocol::SpineTables,
+    /// Every materialised dataset and non-plumbing derived tabular label from
+    /// `model.full_graph()`, independent of fold state, so folding a stage or
+    /// group never drops a valid derived table from Open Places
+    /// (`folding_stage_in_model_spine_keeps_derived_table_open_place`).
+    pub(super) all_tables: Vec<String>,
+    /// Cache key: model generation, last run id, manifest mtime, runs dir mtime,
+    /// the shared [`brightfield_protocol::FoldState`], and any temporarily
+    /// revealed pick tables.
     key: (
         u64,
         Option<String>,
         Option<std::time::SystemTime>,
         Option<std::time::SystemTime>,
+        brightfield_protocol::FoldState,
+        Vec<String>,
     ),
 }
 
 impl ModelDoc {
-    /// Drop the cached spine so the next frame rebuilds it from disk (for example right after a
-    /// save or run lands within filesystem timestamp granularity).
+    /// Drop cached spines and the cached `ProtocolModel` so the next frame
+    /// rebuilds from disk (for example right after a save or run lands within
+    /// filesystem timestamp granularity).
     pub(super) fn invalidate_spine(&mut self) {
         self.spine = None;
+        self.reveal_spine = None;
+        self.spine_model = None;
     }
 
     /// Update the cached Spine warning marks for committed join steps,
@@ -93,53 +150,125 @@ impl ModelDoc {
         if self.join_warnings != warnings {
             self.join_warnings = warnings;
             self.spine = None;
+            self.reveal_spine = None;
+            self.spine_model = None;
         }
     }
 
-    /// The spine of the Protocol the pane opened, built again whenever the model's generation,
-    /// the last run's id, the manifest's modification time, or the runs folder's modification time
-    /// differs from the one it was built for. The manifest is read afresh for each build, and one
-    /// that cannot be read leaves the spine empty rather than the pane unusable. The model's own
-    /// joins stand in for the ones the manifest's models declare, so the spine's order follows the
-    /// pane.
+    /// The spine of the Protocol the pane opened, built again whenever the
+    /// model's generation, the last run's id, the manifest's modification time,
+    /// the runs folder's modification time, or the shared
+    /// [`brightfield_protocol::FoldState`] differs from the one it was built
+    /// for. Shares `fold_state` with [`ProtocolDoc`]'s [`ProtocolModel`] so
+    /// folding a stage, group, family, or plumbing drawer stays synced across
+    /// Spine, Model view, Grid override, and Graph width.
     ///
-    /// The spine lists every step of its own, with no family folded to one row. The silver and
-    /// failed-value steps of tables with one-word names, such as `silver_stores` and
-    /// `failed_stores`, have the shape of a parameterised family, and folded they would leave
-    /// those tables with no row a click could open them from.
-    pub(super) fn spine(&mut self) -> &ModelSpine {
+    /// Resting (`reveal_tables.is_empty()`) and pick-revealed spines occupy
+    /// separate cache slots over a shared disk-backed `ProtocolModel` so
+    /// `sync_places` and `frame.rs` never evict each other within a frame
+    /// (`spine_pick_over_model_grid_does_not_thrash_model_spine_cache`).
+    pub(super) fn spine(
+        &mut self,
+        fold_state: &mut brightfield_protocol::FoldState,
+        reveal_tables: &[String],
+    ) -> &ModelSpine {
         let manifest = self.doc.protocol.dir.join(arc::spec::MANIFEST_FILENAME);
         let runs = crate::run::runs_dir(&self.doc.protocol.dir);
-        let key = (
+        let base_key: ModelBaseKey = (
             self.doc.generation(),
             self.last_run.as_ref().map(|r| r.run_id.clone()),
             std::fs::metadata(manifest).and_then(|m| m.modified()).ok(),
             std::fs::metadata(runs).and_then(|m| m.modified()).ok(),
         );
-        if self.spine.as_ref().is_none_or(|s| s.key != key) {
-            let mut inputs = agent_protocol_inputs(&self.doc.protocol.dir);
-            inputs.graph_collapsed = inputs.graph_full.clone();
-            inputs.model_joins = Some(crate::protocol::ModelJoins::of(&self.doc.model));
-            let mut model = ProtocolModel::new(inputs, Flow::Vertical);
-            if !self.join_warnings.is_empty() {
-                let mut keyed = std::collections::BTreeMap::new();
-                for step in model.step_names() {
-                    if let Some(msg) = self.join_warnings.get(&step.to_ascii_lowercase()) {
-                        keyed.insert(step, msg.clone());
+        let key = (
+            base_key.0,
+            base_key.1.clone(),
+            base_key.2,
+            base_key.3,
+            fold_state.clone(),
+            reveal_tables.to_vec(),
+        );
+        let is_reveal = !reveal_tables.is_empty();
+        let cache_hit = if is_reveal {
+            self.reveal_spine.as_ref().is_some_and(|s| s.key == key)
+        } else {
+            self.spine.as_ref().is_some_and(|s| s.key == key)
+        };
+        if !cache_hit {
+            if self
+                .spine_model
+                .as_ref()
+                .is_none_or(|(k, ..)| *k != base_key)
+            {
+                let mut inputs = agent_protocol_inputs(&self.doc.protocol.dir);
+                inputs.model_joins = Some(crate::protocol::ModelJoins::of(&self.doc.model));
+                let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+                let compact_fold = model.compact_fold_state();
+                if !self.join_warnings.is_empty() {
+                    let mut keyed = std::collections::BTreeMap::new();
+                    for step in model.step_names() {
+                        if let Some(msg) = self.join_warnings.get(&step.to_ascii_lowercase()) {
+                            keyed.insert(step, msg.clone());
+                        }
+                    }
+                    for (lower, msg) in &self.join_warnings {
+                        keyed.entry(lower.clone()).or_insert_with(|| msg.clone());
+                    }
+                    model.set_join_warnings(keyed);
+                }
+                self.spine_load_count = self.spine_load_count.saturating_add(1);
+                self.spine_model = Some((base_key.clone(), model, compact_fold));
+            }
+            let (_, model, compact_fold_ref) = self.spine_model.as_mut().expect("loaded above");
+            let compact_fold = compact_fold_ref.clone();
+            let expand_all_fold = brightfield_protocol::FoldState::expand_all(&model.folded);
+
+            // Seed newly appearing stage/group bands with their resting default
+            // visibility so manifest edits or first opens start unfolded where
+            // expected without undoing explicit user folds.
+            for band in &model.folded.bands {
+                if self.known_stages.insert(band.id.clone())
+                    && compact_fold.open_stages.contains(&band.id)
+                {
+                    fold_state.open_stages.insert(band.id.clone());
+                }
+                for group in &band.groups {
+                    if self.known_groups.insert(group.id.clone())
+                        && compact_fold.open_groups.contains(&group.id)
+                    {
+                        fold_state.open_groups.insert(group.id.clone());
                     }
                 }
-                for (lower, msg) in &self.join_warnings {
-                    keyed.entry(lower.clone()).or_insert_with(|| msg.clone());
+            }
+
+            // Auto-expand any collapsed drawer, group, stage, or family holding
+            // a failed step once per newly observed run id, leaving manual
+            // folds untouched on subsequent frames for the same run.
+            let current_run_id = model
+                .run()
+                .map(|r| r.run_id.clone())
+                .or_else(|| self.last_run.as_ref().map(|r| r.run_id.clone()));
+            if let Some(run_id) = current_run_id {
+                if self.last_auto_expanded_run_id.as_deref() != Some(run_id.as_str()) {
+                    self.last_auto_expanded_run_id = Some(run_id);
+                    model.auto_expand_failed_into(fold_state);
                 }
-                model.set_join_warnings(keyed);
             }
-            let mut spine = model.spine_with_joins();
-            // The pane always lists the model's step, which the spine leaves out while the model
-            // joins no two tables it lists.
-            if !spine.rows.iter().any(|r| r.role == SpineRole::Model) {
-                spine.rows.push(crate::protocol::model_step_row(0));
+
+            if model.fold_state != *fold_state {
+                model.fold_state = fold_state.clone();
+                model.rebuild_folded();
             }
+            let spine = if reveal_tables.is_empty() {
+                model.spine_with_joins()
+            } else {
+                let target_refs: Vec<&str> = reveal_tables.iter().map(String::as_str).collect();
+                model.spine_revealing_tables(&target_refs)
+            };
+            let thin_spine = model.spine_for_thin();
             let marks = model.step_marks();
+            let row_counts = model.graph_row_counts();
+            let warning_badges = model.graph_warning_badges();
             let graph = model.displayed_graph().clone();
             let statuses = model.statuses().clone();
             let made_with = crate::own_files::folder_made_with_steps(&self.doc.protocol.dir)
@@ -154,36 +283,56 @@ impl ModelDoc {
                 .collect();
             // Any derived tabular step recorded after the model's own load/silver/failed steps
             // (for example a `join-tables` step) also opens its grid view when clicked on the
-            // spine.
-            for row in &spine.rows {
-                if row.role != SpineRole::Asset {
-                    continue;
-                }
-                let Some(node) = row.id.as_ref().and_then(|id| graph.nodes.get(id)) else {
-                    continue;
-                };
-                if !node.kind.is_tabular() {
+            // spine and stays valid in Open Places even when its stage or group is folded.
+            for node in model.full_graph().nodes.values() {
+                if node.kind == brightfield_protocol::graph::AssetKind::Source
+                    || !node.kind.is_tabular()
+                {
                     continue;
                 }
                 let is_made_with = node
                     .step
                     .as_deref()
                     .is_some_and(|step| made_with.contains(step));
-                if !is_made_with && !tables.iter().any(|t| t.eq_ignore_ascii_case(&row.label)) {
-                    tables.push(row.label.clone());
+                if !is_made_with && !tables.iter().any(|t| t.eq_ignore_ascii_case(&node.label)) {
+                    tables.push(node.label.clone());
                 }
             }
-            self.spine = Some(ModelSpine {
+            let updated_key = (
+                base_key.0,
+                base_key.1,
+                base_key.2,
+                base_key.3,
+                fold_state.clone(),
+                reveal_tables.to_vec(),
+            );
+            let built = ModelSpine {
                 tables: crate::protocol::SpineTables::of(&spine, &tables),
+                thin_tables: crate::protocol::SpineTables::of(&thin_spine, &tables),
+                all_tables: tables,
                 spine,
+                thin_spine,
                 caption: model.spine_caption(),
                 graph,
                 statuses,
                 marks,
-                key,
-            });
+                row_counts,
+                warning_badges,
+                compact_fold,
+                expand_all_fold,
+                key: updated_key,
+            };
+            if is_reveal {
+                self.reveal_spine = Some(built);
+            } else {
+                self.spine = Some(built);
+            }
         }
-        self.spine.as_ref().expect("built above")
+        if is_reveal {
+            self.reveal_spine.as_ref().expect("built above")
+        } else {
+            self.spine.as_ref().expect("built above")
+        }
     }
 
     /// Whether the pane is on the canvas, rather than waiting behind the grid.
@@ -215,7 +364,7 @@ impl ModelDoc {
                     || self
                         .spine
                         .as_ref()
-                        .is_some_and(|s| s.tables.contains_table(name))
+                        .is_some_and(|s| s.all_tables.iter().any(|t| t.eq_ignore_ascii_case(name)))
             }
             ModelPlace::Join(name) => model.relationships.iter().any(|r| r.name == *name),
         }
@@ -238,15 +387,34 @@ pub(super) fn draw_model_navigator_rail(
 ) -> (Option<chrome::StripDrawn>, egui::Rect, Option<String>) {
     let navigator_collapsed = spine_width == crate::spine::SpineWidth::Thin;
     let navigator_widget = navigator_panel(navigator, spine_width);
-    let (mut spine, caption, tables, model_graph, model_statuses, model_marks) = {
-        let held = model.spine();
+    let (
+        mut spine,
+        thin_spine,
+        caption,
+        tables,
+        thin_tables,
+        model_graph,
+        model_statuses,
+        model_marks,
+        model_row_counts,
+        model_warning_badges,
+        compact_fold,
+        expand_all_fold,
+    ) = {
+        let held = model.spine(&mut protocol_doc.model.fold_state, &[]);
         (
             held.spine.clone(),
+            held.thin_spine.clone(),
             held.caption.clone(),
             held.tables.clone(),
+            held.thin_tables.clone(),
             held.graph.clone(),
             held.statuses.clone(),
             held.marks.clone(),
+            held.row_counts.clone(),
+            held.warning_badges.clone(),
+            held.compact_fold.clone(),
+            held.expand_all_fold.clone(),
         )
     };
     for row in &mut spine.rows {
@@ -254,6 +422,9 @@ pub(super) fn draw_model_navigator_rail(
     }
     let mut rail_strip = None;
     let mut rail_clicked: Option<String> = None;
+    let mut fold_clicked: Option<crate::spine::SpineFold> = None;
+    let mut compact_picked = false;
+    let mut expand_all_picked = false;
     let drawn = navigator_widget
         .frame(chrome::region_frame(navigator.frame, ui, mode))
         .show(ui, |ui| {
@@ -267,12 +438,21 @@ pub(super) fn draw_model_navigator_rail(
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 child.shrink_clip_rect(body);
-                let focused_model = spine.rows.iter().position(|r| r.role == SpineRole::Model);
-                let (marks, clicked_idx) =
-                    crate::protocol::spine_thin_ui(&mut child, &spine, focused_model, &[], mode);
+                let focused_model = thin_spine
+                    .rows
+                    .iter()
+                    .position(|r| r.role == SpineRole::Model);
+                let (marks, clicked_idx) = crate::protocol::spine_thin_ui(
+                    &mut child,
+                    &thin_spine,
+                    focused_model,
+                    &[],
+                    mode,
+                );
                 protocol_doc.thin_marks = marks;
                 if let Some(idx) = clicked_idx {
-                    rail_clicked = crate::protocol::step_target_table(&spine, idx, &tables);
+                    rail_clicked =
+                        crate::protocol::step_target_table(&thin_spine, idx, &thin_tables);
                 }
                 return;
             }
@@ -311,22 +491,48 @@ pub(super) fn draw_model_navigator_rail(
                     graph: &model_graph,
                     statuses: &model_statuses,
                     marks: &model_marks,
+                    row_counts: &model_row_counts,
+                    warning_badges: &model_warning_badges,
                     picked_step: None,
                     override_hash: crate::protocol::hash_graph(&model_graph),
                 };
                 let clicked = protocol_doc.draw_rail_graph_over(&mut child, &input, None, mode);
-                if let Some(id) = clicked {
-                    rail_clicked = model_graph
-                        .nodes
-                        .get(&id)
-                        .and_then(|n| {
-                            spine.rows.iter().find_map(|r| {
-                                (r.id.as_ref() == Some(&id) || r.label == n.label)
-                                    .then(|| tables.table(r))
-                                    .flatten()
-                            })
-                        })
-                        .map(str::to_string);
+                match clicked {
+                    Some(crate::protocol::CanvasHit::Drawer(anchor)) => {
+                        protocol_doc.model.fold_state.toggle_drawer(&anchor);
+                        child.ctx().request_repaint();
+                    }
+                    Some(crate::protocol::CanvasHit::Node(id)) => {
+                        use brightfield_protocol::graph::AssetKind;
+                        match model_graph.nodes.get(&id).map(|n| n.kind) {
+                            Some(AssetKind::StageTile) => {
+                                protocol_doc.model.fold_state.toggle_stage(&id);
+                                child.ctx().request_repaint();
+                            }
+                            Some(AssetKind::GroupTile) => {
+                                protocol_doc.model.fold_state.toggle_group(&id);
+                                child.ctx().request_repaint();
+                            }
+                            Some(AssetKind::Family) => {
+                                protocol_doc.model.fold_state.toggle_family(&id);
+                                child.ctx().request_repaint();
+                            }
+                            _ => {
+                                rail_clicked = model_graph
+                                    .nodes
+                                    .get(&id)
+                                    .and_then(|n| {
+                                        spine.rows.iter().find_map(|r| {
+                                            (r.id.as_ref() == Some(&id) || r.label == n.label)
+                                                .then(|| tables.table(r))
+                                                .flatten()
+                                        })
+                                    })
+                                    .map(str::to_string);
+                            }
+                        }
+                    }
+                    Some(crate::protocol::CanvasHit::Chip(..)) | None => {}
                 }
             } else {
                 let model_steps: std::collections::BTreeSet<String> = spine
@@ -355,14 +561,21 @@ pub(super) fn draw_model_navigator_rail(
                                         && model_steps.contains(&row.label))
                             },
                             muted: &|_| false,
-                            folds: false,
+                            folds: true,
                             edits_step: &|_| false,
                             edit_refusal: None,
                         };
                         let listed = crate::protocol::spine_list_ui(ui, &spine, &style, mode);
                         protocol_doc.spine_drawn = listed.rows;
-                        protocol_doc.spine_curves = listed.curves;
-                        rail_clicked = listed.clicked.and_then(|i| {
+                        protocol_doc.compact_chip = listed.compact_chip;
+                        protocol_doc.expand_all_chip = listed.expand_all_chip;
+                        compact_picked = listed.compact_picked;
+                        expand_all_picked = listed.expand_all_picked;
+                        fold_clicked = listed
+                            .fold_clicked
+                            .and_then(|i| spine.rows.get(i))
+                            .and_then(|row| row.fold.clone());
+                        rail_clicked = listed.clicked.or(listed.step_clicked).and_then(|i| {
                             let row = spine.rows.get(i)?;
                             if row.role == SpineRole::Step {
                                 crate::protocol::step_target_table(&spine, i, &tables)
@@ -373,6 +586,16 @@ pub(super) fn draw_model_navigator_rail(
                     });
             }
         });
+    if compact_picked {
+        protocol_doc.model.fold_state = compact_fold;
+        ui.ctx().request_repaint();
+    } else if expand_all_picked {
+        protocol_doc.model.fold_state = expand_all_fold;
+        ui.ctx().request_repaint();
+    } else if let Some(fold) = fold_clicked {
+        crate::protocol::apply_fold_to_state(&mut protocol_doc.model.fold_state, &fold);
+        ui.ctx().request_repaint();
+    }
     (rail_strip, drawn.response.rect, rail_clicked)
 }
 
@@ -677,7 +900,34 @@ impl MeridianApp {
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
         let prev_staged = self.staged_protocol_dir();
+        let same_dir = self
+            .model
+            .as_ref()
+            .is_some_and(|m| m.doc.protocol.dir == dir)
+            || self.own_protocol().is_some_and(|p| p.dir == dir);
+        let preserved = same_dir.then(|| {
+            let known = if let Some(model) = self.model.as_ref() {
+                (model.known_stages.clone(), model.known_groups.clone())
+            } else {
+                let mut stages = std::collections::BTreeSet::new();
+                let mut groups = std::collections::BTreeSet::new();
+                for band in &self.protocol.doc.model.folded.bands {
+                    stages.insert(band.id.clone());
+                    for group in &band.groups {
+                        groups.insert(group.id.clone());
+                    }
+                }
+                (stages, groups)
+            };
+            (self.protocol.doc.model.fold_state.clone(), known)
+        });
         self.adopt_boot(Boot::empty());
+        let (known_stages, known_groups) = if let Some((fold_state, known)) = preserved {
+            self.protocol.doc.model.fold_state = fold_state;
+            known
+        } else {
+            Default::default()
+        };
         let first_source = doc.protocol.sources.tables.first().map(|t| t.file.clone());
         let tables = doc.protocol.sources.tables.len();
         self.model = Some(ModelDoc {
@@ -690,7 +940,13 @@ impl MeridianApp {
             grid_join: None,
             places: crate::spine::OpenPlaces::default(),
             spine: None,
+            reveal_spine: None,
+            spine_model: None,
+            spine_load_count: 0,
+            known_stages,
+            known_groups,
             join_warnings: std::collections::BTreeMap::new(),
+            last_auto_expanded_run_id: None,
         });
         // The canvas shows the model, so the ribbon shows the Model stage's commands rather
         // than Shape's, which a model with no grid open cannot take.
@@ -779,6 +1035,11 @@ impl MeridianApp {
             self.open_doc_id.clone(),
             self.canvas_holds.clone(),
         );
+        let preserved_fold = self.protocol.doc.model.fold_state.clone();
+        let preserved_known = self
+            .model
+            .as_ref()
+            .map(|m| (m.known_stages.clone(), m.known_groups.clone()));
         self.join_workbench.worker.drain_dir(&dir);
         // A reload is no new open: the ribbon keeps the tab the analyst left it on.
         let ribbon = self.ribbon;
@@ -791,6 +1052,13 @@ impl MeridianApp {
         };
         if !self.open_model_pane_with(ctx, reloaded.protocol, runner, was_discovering, false) {
             return;
+        }
+        self.protocol.doc.model.fold_state = preserved_fold;
+        if let (Some(model), Some((known_stages, known_groups))) =
+            (self.model.as_mut(), preserved_known)
+        {
+            model.known_stages = known_stages;
+            model.known_groups = known_groups;
         }
         if let Some(path) = reloaded.refused {
             self.note_refused_step_file(path);
@@ -1166,11 +1434,13 @@ impl MeridianApp {
                     Ok(saved) => (saved, None),
                     Err(err) => (false, Some(err)),
                 };
+                let preserved_fold = self.protocol.doc.model.fold_state.clone();
                 let mut boot = Boot::of_opened_file(opened);
                 if has_saved_chart {
                     boot.opening = super::OpeningSurface::AuthoredDashboard;
                 }
                 self.adopt_boot(boot);
+                self.protocol.doc.model.fold_state = preserved_fold;
                 // The rows open in the grid, as the status band and the crumbs name them, with
                 // the generated chart a press of Chart away. A chart saved for them is what the
                 // analyst last made of them, and opens instead.
@@ -1274,7 +1544,9 @@ impl MeridianApp {
         let Some(mut model) = self.model.take() else {
             return false;
         };
+        let preserved_fold = self.protocol.doc.model.fold_state.clone();
         self.adopt_boot(Boot::empty());
+        self.protocol.doc.model.fold_state = preserved_fold;
         self.join_workbench.clear_grid_state();
         self.charts.doc.ephemeral_grid_condition = None;
         model.in_grid = None;
@@ -1300,6 +1572,13 @@ impl MeridianApp {
     pub fn model_spine_rows(&self) -> Option<Vec<crate::protocol::SpineRow>> {
         let spine = self.model.as_ref()?.spine.as_ref()?;
         Some(spine.spine.rows.clone())
+    }
+
+    /// Number of times `ModelDoc::spine` loaded `agent_protocol_inputs` from
+    /// disk for the current model pane (a test hook verifying cache stability).
+    #[must_use]
+    pub fn model_spine_load_count(&self) -> u64 {
+        self.model.as_ref().map_or(0, |m| m.spine_load_count)
     }
 
     /// The model pane's document, mutably — the seam a test or a later verb saves a model
@@ -1355,6 +1634,7 @@ impl MeridianApp {
             )
         };
         model.last_run_said = Some(said.clone());
+        model.invalidate_spine();
         let landed = model.last_run.is_some();
         self.note_run_landed(&dir, finished.record.is_some());
         self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
