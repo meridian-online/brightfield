@@ -1666,10 +1666,11 @@ fn plumbing_drawer_row(
     );
     x += spacing::SPACE_3;
 
-    // Paint the rolled-up step mark on the drawer row whenever its folded steps
+    // Paint the rolled-up step mark on the drawer row when its folded steps
     // carry an actionable state (`Failed`, `Stale`, or `Running`), keeping quiet
-    // (`Ok` / `NotRun`) drawers uncluttered and recording `mark: None` when
-    // nothing was painted.
+    // (`Ok` / `NotRun`) drawers uncluttered and recording `mark: None` when no
+    // mark is painted
+    // (`failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer`).
     let drawn_mark = row.state.map(spine_state_mark).filter(|m| {
         matches!(
             m,

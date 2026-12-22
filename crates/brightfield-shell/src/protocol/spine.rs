@@ -313,9 +313,10 @@ impl SpineRow {
     }
 
     /// Whether this row carries a non-empty quarantine step mark for
-    /// [`crate::spine::SpineWidth::Thin`]: always on a [`SpineRole::DrawerStep`]
-    /// whose step produces a non-empty `__failed` table, and on a collapsed
-    /// [`SpineRole::PlumbingDrawer`] when drawers are folded (never both).
+    /// [`crate::spine::SpineWidth::Thin`]: on a [`SpineRole::DrawerStep`] whose
+    /// step produces a non-empty `__failed` table, or on a collapsed
+    /// [`SpineRole::PlumbingDrawer`] when drawers are folded
+    /// (`thin_spine_keeps_quarantine_diamond_when_drawer_is_open`).
     #[must_use]
     pub fn has_thin_quarantine(&self) -> bool {
         self.quarantine_step.is_some()
