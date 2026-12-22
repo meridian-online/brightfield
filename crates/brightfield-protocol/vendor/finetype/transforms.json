@@ -4,6 +4,10 @@
    "duckdb_type": "VARCHAR",
    "transform": "CAST({col} AS VARCHAR)"
   },
+  "container.array.list": {
+   "duckdb_type": "LIST",
+   "transform": "{col}"
+  },
   "container.array.pipe_separated": {
    "duckdb_type": "VARCHAR",
    "transform": "CAST({col} AS VARCHAR)"
@@ -15,6 +19,10 @@
   "container.array.whitespace_separated": {
    "duckdb_type": "VARCHAR",
    "transform": "CAST({col} AS VARCHAR)"
+  },
+  "container.key_value.map": {
+   "duckdb_type": "MAP",
+   "transform": "{col}"
   },
   "container.key_value.query_string": {
    "duckdb_type": "VARCHAR",
@@ -39,6 +47,18 @@
   "container.object.s_expression": {
    "duckdb_type": "VARCHAR",
    "transform": "CAST({col} AS VARCHAR)"
+  },
+  "container.object.struct": {
+   "duckdb_type": "STRUCT",
+   "transform": "{col}"
+  },
+  "container.object.union": {
+   "duckdb_type": "UNION",
+   "transform": "{col}"
+  },
+  "container.object.variant": {
+   "duckdb_type": "VARIANT",
+   "transform": "{col}"
   },
   "container.object.xml": {
    "duckdb_type": "VARCHAR",
@@ -150,7 +170,7 @@
   },
   "datetime.date.julian": {
    "duckdb_type": "DATE",
-   "transform": "strptime(concat('20', {col}), '%Y-%j')::DATE"
+   "transform": "strptime({col}, '%y-%j')::DATE"
   },
   "datetime.date.korean_ymd": {
    "duckdb_type": "DATE",
@@ -229,15 +249,15 @@
    "transform": "CAST(CASE WHEN REGEXP_MATCHES({col}, '^P\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}$') THEN\n  REGEXP_EXTRACT({col}, '^P(\\d{4})-', 1) || ' years ' ||\n  REGEXP_EXTRACT({col}, '^P\\d{4}-(\\d{2})-', 1) || ' months ' ||\n  REGEXP_EXTRACT({col}, '^P\\d{4}-\\d{2}-(\\d{2})T', 1) || ' days ' ||\n  REGEXP_EXTRACT({col}, 'T(\\d{2}:\\d{2}:\\d{2})$', 1)\nELSE\n  COALESCE(NULLIF(REPLACE(REGEXP_EXTRACT({col}, '([\\d.,]+)Y', 1), ',', '.'), '') || ' years ', '') ||\n  COALESCE(NULLIF(REPLACE(REGEXP_EXTRACT({col}, '^-?P(?:[\\d.,]+Y)?([\\d.,]+)M', 1), ',', '.'), '') || ' months ', '') ||\n  COALESCE(NULLIF(REPLACE(REGEXP_EXTRACT({col}, '([\\d.,]+)W', 1), ',', '.'), '') || ' weeks ', '') ||\n  COALESCE(NULLIF(REPLACE(REGEXP_EXTRACT({col}, '([\\d.,]+)D', 1), ',', '.'), '') || ' days ', '') ||\n  COALESCE(NULLIF(REPLACE(REGEXP_EXTRACT({col}, '([\\d.,]+)H', 1), ',', '.'), '') || ' hours ', '') ||\n  COALESCE(NULLIF(REPLACE(REGEXP_EXTRACT({col}, 'T(?:[\\d.,]+H)?([\\d.,]+)M', 1), ',', '.'), '') || ' minutes ', '') ||\n  COALESCE(NULLIF(REPLACE(REGEXP_EXTRACT({col}, '([\\d.,]+)S', 1), ',', '.'), '') || ' seconds', '0 seconds')\nEND AS INTERVAL)\n"
   },
   "datetime.epoch.unix_microseconds": {
-   "duckdb_type": "TIMESTAMP",
+   "duckdb_type": "TIMESTAMP WITH TIME ZONE",
    "transform": "to_timestamp({col}::BIGINT / 1000000)"
   },
   "datetime.epoch.unix_milliseconds": {
-   "duckdb_type": "TIMESTAMP",
+   "duckdb_type": "TIMESTAMP WITH TIME ZONE",
    "transform": "to_timestamp({col}::BIGINT / 1000)"
   },
   "datetime.epoch.unix_seconds": {
-   "duckdb_type": "TIMESTAMP",
+   "duckdb_type": "TIMESTAMP WITH TIME ZONE",
    "transform": "to_timestamp({col}::BIGINT)"
   },
   "datetime.offset.iana": {
@@ -288,6 +308,18 @@
    "duckdb_type": "TIMESTAMP",
    "transform": "strptime({col}, '%a %b %-d %H:%M:%S %Y')"
   },
+  "datetime.timestamp.ctime_offset": {
+   "duckdb_type": "TIMESTAMP WITH TIME ZONE",
+   "transform": "strptime({col}, '%a %b %-d %H:%M:%S %z %Y')"
+  },
+  "datetime.timestamp.ctime_tz": {
+   "duckdb_type": "VARCHAR",
+   "transform": "CAST({col} AS VARCHAR)"
+  },
+  "datetime.timestamp.dmy_dash_24h": {
+   "duckdb_type": "TIMESTAMP",
+   "transform": "strptime({col}, ['%d-%m-%Y %H:%M:%S', '%d-%m-%Y %H:%M'])"
+  },
   "datetime.timestamp.dmy_hm": {
    "duckdb_type": "TIMESTAMP",
    "transform": "strptime({col}, '%d/%m/%Y %H:%M')"
@@ -301,7 +333,7 @@
    "transform": "strptime({col}, '%Y.%m.%d %H:%M:%S')"
   },
   "datetime.timestamp.epoch_nanoseconds": {
-   "duckdb_type": "TIMESTAMP",
+   "duckdb_type": "TIMESTAMP_NS",
    "transform": "make_timestamp_ns({col}::BIGINT)"
   },
   "datetime.timestamp.iso_8601": {
@@ -356,6 +388,10 @@
    "duckdb_type": "TIMESTAMP",
    "transform": "strptime({col}, '%m/%d/%Y %I:%M %p')"
   },
+  "datetime.timestamp.mdy_12h_seconds": {
+   "duckdb_type": "TIMESTAMP",
+   "transform": "strptime({col}, '%m/%d/%Y %I:%M:%S %p')"
+  },
   "datetime.timestamp.mdy_24h": {
    "duckdb_type": "TIMESTAMP",
    "transform": "strptime({col}, '%m/%d/%Y %H:%M:%S')"
@@ -400,9 +436,17 @@
    "duckdb_type": "TIMESTAMP",
    "transform": "strptime({col}, '%Y-%m-%d %H:%M:%S')"
   },
+  "datetime.timestamp.sql_utc": {
+   "duckdb_type": "TIMESTAMP WITH TIME ZONE",
+   "transform": "strptime({col}, ['%Y-%m-%d %H:%M:%S %Z', '%Y-%m-%d %H:%M:%S.%f %Z'])"
+  },
   "datetime.timestamp.syslog_bsd": {
    "duckdb_type": "VARCHAR",
    "transform": "strptime(CAST(YEAR(CURRENT_DATE) AS VARCHAR) || ' ' || {col}, '%Y %b %-d %H:%M:%S')"
+  },
+  "datetime.timestamp.ymd_12h": {
+   "duckdb_type": "TIMESTAMP",
+   "transform": "strptime({col}, ['%Y-%m-%d %I:%M:%S %p', '%Y-%m-%d %I:%M %p'])"
   },
   "finance.banking.aba_routing": {
    "duckdb_type": "VARCHAR",
@@ -474,7 +518,7 @@
   },
   "finance.currency.amount_space": {
    "duckdb_type": "DECIMAL",
-   "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE({col}, '[€$£¥₹₩₿\\p{Sc}]', '', 'g'), '[\\s\\x{00A0}]+', '', 'g'), ',', '.'), '\\.$', '') AS DECIMAL(18,2))"
+   "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE({col}, '[€$£¥₹₩₿\\p{Sc}]', '', 'g'), '[\\s\\x{00A0}\\x{202F}]+', '', 'g'), ',', '.'), '\\.$', '') AS DECIMAL(18,2))"
   },
   "finance.currency.currency_code": {
    "duckdb_type": "VARCHAR",
@@ -541,7 +585,7 @@
    "transform": "CAST({col} AS VARCHAR)"
   },
   "geography.coordinate.coordinates": {
-   "duckdb_type": "POINT",
+   "duckdb_type": "STRUCT",
    "transform": "STRUCT_PACK(lat := CAST(REGEXP_EXTRACT({col}, '^(-?[0-9]+(?:\\.[0-9]+)?)', 1) AS DOUBLE), lon := CAST(REGEXP_EXTRACT({col}, '(-?[0-9]+(?:\\.[0-9]+)?)$', 1) AS DOUBLE))"
   },
   "geography.coordinate.dms": {
@@ -567,6 +611,10 @@
   "geography.coordinate.plus_code": {
    "duckdb_type": "VARCHAR",
    "transform": "CAST({col} AS VARCHAR)"
+  },
+  "geography.format.geometry": {
+   "duckdb_type": "GEOMETRY",
+   "transform": "{col}"
   },
   "geography.format.wkt": {
    "duckdb_type": "VARCHAR",
@@ -790,11 +838,11 @@
   },
   "representation.file.file_size": {
    "duckdb_type": "BIGINT",
-   "transform": "CASE REGEXP_EXTRACT({col}, '([A-Za-z]+)$', 1)\n  WHEN '' THEN 1\n  WHEN 'B' THEN 1\n  WHEN 'kB' THEN 1000\n  WHEN 'KB' THEN 1000\n  WHEN 'MB' THEN 1000000\n  WHEN 'GB' THEN 1000000000\n  WHEN 'TB' THEN 1000000000000\n  WHEN 'PB' THEN 1000000000000000\n  WHEN 'K' THEN 1024\n  WHEN 'KiB' THEN 1024\n  WHEN 'M' THEN 1048576\n  WHEN 'MiB' THEN 1048576\n  WHEN 'G' THEN 1073741824\n  WHEN 'GiB' THEN 1073741824\n  WHEN 'T' THEN 1099511627776\n  WHEN 'TiB' THEN 1099511627776\n  WHEN 'P' THEN 1125899906842624\n  WHEN 'PiB' THEN 1125899906842624\nEND * CAST(REGEXP_EXTRACT({col}, '^([0-9.]+)', 1) AS DOUBLE)\n"
+   "transform": "CAST(ROUND(CASE REGEXP_EXTRACT({col}, '([A-Za-z]+)$', 1)\n  WHEN '' THEN 1\n  WHEN 'B' THEN 1\n  WHEN 'kB' THEN 1000\n  WHEN 'KB' THEN 1000\n  WHEN 'MB' THEN 1000000\n  WHEN 'GB' THEN 1000000000\n  WHEN 'TB' THEN 1000000000000\n  WHEN 'PB' THEN 1000000000000000\n  WHEN 'K' THEN 1024\n  WHEN 'KiB' THEN 1024\n  WHEN 'M' THEN 1048576\n  WHEN 'MiB' THEN 1048576\n  WHEN 'G' THEN 1073741824\n  WHEN 'GiB' THEN 1073741824\n  WHEN 'T' THEN 1099511627776\n  WHEN 'TiB' THEN 1099511627776\n  WHEN 'P' THEN 1125899906842624\n  WHEN 'PiB' THEN 1125899906842624\nEND * CAST(REGEXP_EXTRACT({col}, '^([0-9.]+)', 1) AS DOUBLE)) AS BIGINT)\n"
   },
   "representation.file.mime_type": {
    "duckdb_type": "VARCHAR",
-   "transform": "LOWER(CAST({col} AS VARCHAR))"
+   "transform": "CASE WHEN STRPOS(CAST({col} AS VARCHAR), ';') > 0 THEN LOWER(SPLIT_PART(CAST({col} AS VARCHAR), ';', 1)) || SUBSTR(CAST({col} AS VARCHAR), STRPOS(CAST({col} AS VARCHAR), ';')) ELSE LOWER(CAST({col} AS VARCHAR)) END"
   },
   "representation.format.color_hex": {
    "duckdb_type": "VARCHAR",
@@ -846,7 +894,7 @@
   },
   "representation.numeric.si_number": {
    "duckdb_type": "DOUBLE",
-   "transform": "CASE\n  WHEN regexp_extract(regexp_replace({col}, '^[\\\\$€£+-]', ''), '[KkMmBbTt]$') IN ('K','k')\n    THEN CAST(regexp_replace(regexp_replace({col}, '^[\\\\$€£+-]', ''), '[Kk]$', '') AS DOUBLE) * 1000\n  WHEN regexp_extract(regexp_replace({col}, '^[\\\\$€£+-]', ''), '[KkMmBbTt]$') IN ('M','m')\n    THEN CAST(regexp_replace(regexp_replace({col}, '^[\\\\$€£+-]', ''), '[Mm]$', '') AS DOUBLE) * 1000000\n  WHEN regexp_extract(regexp_replace({col}, '^[\\\\$€£+-]', ''), '[KkMmBbTt]$') IN ('B','b')\n    THEN CAST(regexp_replace(regexp_replace({col}, '^[\\\\$€£+-]', ''), '[Bb]$', '') AS DOUBLE) * 1000000000\n  WHEN regexp_extract(regexp_replace({col}, '^[\\\\$€£+-]', ''), '[KkMmBbTt]$') IN ('T','t')\n    THEN CAST(regexp_replace(regexp_replace({col}, '^[\\\\$€£+-]', ''), '[Tt]$', '') AS DOUBLE) * 1000000000000\nEND\n"
+   "transform": "CAST(\n  regexp_replace(regexp_replace({col}, '^([+-]?)[$€£]', '\\1'), '[KkMmBbTt]$', '')\n  || CASE UPPER(RIGHT({col}, 1))\n    WHEN 'K' THEN 'e3'\n    WHEN 'M' THEN 'e6'\n    WHEN 'B' THEN 'e9'\n    WHEN 'T' THEN 'e12'\n  END\nAS DOUBLE)\n"
   },
   "representation.scientific.cas_number": {
    "duckdb_type": "VARCHAR",
@@ -949,7 +997,7 @@
    "transform": "CAST({col} AS VARCHAR)"
   },
   "technology.identifier.snowflake_id": {
-   "duckdb_type": "BIGINT",
+   "duckdb_type": "TIMESTAMP",
    "transform": "epoch_ms(({col}::BIGINT >> 22) + 1288834974657)"
   },
   "technology.identifier.tsid": {
@@ -1014,5 +1062,5 @@
   }
  },
  "source": "https://github.com/meridian-online/finetype/blob/<tag>/labels/definitions_*.yaml",
- "tag": "v0.6.69"
+ "tag": "v0.6.71"
 }

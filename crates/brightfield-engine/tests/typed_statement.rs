@@ -102,3 +102,41 @@ fn a_syntax_error_is_refused_in_the_not_a_query_words() {
         "{e}"
     );
 }
+
+/// Set for the child [`the_gate_fetches_no_extension`] runs itself as.
+const COLD_CHILD_VAR: &str = "BF_TYPED_STATEMENT_COLD_CHILD";
+
+/// **The gate answers from the binary alone.** It parses with
+/// `json_serialize_sql`, which is in DuckDB's JSON extension; unless that is
+/// linked in, DuckDB downloads it into `~/.duckdb` on first use, and a preview
+/// of typed SQL waits on the network where its stop cannot reach. The child
+/// runs with an empty home, so a download shows there, and a machine with no
+/// network fails the child instead.
+#[test]
+fn the_gate_fetches_no_extension() {
+    if std::env::var_os(COLD_CHILD_VAR).is_some() {
+        assert_eq!(read_only_statement("select 1"), Ok(()));
+        return;
+    }
+    let home = TempDir::new("cold-home");
+    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", "the_gate_fetches_no_extension", "--nocapture"])
+        .env(COLD_CHILD_VAR, "1")
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .output()
+        .expect("the child runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
+    let fetched = home.path().join(".duckdb").join("extensions");
+    assert!(
+        !fetched.exists(),
+        "the gate downloaded an extension into {}",
+        fetched.display()
+    );
+}

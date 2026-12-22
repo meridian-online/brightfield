@@ -97,7 +97,7 @@ VCPKG_COMMIT="cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3"
 VCPKG_URL="https://github.com/microsoft/vcpkg"
 # FineType: the tag is packaging/finetype-pin.env's; this is the commit it names.
 FINETYPE_URL="https://github.com/meridian-online/finetype"
-FINETYPE_COMMIT="a626e542dad245f707d3713918293ffe5671c5ac"
+FINETYPE_COMMIT="14cfca96df90220905216d938136d76a01adfd73"
 
 JOBS="${BRIGHTFIELD_DUCKDB_JOBS:-6}"
 case "$JOBS" in ''|*[!0-9]*) fail "BRIGHTFIELD_DUCKDB_JOBS='${JOBS}' is not a number" ;; esac

@@ -57,13 +57,15 @@ const SAMPLEABLE: &[(&str, &str)] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewPlan {
     /// The Protocol runs in its own folder: no step the node needs reads over
-    /// the network for a file that is not on disk already.
+    /// the network for a file that is not on disk already, and none is one
+    /// arc generated that writes a file.
     Run,
     /// The Protocol runs in a scratch copy with these URLs read as samples.
     Sample { fetches: Vec<String> },
     /// The node needs no source read over the network, but the Protocol has
-    /// steps that would read one in full. It runs in a scratch copy without
-    /// them, so its rows are whole and nothing is fetched.
+    /// steps that would read one in full, or steps arc generated that write a
+    /// file. It runs in a scratch copy without them, so its rows are whole,
+    /// nothing is fetched and no file is written for the analyst.
     Isolated,
     /// A source the node needs is read over the network in a way a sample
     /// cannot read, so only a full run shows the node. `source` is its URL,
@@ -131,6 +133,33 @@ pub(crate) fn written_by(step: &arc::spec::Step) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Where the step `step` of the Protocol in `dir` writes a file, when it is
+/// one arc generated that does ([`crate::generated::is_sink_model`]): `None`
+/// for another step, and an inner `None` for a destination that is an
+/// expression.
+fn exported_by(dir: &Path, step: &arc::spec::Step) -> Option<Option<String>> {
+    use brightfield_engine::extensions::{statement_kinds, StatementKind};
+    let model = std::fs::read_to_string(dir.join(step.sql.as_deref()?)).ok()?;
+    if !model.starts_with(crate::generated::HEADER) || !crate::generated::is_sink_model(&model) {
+        return None;
+    }
+    statement_kinds(&model)
+        .into_iter()
+        .find_map(|kind| match kind {
+            StatementKind::CopyTo(to) => Some(to),
+            _ => None,
+        })
+}
+
+/// The file the step `step` of the Protocol in `dir` writes: what its `with:`
+/// names ([`written_by`]), or where the SQL arc generated for it copies to.
+/// What a sample's copy keeps and what is checked for secrets first both read
+/// it, so the copy runs no step the check passed over
+/// (`an_export_a_sample_runs_for_its_file_is_checked_for_secrets`).
+pub(crate) fn file_written(dir: &Path, step: &arc::spec::Step) -> Option<String> {
+    written_by(step).or_else(|| exported_by(dir, step).flatten())
+}
+
 /// The steps of `manifest`, run in `dir`, that the node standing on `needs`
 /// needs and that read over the network for a file not on disk.
 fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> Vec<NetworkStep> {
@@ -170,7 +199,9 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
 /// it needs that read over the network for a file not on disk. An
 /// `http_fetch` whose URL ends, query string ignored, in a form of rows is
 /// sampled; any other such step can only be run in full. A Protocol with such
-/// steps the node does not need runs without them, in a copy.
+/// steps the node does not need runs without them, in a copy, and so does one
+/// with a step arc generated that writes a file: only the analyst's Run writes
+/// it (`a_protocol_with_an_export_previews_its_other_tables_without_writing_it`).
 #[must_use]
 pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> PreviewPlan {
     let mut fetches = Vec::new();
@@ -184,7 +215,12 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
     }
     if !fetches.is_empty() {
         PreviewPlan::Sample { fetches }
-    } else if network_steps(dir, manifest, &Upstream::default()).is_empty() {
+    } else if network_steps(dir, manifest, &Upstream::default()).is_empty()
+        && !manifest
+            .steps
+            .iter()
+            .any(|step| exported_by(dir, step).is_some())
+    {
         PreviewPlan::Run
     } else {
         PreviewPlan::Isolated
@@ -352,8 +388,8 @@ pub(crate) fn copy_folder(
 /// # Errors
 ///
 /// The manifest does not load or needs a source a sample cannot read; a
-/// sampled file or the Protocol's database is outside its folder, so the copy
-/// would write it; the copy cannot be made; a source refuses, or its rows do
+/// sampled file, a file a needed step exports or the Protocol's database is
+/// outside its folder, so the copy would write it; the copy cannot be made; a source refuses, or its rows do
 /// not read; arc does not run the copy to the end. Each says why in a
 /// sentence a pane can show.
 pub fn sample_run(
@@ -380,6 +416,25 @@ pub fn sample_run(
             return Err(format!(
                 "{out} is outside the Protocol's folder, so a sample would write it. A \
                  full run shows this node."
+            ));
+        }
+    }
+    // A file the node reads that another step exports is written in the copy,
+    // and so has to be one of the folder's own.
+    for step in &manifest.steps {
+        let Some(to) = exported_by(dir, step) else {
+            continue;
+        };
+        // DuckDB reads a leading `~` as the home folder, and `file:/` and
+        // `s3://` as addresses, none of which the path's parts show.
+        let inside = to
+            .as_deref()
+            .is_some_and(|to| !to.contains(':') && !to.starts_with('~') && stays_inside(to));
+        if !inside && needs.needs(&step.name, to.as_deref()) {
+            return Err(format!(
+                "{} writes outside the Protocol's folder, so a preview does not run it. A \
+                 full run shows this node.",
+                step.name
             ));
         }
     }
@@ -425,7 +480,7 @@ pub fn sample_run(
         .enumerate()
         .rev()
         .filter(|(at, step)| {
-            sampled.contains(at) || !needs.needs(&step.name, written_by(step).as_deref())
+            sampled.contains(at) || !needs.needs(&step.name, file_written(dir, step).as_deref())
         })
         .map(|(at, _)| arc::spec::SpecEdit::Delete {
             path: vec![
