@@ -83,6 +83,7 @@ use crate::shelf::{ColumnList, ListReport};
 pub(crate) use canvas_pane::{graph_grammar_line, CanvasHit};
 pub(crate) use filter_bar::{
     draw_graph_filter_header, draw_spine_filter_strip, graph_filter_search_id,
+    spine_filter_search_id,
 };
 pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
 pub use inspector_pane::{
@@ -1638,6 +1639,7 @@ impl ProtocolDoc {
         };
         let saved_fold = same_dir.then(|| self.model.fold_state.clone());
         let saved_filter = same_dir.then(|| self.model.filter.clone());
+        let saved_spine_filter_open = same_dir && self.model.spine_filter_open;
         self.model = ProtocolModel::new(inputs, self.model.flow());
         if let Some(mut fold_state) = saved_fold {
             // Preserve the user's fold choices for bands that already existed,
@@ -1658,6 +1660,7 @@ impl ProtocolDoc {
             if let Some(filter) = saved_filter {
                 self.model.filter = filter;
             }
+            self.model.spine_filter_open = saved_spine_filter_open;
             self.model.rebuild_folded();
         }
         if auto_expand_failures {

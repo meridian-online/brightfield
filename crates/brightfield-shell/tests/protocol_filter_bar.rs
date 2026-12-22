@@ -1196,3 +1196,89 @@ fn focus_jump_is_unavailable_and_slash_is_ignored_on_step_and_report_canvases() 
         "/ must not focus hidden filter search on an empty Protocol"
     );
 }
+
+#[test]
+fn spine_filter_search_escape_unwinds_query_then_chips() {
+    let mut win = scenes::data_file();
+    assert!(!win.app.graph_on_canvas());
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        let caret = win
+            .app
+            .rail_collapse_rect(NAVIGATOR_RAIL)
+            .expect("navigator collapse caret")
+            .center();
+        win.click(caret);
+    }
+
+    // Open the Spine filter strip.
+    let toggle = win
+        .app
+        .spine_filter_bar()
+        .and_then(|d| d.toggle_chip)
+        .expect("Spine filter toggle chip drawn");
+    win.click(toggle.center());
+    assert!(win.app.protocol_model().spine_filter_open);
+
+    // Activate a stage chip, then click the Spine search field and type a query.
+    let stage_rect = win
+        .app
+        .spine_filter_bar()
+        .expect("Spine filter strip drawn")
+        .stage_chips
+        .iter()
+        .find_map(|(st, _, r)| st.as_ref().map(|_| *r))
+        .expect("at least one stage chip in Spine filter strip");
+    win.click(stage_rect.center());
+    let chosen_stage = win
+        .app
+        .protocol_model()
+        .filter
+        .stage
+        .clone()
+        .expect("stage chip activated");
+
+    let search_rect = win
+        .app
+        .spine_filter_bar()
+        .and_then(|d| d.search_rect)
+        .expect("Spine filter search input drawn");
+    win.click(search_rect.center());
+    win.run(vec![
+        vec![egui::Event::Text("housing".to_owned())],
+        Vec::new(),
+    ]);
+    assert!(
+        win.app.protocol_model().filter_search_focused,
+        "clicking and typing in Spine search field must set filter_search_focused"
+    );
+    assert_eq!(win.app.protocol_model().filter.query, "housing");
+    assert_eq!(
+        win.app.protocol_model().filter.stage,
+        Some(chosen_stage.clone())
+    );
+
+    // 1st Escape: blurs Spine search and clears query, keeping the stage chip.
+    win.run(vec![vec![key_down(egui::Key::Escape)], Vec::new()]);
+    assert!(
+        !win.app.protocol_model().filter_search_focused,
+        "1st Escape must blur Spine search field"
+    );
+    assert_eq!(
+        win.app.protocol_model().filter.query,
+        "",
+        "1st Escape must clear Spine search query"
+    );
+    assert_eq!(
+        win.app.protocol_model().filter.stage,
+        Some(chosen_stage),
+        "1st Escape must keep active stage chip"
+    );
+
+    // 2nd Escape (with Outline focused): clears active stage chip.
+    win.run(vec![vec![key_down(egui::Key::Escape)], Vec::new()]);
+    assert!(
+        win.app.protocol_model().filter.stage.is_none(),
+        "2nd Escape must clear active stage chip"
+    );
+    assert!(!win.app.protocol_model().has_active_filter());
+}

@@ -1041,13 +1041,32 @@ pub(crate) fn draw_spine_filter_strip(
                         .hint_text("Find step or table...")
                         .desired_width(search_rect.width()),
                 );
+                if resp.lost_focus() {
+                    doc.model.filter_search_focused = false;
+                } else if resp.gained_focus() {
+                    doc.model.filter_search_focused = true;
+                } else if doc.model.filter_search_focused && !resp.has_focus() {
+                    resp.request_focus();
+                } else if !doc.model.filter_search_focused && resp.has_focus() {
+                    resp.surrender_focus();
+                }
                 if resp.changed() {
                     doc.model.set_filter_query(query);
                     changed = true;
                 }
                 drawn.search_rect = Some(search_rect);
+            } else {
+                doc.model.filter_search_focused = false;
+                if ui.ctx().memory(|m| m.has_focus(search_id)) {
+                    ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
+                }
             }
             cur_y += control::HEIGHT_XS + spacing::SPACE_2;
+        } else {
+            doc.model.filter_search_focused = false;
+            if ui.ctx().memory(|m| m.has_focus(search_id)) {
+                ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
+            }
         }
 
         // Stage chips + Warnings chip wrapping within rail bounds.
@@ -1197,6 +1216,12 @@ pub(crate) fn draw_spine_filter_strip(
         if toggle_warnings {
             doc.model.toggle_filter_warnings();
             changed = true;
+        }
+    } else {
+        doc.model.filter_search_focused = false;
+        let search_id = spine_filter_search_id();
+        if ui.ctx().memory(|m| m.has_focus(search_id)) {
+            ui.ctx().memory_mut(|m| m.surrender_focus(search_id));
         }
     }
 

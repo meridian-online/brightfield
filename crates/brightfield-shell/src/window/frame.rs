@@ -542,6 +542,29 @@ impl MeridianApp {
         // its list holds them, they are not the frame verbs' or an overlay
         // opener's.
         self.shelf_keys(&ctx, graph_on_canvas);
+        // Stepwise Escape unwind for the compact Spine filter strip when a
+        // non-Graph view holds the canvas: first press clears and blurs the
+        // Spine search field while keeping active chips; second press clears
+        // active chips (`spine_filter_search_escape_unwinds_query_then_chips`).
+        if !graph_on_canvas
+            && !self.front_door_is_live()
+            && self.overlay.is_none()
+            && !menus_open
+            && self.protocol.doc.model.spine_filter_open
+            && (self.protocol.doc.model.filter_search_focused
+                || (self
+                    .focused_pane()
+                    .is_some_and(|k| k.item == crate::protocol::OUTLINE)
+                    && self.protocol.doc.model.has_active_filter()))
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            let _ = self.protocol.doc.model.escape_step();
+            let search_id = crate::protocol::spine_filter_search_id();
+            if ctx.memory(|m| m.has_focus(search_id)) {
+                ctx.memory_mut(|m| m.surrender_focus(search_id));
+            }
+            ctx.request_repaint();
+        }
         self.take_pane_keys_answered();
         // The four-square's arrows and Enter, after the shelf's: while the band
         // holds the keys they are its own.
@@ -682,7 +705,9 @@ impl MeridianApp {
             self.graph_yank = None;
         }
         if !self.graph_filter_header_visible() {
-            self.protocol.doc.model.filter_search_focused = false;
+            if !self.protocol.doc.model.spine_filter_open {
+                self.protocol.doc.model.filter_search_focused = false;
+            }
             let search_id = crate::protocol::graph_filter_search_id();
             if ctx.memory(|m| m.has_focus(search_id)) {
                 ctx.memory_mut(|m| m.surrender_focus(search_id));

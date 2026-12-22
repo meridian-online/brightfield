@@ -958,7 +958,7 @@ impl ProtocolModel {
     /// `Family`), or request opening a focused tabular/report node's Grid or
     /// Report view without re-laying-out the graph.
     fn activate_focused(&mut self) -> bool {
-        if self.picked_step().is_some() {
+        if self.show_sheet || self.picked_step().is_some() {
             return false;
         }
         let Some(id) = self.selected().or_else(|| self.nav.cursor()).cloned() else {
@@ -1061,7 +1061,7 @@ impl ProtocolModel {
     /// `GroupBand` / `StageBand` member is currently focused, keeping Spine
     /// and Graph in sync through [`Self::fold_state`].
     fn toggle_fold(&mut self) -> bool {
-        if self.picked_step().is_some() {
+        if self.show_sheet || self.picked_step().is_some() {
             return false;
         }
         let Some(raw_id) = self.selected().or_else(|| self.nav.cursor()).cloned() else {
@@ -2292,6 +2292,7 @@ steps:
             .clone();
         doc.model.toggle_stage_fold(&acquire_stage);
         doc.model.set_filter_query("gleif".to_string());
+        doc.model.spine_filter_open = true;
         assert!(doc.model.fold_state.open_stages.contains(&acquire_stage));
         assert!(!doc.model.fold_state.open_stages.contains(&shape_stage));
 
@@ -2318,6 +2319,10 @@ steps:
         assert_eq!(
             doc.model.filter.query, "gleif",
             "same-dir reload preserves FilterState"
+        );
+        assert!(
+            doc.model.spine_filter_open,
+            "same-dir reload preserves spine_filter_open alongside FilterState"
         );
 
         // Switching to a different Protocol dir resets FoldState to default_for and clears FilterState.
@@ -2568,5 +2573,46 @@ steps:
         assert!(m.toggle_fold());
         assert!(!m.fold_state.open_drawers.contains(&anchor));
         assert!(!m.fold_state.cte_expanded.contains("join_orders"));
+    }
+
+    #[test]
+    fn enter_and_za_are_noops_while_steps_sheet_is_open() {
+        let mut m = model_flow(Flow::Vertical);
+        m.set_offers_views(true);
+        let tile = m
+            .displayed_graph()
+            .nodes
+            .keys()
+            .find(|id| id.contains(".acquire."))
+            .cloned()
+            .expect("collapsed Acquire tile");
+        m.select_id(tile);
+        let resting_fold = m.fold_state.clone();
+
+        // Open Steps sheet via Shift-S without moving cursor onto a Pick::Step.
+        assert!(m.feed_events(&[key_shift(egui::Key::S)], None));
+        assert!(m.show_sheet());
+
+        assert!(
+            !m.feed_events(&[key(egui::Key::Enter)], None),
+            "Enter must not activate hidden Graph node while Steps sheet is open"
+        );
+        assert!(
+            m.take_open_ask().is_none(),
+            "Enter while Steps sheet is open must leave open_ask empty"
+        );
+        assert_eq!(
+            m.fold_state, resting_fold,
+            "Enter while Steps sheet is open must not change fold_state"
+        );
+
+        assert!(
+            !m.feed_events(&[key(egui::Key::Z), key(egui::Key::A)], None),
+            "za must not fold hidden Graph tile while Steps sheet is open"
+        );
+        assert_eq!(
+            m.fold_state, resting_fold,
+            "za while Steps sheet is open must leave fold_state unchanged"
+        );
     }
 }
