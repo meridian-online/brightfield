@@ -109,6 +109,9 @@ pub enum Condition {
     ShelfDrawn,
     /// No run of the Protocol is under way.
     NotRunning,
+    /// Run can hand each step the secrets it reads: false only where the run
+    /// hands `arc` none and one is missing.
+    SecretsSupplied,
     /// The rows of the table or view in focus can be read: it is the table
     /// the window holds, or the Protocol has a folder whose run holds them or
     /// a preview of it can make them. A data file opened and not yet saved
@@ -274,6 +277,9 @@ impl Need {
             }
             Need::Condition(Condition::NotRunning) => {
                 "Wait for the current run to finish."
+            }
+            Need::Condition(Condition::SecretsSupplied) => {
+                "{command} needs the secrets this Protocol's steps read."
             }
             Need::Condition(Condition::RowsReachable) => {
                 "Save the Protocol to view rows for this step."
@@ -605,7 +611,8 @@ mod tests {
             Condition::TakesSources => Some(Condition::FileToReload),
             Condition::FileToReload => Some(Condition::ShelfDrawn),
             Condition::ShelfDrawn => Some(Condition::NotRunning),
-            Condition::NotRunning => Some(Condition::RowsReachable),
+            Condition::NotRunning => Some(Condition::SecretsSupplied),
+            Condition::SecretsSupplied => Some(Condition::RowsReachable),
             Condition::RowsReachable => Some(Condition::ProtocolSource),
             Condition::ProtocolSource => Some(Condition::ColumnHasNulls),
             Condition::ColumnHasNulls => Some(Condition::ViewRecorded),
@@ -673,7 +680,7 @@ mod tests {
             "\u{2013}",
         ];
         let needs = every_need();
-        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 31, "a need is walked once");
+        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 32, "a need is walked once");
         for need in needs {
             let sentence = need.default_sentence();
             for banned in BANNED {
@@ -709,6 +716,7 @@ mod tests {
                 Condition::ProtocolToRun,
                 Condition::Trusted,
                 Condition::NotRunning,
+                Condition::SecretsSupplied,
             ],
             ..Situation::default()
         };
@@ -761,6 +769,7 @@ mod tests {
                 Condition::ProtocolToRun,
                 Condition::Trusted,
                 Condition::NotRunning,
+                Condition::SecretsSupplied,
             ],
             ..Situation::default()
         };

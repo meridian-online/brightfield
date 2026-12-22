@@ -520,6 +520,7 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::TakesSources
             | Condition::FileToReload
             | Condition::NotRunning
+            | Condition::SecretsSupplied
             | Condition::RowsReachable
             | Condition::ProtocolSource
             | Condition::EditableProtocol
