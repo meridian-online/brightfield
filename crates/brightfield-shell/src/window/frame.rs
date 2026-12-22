@@ -988,7 +988,12 @@ impl MeridianApp {
                 let held = model.spine(fold_state, &reveal_tables);
                 let selected_table = canvas_table
                     .as_deref()
-                    .and_then(|label| held.tables.find_table(label))
+                    .and_then(|label| {
+                        held.all_tables
+                            .iter()
+                            .find(|t| t.eq_ignore_ascii_case(label))
+                            .map(String::as_str)
+                    })
                     .map_or(grid_table, str::to_string);
                 Some(Box::new(crate::protocol::SpineOverride {
                     spine: held.spine.clone(),

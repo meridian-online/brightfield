@@ -1035,6 +1035,38 @@ pub(crate) fn hash_graph(graph: &AssetGraph) -> u64 {
         mix(id.as_bytes());
         mix(node.label.as_bytes());
         mix(&[node.kind as u8]);
+        if let Some(stage) = &node.stage {
+            mix(stage.display_label().as_bytes());
+        } else {
+            mix(&[0]);
+        }
+        if let Some(issue) = &node.issue {
+            mix(issue.as_bytes());
+        } else {
+            mix(&[0]);
+        }
+        if let Some(count) = node.family_count {
+            mix(&count.to_le_bytes());
+        } else {
+            mix(&[0]);
+        }
+        if let Some(group_count) = node.tile_group_count {
+            mix(&group_count.to_le_bytes());
+        } else {
+            mix(&[0]);
+        }
+        for kind in &node.kinds {
+            mix(kind.label().as_bytes());
+        }
+        for step in &node.tile_steps {
+            mix(step.as_bytes());
+        }
+        if let Some(drawer) = &node.plumbing_drawer {
+            mix(&[1]);
+            mix(drawer.label.as_bytes());
+        } else {
+            mix(&[0]);
+        }
     }
     for edge in &graph.edges {
         mix(edge.from.as_bytes());
@@ -2492,5 +2524,52 @@ mod tests {
             "the full graph has more nodes than the resting folded graph"
         );
         assert!(!inputs.sheet_rows.is_empty(), "the steps sheet has rows");
+    }
+
+    #[test]
+    fn hash_graph_changes_when_nodeless_drawer_toggles() {
+        use brightfield_protocol::stage::{PlumbingDrawer, PlumbingKind, ResolvedStage};
+
+        let mut nodes = BTreeMap::new();
+        let sink_id = "file.p.build/out.parquet".to_string();
+        nodes.insert(
+            sink_id.clone(),
+            brightfield_protocol::graph::AssetNode {
+                id: sink_id.clone(),
+                kind: AssetKind::Dataset,
+                label: "out.parquet".to_string(),
+                step: Some("export_out".to_string()),
+                family_count: None,
+                issue: None,
+                stage: Some(ResolvedStage::Publish),
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: Some(PlumbingDrawer {
+                    anchor: sink_id.clone(),
+                    kind: PlumbingKind::PublishGate,
+                    label: "1 publish gate".to_string(),
+                    steps: vec!["validate_out".to_string()],
+                    hidden_nodes: Vec::new(),
+                    kinds: Vec::new(),
+                }),
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        let closed = AssetGraph {
+            protocol: "p".to_string(),
+            nodes: nodes.clone(),
+            seams: BTreeMap::new(),
+            edges: Vec::new(),
+            first_producers: BTreeMap::new(),
+        };
+        let mut open = closed.clone();
+        open.nodes.get_mut(&sink_id).expect("sink").plumbing_drawer = None;
+
+        assert_ne!(
+            hash_graph(&closed),
+            hash_graph(&open),
+            "hash_graph must change when a nodeless publish drawer toggles open vs closed"
+        );
     }
 }

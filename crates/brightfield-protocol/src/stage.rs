@@ -554,21 +554,45 @@ fn detect_ingest_drawers(
             })
             .collect();
 
-        // Hide upstream source/file inputs only when nothing outside this drawer reads them.
-        for step in &steps {
-            for edge in incoming_by_step.get(step).into_iter().flatten() {
-                if edge.from == anchor {
-                    continue;
+        // Hide upstream source/file inputs only when nothing outside this
+        // drawer reads them AND every outgoing edge lands on a node already
+        // hidden or on the anchor itself (preventing a 2-node cycle when an
+        // outside step reads `raw_<table>`:
+        // `source_file_stays_visible_when_raw_intermediate_has_outside_reader`).
+        loop {
+            let mut added = false;
+            for step in &steps {
+                for edge in incoming_by_step.get(step).into_iter().flatten() {
+                    if edge.from == anchor || hidden_nodes.contains(&edge.from) {
+                        continue;
+                    }
+                    let Some(node) = graph.nodes.get(&edge.from) else {
+                        continue;
+                    };
+                    if !matches!(node.kind, AssetKind::File | AssetKind::Source) {
+                        continue;
+                    }
+                    let all_targets_folded = outgoing_by_node
+                        .get(&edge.from)
+                        .into_iter()
+                        .flatten()
+                        .all(|out| out.to == anchor || hidden_nodes.contains(&out.to));
+                    if all_targets_folded
+                        && !is_shared_outside(
+                            graph,
+                            &edge.from,
+                            Some(&anchor),
+                            &steps,
+                            outgoing_by_node,
+                        )
+                        && hidden_nodes.insert(edge.from.clone())
+                    {
+                        added = true;
+                    }
                 }
-                let Some(node) = graph.nodes.get(&edge.from) else {
-                    continue;
-                };
-                if !matches!(node.kind, AssetKind::File | AssetKind::Source) {
-                    continue;
-                }
-                if !is_shared_outside(graph, &edge.from, Some(&anchor), &steps, outgoing_by_node) {
-                    hidden_nodes.insert(edge.from.clone());
-                }
+            }
+            if !added {
+                break;
             }
         }
 
@@ -3267,5 +3291,198 @@ steps:
             })
             .expect("Dataset node must belong to a StageBand");
         assert_eq!(audit_band.stage, ResolvedStage::Custom("audit".to_string()));
+    }
+
+    #[test]
+    fn source_file_stays_visible_when_raw_intermediate_has_outside_reader() {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "file.p.orders.csv".to_string(),
+            AssetNode {
+                id: "file.p.orders.csv".to_string(),
+                kind: AssetKind::File,
+                label: "orders.csv".to_string(),
+                step: None,
+                family_count: None,
+                issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        nodes.insert(
+            "asset.p.raw_orders".to_string(),
+            AssetNode {
+                id: "asset.p.raw_orders".to_string(),
+                kind: AssetKind::Table,
+                label: "raw_orders".to_string(),
+                step: Some("load_orders".to_string()),
+                family_count: None,
+                issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        nodes.insert(
+            "asset.p.orders".to_string(),
+            AssetNode {
+                id: "asset.p.orders".to_string(),
+                kind: AssetKind::Table,
+                label: "orders".to_string(),
+                step: Some("silver_orders".to_string()),
+                family_count: None,
+                issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+        nodes.insert(
+            "asset.p.audit_raw".to_string(),
+            AssetNode {
+                id: "asset.p.audit_raw".to_string(),
+                kind: AssetKind::Table,
+                label: "audit_raw".to_string(),
+                step: Some("audit_raw_orders".to_string()),
+                family_count: None,
+                issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            },
+        );
+
+        let mut seams = BTreeMap::new();
+        let mut load = simple_seam(
+            "load_orders",
+            0,
+            SeamKind::Sql {
+                model: "models/01_load_orders.sql".to_string(),
+            },
+        );
+        load.stage = Some("acquire".to_string());
+        load.group = Some("ingest/orders".to_string());
+        load.tags = vec!["plumbing".to_string()];
+        seams.insert("load_orders".to_string(), load);
+
+        let mut silver = simple_seam(
+            "silver_orders",
+            1,
+            SeamKind::Sql {
+                model: "models/02_silver_orders.sql".to_string(),
+            },
+        );
+        silver.stage = Some("acquire".to_string());
+        silver.group = Some("ingest/orders".to_string());
+        silver.tags = vec!["plumbing".to_string()];
+        seams.insert("silver_orders".to_string(), silver);
+
+        let mut audit = simple_seam(
+            "audit_raw_orders",
+            2,
+            SeamKind::Sql {
+                model: "models/03_audit.sql".to_string(),
+            },
+        );
+        audit.stage = Some("shape".to_string());
+        seams.insert("audit_raw_orders".to_string(), audit);
+
+        let graph = AssetGraph {
+            protocol: "p".to_string(),
+            nodes,
+            seams,
+            edges: vec![
+                Edge {
+                    from: "file.p.orders.csv".to_string(),
+                    to: "asset.p.raw_orders".to_string(),
+                    via: Some("load_orders".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "asset.p.raw_orders".to_string(),
+                    to: "asset.p.orders".to_string(),
+                    via: Some("silver_orders".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "asset.p.raw_orders".to_string(),
+                    to: "asset.p.audit_raw".to_string(),
+                    via: Some("audit_raw_orders".to_string()),
+                    shield: false,
+                },
+            ],
+            first_producers: BTreeMap::new(),
+        };
+
+        let empty_sql = BTreeMap::new();
+        let empty_steps = BTreeSet::new();
+        let input = empty_input(&empty_sql, &empty_steps);
+        let state = crate::collapse::FoldState::default_for(&graph, &input);
+        let folded = crate::collapse::fold_graph(&graph, &input, &state);
+
+        assert!(
+            folded.graph.nodes.contains_key("file.p.orders.csv"),
+            "source file feeding a still-visible raw_orders must remain visible"
+        );
+        assert!(
+            folded.graph.nodes.contains_key("asset.p.raw_orders"),
+            "raw_orders read outside the drawer must remain visible"
+        );
+        assert!(
+            !folded
+                .graph
+                .edges
+                .iter()
+                .any(|e| e.from == "asset.p.orders" && e.to == "asset.p.raw_orders"),
+            "closed drawer must not create a back-edge orders -> raw_orders: {:?}",
+            folded.graph.edges
+        );
+
+        // Verify folded graph is strictly acyclic via Kahn's algorithm.
+        let mut indeg: BTreeMap<&AssetId, usize> =
+            folded.graph.nodes.keys().map(|id| (id, 0)).collect();
+        let mut adj: BTreeMap<&AssetId, Vec<&AssetId>> = BTreeMap::new();
+        for edge in &folded.graph.edges {
+            if edge.from != edge.to
+                && folded.graph.nodes.contains_key(&edge.from)
+                && folded.graph.nodes.contains_key(&edge.to)
+            {
+                adj.entry(&edge.from).or_default().push(&edge.to);
+                *indeg.entry(&edge.to).or_insert(0) += 1;
+            }
+        }
+        let mut ready: Vec<&AssetId> = indeg
+            .iter()
+            .filter_map(|(&id, &d)| (d == 0).then_some(id))
+            .collect();
+        let mut visited = 0usize;
+        while let Some(u) = ready.pop() {
+            visited += 1;
+            for &v in adj.get(u).into_iter().flatten() {
+                let d = indeg.get_mut(v).expect("node");
+                *d -= 1;
+                if *d == 0 {
+                    ready.push(v);
+                }
+            }
+        }
+        assert_eq!(
+            visited,
+            folded.graph.nodes.len(),
+            "folded graph must stay strictly acyclic when raw_orders has an outside reader"
+        );
     }
 }

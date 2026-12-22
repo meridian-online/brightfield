@@ -560,7 +560,7 @@ pub(super) fn draw_model_navigator_rail(
                             .fold_clicked
                             .and_then(|i| spine.rows.get(i))
                             .and_then(|row| row.fold.clone());
-                        rail_clicked = listed.clicked.and_then(|i| {
+                        rail_clicked = listed.clicked.or(listed.step_clicked).and_then(|i| {
                             let row = spine.rows.get(i)?;
                             if row.role == SpineRole::Step {
                                 crate::protocol::step_target_table(&spine, i, &tables)

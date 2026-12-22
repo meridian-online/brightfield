@@ -2184,7 +2184,26 @@ fn folding_stage_in_model_spine_keeps_derived_table_open_place() {
     win.frame(Vec::new());
     win.frame(Vec::new());
 
-    // Open the derived `order_totals` table in the Grid via the Model Spine.
+    // Clicking the leading step mark (`step_rect`) on a merged table row in
+    // Model view opens that table's Grid just like clicking the name.
+    let orders_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "orders")
+        .cloned()
+        .expect("orders merged row in Model Spine");
+    let orders_mark_rect = orders_row
+        .step_rect
+        .expect("merged orders row carries leading step_rect");
+    win.click(orders_mark_rect.center());
+    assert_eq!(
+        win.app.model_grid_table(),
+        Some("orders"),
+        "clicking merged row's leading mark in Model view must open orders Grid"
+    );
+
+    // Open the derived `order_totals` table in the Grid via the Spine.
     let derived_row = win
         .app
         .spine_rows()
@@ -2203,6 +2222,55 @@ fn folding_stage_in_model_spine_keeps_derived_table_open_place() {
         Some("order_totals"),
         "clicking derived table opens its Grid"
     );
+
+    // Fold the Shape stage while `order_totals` is still on the canvas:
+    // `orders` must stay unmarked (not falsely shown as on-canvas) and stay
+    // clickable to switch back.
+    let shape_header_grid = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::StageHeader && r.label == "Shape")
+        .cloned()
+        .expect("Shape stage header drawn over Grid");
+    win.click(
+        shape_header_grid
+            .fold_rect
+            .unwrap_or(shape_header_grid.rect)
+            .center(),
+    );
+    win.frame(Vec::new());
+    let orders_while_folded = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "orders")
+        .cloned()
+        .expect("orders row still visible while Shape is folded");
+    assert!(
+        orders_while_folded.on_canvas.is_none(),
+        "orders must not be marked on_canvas when Shape holding order_totals folds: {orders_while_folded:?}"
+    );
+    assert!(
+        orders_while_folded.control,
+        "orders must remain clickable while order_totals's stage is folded"
+    );
+    // Unfold Shape so the Model-pane fold check below starts with Shape open.
+    let shape_header_reopen = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::StageHeader && r.label == "Shape")
+        .cloned()
+        .expect("Shape stage header drawn to reopen");
+    win.click(
+        shape_header_reopen
+            .fold_rect
+            .unwrap_or(shape_header_reopen.rect)
+            .center(),
+    );
+    win.frame(Vec::new());
+
     assert!(
         win.app
             .places_drawn()
