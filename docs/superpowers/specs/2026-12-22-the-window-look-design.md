@@ -91,7 +91,7 @@ This narrows an earlier rule in `docs/chrome.md`, that every visible command sho
 
 ## Where the controls went
 
-The stills leave out or move controls the app has today. None is removed.
+The stills leave out or move controls the app has today. All stay but the breadcrumb.
 
 | Control | Where it goes |
 | --- | --- |
