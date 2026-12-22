@@ -308,8 +308,15 @@ fn a_chart_file_linked_from_outside_the_folder_is_refused_before_trust() {
     let unpacked =
         protocol_archive::unpack(&zip, &root.join("work/charts_symlink/unpacked")).unwrap();
     let outside = root.join("work/charts_symlink/outside.yaml");
-    write_file(&outside, overview_panel().as_bytes());
+    let units = overview_panel().replace("y: amount", "y: units");
+    write_file(&outside, units.as_bytes());
     std::os::unix::fs::symlink(&outside, unpacked.join("charts/03_linked.yaml")).unwrap();
+    // A panel inside the folder with the linked file's bytes still draws, and a panel linking
+    // outside to a chart's bytes is refused rather than taken for a copy of the chart.
+    write_file(&unpacked.join("panels/01_units.yaml"), units.as_bytes());
+    let twin = root.join("work/charts_symlink/twin.yaml");
+    write_file(&twin, overview_panel().as_bytes());
+    std::os::unix::fs::symlink(&twin, unpacked.join("panels/02_twin.yaml")).unwrap();
     write_file(
         &unpacked.join("dashboards/linked.yaml"),
         b"hconcat:\n  - chart: 03_linked\n",
@@ -328,7 +335,18 @@ fn a_chart_file_linked_from_outside_the_folder_is_refused_before_trust() {
             })
             .collect();
         let files: Vec<&str> = refused.iter().map(|(file, _)| file.as_str()).collect();
-        assert_eq!(files, ["dashboards/linked.yaml", "charts/03_linked.yaml"]);
+        assert_eq!(
+            files,
+            [
+                "dashboards/linked.yaml",
+                "charts/03_linked.yaml",
+                "panels/02_twin.yaml",
+            ]
+        );
+        assert!(
+            tile_outcomes(&shipped).contains(&("panels/01_units.yaml".to_string(), true)),
+            "the panel inside the folder draws"
+        );
         for (file, said) in &refused {
             assert!(
                 said.contains("outside the Protocol folder"),

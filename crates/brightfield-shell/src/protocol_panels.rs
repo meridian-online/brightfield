@@ -446,11 +446,23 @@ fn shipped_chart_paths(dir: &Path) -> Vec<PathBuf> {
         paths.extend(panels);
         return paths;
     }
-    let drawn: BTreeSet<Vec<u8>> = paths.iter().filter_map(|p| std::fs::read(p).ok()).collect();
+    let Ok(root) = dir.canonicalize() else {
+        paths.extend(panels);
+        return paths;
+    };
+    // A file that links outside the folder is never read here: it stays in the list, for the
+    // load to refuse in its own tile, and hides no panel.
+    let inside = |path: &PathBuf| {
+        let canon = path.canonicalize().ok()?;
+        (canon.starts_with(&root) && canon.is_file())
+            .then(|| std::fs::read(canon).ok())
+            .flatten()
+    };
+    let drawn: BTreeSet<Vec<u8>> = paths.iter().filter_map(inside).collect();
     paths.extend(
         panels
             .into_iter()
-            .filter(|p| std::fs::read(p).map_or(true, |text| !drawn.contains(&text))),
+            .filter(|panel| inside(panel).is_none_or(|text| !drawn.contains(&text))),
     );
     paths
 }
