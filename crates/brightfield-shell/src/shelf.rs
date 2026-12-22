@@ -611,8 +611,8 @@ impl ShelfBand {
         }
     }
 
-    /// Hand the band what the settings of x, y and colour read, as the plot's spec
-    /// changes.
+    /// Hand the band what the settings of the mark, x, y and colour read, as the
+    /// plot's spec changes.
     /// A band handed none, or a plot that sets nothing, draws its cells with no
     /// mark on them.
     pub fn set_settings(&mut self, settings: ChannelSettings) {

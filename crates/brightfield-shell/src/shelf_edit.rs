@@ -1441,7 +1441,8 @@ pub(crate) fn mark_cell_marks(
 /// **Write one settings row of the mark cell** for `layer_index` of the plot at
 /// `plot`, editing `spec` in place, and return the [`ChartEdit`]s applied.
 ///
-/// Every mark the cell stands for ([`mark_cell_marks`]) takes the value, so the
+/// The marks the cell stands for ([`mark_cell_marks`]) take the value together
+/// (`a_layers_ghost_and_highlight_take_the_value_and_another_layer_does_not`), so the
 /// ghost behind a highlighted layer keeps the size and opacity of the dots over
 /// it. A value equal to `default`, and [`SettingWrite::Auto`], take the option
 /// out of each mark that carries it. A mark that binds the option to a column,
