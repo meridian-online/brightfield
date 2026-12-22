@@ -3855,9 +3855,10 @@ impl ChartDoc {
     }
 }
 
-/// A preview page as a [`RowSource`] of the page's own rows, so the table has
-/// no row past the page to scroll to: nothing has read those, and they would
-/// draw blank.
+/// A preview page as a [`RowSource`] of the page's own rows, so the table ends
+/// at the last row the preview read rather than drawing blank rows below it
+/// (`a_typed_filters_preview_ends_at_the_last_row_it_read` in
+/// `tests/typed_sql_where.rs`).
 pub(crate) struct PreviewRows<'a> {
     page: &'a GridPage,
 }
