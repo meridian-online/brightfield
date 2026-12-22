@@ -1271,7 +1271,7 @@ impl MeridianApp {
     /// manifest and pending `TypedStep` list. Dirty manifest-backed drafts push
     /// a warning toast; dropped pending `TypedStep` drafts clear quietly.
     ///
-    /// Unsaved SQL goes only when the manifest on disk rules its step out
+    /// Unsaved SQL is kept until the manifest on disk rules its step out
     /// ([`Self::manifest_rules_out`]). Until then the step counts as one the Protocol has, so the
     /// unsaved marks and the close question still speak for it.
     pub(super) fn reconcile_step_buffers_with_model(&mut self) {
