@@ -491,14 +491,14 @@ impl MeridianApp {
             });
             return false;
         }
-        let first_run = crate::starts::first_run(dir);
-        if first_run == crate::starts::FirstRun::UnderWay {
-            // Another Brightfield process is running the folder: its database is that run's, so
-            // it is not opened, and this window's run waits for it and lands on what it made.
+        if crate::starts::needs_run(dir) {
+            // No run of the folder has finished, so its database is not opened, whether or not
+            // one is under way: another Brightfield process can begin one at any moment, and a
+            // read here would contend with it. This window's run waits for that one if so, and
+            // lands on what it made.
             self.adopt_unrun_panels(id, dir);
             return self.begin_first_landing(ctx, id, dir.to_path_buf());
         }
-        let needs_run = first_run == crate::starts::FirstRun::Needed;
         let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
         let boot = match Boot::open_in_mode(
             &manifest.to_string_lossy(),
@@ -538,7 +538,7 @@ impl MeridianApp {
             tiles.problem(),
             Some(crate::protocol_panels::OpenProblem::NotRun { .. })
         );
-        if !(needs_run || not_run) {
+        if !not_run {
             // A problem a run would not answer, such as a database another
             // process holds: the tiles say it, and retry when it can clear.
             return true;

@@ -1754,7 +1754,7 @@ pub fn first_run(dir: &std::path::Path) -> FirstRun {
 }
 
 /// Whether the shipped Protocol in `dir` needs a run before its panels can
-/// open, or is having it: [`first_run`] is anything but done.
+/// open, or is having it: [`first_run`] is not [`FirstRun::Done`].
 #[must_use]
 pub fn needs_run(dir: &std::path::Path) -> bool {
     first_run(dir) != FirstRun::Done

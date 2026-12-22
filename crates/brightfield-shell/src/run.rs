@@ -52,7 +52,7 @@
 //! Where `arc run` writes it: `<dir>/build/.arcform/runs/<run_id>.json`, with
 //! `<dir>` the Protocol's own directory — for a data file, the file's
 //! directory, where [`crate::one_step::OneStepProtocol::save_to`] writes the
-//! spec. All Brightfield writes under `build/` itself is the file a run locks
+//! spec. Brightfield itself writes only the file a run locks there
 //! ([`crate::run_lock`]). [`records_newest_first`]
 //! is the read side, and it is what a launch reads as well as what a finished
 //! run reads, so the strip after a run and the strip on the next launch come

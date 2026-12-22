@@ -708,6 +708,45 @@ fn a_start_another_process_is_running_lands_on_that_run() {
     assert_eq!(records(&dir).len(), 1, "the window ran the Protocol again");
 }
 
+/// **A start opens no database until its folder has a finished run**: a
+/// database that is there after the look found no finished run, as when
+/// another process begins its run straight after that look, is left unopened,
+/// and the window runs or waits rather than landing on its tables. The folder
+/// refuses the database's removal, which leaves it there for the open to meet.
+#[cfg(unix)]
+#[test]
+fn a_start_does_not_open_a_database_no_finished_run_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let _config = datasets_into_scratch("unfinished_database");
+    let protocol = shipped_protocol::fixture("shipped-sample", 1);
+    let dir = starts::write_protocol(protocol).expect("the folder writes");
+    let out = brightfield_shell::run::arc_with_args(&runner(), &dir, &["run"]);
+    assert!(out.succeeded, "{}", out.stderr);
+    for record in records(&dir) {
+        std::fs::remove_file(record).unwrap();
+    }
+    let db = arc::spec::protocol_db_path(&dir).expect("arc says where the database is");
+    let build = db.parent().unwrap().to_path_buf();
+    let allow = |mode| {
+        std::fs::set_permissions(&build, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o555);
+    let mut win = Window::open(runner());
+    let ctx = win.ctx.clone();
+    win.app.open_shipped_protocol(&ctx, ID, protocol);
+    let kept = has_database(&dir);
+    let opened = win.app.panel_tiles().is_some_and(|t| t.panels().is_some());
+    let running = win.app.run_in_progress();
+    allow(0o755);
+
+    assert!(
+        kept,
+        "the database was removed, so this test proves nothing"
+    );
+    assert!(!opened, "the window opened a database no finished run made");
+    assert!(running, "the window neither ran the Protocol nor waited");
+}
+
 /// **A landing does not open the panel over unsaved edits**: a grid order the
 /// reader applied while the run was going is still there when it lands, the
 /// tiles stay, and the panel-unsaved warning says why.

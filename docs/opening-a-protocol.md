@@ -43,6 +43,7 @@ A run writes the Protocol's DuckDB database, which DuckDB lets one process write
 A shipped start that has not run needs more than turns:
 
 - **Its database is removed only under the lock.** An open removes a database with no successful run recorded, since a stopped run may have left it. A run under way has no record yet either, so without the lock the second process deleted the database the first was writing (`starts::first_run`, `starts::settle_run`).
+- **Its database is opened only after a finished run.** The other process can begin its run straight after the second one looks, so the second never reads the database on the strength of that look (`MeridianApp::land_panels`).
 - **The second process uses the first one's run.** It waits, then opens on that run's tables rather than running the Protocol again, because the first window is reading them by then (`Run::begin_first`). If the first run failed, the second process clears its database and runs the Protocol itself.
 
 The system releases the lock when its process ends, so a crash leaves no folder that cannot run. The file itself stays, and means nothing without the lock. A folder that cannot be written, or a file system without locks, runs unlocked. `arc run` in a terminal does not take the lock.
