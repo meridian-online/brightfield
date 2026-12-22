@@ -151,6 +151,15 @@ fn exported_by(dir: &Path, step: &arc::spec::Step) -> Option<Option<String>> {
         })
 }
 
+/// The file the step `step` of the Protocol in `dir` writes: what its `with:`
+/// names ([`written_by`]), or where the SQL arc generated for it copies to.
+/// What a sample's copy keeps and what is checked for secrets first both read
+/// it, so the copy runs no step the check passed over
+/// (`an_export_a_sample_runs_for_its_file_is_checked_for_secrets`).
+pub(crate) fn file_written(dir: &Path, step: &arc::spec::Step) -> Option<String> {
+    written_by(step).or_else(|| exported_by(dir, step).flatten())
+}
+
 /// The steps of `manifest`, run in `dir`, that the node standing on `needs`
 /// needs and that read over the network for a file not on disk.
 fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> Vec<NetworkStep> {
@@ -464,8 +473,7 @@ pub fn sample_run(
         .enumerate()
         .rev()
         .filter(|(at, step)| {
-            let out = written_by(step).or_else(|| exported_by(dir, step).flatten());
-            sampled.contains(at) || !needs.needs(&step.name, out.as_deref())
+            sampled.contains(at) || !needs.needs(&step.name, file_written(dir, step).as_deref())
         })
         .map(|(at, _)| arc::spec::SpecEdit::Delete {
             path: vec![

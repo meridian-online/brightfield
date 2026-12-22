@@ -405,7 +405,7 @@ fn copy_to(words: &[WordSpan]) -> Option<Option<String>> {
     }
     let mut depth = 0i32;
     for (i, word) in words.iter().enumerate() {
-        if is_quoted(&word.text) || word.text.starts_with('$') {
+        if is_quoted(&word.text) || dollar_quote_tag(&word.text).is_some() {
             continue;
         }
         // The word's text after its last bracket, and the depth there.
@@ -745,6 +745,13 @@ mod tests {
             ),
             ("COPY(SELECT 1)TO'az://c/k'", vec![to("az://c/k")]),
             ("COPY t TO (getvariable('p'))", vec![CopyTo(None)]),
+            // A parameter ends in the query's bracket; a dollar quote is text.
+            (
+                "COPY (SELECT * FROM t WHERE a = $a) TO 'az://c/k'",
+                vec![to("az://c/k")],
+            ),
+            ("COPY (SELECT $1) TO 'k'", vec![to("k")]),
+            ("COPY (SELECT $q$) TO 'no'$q$) TO 'k'", vec![to("k")]),
             ("COPY t FROM 'in.csv'; SELECT 'x TO y'", vec![Other, Other]),
         ] {
             assert_eq!(statement_kinds(sql), kinds, "{sql}");

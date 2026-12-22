@@ -745,6 +745,15 @@ mod tests {
             );
             assert_eq!(of(to, Edition::Full), None, "{to}");
         }
+        // A query's parameter does not hide where its rows go.
+        std::fs::write(
+            dir.path().join("out.sql"),
+            "COPY (SELECT * FROM t WHERE region = $region) TO 'az://c/k.csv';\n",
+        )
+        .expect("the model writes");
+        let beyond = beyond_edition(dir.path(), &manifest, Edition::Managed)
+            .expect("Azure is beyond the edition");
+        assert_eq!(beyond.reason, Reason::Extension("azure".to_string()));
     }
 
     #[test]
