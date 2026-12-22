@@ -1054,6 +1054,9 @@ impl RecogniseWorker {
 /// Persistent window state for `StepPane`.
 pub(super) struct StepPaneState {
     pub(super) buffers: BTreeMap<StepId, StepSqlBuffer>,
+    /// Steps with unsaved SQL that the open document no longer lists and the manifest on disk has
+    /// not ruled out ([`MeridianApp::reconcile_step_buffers_with_model`]).
+    kept_unlisted: BTreeSet<StepId>,
     pub(super) last_protocol_dir: Option<PathBuf>,
     pub(super) split_ratio: f32,
     pub(super) editor: BTreeMap<StepId, StepEditorState>,
@@ -1083,6 +1086,7 @@ impl Default for StepPaneState {
     fn default() -> Self {
         Self {
             buffers: BTreeMap::new(),
+            kept_unlisted: BTreeSet::new(),
             last_protocol_dir: None,
             split_ratio: DEFAULT_SPLIT_RATIO,
             editor: BTreeMap::new(),
@@ -1241,6 +1245,7 @@ impl MeridianApp {
 
     fn step_exists_in_protocol_or_typed(&self, step: &str) -> bool {
         self.protocol.doc.model.knows_step(step)
+            || self.step_pane.kept_unlisted.contains(step)
             || self.charts.doc.typed_steps().iter().any(|t| t.name == step)
             // The pane's own list answers while the pane is shown. Behind the grid, the grid's
             // document lists the steps, and a run or a save reads that again first.
@@ -1250,34 +1255,41 @@ impl MeridianApp {
                 .is_some_and(|m| m.shown() && m.knows_step(step))
     }
 
-    /// Whether the open Protocol's folder holds a manifest that does not parse.
-    fn manifest_does_not_parse(&self) -> bool {
-        self.step_protocol_dir().is_some_and(|dir| {
-            dir.join(arc::spec::MANIFEST_FILENAME).is_file()
-                && arc::spec::Manifest::load(&dir).is_err()
-        })
+    /// Whether the manifest on disk rules `step` out: it parses and does not list it. One that
+    /// does not parse, as one half written by another program does not, rules nothing out.
+    fn manifest_rules_out(&self, step: &str) -> bool {
+        let Some(dir) = self.step_protocol_dir() else {
+            return true;
+        };
+        if !dir.join(arc::spec::MANIFEST_FILENAME).is_file() {
+            return true;
+        }
+        arc::spec::Manifest::load(&dir).is_ok_and(|m| m.steps.iter().all(|s| s.name != step))
     }
 
     /// Drop buffers and side-state for steps absent from both the Protocol
     /// manifest and pending `TypedStep` list. Dirty manifest-backed drafts push
     /// a warning toast; dropped pending `TypedStep` drafts clear quietly.
     ///
-    /// While the manifest is there and does not parse, as one half written by another program
-    /// does not, it says nothing of which steps are gone, so unsaved SQL and all else is kept.
+    /// Unsaved SQL goes only when the manifest on disk rules its step out
+    /// ([`Self::manifest_rules_out`]). Until then the step counts as one the Protocol has, so the
+    /// unsaved marks and the close question still speak for it.
     pub(super) fn reconcile_step_buffers_with_model(&mut self) {
-        let removed: Vec<(String, bool, bool)> = self
+        self.step_pane.kept_unlisted.clear();
+        let mut removed: Vec<(String, bool, bool)> = self
             .step_pane
             .buffers
             .iter()
             .filter(|(step, _)| !self.step_exists_in_protocol_or_typed(step))
             .map(|(step, buf)| (step.clone(), buf.dirty, buf.path.is_some()))
             .collect();
-        let unsaved = removed
-            .iter()
-            .any(|(_, dirty, had_path)| *dirty && *had_path);
-        if unsaved && self.manifest_does_not_parse() {
-            return;
-        }
+        removed.retain(|(step, dirty, had_path)| {
+            let kept = *dirty && *had_path && !self.manifest_rules_out(step);
+            if kept {
+                self.step_pane.kept_unlisted.insert(step.clone());
+            }
+            !kept
+        });
         for (step, dirty, had_path) in removed {
             self.step_pane.buffers.remove(&step);
             self.step_pane.editor.remove(&step);

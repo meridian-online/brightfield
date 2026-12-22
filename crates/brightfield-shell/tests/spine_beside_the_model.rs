@@ -3007,6 +3007,35 @@ fn a_manifest_that_does_not_parse_drops_no_unsaved_sql() {
         "{:?}",
         said(&win)
     );
+    assert!(win.app.has_unsaved_work(), "the kept SQL is not marked");
+    win.app.reload_data_file(&ctx);
+    assert!(win.app.close_question().is_some(), "nothing was asked");
+}
+
+/// Grid over a load step opens the raw table it makes, named by the place and the status band,
+/// and the table that was behind the step opens again from its row, with a later run's rows.
+#[test]
+fn grid_from_a_load_step_opens_its_raw_table_and_the_way_back_works() {
+    let mut win = Window::over_own_files();
+    click_row(&mut win, "sales");
+    let rows = |win: &Window| win.app.chart_doc().grid_drawn().expect("a grid").rows;
+    win.frame(Vec::new());
+    let sales = rows(&win);
+    click_row(&mut win, LOAD_SALES);
+    grid_key(&mut win);
+    assert_eq!(step_on_canvas(&win), None, "{:?}", said(&win));
+    assert_eq!(win.app.model_grid_table(), Some("raw_sales"));
+    assert!(
+        win.app.status_lead().contains("raw_sales"),
+        "{}",
+        win.app.status_lead()
+    );
+    run_and_land(&mut win);
+    click_row(&mut win, "silver_sales");
+    grid_key(&mut win);
+    assert_eq!(win.app.model_grid_table(), Some("sales"));
+    assert_eq!(rows(&win), sales);
+    assert_eq!(said(&win), Vec::<String>::new());
 }
 
 /// A step taken out of the manifest while its SQL is edited over the model loses its buffer when

@@ -1722,9 +1722,9 @@ impl MeridianApp {
     ///
     /// After a run the table behind the step is opened again for its new rows, on the grid or
     /// chart asked for. One with unsaved edits keeps them, over the rows from before the run, and
-    /// a banner says so. The grid of another of the model's tables is opened from the model, as
-    /// its row opens it, so the places and the status band name it; when unsaved edits hold the
-    /// table behind, the step stays.
+    /// a banner says so. The grid of another table a run has made is opened from the model, as
+    /// a row opens one, so the places and the status band name it; when unsaved edits hold the
+    /// table behind, or the grid cannot draw the other, the step stays.
     pub(super) fn settle_canvas_behind_step(&mut self, ctx: &egui::Context) {
         use super::CanvasHolds;
         use brightfield_render::model_scene::Selection;
@@ -1753,53 +1753,47 @@ impl MeridianApp {
         };
         let before_run = model.grid_before_run;
         let behind = model.grid_table.clone();
-        if self.holds_a_moved_node() {
+        let dir = model.doc.protocol.dir.clone();
+        let moved = self.holds_a_moved_node();
+        let graph = &self.protocol.doc.model;
+        let (table, held) = match &wanted {
+            CanvasHolds::View { node, .. } if moved || graph.table() != Some(node) => (
+                Some(graph.label_of(node).unwrap_or(node).to_string()),
+                graph.table() == Some(node),
+            ),
+            _ if moved => return,
+            _ => (behind, true),
+        };
+        // The canvas moves alone to what the window holds, and to a table no run has made, whose
+        // preview is the grid's own to show.
+        let Some(table) = table.filter(|table| {
+            (before_run || !held)
+                && crate::model_inspector::table_exists(&dir, table).unwrap_or(false)
+        }) else {
+            return;
+        };
+        if held && self.has_evictable_chart_or_editor_work() {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(GRID_BEFORE_RUN),
+                    Severity::Warning,
+                    format!("{table} shows rows from before the last run"),
+                )
+                .body(
+                    "It holds unsaved edits, so its rows were not read again. Save or undo the \
+                     edits, then open the table again from the Model to see the new rows.",
+                ),
+            );
             return;
         }
-        let graph = &self.protocol.doc.model;
-        let other = match &wanted {
-            CanvasHolds::View { node, .. } if graph.table() != Some(node) => {
-                Some(graph.label_of(node).unwrap_or(node).to_string())
-            }
-            _ => None,
-        };
-        let table = if let Some(other) = other {
-            // A table the model does not open, or that no run has made, is moved to instead.
-            let opens = self.model.as_ref().is_some_and(|m| {
-                m.has_place(&crate::spine::ModelPlace::Table(other.clone()))
-                    && crate::model_inspector::table_exists(&m.doc.protocol.dir, &other)
-                        .unwrap_or(false)
-            });
-            if !opens {
-                return;
-            }
-            other
-        } else {
-            let Some(behind) = behind.filter(|_| before_run) else {
-                return;
-            };
-            if self.has_evictable_chart_or_editor_work() {
-                self.notifications.raise(
-                    Notification::new(
-                        NotificationId::new(GRID_BEFORE_RUN),
-                        Severity::Warning,
-                        format!("{behind} shows rows from before the last run"),
-                    )
-                    .body(
-                        "It holds unsaved edits, so its rows were not read again. Save or undo \
-                         the edits, then open the table again from the Model to see the new rows.",
-                    ),
-                );
-                return;
-            }
-            behind
-        };
         if !self.back_to_model() {
             self.protocol.doc.model.select_step(step.clone());
             self.canvas_holds = CanvasHolds::Step { step };
             return;
         }
         if !self.open_model_in_grid(ctx, &Selection::Dataset(table)) {
+            // The banner says why the grid cannot show it, over the step it was asked from.
+            self.open_model_step(ctx, &step);
             return;
         }
         if matches!(wanted, CanvasHolds::View { .. }) {
