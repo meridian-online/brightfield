@@ -12,6 +12,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 - Brightfield runs `opendal_fetch` steps, which copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the Protocol's folder. Earlier releases opened such a Protocol but refused to run it.
 
+### Changed
+
+- In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added
