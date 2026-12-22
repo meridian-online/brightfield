@@ -1669,6 +1669,13 @@ impl ChartDoc {
     /// Returns whether the edit was accepted (applied immediately or queued on
     /// the worker).
     pub fn set_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+        self.set_axis_row_layer(plot, 0, edit)
+    }
+
+    /// As [`Self::set_axis_row`], with the mark's rows written on `layer` in
+    /// [`crate::shelf_edit::shelf_layers`]. The rows of x, y and colour are the
+    /// plot's and read no layer.
+    pub fn set_axis_row_layer(&mut self, plot: usize, layer: usize, edit: &RowEdit) -> bool {
         // When worker mode is on and an earlier axis-row edit on this same plot
         // is still loading, stack the new edit directly onto its pending spec
         // and replace the worker slot so rapid `h`/`l` presses accumulate
@@ -1679,7 +1686,7 @@ impl ChartDoc {
                 Some(ShelfKeep::AxisRow(prev)) if prev.plot == plot
             )
         {
-            return self.chain_pending_axis_row(plot, edit);
+            return self.chain_pending_axis_row(plot, layer, edit);
         }
         // A column or axis edit kept while its page loads is on the page this
         // edit is made to.
@@ -1702,7 +1709,7 @@ impl ChartDoc {
             return false;
         }
         let Some((spec, current_path, after_named_chart_paths, step)) =
-            self.prepare_axis_row_step(plot, &path, before, before_named_chart_paths, edit)
+            self.prepare_axis_row_step(plot, layer, &path, before, before_named_chart_paths, edit)
         else {
             self.drop_shelf_preview();
             return false;
@@ -1775,7 +1782,7 @@ impl ChartDoc {
 
     /// Apply `edit` onto an already in-flight worker-backed [`AxisRowKeep`]
     /// for `plot`, replacing the worker request without blocking the UI thread.
-    fn chain_pending_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+    fn chain_pending_axis_row(&mut self, plot: usize, layer: usize, edit: &RowEdit) -> bool {
         let Some((path, before, before_named_chart_paths)) =
             self.shelf_load
                 .as_ref()
@@ -1791,7 +1798,7 @@ impl ChartDoc {
             return false;
         };
         let Some((spec, current_path, after_named_chart_paths, step)) =
-            self.prepare_axis_row_step(plot, &path, before, before_named_chart_paths, edit)
+            self.prepare_axis_row_step(plot, layer, &path, before, before_named_chart_paths, edit)
         else {
             return false;
         };
@@ -1844,6 +1851,7 @@ impl ChartDoc {
     fn prepare_axis_row_step(
         &mut self,
         plot: usize,
+        layer: usize,
         path: &ComponentPath,
         before: brightfield_spec::ast::Spec,
         before_named_chart_paths: Vec<String>,
@@ -1854,17 +1862,20 @@ impl ChartDoc {
         Vec<String>,
         AxisRowStep,
     )> {
-        let (spec, applied) =
-            match Self::axis_row_written(&before, path, edit, !before_named_chart_paths.is_empty())
-            {
-                Ok(Some(written)) => written,
-                Ok(None) => return None,
-                Err(refusal) => {
-                    self.interaction_fault =
-                        Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
-                    return None;
-                }
-            };
+        let (spec, applied) = match Self::axis_row_written(
+            &before,
+            path,
+            layer,
+            edit,
+            !before_named_chart_paths.is_empty(),
+        ) {
+            Ok(Some(written)) => written,
+            Ok(None) => return None,
+            Err(refusal) => {
+                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
+                return None;
+            }
+        };
         let mut after_named_chart_paths = before_named_chart_paths.clone();
         if !after_named_chart_paths.is_empty() {
             let mut cur_spec = before.clone();
@@ -1877,15 +1888,21 @@ impl ChartDoc {
         let current_path = brightfield_spec::layout::collect_plot_nodes(&spec)
             .get(plot)
             .map_or_else(|| path.clone(), |(p, _)| ComponentPath(p.clone()));
-        let was = self.setting_text(plot, &before, path, edit.channel, edit.row);
-        let now = self.setting_text(plot, &spec, &current_path, edit.channel, edit.row);
+        let was = self.setting_text(plot, layer, &before, path, edit.channel, edit.row);
+        let now = self.setting_text(plot, layer, &spec, &current_path, edit.channel, edit.row);
         // Only an axis has a range, and a scale change there is the one write of
         // more than one edit that takes it out; colour's scale writes several
         // keys and has no range to name.
         let axis = matches!(edit.channel, ShelfChannel::X | ShelfChannel::Y);
         let range_note = if axis && applied.len() > 1 {
-            let ends =
-                self.setting_text(plot, &before, path, edit.channel, crate::shelf::RANGE_ROW);
+            let ends = self.setting_text(
+                plot,
+                layer,
+                &before,
+                path,
+                edit.channel,
+                crate::shelf::RANGE_ROW,
+            );
             format!(", and its range {ends} \u{2192} auto")
         } else {
             String::new()
@@ -2024,6 +2041,12 @@ impl ChartDoc {
     /// page back, which is how a field typed back to the title the axis already
     /// has draws the chart as it was. Returns whether the page drawn changed.
     pub fn preview_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+        self.preview_axis_row_layer(plot, 0, edit)
+    }
+
+    /// As [`Self::preview_axis_row`], with the mark's rows written on `layer`,
+    /// as [`Self::set_axis_row_layer`] writes them.
+    pub fn preview_axis_row_layer(&mut self, plot: usize, layer: usize, edit: &RowEdit) -> bool {
         self.settle_shelf_keep();
         self.return_to_now();
         let Some((path, kept_spec)) = self.shelf_kept_target(plot) else {
@@ -2036,10 +2059,10 @@ impl ChartDoc {
         let has_named_charts = self
             .shelf_kept_page()
             .is_some_and(|(live, _)| live.names_charts());
-        match Self::axis_row_written(&kept_spec, &path, edit, has_named_charts) {
+        match Self::axis_row_written(&kept_spec, &path, layer, edit, has_named_charts) {
             Ok(Some((spec, applied))) => self.install_shelf_preview(
                 spec,
-                0,
+                layer,
                 edit.channel,
                 String::new(),
                 Some(edit.row),
@@ -2066,6 +2089,7 @@ impl ChartDoc {
     fn axis_row_written(
         before: &brightfield_spec::ast::Spec,
         path: &ComponentPath,
+        layer: usize,
         edit: &RowEdit,
         has_named_charts: bool,
     ) -> Result<
@@ -2267,6 +2291,12 @@ impl ChartDoc {
             SettingValue::Auto => SettingWrite::Auto,
         };
         let mut spec = before.clone();
+        // The mark's rows are options of the layer's marks.
+        if edit.channel == ShelfChannel::Mark {
+            let edits =
+                crate::shelf_edit::put_mark_setting(&mut spec, path, layer, key, &default, &write)?;
+            return Ok((!edits.is_empty()).then_some((spec, edits)));
+        }
         // `⌫` on the range row takes the axis's ends out wherever the file holds
         // them: a pair under `xyDomain` is handed to the other axis, which the
         // axis's own key does not name.
@@ -2323,6 +2353,7 @@ impl ChartDoc {
         }
         let ends = self.setting_text(
             plot,
+            0,
             before,
             &ComponentPath(handle.path.clone()),
             channel,
@@ -2358,6 +2389,7 @@ impl ChartDoc {
     fn setting_text(
         &self,
         plot: usize,
+        layer: usize,
         spec: &brightfield_spec::ast::Spec,
         path: &ComponentPath,
         channel: ShelfChannel,
@@ -2369,6 +2401,7 @@ impl ChartDoc {
                 let (x, y) = self.rule_formats(plot, node, &channels);
                 let settings =
                     crate::shelf::ChannelSettings::of_plot(spec, node, &path.0, &channels)
+                        .with_mark_layer(node, layer)
                         .with_rule_formats(x.as_deref(), y.as_deref());
                 settings
                     .rows(channel)

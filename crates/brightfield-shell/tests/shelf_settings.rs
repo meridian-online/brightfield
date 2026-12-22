@@ -641,22 +641,30 @@ fn from_the_x_settings_y_opens_the_y_settings_and_c_opens_the_colour_settings() 
     }
 }
 
-/// **`Tab` on the mark's cell leaves the list on its marks**, and draws no
-/// strip, as there is no second tab for a strip to name. Colour's turns to its
-/// settings, which `shelf_settings_colour.rs` reads.
+/// **`Tab` turns the mark's list from its marks to its settings, to what is set,
+/// and back**, under a strip whose first word is *marks*.
 #[test]
-fn tab_on_the_marks_list_leaves_it_on_its_marks() {
+fn tab_turns_the_marks_list_to_its_settings_and_back_to_its_marks() {
     let stage = Stage::new(Mode::Light);
     let mut list = list(ShelfChannel::Mark);
-    let reports = list.feed_events(&tab());
-    assert!(reports.is_empty(), "Tab reports nothing: {reports:?}");
-    assert_eq!(list.tab(), ListTab::Columns);
     let frame = stage.draw(&mut list);
-    assert!(frame.drawn.tabs.is_none(), "no strip is drawn");
-    assert!(
-        frame.drawn.settings.is_empty()
-            && frame.drawn.rows.len() == brightfield_spec::vocab::MarkKind::all().len(),
-        "every Mosaic mark is still listed"
+    assert_eq!(
+        frame.drawn.rows.len(),
+        brightfield_spec::vocab::MarkKind::all().len(),
+        "every Mosaic mark is listed"
+    );
+    assert!(frame.texts.iter().any(|t| t.text == "marks"));
+    assert!(!frame.texts.iter().any(|t| t.text == "columns"));
+
+    assert_eq!(
+        list.feed_events(&tab()),
+        [ListReport::Turned(ListTab::Settings)]
+    );
+    assert_eq!(drawn_rows(&stage.draw(&mut list)), ["size", "opacity"]);
+    assert_eq!(list.feed_events(&tab()), [ListReport::Turned(ListTab::Set)]);
+    assert_eq!(
+        list.feed_events(&tab()),
+        [ListReport::Turned(ListTab::Columns)]
     );
 }
 

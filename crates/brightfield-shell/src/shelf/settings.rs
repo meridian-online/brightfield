@@ -1,16 +1,18 @@
-//! Axis and colour settings rows, parsers, format presets, and row-stepping rules.
+//! Mark, axis and colour settings rows, parsers, format presets, and row-stepping rules.
 
 use brightfield_engine::ColumnMoments;
 use brightfield_render::axis::{axis_kind, tick_count_applies, top_tick_text, AxisKind};
 use brightfield_render::channel::Channel;
-use brightfield_render::mark::zero_baseline_channel_for;
+use brightfield_render::mark::{zero_baseline_channel_for, DOT_RADIUS};
 use brightfield_render::past_ends::{grouped as grouped_count, EndCounts, PastEnds};
 use brightfield_render::scale::{log_ends_refused, Scale, ScaleSet, SequentialScheme};
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_log_quantile_applies,
     colour_reverse_applies,
 };
-use brightfield_spec::ast::{Component, ParamNode, PlotNode, Spec, SpecValue};
+use brightfield_spec::ast::{
+    Component, Mark, ParamNode, PlotNode, Spec, SpecValue, ValueOrParamRef,
+};
 use brightfield_spec::edit::colour_legend_placement;
 use brightfield_spec::layout::{
     colour_domain, read_colour_scale, read_domains_in, read_plot_scales_in, read_tick_format,
@@ -23,13 +25,14 @@ use brightfield_spec::layout::{
     MAX_COLOUR_STEPS, MAX_TICK_COUNT,
 };
 use brightfield_spec::number_format::NumberFormat;
-use brightfield_spec::vocab::MarkKind;
+use brightfield_spec::vocab::{mark_option_is_consumed_by, MarkKind};
 use brightfield_workbench::channel::ShelfChannel;
 
-use super::{Binding, ShelfChannels};
+use super::{Binding, ShelfChannels, AN_EXPRESSION};
+use crate::shelf_edit::{mark_cell_marks, marks_of, number_value, reads_selection};
 
 // ---------------------------------------------------------------------------
-// The settings list: the rows of an axis or of colour, read from the plot.
+// The settings list: the rows of the mark, an axis or colour, read from the plot.
 // ---------------------------------------------------------------------------
 
 /// The word a row carries while its value is brightfield's own.
@@ -420,6 +423,78 @@ const STEPS_OFF: &str = "Steps applies only to a stepped scale";
 /// Why the scale row does not apply to a colour that paints names.
 const SCALE_NAMES: &str = "Colour by names has no scale to choose";
 
+/// The name of the mark's size row.
+pub const SIZE_ROW: &str = "size";
+
+/// The name of the mark's opacity row.
+pub const OPACITY_ROW: &str = "opacity";
+
+/// The largest dot radius the size row takes, in pixels.
+pub const MAX_DOT_SIZE: f64 = 100.0;
+
+/// The foot's sentence for the mark's size row.
+const SIZE_SAYS: &str = "The radius of each dot in pixels, which auto draws at 4.";
+
+/// The foot's sentence for the mark's opacity row.
+const OPACITY_SAYS: &str =
+    "How solid the mark is drawn, from 0, which is clear, to 1, which is solid. Auto is 1.";
+
+/// Why the size row does not apply to a mark that is not a dot.
+const SIZE_DOTS: &str = "Size applies only to dots";
+
+/// Why the size row leaves a size the file writes that is not one number, such
+/// as a column or a `$param`.
+const SIZE_THE_FILES: &str =
+    "The chart's file sets this size, and the chart shelf leaves it as written";
+
+/// Why the opacity row leaves an opacity the file writes that is not one number,
+/// such as a column or a `$param`.
+const OPACITY_THE_FILES: &str =
+    "The chart's file sets this opacity, and the chart shelf leaves it as written";
+
+/// A typed number `takes` admits, or the sentence that says why the row refuses
+/// it: `asks`, with what was typed quoted back.
+fn number_within(text: &str, asks: &str, takes: impl Fn(f64) -> bool) -> Result<Number, String> {
+    let typed = text.trim();
+    typed
+        .parse::<f64>()
+        .ok()
+        .filter(|n| takes(*n))
+        .and_then(Number::new)
+        .ok_or_else(|| {
+            if typed.is_empty() {
+                format!("{asks}.")
+            } else {
+                format!("{asks}; \"{}\" is not one.", quoted_back(typed))
+            }
+        })
+}
+
+/// **What the size field holds, read as a dot's radius**: a number above 0 and
+/// up to [`MAX_DOT_SIZE`].
+///
+/// # Errors
+///
+/// The sentence the row prints under itself.
+pub fn size_number(text: &str) -> Result<Number, String> {
+    let asks = format!(
+        "Enter a number above 0 and up to {}",
+        end_text(MAX_DOT_SIZE)
+    );
+    number_within(text, &asks, |n| n > 0.0 && n <= MAX_DOT_SIZE)
+}
+
+/// **What the opacity field holds, read as an opacity**: a number from 0 to 1.
+///
+/// # Errors
+///
+/// The sentence the row prints under itself.
+pub fn opacity_number(text: &str) -> Result<Number, String> {
+    number_within(text, "Enter a number from 0 to 1", |n| {
+        (0.0..=1.0).contains(&n)
+    })
+}
+
 /// What a switch row reads while the key is on.
 pub const ON: &str = "on";
 
@@ -483,7 +558,12 @@ const DOMAIN_THE_FILES: &str =
 /// muted, and warns where the chart cannot draw the file's word
 /// ([`SettingRow::warns`]), as
 /// `a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files` holds.
-const LEFT_AS_WRITTEN: [&str; 2] = [SCALE_THE_FILES, DOMAIN_THE_FILES];
+const LEFT_AS_WRITTEN: [&str; 4] = [
+    SCALE_THE_FILES,
+    DOMAIN_THE_FILES,
+    SIZE_THE_FILES,
+    OPACITY_THE_FILES,
+];
 
 /// A colour key's value the file writes as a word the shelf neither offers nor
 /// writes: a `colorScale` that is none of the scale row's, or a
@@ -822,8 +902,8 @@ const TICK_FORMAT_KEYS: [(ShelfChannel, &str); 2] = [
 pub enum SettingKind {
     /// One of a short list, stepped through by `h` and `l`: scale, format.
     Enumerated,
-    /// Text typed into the row, in a field `Enter` opens: title and ticks. The
-    /// format is enumerated and opens the same field behind its presets.
+    /// Text typed into the row, in a field `Enter` opens: title, ticks, and the
+    /// mark's size and opacity. The format is enumerated and opens the same field behind its presets.
     Typed,
 }
 
@@ -842,7 +922,7 @@ pub enum SettingValue {
     Ends(Ends),
     /// Colour's scale, with the pivot or count it carries.
     ColourScale(ColourScaleWrite),
-    /// A number typed into a row: a pivot.
+    /// A number typed into a row: a pivot, a size or an opacity.
     Number(Number),
     /// Back to brightfield's own: the key comes out of the file. Colour's scheme
     /// row is the exception, since brightfield's default there is not Mosaic's:
@@ -868,7 +948,8 @@ pub const SCALE_STEPS: [&str; 3] = ["linear", "log", "symlog"];
 
 /// The plot attribute `row` of `axis` is written under, as Mosaic spells it, for
 /// the rows a step, a typed value or a `⌫` writes: title, scale, format, ticks,
-/// grid, zero and reverse of an axis, and scheme and reverse of colour.
+/// grid, zero and reverse of an axis, and scheme and reverse of colour. The
+/// mark's size and opacity are options of the mark and not of the plot.
 #[must_use]
 pub fn row_key(axis: ShelfChannel, row: &str) -> Option<&'static str> {
     let x = match axis {
@@ -884,7 +965,13 @@ pub fn row_key(axis: ShelfChannel, row: &str) -> Option<&'static str> {
                 _ => None,
             }
         }
-        ShelfChannel::Mark => return None,
+        ShelfChannel::Mark => {
+            return match row {
+                SIZE_ROW => Some("r"),
+                OPACITY_ROW => Some("opacity"),
+                _ => None,
+            }
+        }
     };
     Some(match (row, x) {
         (TITLE_ROW, true) => "xLabel",
@@ -907,7 +994,7 @@ pub fn row_key(axis: ShelfChannel, row: &str) -> Option<&'static str> {
     })
 }
 
-/// brightfield's own value for `row`, as the plot attribute holds it: the value
+/// brightfield's own value for `row`, as the file holds it: the value
 /// a row reads *auto* at. `None` for a row with no attribute of the kind a step
 /// or a `⌫` writes.
 #[must_use]
@@ -924,6 +1011,8 @@ pub fn row_default(row: &str) -> Option<SpecValue> {
         PIVOT_ROW => SpecValue::Null,
         STEPS_ROW => SpecValue::Integer(5),
         TICKS_ROW => SpecValue::Integer(i64::try_from(DEFAULT_TICK_COUNT).unwrap_or(5)),
+        SIZE_ROW => number_value(DOT_RADIUS),
+        OPACITY_ROW => number_value(1.0),
         GRID_ROW => SpecValue::Bool(true),
         ZERO_ROW | REVERSE_ROW => SpecValue::Bool(false),
         _ => return None,
@@ -1313,10 +1402,11 @@ pub struct FormatFacts {
     pub sample: Option<String>,
 }
 
-/// The settings rows of the channels that have any: x, y and colour. The mark's
-/// are not built, so it has no rows, and `Tab` leaves its list on its columns.
+/// The settings rows of the four channels: the mark's size and opacity, and the
+/// rows of x, y and colour.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChannelSettings {
+    mark: Vec<SettingRow>,
     x: Vec<SettingRow>,
     y: Vec<SettingRow>,
     colour: Vec<SettingRow>,
@@ -1403,6 +1493,7 @@ impl ChannelSettings {
         let scales = read_plot_scales_in(plot, &spec.params);
         let domains = read_domains_in(plot, &spec.params);
         Self {
+            mark: mark_rows(plot, 0),
             x: axis_rows(AxisRowInputs {
                 plot,
                 axis: ShelfChannel::X,
@@ -1433,6 +1524,15 @@ impl ChannelSettings {
                 moments,
             ),
         }
+    }
+
+    /// These rows with the mark's read from `layer` of `plot`
+    /// ([`shelf_layers`](crate::shelf_edit::shelf_layers)), the layer the mark
+    /// cell names. The constructors read the first.
+    #[must_use]
+    pub fn with_mark_layer(mut self, plot: &PlotNode, layer: usize) -> Self {
+        self.mark = mark_rows(plot, layer);
+        self
     }
 
     /// These rows with the format each axis's column gets from its type
@@ -1482,9 +1582,8 @@ impl ChannelSettings {
     }
 
     /// Every channel that has a settings list, in the order the band draws
-    /// them: x, y, colour.
-    pub const CHANNELS: [ShelfChannel; 3] =
-        [ShelfChannel::X, ShelfChannel::Y, ShelfChannel::Colour];
+    /// them: mark, x, y, colour.
+    pub const CHANNELS: [ShelfChannel; 4] = ShelfChannel::ALL;
 
     /// `channel`'s rows, in the order the list draws them. Empty for a channel
     /// with no settings list.
@@ -1494,7 +1593,7 @@ impl ChannelSettings {
             ShelfChannel::X => &self.x,
             ShelfChannel::Y => &self.y,
             ShelfChannel::Colour => &self.colour,
-            ShelfChannel::Mark => &[],
+            ShelfChannel::Mark => &self.mark,
         }
     }
 
@@ -1521,6 +1620,120 @@ impl ChannelSettings {
             }
         }
         order
+    }
+}
+
+/// The rows of the mark `layer` of `plot` names: size and opacity, each reading
+/// *auto* or the number the mark sets.
+///
+/// Where the cell stands for a ghost and the layer highlighted over it, the
+/// highlighted one is read. A size or opacity the file binds to a column, an
+/// expression or a `$param` reads as the file's own and is left as written.
+/// **Size applies to a dot alone**, the one mark whose `r` the chart draws.
+fn mark_rows(plot: &PlotNode, layer: usize) -> Vec<SettingRow> {
+    let Some((kind, ordinals)) = mark_cell_marks(plot, layer) else {
+        return Vec::new();
+    };
+    let marks = marks_of(plot);
+    let Some(mark) = ordinals
+        .iter()
+        .map(|&i| marks[i])
+        .find(|m| reads_selection(m))
+        .or_else(|| ordinals.first().map(|&i| marks[i]))
+    else {
+        return Vec::new();
+    };
+    let row = |name, own: MarkNumber, default: f64, says, off: Option<&str>, files: &str| {
+        let (value, set, left) = match own {
+            // Off its mark an unset size has no number to show.
+            MarkNumber::Unset if off.is_some() => (String::new(), false, false),
+            MarkNumber::Unset => (end_text(default), false, false),
+            MarkNumber::Number(n) => (end_text(n), end_text(n) != end_text(default), false),
+            MarkNumber::TheFiles(word) => (word, true, true),
+        };
+        SettingRow {
+            name,
+            value,
+            set,
+            reason: off.or(left.then_some(files)).map(str::to_string),
+            by_name: false,
+            kind: SettingKind::Typed,
+            says,
+            from: None,
+            format: None,
+            range: None,
+            colour: None,
+            drawn_instead: None,
+            linear_only_scale: false,
+        }
+    };
+    let size = mark_number(mark, "r");
+    let no_dots = matches!(size, MarkNumber::Number(n) if n <= 0.0);
+    let opacity = mark_number(mark, "opacity");
+    let clamped = match opacity {
+        MarkNumber::Number(n) if n > 1.0 => Some("1"),
+        MarkNumber::Number(n) if n < 0.0 => Some("0"),
+        _ => None,
+    };
+    let dots = mark_option_is_consumed_by(kind.wire_name(), "r");
+    vec![
+        SettingRow {
+            drawn_instead: (dots && no_dots).then_some("no dots"),
+            ..row(
+                SIZE_ROW,
+                size,
+                DOT_RADIUS,
+                SIZE_SAYS,
+                (!dots).then_some(SIZE_DOTS),
+                SIZE_THE_FILES,
+            )
+        },
+        SettingRow {
+            drawn_instead: clamped,
+            ..row(
+                OPACITY_ROW,
+                opacity,
+                1.0,
+                OPACITY_SAYS,
+                None,
+                OPACITY_THE_FILES,
+            )
+        },
+    ]
+}
+
+/// What a mark's option holds, for a row that takes one number.
+enum MarkNumber {
+    /// The mark does not write the option.
+    Unset,
+    /// One number.
+    Number(f64),
+    /// A column, an expression or a `$param`, as the row reads it.
+    TheFiles(String),
+}
+
+/// Whether `mark` writes `key` as a column, an expression or a `$param`, which
+/// the mark's rows leave as written.
+pub(crate) fn mark_option_is_the_files(mark: &Mark, key: &str) -> bool {
+    matches!(mark_number(mark, key), MarkNumber::TheFiles(_))
+}
+
+/// What `key` holds on `mark`. A string is a column's name, save an opacity
+/// that spells a number, which the renderer draws as one.
+fn mark_number(mark: &Mark, key: &str) -> MarkNumber {
+    match mark.options.get(key) {
+        None | Some(ValueOrParamRef::Value(SpecValue::Null)) => MarkNumber::Unset,
+        Some(ValueOrParamRef::Param(param)) => MarkNumber::TheFiles(format!("${}", param.0)),
+        #[allow(clippy::cast_precision_loss)]
+        Some(ValueOrParamRef::Value(SpecValue::Integer(n))) => MarkNumber::Number(*n as f64),
+        Some(ValueOrParamRef::Value(SpecValue::Float(n))) => MarkNumber::Number(*n),
+        Some(ValueOrParamRef::Value(SpecValue::String(word))) => word
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| key == "opacity" && n.is_finite())
+            .map_or_else(|| MarkNumber::TheFiles(word.clone()), MarkNumber::Number),
+        Some(ValueOrParamRef::Value(_)) => MarkNumber::TheFiles(AN_EXPRESSION.to_string()),
     }
 }
 

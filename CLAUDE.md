@@ -57,7 +57,7 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/open-places.md` says what a place above the spine is, when one is added or closed, and its keys; read it before changing the navigator's place list.
 
-`docs/charts-and-dashboards.md` says what a chart and a dashboard node are, the `charts/` and `dashboards/` folders, what Chart and New chart do over a table or view, the preview run and sample, the suggestion four-square, drafts, their Save and leave question, Rename chart, Add to dashboard and where it puts the chart, why the shelf loads a changed column's page on a worker, and where a shelf cell's list is drawn and how its card is placed; read it before changing any of these.
+`docs/charts-and-dashboards.md` says what a chart and a dashboard node are, the `charts/` and `dashboards/` folders, what Chart and New chart do over a table or view, the preview run and sample, the suggestion four-square, drafts, their Save and leave question, Rename chart, Add to dashboard and where it puts the chart, what the mark's size and opacity rows write, why the shelf loads a changed column's page on a worker, and where a shelf cell's list is drawn and how its card is placed; read it before changing any of these.
 
 `docs/copy-standard.md` says who Brightfield's on-screen words are written for, the five rules a notice follows, the glossary of words to avoid and what to say instead, how a diagnostic names a chart, the length a banner title and a tile note must fit, and when an advisory banner says settings were not used and when it says notes; read it before adding or changing a banner, chart check, spec diagnostic, modal, folder prompt, refusal sentence or toast.
 
@@ -71,7 +71,7 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/column-formats.md` says how a column's FineType type chooses the number and date format its tiles, the grid and the tooltip print it in, the column record kept on `datapackage.json` fields and what it holds, and the inspector's format drop-down that sets a column's preferred format; read it before changing the representation rule, the column record, or that drop-down.
 
-`docs/maps.md` says where the bundled country boundaries come from, how the point-map backdrop works, how a choropleth is offered and picked in the four-square, joins, lowers, crossfilters and reports unmatched rows, and how `log` and `quantile` colour scales draw; read it before changing `boundaries.rs`, the point-map backdrop, the choropleth's cell or pick, keyed `geo` lowering, choropleth interaction or colour scales.
+`docs/maps.md` says where the bundled country boundaries come from, how the point-map backdrop works, how a choropleth is offered and picked in the four-square, joins, lowers, crossfilters and reports unmatched rows, how `log` and `quantile` colour scales draw and when the chart shelf offers them; read it before changing `boundaries.rs`, the point-map backdrop, the choropleth's cell or pick, keyed `geo` lowering, choropleth interaction or colour scales.
 
 `docs/opening-a-protocol.md` says what opening a saved Protocol reads, why a small file is copied into each session first, which part of the open runs on a worker, what the window does while it runs, what it says when a file opens the Protocol whose folder it sits in, and how a Protocol whose step file the system refuses still opens; read it before changing `open_protocol_path`, the worker open, how a saved chart's session is loaded, that banner, or an own-files Protocol's open failure.
 

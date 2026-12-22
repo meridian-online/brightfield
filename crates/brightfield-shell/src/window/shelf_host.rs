@@ -196,7 +196,8 @@ pub(super) fn carve_shelf_band(
         .and_then(|l| l.table.as_deref())
         .and_then(|name| charts.doc.layer_profiles.get(&name.to_lowercase()))
         .map_or(table, Vec::as_slice);
-    let settings = hero_axis_settings(&charts.doc, &channels, layer_profiles).unwrap_or_default();
+    let settings = hero_axis_settings(&charts.doc, active_layer, &channels, layer_profiles)
+        .unwrap_or_default();
     charts.doc.axis_row_values = crate::app::AxisRowValues::from_settings(&settings);
     band.set_settings(settings);
     // The cell says *preview* while the chart document draws a column it has
@@ -277,10 +278,10 @@ fn page_shelf_channels_for_layer(
     ShelfChannels::of_plot_layer(plot, layer)
 }
 
-/// What the hero's axes and colour read on their settings lists, from the live
-/// spec at the hero's path: the values the plot resolves to, with `channels`
-/// saying what each axis holds, so a title can be told from the column's own
-/// name.
+/// What the hero's mark, axes and colour read on their settings lists, from the
+/// live spec at the hero's path: the values the plot resolves to, with
+/// `channels` saying what each axis holds, so a title can be told from the
+/// column's own name. The mark's rows are read from `layer`'s marks.
 ///
 /// The rows found by name are judged against the scales the hero was drawn
 /// against, which the composed plot holds, so a row the render crate says does
@@ -288,10 +289,18 @@ fn page_shelf_channels_for_layer(
 /// same scales and by the marks the hero drew.
 fn hero_axis_settings(
     doc: &ChartDoc,
+    layer: usize,
     channels: &ShelfChannels,
     table: &[brightfield_engine::ColumnProfile],
 ) -> Option<ChannelSettings> {
-    page_axis_settings(doc, doc.live_dashboard()?, &doc.composed, channels, table)
+    page_axis_settings(
+        doc,
+        doc.live_dashboard()?,
+        &doc.composed,
+        layer,
+        channels,
+        table,
+    )
 }
 
 /// [`hero_axis_settings`], read from the page `live` and `composed` draw.
@@ -299,6 +308,7 @@ fn page_axis_settings(
     doc: &ChartDoc,
     live: &crate::pipeline::LiveDashboard,
     composed: &Composed,
+    layer: usize,
     channels: &ShelfChannels,
     table: &[brightfield_engine::ColumnProfile],
 ) -> Option<ChannelSettings> {
@@ -329,6 +339,7 @@ fn page_axis_settings(
             &hero.marks,
             moments,
         )
+        .with_mark_layer(plot, layer)
         .with_rule_formats(x.as_deref(), y.as_deref())
         .with_rows_past(hero.rows_past),
     )
@@ -578,8 +589,14 @@ impl MeridianApp {
         let Some((live, composed)) = self.charts.doc.shelf_kept_page() else {
             return;
         };
-        let settings =
-            page_axis_settings(&self.charts.doc, live, composed, &channels, &table_profiles);
+        let settings = page_axis_settings(
+            &self.charts.doc,
+            live,
+            composed,
+            layer,
+            &channels,
+            &table_profiles,
+        );
         let marks = page_offered_marks_for_layer(live, composed, layer, &table_profiles);
         self.protocol
             .doc
@@ -610,7 +627,7 @@ impl MeridianApp {
             return;
         }
         let (table_profiles, _) = self.active_layer_profiles();
-        let settings = hero_axis_settings(&self.charts.doc, &channels, &table_profiles);
+        let settings = hero_axis_settings(&self.charts.doc, layer, &channels, &table_profiles);
         let marks = hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
         if let Some(settings) = settings {
             self.protocol.doc.model.set_column_list_settings(settings);
@@ -888,7 +905,8 @@ impl MeridianApp {
                             list_cols,
                         );
                     }
-                    let settings = hero_axis_settings(&self.charts.doc, &channels, &table_profiles);
+                    let settings =
+                        hero_axis_settings(&self.charts.doc, layer, &channels, &table_profiles);
                     let marks =
                         hero_offered_marks_for_layer(&self.charts.doc, layer, &table_profiles);
                     if let Some(settings) = settings {
@@ -1009,7 +1027,7 @@ impl MeridianApp {
                 ListReport::Set(edit) => {
                     moved = None;
                     previewed = None;
-                    rewrote |= self.charts.doc.set_axis_row(HERO_PLOT, &edit);
+                    rewrote |= self.charts.doc.set_axis_row_layer(HERO_PLOT, layer, &edit);
                 }
                 // A typed row's field holds a value: drawn, not kept. Of the
                 // previews in one batch only the last is drawn, as of the moves.
@@ -1028,7 +1046,9 @@ impl MeridianApp {
         }
         match previewed {
             Some(Some(edit)) => {
-                self.charts.doc.preview_axis_row(HERO_PLOT, &edit);
+                self.charts
+                    .doc
+                    .preview_axis_row_layer(HERO_PLOT, layer, &edit);
             }
             Some(None) => {
                 self.charts.doc.drop_shelf_preview();

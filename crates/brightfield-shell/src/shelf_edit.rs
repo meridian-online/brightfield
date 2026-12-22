@@ -1413,54 +1413,109 @@ pub fn put_mark_layer(
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-    let marks = marks_of(target);
-    if marks.is_empty() {
-        return Err(ShelfRefusal::Edit(RefuseReason::NoSuchMark));
+    let (current, ordinals) =
+        mark_cell_marks(target, layer_index).ok_or(ShelfRefusal::Edit(RefuseReason::NoSuchMark))?;
+    if current == new_kind {
+        return Ok(Vec::new());
     }
-    let layers = shelf_layers(target);
-    let ordinals = if layers.len() <= 1 && layer_index == 0 {
-        let current = primary_mark(target)
-            .map(|m| m.kind)
-            .unwrap_or(marks[0].kind);
-        if current == new_kind {
-            return Ok(Vec::new());
-        }
-        let mut ordinals: Vec<usize> = marks
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| !is_backdrop(m) && m.kind == current)
-            .map(|(i, _)| i)
-            .collect();
-        if ordinals.is_empty() {
-            ordinals.push(0);
-        }
-        ordinals
-    } else {
-        let layer = layers
-            .get(layer_index)
-            .ok_or(ShelfRefusal::Edit(RefuseReason::NoSuchMark))?;
-        if layer.kind == new_kind {
-            return Ok(Vec::new());
-        }
-        let mut ordinals: Vec<usize> = layer
-            .mark_ordinals
-            .iter()
-            .copied()
-            .filter(|&i| marks.get(i).is_some_and(|m| m.kind == layer.kind))
-            .collect();
-        if ordinals.is_empty() {
-            if let Some(&first) = layer.mark_ordinals.first() {
-                ordinals.push(first);
-            }
-        }
-        ordinals
-    };
     let edits: Vec<ChartEdit> = ordinals
         .into_iter()
         .map(|mark_ordinal| ChartEdit::ChangeMarkType {
             plot: plot.clone(),
             mark_ordinal,
             new_kind,
+        })
+        .collect();
+    let mut edited = spec.clone();
+    for e in &edits {
+        edit::apply_for_fresh_load(&mut edited, e).map_err(ShelfRefusal::Edit)?;
+    }
+    *spec = edited;
+    Ok(edits)
+}
+
+/// The kind the mark cell names for `layer_index` of [`shelf_layers`] on `plot`,
+/// and the ordinals of the marks it stands for: each non-backdrop mark of the
+/// layer that is of that kind, so a ghost-and-highlighted pair is one mark to
+/// the shelf. `None` where the plot has no mark or no such layer.
+pub(crate) fn mark_cell_marks(
+    plot: &PlotNode,
+    layer_index: usize,
+) -> Option<(MarkKind, Vec<usize>)> {
+    let marks = marks_of(plot);
+    let layers = shelf_layers(plot);
+    let (kind, mut ordinals, first) = if layers.len() <= 1 && layer_index == 0 {
+        let kind = primary_mark(plot)?.kind;
+        let ordinals: Vec<usize> = (0..marks.len())
+            .filter(|&i| !is_backdrop(marks[i]) && marks[i].kind == kind)
+            .collect();
+        (kind, ordinals, 0)
+    } else {
+        let layer = layers.get(layer_index)?;
+        let ordinals: Vec<usize> = layer
+            .mark_ordinals
+            .iter()
+            .copied()
+            .filter(|&i| marks.get(i).is_some_and(|m| m.kind == layer.kind))
+            .collect();
+        (layer.kind, ordinals, *layer.mark_ordinals.first()?)
+    };
+    if ordinals.is_empty() {
+        ordinals.push(first);
+    }
+    Some((kind, ordinals))
+}
+
+/// **Write one settings row of the mark cell** for `layer_index` of the plot at
+/// `plot`, editing `spec` in place, and return the [`ChartEdit`]s applied.
+///
+/// The marks the cell stands for (`mark_cell_marks`) take the value together
+/// (`a_layers_ghost_and_highlight_take_the_value_and_another_layer_does_not`), so the
+/// ghost behind a highlighted layer keeps the size and opacity of the dots over
+/// it. A value equal to `default`, and [`SettingWrite::Auto`], take the option
+/// out of each mark that carries it. A mark that binds the option to a column,
+/// an expression or a `$param` is passed over, whichever mark the row reads.
+///
+/// # Errors
+///
+/// [`ShelfRefusal::Edit`] when `plot` names no plot or the layer has no mark.
+/// Either way `spec` is left as it was.
+pub fn put_mark_setting(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    layer_index: usize,
+    key: &str,
+    default: &SpecValue,
+    write: &SettingWrite,
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let target =
+        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let (_, ordinals) =
+        mark_cell_marks(target, layer_index).ok_or(ShelfRefusal::Edit(RefuseReason::NoSuchMark))?;
+    let marks = marks_of(target);
+    let edits: Vec<ChartEdit> = ordinals
+        .into_iter()
+        .filter(|&i| !crate::shelf::mark_option_is_the_files(marks[i], key))
+        .filter_map(|mark_ordinal| {
+            let own = marks[mark_ordinal].options.get(key);
+            match write {
+                SettingWrite::Value(value) if value != default => {
+                    let held = matches!(own, Some(ValueOrParamRef::Value(held)) if held == value);
+                    (!held).then(|| ChartEdit::SetMarkOption {
+                        plot: plot.clone(),
+                        mark_ordinal,
+                        key: key.to_string(),
+                        value: value.clone(),
+                    })
+                }
+                SettingWrite::Value(_) | SettingWrite::Auto => {
+                    own.is_some().then(|| ChartEdit::RemoveMarkOption {
+                        plot: plot.clone(),
+                        mark_ordinal,
+                        key: key.to_string(),
+                    })
+                }
+            }
         })
         .collect();
     let mut edited = spec.clone();
