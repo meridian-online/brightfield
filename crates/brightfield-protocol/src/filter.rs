@@ -290,10 +290,11 @@ pub fn evaluate_filter(
         )
     });
 
-    // Evaluate every nodeless step (checks, measures, validation gates, and
-    // other write-nothing operators) against all active predicates together and
-    // project matches onto their target/anchor node in `visible_matches` and
-    // `hidden_match_counts`, keeping `matched_full_nodes` to asset nodes only.
+    // Evaluate nodeless steps (checks, measures, validation gates, and other
+    // write-nothing operators) against active predicates together and project
+    // matches onto their target/anchor node in `visible_matches` and
+    // `hidden_match_counts`, keeping `matched_full_nodes` to asset nodes only
+    // (`step_matches_filter_covers_nodeless_drawer_gates_and_checks_across_predicates`).
     let mut steps_with_nodes: BTreeSet<&str> = BTreeSet::new();
     for (id, node) in &eval_graph.nodes {
         if let Some(step) = node.step.as_deref() {
