@@ -3793,4 +3793,74 @@ mod tests {
             }
         }
     }
+
+    /// A number axis keeps its drawn labels clear of each other from a grid
+    /// row's height up to a full chart's, over even steps and a log axis's
+    /// uneven ones. Read off the scene's glyph runs rather than
+    /// [`plan_y_axis_labels`]'s own boxes, so a label drawn away from its plan
+    /// fails too.
+    #[test]
+    fn a_number_y_axis_keeps_its_labels_apart_at_various_heights() {
+        let mut thinned = 0;
+        for plot_height in [24.0_f64, 40.0, 55.0, 70.0, 90.0, 120.0, 200.0, 400.0] {
+            let margins = Margins::default();
+            let layout = ChartLayout::with_margins(
+                240.0,
+                plot_height + margins.top + margins.bottom,
+                margins,
+            );
+            let (range_start, range_end) = (layout.plot_y_end(), layout.plot_y_start());
+            let scales = [
+                Scale::Linear {
+                    domain_min: 0.0,
+                    domain_max: 1_700.0,
+                    range_start,
+                    range_end,
+                },
+                Scale::Log {
+                    domain_min: 1.0,
+                    domain_max: 60.0,
+                    range_start,
+                    range_end,
+                },
+            ];
+            for scale in &scales {
+                let ticks = compute_ticks(scale, 5);
+                assert!(ticks.len() >= 2, "fixture check: {scale:?} has an axis");
+                let mut scene = Scene::new();
+                render_y_axis(&mut scene, &layout, &ticks, None, ChartInk::LIGHT);
+
+                // Each label's em box, top to bottom: `(top, bottom)`.
+                let mut spans: Vec<(f64, f64)> = scene
+                    .encoding()
+                    .resources
+                    .glyph_runs
+                    .iter()
+                    .map(|run| {
+                        let baseline = f64::from(run.transform.translation[1]);
+                        let size = f64::from(run.font_size);
+                        (baseline - size, baseline + size * DESCENT)
+                    })
+                    .collect();
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                assert!(
+                    spans.len() >= 2,
+                    "a {plot_height}-point axis reads as a scale only with two labels, drew {spans:?}"
+                );
+                for pair in spans.windows(2) {
+                    assert!(
+                        pair[0].1 <= pair[1].0,
+                        "at {plot_height} points two drawn labels overlap: {pair:?} ({scale:?})"
+                    );
+                }
+                if spans.len() < ticks.len() {
+                    thinned += 1;
+                }
+                if plot_height >= 400.0 {
+                    assert_eq!(spans.len(), ticks.len(), "a tall axis labels every tick");
+                }
+            }
+        }
+        assert!(thinned > 0, "fixture check: no height crowded the labels");
+    }
 }
