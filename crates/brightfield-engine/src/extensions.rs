@@ -393,9 +393,10 @@ pub fn statement_kinds(sql: &str) -> Vec<StatementKind> {
         .collect()
 }
 
-/// Where a `COPY ... TO` statement writes: `None` for another statement, and
-/// `Some(None)` for a destination that is not a string. Its `TO` is the one
-/// outside every bracket, so one inside the query copied is not taken for it.
+/// Where a `COPY ... TO` statement writes. Another statement gives nothing, and
+/// a destination that is not a string gives an inner nothing. The `TO` read is
+/// the one outside the brackets, so one inside the query copied is not taken
+/// for it (`a_copy_out_is_read_with_where_it_writes`).
 fn copy_to(words: &[WordSpan]) -> Option<Option<String>> {
     let first = &words.first()?.text;
     let head = first.split('(').next().unwrap_or_default();

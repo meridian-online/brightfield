@@ -38,7 +38,7 @@ pub struct DraftModel {
     /// (`step.extensions`), in arc's order.
     pub extensions: Vec<String>,
     /// For a step that writes a file, the query returning the rows it writes.
-    /// `None` for any other, and when arc gives none.
+    /// Absent for a step that makes a table, and when arc gives no query.
     pub preview_sql: Option<String>,
     /// What a step that writes a file writes, and where. Empty for any other.
     pub outputs: Vec<arc::spec::DeclaredOutput>,

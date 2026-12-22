@@ -985,7 +985,7 @@ pub fn recorded_operation(
 }
 
 /// The preview of a step that writes `output`, the rows `preview_sql` returns,
-/// or [`SINK_UNREAD`] when arc gave only one of them or neither.
+/// or [`SINK_UNREAD`] when arc left either out.
 #[must_use]
 pub fn sink_preview(
     preview_sql: Option<&str>,
