@@ -58,6 +58,21 @@ fn collect_strokes(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Stroke)
     }
 }
 
+/// Every galley a frame painted, with the bounds its letters cover.
+fn collect_bounds(shape: &egui::Shape, out: &mut Vec<(egui::Rect, String)>) {
+    match shape {
+        egui::Shape::Text(text) => {
+            out.push((text.visual_bounding_rect(), text.galley.text().to_owned()));
+        }
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_bounds(shape, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// One headless window over the housing sample.
 struct Window {
     app: MeridianApp,
@@ -152,7 +167,7 @@ impl Window {
     }
 
     /// The cell in column `col` that drew `value`, among the first `rows`
-    /// rows, and a point on the value's first glyph there.
+    /// rows, and the middle of the value's painted letters there.
     fn on_the_letters(&self, col: usize, rows: u64, value: &str) -> (GridCursor, egui::Pos2) {
         let drawn = self.drawn();
         let (_, head, head_clip) = drawn
@@ -160,7 +175,12 @@ impl Window {
             .iter()
             .find(|(c, ..)| *c == col)
             .unwrap_or_else(|| panic!("column {col} drew no header cell"));
-        let text = self.text();
+        // Painted bounds, not the galley's position: a right-aligned value's
+        // position is its right edge, past its last letter.
+        let mut text = Vec::new();
+        for shape in &self.shapes {
+            collect_bounds(shape, &mut text);
+        }
         (0..rows)
             .find_map(|row| {
                 let (_, line, line_clip) = drawn.row_cells.iter().find(|(r, ..)| *r == row)?;
@@ -168,10 +188,10 @@ impl Window {
                     head.intersect(*head_clip).x_range(),
                     line.intersect(*line_clip).y_range(),
                 );
-                let (at, _) = text.iter().find(|(pos, drawn)| {
-                    drawn == value && cell.contains(*pos + egui::vec2(1.0, 1.0))
-                })?;
-                Some((GridCursor { row, col }, *at + egui::vec2(3.0, 6.0)))
+                let (bounds, _) = text
+                    .iter()
+                    .find(|(bounds, drawn)| drawn == value && cell.contains(bounds.center()))?;
+                Some((GridCursor { row, col }, bounds.center()))
             })
             .unwrap_or_else(|| panic!("column {col} drew no {value:?}"))
     }
