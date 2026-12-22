@@ -474,6 +474,39 @@ fn collect_mark_stack_offsets(spec: &Spec) -> Vec<brightfield_spec::layout::Stac
     out
 }
 
+/// The columns the mark at `mark_index` is split into small multiples by,
+/// judged against the plot that holds it; empty for a mark with no plot.
+fn enclosing_plot_facets(spec: &Spec, mark_index: usize) -> brightfield_spec::layout::MarkFacets {
+    fn walk(
+        component: &Component,
+        plot: Option<&brightfield_spec::ast::PlotNode>,
+        left: &mut usize,
+    ) -> Option<brightfield_spec::layout::MarkFacets> {
+        match component {
+            Component::Plot(node) => node.items.iter().find_map(|i| walk(i, Some(node), left)),
+            Component::HConcat(concat) | Component::VConcat(concat) => {
+                concat.items.iter().find_map(|i| walk(i, plot, left))
+            }
+            Component::Mark(mark) => {
+                if *left == 0 {
+                    return Some(
+                        plot.map(|p| brightfield_spec::layout::resolve_mark_facets(mark, p))
+                            .unwrap_or_default(),
+                    );
+                }
+                *left -= 1;
+                None
+            }
+            _ => None,
+        }
+    }
+    let mut left = mark_index;
+    spec.root
+        .as_ref()
+        .and_then(|root| walk(root, None, &mut left))
+        .unwrap_or_default()
+}
+
 /// Declared plot `(width, height)` for each mark, in depth-first mark order —
 /// mirroring [`collect_marks`]. A mark inside a plot inherits that plot's
 /// declared size (or the Mosaic defaults); a mark with no enclosing plot gets
@@ -811,6 +844,7 @@ pub fn lower_mark_plan_keyed(
         plot_px: enclosing_plot_area_px(spec, mark_index),
         scales: enclosing_plot_scales(spec, mark_index),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
+        facets: enclosing_plot_facets(spec, mark_index),
         geometry_keys,
     };
 
@@ -866,6 +900,21 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
         QueryPlan::AggregateScalar { input, aggregates } => QueryPlan::AggregateScalar {
             input: Box::new(QueryPlan::Filter { input, predicate }),
             aggregates,
+        },
+        // A split bar's ranking of its bands sits above the grouping, and the
+        // selection narrows the rows the ranking is of.
+        QueryPlan::Projection { input, columns } if plan_aggregates(&input) => {
+            QueryPlan::Projection {
+                input: Box::new(apply_selection_filter(*input, predicate)),
+                columns,
+            }
+        }
+        QueryPlan::Filter {
+            input,
+            predicate: outer,
+        } if plan_aggregates(&input) => QueryPlan::Filter {
+            input: Box::new(apply_selection_filter(*input, predicate)),
+            predicate: outer,
         },
         // The rows are grouped inside the join, and that is where a selection
         // narrows them: every shape stays in the result and only its value
@@ -1257,9 +1306,9 @@ pub fn plan_for_mark_keyed(
 /// grouped result.
 ///
 /// Walks the row-preserving wrappers a lowerer puts above its aggregation
-/// (`Order`, `Limit`) to reach it. `Projection` is NOT walked through: a
-/// projection above an aggregation names its output columns, and an aggregate
-/// added underneath one would be projected away.
+/// (`Order`, `Limit`, `Filter`) to reach it. A `Projection` is walked through
+/// only when it passes every column on (`*`), as a split bar's ranking does:
+/// one that names its output columns would project the added aggregate away.
 fn project_selected_count(plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
     match plan {
         QueryPlan::Order { input, keys } => QueryPlan::Order {
@@ -1274,6 +1323,21 @@ fn project_selected_count(plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
             input: Box::new(project_selected_count(*input, predicate)),
             limit,
             offset,
+        },
+        QueryPlan::Projection { input, columns }
+            if columns.first().is_some_and(|c| c == "*") && plan_aggregates(&input) =>
+        {
+            QueryPlan::Projection {
+                input: Box::new(project_selected_count(*input, predicate)),
+                columns,
+            }
+        }
+        QueryPlan::Filter {
+            input,
+            predicate: outer,
+        } if plan_aggregates(&input) => QueryPlan::Filter {
+            input: Box::new(project_selected_count(*input, predicate)),
+            predicate: outer,
         },
         QueryPlan::Aggregation {
             input,
@@ -1766,6 +1830,7 @@ mod query_tests {
             plot_px: None,
             scales: brightfield_spec::layout::PlotScales::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
+            facets: brightfield_spec::layout::MarkFacets::default(),
             geometry_keys: &keys,
         };
         let plan = GeoLowerer.lower(marks[0].0, &ctx).expect("lowers");

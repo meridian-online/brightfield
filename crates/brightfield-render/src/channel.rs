@@ -10,8 +10,9 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    plot_scale_key, resolve_fixed_domains, resolve_plot_scales_in, resolve_plot_stack_offset,
-    FixedDomains, PlotAxis, PlotScales, ScaleType, StackOffset,
+    plot_scale_key, resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in,
+    resolve_plot_stack_offset, FixedDomains, MarkFacets, PlotAxis, PlotScales, ScaleType,
+    StackOffset,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -216,6 +217,7 @@ pub struct ChannelMap {
     scale_types: PlotScales,
     bands: Vec<Channel>,
     ordered_bands: Vec<Channel>,
+    facets: MarkFacets,
 }
 
 /// The channels a mark kind draws as bands of categories: a bar's band axis and
@@ -610,6 +612,13 @@ impl ChannelMap {
     /// Set the rectangle inset in pixels (`inset:` mark option).
     pub fn set_inset(&mut self, inset: f64) {
         self.inset = Some(inset);
+    }
+
+    /// The columns the mark's plot is split into small multiples by, `fx`
+    /// across and `fy` down; empty for a mark drawn whole in every panel.
+    #[must_use]
+    pub fn facets(&self) -> &MarkFacets {
+        &self.facets
     }
 
     /// Rectangle inset in pixels (`inset:`), read by `BarRenderer`,
@@ -1198,6 +1207,9 @@ impl ChannelMap {
             }
         }
         cm.set_projection(MarkProjection::of(mark.kind, plot));
+        cm.facets = plot
+            .map(|plot| resolve_mark_facets(mark, plot))
+            .unwrap_or_default();
         cm.set_fixed_domains(plot.map(resolve_fixed_domains).unwrap_or_default());
         if mark.kind == MarkKind::Geo {
             cm.set_beside_cartesian_layers(plot.is_some_and(binds_cartesian_layer));

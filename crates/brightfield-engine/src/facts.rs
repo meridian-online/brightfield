@@ -46,6 +46,11 @@ pub struct MarkFacts {
     /// the same way by the caller: no entry means the channel goes on being
     /// refused.
     pub band_categories: Vec<(String, Vec<String>)>,
+    /// Every value of each column the mark is split into small multiples by,
+    /// keyed `fx` or `fy` and cast to text whatever the column holds: a sample
+    /// that leaves out all of one value's rows would otherwise leave out its
+    /// panel.
+    pub facet_values: Vec<(String, Vec<String>)>,
 }
 
 /// The x and y channel column expressions of the mark at `index`, quoted for
@@ -116,6 +121,24 @@ pub(crate) fn band_columns(spec: &Spec, index: usize) -> Vec<(String, String)> {
         return Vec::new();
     };
     ["x", "y", "x1", "y1", "x2", "y2", "size", "text"]
+        .into_iter()
+        .filter_map(|key| match mark.options.get(key) {
+            Some(ValueOrParamRef::Value(v)) => v
+                .as_str()
+                .map(|c| (key.to_string(), format!("\"{}\"", c.replace('"', "\"\"")))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The columns the mark at `index` names in `fx` and `fy`, as `(wire name,
+/// quoted SQL identifier)`.
+pub(crate) fn facet_columns(spec: &Spec, index: usize) -> Vec<(String, String)> {
+    let marks = brightfield_sql::emit::collect_marks(spec);
+    let Some(mark) = marks.get(index) else {
+        return Vec::new();
+    };
+    ["fx", "fy"]
         .into_iter()
         .filter_map(|key| match mark.options.get(key) {
             Some(ValueOrParamRef::Value(v)) => v
@@ -206,5 +229,6 @@ pub(crate) fn read_mark_facts(
         y_domain: if has_y { pair(1) } else { None },
         categories: Vec::new(),
         band_categories: Vec::new(),
+        facet_values: Vec::new(),
     })
 }

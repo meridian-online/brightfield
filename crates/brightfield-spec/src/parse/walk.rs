@@ -726,7 +726,52 @@ impl Walker {
             }
         }
         self.warn_plot_projection(&node);
+        self.warn_plot_split(&node);
         Ok(node)
+    }
+
+    /// Name what a plot's `fx` / `fy` split does not do: the split itself, on
+    /// a plot that cannot be drawn as small charts
+    /// ([`crate::layout::plot_can_split`]), and otherwise the drag or click
+    /// that filters, which `crate::analysis::build_brushable_bindings` leaves
+    /// out of a split plot.
+    fn warn_plot_split(&mut self, node: &PlotNode) {
+        if !crate::layout::plot_can_split(node) {
+            for item in &node.items {
+                let Component::Mark(mark) = item else {
+                    continue;
+                };
+                if mark.status != ImplStatus::Implemented
+                    || !crate::layout::mark_kind_splits(mark.kind)
+                {
+                    continue;
+                }
+                for key in ["fx", "fy"] {
+                    if matches!(
+                        mark.options.get(key),
+                        Some(ValueOrParamRef::Value(SpecValue::String(_)))
+                    ) {
+                        self.warnings.push(ParseWarning::UnconsumedMarkOption {
+                            mark: mark.kind.wire_name().to_string(),
+                            key: key.to_string(),
+                        });
+                    }
+                }
+            }
+            return;
+        }
+        if !crate::layout::plot_is_split(node) {
+            return;
+        }
+        for item in &node.items {
+            if let Component::Interactor(interactor) = item {
+                if crate::analysis::BrushKind::from_interactor_kind(interactor.kind).is_some() {
+                    self.warnings.push(ParseWarning::BrushOnSplitPlot {
+                        interactor: interactor.kind.wire_name().to_string(),
+                    });
+                }
+            }
+        }
     }
 
     /// Name what a plot's `projectionType` costs the items inside it.

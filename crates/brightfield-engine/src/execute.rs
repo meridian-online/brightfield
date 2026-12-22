@@ -8,8 +8,8 @@ use duckdb::arrow::record_batch::RecordBatch;
 
 use crate::error::EngineError;
 use crate::facts::{
-    band_columns, categorical_columns, positional_columns, read_categories, read_mark_facts,
-    MarkFacts,
+    band_columns, categorical_columns, facet_columns, positional_columns, read_categories,
+    read_mark_facts, MarkFacts,
 };
 
 use super::{CachedStatement, Session};
@@ -331,6 +331,23 @@ impl Session {
                 Ok(cats) if !cats.is_empty() => out.band_categories.push((channel, cats)),
                 Ok(_) => {}
                 Err(e) => eprintln!("warning: unsampled band order for mark {index}: {e}"),
+            }
+        }
+
+        // The values a split plot has a panel for, as text of any type: a year
+        // splits a chart as well as a name does.
+        for (side, col) in facet_columns(&self.spec, index) {
+            let sql = format!(
+                "SELECT DISTINCT CAST({col} AS VARCHAR) AS \"__bf_cat\" FROM ({}) AS __bf_facets \
+                 WHERE {col} IS NOT NULL",
+                unsampled.sql
+            );
+            self.preagg.log_sql(&sql);
+            self.record_scan(&sql);
+            match read_categories(&self.conn, &sql, index) {
+                Ok(values) if !values.is_empty() => out.facet_values.push((side, values)),
+                Ok(_) => {}
+                Err(e) => eprintln!("warning: unsampled split of mark {index}: {e}"),
             }
         }
 
@@ -1337,6 +1354,38 @@ plot:
             .unsampled_mark_facts(0)
             .expect("the fixture samples, so there are facts to restore")
             .expect("the facts query runs")
+    }
+
+    /// The one row of `rare` is dropped by most samples, and the numbers that
+    /// split the plot down are read as text as the names are.
+    #[test]
+    fn a_split_marks_facts_hold_every_value_it_is_split_by() {
+        let yaml = "
+data:
+  t:
+    type: table
+    query: SELECT i AS a, i AS b, CASE WHEN i = 7 THEN 'rare' ELSE 'usual' END AS g,
+      2020 + i % 3 AS y FROM range(1024) AS t(i)
+plot:
+  - { mark: dot, data: { from: t }, x: a, y: b, fx: g, fy: y }
+";
+        let mut held = facts_of(&mut facts_session(yaml)).facet_values;
+        for (_, values) in &mut held {
+            values.sort();
+        }
+        let side = |key: &str, values: &[&str]| {
+            (
+                key.to_string(),
+                values.iter().map(ToString::to_string).collect(),
+            )
+        };
+        assert_eq!(
+            held,
+            [
+                side("fx", &["rare", "usual"]),
+                side("fy", &["2020", "2021", "2022"])
+            ]
+        );
     }
 
     /// The statement the facts are measured over, as the cache keys on it.

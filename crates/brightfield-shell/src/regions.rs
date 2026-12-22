@@ -259,8 +259,12 @@ fn axis_titles(spec: &Spec) -> BTreeMap<String, String> {
 
 /// The grid over the extent `plot` is drawn at, when it is drawn on two linear
 /// axes in data units: no projection, or one that leaves longitude and
-/// latitude as they are.
+/// latitude as they are, and not split into small multiples, whose scales
+/// place one panel of several.
 fn displayed_extent(plot: &PlotHandle) -> Option<GridExtent> {
+    if plot.scales.is_split() {
+        return None;
+    }
     if !matches!(
         plot.scales.projection(),
         None | Some(Projection::Equirectangular | Projection::Identity)

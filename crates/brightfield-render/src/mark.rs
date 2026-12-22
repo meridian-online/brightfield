@@ -60,8 +60,7 @@ pub use text::TextRenderer;
 use geo::aspect_fit_domains;
 pub(crate) use geo::geo_projected_bbox;
 use hexgrid::DEFAULT_HEX_BIN_WIDTH;
-use text::column_as_labels;
-pub(crate) use text::number_labels;
+pub(crate) use text::{column_as_labels, number_labels};
 
 /// The `otherwise` override a highlight applies to its NON-matching
 /// (deemphasised) rows — the flat Mosaic `Highlight` surface. Every
