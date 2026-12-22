@@ -433,6 +433,9 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 /// The step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.
 ///
+/// A step that writes a file ([`is_sink_model`]) makes no table and is read
+/// as it stands.
+///
 /// # Errors
 ///
 /// A message naming the step, when the model does not make its table there
@@ -498,6 +501,16 @@ pub fn parse_any_generated(
             effect: StepEffect::Generated(long_name.to_string()),
             on: reads.first().cloned().unwrap_or_default(),
             reads,
+            argument: model_sql,
+            extensions: Vec::new(),
+        });
+    }
+    if is_sink_model(&model_sql) {
+        return Ok(GeneratedStep {
+            name: step_name.to_string(),
+            effect: StepEffect::Generated(long_name.to_string()),
+            on: tables.first().cloned().unwrap_or_default(),
+            reads: tables.to_vec(),
             argument: model_sql,
             extensions: Vec::new(),
         });
@@ -745,6 +758,13 @@ pub fn declared_extensions_for_chain(
             for ext in &step.extensions {
                 push(ext);
             }
+            // The preview of a step that writes a file runs a query of its
+            // own, which leaves out the `LOAD`s its model opens with.
+            if writes_file(step) {
+                for ext in crate::extensions_ensure::sql_loaded_extensions(&step.argument) {
+                    push(&ext);
+                }
+            }
         }
     }
     out
@@ -788,9 +808,7 @@ pub fn preview_chain_reading(
     steps: &[GeneratedStep],
     tables: &[String],
 ) -> Vec<(String, brightfield_engine::PreviewOp)> {
-    let read = tables
-        .iter()
-        .filter_map(|t| last_writer_before(steps, steps.len(), t).or_else(|| index_of(steps, t)));
+    let read = tables.iter().filter_map(|t| step_for_table(steps, t));
     chain_of(root_table, steps, with_what_they_read(steps, read), None)
 }
 
@@ -803,9 +821,7 @@ pub fn preview_chain_reading_in(
     steps: &[GeneratedStep],
     tables: &[String],
 ) -> Vec<(String, brightfield_engine::PreviewOp)> {
-    let read = tables
-        .iter()
-        .filter_map(|t| last_writer_before(steps, steps.len(), t).or_else(|| index_of(steps, t)));
+    let read = tables.iter().filter_map(|t| step_for_table(steps, t));
     chain_of(
         root_table,
         steps,
@@ -884,8 +900,164 @@ pub(crate) fn operation_record_args(
     parsed.get("arguments")?.as_object().cloned()
 }
 
-/// Table or view name produced by `step`, or `None` for checks and
-/// non-producing `manage-ddl` actions (`drop_table`, `drop_view`,
+/// Whether `model` is a step that writes a file, a folder or a remote address
+/// and makes no table: one `COPY ... TO`, after any `LOAD` and `SET VARIABLE`
+/// statements.
+#[must_use]
+pub fn is_sink_model(model: &str) -> bool {
+    use brightfield_engine::extensions::{statement_kinds, StatementKind};
+    // Asked of every step as the window draws, and most models hold no COPY.
+    if !model
+        .as_bytes()
+        .windows(4)
+        .any(|word| word.eq_ignore_ascii_case(b"copy"))
+    {
+        return false;
+    }
+    let kinds = statement_kinds(model);
+    kinds.split_last().is_some_and(|(last, before)| {
+        matches!(last, StatementKind::CopyTo(_))
+            && before
+                .iter()
+                .all(|kind| matches!(kind, StatementKind::Load | StatementKind::SetVariable))
+    })
+}
+
+/// Whether `step` is one arc generated that writes a file ([`is_sink_model`]).
+#[must_use]
+pub fn writes_file(step: &GeneratedStep) -> bool {
+    matches!(step.effect, StepEffect::Generated(_)) && is_sink_model(&step.argument)
+}
+
+/// What a step that writes a file says in place of its rows when its model is
+/// no longer the one arc wrote for its record.
+pub const SINK_EDITED: &str = "This export step was edited by hand; Run writes its output.";
+
+/// What a step that writes a file says in place of its rows when arc cannot
+/// give them: this build holds no operation of its name, or refuses its record.
+pub const SINK_UNREAD: &str =
+    "Brightfield cannot preview the rows of this export step; Run writes its output.";
+
+/// What arc gives for the operation that `model`, the step `step_name`'s,
+/// records on its `-- operation:` line. `Ok(None)` when the model is not, byte
+/// for byte, what arc writes for that record, or carries none: it was edited
+/// by hand.
+///
+/// # Errors
+///
+/// arc's refusal of the record, such as an operation this build does not hold.
+pub fn recorded_operation(
+    step_name: &str,
+    model: &str,
+) -> Result<Option<arc::spec::OperationModel>, String> {
+    let record = model
+        .lines()
+        .nth(1)
+        .and_then(|line| line.strip_prefix(OPERATION_RECORD))
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok());
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    let Some(long_name) = record.get("operation").and_then(serde_json::Value::as_str) else {
+        return Ok(None);
+    };
+    let object = |key: &str| {
+        record
+            .get(key)
+            .and_then(serde_json::Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let built = arc::spec::operation_model(&arc::spec::OperationRequest {
+        long_name,
+        on: record.get("on").and_then(serde_json::Value::as_str),
+        reads: &object("reads"),
+        name: step_name,
+        arguments: &object("arguments"),
+        description: None,
+        stage: None,
+        group: None,
+        tags: &[],
+        secrets: &[],
+    })
+    .map_err(|e| e.to_string())?;
+    Ok((built.model == model).then_some(built))
+}
+
+/// The preview of a step that writes `output`, the rows `preview_sql` returns,
+/// or [`SINK_UNREAD`] when arc gave only one of them or neither.
+#[must_use]
+pub fn sink_preview(
+    preview_sql: Option<&str>,
+    output: Option<&arc::spec::DeclaredOutput>,
+) -> brightfield_engine::PreviewOp {
+    use arc::spec::OutputKind;
+    use brightfield_engine::{PreviewOp, SinkOutputKind};
+    let (Some(preview_sql), Some(output)) = (preview_sql, output) else {
+        return PreviewOp::NotPreviewed(SINK_UNREAD.to_string());
+    };
+    let to = &output.path;
+    let (output_kind, summary) = match output.kind {
+        OutputKind::File => (SinkOutputKind::File, format!("Run writes the file {to}.")),
+        OutputKind::Directory => (
+            SinkOutputKind::Directory,
+            format!("Run writes files into the folder {to}."),
+        ),
+        OutputKind::Url => (SinkOutputKind::Url, format!("Run writes to {to}.")),
+    };
+    PreviewOp::Sink {
+        preview_sql: preview_sql.to_string(),
+        destination: to.clone(),
+        output_kind,
+        summary,
+    }
+}
+
+/// How a step that writes a file previews, from what [`recorded_operation`]
+/// answered for its model.
+#[must_use]
+pub fn sink_op_of(
+    recorded: Result<Option<arc::spec::OperationModel>, String>,
+) -> brightfield_engine::PreviewOp {
+    match recorded {
+        Ok(Some(built)) => sink_preview(built.preview_sql.as_deref(), built.outputs.first()),
+        Ok(None) => brightfield_engine::PreviewOp::NotPreviewed(SINK_EDITED.to_string()),
+        Err(_) => brightfield_engine::PreviewOp::NotPreviewed(SINK_UNREAD.to_string()),
+    }
+}
+
+/// How many answers of [`sink_op`] are kept.
+const SINK_OPS_KEPT: usize = 32;
+
+/// How the step `step_name`, whose `model` writes a file, previews.
+///
+/// arc opens a database in memory to answer, and the window asks for a step's
+/// preview on every frame, so the last few answers are kept by the name and
+/// the model, which are all arc is given.
+fn sink_op(step_name: &str, model: &str) -> brightfield_engine::PreviewOp {
+    type Kept = std::collections::VecDeque<(String, String, brightfield_engine::PreviewOp)>;
+    static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept::new());
+    let kept = || {
+        KEPT.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some((_, _, op)) = kept()
+        .iter()
+        .find(|(name, text, _)| name == step_name && text == model)
+    {
+        return op.clone();
+    }
+    let op = sink_op_of(recorded_operation(step_name, model));
+    let mut kept = kept();
+    kept.push_back((step_name.to_string(), model.to_string(), op.clone()));
+    while kept.len() > SINK_OPS_KEPT {
+        kept.pop_front();
+    }
+    op
+}
+
+/// Table or view name produced by `step`, or `None` for checks, steps that
+/// write a file, and non-producing `manage-ddl` actions (`drop_table`, `drop_view`,
 /// `create_index`, `drop_index`, non-rename `alter_table`, `truncate_table`).
 #[must_use]
 pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
@@ -895,6 +1067,7 @@ pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
         StepEffect::Generated(long) if long == "manage-ddl" => {
             manage_ddl_produced_table(&step.name, &step.argument)
         }
+        _ if writes_file(step) => None,
         _ => Some(step.name.clone()),
     }
 }
@@ -902,7 +1075,8 @@ pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
 /// Table or view whose rows `step`'s grid displays: `inspect` for `manage-ddl`
 /// (the created, renamed, altered, or truncated relation, or `None` for
 /// `drop_*` and `*_index` steps that display a calm Run summary), `None` for
-/// checks and operator steps (which execute on Run rather than in preview),
+/// checks, operator steps (which execute on Run rather than in preview) and
+/// steps that write a file (whose rows are a query's and no table's),
 /// and `Some(step.name)` otherwise.
 #[must_use]
 pub fn step_display_table(step: &GeneratedStep) -> Option<String> {
@@ -914,6 +1088,7 @@ pub fn step_display_table(step: &GeneratedStep) -> Option<String> {
                 _ => None,
             }
         }
+        _ if writes_file(step) => None,
         _ => Some(step.name.clone()),
     }
 }
@@ -1523,7 +1698,7 @@ fn step_makes_or_mutates(step: &GeneratedStep, name_lower: &str) -> bool {
         }
         return manage_ddl_mutates_table(&step.argument, name_lower);
     }
-    step.name.to_lowercase() == name_lower
+    step.name.to_lowercase() == name_lower && !writes_file(step)
 }
 
 /// The last step index in `steps[..before]` that makes or mutates `name` (in
@@ -1535,6 +1710,14 @@ fn last_writer_before(steps: &[GeneratedStep], before: usize, name: &str) -> Opt
     steps[..before]
         .iter()
         .rposition(|s| step_makes_or_mutates(s, &lower))
+}
+
+/// The index of the step a read of the table `table` follows: the last that
+/// makes or mutates it, or one of its name. A step that writes a file is
+/// never one, since a table that shares its name is another step's.
+fn step_for_table(steps: &[GeneratedStep], table: &str) -> Option<usize> {
+    last_writer_before(steps, steps.len(), table)
+        .or_else(|| index_of(steps, table).filter(|&i| !writes_file(&steps[i])))
 }
 
 /// The index of the step of `steps` named `name` (or the last step that makes
@@ -1633,6 +1816,11 @@ fn chain_of(
             }
             StepEffect::Generated(long_name) if long_name == "manage-ddl" => {
                 manage_ddl_op(&s.name, &s.argument)
+            }
+            StepEffect::Generated(_) if writes_file(s) => {
+                chain.push((s.name.clone(), sink_op(&s.name, &s.argument)));
+                // It makes no table, so the step after it reads what it read.
+                continue;
             }
             StepEffect::Generated(_) => PreviewOp::Model(s.argument.clone()),
             StepEffect::Check { .. } | StepEffect::Operator { .. } => continue,
@@ -1898,16 +2086,8 @@ fn read_steps<'a>(
                 step.name
             ));
         }
-        if matches!(&parsed.effect, StepEffect::Generated(long) if long == "manage-ddl") {
-            if let Some(produced) = manage_ddl_produced_table(&step.name, &parsed.argument) {
-                made.insert(produced.to_lowercase());
-            }
-        } else if let StepEffect::Operator { produces_table, .. } = &parsed.effect {
-            if let Some(produced) = produces_table {
-                made.insert(produced.to_lowercase());
-            }
-        } else if !is_check {
-            made.insert(step.name.to_lowercase());
+        if let Some(produced) = step_produced_table(&parsed) {
+            made.insert(produced.to_lowercase());
         }
         read.push(parsed);
     }
@@ -2035,16 +2215,8 @@ pub fn generated_protocol_of_folder_table(
             .iter()
             .any(|table| chain.contains(&table.to_lowercase()))
         {
-            if matches!(&parsed.effect, StepEffect::Generated(long) if long == "manage-ddl") {
-                if let Some(produced) = manage_ddl_produced_table(&step.name, &parsed.argument) {
-                    chain.insert(produced.to_lowercase());
-                }
-            } else if let StepEffect::Operator { produces_table, .. } = &parsed.effect {
-                if let Some(produced) = produces_table {
-                    chain.insert(produced.to_lowercase());
-                }
-            } else if !matches!(parsed.effect, StepEffect::Check { .. }) {
-                chain.insert(step.name.to_lowercase());
+            if let Some(produced) = step_produced_table(&parsed) {
+                chain.insert(produced.to_lowercase());
             }
             listed.push(read.len());
         }

@@ -301,6 +301,8 @@ impl SecretStore for MemorySecretStore {
 #[serde(rename_all = "snake_case")]
 pub enum GroupTemplate {
     S3R2,
+    Gcs,
+    AzureBlob,
     Postgres,
     Mysql,
     Snowflake,
@@ -314,6 +316,8 @@ impl GroupTemplate {
     /// Every supported group template in UI presentation order.
     pub const ALL: &'static [Self] = &[
         Self::S3R2,
+        Self::Gcs,
+        Self::AzureBlob,
         Self::Postgres,
         Self::Mysql,
         Self::Snowflake,
@@ -328,6 +332,8 @@ impl GroupTemplate {
     pub const fn label(self) -> &'static str {
         match self {
             Self::S3R2 => "S3 / R2",
+            Self::Gcs => "Google Cloud Storage",
+            Self::AzureBlob => "Azure Blob",
             Self::Postgres => "Postgres",
             Self::Mysql => "MySQL",
             Self::Snowflake => "Snowflake",
@@ -350,6 +356,15 @@ impl GroupTemplate {
                 "endpoint",
                 "session_token",
             ],
+            // The slots both DuckDB and arc's storage listing take, so one set
+            // serves each.
+            Self::Gcs => &["key_id", "secret"],
+            Self::AzureBlob => &[
+                "account_name",
+                "account_key",
+                "connection_string",
+                "endpoint",
+            ],
             Self::Postgres | Self::Mysql => &["username", "password", "host", "database"],
             Self::Snowflake => &["account", "username", "password", "warehouse", "role"],
             Self::BigQuery => &["project_id", "credentials_json"],
@@ -363,7 +378,11 @@ impl GroupTemplate {
     #[must_use]
     pub fn matches_group_hint(self, hint: &str) -> bool {
         match self {
+            // A set saved for Google Cloud Storage before it had a template of
+            // its own is an S3 one.
             Self::S3R2 => matches!(hint, "s3_r2" | "s3" | "r2" | "gcs"),
+            Self::Gcs => hint == "gcs",
+            Self::AzureBlob => hint == "azure",
             Self::Postgres => hint == "postgres",
             Self::Mysql => hint == "mysql",
             Self::Snowflake => hint == "snowflake",

@@ -37,6 +37,23 @@ pub struct DraftModel {
     /// DuckDB extensions declared on the recorded step in the scratch manifest
     /// (`step.extensions`), in arc's order.
     pub extensions: Vec<String>,
+    /// For a step that writes a file, the query returning the rows it writes.
+    /// `None` for any other, and when arc gives none.
+    pub preview_sql: Option<String>,
+    /// What a step that writes a file writes, and where. Empty for any other.
+    pub outputs: Vec<arc::spec::DeclaredOutput>,
+}
+
+impl DraftModel {
+    /// How a draft that writes a file previews: the rows it would write, or
+    /// the sentence saying why they are not shown. `None` for a draft that
+    /// makes a table, whose preview runs [`Self::model`].
+    #[must_use]
+    pub fn sink_op(&self) -> Option<brightfield_engine::PreviewOp> {
+        crate::generated::is_sink_model(&self.model).then(|| {
+            crate::generated::sink_preview(self.preview_sql.as_deref(), self.outputs.first())
+        })
+    }
 }
 
 /// A folder under the system's temporary folder, removed when dropped.
@@ -121,7 +138,16 @@ pub fn draft_model(
         .ok_or_else(|| format!("arc recorded no model for {name}"))?;
     let model = std::fs::read_to_string(dir.join(path))
         .map_err(|e| format!("arc's model for {name} did not read back: {e}"))?;
+    // Asked of the record arc just wrote, so a draft and the step it is saved
+    // as are read by one function.
+    let sink = crate::generated::is_sink_model(&model)
+        .then(|| crate::generated::recorded_operation(name, &model))
+        .and_then(Result::ok)
+        .flatten();
+    let (preview_sql, outputs) = sink.map_or((None, Vec::new()), |s| (s.preview_sql, s.outputs));
     Ok(DraftModel {
+        preview_sql,
+        outputs,
         model,
         notes: recorded.notes,
         extensions: step.extensions.clone(),
