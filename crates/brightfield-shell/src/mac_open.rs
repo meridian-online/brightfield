@@ -41,6 +41,7 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject, Sel};
 use objc2::{class, define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSString};
 
+use crate::default_app::NotMade;
 use crate::open_queue::{OpenQueue, OpenRequest};
 
 /// A four-character code, as the Apple Event Manager spells its classes, ids and types.
@@ -858,7 +859,7 @@ pub fn default_app_available() -> Result<(), String> {
 /// Why this process cannot ask, as [`default_app_available`] says it; nothing is asked then.
 pub fn ask_default_app(
     types: &'static [&'static str],
-    answered: impl Fn(usize, Result<(), String>) + Send + Sync + 'static,
+    answered: impl Fn(usize, Result<(), NotMade>) + Send + Sync + 'static,
 ) -> Result<(), String> {
     let (app, workspace) = default_app_parts()?;
     ask_default_from(app, workspace, types, 0, std::sync::Arc::new(answered));
@@ -871,7 +872,7 @@ fn ask_default_from(
     workspace: Retained<AnyObject>,
     types: &'static [&'static str],
     at: usize,
-    answered: std::sync::Arc<dyn Fn(usize, Result<(), String>) + Send + Sync>,
+    answered: std::sync::Arc<dyn Fn(usize, Result<(), NotMade>) + Send + Sync>,
 ) {
     let Some(identifier) = types.get(at) else {
         return;
@@ -886,7 +887,9 @@ fn ask_default_from(
     let Some(content_type) = content_type else {
         answered(
             at,
-            Err(format!("macOS does not know the type {identifier}.")),
+            Err(NotMade::Failed(format!(
+                "macOS does not know the type {identifier}."
+            ))),
         );
         ask_default_from(app, workspace, types, at + 1, answered);
         return;
@@ -896,7 +899,7 @@ fn ask_default_from(
         // SAFETY: the completion handler is given an NSError, or nil when the change was made.
         let answer = match unsafe { error.as_ref() } {
             None => Ok(()),
-            Some(error) => Err(error_text(error)),
+            Some(error) => Err(not_made(error)),
         };
         answered(at, answer);
         ask_default_from(
@@ -919,11 +922,46 @@ fn ask_default_from(
     }
 }
 
-/// An NSError's description, in the system's words.
-fn error_text(error: &AnyObject) -> String {
-    // SAFETY: `localizedDescription` is NSError's, returning a string.
-    let text: Option<Retained<NSString>> = unsafe { msg_send![error, localizedDescription] };
-    text.map_or_else(|| "macOS gave no reason.".to_owned(), |t| t.to_string())
+/// Why the default-app call answered with `error`. A confirmation answered Keep comes back as a
+/// Cocoa error saying the file couldn't be opened, and only the error beneath it says it was
+/// cancelled, so each error in the chain is read. Anything else is told by its whole chain.
+fn not_made(error: &AnyObject) -> NotMade {
+    /// `userCanceledErr`, in the OSStatus domain.
+    const OS_CANCELLED: isize = -128;
+    /// `NSUserCancelledError`, in the Cocoa domain.
+    const COCOA_CANCELLED: isize = 3072;
+    /// Deeper than any chain macOS gives, so a chain that loops ends.
+    const DEEPEST: usize = 8;
+
+    let underlying_key = NSString::from_str("NSUnderlyingError");
+    let mut told = Vec::new();
+    // SAFETY: `error` is a live object, which retaining keeps so.
+    let mut next = unsafe { Retained::retain(std::ptr::from_ref(error).cast_mut()) };
+    while let Some(error) = next.take().filter(|_| told.len() < DEEPEST) {
+        // SAFETY: `domain` and `localizedDescription` are NSError's, returning strings, `code`
+        // its integer, and `userInfo` its dictionary, whose value under `NSUnderlyingError` is an
+        // NSError where there is one.
+        let (domain, code, text, underlying) = unsafe {
+            let domain: Option<Retained<NSString>> = msg_send![&*error, domain];
+            let code: isize = msg_send![&*error, code];
+            let text: Option<Retained<NSString>> = msg_send![&*error, localizedDescription];
+            let info: Option<Retained<AnyObject>> = msg_send![&*error, userInfo];
+            let underlying: Option<Retained<AnyObject>> =
+                info.and_then(|info| msg_send![&*info, objectForKey: &*underlying_key]);
+            (domain, code, text, underlying)
+        };
+        let domain = domain.map_or_else(String::new, |d| d.to_string());
+        if matches!(
+            (domain.as_str(), code),
+            ("NSOSStatusErrorDomain", OS_CANCELLED) | ("NSCocoaErrorDomain", COCOA_CANCELLED)
+        ) {
+            return NotMade::Kept;
+        }
+        let text = text.map_or_else(String::new, |t| t.to_string());
+        told.push(format!("{domain} {code}: {text}"));
+        next = underlying;
+    }
+    NotMade::Failed(told.join(", from "))
 }
 
 /// Whether this process is running under Rosetta translation on Apple Silicon.
@@ -1074,6 +1112,42 @@ mod tests {
     }
 
     use objc2::ClassType as _;
+
+    /// An NSError as macOS makes one, over the error beneath it when there is one.
+    fn ns_error(domain: &str, code: isize, underlying: Option<&AnyObject>) -> Retained<AnyObject> {
+        let domain = NSString::from_str(domain);
+        let key = NSString::from_str("NSUnderlyingError");
+        // SAFETY: `dictionaryWithObject:forKey:` takes two objects, the key one that copies, and
+        // `errorWithDomain:code:userInfo:` a string, an integer and a dictionary or nil.
+        unsafe {
+            let info: Option<Retained<AnyObject>> = underlying.map(
+                |error| msg_send![class!(NSDictionary), dictionaryWithObject: error, forKey: &*key],
+            );
+            msg_send![
+                class!(NSError),
+                errorWithDomain: &*domain,
+                code: code,
+                userInfo: info.as_deref()
+            ]
+        }
+    }
+
+    /// Keep on macOS's confirmation answers with Cocoa's 256, "The file couldn't be opened.", over
+    /// the OSStatus that says it was cancelled.
+    #[test]
+    fn keeping_the_current_app_is_told_from_a_failure() {
+        let cancelled = ns_error("NSOSStatusErrorDomain", -128, None);
+        let kept = ns_error("NSCocoaErrorDomain", 256, Some(&cancelled));
+        assert_eq!(not_made(&kept), NotMade::Kept);
+
+        let refused = ns_error("NSOSStatusErrorDomain", -54, None);
+        let failed = ns_error("NSCocoaErrorDomain", 256, Some(&refused));
+        let NotMade::Failed(why) = not_made(&failed) else {
+            panic!("a permission error is not a Keep");
+        };
+        assert!(why.contains("NSCocoaErrorDomain 256"), "{why}");
+        assert!(why.contains("NSOSStatusErrorDomain -54"), "{why}");
+    }
 
     #[test]
     fn an_open_documents_event_queues_its_files_together_and_wakes_the_window() {
