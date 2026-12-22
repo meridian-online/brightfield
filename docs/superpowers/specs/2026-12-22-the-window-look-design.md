@@ -59,14 +59,15 @@ Place is new. The words bar is darker than today's `#5da9dc`, which has too litt
 1. FineType's label, when Brightfield can use it. A label is unusable when more than 10% of the column's values fail its check, which is the rule the app already has (`SemanticType::Unusable`).
    - A `datetime` label gives date and time.
    - A `geography` label gives place, for these groups only: `address`, `coordinate`, `format`, `index`, `location`, and the airport and port codes in `transportation` (`iata_code`, `icao_code`, `unlocode`). `coordinate.geohash` is left out, because a column of short IDs can pass its check. Customs codes, shipping container codes and calling codes are not places.
-   - Any other label says nothing about colour, so step 2 decides.
-2. The storage type, as today: numbers, words (including true or false, and UUIDs) and dates. A nested or binary column stays neutral.
+   - Any other label says nothing about colour, so the next steps decide.
+2. A column the app already treats as half of a latitude and longitude pair (`dashboard::coordinate_pair`, which also goes by name and range) is place, with or without a usable label. This keeps its colour in step with its pin and the map.
+3. The storage type, as today: numbers, words (including true or false, and UUIDs) and dates. A nested or binary column stays neutral.
 
-A column whose label is missing or unusable takes its storage colour. There is no confidence threshold: on a set of 640 labelled columns, raising the confidence bar to 0.95 did not make place labels more often right (90% without a bar, 87% with it), while the check on the values did (95% right where at least 80% of values passed).
+A column whose label is missing or unusable, and which is not half of a coordinate pair, takes its storage colour. There is no confidence threshold: on a set of 640 labelled columns, raising the confidence bar to 0.95 did not make place labels more often right (90% without a bar, 87% with it), while the check on the values did (95% right where at least 80% of values passed).
 
 Colour is never the only sign. A glyph always sits beside the name, since the text colours of words and numbers are close for some colour-blind readers.
 
-**The colour is the kind, and the glyph is the type.** The icons the app draws for each FineType family today stay (`type_glyph.rs`): a post box, a plane, a coin. The stills show one glyph for each kind only because the example file has few types. Hugh has already ruled that coarse glyphs misrepresent the variety in the data. Where Brightfield has only the storage type, it uses the four in the stills.
+**The colour is the kind, and the glyph is the type.** The icons the app draws for each FineType family today stay (`type_glyph.rs`): a post box, a plane, a coin. The stills show one glyph for each kind only because the example file has few types. Hugh has already ruled that coarse glyphs misrepresent the variety in the data. Where Brightfield has only the storage type it draws what it draws today: the clock, Aa and # in the stills, the toggle for true or false, and the question mark for nested, binary and unknown types.
 
 **What gives up its colour:** the shelf's channel names (mark, x, y, colour) and the Protocol's stages are shown by word and glyph, with no hue. A shelf cell shows the column's own mark instead.
 
@@ -107,6 +108,7 @@ The stills leave out or move controls the app has today. None is removed.
 | Split, a grid beside its chart | View menu, palette and `?` sheet. It still puts the two side by side |
 | Step back, and the "failed rows" pill | Beside the Grid and Chart switch, as now, only when they apply |
 | Name and location | The name stays in the title band and opens both fields when pressed |
+| Join workbench | Where it is today, until the Model screen's own design |
 | Model, as an activity | Beside Grid and Chart on a table that can be joined |
 | Progress of a run | The title band, where Run was, with the step's name, how many are done and Cancel. The foot takes over when it ends |
 
@@ -119,26 +121,37 @@ The stills leave out or move controls the app has today. None is removed.
 - **The right rail** has its two tabs, Columns and Details, on every screen that shows a table or a chart, even where a still leaves the tabs out. On Chart it opens on Columns, where today it opens on the Inspector.
 - **The linked charts beside a chart are the rail's own column cards,** opened at full size for the first three number or date columns the main chart does not place on x or y. They are not saved and not new charts. Opening or closing a card works as it does now.
 - **A dashboard's smaller views** are the dashboard's own, in its author's layout.
-- **Operation forms** open in Details, as they do in the Inspector now.
+- **Operation forms** open in Details, as they do in the Inspector now. **Joining tables is the exception:** its workbench stays docked on the canvas, at the top of the grid and the foot of Model, until the Model screen's own design says otherwise.
 
 ## What "Keep as a step" does
 
-It adds the filter to the spine as an unsaved step, which is what "Keep as filter" does today under a new name. Nothing is written until Save, and nothing runs until Run. Once an unsaved step exists, Save is the filled button. Once saved steps have not run, Run is.
+It adds the filter to the spine as an unsaved step, which is what "Keep as filter" does today under a new name. Nothing is written until Save, and nothing runs until Run.
 
 The Model screen's button writes the step and runs the Protocol at once today. It keeps its present name and behaviour until that screen's own design settles whether it should follow this rule.
 
+## Which button is filled
+
+The first of these that applies, on every screen, so there is never more than one:
+
+1. A filter not yet kept: Keep as a step.
+2. An unsaved step or change: Save.
+3. A saved step that has not run, or has changed since it ran: Run.
+4. Otherwise, the button the table below names for that screen, or none.
+
+A screen that cannot offer the button, such as Keep as a step on the Protocol graph, moves on to the next line.
+
 ## The eight screens
 
-"First" is what a person sees first. The filled button is the next move.
+"First" is what a person sees first. The filled button is the one for a Protocol with nothing to keep, save or run.
 
 | Screen | First | Then | Filled button | It has failed if |
 | --- | --- | --- | --- | --- |
 | 1. Front door | A real dataset, drawn live | Recent Protocols, each with a small spine | Open a file | A tile shows a picture of the window instead of the chart |
-| 2. File just opened | The rows, with each column's shape | The map or main chart, then the columns | None until you filter, then Keep as a step | Someone cannot say what the file is about in two seconds |
-| 3. Chart | The picture and its title | Its rows beneath, linked charts beside | None until you filter, then Keep as a step | A control is brighter than the marks |
-| 4. Step | What the step makes | Its SQL and the same thing in plain words | Save, then Run | You need another panel to learn what the step does |
+| 2. File just opened | The rows, with each column's shape | The map or main chart, then the columns | None | Someone cannot say what the file is about in two seconds |
+| 3. Chart | The picture and its title | Its rows beneath, linked charts beside | None | A control is brighter than the marks |
+| 4. Step | What the step makes | Its SQL and the same thing in plain words | None | You need another panel to learn what the step does |
 | 5. Dashboard | The claim, as the title | One view that shows it, larger than the others | None. The foot invites a drag | The tiles are all one size |
-| 6. Protocol graph | The path from source to answer | The chosen step and its state | Run, naming how many steps have changed | Colour marks stages rather than state |
+| 6. Protocol graph | The path from source to answer | The chosen step and its state | None. When Run is filled it says how many steps have changed | Colour marks stages rather than state |
 | 7. Model | How well the tables join | The rows that did not match | For its own design to settle | The match quality is a click away |
 | 8. Run finishing | What changed in the data | The log, if opened | Share | An empty log takes space |
 
@@ -147,7 +160,7 @@ The Model screen's button writes the step and runs the Protocol at once today. I
 1. **Front door.** The large view is a bundled dataset, drawn live. The tiles show charts. Today's bundled pictures are shots of the whole window, two with a warning in them, and need redrawing.
 2. **File just opened.** Most of this exists. Every column is reachable; the still shows 9 of 22. Header, Column Explorer row and column card all use the shared column mark. No part of this screen is a raw egui widget when it is done.
 3. **Chart.** Waits for the separate work on what the shelf can express.
-4. **Step.** The SQL and the plain words are two views of one step, and changing either changes the other, for filter steps only, which is the one operation the app can read back from SQL today. Every other step shows its SQL with the operation's name, inputs and output in words beside it, not editable there. Widening this is separate work.
+4. **Step.** The SQL and the plain words are two views of one step, and changing either changes the other, for filter and sort steps that Brightfield or arc wrote, which are the two the app can read back from their SQL today. SQL a person has typed or changed is recognised only as a filter, so a sort whose SQL no longer matches its template becomes SQL alone. Every other step shows its SQL with the operation's name, inputs and output in words beside it, not editable there. Widening this is separate work.
 5. **Dashboard.** The title and the line under it are the author's own text, and the app does not write claims. If the dashboard's file has nowhere to keep the line today, this piece adds it. The figure that changes as you filter, in the still, is not part of this work, since a dashboard cannot hold one yet. Which view is largest is the author's layout.
 6. **Protocol graph.** Colour marks state only: ran, changed since it ran, or failed, each with its own shape as well. Choosing a step dims what is not on its path.
 7. **Model.** See below.
@@ -203,9 +216,10 @@ The first was chosen because the look is judged in the running app, the finished
 - Rows sit beneath the chart as part of the Chart screen, and the rail opens on Columns there.
 - The linked charts beside a chart are the rail's column cards.
 - Each FineType family keeps its own glyph.
-- Editing a step from its plain words covers filters only.
+- Editing a step from its plain words covers filters and sorts only.
 - A dashboard figure that changes as you filter is left out.
 - A minimum window size of 960 by 640 points.
+- The order that decides which button is filled.
 - The place chosen for each control in the table above, and dropping the breadcrumb.
 - Dark mode follows the same rules, with its values chosen in the design repository.
 - The dashboard shows only what its author wrote, and the run screen admits when it cannot tell which rows are new.
