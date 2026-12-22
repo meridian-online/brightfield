@@ -232,6 +232,14 @@ if ! grep -Fxq "  version \"${VERSION}\"" "$TAPDIR/Casks/$CASK_NAME.rb"; then
 	exit 2
 fi
 
+# The app's name is the cask's, since it differs by release: up to v0.1.11 the
+# cask installs Brightfield.app, and later ones Brightfield Studio.app.
+APP_NAME="$(sed -n 's/^  app "\(.*\.app\)"$/\1/p' "$TAPDIR/Casks/$CASK_NAME.rb" | head -1)"
+if [[ -z "$APP_NAME" ]]; then
+	echo "check-brew-install: Casks/$CASK_NAME.rb at $commit names no app to install" >&2
+	exit 2
+fi
+
 # ---------------------------------------------------------------------------
 # 2. The install.
 # ---------------------------------------------------------------------------
@@ -248,7 +256,7 @@ if [[ -n "$APPDIR" ]]; then
 else
 	APPDIR="/Applications"
 fi
-APP="$APPDIR/Brightfield Studio.app"
+APP="$APPDIR/$APP_NAME"
 
 echo
 echo "--- brew ${install_args[*]} $TAP/$CASK_NAME"
