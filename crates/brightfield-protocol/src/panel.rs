@@ -147,6 +147,8 @@ pub fn kind_label(kind: AssetKind) -> &'static str {
         AssetKind::Internal => "internal",
         AssetKind::Dataset => "dataset",
         AssetKind::Family => "family",
+        AssetKind::StageTile => "stage",
+        AssetKind::GroupTile => "group",
         AssetKind::Opaque => "opaque",
         AssetKind::Dashboard => "dashboard",
         AssetKind::Chart => "chart",
@@ -749,6 +751,12 @@ steps:
                 step: Some("partial_sql".to_string()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             });
         let partial_chip = "stmt.p.partial_sql#0!partial".to_string();
         graph.nodes.insert(
@@ -760,6 +768,12 @@ steps:
                 step: Some("partial_sql".to_string()),
                 family_count: None,
                 issue: Some("partial lineage".to_string()),
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
         graph.edges.push(crate::graph::Edge {

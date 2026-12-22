@@ -679,7 +679,7 @@ fn a_ran_step_behind_an_upstream_edit_carries_its_spine_state_in_the_header() {
         .protocol_model()
         .spine()
         .into_iter()
-        .find(|row| row.role == SpineRole::Step && row.label == SORT_STEP)
+        .find(|row| row.step_id() == Some(SORT_STEP))
         .expect("spine row for sort step");
     assert_eq!(
         spine_step.state,

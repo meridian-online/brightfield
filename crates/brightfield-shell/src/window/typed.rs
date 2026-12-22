@@ -783,7 +783,7 @@ impl MeridianApp {
         };
         match reloaded {
             Ok(inputs) => {
-                self.protocol.doc.open(inputs);
+                self.protocol.doc.open_for_reload(inputs, false);
                 self.bump_step_values_revision();
                 self.hold_moved_node(false);
                 if was_one_step && !self.ledger_opens_collapsed() {

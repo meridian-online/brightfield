@@ -9,7 +9,8 @@ use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepV
 use brightfield_protocol::graph::{AssetGraph, AssetId, StepId};
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::{
-    collapse_families, explode_ctes, manifest_sql, ContractView, StepRow, StepsSheet,
+    fold_graph, manifest_sql, ClassificationInput, ContractView, FoldState, FoldedGraph, StepRow,
+    StepsSheet,
 };
 
 use crate::one_step::{ColumnFacts, OneStepProtocol};
@@ -21,32 +22,21 @@ use super::spine::{synth_sheet_rows, ModelJoins};
 // Offline pipeline: arcform manifest -> asset graph + steps.
 // ---------------------------------------------------------------------------
 
-/// Everything the Protocol panel needs, assembled from the offline manifest
-/// path (`BRIGHTFIELD_PROTOCOL_OFFLINE=1`): the collapsed + uncollapsed graphs
-/// (the fold swaps between them), the same collapsed canvas with each SQL step's
-/// CTEs drawn out, and the run-ordered step rows. Measured contract maps
+/// Inputs for the Protocol panel, assembled from a manifest, arc reading,
+/// or emitted run contract: the single full uncollapsed [`AssetGraph`], the SQL
+/// model sources and source-step identifiers needed for stage/drawer folding,
+/// and the run-ordered step rows. Measured contract maps
 /// (`statuses`/`assets`/`steps`) are empty offline — the inspector then shows
 /// lineage detail only.
 pub struct ProtocolInputs {
     /// The protocol name (breadcrumb + window title).
     pub protocol: String,
-    /// Families collapsed to tiles — the default canvas + the nav's graph.
-    pub graph_collapsed: AssetGraph,
-    /// The full graph — shown when a family is unfolded.
+    /// The single full uncollapsed asset graph; all folded views derive from it.
     pub graph_full: AssetGraph,
-    /// The collapsed canvas with every SQL step's top-level CTEs drawn as nodes
-    /// of their own — shown while the CTE fold is open. Built once, here,
-    /// because both halves it needs are only in scope at load time.
-    pub graph_exploded: AssetGraph,
-    /// The collapsed canvas with every run of single hand-offs drawn as the one
-    /// asset it ends at — shown while the chain fold is open.
-    ///
-    /// **Never the default**, and the reason is the same one the CTE fold has in
-    /// reverse: what this absorbs on the crosswalk is the intermediate build
-    /// artefacts and the hosts they came from, which is exactly the provenance
-    /// the protocol view exists to show. The geometry is right (23 nodes over 10
-    /// ranks become 15 over 6) and the default would be wrong.
-    pub graph_contracted: AssetGraph,
+    /// SQL source text keyed by step id, used for stage/drawer classification and CTE expansion.
+    pub sql_sources: BTreeMap<StepId, String>,
+    /// Own-files source ingest steps (load/silver/failed) that fold into ingest drawers.
+    pub source_steps: BTreeSet<StepId>,
     /// Per-step execution status (empty offline).
     pub statuses: BTreeMap<StepId, SeamStatus>,
     /// Per-asset measurements (empty offline).
@@ -158,10 +148,9 @@ impl ProtocolInputs {
         };
         Self {
             protocol: String::new(),
-            graph_collapsed: graph.clone(),
-            graph_full: graph.clone(),
-            graph_exploded: graph.clone(),
-            graph_contracted: graph,
+            graph_full: graph,
+            sql_sources: BTreeMap::new(),
+            source_steps: BTreeSet::new(),
             statuses: BTreeMap::new(),
             assets: BTreeMap::new(),
             steps: BTreeMap::new(),
@@ -236,25 +225,46 @@ impl ProtocolInputs {
         crate::refusal::refusals_in_graph(&self.graph_full, self.manifest_dir.as_deref())
     }
 
+    /// Effective own-files source ingest steps for classification and folding:
+    /// [`Self::source_steps`] when explicitly populated, else derived from
+    /// [`Self::manifest_dir`] or [`Self::source`] via
+    /// [`crate::own_files::folder_made_with_steps`].
+    #[must_use]
+    pub fn effective_source_steps(&self) -> BTreeSet<StepId> {
+        if !self.source_steps.is_empty() {
+            return self.source_steps.clone();
+        }
+        let dir = self
+            .manifest_dir
+            .as_deref()
+            .or_else(|| self.source.as_ref().map(|s| s.dir.as_path()));
+        dir.and_then(crate::own_files::folder_made_with_steps)
+            .map(|steps| steps.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Compute the resting [`FoldedGraph`] for these inputs under
+    /// [`FoldState::default_for`].
+    #[must_use]
+    pub fn resting_folded_graph(&self) -> FoldedGraph {
+        let source_steps = self.effective_source_steps();
+        let input = ClassificationInput {
+            sql_sources: &self.sql_sources,
+            source_steps: &source_steps,
+        };
+        let state = FoldState::default_for(&self.graph_full, &input);
+        fold_graph(&self.graph_full, &input, &state)
+    }
+
     /// Name `table` as the relation an engine session holds, and give it the
     /// node of the dashboard Brightfield generates for it.
     ///
     /// **The one way a document comes to hold a table**, so a document that
-    /// holds one has that table's dashboard in every graph it draws: the spine
-    /// lists the dashboard as the node it is because the graph has it, not
-    /// because a row was synthesised beside the table. Added to each of the
-    /// four graphs rather than to one and re-derived, because the folds that
-    /// built the other three have already run; where a fold absorbed the table
-    /// the dashboard goes with it.
+    /// holds one has that table's dashboard in its graph: the spine lists the
+    /// dashboard as the node it is because the graph has it, not because a row
+    /// was synthesised beside the table.
     pub fn hold_table(&mut self, table: AssetId) {
-        for graph in [
-            &mut self.graph_collapsed,
-            &mut self.graph_full,
-            &mut self.graph_exploded,
-            &mut self.graph_contracted,
-        ] {
-            brightfield_protocol::graph::add_generated_dashboard(graph, &table);
-        }
+        brightfield_protocol::graph::add_generated_dashboard(&mut self.graph_full, &table);
         self.table = Some(table);
     }
 
@@ -266,35 +276,27 @@ impl ProtocolInputs {
         self.table = Some(table);
     }
 
-    /// Hang the chart and dashboard files a Protocol folder holds on the four
-    /// graphs, as [`Self::hold_table`] does the generated dashboard. Called
+    /// Hang the chart and dashboard files a Protocol folder holds on the full
+    /// graph, as [`Self::hold_table`] does the generated dashboard. Called
     /// after `hold_table`, so a saved dashboard that is the generated one's
     /// node is not added a second time.
     pub fn add_chart_files(&mut self, files: &[brightfield_protocol::chart_file::ChartFile]) {
-        let protocol = self.protocol.clone();
-        for graph in [
-            &mut self.graph_collapsed,
+        brightfield_protocol::chart_file::add_chart_files(
             &mut self.graph_full,
-            &mut self.graph_exploded,
-            &mut self.graph_contracted,
-        ] {
-            brightfield_protocol::chart_file::add_chart_files(graph, &protocol, files);
-        }
+            &self.protocol,
+            files,
+        );
     }
 
-    /// Attach the Protocol's bound report node and its upstream edges across
-    /// the four graphs when `dir` holds a report file (`report.md` or
-    /// `report:` in `arcform.yaml`).
+    /// Attach the Protocol's bound report node and its upstream edges on the
+    /// full graph when `dir` holds a report file (`report.md` or `report:` in
+    /// `arcform.yaml`).
     pub fn attach_report_node(&mut self, dir: &Path) {
-        let protocol = self.protocol.clone();
-        for graph in [
-            &mut self.graph_collapsed,
+        brightfield_protocol::report_file::attach_report_node(
             &mut self.graph_full,
-            &mut self.graph_exploded,
-            &mut self.graph_contracted,
-        ] {
-            brightfield_protocol::report_file::attach_report_node(graph, dir, &protocol);
-        }
+            dir,
+            &self.protocol,
+        );
     }
 
     /// Adopt the newest record in the Protocol folder `dir` of a run of `protocol` that matches
@@ -516,6 +518,9 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
     let mut inputs = inputs_from(&manifest, &sources);
     inputs.manifest_dir = Some(dir.to_path_buf());
+    inputs.source_steps = crate::own_files::folder_made_with_steps(dir)
+        .map(|steps| steps.into_iter().collect())
+        .unwrap_or_default();
     inputs.model_joins = ModelJoins::read(dir);
     inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
     inputs.attach_report_node(dir);
@@ -525,8 +530,8 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
 /// Load a Protocol folder through arc's own reading ([`arc::spec::read_protocol`]),
 /// without running any step or writing to the folder.
 ///
-/// Builds the four graphs from [`brightfield_protocol::build_graph_from_reading`]
-/// (keeping the existing CTE fold over model files on disk), attaches any model
+/// Builds the full graph from [`brightfield_protocol::build_graph_from_reading`]
+/// (keeping SQL sources on disk for dynamic CTE expansion), attaches any model
 /// joins and chart files beside the manifest, and adopts the newest run record
 /// in `dir` when one matches.
 ///
@@ -586,6 +591,9 @@ pub fn load_protocol_through_arc_with_typed(
         Some(reading),
     );
     inputs.manifest_dir = Some(dir.to_path_buf());
+    inputs.source_steps = crate::own_files::folder_made_with_steps(dir)
+        .map(|steps| steps.into_iter().collect())
+        .unwrap_or_default();
     inputs.model_joins = ModelJoins::read(dir);
     inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
     inputs.attach_report_node(dir);
@@ -683,6 +691,10 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
                 depends_on: Declared::Absent,
                 produces: Declared::Absent,
                 connection: None,
+                stage: arc::spec::default_stage_for_operator(&op.op_ref).map(str::to_string),
+                stage_authored: false,
+                group: None,
+                tags: Vec::new(),
             },
         );
         return;
@@ -733,6 +745,10 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
             depends_on: Declared::Absent,
             produces: Declared::Absent,
             connection: None,
+            stage: None,
+            stage_authored: false,
+            group: None,
+            tags: Vec::new(),
         },
     );
     if !is_check && !reading.assets.iter().any(|a| a.name == table) {
@@ -868,24 +884,20 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
     let view = brightfield_protocol::view_from_contract_bytes(bytes)
         .map_err(|e| format!("contract error: {e}"))?;
     let graph_full = view.graph.clone();
-    let graph_collapsed = collapse_families(&graph_full);
     // The SQL each step ran, off the contract's own step records — the input
     // `manifest_sql` derives from a manifest's model files. A step with no SQL
     // (an `op`, a `command`) is skipped, which is what the manifest path's
     // `filter_map` over `step.sql` does too.
-    let sql_by_step: BTreeMap<StepId, String> = view
+    let sql_sources: BTreeMap<StepId, String> = view
         .steps
         .iter()
         .filter_map(|(name, step)| step.sql_text.clone().map(|sql| (name.clone(), sql)))
         .collect();
-    let graph_exploded = collapse_families(&explode_ctes(&graph_full, &sql_by_step));
-    let graph_contracted = brightfield_protocol::contract_chains(&graph_collapsed);
     Ok(ProtocolInputs {
         protocol: view.graph.protocol.clone(),
-        graph_collapsed,
         graph_full,
-        graph_exploded,
-        graph_contracted,
+        sql_sources,
+        source_steps: BTreeSet::new(),
         statuses: view.seam_statuses(),
         assets: view.assets.clone(),
         steps: view.steps.clone(),
@@ -967,42 +979,12 @@ fn inputs_from_graph(
     sql_by_step: &BTreeMap<StepId, String>,
     reading: Option<arc::spec::ProtocolReading>,
 ) -> ProtocolInputs {
-    let graph_collapsed = collapse_families(&graph_full);
-    // EXPLODE, THEN COLLAPSE — the order is load-bearing, not a preference.
-    //
-    // A CTE node carries the step that declared it, and `collapse_families`
-    // retains every node whose step is a family member, so exploding first and
-    // collapsing after is closed: the CTEs of a family member survive the
-    // collapse with the rest of that member's assets.
-    //
-    // The other order is broken by construction. A family TILE carries no step
-    // at all, so a CTE declared inside a collapsed step has nothing to resolve
-    // its producing relation against, and the explode would skip it silently —
-    // an empty fold rather than a visible failure. Composing the two the wrong
-    // way round is the one bug this line cannot show on the crosswalk (whose
-    // only CTE-bearing step is outside every family), so it is asserted in
-    // `explode_then_collapse_keeps_the_ctes` rather than left to the surface.
-    let graph_exploded = collapse_families(&explode_ctes(&graph_full, sql_by_step));
-    // CONTRACT LAST — after the explode and after the collapse, and that is the
-    // same kind of fact as the line above rather than a preference.
-    //
-    // `explode_ctes` resolves what a CTE body reads against the relation-shaped
-    // nodes of the graph it is handed. A contraction that had already absorbed
-    // one of those relations leaves the explode nothing to wire from: the CTE
-    // box is still drawn, its input comes from nowhere, and the direct edge it
-    // should have re-routed is still there — the wrong-order failure of the
-    // line above, one pass further along. Asserted in
-    // `contracting_before_the_explode_orphans_the_ctes`, because the crosswalk
-    // cannot show it either: the relation its one CTE-bearing step reads is a
-    // fan-in, so no chain touches it and both orders are pixel-identical there.
-    let graph_contracted = brightfield_protocol::contract_chains(&graph_collapsed);
     let sheet_rows = synth_sheet_rows(&graph_full);
     ProtocolInputs {
         protocol,
-        graph_collapsed,
         graph_full,
-        graph_exploded,
-        graph_contracted,
+        sql_sources: sql_by_step.clone(),
+        source_steps: BTreeSet::new(),
         statuses: BTreeMap::new(),
         assets: BTreeMap::new(),
         steps: BTreeMap::new(),

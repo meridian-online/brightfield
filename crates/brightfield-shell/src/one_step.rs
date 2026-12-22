@@ -568,7 +568,7 @@ impl OneStepProtocol {
             steps.extend(typed.iter().map(crate::typed_sql::TypedStep::as_generated));
         }
         let table_id = format!("asset.{}.{}", manifest.name, self.name.to_lowercase());
-        if crate::protocol::has_chart_reading_in(&inputs.graph_collapsed, &table_id) {
+        if crate::protocol::has_chart_reading_in(&inputs.graph_full, &table_id) {
             inputs.hold_node(table_id);
         } else {
             inputs.hold_table(table_id);

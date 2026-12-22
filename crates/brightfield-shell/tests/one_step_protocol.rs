@@ -54,7 +54,6 @@ use brightfield_protocol::layout::Flow;
 use brightfield_shell::dashboard::{ChosenBy, Dashboard};
 use brightfield_shell::design::Mode;
 use brightfield_shell::one_step::{self, OneStepProtocol};
-use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_shell::{data_file, protocol};
@@ -2170,7 +2169,7 @@ fn the_strip_reads_the_run_and_the_spine_reads_the_step() {
         .app
         .spine_rows()
         .iter()
-        .find(|row| row.role == SpineRole::Step)
+        .find(|row| row.step.is_some())
         .expect("the navigator spine drew a step row");
     assert_eq!(
         step.mark,
