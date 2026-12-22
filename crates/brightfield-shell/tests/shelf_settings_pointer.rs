@@ -348,3 +348,59 @@ fn a_click_on_the_value_of_a_row_that_steps_with_a_field_open_steps_nothing() {
         "and left the field open"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The words of the tab strip.
+// ---------------------------------------------------------------------------
+
+/// The middle of the word the strip prints for `tab`.
+fn on_the_word(frame: &Frame, tab: ListTab) -> egui::Pos2 {
+    let strip = frame.drawn.tabs.as_ref().expect("the strip drew");
+    let word = strip.tabs.iter().find(|t| t.tab == tab);
+    word.expect("the strip names the tab").word.center()
+}
+
+/// **A click on each word of the strip turns the list to it**, from whichever
+/// tab the list is on, and the next frame draws that tab. A click on the open
+/// tab's own word reports nothing.
+#[test]
+fn a_click_on_each_word_of_the_strip_turns_the_list_to_it() {
+    let stage = Stage::new();
+    let all = [ListTab::Columns, ListTab::Settings, ListTab::Set];
+    for from in all {
+        for to in all {
+            let mut list = list_on_the_settings();
+            while list.tab() != from {
+                list.feed_events(&[key_event(egui::Key::Tab)]);
+            }
+            let first = stage.settle(&mut list);
+            let (_, reports) = stage.click(&mut list, on_the_word(&first, to));
+            assert_eq!(list.tab(), to, "a click from {from:?} on {to:?}");
+            let expected = if from == to {
+                Vec::new()
+            } else {
+                vec![ListReport::Turned(to)]
+            };
+            assert_eq!(reports, expected, "a click from {from:?} on {to:?}");
+
+            let after = stage.settle(&mut list);
+            assert_eq!(after.drawn.tab, to);
+            assert_eq!(!after.drawn.rows.is_empty(), to == ListTab::Columns);
+            assert_eq!(!after.drawn.settings.is_empty(), to == ListTab::Settings);
+        }
+    }
+}
+
+/// With the title field open, a click on a word of the strip turns nothing, as
+/// `Tab` turns nothing, and the field keeps its keys.
+#[test]
+fn a_click_on_a_word_of_the_strip_with_a_field_open_turns_nothing() {
+    let stage = Stage::new();
+    let (mut list, frame) = open_on_the_title(&stage);
+    for to in [ListTab::Columns, ListTab::Set] {
+        let (after, reports) = stage.click(&mut list, on_the_word(&frame, to));
+        assert_eq!(reports, [], "a click on {to:?} reported nothing");
+        assert_eq!(list.tab(), ListTab::Settings);
+        assert!(row(&after, TITLE_ROW).field.is_some() && list.field().is_some());
+    }
+}
