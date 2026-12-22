@@ -19,6 +19,12 @@ serde_json = { workspace = true }
 # gate stops its run's builds too. Already in the lock.
 libc = "0.2"
 
+[dev-dependencies]
+# For the tests of the vendored libduckdb-sys's build store, whose one file
+# `src/duckdb_store.rs` includes by path. The version libduckdb-sys itself
+# builds with, so it is already in the lock.
+sha2 = "0.11"
+
 # The workspace's lints, restated so `unsafe_code` is `deny` rather than
 # `forbid`: `src/signal.rs` is the one module allowed `unsafe` to call
 # `libc::sigaction` and `libc::kill`.

@@ -96,22 +96,42 @@ pub(crate) fn write_bindings(header_dir: &Path, out_dir: &str) {
 }
 
 #[cfg(feature = "bundled")]
-pub(crate) fn build_static_extension_autoregister(loader_dir: &Path, wrapper: &Path, out_dir: &str) {
-    let lib_name = "duckdb_static_extension_autoregister";
-    cc::Build::new()
+pub(crate) const STATIC_EXTENSION_AUTOREGISTER_LIB: &str = "duckdb_static_extension_autoregister";
+
+/// The static-extension constructor's compile, configured and not yet run.
+/// Brightfield: split from `build_static_extension_autoregister`, so the
+/// bundled build can name this compile in a stored build's recipe before
+/// deciding whether to run it. See bundled_cache.rs.
+#[cfg(feature = "bundled")]
+pub(crate) fn static_extension_autoregister_build(loader_dir: &Path, wrapper: &Path) -> cc::Build {
+    let mut build = cc::Build::new();
+    build
         .cpp(true)
         .file(wrapper)
         .include(loader_dir)
         .warnings(false)
-        .cargo_metadata(false)
-        .compile(lib_name);
-    println!("cargo:rustc-link-search=native={out_dir}");
+        .cargo_metadata(false);
+    build
+}
+
+#[cfg(feature = "bundled-cmake")]
+pub(crate) fn build_static_extension_autoregister(loader_dir: &Path, wrapper: &Path, out_dir: &str) {
+    static_extension_autoregister_build(loader_dir, wrapper).compile(STATIC_EXTENSION_AUTOREGISTER_LIB);
+    link_static_extension_autoregister(Path::new(out_dir));
+}
+
+#[cfg(feature = "bundled")]
+pub(crate) fn link_static_extension_autoregister(lib_dir: &Path) {
+    println!("cargo:rustc-link-search=native={}", lib_dir.display());
     // Nothing references the constructor object, so retain its static initializer.
-    println!("cargo:rustc-link-lib=static:+whole-archive={lib_name}");
+    println!("cargo:rustc-link-lib=static:+whole-archive={STATIC_EXTENSION_AUTOREGISTER_LIB}");
 }
 
 #[cfg(all(feature = "bundled", not(feature = "bundled-cmake")))]
 mod build_bundled_cc;
+/// Brightfield's addition: the store the bundled build keeps finished builds in.
+#[cfg(all(feature = "bundled", not(feature = "bundled-cmake")))]
+mod bundled_cache;
 #[cfg(all(feature = "bundled", feature = "bundled-cmake"))]
 mod build_bundled_cmake;
 #[cfg(any(not(feature = "bundled"), feature = "managed-linked"))]
