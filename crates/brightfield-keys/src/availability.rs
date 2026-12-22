@@ -687,7 +687,7 @@ mod tests {
             "\u{2013}",
         ];
         let needs = every_need();
-        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 32, "a need is walked once");
+        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 33, "a need is walked once");
         for need in needs {
             let sentence = need.default_sentence();
             for banned in BANNED {
