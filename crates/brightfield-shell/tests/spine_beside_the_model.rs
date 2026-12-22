@@ -1725,9 +1725,9 @@ fn thin_spine_quarantine_diamond_opens_orders_never_sibling_customers() {
         cycle_spine_width(&mut win);
     }
 
-    // Thin width must draw at most one mark per step (never duplicating
-    // `silver_orders` or `silver_customers` from both the anchor row and the
-    // expanded ingest drawer).
+    // Thin width draws one mark per step without duplicating `silver_orders`
+    // or `silver_customers` across both the anchor row and the expanded ingest
+    // drawer.
     let mut seen_steps = std::collections::BTreeSet::new();
     for m in win.app.thin_marks() {
         assert!(
