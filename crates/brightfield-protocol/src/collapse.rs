@@ -3467,8 +3467,8 @@ steps:
 
     #[test]
     fn ingest_drawer_prunes_upstream_intermediates_when_downstream_is_shared_outside() {
-        // Case 1: outside step reads `orders__failed`; `raw_orders` must stay
-        // visible so Layer 2 never fabricates a false `orders -> orders__failed` edge.
+        // Case 1: outside step reads `orders__failed`; `raw_orders` stays
+        // visible so Layer 2 does not fabricate a false `orders -> orders__failed` edge.
         let failed_yaml = r"
 name: shared_quarantine
 steps:
