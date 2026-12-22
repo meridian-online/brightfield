@@ -2182,6 +2182,38 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
         Some(meridian_egui::StepMark::Failed),
         "collapsed plumbing drawer enclosing a failed step must paint and report Failed mark"
     );
+
+    // Re-open the drawer and click `Compact` in the Model Spine header: even
+    // after a failed run, `Compact` must restore the resting compact fold
+    // (closing the drawer) rather than keeping it open.
+    win.click(
+        folded_after_fail
+            .fold_rect
+            .unwrap_or(folded_after_fail.rect)
+            .center(),
+    );
+    assert!(
+        win.app
+            .protocol_model()
+            .fold_state
+            .open_drawers
+            .contains(&orders_drawer_anchor),
+        "drawer reopened before clicking Compact"
+    );
+    let compact_rect = win
+        .app
+        .compact_chip()
+        .expect("Compact chip drawn in Model Spine header");
+    win.click(compact_rect.center());
+    win.frame(Vec::new());
+    assert!(
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_drawers
+            .contains(&orders_drawer_anchor),
+        "Compact in Model Spine must close the ingest drawer even when the newest run failed"
+    );
 }
 
 #[test]

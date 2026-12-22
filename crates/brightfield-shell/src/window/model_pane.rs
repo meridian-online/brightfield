@@ -203,7 +203,7 @@ impl ModelDoc {
                 let mut inputs = agent_protocol_inputs(&self.doc.protocol.dir);
                 inputs.model_joins = Some(crate::protocol::ModelJoins::of(&self.doc.model));
                 let mut model = ProtocolModel::new(inputs, Flow::Vertical);
-                let compact_fold = model.fold_state.clone();
+                let compact_fold = model.compact_fold_state();
                 if !self.join_warnings.is_empty() {
                     let mut keyed = std::collections::BTreeMap::new();
                     for step in model.step_names() {

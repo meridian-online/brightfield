@@ -379,14 +379,23 @@ impl ProtocolModel {
         }
     }
 
-    /// Reset [`Self::fold_state`] to the compact resting default for this
-    /// Protocol and rebuild the folded graph.
-    pub fn reset_compact(&mut self) {
+    /// Compute the compact resting default [`FoldState`] for this Protocol
+    /// (without failure auto-expansion) so `Compact` always returns to resting
+    /// defaults even after a failed run
+    /// (`failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer`).
+    #[must_use]
+    pub fn compact_fold_state(&self) -> FoldState {
         let input = ClassificationInput {
             sql_sources: &self.sql_sources,
             source_steps: &self.source_steps,
         };
-        self.fold_state = FoldState::reset_compact(&self.graph_full, &input);
+        FoldState::reset_compact(&self.graph_full, &input)
+    }
+
+    /// Reset [`Self::fold_state`] to the compact resting default for this
+    /// Protocol and rebuild the folded graph.
+    pub fn reset_compact(&mut self) {
+        self.fold_state = self.compact_fold_state();
         self.rebuild_folded();
         self.request_frame();
     }

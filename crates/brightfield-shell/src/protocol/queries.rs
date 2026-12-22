@@ -222,7 +222,7 @@ impl ProtocolModel {
     /// each with the table it reads: the chart the document holds over the
     /// held table, then, when the Protocol has a source folder whose saved
     /// chart files can be opened (or is a trusted hand-written Protocol whose
-    /// charts can open from its last run), the collapsed graph's chart and
+    /// charts can open from its last run), the full graph's chart and
     /// dashboard nodes that read a table or view (directly or through a chart
     /// they arrange), paired with the held table when they read it and
     /// otherwise the first table they read ([`Self::tables_read_by`]). Without
@@ -323,7 +323,7 @@ impl ProtocolModel {
     }
 
     /// The charts that read `table`: the chart and dashboard nodes an edge out
-    /// of it reaches in the collapsed graph, then the dashboards reached from
+    /// of it reaches in the full graph, then the dashboards reached from
     /// those charts, each in the order the graph lists its edges, without repeats.
     ///
     /// [`Self::dashboard`] answers the first dashboard of these for the held
@@ -361,7 +361,7 @@ impl ProtocolModel {
 
     /// The tables the chart or dashboard `chart` reads: the tabular nodes an
     /// edge into it comes from, then those that feed the charts it arranges, in
-    /// the collapsed graph and without repeats. Empty for a node that is
+    /// the full graph and without repeats. Empty for a node that is
     /// neither, or one no table feeds.
     #[must_use]
     pub fn tables_read_by(&self, chart: &AssetId) -> Vec<&AssetId> {
@@ -382,8 +382,8 @@ impl ProtocolModel {
             .or_else(|| tables.into_iter().next())
     }
 
-    /// Whether `node` is a node of the collapsed graph a grid can list — the
-    /// nodes the spine gives a `grid` row.
+    /// Whether `node` is a tabular node of the full graph whose rows a Grid
+    /// view can open.
     #[must_use]
     pub fn is_viewable(&self, node: &AssetId) -> bool {
         self.has_views() && viewable_nodes(&self.graph_full).any(|id| id == node)
@@ -429,8 +429,10 @@ impl ProtocolModel {
     /// whose content is rows, in the outline's order, with its DuckDB name
     /// (the node's label) and the step that produces it.
     ///
-    /// Read off the collapsed graph, the one the spine and the canvas draw, so
-    /// a node quick open finds is a node the selection can land on.
+    /// Read off the full graph so tables currently inside a collapsed stage,
+    /// group, family, or plumbing drawer stay reachable from Quick open; on
+    /// the canvas, [`Self::selection_site`] lands the selection ring on the
+    /// enclosing tile or drawer anchor when the node itself is folded.
     #[must_use]
     pub fn tables(&self) -> Vec<(AssetId, String, Option<StepId>)> {
         let graph = &self.graph_full;

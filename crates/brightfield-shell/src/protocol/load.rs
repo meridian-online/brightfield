@@ -530,8 +530,8 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
 /// Load a Protocol folder through arc's own reading ([`arc::spec::read_protocol`]),
 /// without running any step or writing to the folder.
 ///
-/// Builds the four graphs from [`brightfield_protocol::build_graph_from_reading`]
-/// (keeping the existing CTE fold over model files on disk), attaches any model
+/// Builds the full graph from [`brightfield_protocol::build_graph_from_reading`]
+/// (keeping SQL sources on disk for dynamic CTE expansion), attaches any model
 /// joins and chart files beside the manifest, and adopts the newest run record
 /// in `dir` when one matches.
 ///
