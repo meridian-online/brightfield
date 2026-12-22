@@ -420,9 +420,11 @@ pub fn sample_run(
         let Some(to) = exported_by(dir, step) else {
             continue;
         };
+        // DuckDB reads a leading `~` as the home folder, and `file:/` and
+        // `s3://` as addresses, none of which the path's parts show.
         let inside = to
             .as_deref()
-            .is_some_and(|to| !to.contains("://") && stays_inside(to));
+            .is_some_and(|to| !to.contains(':') && !to.starts_with('~') && stays_inside(to));
         if !inside && needs.needs(&step.name, to.as_deref()) {
             return Err(format!(
                 "{} writes outside the Protocol's folder, so a preview does not run it. A \

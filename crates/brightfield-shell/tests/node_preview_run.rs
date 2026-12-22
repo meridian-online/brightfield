@@ -462,7 +462,13 @@ fn a_preview_that_needs_an_export_outside_the_folder_is_refused() {
     use brightfield_shell::node_preview::{sample_run, Upstream};
     let (manifest, models) = bands_manifest();
     let manifest = format!("{manifest}{EXPORT}");
-    for to in ["../out.csv", "/nowhere/out.csv", "s3://bucket/out.csv"] {
+    for to in [
+        "../out.csv",
+        "/nowhere/out.csv",
+        "~/nowhere/out.csv",
+        "file:/nowhere/out.csv",
+        "s3://bucket/out.csv",
+    ] {
         let export = export_model(to);
         let mut models = models.clone();
         models.push(("models/export.sql", &export));
