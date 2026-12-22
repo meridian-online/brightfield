@@ -142,13 +142,16 @@ pedantic = { level = "allow", priority = -1 }
 [profile.dev]
 debug = "line-tables-only"
 
-# libduckdb-sys as crates.io publishes 1.20001.0, with one feature added,
-# `managed-linked`, which the managed edition turns on to link the DuckDB library
-# scripts/build-duckdb.sh builds instead of compiling the bundled one. Every
+# libduckdb-sys as crates.io publishes 1.20001.0, with two changes. One is a
+# feature, `managed-linked`, which the managed edition turns on to link the
+# DuckDB library scripts/build-duckdb.sh builds instead of compiling the bundled
+# one. The other is in the default bundled build: it links a DuckDB library
+# another checkout on this machine has already compiled, from a store outside
+# the checkout (docs/shared-duckdb-build.md). Every
 # DuckDB user in the graph (this workspace, arcform and dovetail) asks for
 # `bundled`, and a feature cannot be switched off once one crate turns it on, so
 # the switch has to live in the crate's build script. vendor/libduckdb-sys/
-# BRIGHTFIELD.md lists the change and how to carry it to a new version.
+# BRIGHTFIELD.md lists the changes and how to carry them to a new version.
 #
 # winit as crates.io publishes 0.30.13, without the private CoreGraphics
 # functions it calls to blur a window on macOS, which App Review refuses to see
