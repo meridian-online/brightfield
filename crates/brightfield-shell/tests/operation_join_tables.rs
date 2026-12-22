@@ -636,6 +636,30 @@ fn join_tables_falls_back_without_selecting_near_zero_overlap_same_name_trap() {
     assert_eq!(draft.value("using"), None);
     assert_eq!(draft.value("condition"), None);
 
+    // A refused condition says why, and clearing it leaves neither its error
+    // nor a profile behind.
+    retype(&mut win, CONDITION_FIELD, "cities.nowhere = countries.name");
+    win.settle();
+    let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+    assert!(drawn.profile_error.is_some(), "the refusal is drawn");
+    retype(&mut win, CONDITION_FIELD, "cities.name = countries.name");
+    win.settle();
+    let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+    assert!(drawn.verification_badge.is_some() && drawn.profile_error.is_none());
+    for typed in [
+        "cities.nowhere = countries.name",
+        "cities.name = countries.name",
+    ] {
+        retype(&mut win, CONDITION_FIELD, typed);
+        retype(&mut win, CONDITION_FIELD, "");
+        win.key(egui::Key::Backspace);
+        win.settle_reads();
+        win.settle();
+        let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+        assert_eq!(drawn.profile_error, None, "after clearing {typed:?}");
+        assert_eq!(drawn.verification_badge, None, "after clearing {typed:?}");
+    }
+
     // The analyst can still type a manual condition and preview it immediately.
     retype(&mut win, CONDITION_FIELD, "cities.name = countries.name");
     win.wait_for_preview();

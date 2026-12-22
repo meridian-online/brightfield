@@ -620,13 +620,15 @@ fn query_subgrid_with_fallback(
     let page = hooks
         .read_inside_until(
             || stop.is_stopped(),
-            || warm.read("__bf_subgrid", None, &op, limit.max(1), stop),
+            || {
+                warm.read("__bf_subgrid", None, &op, limit.max(1), stop)
+                    .map_err(|why| match why {
+                        PreviewRefusal::Engine(raw) => warm.explain_join_error(req, &raw, stop),
+                        other => other.to_string(),
+                    })
+            },
         )
-        .ok_or_else(|| "sub-grid preview stopped".to_string())?
-        .map_err(|why| match why {
-            PreviewRefusal::Engine(raw) => warm.explain_join_error(req, &raw, stop),
-            other => other.to_string(),
-        })?;
+        .ok_or_else(|| "sub-grid preview stopped".to_string())??;
     Ok(page_of(&page.batches, &Shown::new()))
 }
 

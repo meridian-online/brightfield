@@ -1852,15 +1852,27 @@ impl MeridianApp {
                     state.profile = Some(p);
                     state.loading = false;
                     state.error = None;
+                    self.join_workbench.subgrid_error = None;
                 }
-                // A draft with no keys chosen yet is unfinished, not at fault.
                 Some(Err(why))
                     if !state.clauses.is_empty() || state.is_custom_condition_active() =>
                 {
+                    self.join_workbench.subgrid_page = None;
+                    self.join_workbench.subgrid_loading = false;
+                    self.join_workbench.subgrid_error = Some(why.clone());
                     state.show_profile_error(why);
                     state.loading = false;
                 }
-                Some(Err(_)) | None => {}
+                // A draft with no keys chosen is unfinished, not at fault, so
+                // what an earlier condition left goes and nothing replaces it.
+                Some(Err(_)) => {
+                    state.profile = None;
+                    state.loading = false;
+                    state.error = None;
+                    self.join_workbench.subgrid_page = None;
+                    self.join_workbench.subgrid_error = None;
+                }
+                None => {}
             }
         }
         if let Some(page) = subgrid {
