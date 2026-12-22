@@ -265,6 +265,28 @@ pub struct FileWrites {
     pub makes_more: bool,
 }
 
+impl FileWrites {
+    /// The SQL `sql`, which these were read from, without the statements that
+    /// write a file.
+    #[must_use]
+    pub fn cut_from(&self, sql: &str) -> String {
+        let mut text = sql.to_string();
+        for FileWrite { range, .. } in self.writes.iter().rev() {
+            let (start, end) = *range;
+            // The semicolon goes too, so no empty statement is left.
+            let rest = &sql[end..];
+            let gap = rest.len() - rest.trim_start().len();
+            let end = if rest.trim_start().starts_with(';') {
+                end + gap + 1
+            } else {
+                end
+            };
+            text.replace_range(start..end, "");
+        }
+        text
+    }
+}
+
 /// The first words of statements that leave nothing in the database for a
 /// later step.
 const SESSION_WORDS: &[&str] = &[
@@ -312,6 +334,23 @@ pub fn string_literals(sql: &str) -> Vec<String> {
         .iter()
         .filter_map(string_of)
         .collect()
+}
+
+/// Whether `sql` holds one of `names`, each lowercased, as a word outside its
+/// strings and comments. A name with a schema is looked for by its last part.
+#[must_use]
+pub fn mentions(sql: &str, names: &BTreeSet<String>) -> bool {
+    let names: BTreeSet<&str> = names
+        .iter()
+        .filter_map(|name| name.rsplit('.').next())
+        .collect();
+    Tokenizer::new(&DuckDbDialect {}, sql)
+        .tokenize()
+        .unwrap_or_default()
+        .iter()
+        .any(|token| {
+            matches!(token, Token::Word(w) if names.contains(w.value.to_lowercase().as_str()))
+        })
 }
 
 /// Whether `token` is the bare word `word`, in any case.

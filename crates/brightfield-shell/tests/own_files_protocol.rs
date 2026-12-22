@@ -754,6 +754,23 @@ fn opening_an_own_files_protocol_writes_no_export() {
         ]
     );
 
+    // The step that ran without its writing is not one the analyst has edited, until they do.
+    let read = || {
+        let sql = |step: &str| {
+            let text = std::fs::read_to_string(p.dir.join(format!("models/{step}.sql"))).unwrap();
+            (step.to_string(), text)
+        };
+        std::collections::BTreeMap::from(["big", "both"].map(sql))
+    };
+    inputs.mark_stale_edits(&read());
+    assert!(inputs.edits.is_empty(), "{:?}", inputs.edits);
+    let both = p.dir.join("models/both.sql");
+    let kept = std::fs::read_to_string(&both).unwrap();
+    std::fs::write(&both, kept.replace("count(*)", "count(id)")).unwrap();
+    inputs.mark_stale_edits(&read());
+    assert!(!inputs.edits.is_empty(), "an edit to the table's SQL shows");
+    std::fs::write(&both, kept).unwrap();
+
     // The analyst's Run writes both files: no preview recorded a write as done.
     let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
     assert!(run.succeeded, "{}", run.log);
@@ -763,6 +780,8 @@ fn opening_an_own_files_protocol_writes_no_export() {
         query_strings(&db, "SELECT total::VARCHAR FROM back"),
         ["20.0"]
     );
+
+    let exported = std::fs::read(p.dir.join("big.csv")).unwrap();
 
     // And a later open leaves what the Run wrote alone, though the source changed.
     std::fs::write(p.dir.join("big.csv"), "total\n99.0\n").unwrap();
@@ -779,6 +798,35 @@ fn opening_an_own_files_protocol_writes_no_export() {
     );
     assert!(!outside.exists());
     assert_eq!(query_strings(&db, "SELECT n FROM counted"), ["2"]);
+
+    // The next Run writes the table that open made afresh, though the export's SQL and the file
+    // the last Run wrote are as they were.
+    std::fs::write(p.dir.join("big.csv"), exported).unwrap();
+    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+    assert!(run.succeeded, "{}", run.log);
+    let big = std::fs::read_to_string(p.dir.join("big.csv")).unwrap();
+    assert!(big.contains("19.5") && big.contains("20.0"), "{big}");
+    assert_eq!(
+        query_strings(&db, "SELECT total::VARCHAR FROM back ORDER BY total"),
+        ["19.5", "20.0"]
+    );
+}
+
+#[test]
+fn declared_outputs_and_a_report_do_not_stop_a_preview_without_its_export() {
+    let (p, _) = exporting("exporting-outputs");
+    let manifest = p.dir.join("arcform.yaml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(p.dir.join("report.md"), "# Orders\n").unwrap();
+    std::fs::write(
+        &manifest,
+        format!("outputs:\n  - big.csv\nreport: report.md\n{text}"),
+    )
+    .unwrap();
+    own_files::run_preview(&p.dir, &runner()).unwrap();
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    assert_eq!(query_strings(&db, "SELECT n FROM counted"), ["1"]);
+    assert!(!p.dir.join("big.csv").exists());
 }
 
 #[test]

@@ -11,7 +11,7 @@
 //! Protocol so nothing later mistakes it for data the analyst gave. The data packages are the
 //! boundary file the model is built from; FineType will write them once it can.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
@@ -1817,10 +1817,28 @@ fn step_file_error(dir: &Path, file: &str, e: &std::io::Error) -> String {
 fn forget_after_loads(p: &OwnProtocol) -> Result<(), String> {
     let db = arc::spec::protocol_db_path(&p.dir).map_err(|e| e.to_string())?;
     let _writing = database_lock(&db);
+    let mut loads: Vec<String> = load_steps(p).iter().map(|n| literal(n)).collect();
+    loads.sort();
+    forget_steps_where(&db, &format!("step_name NOT IN ({})", loads.join(", ")))
+}
+
+/// Forget arc's record of the steps `names` succeeding, in the database at `db`, whose lock the
+/// caller holds: a preview that left them out may have changed what they read, and arc would skip
+/// them as unchanged on the next run.
+pub(crate) fn forget_steps(db: &Path, names: &BTreeSet<String>) -> Result<(), String> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = names.iter().map(|n| literal(n)).collect();
+    forget_steps_where(db, &format!("step_name IN ({})", names.join(", ")))
+}
+
+/// Forget arc's record of the steps `condition` holds for, in the database at `db`.
+fn forget_steps_where(db: &Path, condition: &str) -> Result<(), String> {
     if !db.is_file() {
         return Ok(());
     }
-    let conn = duckdb::Connection::open(&db).map_err(|e| format!("{}: {e}", db.display()))?;
+    let conn = duckdb::Connection::open(db).map_err(|e| format!("{}: {e}", db.display()))?;
     let state: i64 = conn
         .query_row(
             "SELECT count(*) FROM duckdb_tables() WHERE table_name = '_arcform_state'",
@@ -1831,13 +1849,8 @@ fn forget_after_loads(p: &OwnProtocol) -> Result<(), String> {
     if state == 0 {
         return Ok(());
     }
-    let mut loads: Vec<String> = load_steps(p).iter().map(|n| literal(n)).collect();
-    loads.sort();
-    conn.execute_batch(&format!(
-        "DELETE FROM _arcform_state WHERE step_name NOT IN ({})",
-        loads.join(", ")
-    ))
-    .map_err(|e| format!("{}: {e}", db.display()))
+    conn.execute_batch(&format!("DELETE FROM _arcform_state WHERE {condition}"))
+        .map_err(|e| format!("{}: {e}", db.display()))
 }
 
 /// The own-files Protocol folders in the Protocols folder and in the older

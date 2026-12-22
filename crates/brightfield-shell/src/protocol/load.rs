@@ -317,7 +317,8 @@ impl ProtocolInputs {
 
     /// Compare each SQL step's text on disk against the adopted run record's
     /// recorded `sql_text` and mark modified steps and downstream dependents
-    /// in [`Self::edits`].
+    /// in [`Self::edits`]. A preview ran a step without the statements that
+    /// write a file, so its record is compared with the text less those.
     pub fn mark_stale_edits(&mut self, disk_sql: &BTreeMap<String, String>) {
         self.edits = EditOverlay::default();
         for (step, disk_text) in disk_sql {
@@ -326,7 +327,14 @@ impl ProtocolInputs {
             };
             let disk_norm = disk_text.replace("\r\n", "\n");
             let ran_norm = ran_text.replace("\r\n", "\n");
-            if disk_norm.trim_end() != ran_norm.trim_end() {
+            let without_writes = || {
+                brightfield_protocol::sql_assets::file_writes(&disk_norm)
+                    .map(|found| found.cut_from(&disk_norm))
+            };
+            if disk_norm.trim_end() != ran_norm.trim_end()
+                && !(self.run_is_preview
+                    && without_writes().is_some_and(|sql| sql.trim_end() == ran_norm.trim_end()))
+            {
                 self.edits.mark_edited(step.clone(), &self.graph_full);
             }
         }
