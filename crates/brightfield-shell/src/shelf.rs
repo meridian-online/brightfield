@@ -150,6 +150,7 @@ pub use list_ui::{
     TabsDrawn, MARK_QUERY_PLACEHOLDER, NOTHING_SET, NOW_TAG, QUERY_PLACEHOLDER,
 };
 use list_ui::{warning_ink, MARKER_RADIUS, WARNING_BOX};
+pub(crate) use settings::mark_option_is_the_files;
 pub use settings::{
     auto_pivot, diverging_strip, end_number, end_text, format_preset, format_specifier,
     opacity_number, own_colour_range, pivot_number, pivot_text, row_default, row_key, scheme_strip,
@@ -762,11 +763,18 @@ impl ShelfBand {
             .map(|row| row.value.clone());
         if let Some((on, column)) = &self.preview {
             if *on == channel {
+                // A settings row being typed previews no column, so the cell
+                // keeps the name it has.
+                let (value, empty) = if column.is_empty() {
+                    self.channels.says(channel)
+                } else {
+                    (column.clone(), false)
+                };
                 return CellWords {
                     word,
-                    value: column.clone(),
+                    value,
                     previewed: true,
-                    empty: false,
+                    empty,
                     set,
                     warns,
                     scale,

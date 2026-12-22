@@ -19,6 +19,7 @@ use brightfield_shell::shelf::{
 };
 use brightfield_shell::shelf_edit::{number_value, put_mark_setting, SettingWrite};
 use brightfield_shell::startup::default_layout;
+use brightfield_shell::text_ink;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{Component, Mark, Spec, SpecValue, ValueOrParamRef};
@@ -203,6 +204,31 @@ fn a_layers_ghost_and_highlight_take_the_value_and_another_layer_does_not() {
     assert!(put(&mut spec, 1, SettingWrite::Auto).is_empty());
 }
 
+/// The row reads one of the marks the cell stands for; a binding on another of
+/// them outlives a value set and one taken out.
+#[test]
+fn a_binding_on_a_mark_the_row_does_not_read_is_never_overwritten() {
+    let mut spec = one_mark(
+        "dot",
+        "    r: 3\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: a\n    r: a\n",
+    );
+    assert_eq!(row(&spec, SIZE_ROW).value, "3");
+    let root = ComponentPath("root".to_string());
+    let four = number_value(DOT_RADIUS);
+    let bound = Some(SpecValue::String("a".to_string()));
+    for (write, first) in [
+        (
+            SettingWrite::Value(SpecValue::Integer(6)),
+            Some(SpecValue::Integer(6)),
+        ),
+        (SettingWrite::Auto, None),
+    ] {
+        let edits = put_mark_setting(&mut spec, &root, 0, "r", &four, &write).expect("written");
+        assert_eq!(edits.len(), 1);
+        assert_eq!(options(&spec, "root", "r"), [first, bound.clone()]);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The window.
 // ---------------------------------------------------------------------------
@@ -227,6 +253,8 @@ impl Drop for TempDir {
 struct Window {
     app: MeridianApp,
     ctx: egui::Context,
+    /// The text the frame before drew.
+    texts: Vec<text_ink::DrawnText>,
     root: TempDir,
 }
 
@@ -249,6 +277,7 @@ impl Window {
         let mut win = Self {
             app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light),
             ctx: egui::Context::default(),
+            texts: Vec::new(),
             root,
         };
         win.settle();
@@ -280,7 +309,12 @@ impl Window {
             events,
             ..Default::default()
         };
-        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        let mut texts = Vec::new();
+        let _ = self.ctx.run_ui(raw, |ui| {
+            self.app.draw(ui);
+            texts = text_ink::frame_text(ui.ctx());
+        });
+        self.texts = texts;
     }
 
     fn settle(&mut self) {
@@ -403,6 +437,17 @@ fn a_size_typed_on_the_marks_settings_is_previewed_kept_undone_and_reset() {
     assert!(
         win.app.chart_doc().shelf_preview().is_some(),
         "a typed size is previewed"
+    );
+    let cell = win.app.shelf_drawn().expect("the band").cells[ShelfChannel::Mark.index()];
+    let words: Vec<_> = win
+        .texts
+        .iter()
+        .filter(|t| cell.contains_rect(t.visible))
+        .map(|t| t.text.as_str())
+        .collect();
+    assert!(
+        words.contains(&"dot"),
+        "the cell keeps its mark's name under a typed size: {words:?}"
     );
     win.press(egui::Key::Escape);
     assert_eq!(win.hero("r"), none, "dropping the field kept nothing");

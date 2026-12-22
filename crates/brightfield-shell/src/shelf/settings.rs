@@ -1641,6 +1641,12 @@ enum MarkNumber {
     TheFiles(String),
 }
 
+/// Whether `mark` writes `key` as a column, an expression or a `$param`, which
+/// the mark's rows leave as written.
+pub(crate) fn mark_option_is_the_files(mark: &Mark, key: &str) -> bool {
+    matches!(mark_number(mark, key), MarkNumber::TheFiles(_))
+}
+
 /// What `key` holds on `mark`. A string is a column's name, save an opacity
 /// that spells a number, which the renderer draws as one.
 fn mark_number(mark: &Mark, key: &str) -> MarkNumber {

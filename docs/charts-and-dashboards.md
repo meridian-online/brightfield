@@ -118,7 +118,7 @@ Clicking the shelf's mark cell, pressing `m` while the shelf holds the keys, or 
 - **Size is a dot's radius in pixels**, written as the mark's `r`, above 0 and up to 100; auto draws 4. It is muted with its reason on any other mark, since no other mark reads `r`. A size stays in the file when the mark is changed, so changing back to a dot finds it; until then the row carries the warning triangle.
 - **Opacity is a number from 0 to 1**, written as the mark's `opacity`, and every mark Brightfield draws reads it.
 - **The value goes on the marks the cell stands for** (`mark_cell_marks`, which a change of mark also reads): the open layer's marks of the kind the cell names. A ghost behind highlighted marks takes the same value, since a larger or solid ghost under faint marks would hide what the setting is for. Another layer keeps its own.
-- **A value equal to auto is the option taken out**, as on the axis rows. A size or opacity the file binds to a column, an expression or a `$param` reads as the file's own, and the row writes nothing over it.
+- **A value equal to auto is the option taken out**, as on the axis rows. A size or opacity the file binds to a column, an expression or a `$param` reads as the file's own, and the row writes nothing over it, also where it is on another of the cell's marks than the one the row reads.
 - The edits are `ChartEdit::SetMarkOption` and `ChartEdit::RemoveMarkOption`, which Save writes as one line in the mark's own mapping with the file's comments kept.
 
 ## Layering marks from a second table

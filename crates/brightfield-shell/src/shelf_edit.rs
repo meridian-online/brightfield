@@ -1444,7 +1444,8 @@ pub(crate) fn mark_cell_marks(
 /// Every mark the cell stands for ([`mark_cell_marks`]) takes the value, so the
 /// ghost behind a highlighted layer keeps the size and opacity of the dots over
 /// it. A value equal to `default`, and [`SettingWrite::Auto`], take the option
-/// out of each mark that carries it.
+/// out of each mark that carries it. A mark that binds the option to a column,
+/// an expression or a `$param` is passed over, whichever mark the row reads.
 ///
 /// # Errors
 ///
@@ -1465,6 +1466,7 @@ pub fn put_mark_setting(
     let marks = marks_of(target);
     let edits: Vec<ChartEdit> = ordinals
         .into_iter()
+        .filter(|&i| !crate::shelf::mark_option_is_the_files(marks[i], key))
         .filter_map(|mark_ordinal| {
             let own = marks[mark_ordinal].options.get(key);
             match write {
