@@ -451,6 +451,38 @@ fn with_the_rail_shut_tab_turns_the_hung_card_to_the_settings_and_its_keys_act_o
     assert!(win.app.shelf_card_drawn().is_none(), "and the card with it");
 }
 
+/// **In the window, a click on a word at the top of the list turns the card to
+/// it**, the card stays open, the chart drops the column the list was
+/// previewing, and the list still has the keys.
+#[test]
+fn a_click_on_a_word_of_the_cards_strip_turns_it_and_leaves_the_list_its_keys() {
+    let mut win = Window::open();
+    win.open_cell(egui::Key::Y, "y");
+    win.type_letter(egui::Key::J, "j");
+    assert!(
+        win.app.chart_doc().shelf_preview().is_some(),
+        "j previews the column under the cursor"
+    );
+
+    for to in [ListTab::Settings, ListTab::Set, ListTab::Columns] {
+        let strip = win.card().list.tabs.clone().expect("the card's strip");
+        let word = strip.tabs.iter().find(|t| t.tab == to).expect("the word");
+        win.click(word.word.center());
+        assert_eq!(win.list_tab(), Some(to));
+        assert_eq!(win.card().list.tab, to, "the card drew the tab clicked");
+        assert!(
+            !win.keyboard_taken(),
+            "the click gave a widget the keyboard"
+        );
+        assert!(
+            win.app.chart_doc().shelf_preview().is_none(),
+            "the chart is drawn as it was kept"
+        );
+    }
+    win.press(egui::Key::Tab);
+    assert_eq!(win.list_tab(), Some(ListTab::Settings));
+}
+
 // ---------------------------------------------------------------------------
 // The rows found by name are judged against the scales the hero was drawn with.
 // ---------------------------------------------------------------------------
