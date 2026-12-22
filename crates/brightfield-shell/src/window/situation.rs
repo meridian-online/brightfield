@@ -60,13 +60,10 @@ fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
 }
 
 impl MeridianApp {
-    /// **Whether this window has a Protocol for Save to write** — one of the
-    /// facts [`Self::situation`] reads what Save and Run can act on from, and
-    /// the same question [`Self::save_protocol`] answers by returning `None`.
-    ///
-    /// The inspector rail does not read it: that rail draws the *editor's*
-    /// Save entry, which is a different write under the same verb name, so it
-    /// offers neither — see [`crate::inspector::dispatchable`].
+    /// **Whether this window has a Protocol for Save to write**: the same
+    /// question [`Self::save_protocol`] answers by returning `None`, and what
+    /// decides whether the YAML editor offers the Protocol's save beside its
+    /// own ([`crate::app::ChartDoc::protocol_save`]).
     ///
     /// True for a data-file / folder Protocol, a container-staged Protocol
     /// awaiting its first Save into the Protocols folder, or a trusted writable
@@ -297,12 +294,7 @@ impl MeridianApp {
                     .is_none_or(|restricted| restricted.beyond.is_none()),
             Condition::ProtocolToRun,
         );
-        // What Save the spec writes: that Protocol's source, or a panel open
-        // from its tile.
-        when(
-            self.has_protocol_to_save() || self.open_tile_path().is_some(),
-            Condition::ProtocolToSave,
-        );
+        when(self.editor_unsaved(), Condition::EditorChanges);
         when(
             !door && self.restricted.is_none() && self.held_untrusted().is_none(),
             Condition::Trusted,

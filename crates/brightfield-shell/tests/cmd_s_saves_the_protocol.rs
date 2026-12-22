@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::support::harness::{button as button_at, command, press};
+use crate::support::harness::{button as button_at, collect_text, command, press};
 use brightfield_shell::design::Mode;
 use brightfield_shell::open_queue::OpenRequest;
 use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
-use brightfield_workbench::arrangement::LEDGER_RAIL;
+use brightfield_workbench::arrangement::{INSPECTOR_RAIL, LEDGER_RAIL};
 use brightfield_workbench::PaneKey;
 
 /// The condition every test keeps on the grid, and the word the step arc records for it carries.
@@ -253,6 +253,112 @@ impl Window {
             "the click gave the editor's text the keyboard"
         );
     }
+}
+
+/// Which of the two saves a test presses in the inspector rail.
+const SAVE_FILE: &str = "Save file";
+const SAVE_PROTOCOL: &str = "Save Protocol";
+
+impl Window {
+    /// Take the keyboard from whatever text field holds it, leaving the pane focused.
+    fn leave_the_text(&mut self) {
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        self.settle();
+    }
+
+    /// Where `label` is drawn in the inspector rail, if it is.
+    fn in_the_inspector(&mut self, label: &str) -> Option<egui::Pos2> {
+        let rail = self.app.region_rect(INSPECTOR_RAIL)?;
+        self.time += 1.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            time: Some(self.time),
+            ..Default::default()
+        };
+        let out = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        let mut text = Vec::new();
+        for clipped in &out.shapes {
+            collect_text(&clipped.shape, &mut text);
+        }
+        text.into_iter()
+            .find(|(at, said)| said == label && rail.contains(*at))
+            .map(|(at, _)| at + egui::vec2(4.0, 4.0))
+    }
+
+    /// Turn the right rail to the Inspector, open, and click the button named `label` in it.
+    fn click_in_the_inspector(&mut self, label: &str) {
+        self.app
+            .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+        self.settle();
+        if self.in_the_inspector(label).is_none() {
+            self.app.open_queue().ask_verb("toggle-inspector");
+            self.settle();
+        }
+        let at = self
+            .in_the_inspector(label)
+            .unwrap_or_else(|| panic!("the inspector rail draws no {label}"));
+        self.click(at);
+    }
+
+    /// A kept filter and an edited editor buffer, both unsaved, with the editor's pane focused and
+    /// its text left. Answers the editor's file.
+    fn with_both_unsaved(name: &str) -> (Self, PathBuf) {
+        let mut win = Self::opened(name);
+        win.keep_filter();
+        win.click_into_the_editor();
+        win.type_text("# typed in the editor\n");
+        win.leave_the_text();
+        let spec = win.app.chart_doc().spec_path.clone().expect("a file");
+        assert!(win.app.chart_doc().editor_buffer().is_some());
+        (win, spec)
+    }
+
+    /// Assert the editor's text reached its file and the kept filter is still a draft.
+    fn assert_only_the_file_saved(&self, spec: &Path, from: &str) {
+        let text = std::fs::read_to_string(spec).expect("the spec reads");
+        assert!(text.contains("# typed in the editor"), "{from}: {text}");
+        assert!(self.app.chart_doc().editor_buffer().is_none(), "{from}");
+        assert!(
+            !self.manifest().contains(&self.filter_step()),
+            "{from} saved the Protocol as well"
+        );
+        assert!(self.app.title().contains(UNSAVED_MARK), "{from}");
+    }
+}
+
+#[test]
+fn the_inspectors_save_file_writes_the_editors_file_and_not_the_protocol() {
+    let (mut win, spec) = Window::with_both_unsaved("rail_save_file");
+    win.click_in_the_inspector(SAVE_FILE);
+    win.assert_only_the_file_saved(&spec, "Save file");
+}
+
+#[test]
+fn the_inspectors_save_protocol_writes_both() {
+    let (mut win, spec) = Window::with_both_unsaved("rail_save_protocol");
+    win.click_in_the_inspector(SAVE_PROTOCOL);
+    let text = std::fs::read_to_string(&spec).expect("the spec reads");
+    assert!(text.contains("# typed in the editor"), "{text}");
+    win.assert_saved("by the inspector's button");
+}
+
+#[test]
+fn save_spec_from_the_palette_writes_the_editors_file_and_not_the_protocol() {
+    let (mut win, spec) = Window::with_both_unsaved("palette_save_spec");
+    win.run(vec![press(egui::Key::Space, egui::Modifiers::NONE)]);
+    win.settle();
+    win.type_text("save-spec");
+    win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None);
+    win.assert_only_the_file_saved(&spec, "save-spec");
 }
 
 /// The modification time of `arcform.yaml` and of each file under `panels/` and `models/`.

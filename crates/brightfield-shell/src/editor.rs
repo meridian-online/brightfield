@@ -1209,13 +1209,28 @@ impl Item<ChartDoc> for EditorPane {
 
             let mut save = brightfield_workbench::ToolbarEntry::button(
                 "editor-save",
-                "Save",
-                Verb::new("save-spec"),
+                "Save file",
+                Verb::new(crate::window::SAVE_SPEC),
             )
             .at(brightfield_workbench::ToolbarLocation::Trailing)
             .enabled(self.can_save());
             save.tooltip = Some("Save the editor changes to the file".to_string());
             subject = subject.with_toolbar(save);
+
+            // The Protocol's save beside the file's, only where there is a Protocol to save.
+            // Each button names what it writes and raises its own verb.
+            if let Some(can_save) = doc.protocol_save() {
+                let mut protocol = brightfield_workbench::ToolbarEntry::button(
+                    "protocol-save",
+                    "Save Protocol",
+                    Verb::new(crate::window::SAVE_PROTOCOL),
+                )
+                .at(brightfield_workbench::ToolbarLocation::Trailing)
+                .enabled(can_save);
+                protocol.tooltip =
+                    Some("Save the Protocol, and the editor changes with it".to_string());
+                subject = subject.with_toolbar(protocol);
+            }
 
             if self.ack_live() {
                 subject = subject.with_status(StatusEntry {
@@ -1327,7 +1342,7 @@ impl Item<ChartDoc> for EditorPane {
                 !i.modifiers.alt && i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)
             })
         {
-            doc.note_key_answered("save-spec");
+            doc.note_key_answered(crate::window::SAVE_SPEC);
             if self.save_and_note(doc, true).wrote() {
                 cx.request(Verb::new(crate::window::SAVE_PROTOCOL));
             }
@@ -1342,21 +1357,15 @@ impl Item<ChartDoc> for EditorPane {
     }
 
     fn perform(&mut self, doc: &mut ChartDoc, verb: Verb, cx: &mut ItemCtx<'_>) -> Handled {
-        if verb.as_str() == "save-spec" {
+        if verb.as_str() == crate::window::SAVE_SPEC {
             // A save the window asked for, from away from the editor, may not confirm an
             // overwrite, and the window reads what it did; any other is the editor's own.
             let from_window = doc.take_editor_save_ask();
             let report = self.save_and_note(doc, !from_window);
-            let wrote = report.wrote();
             if from_window {
                 doc.set_editor_save_report(report);
             }
             self.publish_buffer(doc);
-            // The buffer first, then the Protocol, as the editor's Cmd+S does, and only when the
-            // buffer is in its file.
-            if wrote {
-                cx.request(Verb::new(crate::window::SAVE_PROTOCOL));
-            }
             cx.request_repaint();
             return Handled::Yes;
         }

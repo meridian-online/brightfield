@@ -129,6 +129,20 @@ impl ChartDoc {
         changed
     }
 
+    /// Whether the window holds a Protocol to save, and whether Save can act
+    /// on it now; `None` with no Protocol.
+    #[must_use]
+    pub fn protocol_save(&self) -> Option<bool> {
+        self.protocol_save
+    }
+
+    /// Set what [`Self::protocol_save`] answers. Answers whether it changed.
+    pub(crate) fn set_protocol_save(&mut self, save: Option<bool>) -> bool {
+        let changed = self.protocol_save != save;
+        self.protocol_save = save;
+        changed
+    }
+
     /// The operation being made, while one is.
     #[must_use]
     pub fn making(&self) -> Option<&Making> {

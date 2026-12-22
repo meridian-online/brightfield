@@ -185,13 +185,13 @@ impl Window {
         assert_eq!(self.app.open_overlay(), Some("palette"));
         // A palette over a kept statement opens holding it, selected, so the
         // verb typed replaces it.
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "confirming save-spec did not close the palette"
+            "confirming save-protocol did not close the palette"
         );
         self.settle();
     }

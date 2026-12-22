@@ -439,7 +439,7 @@ impl Session {
     fn save(&mut self) {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(self.app.open_overlay(), None);

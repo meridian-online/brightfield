@@ -320,16 +320,16 @@ impl Window {
         // `overlay_wiring.rs::a_chart_start_greys_save_and_run_with_their_sentences`.
         let rows = self.app.open_palette_rows();
         assert!(
-            rows.iter().any(|r| r == "save-spec"),
+            rows.iter().any(|r| r == "save-protocol"),
             "the palette over a window with a Protocol does not offer Save: \
              {rows:?}"
         );
-        self.type_text("save-spec");
+        self.type_text("save-protocol");
         self.key(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "confirming save-spec did not close the palette"
+            "confirming save-protocol did not close the palette"
         );
         self.settle();
     }
@@ -1029,23 +1029,14 @@ fn a_labelled_column_sends_its_leaf_to_the_rail_and_its_whole_label_to_the_inspe
     );
 }
 
-/// **The inspector rail draws no Save on either kind of window, while the
-/// palette on the data-file window offers one** — the two surfaces read off
-/// the same two windows, in the same frames.
+/// **With the YAML editor focused, the inspector rail offers the editor's save
+/// on either kind of window, and the Protocol's save only on the one that has a
+/// Protocol to save.**
 ///
-/// The rail draws a *pane's* toolbar entry, and the entry declared for
-/// `save-spec` is `EditorPane`'s: the editor's own buffer save. The verb,
-/// dispatched, writes the Protocol. One name, two writes — so a Save button in
-/// this rail is dead over a clean buffer and wrong over a dirty one, where the
-/// click saves the Protocol and reports success over an edit that was never
-/// written. It draws neither, and the palette carries the Protocol save, where
-/// the row is the verb rather than a pane's button.
-///
-/// Both windows carry a spec file, so the editor pane has a buffer and
-/// declares its Save entry in either case — otherwise the absences below would
-/// be true for the wrong reason. The rail naming that file is the guard.
+/// Both windows carry a spec file, so the editor pane has a buffer and declares
+/// its save entry in either case. The rail naming that file is the guard.
 #[test]
-fn the_inspector_rail_draws_no_save_while_the_palette_offers_one() {
+fn the_inspector_rail_offers_each_save_by_name() {
     use brightfield_workbench::arrangement::{INSPECTOR_RAIL, LEDGER_RAIL};
 
     /// Focus the editor pane over `win` and read the inspector rail's text.
@@ -1095,14 +1086,15 @@ fn the_inspector_rail_draws_no_save_while_the_palette_offers_one() {
          {chart_rail:?}"
     );
     assert!(
-        !chart_rail.iter().any(|t| t == "Save"),
-        "the inspector rail drew a Save button on a window with no Protocol \
-         behind it — pressing it reaches `save_protocol`, finds no source and \
-         returns: {chart_rail:?}"
+        chart_rail.iter().any(|t| t == "Save file"),
+        "{chart_rail:?}"
+    );
+    assert!(
+        !chart_rail.iter().any(|t| t == "Save Protocol"),
+        "the rail offers a Protocol save on a window with no Protocol: {chart_rail:?}"
     );
 
-    // A window a data file opened: the same focused pane, and a Protocol —
-    // and the rail still draws no Save, because the entry is the editor's.
+    // A window a data file opened: the same focused pane, and a Protocol.
     let dir = TempDir::new("rail-save");
     let path = dir.write("harbour.csv", HARBOUR_CSV);
     let mut data =
@@ -1114,21 +1106,17 @@ fn the_inspector_rail_draws_no_save_while_the_palette_offers_one() {
         "the rail is not naming a focused editor with a buffer over the \
          generated spec: {data_rail:?}"
     );
-    assert!(
-        !data_rail.iter().any(|t| t == "Save"),
-        "the inspector rail drew the EDITOR's Save on a window whose \
-         `save-spec` writes the PROTOCOL — a dirty buffer clicked there is \
-         reported saved and is not: {data_rail:?}"
-    );
+    for save in ["Save file", "Save Protocol"] {
+        assert!(data_rail.iter().any(|t| t == save), "{save}: {data_rail:?}");
+    }
 
-    // …and the surface that does offer it, on the same window, in the same
-    // state: the palette, where the row is the verb and not a pane's button.
+    // The palette on the same window lists the Protocol's save too.
     data.key(egui::Key::Space);
     assert_eq!(data.app.open_overlay(), Some("palette"));
     data.settle();
     let rows = data.app.open_palette_rows();
     assert!(
-        rows.iter().any(|r| r == "save-spec"),
+        rows.iter().any(|r| r == "save-protocol"),
         "the Protocol save is offered nowhere at all on a window that has \
          one to write: {rows:?}"
     );
@@ -1139,7 +1127,7 @@ fn the_inspector_rail_draws_no_save_while_the_palette_offers_one() {
 /// its own generated spec, through the live window a person actually
 /// drives — not a bare pane mutated by hand.**
 ///
-/// Reaches the editor the way [`the_inspector_rail_draws_no_save_while_the_palette_offers_one`]
+/// Reaches the editor the way [`the_inspector_rail_offers_each_save_by_name`]
 /// does: `pick_rail_tab(LEDGER_RAIL, 3)` then `focus_pane`, both on a real
 /// `Window`. The buffer is dirtied through the same click-and-keystroke route
 /// a person's fingers take, not `buffer_mut` standing in for one, and the
@@ -1322,7 +1310,10 @@ fn going_home_takes_the_save_offer_with_the_start() {
     assert_eq!(win.app.open_overlay(), Some("palette"));
     win.settle();
     assert!(
-        win.app.open_palette_rows().iter().any(|r| r == "save-spec"),
+        win.app
+            .open_palette_rows()
+            .iter()
+            .any(|r| r == "save-protocol"),
         "the fixture starts without the offer, so its disappearance below \
          would prove nothing"
     );
@@ -1355,7 +1346,7 @@ fn going_home_takes_the_save_offer_with_the_start() {
     );
     let door_missing = win.app.open_palette_missing();
     assert!(
-        door_missing.iter().any(|(v, _)| *v == "save-spec"),
+        door_missing.iter().any(|(v, _)| *v == "save-protocol"),
         "the front door offers a live Save; the document it was true of was \
          emptied one gesture ago, and confirming it here does nothing: \
          {door_missing:?}"
@@ -1397,7 +1388,7 @@ fn going_home_takes_the_save_offer_with_the_start() {
     );
     let missing = win.app.open_palette_missing();
     assert!(
-        missing.iter().any(|(v, _)| *v == "save-spec"),
+        missing.iter().any(|(v, _)| *v == "save-protocol"),
         "the live Save offer outlived the document it was true of — \
          confirming it here closes the palette and does nothing: {missing:?}"
     );
@@ -1443,7 +1434,7 @@ fn save_writes_a_spec_the_loader_accepts_and_reopening_it_regenerates_the_dashbo
     assert!(
         saved.is_file(),
         "the palette's Save wrote nothing to {} — the verb reached no \
-         handler, which is what happens when `save-spec` has no producer at \
+         handler, which is what happens when `save-protocol` has no producer at \
          the chart altitude",
         saved.display()
     );

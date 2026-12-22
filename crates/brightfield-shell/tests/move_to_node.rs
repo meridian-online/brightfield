@@ -421,7 +421,7 @@ fn save_while_moved_writes_no_chart_for_the_opened_table() {
         Some(BANDS)
     );
     assert!(!win.app.has_unsaved_work());
-    win.choose("save-spec");
+    win.choose("save-protocol");
     assert!(
         !dir.join("dashboards/prices.yaml").exists(),
         "Save wrote the moved node's chart as the opened table's"

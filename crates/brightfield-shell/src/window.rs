@@ -161,6 +161,9 @@ pub const RUN_PROTOCOL: &str = "run-protocol";
 /// dispatch, its key, and the editor, which raises it after saving its buffer.
 pub const SAVE_PROTOCOL: &str = "save-protocol";
 
+/// The `save-spec` verb's longname: the YAML editor's save of its own file.
+pub const SAVE_SPEC: &str = "save-spec";
+
 /// The `rename-protocol` verb's longname: the registry's, spelled once here for the window's key.
 pub const RENAME_PROTOCOL: &str = "rename-protocol";
 

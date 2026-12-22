@@ -486,16 +486,8 @@ fn editor_toolbar_verbs(doc: &mut ChartDoc) -> Vec<&'static str> {
 /// `overlay_wiring.rs::every_chart_palette_candidate_actually_dispatches`
 /// uses for the command palette.
 ///
-/// `save-spec` stays filtered here, and the reason changed. It used to be
-/// this file's worked example of a verb `MeridianApp::apply`'s Charts arm had
-/// no case for. The arm exists now — it writes the Protocol a data file opened
-/// as — but the entry this rail would draw for that verb is `EditorPane`'s,
-/// which means the editor's own buffer. One name, two writes: drawn here it is
-/// a dead button over a clean buffer and a wrong one over a dirty buffer,
-/// because the click saves the Protocol and reports success over an edit that
-/// was never written. The palette carries the Protocol save instead —
-/// `overlay_wiring.rs`'s sweep picks it off there and reads the written spec
-/// back.
+/// The editor declares two saves over a Protocol, its own file's and the
+/// Protocol's, each under a verb of its own, so both dispatch.
 ///
 /// Proof this sweep can fail: dropping the `"save-spec"` arm below (so it
 /// falls to the `other => panic!` case) reddens this test with "save-spec is
@@ -512,19 +504,15 @@ fn every_declared_toolbar_verb_either_dispatches_or_is_filtered_out() {
     for verb in &verbs {
         let dispatches = CHART_PALETTE_VERBS.contains(verb);
         match *verb {
-            "clear-selection" | "keep-selection-as-filter" | "reset-extent" => assert!(
+            "clear-selection"
+            | "keep-selection-as-filter"
+            | "reset-extent"
+            | "save-spec"
+            | "save-protocol" => assert!(
                 dispatches,
                 "{verb} is expected to dispatch at the chart altitude — \
                  CHART_PALETTE_VERBS moved and \
                  inspector::dispatchable's verdict for it needs re-checking"
-            ),
-            "save-spec" => assert!(
-                !dispatches,
-                "save-spec is drawable in the inspector rail again. The entry \
-                 there is the editor's buffer Save and the dispatch is the \
-                 Protocol's, so one of the two writes silently does not \
-                 happen. The palette is where the Protocol save is offered — \
-                 see overlays::chart_palette_verbs."
             ),
             other => panic!(
                 "{other} is declared on a chart-view pane's toolbar with no \

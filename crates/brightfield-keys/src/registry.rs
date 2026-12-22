@@ -282,8 +282,8 @@ const NEEDS_UNSAVED_WORK: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::UnsavedWork)),
     Requirement::of(Need::Condition(Condition::Trusted)),
 ];
-const NEEDS_PROTOCOL_TO_SAVE: &[Requirement] =
-    &[Requirement::of(Need::Condition(Condition::ProtocolToSave))];
+const NEEDS_EDITOR_CHANGES: &[Requirement] =
+    &[Requirement::of(Need::Condition(Condition::EditorChanges))];
 const NEEDS_RUN: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::ProtocolToRun)),
     Requirement::of(Need::Condition(Condition::Trusted)),
@@ -912,17 +912,19 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Toggle presentation mode (hide authoring chrome)",
             scores: None,
         },
+        // The YAML editor's save: its text to its file, and nothing else, from wherever it is
+        // chosen. The Protocol's save is save-protocol, below.
         VerbEntry {
             longname: "save-spec",
-            label: "Save the spec",
-            needs: NEEDS_PROTOCOL_TO_SAVE,
+            label: "Save editor changes",
+            needs: NEEDS_EDITOR_CHANGES,
             tier: CommandTier::View,
             binding_specs: vec![editor("cmd-s")],
             scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
             drives: D::RuntimeDispatch,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Save the Protocol, or the panel open from its tile",
+            help: "Save the YAML editor's text to its file",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 5, motor_note: "cmd-s = save (universal; shipped, editor-scoped)" }),
         },
         // The window's Save, on the same chord everywhere else. The editor's `save-spec` layers
@@ -979,9 +981,9 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 1, mnemonic: 3, convention: 2, motor_note: "cmd-shift-u = untrust; no convention to follow, so a three-key chord nobody presses by accident" }),
         },
         // The run: the verb behind the ledger strip's Run control. It writes
-        // the spec as save-spec does and asks `arc` to run it, and what it
+        // the Protocol as save-protocol does and asks `arc` to run it, and what it
         // leaves is `arc`'s run record rather than a change to the document —
-        // so View, beside save-spec, not Data. Global, so it reaches from the
+        // so View, beside save-protocol, not Data. Global, so it reaches from the
         // canvas as well as from the strip.
         VerbEntry {
             longname: "run-protocol",

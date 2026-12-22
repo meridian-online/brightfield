@@ -111,7 +111,7 @@ fn settle(app: &mut MeridianApp, ctx: &egui::Context) {
     }
 }
 
-/// Save the Protocol a housing file opens as, through the palette's `save-spec`,
+/// Save the Protocol a housing file opens as, through the palette's `save-protocol`,
 /// so there is a folder to put the dashboard and its charts in.
 fn saved_protocol(folder: &Path) {
     let data = folder.join(HOUSING_FILE);
@@ -139,7 +139,7 @@ fn saved_protocol(folder: &Path) {
     frames(
         &mut app,
         &ctx,
-        vec![egui::Event::Text("save-spec".to_owned())],
+        vec![egui::Event::Text("save-protocol".to_owned())],
     );
     frames(&mut app, &ctx, Vec::new());
     key(&mut app, egui::Key::Enter);

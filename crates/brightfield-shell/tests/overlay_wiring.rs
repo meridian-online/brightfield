@@ -322,7 +322,7 @@ fn domain_span(doc: &ChartDoc) -> (f64, f64) {
     (span(Channel::X), span(Channel::Y))
 }
 
-/// A directory of this test's own for the `save-spec` case, which writes.
+/// A directory of this test's own for the `save-protocol` case, which writes.
 fn save_fixture_dir() -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -435,9 +435,10 @@ fn a_chart_start_greys_save_and_run_with_their_sentences() {
          is not the chart palette: {rows:?}"
     );
     for (verb, sentence) in [
+        ("save-protocol", "Nothing to save: every change is saved."),
         (
             "save-spec",
-            "Save the spec needs a Protocol to save. Open a data file or a folder, or open a chart from the Protocol gallery.",
+            "Nothing to save in the editor: its text matches the file.",
         ),
         (
             "run-protocol",
@@ -745,6 +746,26 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 );
             }
             "save-spec" => {
+                // The YAML editor's save: its buffer reaches its file.
+                let mut win = scenes::data_file();
+                assert!(scenes::arrange(
+                    &mut win,
+                    brightfield_keys::Need::Condition(brightfield_keys::Condition::EditorChanges)
+                ));
+                let (file, text) = win
+                    .app
+                    .chart_doc()
+                    .editor_buffer()
+                    .cloned()
+                    .expect("the editor holds changes");
+                assert_eq!(choose_on_chart_palette(&mut win, longname), None);
+                assert_eq!(
+                    std::fs::read_to_string(&file).expect("the file reads"),
+                    text,
+                    "save-spec did not write the editor's text"
+                );
+            }
+            "save-protocol" => {
                 // The window's Save. A chart window has no Protocol behind it,
                 // so the proof needs a window that does: a data file, opened
                 // into a directory this test owns. What is read back is the
@@ -768,7 +789,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 confirm_chart_verb(&mut win, longname);
                 assert!(
                     spec.is_file(),
-                    "save-spec did not write {} — the verb reached no handler",
+                    "save-protocol did not write {} — the verb reached no handler",
                     spec.display()
                 );
                 let _ = std::fs::remove_dir_all(&dir);
@@ -932,7 +953,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
                 );
                 win.settle();
-                confirm_chart_verb(&mut win, "save-spec");
+                confirm_chart_verb(&mut win, "save-protocol");
                 win.key(egui::Key::Space);
                 assert_eq!(win.app.open_overlay(), Some("palette"));
                 win.settle();

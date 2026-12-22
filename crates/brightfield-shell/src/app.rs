@@ -524,6 +524,11 @@ pub struct ChartDoc {
     /// step is in front is the window's to know and the editor holds no handle
     /// on the window ([`Self::step_sql`]).
     step_sql: Option<(String, String)>,
+    /// **Whether the window holds a Protocol to save, and whether Save can act
+    /// on it now**: `None` with no Protocol. The window sets it each frame, as
+    /// it does [`Self::step_sql`], for the editor to offer the Protocol's save
+    /// beside its own ([`Self::protocol_save`]).
+    protocol_save: Option<bool>,
     /// What the Editor drew on its last frame, left here by the pane for a
     /// reader that cannot reach pane state ([`Self::editor_drawn`]).
     editor_drawn: Option<EditorDrawn>,
@@ -961,6 +966,7 @@ impl ChartDoc {
             exploratory_moves: Vec::new(),
             editor_buffer: None,
             step_sql: None,
+            protocol_save: None,
             editor_drawn: None,
             editor_saved_notice: false,
             making: None,
@@ -1075,6 +1081,7 @@ impl ChartDoc {
             exploratory_moves: Vec::new(),
             editor_buffer: None,
             step_sql: None,
+            protocol_save: None,
             editor_drawn: None,
             editor_saved_notice: false,
             making: None,
