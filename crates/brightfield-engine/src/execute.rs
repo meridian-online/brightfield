@@ -142,7 +142,7 @@ impl Session {
         let mut passes = self.navigation_passes(index);
         let mut sample = self.sample;
         if self.sums_bar_rows(index, params) {
-            if let Some(pass) = self.bar_sum_pass(index) {
+            if let Some(pass) = self.bar_sum_pass(index, params) {
                 passes.push(Box::new(pass));
                 sample = None;
             }
@@ -160,8 +160,9 @@ impl Session {
 
     /// The pass that adds up the rows of the bar at `index`, or `None` when
     /// the mark is not a bar that stacks its rows.
-    fn bar_sum_pass(&self, index: usize) -> Option<BarSumPass> {
-        BarSumPass::for_mark(brightfield_sql::emit::collect_marks(&self.spec).get(index)?)
+    fn bar_sum_pass(&self, index: usize, params: Option<&ParamValues>) -> Option<BarSumPass> {
+        let marks = brightfield_sql::emit::collect_marks(&self.spec);
+        BarSumPass::for_mark(marks.get(index)?, params)
     }
 
     /// Whether the bar at `index` has its rows added up in SQL, rather than
@@ -191,7 +192,7 @@ impl Session {
     /// zoom, so a gesture asks nothing. Kept by mark, so that dragging a
     /// parameter the statement names replaces the answer.
     fn bar_sum_marks(&self, index: usize, params: Option<&ParamValues>) -> Option<BarSumCounts> {
-        let pass = self.bar_sum_pass(index)?;
+        let pass = self.bar_sum_pass(index, params)?;
         let emit = |passes: &[Box<dyn Pass>]| {
             emit_query_keyed(
                 &self.spec,
@@ -1492,6 +1493,20 @@ plot:
             bar_rows(&mut session),
             [("k0".to_string(), 512.0), ("k0".to_string(), 512.0)]
         );
+    }
+
+    /// A param that names the opacity column keeps that column in the sums, and
+    /// one that holds a number adds nothing to them.
+    #[test]
+    fn a_summed_bar_keeps_the_opacity_column_a_param_names() {
+        for (value, parts) in [("c", 8), ("0.5", 4)] {
+            let bars = BARS.replace("fill: c", "opacity: $p");
+            let mut session = bar_session(&format!("params:\n  p: {value}\n{bars}"));
+            session.set_sample(SampleRate::from_exponent(4));
+            assert_eq!(bar_rows(&mut session).len(), parts, "opacity {value}");
+            let batches = session.execute_mark(0).expect("the bar's rows");
+            assert_eq!(batches[0].column_by_name("c").is_some(), value == "c");
+        }
     }
 
     /// The highlighted part of a bar is summed apart from the rest of it.

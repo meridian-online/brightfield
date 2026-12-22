@@ -11,6 +11,7 @@ use brightfield_spec::analysis::{stacked_bar, StackedBar, SELECTED_COLUMN};
 use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
 use brightfield_spec::vocab::is_colour_literal;
 
+use crate::binding::ParamValues;
 use crate::ir::{AggregateExpr, QueryPlan, SortDir};
 use crate::lower::quoted_name;
 use crate::passes::Pass;
@@ -38,13 +39,20 @@ pub struct BarSumPass {
 impl BarSumPass {
     /// The pass for `mark`, or `None` when it is not a bar that stacks its
     /// rows, or when the column it stacks also gives its category or colour.
+    ///
+    /// `params` are the values the params hold now: an `opacity: $p` whose
+    /// param names a column keeps that column's values apart.
     #[must_use]
-    pub fn for_mark(mark: &Mark) -> Option<Self> {
+    pub fn for_mark(mark: &Mark, params: Option<&ParamValues>) -> Option<Self> {
         let StackedBar { band, value } = stacked_bar(mark)?;
         let mut keys = vec![band];
         for channel in ["fill", "stroke", "opacity"] {
-            let Some(ValueOrParamRef::Value(SpecValue::String(name))) = mark.options.get(channel)
-            else {
+            let written = match mark.options.get(channel) {
+                Some(ValueOrParamRef::Value(value)) => Some(value),
+                Some(ValueOrParamRef::Param(param)) => params.and_then(|p| p.get(&param.0)),
+                None => None,
+            };
+            let Some(SpecValue::String(name)) = written else {
                 continue;
             };
             let constant = match channel {
