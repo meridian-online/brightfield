@@ -274,15 +274,16 @@ fn node_rect(origin: egui::Pos2, r: &Rect) -> egui::Rect {
 /// What a click on the DAG canvas landed on.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CanvasHit {
-    /// A node's card — clicking a collapsed tile/family toggles its fold;
-    /// clicking a regular node selects it (double-clicking opens Grid/Report).
+    /// A node's card — clicking a collapsed tile/family expands its fold;
+    /// clicking a regular node selects it (clicking a Report node also opens
+    /// the Report, and double-clicking a tabular node opens its Grid).
     Node(AssetId),
     /// One of a node's **view chips**, which sits inside that node's card and
     /// is resolved before it. The click moves the canvas rather than the
     /// selection.
     Chip(AssetId, NodeView),
     /// An anchor node's collapsed plumbing drawer footer strip, checked before
-    /// node cards so clicking the footer toggles the drawer cleanly.
+    /// node cards so clicking the footer expands the drawer cleanly.
     Drawer(AssetId),
 }
 

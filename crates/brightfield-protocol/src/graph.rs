@@ -1104,6 +1104,12 @@ fn decode_step_from_reading(
                 .map(|d| d.to_lowercase())
                 .chain(step.with_str("input").map(str::to_lowercase))
                 .collect();
+            let is_publish_sidecar = step.op_parts().is_some_and(|(name, _)| {
+                matches!(
+                    name.as_str(),
+                    "finetype_validate" | "frictionless_validate" | "datapackage_describe"
+                )
+            });
             for read in &sr.reads {
                 let lower = read.to_lowercase();
                 if is_remote_asset(read, asset_kinds) {
@@ -1113,7 +1119,7 @@ fn decode_step_from_reading(
                         depends_files.push(read.clone());
                     }
                 } else if is_file_asset(read, asset_kinds) {
-                    if step.op.is_some() && !explicit_dep_files.contains(&lower) {
+                    if is_publish_sidecar && !explicit_dep_files.contains(&lower) {
                         op_read_files.push(lower);
                     } else {
                         depends_files.push(lower);
@@ -3950,6 +3956,62 @@ steps:
                 .any(|e| e.from == zip_id && e.to == dest_id && e.via.as_deref() == Some("unpack")),
             "edge from external zip to extracted dest via unpack must exist: {:?}",
             graph.edges
+        );
+    }
+
+    #[test]
+    fn reading_route_uv_reading_exported_parquet_keeps_export_in_shape() {
+        let dir =
+            std::env::temp_dir().join(format!("bf-graph-uv-mid-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sql")).expect("tempdir");
+        std::fs::write(
+            dir.join("sql/prep.sql"),
+            "CREATE TABLE prep AS SELECT 1 AS id;\n",
+        )
+        .expect("write sql");
+        let yaml = r"
+name: uv_mid_export
+steps:
+  - name: prep
+    sql: sql/prep.sql
+  - name: export_mid
+    op: parquet_export@1
+    with:
+      input: prep
+      dest: build/x.parquet
+  - name: score
+    op: uv@1
+    with:
+      script: score.py
+      sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+      reads: [build/x.parquet]
+      produces: [scores]
+";
+        std::fs::write(dir.join("arcform.yaml"), yaml).expect("write manifest");
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let reading = arc::spec::read_protocol(&dir, &arc::spec::ReadOptions::default())
+            .expect("read_protocol uv_mid_export");
+        let _ = std::fs::remove_dir_all(&dir);
+        let graph = build_graph_from_reading(&manifest, &reading);
+
+        let mid_id = "file.uv_mid_export.build/x.parquet".to_string();
+        assert_eq!(
+            graph.nodes.get(&mid_id).map(|n| n.kind),
+            Some(AssetKind::File),
+            "mid-pipeline parquet_export read by uv@1 must remain File, not terminal Dataset"
+        );
+        let sql_sources = BTreeMap::new();
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql_sources,
+            source_steps: &source_steps,
+        };
+        let classification = crate::stage::classify_graph(&graph, &input);
+        assert_eq!(
+            classification.step_stages.get("export_mid"),
+            Some(&crate::ResolvedStage::Shape),
+            "mid-pipeline parquet_export read by uv@1 must resolve to Shape, not Publish"
         );
     }
 }

@@ -888,6 +888,18 @@ fn find_upstream_dataset(
         {
             return Some(node_id);
         }
+        // Only walk upstream through outputs of another publish-gate step
+        // (such as `datapackage_describe` feeding `frictionless_validate`),
+        // never across visible analytical steps downstream of a Dataset
+        // (`publish_gate_after_intermediate_step_does_not_create_cycle`).
+        let via_publish_gate = graph
+            .earliest_producer(&node_id)
+            .and_then(|s| graph.seams.get(s))
+            .and_then(op_name_of)
+            .is_some_and(is_publish_gate_op);
+        if !via_publish_gate {
+            continue;
+        }
         let mut parents: Vec<&AssetId> = incoming_by_node
             .get(&node_id)
             .into_iter()
@@ -902,6 +914,32 @@ fn find_upstream_dataset(
         }
     }
     None
+}
+
+fn nodes_downstream_of(graph: &AssetGraph, start: &AssetId) -> BTreeSet<AssetId> {
+    let mut outgoing: BTreeMap<&AssetId, Vec<&AssetId>> = BTreeMap::new();
+    for edge in &graph.edges {
+        outgoing.entry(&edge.from).or_default().push(&edge.to);
+    }
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    if let Some(nexts) = outgoing.get(start) {
+        for next in nexts {
+            if *next != start && visited.insert((*next).clone()) {
+                queue.push_back((*next).clone());
+            }
+        }
+    }
+    while let Some(id) = queue.pop_front() {
+        if let Some(nexts) = outgoing.get(&id) {
+            for next in nexts {
+                if *next != start && visited.insert((*next).clone()) {
+                    queue.push_back((*next).clone());
+                }
+            }
+        }
+    }
+    visited
 }
 
 fn attach_publish_gate_drawers(
@@ -980,6 +1018,36 @@ fn attach_publish_gate_drawers(
         {
             continue;
         }
+        // Guard against folding a gate output whose incoming edge starts at a
+        // visible node strictly downstream of `anchor`, which would create a
+        // cycle when Layer 2 rewrites incoming edges onto `anchor`
+        // (`publish_gate_after_intermediate_step_does_not_create_cycle`).
+        let produced: BTreeSet<AssetId> = produced_by_step
+            .get(step_id)
+            .into_iter()
+            .flatten()
+            .filter(|id| *id != &anchor)
+            .cloned()
+            .collect();
+        if !produced.is_empty() {
+            let downstream = nodes_downstream_of(graph, &anchor);
+            let existing_hidden = drawers.get(&anchor).map(|d| &d.hidden_nodes);
+            let introduces_cycle = produced.iter().any(|out_id| {
+                incoming_by_node
+                    .get(out_id)
+                    .into_iter()
+                    .flatten()
+                    .any(|edge| {
+                        edge.from != anchor
+                            && !produced.contains(&edge.from)
+                            && !existing_hidden.is_some_and(|h| h.contains(&edge.from))
+                            && downstream.contains(&edge.from)
+                    })
+            });
+            if introduces_cycle {
+                continue;
+            }
+        }
         let drawer = drawers
             .entry(anchor.clone())
             .or_insert_with(|| DraftDrawer {
@@ -988,11 +1056,7 @@ fn attach_publish_gate_drawers(
                 hidden_nodes: BTreeSet::new(),
             });
         drawer.steps.insert(step_id.clone());
-        for node_id in produced_by_step.get(step_id).into_iter().flatten() {
-            if *node_id != anchor {
-                drawer.hidden_nodes.insert(node_id.clone());
-            }
-        }
+        drawer.hidden_nodes.extend(produced);
     }
 }
 

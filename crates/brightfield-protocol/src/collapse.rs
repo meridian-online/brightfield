@@ -3395,4 +3395,73 @@ steps:
             "CTE-expanded join with closed drawer must place joined strictly after orders: orders={orders_cte_pos:?}, joined={joined_cte_pos:?}"
         );
     }
+
+    #[test]
+    fn publish_gate_after_intermediate_step_does_not_create_cycle() {
+        let yaml = r"
+name: gate_after_mid
+steps:
+  - name: prep
+    sql: sql/prep.sql
+  - name: export_ds
+    op: parquet_export@1
+    with:
+      input: prep
+      dest: build/ds.parquet
+  - name: score
+    op: uv@1
+    with:
+      script: score.py
+      sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+      reads: [build/ds.parquet]
+      produces: [build/scores.parquet]
+  - name: describe
+    op: datapackage_describe@1
+    with:
+      parquet: build/scores.parquet
+      overrides: overrides.yaml
+      out: build/datapackage.json
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "prep".to_string(),
+            Ok("CREATE TABLE prep AS SELECT 1 AS id;".to_string()),
+        );
+        let mut full = build_graph(&manifest, &raw);
+        // Simulate a graph where the upstream export is marked AssetKind::Dataset
+        // while a visible intermediate (`build/scores.parquet`) sits between it
+        // and `datapackage_describe`.
+        let ds_id = "file.gate_after_mid.build/ds.parquet".to_string();
+        let scores_id = "file.gate_after_mid.build/scores.parquet".to_string();
+        let desc_id = "file.gate_after_mid.build/datapackage.json".to_string();
+        if let Some(n) = full.nodes.get_mut(&ds_id) {
+            n.kind = AssetKind::Dataset;
+        }
+        assert!(full.nodes.contains_key(&scores_id));
+        assert!(full.nodes.contains_key(&desc_id));
+
+        let sql = crate::cte::manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+        let state = FoldState::default_for(&full, &input);
+        let folded = fold_graph(&full, &input, &state);
+        assert_graph_is_strictly_acyclic(&folded.graph);
+        assert!(
+            folded.graph.nodes.contains_key(&desc_id),
+            "descriptor downstream of visible intermediate must not fold back into upstream Dataset"
+        );
+        let layout = crate::layout::layout(&folded.graph, &crate::layout::LayoutConfig::default());
+        assert!(
+            layout.positions[&ds_id].x < layout.positions[&scores_id].x
+                && layout.positions[&scores_id].x < layout.positions[&desc_id].x,
+            "layout must keep strict left-to-right order: ds={:?}, scores={:?}, desc={:?}",
+            layout.positions[&ds_id],
+            layout.positions[&scores_id],
+            layout.positions[&desc_id],
+        );
+    }
 }
