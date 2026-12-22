@@ -8,6 +8,11 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
+### Fixed
+
+- The USGS earthquakes example opens without a warning: its depth histogram counts on a linear axis, where the bars can be compared.
+- The chart shelf names the mark drawn over a map's or chart's grey background marks, so the earthquake map reads `hexbin` rather than `dot`, and the mark list switches it between hexagons and points.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added
