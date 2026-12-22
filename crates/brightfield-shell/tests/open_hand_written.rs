@@ -181,11 +181,23 @@ fn spine_step_names(win: &Window) -> Vec<String> {
         .protocol_model()
         .spine()
         .into_iter()
-        .filter(|row| row.role == SpineRole::Step)
-        .map(|row| row.label)
+        .filter_map(|row| row.step_id().map(str::to_string))
         .collect();
     steps.dedup();
     steps
+}
+
+fn spine_step_set(win: &Window) -> std::collections::BTreeSet<String> {
+    spine_step_names(win).into_iter().collect()
+}
+
+fn spine_step_states(win: &Window) -> BTreeMap<String, Option<SpineState>> {
+    win.app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .filter_map(|row| row.step_id().map(|s| (s.to_string(), row.state)))
+        .collect()
 }
 
 fn snapshot_folder(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -260,9 +272,9 @@ fn every_standard_shape_opens() {
             "shape '{shape}' did not open through arc's reading"
         );
         assert_eq!(
-            spine_step_names(&win),
-            expected_steps,
-            "spine for '{shape}' did not list the manifest's steps in order"
+            spine_step_set(&win),
+            expected_steps.into_iter().collect(),
+            "spine for '{shape}' did not list every manifest step"
         );
     }
 }
@@ -405,20 +417,13 @@ fn a_hand_written_protocol_that_has_run_shows_its_newest_run() {
         "unexpected error banners: {:?}",
         win.error_banners()
     );
-    let step_states: Vec<(String, Option<SpineState>)> = win
-        .app
-        .protocol_model()
-        .spine()
-        .into_iter()
-        .filter(|row| row.role == SpineRole::Step)
-        .map(|row| (row.label, row.state))
-        .collect();
+    let step_states = spine_step_states(&win);
     assert_eq!(
         step_states,
-        vec![
+        BTreeMap::from([
             ("create_orders".to_string(), Some(SpineState::Ok)),
             ("upsert_orders".to_string(), Some(SpineState::Ok)),
-        ],
+        ]),
         "expected both steps to carry their ran state on the spine"
     );
 }
@@ -492,9 +497,9 @@ fn agent_panels_steps_read_through_arc() {
         "agent panels steps must come from arc's reading"
     );
     assert_eq!(
-        spine_step_names(&win),
-        expected_steps,
-        "agent panels spine must list the manifest's steps in order"
+        spine_step_set(&win),
+        expected_steps.into_iter().collect(),
+        "agent panels spine must list every manifest step"
     );
 }
 
@@ -790,12 +795,12 @@ fn marks_show_in_the_row_and_on_the_node() {
                  have the others insert into it.";
     let model = win.app.protocol_model();
 
-    // The row: each creator's step row carries the words.
+    // The row: each creator's step row (standalone or merged) carries the words.
     for step in ["load_orders", "replace_orders"] {
         let row = model
             .spine()
             .into_iter()
-            .find(|row| row.role == SpineRole::Step && row.label == step)
+            .find(|row| row.step_id() == Some(step))
             .unwrap_or_else(|| panic!("no spine row for {step}"));
         assert_eq!(row.marks, vec![words.to_string()], "{step}");
     }
@@ -805,7 +810,7 @@ fn marks_show_in_the_row_and_on_the_node() {
         .spine_rows()
         .iter()
         .filter(|row| row.flag.is_some())
-        .map(|row| row.label.as_str())
+        .filter_map(|row| row.step.as_deref())
         .collect();
     assert_eq!(flagged, vec!["load_orders", "replace_orders"]);
 
@@ -956,8 +961,11 @@ fn a_trusted_hand_written_protocol_takes_a_new_step_through_arc() {
     // The window shows the Protocol the folder now holds, still through arc.
     assert!(win.app.protocol_model().reading().is_some());
     assert_eq!(
-        spine_step_names(&win),
-        vec!["create_orders", "upsert_orders", FILTER_STEP]
+        spine_step_set(&win),
+        ["create_orders", "upsert_orders", FILTER_STEP]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     );
     assert!(!win.app.chart_doc().grid_view_unrecorded());
 
@@ -971,8 +979,11 @@ fn a_trusted_hand_written_protocol_takes_a_new_step_through_arc() {
         again.error_banners()
     );
     assert_eq!(
-        spine_step_names(&again),
-        vec!["create_orders", "upsert_orders", FILTER_STEP]
+        spine_step_set(&again),
+        ["create_orders", "upsert_orders", FILTER_STEP]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     );
 }
 
@@ -996,7 +1007,7 @@ fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "create_orders")
+        .find(|r| r.matches_step("create_orders"))
         .cloned()
         .unwrap_or_else(|| {
             panic!(
@@ -1011,7 +1022,7 @@ fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "upsert_orders")
+        .find(|r| r.matches_step("upsert_orders"))
         .cloned()
         .unwrap_or_else(|| {
             panic!(
@@ -1023,7 +1034,10 @@ fn a_click_on_a_hand_written_sql_step_row_shows_its_sql_in_the_editor() {
         upsert.control,
         "every step row answers a click under Pick::Step"
     );
-    win.click(row.rect.center());
+    let create_target = row
+        .step_rect
+        .expect("create_orders row must expose a clickable step target");
+    win.click(create_target.center());
     win.settle();
     assert_eq!(
         win.app.protocol_model().picked_step().map(String::as_str),
@@ -1210,8 +1224,11 @@ fn a_kept_step_is_laid_out_after_the_authors_steps_and_saved_through_arc() {
         "keeping a step writes nothing"
     );
     assert_eq!(
-        spine_step_names(&win),
-        vec!["create_orders", "upsert_orders", name]
+        spine_step_set(&win),
+        ["create_orders", "upsert_orders", name]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     );
     assert!(
         win.app.protocol_model().is_typed(name),
@@ -1248,8 +1265,11 @@ fn a_kept_step_is_laid_out_after_the_authors_steps_and_saved_through_arc() {
         "the step is recorded now"
     );
     assert_eq!(
-        spine_step_names(&win),
-        vec!["create_orders", "upsert_orders", name]
+        spine_step_set(&win),
+        ["create_orders", "upsert_orders", name]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     );
 }
 
@@ -1364,8 +1384,11 @@ fn a_run_from_the_window_reads_the_held_table_again() {
     wait_for_the_run(&mut win);
     assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
     assert_eq!(
-        spine_step_names(&win),
-        vec!["create_orders", "upsert_orders", name]
+        spine_step_set(&win),
+        ["create_orders", "upsert_orders", name]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     );
     assert!(!win.app.protocol_model().is_typed(name));
 }
@@ -1389,20 +1412,13 @@ fn a_trusted_never_run_hand_written_protocol_runs_from_the_window() {
         Some(brightfield_keys::Availability::Available),
         "Run must be available on a trusted hand-written Protocol before a table is held"
     );
-    let before_states: Vec<(String, Option<SpineState>)> = win
-        .app
-        .protocol_model()
-        .spine()
-        .into_iter()
-        .filter(|row| row.role == SpineRole::Step)
-        .map(|row| (row.label, row.state))
-        .collect();
+    let before_states = spine_step_states(&win);
     assert_eq!(
         before_states,
-        vec![
+        BTreeMap::from([
             ("create_orders".to_string(), Some(SpineState::NotRun)),
             ("upsert_orders".to_string(), Some(SpineState::NotRun)),
-        ]
+        ])
     );
 
     let ctx = win.ctx.clone();
@@ -1415,20 +1431,13 @@ fn a_trusted_never_run_hand_written_protocol_runs_from_the_window() {
 
     assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
     assert!(win.app.protocol_model().reading().is_some());
-    let after_states: Vec<(String, Option<SpineState>)> = win
-        .app
-        .protocol_model()
-        .spine()
-        .into_iter()
-        .filter(|row| row.role == SpineRole::Step)
-        .map(|row| (row.label, row.state))
-        .collect();
+    let after_states = spine_step_states(&win);
     assert_eq!(
         after_states,
-        vec![
+        BTreeMap::from([
             ("create_orders".to_string(), Some(SpineState::Ok)),
             ("upsert_orders".to_string(), Some(SpineState::Ok)),
-        ],
+        ]),
         "the landed run must reload through arc's reading and show each step's state"
     );
 

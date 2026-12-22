@@ -635,13 +635,17 @@ impl OpWindow {
         let rows = self.rows();
         let at = rows
             .iter()
-            .position(|r| r.role == SpineRole::Step && r.label == step)
+            .position(|r| r.matches_step(step))
             .unwrap_or_else(|| panic!("no step row {step}: {:?}", self.spine_labels()));
-        let made = rows[at + 1..]
-            .iter()
-            .find(|r| r.role == SpineRole::Asset)
-            .unwrap_or_else(|| panic!("no asset row under {step}"))
-            .clone();
+        let made = if rows[at].role == SpineRole::Asset {
+            rows[at].clone()
+        } else {
+            rows[at + 1..]
+                .iter()
+                .find(|r| r.role == SpineRole::Asset)
+                .unwrap_or_else(|| panic!("no asset row under {step}"))
+                .clone()
+        };
         self.click(made.rect.center());
         self.graph_to_canvas();
         assert_eq!(

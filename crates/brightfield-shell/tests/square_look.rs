@@ -522,7 +522,7 @@ fn a_row_of_the_spine_is_flat_at_rest_and_fills_under_the_pointer() {
         // A step row is a control: a click on it selects what the step makes.
         let step = rows
             .iter()
-            .find(|r| r.role == SpineRole::Step)
+            .find(|r| r.step.is_some())
             .unwrap_or_else(|| panic!("{mode:?}: the spine drew no step row"));
         assert!(
             step.control,

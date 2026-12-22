@@ -128,7 +128,8 @@ check() {
   else bad "Contents/Helpers/duckdb --version prints '$got', not '$EXPECTED_VERSION'"; fi
   mkdir -p "$SCRATCH/version-home"
   got="$(HOME="$SCRATCH/version-home" DUCKDB_AGENT_MODE=0 "$probe/Helpers/duckdb" -no-init -batch -noheader -list -c "SELECT finetype_version();" 2>&1 || true)"
-  if [ "$got" = "$EXPECTED_FINETYPE" ]; then ok "Contents/Helpers/duckdb finetype_version() prints $got"
+  # The version is followed by the model's identity in brackets.
+  if [ "${got%% (*}" = "$EXPECTED_FINETYPE" ]; then ok "Contents/Helpers/duckdb finetype_version() prints $got"
   else bad "Contents/Helpers/duckdb finetype_version() prints '$got', not '$EXPECTED_FINETYPE'"; fi
   # dyld prints the library's resolved path, with no `..` and through /private.
   local frameworks loaded
@@ -270,7 +271,7 @@ check_sandboxed_typing() {
     echo "FAIL sandboxed --check-type-source exited $rc: $(printf '%s' "$out" | tr '\n' ' ')"
     return 1
   fi
-  if ! grep -qF "check-type-source: ${EXPECTED_FINETYPE} at " <<<"$out"; then
+  if ! grep -qF "check-type-source: ${EXPECTED_FINETYPE} (" <<<"$out"; then
     echo "FAIL sandboxed --check-type-source did not report '${EXPECTED_FINETYPE}': $(printf '%s' "$out" | tr '\n' ' ')"
     return 1
   fi

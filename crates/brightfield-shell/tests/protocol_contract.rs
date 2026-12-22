@@ -343,7 +343,7 @@ fn the_default_dock_is_outline_canvas_steps_inspector() {
 #[test]
 fn empty_inputs_describe_a_protocol_with_nothing_in_it() {
     let inputs = ProtocolInputs::empty();
-    assert!(inputs.graph_collapsed.nodes.is_empty());
     assert!(inputs.graph_full.nodes.is_empty());
+    assert!(inputs.resting_folded_graph().graph.nodes.is_empty());
     assert!(inputs.sheet_rows.is_empty());
 }

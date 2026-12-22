@@ -131,7 +131,9 @@ PROBE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/bf-store-probe.XXXXXX")
 GOT_FINETYPE=$(HOME="$PROBE_HOME" DUCKDB_AGENT_MODE=0 "$MANAGED/bin/duckdb" \
   -no-init -batch -noheader -list -c "SELECT finetype_version();" 2>&1 || true)
 rm -rf "$PROBE_HOME"
-[ "$GOT_FINETYPE" = "$EXPECTED_FINETYPE" ] \
+# From v0.6.70 the answer names the model too, after the version:
+# "finetype 0.6.71 (model rev 9ae2112f37e4, not loaded)".
+[ "${GOT_FINETYPE%% (*}" = "$EXPECTED_FINETYPE" ] \
   || fail "the managed DuckDB build in ${MANAGED} reports '${GOT_FINETYPE}' for finetype_version(), not '${EXPECTED_FINETYPE}' (${FINETYPE_TAG} in packaging/finetype-pin.env): rebuild it with cargo xtask ci --step duckdb-managed"
 
 OUT="dist/store"

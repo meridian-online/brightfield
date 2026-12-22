@@ -54,6 +54,7 @@ use std::path::Path;
 
 use crate::manifest::{Manifest, Step, StepExt};
 use crate::sql_assets::{extract_statement_assets, ScopedReads, StatementAssets};
+use crate::stage::{KindBadge, PlumbingDrawer, ResolvedStage};
 
 /// What a node IS — the visual class the renderer draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,6 +71,10 @@ pub enum AssetKind {
     Dataset,
     /// A collapsed parameterised step family (one tile for xN instances).
     Family,
+    /// A collapsed analytical stage band (one tile summarising a stage's steps and groups).
+    StageTile,
+    /// A collapsed authored group inside an open analytical stage band.
+    GroupTile,
     /// A degraded statement (or unreadable model) — an issue-badged chip.
     Opaque,
     /// A composed page drawn from a relation, carrying a mosaic spec of its
@@ -271,6 +276,18 @@ pub struct AssetNode {
     pub family_count: Option<usize>,
     /// `Some(error)` on an Opaque chip: the degrade reason (issue badge).
     pub issue: Option<String>,
+    /// Resolved analytical stage, populated by folding/classification.
+    pub stage: Option<ResolvedStage>,
+    /// Authored group name inside the stage, when applicable.
+    pub group: Option<String>,
+    /// Derived kind badges for this node or rolled up across a collapsed tile.
+    pub kinds: Vec<KindBadge>,
+    /// Attached collapsed plumbing drawer anchored on this outcome node.
+    pub plumbing_drawer: Option<PlumbingDrawer>,
+    /// Constituent step ids collapsed inside a `Family`, `StageTile`, or `GroupTile`.
+    pub tile_steps: Vec<StepId>,
+    /// Number of authored groups inside a collapsed `StageTile`, when non-zero.
+    pub tile_group_count: Option<usize>,
 }
 
 /// What a step's transform IS.
@@ -321,6 +338,19 @@ pub struct Seam {
     /// draws it when the step is picked. `None` for a step whose description
     /// is absent or blank, and for a family tile, which stands for several.
     pub description: Option<String>,
+    /// Analytical stage for the step (canonical stages lower-cased, custom names
+    /// kept as written), or the operator's default stage when unset.
+    pub stage: Option<String>,
+    /// `true` when `stage` was explicitly authored rather than defaulted from the operator.
+    pub stage_authored: bool,
+    /// Optional group name bundling related steps inside a stage.
+    pub group: Option<String>,
+    /// Deduplicated short tags attached to the step.
+    pub tags: Vec<String>,
+    /// Canonical id of the asset guarded by a `finetype_validate` gate (where
+    /// [`Self::gate`] is `true`), or the target table for `check:` and
+    /// `measure:` steps, resolved when building the graph or contract view.
+    pub gate_target: Option<AssetId>,
 }
 
 /// A lineage edge between two assets.
@@ -563,6 +593,10 @@ struct StepIr {
     declared_changes: Vec<String>,
     input_rels: Vec<String>,
     other_paths: Vec<String>,
+    /// Reading-route typed operator file inputs (not in `depends_on` / `with.input`):
+    /// create external File nodes when unproduced, without counting as strict
+    /// consumers against terminal `Dataset` re-kinding.
+    op_read_files: Vec<String>,
     /// Legacy manifest-route `depends_on` entries (classified syntactically).
     depends: Vec<String>,
     /// Reading-route file dependencies (classified directly by arc's asset kinds).
@@ -742,6 +776,27 @@ pub fn operator_step_assets(
     })
 }
 
+fn resolve_step_stage(step: &Step) -> (Option<String>, bool) {
+    if let Some(raw) = step.stage.as_deref() {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let canonical = ["acquire", "shape", "join", "model", "publish"]
+                .into_iter()
+                .find(|c| c.eq_ignore_ascii_case(trimmed));
+            return (
+                Some(canonical.map_or_else(|| trimmed.to_string(), str::to_string)),
+                true,
+            );
+        }
+    }
+    let default = step
+        .op
+        .as_deref()
+        .and_then(arc::spec::default_stage_for_operator)
+        .map(str::to_string);
+    (default, false)
+}
+
 fn decode_step(
     step: &Step,
     index: usize,
@@ -794,6 +849,7 @@ fn decode_step(
         }
     }
 
+    let (stage, stage_authored) = resolve_step_stage(step);
     StepIr {
         name: step.name.clone(),
         index,
@@ -807,6 +863,7 @@ fn decode_step(
         declared_changes: Vec::new(),
         input_rels,
         other_paths,
+        op_read_files: Vec::new(),
         depends: step.depends_on.clone(),
         depends_files,
         stmts,
@@ -824,6 +881,11 @@ fn decode_step(
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
                 .map(str::to_string),
+            stage,
+            stage_authored,
+            group: step.group.clone(),
+            tags: step.tags.clone(),
+            gate_target: None,
         },
     }
 }
@@ -881,6 +943,8 @@ fn decode_step_from_reading(
     let mut declared_out_tables = Vec::new();
     let mut declared_changes = Vec::new();
     let mut input_rels = Vec::new();
+    let other_paths = Vec::new();
+    let mut op_read_files = Vec::new();
     let mut depends = Vec::new();
     let mut depends_files = Vec::new();
     let mut stmts = Vec::new();
@@ -1034,6 +1098,18 @@ fn decode_step_from_reading(
                     out_tables.push(lower);
                 }
             }
+            let explicit_dep_files: BTreeSet<String> = step
+                .depends_on
+                .iter()
+                .map(|d| d.to_lowercase())
+                .chain(step.with_str("input").map(str::to_lowercase))
+                .collect();
+            let is_publish_sidecar = step.op_parts().is_some_and(|(name, _)| {
+                matches!(
+                    name.as_str(),
+                    "finetype_validate" | "frictionless_validate" | "datapackage_describe"
+                )
+            });
             for read in &sr.reads {
                 let lower = read.to_lowercase();
                 if is_remote_asset(read, asset_kinds) {
@@ -1043,7 +1119,11 @@ fn decode_step_from_reading(
                         depends_files.push(read.clone());
                     }
                 } else if is_file_asset(read, asset_kinds) {
-                    depends_files.push(lower);
+                    if is_publish_sidecar && !explicit_dep_files.contains(&lower) {
+                        op_read_files.push(lower);
+                    } else {
+                        depends_files.push(lower);
+                    }
                 } else {
                     input_rels.push(lower);
                 }
@@ -1058,6 +1138,17 @@ fn decode_step_from_reading(
         depends.clone_from(&step.depends_on);
     }
 
+    let (stage, stage_authored, group, tags) = if let Some(sr) = step_reading {
+        (
+            sr.stage.clone(),
+            sr.stage_authored,
+            sr.group.clone(),
+            sr.tags.clone(),
+        )
+    } else {
+        let (stage, stage_authored) = resolve_step_stage(step);
+        (stage, stage_authored, step.group.clone(), step.tags.clone())
+    };
     StepIr {
         name: step.name.clone(),
         index,
@@ -1070,7 +1161,8 @@ fn decode_step_from_reading(
         declared_out_tables,
         declared_changes,
         input_rels,
-        other_paths: Vec::new(),
+        other_paths,
+        op_read_files,
         depends,
         depends_files,
         stmts,
@@ -1088,6 +1180,11 @@ fn decode_step_from_reading(
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
                 .map(str::to_string),
+            stage,
+            stage_authored,
+            group,
+            tags,
+            gate_target: None,
         },
     }
 }
@@ -1280,6 +1377,12 @@ impl Builder {
                 step: None,
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             });
             return vec![id];
         }
@@ -1294,6 +1397,12 @@ impl Builder {
             step: None,
             family_count: None,
             issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
         });
         vec![id]
     }
@@ -1355,6 +1464,12 @@ pub fn add_generated_dashboard(graph: &mut AssetGraph, table: &AssetId) -> Optio
             step: None,
             family_count: None,
             issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
         },
     );
     graph.edges.push(Edge {
@@ -1474,7 +1589,7 @@ fn badge_marks(graph: &mut AssetGraph, marks: &BTreeMap<String, Vec<crate::marks
     }
 }
 
-fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
+fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
     let rels = classify_relations(&proto, &irs);
 
     let mut b = Builder {
@@ -1501,6 +1616,12 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                 step: Some(ir.name.clone()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             });
             b.produced_file.insert(path.clone(), id);
         }
@@ -1512,6 +1633,12 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                 step: Some(ir.name.clone()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             });
         }
     }
@@ -1527,6 +1654,12 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                 step: Some(info.producer.clone()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             }),
             None => b.ensure_node(AssetNode {
                 id: format!("asset.{proto}.{rel}"),
@@ -1535,6 +1668,12 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                 step: None,
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             }),
         }
     };
@@ -1569,6 +1708,16 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                 };
                 for id in ids {
                     b.record_strict(&id, &ir.name);
+                    consumed.insert(id);
+                }
+            }
+            for path in &ir.op_read_files {
+                // Typed operator file inputs reported by arc's reading: draw an
+                // external File node when no step produced it, while not
+                // counting as a strict consumer so publish sidecars never strip
+                // Dataset re-kinding
+                // (`reading_route_op_step_draws_external_unproduced_file_input`).
+                for id in b.resolve_file_or_create(path) {
                     consumed.insert(id);
                 }
             }
@@ -1608,6 +1757,12 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                     issue: ir
                         .legacy_no_output_issue
                         .then(|| "step declares no output asset".to_string()),
+                    stage: None,
+                    group: None,
+                    kinds: Vec::new(),
+                    plumbing_drawer: None,
+                    tile_steps: Vec::new(),
+                    tile_group_count: None,
                 });
                 for from in &consumed {
                     b.push_edge(from, &chip, &ir.name);
@@ -1637,6 +1792,12 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                 step: Some(ir.name.clone()),
                 family_count: None,
                 issue: Some(format!("{}: {detail}{}", class.tag(), class.guidance())),
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             });
             for path in &ir.depends_files {
                 for id in b.resolve_file_or_create(path) {
@@ -1676,6 +1837,12 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                             step: Some(ir.name.clone()),
                             family_count: None,
                             issue: Some(error.clone()),
+                            stage: None,
+                            group: None,
+                            kinds: Vec::new(),
+                            plumbing_drawer: None,
+                            tile_steps: Vec::new(),
+                            tile_group_count: None,
                         });
                         // Wire the chip from the step's depends_on (like the
                         // step-level degrade) so a failed MIDDLE statement sits
@@ -1750,6 +1917,12 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                                 step: Some(ir.name.clone()),
                                 family_count: None,
                                 issue: Some(detail),
+                                stage: None,
+                                group: None,
+                                kinds: Vec::new(),
+                                plumbing_drawer: None,
+                                tile_steps: Vec::new(),
+                                tile_group_count: None,
                             });
                             b.push_edge(&chip, target, &ir.name);
                         }
@@ -1873,24 +2046,47 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
         }
     }
 
-    // Gates: shield the edge into the guarded asset.
-    for ir in &irs {
-        if !ir.seam.gate {
-            continue;
-        }
-        let target = ir
-            .gate_target
-            .as_deref()
-            .map(|p| b.resolve_file_existing(p))
-            .into_iter()
-            .flatten()
-            .next();
-        if let Some(target) = target {
-            for edge in &mut b.edges {
-                if edge.to == target {
-                    edge.shield = true;
+    // Gates: shield the edge into the guarded asset and record its resolved id.
+    for ir in &mut irs {
+        if ir.seam.gate {
+            let target = ir
+                .gate_target
+                .as_deref()
+                .map(|p| b.resolve_file_existing(p))
+                .into_iter()
+                .flatten()
+                .next();
+            if let Some(target) = target {
+                for edge in &mut b.edges {
+                    if edge.to == target {
+                        edge.shield = true;
+                    }
                 }
+                ir.seam.gate_target = Some(target);
             }
+        } else if matches!(
+            ir.seam.kind,
+            SeamKind::Check { .. } | SeamKind::Measure { .. }
+        ) && ir.seam.gate_target.is_none()
+        {
+            let target = ir
+                .stmts
+                .iter()
+                .flat_map(|stmt| match stmt {
+                    StatementAssets::Parsed {
+                        consumed_relations, ..
+                    } => consumed_relations.iter().collect::<Vec<_>>(),
+                    StatementAssets::Opaque { .. } => Vec::new(),
+                })
+                .find_map(|rel| {
+                    b.nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.kind.is_tabular() && node.label.eq_ignore_ascii_case(rel)
+                        })
+                        .map(|(id, _)| id.clone())
+                });
+            ir.seam.gate_target = target;
         }
     }
 
@@ -1955,109 +2151,6 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
             .collect(),
         edges: b.edges,
         first_producers: b.first_producers,
-    }
-}
-
-/// The **local neighbourhood** of `focus` in `graph`: the focused node plus its
-/// direct producers and consumers (one hop each way). The drill scope — `Enter`
-/// focuses the canvas on this induced slice, `Esc` pops back out. An id not in
-/// the graph yields an empty set.
-#[must_use]
-pub fn neighbourhood(graph: &AssetGraph, focus: &AssetId) -> BTreeSet<AssetId> {
-    let mut ids = BTreeSet::new();
-    if !graph.nodes.contains_key(focus) {
-        return ids;
-    }
-    ids.insert(focus.clone());
-    for edge in &graph.edges {
-        if &edge.to == focus {
-            ids.insert(edge.from.clone());
-        }
-        if &edge.from == focus {
-            ids.insert(edge.to.clone());
-        }
-    }
-    ids
-}
-
-/// The **full transitive lineage** of `focus` in `graph`: the focused node,
-/// every ancestor that feeds it (all upstream, transitively) and every
-/// descendant it feeds (all downstream, transitively). Where [`neighbourhood`]
-/// stops one hop each way, this walks the whole chain — the drill scope shows
-/// the entire family tree that touches the selection. An id not in the graph
-/// yields an empty set.
-#[must_use]
-pub fn lineage(graph: &AssetGraph, focus: &AssetId) -> BTreeSet<AssetId> {
-    let mut ids = BTreeSet::new();
-    if !graph.nodes.contains_key(focus) {
-        return ids;
-    }
-    ids.insert(focus.clone());
-    // Upstream: everything that (transitively) produces the focus.
-    let mut frontier = vec![focus.clone()];
-    while let Some(node) = frontier.pop() {
-        for edge in &graph.edges {
-            if edge.to == node && ids.insert(edge.from.clone()) {
-                frontier.push(edge.from.clone());
-            }
-        }
-    }
-    // Downstream: everything the focus (transitively) feeds — seeded from the
-    // focus alone, so an ancestor's *other* branches are not pulled in. This
-    // walk keeps its OWN visited set: a node that is both an ancestor and a
-    // descendant of the focus (a cycle through the focus) is already in `ids`
-    // from the upstream pass, so sharing that set would stop the downstream
-    // walk from expanding it and silently drop its exclusive descendants.
-    let mut seen_down = BTreeSet::new();
-    let mut frontier = vec![focus.clone()];
-    while let Some(node) = frontier.pop() {
-        for edge in &graph.edges {
-            if edge.from == node && seen_down.insert(edge.to.clone()) {
-                ids.insert(edge.to.clone());
-                frontier.push(edge.to.clone());
-            }
-        }
-    }
-    ids
-}
-
-/// The subgraph of `graph` induced on `keep`: the kept nodes plus every edge
-/// (and the seam it flows through) with both endpoints kept. A pure,
-/// deterministic `AssetGraph -> AssetGraph` slice — the drill scope's displayed
-/// graph, laid out and rastered like any other.
-#[must_use]
-pub fn induced_subgraph(graph: &AssetGraph, keep: &BTreeSet<AssetId>) -> AssetGraph {
-    let nodes: BTreeMap<AssetId, AssetNode> = graph
-        .nodes
-        .iter()
-        .filter(|(id, _)| keep.contains(*id))
-        .map(|(id, n)| (id.clone(), n.clone()))
-        .collect();
-    let edges: Vec<Edge> = graph
-        .edges
-        .iter()
-        .filter(|e| keep.contains(&e.from) && keep.contains(&e.to))
-        .cloned()
-        .collect();
-    let kept_steps: BTreeSet<&StepId> = edges.iter().filter_map(|e| e.via.as_ref()).collect();
-    let seams: BTreeMap<StepId, Seam> = graph
-        .seams
-        .iter()
-        .filter(|(step, _)| kept_steps.contains(step))
-        .map(|(s, seam)| (s.clone(), seam.clone()))
-        .collect();
-    let first_producers: BTreeMap<AssetId, StepId> = graph
-        .first_producers
-        .iter()
-        .filter(|(id, step)| keep.contains(*id) && kept_steps.contains(step))
-        .map(|(id, step)| (id.clone(), step.clone()))
-        .collect();
-    AssetGraph {
-        protocol: graph.protocol.clone(),
-        nodes,
-        seams,
-        edges,
-        first_producers,
     }
 }
 
@@ -2615,136 +2708,6 @@ steps:
         );
     }
 
-    /// A drill scope is the focused node plus its one-hop producers/consumers,
-    /// and the induced slice keeps only edges internal to that set.
-    #[test]
-    fn neighbourhood_and_induced_subgraph_slice_the_local_scope() {
-        let yaml = "name: d\nsteps:\n  - name: fetch\n    op: http_fetch@1\n    with: { url: 'https://h/a', out: build/a.csv }\n  - name: transform\n    sql: models/t.sql\n    depends_on: [build/a.csv]\n  - name: export\n    op: parquet_export@1\n    with: { input: t_out, dest: build/t.parquet }\n";
-        let manifest = parse_manifest_str(yaml).unwrap();
-        let mut sources = BTreeMap::new();
-        sources.insert(
-            "transform".to_string(),
-            Ok("CREATE TABLE t_out AS SELECT * FROM read_csv('build/a.csv');".to_string()),
-        );
-        let g = build_graph(&manifest, &sources);
-        let focus = "file.d.build/a.csv".to_string();
-        let hood = neighbourhood(&g, &focus);
-        assert!(
-            hood.contains(&focus),
-            "the focus is in its own neighbourhood"
-        );
-        // Every node adjacent to the focus is included; nothing two hops out.
-        for edge in &g.edges {
-            if edge.from == focus {
-                assert!(hood.contains(&edge.to), "a direct consumer is kept");
-            }
-            if edge.to == focus {
-                assert!(hood.contains(&edge.from), "a direct producer is kept");
-            }
-        }
-        let sub = induced_subgraph(&g, &hood);
-        assert_eq!(
-            sub.nodes.len(),
-            hood.len(),
-            "the slice has exactly the kept nodes"
-        );
-        assert!(
-            sub.edges
-                .iter()
-                .all(|e| hood.contains(&e.from) && hood.contains(&e.to)),
-            "only internal edges survive the slice"
-        );
-        // Unknown focus yields an empty scope.
-        assert!(neighbourhood(&g, &"file.d.nope".to_string()).is_empty());
-    }
-
-    /// `lineage` is the full transitive closure — every upstream ancestor and
-    /// downstream descendant of the focus — strictly wider than the one-hop
-    /// neighbourhood on a chain longer than two.
-    #[test]
-    fn lineage_is_the_full_transitive_closure_not_one_hop() {
-        // A linear chain: source -> file -> stmt -> table -> dataset. Focusing
-        // the middle statement, its lineage is the whole chain (two hops each
-        // way), where the neighbourhood is only the three adjacent nodes.
-        let g = mini_graph();
-        let focus = "stmt.mini.transform#0".to_string();
-        let full = lineage(&g, &focus);
-        for id in [
-            "source.mini.https://example.com/data/a.csv",
-            "file.mini.build/a.csv",
-            "stmt.mini.transform#0",
-            "asset.mini.t_out",
-            "file.mini.build/t.parquet",
-        ] {
-            assert!(full.contains(id), "the transitive lineage keeps {id}");
-        }
-        let hood = neighbourhood(&g, &focus);
-        assert!(
-            full.len() > hood.len(),
-            "lineage ({}) is wider than the one-hop neighbourhood ({})",
-            full.len(),
-            hood.len()
-        );
-        // Focusing the sink pulls in every ancestor but adds no descendant.
-        let sink = lineage(&g, &"file.mini.build/t.parquet".to_string());
-        assert_eq!(
-            sink.len(),
-            g.nodes.len(),
-            "the sink's lineage is the whole chain"
-        );
-        // An unknown focus yields an empty lineage.
-        assert!(lineage(&g, &"file.mini.nope".to_string()).is_empty());
-    }
-
-    /// A cycle through the focus must not swallow descendants. `x` is BOTH an
-    /// ancestor (`x -> focus`) and a descendant (`focus -> x`) of the focus.
-    /// Sharing one visited set between the upstream and downstream walks marks
-    /// `x` seen upstream, so the downstream walk never expands it and silently
-    /// drops `y` — a descendant reachable only through the cycle node. Separate
-    /// visited sets keep every descendant.
-    #[test]
-    fn lineage_keeps_descendants_reachable_only_through_a_cycle_node() {
-        let node = |id: &str| AssetNode {
-            id: id.to_string(),
-            kind: AssetKind::Table,
-            label: id.to_string(),
-            step: None,
-            family_count: None,
-            issue: None,
-        };
-        let edge = |from: &str, to: &str| Edge {
-            from: from.to_string(),
-            to: to.to_string(),
-            via: None,
-            shield: false,
-        };
-        let mut nodes = BTreeMap::new();
-        for id in ["a", "focus", "x", "y"] {
-            nodes.insert(id.to_string(), node(id));
-        }
-        let g = AssetGraph {
-            protocol: "cyc".to_string(),
-            nodes,
-            seams: BTreeMap::new(),
-            edges: vec![
-                edge("a", "focus"),
-                edge("focus", "x"),
-                edge("x", "focus"),
-                edge("x", "y"),
-            ],
-            first_producers: BTreeMap::new(),
-        };
-        let full = lineage(&g, &"focus".to_string());
-        // `a` upstream, `x` on the cycle, and `y` — the descendant reachable
-        // only through the cycle node — are all in the focus's lineage.
-        for id in ["a", "focus", "x", "y"] {
-            assert!(
-                full.contains(id),
-                "lineage keeps {id} across the focus cycle"
-            );
-        }
-    }
-
     /// arc's reading of one of the hand-written test Protocols, with its
     /// manifest.
     fn read_fixture(shape: &str) -> (Manifest, arc::spec::ProtocolReading) {
@@ -2801,6 +2764,12 @@ steps:
             step: Some("fetch".to_string()),
             family_count: None,
             issue: None,
+            stage: None,
+            group: None,
+            kinds: Vec::new(),
+            plumbing_drawer: None,
+            tile_steps: Vec::new(),
+            tile_group_count: None,
         };
         let mut g = AssetGraph {
             protocol: "p".to_string(),
@@ -3810,5 +3779,239 @@ steps:
                 && e.to == "file.fetched.build/items.jsonl"
                 && e.via.as_deref() == Some("fetch_api")
         }));
+    }
+
+    #[test]
+    fn seam_carries_authored_stage_group_and_tags_from_reading() {
+        let yaml = r#"
+name: staged
+steps:
+  - name: fetch_raw
+    op: http_fetch@1
+    with:
+      url: https://example.org/raw.csv
+      out: build/raw.csv
+  - name: prep_join
+    sql: models/prep_join.sql
+    stage: join
+    group: sec_entities
+    tags: [plumbing, pre-join]
+  - name: audit_step
+    sql: models/audit.sql
+    stage: Audit
+"#;
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut fetch_reading = reading_step(
+            "fetch_raw",
+            arc::spec::StepKind::Op,
+            Vec::new(),
+            &[],
+            &["build/raw.csv"],
+            &[],
+        );
+        fetch_reading.stage = Some("acquire".to_string());
+        let mut prep_reading = reading_step(
+            "prep_join",
+            arc::spec::StepKind::Sql,
+            Vec::new(),
+            &[],
+            &["prep_join"],
+            &[],
+        );
+        prep_reading.stage = Some("join".to_string());
+        prep_reading.stage_authored = true;
+        prep_reading.group = Some("sec_entities".to_string());
+        prep_reading.tags = vec!["plumbing".to_string(), "pre-join".to_string()];
+        let mut audit_reading = reading_step(
+            "audit_step",
+            arc::spec::StepKind::Sql,
+            Vec::new(),
+            &[],
+            &["audit_step"],
+            &[],
+        );
+        audit_reading.stage = Some("Audit".to_string());
+        audit_reading.stage_authored = true;
+        let reading = arc::spec::ProtocolReading {
+            name: "staged".to_string(),
+            steps: vec![fetch_reading, prep_reading, audit_reading],
+            assets: vec![
+                reading_asset("build/raw.csv", "file", &["fetch_raw"], &[]),
+                reading_asset("prep_join", "table", &["prep_join"], &[]),
+                reading_asset("audit_step", "table", &["audit_step"], &[]),
+            ],
+            warnings: Vec::new(),
+            connections: Vec::new(),
+        };
+
+        for (label, g) in [
+            ("build_graph", build_graph(&manifest, &BTreeMap::new())),
+            (
+                "build_graph_from_reading",
+                build_graph_from_reading(&manifest, &reading),
+            ),
+        ] {
+            let fetch = &g.seams["fetch_raw"];
+            assert_eq!(fetch.stage.as_deref(), Some("acquire"), "{label}");
+            assert!(!fetch.stage_authored, "{label}");
+            assert_eq!(fetch.group, None, "{label}");
+            assert!(fetch.tags.is_empty(), "{label}");
+
+            let prep = &g.seams["prep_join"];
+            assert_eq!(prep.stage.as_deref(), Some("join"), "{label}");
+            assert!(prep.stage_authored, "{label}");
+            assert_eq!(prep.group.as_deref(), Some("sec_entities"), "{label}");
+            assert_eq!(
+                prep.tags,
+                vec!["plumbing".to_string(), "pre-join".to_string()],
+                "{label}"
+            );
+
+            let audit = &g.seams["audit_step"];
+            assert_eq!(audit.stage.as_deref(), Some("Audit"), "{label}");
+            assert!(audit.stage_authored, "{label}");
+        }
+    }
+
+    #[test]
+    fn reading_path_preserves_terminal_dataset_and_publish_drawer_on_edgar_gleif() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/protocol/edgar_gleif");
+        let yaml = std::fs::read_to_string(dir.join("arcform.yaml")).expect("edgar_gleif yaml");
+        let manifest = parse_manifest_str(&yaml).expect("parse edgar_gleif");
+        let reading = arc::spec::read_protocol(&dir, &arc::spec::ReadOptions::default())
+            .expect("read_protocol edgar_gleif");
+        let graph = build_graph_from_reading(&manifest, &reading);
+
+        let sink_id = "file.edgar_gleif.build/edgar_gleif.parquet".to_string();
+        let mid_id = "file.edgar_gleif.build/sec_entities.parquet".to_string();
+        assert_eq!(
+            graph.nodes.get(&sink_id).map(|n| n.kind),
+            Some(AssetKind::Dataset),
+            "terminal parquet_export read only by publish sidecars must re-kind to Dataset"
+        );
+        assert_eq!(
+            graph.nodes.get(&mid_id).map(|n| n.kind),
+            Some(AssetKind::File),
+            "mid-pipeline parquet_export feeding downstream splink must stay File"
+        );
+
+        let sources = load_model_sources(&manifest, &dir);
+        let sql_sources = crate::cte::manifest_sql(&sources);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql_sources,
+            source_steps: &source_steps,
+        };
+        let classification = crate::stage::classify_graph(&graph, &input);
+        let drawer = classification
+            .drawers
+            .get(&sink_id)
+            .expect("terminal Dataset must carry publish-gate drawer on reading path");
+        assert_eq!(drawer.label, "2 publish gates");
+        assert!(drawer.steps.contains(&"validate".to_string()));
+        assert!(drawer.steps.contains(&"describe".to_string()));
+        assert!(
+            drawer
+                .hidden_nodes
+                .contains(&"file.edgar_gleif.datapackage.json".to_string()),
+            "publish drawer hides datapackage.json sidecar"
+        );
+    }
+
+    #[test]
+    fn reading_route_op_step_draws_external_unproduced_file_input() {
+        let dir = std::env::temp_dir().join(format!("bf-graph-ext-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tempdir");
+        let yaml = r"
+name: ext_zip
+steps:
+  - name: unpack
+    op: archive_extract@1
+    with:
+      archive: raw/breweries.zip
+      members: [breweries.csv]
+      dest: build/breweries
+";
+        std::fs::write(dir.join("arcform.yaml"), yaml).expect("write manifest");
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let reading = arc::spec::read_protocol(&dir, &arc::spec::ReadOptions::default())
+            .expect("read_protocol ext_zip");
+        let _ = std::fs::remove_dir_all(&dir);
+        let graph = build_graph_from_reading(&manifest, &reading);
+
+        let zip_id = "file.ext_zip.raw/breweries.zip".to_string();
+        let dest_id = "file.ext_zip.build/breweries/breweries.csv".to_string();
+        assert_eq!(
+            graph.nodes.get(&zip_id).map(|n| n.kind),
+            Some(AssetKind::File),
+            "unproduced external file input read by archive_extract must be drawn as a File node: {:?}",
+            graph.nodes.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|e| e.from == zip_id && e.to == dest_id && e.via.as_deref() == Some("unpack")),
+            "edge from external zip to extracted dest via unpack must exist: {:?}",
+            graph.edges
+        );
+    }
+
+    #[test]
+    fn reading_route_uv_reading_exported_parquet_keeps_export_in_shape() {
+        let dir =
+            std::env::temp_dir().join(format!("bf-graph-uv-mid-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sql")).expect("tempdir");
+        std::fs::write(
+            dir.join("sql/prep.sql"),
+            "CREATE TABLE prep AS SELECT 1 AS id;\n",
+        )
+        .expect("write sql");
+        let yaml = r"
+name: uv_mid_export
+steps:
+  - name: prep
+    sql: sql/prep.sql
+  - name: export_mid
+    op: parquet_export@1
+    with:
+      input: prep
+      dest: build/x.parquet
+  - name: score
+    op: uv@1
+    with:
+      script: score.py
+      sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+      reads: [build/x.parquet]
+      produces: [scores]
+";
+        std::fs::write(dir.join("arcform.yaml"), yaml).expect("write manifest");
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let reading = arc::spec::read_protocol(&dir, &arc::spec::ReadOptions::default())
+            .expect("read_protocol uv_mid_export");
+        let _ = std::fs::remove_dir_all(&dir);
+        let graph = build_graph_from_reading(&manifest, &reading);
+
+        let mid_id = "file.uv_mid_export.build/x.parquet".to_string();
+        assert_eq!(
+            graph.nodes.get(&mid_id).map(|n| n.kind),
+            Some(AssetKind::File),
+            "mid-pipeline parquet_export read by uv@1 must remain File, not terminal Dataset"
+        );
+        let sql_sources = BTreeMap::new();
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql_sources,
+            source_steps: &source_steps,
+        };
+        let classification = crate::stage::classify_graph(&graph, &input);
+        assert_eq!(
+            classification.step_stages.get("export_mid"),
+            Some(&crate::ResolvedStage::Shape),
+            "mid-pipeline parquet_export read by uv@1 must resolve to Shape, not Publish"
+        );
     }
 }

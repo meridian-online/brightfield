@@ -561,7 +561,7 @@ fn every_shipped_start_loads_into_a_document_with_something_in_it() {
             }
             Opened::Protocol(inputs) => {
                 assert!(
-                    !inputs.graph_collapsed.nodes.is_empty(),
+                    !inputs.graph_full.nodes.is_empty(),
                     "{} built no assets",
                     start.id
                 );

@@ -122,6 +122,9 @@ impl Item<ProtocolDoc> for LogPane {
             && doc.model.run_log().is_none()
             && doc.model.step_lines().is_empty())
         .then(|| {
+            if let Some(chart) = &doc.bare_chart {
+                return chart.console(ICON_LOG, "the log of its last run appears here");
+            }
             EmptyState::new(
                 ICON_LOG,
                 not_run_headline(),
@@ -194,6 +197,12 @@ impl Item<ProtocolDoc> for QualityPane {
     /// no record is one the body says so of.
     fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
         (doc.model.run().is_none() && doc.model.run_log().is_none()).then(|| {
+            if let Some(chart) = &doc.bare_chart {
+                return chart.console(
+                    ICON_QUALITY,
+                    "each step its last run failed appears here, with why",
+                );
+            }
             EmptyState::new(
                 ICON_QUALITY,
                 not_run_headline(),
