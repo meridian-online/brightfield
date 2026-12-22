@@ -36,6 +36,20 @@ A refusal of anything else, such as a source file, still fails the open, under t
 
 Why: the folder was readable, since its manifest was, so a refused file in it is a permissions change on that one file. Keeping the explorer out of the whole Protocol for it, under a heading that named a data file and a body of engine output, said less than the window already knew.
 
+## A step that writes a file
+
+Opening a Protocol of the analyst's own files runs it as a preview, and so does adding a file or a join to it, and moving the canvas to a table no run has made. None of those writes a file for the analyst: a step whose SQL is `COPY ... TO` or `EXPORT DATABASE` is left to their own Run (`crates/brightfield-shell/src/preview_writes.rs`).
+
+- **A step that only writes a file is left out**, and shows as not run. A step that also makes a table runs without its writing statements, so the table is there to look at. A hook is treated as a step is.
+- **A step that reads a file not yet written is left out too**, with each step that reads what it makes, since the run would stop at it. Once the analyst's Run has written the file, a preview runs those steps over it as it stands.
+- **The preview runs in a stand-in folder.** arc runs the whole manifest of the folder it works in, so Brightfield makes a temporary folder of links to everything in the Protocol's, with a manifest less the writing that names the Protocol's database by its path. The tables land in the Protocol's database and the run's record under its `build/`; `arcform.yaml` is not touched. What the run makes at the top of the stand-in is copied into the Protocol's folder. A Protocol that writes no file is previewed in its own folder.
+- **The record is still the Protocol's.** The window takes on a record of the same steps only, so the names of the steps left out are kept in `.previews` beside the run's id (`run::records_these_steps`).
+- **When the writing cannot be left out, the preview does not run**: a remaining step reads a path with `../` in it, which would lead out of the stand-in to another place, a SQL file that may write does not read as SQL, or the links cannot be made. An open goes on over the tables the last run made; a load or a join says to click Run.
+
+Why not leave the statement in and undo it: arc would record the step as done, and the analyst's Run would then skip it as current and write nothing. Why not hold back the whole preview, as for a step that reads a secret: every Protocol with an export would open over old tables and refuse a new file or join.
+
+An `op:` step that writes a file, such as `parquet_export`, still runs in a preview. Its file is often what a later step reads.
+
 ## The read runs on a worker
 
 An open asked for in a frame, from a door row, the open queue (the picker, a drop, a file the system hands over) or the launch's restore, does its DuckDB work on a worker thread (`MeridianApp::begin_opening`). macOS shows the wait cursor over a window that has not drawn for about two seconds, and an open's length grows with the table and the chart's mark count, so no fixed amount of tuning keeps it under that on every file.

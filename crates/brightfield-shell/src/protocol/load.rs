@@ -16,7 +16,7 @@ use brightfield_protocol::{
 use crate::one_step::{ColumnFacts, OneStepProtocol};
 
 use super::run_state::EditOverlay;
-use super::spine::{synth_sheet_rows, ModelJoins};
+use super::spine::{sheet_rows_of_run, synth_sheet_rows, ModelJoins};
 
 // ---------------------------------------------------------------------------
 // Offline pipeline: arcform manifest -> asset graph + steps.
@@ -305,7 +305,7 @@ impl ProtocolInputs {
     pub fn adopt_newest_run(&mut self, dir: &std::path::Path, protocol: &str) {
         let mut records = crate::run::records_newest_first(dir, protocol);
         while let Some(view) = records.next() {
-            if self.adopt_run(&view) {
+            if self.adopt_run(dir, &view) {
                 self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
                 // The records after this one are the older runs, read once.
                 self.previous_measures =
@@ -356,7 +356,11 @@ impl ProtocolInputs {
     /// spec — a step renamed, or a hand-written manifest of more steps that has
     /// since been replaced by the file's own — and drawing its states against
     /// steps it did not run would put a run's outcome on the wrong rows.
-    pub fn adopt_run(&mut self, view: &ContractView) -> bool {
+    ///
+    /// A preview that left out the steps that write a file is a run of these
+    /// steps all the same ([`crate::run::records_these_steps`], which reads what
+    /// it left out from the Protocol folder `dir`), and those read as not run.
+    pub fn adopt_run(&mut self, dir: &std::path::Path, view: &ContractView) -> bool {
         // A step typed and not yet saved is in no manifest a run read, so a
         // record is compared with the steps less those.
         let declared: BTreeSet<&StepId> = self
@@ -366,7 +370,9 @@ impl ProtocolInputs {
             .filter(|step| !self.typed.contains_key(*step))
             .collect();
         let recorded: BTreeSet<&StepId> = view.steps.keys().collect();
-        if view.run.protocol != self.protocol || declared != recorded {
+        if view.run.protocol != self.protocol
+            || !crate::run::records_these_steps(dir, &view.run.run_id, &declared, &recorded)
+        {
             return false;
         }
         self.statuses = view.seam_statuses();
@@ -384,7 +390,8 @@ impl ProtocolInputs {
             .filter(|row| self.typed.contains_key(&row.name))
             .cloned()
             .collect();
-        self.sheet_rows = StepsSheet::from_view(view).rows().to_vec();
+        self.sheet_rows =
+            sheet_rows_of_run(view, &self.graph_full, |step| self.typed.contains_key(step));
         self.sheet_rows.extend(waiting);
         true
     }

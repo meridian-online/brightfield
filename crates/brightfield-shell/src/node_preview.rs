@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::run::{Finished, Run, Runner};
+use crate::run::Runner;
 use crate::starts::is_fetch_op;
 
 /// How many rows of a fetched source a sample reads.
@@ -308,7 +308,12 @@ const NOT_COPIED: &[&str] = &["build", ".git", crate::model_inspector::GRID_DIR]
 
 /// Copy the folder `from` into `to`, leaving out [`NOT_COPIED`] at its top and
 /// each path in `skip`. A link is not followed into a folder.
-fn copy_folder(from: &Path, to: &Path, skip: &[PathBuf], top: bool) -> std::io::Result<()> {
+pub(crate) fn copy_folder(
+    from: &Path,
+    to: &Path,
+    skip: &[PathBuf],
+    top: bool,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -434,7 +439,9 @@ pub fn sample_run(
             .map_err(|e| format!("Could not take steps out of the sampled copy: {e}"))?;
     }
 
-    let finished: Finished = Run::begin(runner, &folder, || {}).wait();
+    // A step the node needs may write outside the copy, so the copy's run leaves
+    // its writing out as any preview does (`a_sample_writes_no_file_outside_its_copy`).
+    let finished = crate::preview_writes::run(&folder, runner);
     if finished.succeeded {
         Ok(folder)
     } else {

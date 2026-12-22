@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::discovery::MODEL_FILE;
 use crate::protocols_dir;
-use crate::run::{Finished, Run, Runner};
+use crate::run::{Finished, Runner};
 use crate::starts;
 
 /// The folder under `<datasets>/protocols/` that holds the Protocols made from an analyst's own
@@ -872,10 +872,10 @@ pub fn run_preview(dir: &Path, runner: &Runner) -> Result<(), String> {
     let db = arc::spec::protocol_db_path(dir).unwrap_or_else(|_| dir.to_path_buf());
     let _run_guard = brightfield_engine::ProtocolDbGate::for_db(&db).begin_run_guard();
     let _writing = database_lock(&db);
-    let finished: Finished = Run::begin(runner, dir, || {}).wait();
-    // Brightfield ran it to make the tables it previews, so it is marked as a preview: the door
-    // says the Protocol has not been run until the analyst runs it.
-    crate::run::mark_preview(dir, &finished);
+    // Brightfield runs it to make the tables it previews, so it is marked as a preview: the door
+    // says the Protocol has not been run until the analyst runs it. A file a step writes is left
+    // to that run too (`opening_an_own_files_protocol_writes_no_export`).
+    let finished: Finished = crate::preview_writes::run(dir, runner);
     if finished.succeeded {
         Ok(())
     } else {
@@ -1704,6 +1704,8 @@ pub fn run_preview_for_open(dir: &Path, runner: &Runner) -> Result<Option<PathBu
         // tables the last run made, as it does past a refused step file
         // (`an_own_files_protocol_reading_a_secret_still_reopens`).
         Err(log) if log == crate::secret_check::NEEDS_SECRETS_PREVIEW => Ok(None),
+        // So does one whose file-writing step cannot be left out of the preview.
+        Err(log) if log == crate::preview_writes::NOT_PREVIEWED => Ok(None),
         Err(log) => refused_step_file(dir, &log).map(Some).ok_or(log),
     }
 }
