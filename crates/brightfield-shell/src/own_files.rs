@@ -659,7 +659,9 @@ fn accept_join(model: &Model, join: &AcceptedJoin) -> Result<Model, String> {
 }
 
 /// Whether `step` is the step that keeps the values of a table that did not cast, and `table` the
-/// `<name>__failed` table it makes: the pair the spine leaves out while the table holds no rows.
+/// `<name>__failed` table it makes: folded into the source's ingest plumbing drawer at rest
+/// (surfacing an amber count only once the table holds rows) and omitted outside a drawer while
+/// empty.
 #[must_use]
 pub(crate) fn is_failed_rows(step: &str, table: &str) -> bool {
     match (

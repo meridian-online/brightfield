@@ -2090,9 +2090,27 @@ fn spine_row(
     };
     let tint = |c: egui::Color32| c.gamma_multiply(alpha);
 
-    // Trailing amber badge on warning/quarantine rows when room permits.
+    // Trailing hidden-match pill (`+N`) and amber badge on warning/quarantine
+    // or collapsed Family rows when room permits.
     let mut room_right = name_room_right(ui, rect, output.filter(|_| output_kept), timeline_kept);
     let mut badge_rect = None;
+    if row.hidden_matches > 0 {
+        let sem = semantic(mode.is_dark());
+        let painter = ui.painter().with_clip_rect(rect);
+        let min_left = name_rect.right() + spacing::SPACE_2;
+        let match_text = format!("+{}", row.hidden_matches);
+        let focus = tint(chrome::colour(sem.borders.focus));
+        let bg = tint(chrome::colour(sem.tabs.active_background));
+        room_right = paint_trailing_pill(
+            &painter,
+            rect,
+            min_left,
+            room_right,
+            &match_text,
+            (bg, focus, focus),
+        )
+        .0;
+    }
     if let Some(badge) = &row.badge_text {
         let sem = semantic(mode.is_dark());
         let warn = sem.role(meridian_design::Role::Warning);

@@ -1874,6 +1874,7 @@ impl ProtocolModel {
             });
             row.count_badge = Some(count);
             row.state = Some(self.rolled_up_state(&node.tile_steps, &[]));
+            row.badge_text = self.rolled_up_badge(&node.tile_steps, &[]);
             row.hidden_matches = self
                 .filter_matches
                 .hidden_match_counts
@@ -1882,13 +1883,16 @@ impl ProtocolModel {
                 .unwrap_or(0);
         }
 
-        // Trailing amber quarantine / warning badge on the row.
-        if node.label.ends_with("__failed") {
-            if let Some(n) = row.row_count.filter(|&n| n > 0) {
-                row.badge_text = Some(format!("{} failed", crate::column_header::thousands(n)));
+        // Trailing amber quarantine / warning badge on the row (preserve a
+        // collapsed Family tile's rolled-up badge set above).
+        if row.badge_text.is_none() {
+            if node.label.ends_with("__failed") {
+                if let Some(n) = row.row_count.filter(|&n| n > 0) {
+                    row.badge_text = Some(format!("{} failed", crate::column_header::thousands(n)));
+                }
+            } else if !row.marks.is_empty() {
+                row.badge_text = Some(format!("{} warn", row.marks.len()));
             }
-        } else if !row.marks.is_empty() {
-            row.badge_text = Some(format!("{} warn", row.marks.len()));
         }
 
         if self.filter_matches.active {
@@ -2530,5 +2534,76 @@ steps:
             .expect("check_amount step");
         assert!(!warn_gate.dimmed);
         assert!(unrun_check.dimmed);
+    }
+
+    #[test]
+    fn collapsed_family_row_rolls_up_member_warning_badge_and_hidden_matches() {
+        use brightfield_protocol::marks::StepMark;
+
+        use crate::protocol::load_protocol_offline;
+        use crate::spine::SpineFoldKind;
+
+        let edgar_yaml = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/protocol/edgar_gleif/arcform.yaml"
+        );
+        let mut inputs = load_protocol_offline(edgar_yaml).expect("load edgar_gleif");
+        inputs.marks.insert(
+            "fetch_ncen_2026q2".to_string(),
+            vec![StepMark::UnknownOperator {
+                name: "custom_fetch".to_string(),
+                version: "1".to_string(),
+            }],
+        );
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        // Open Acquire stage and its `sec_ncen` group while keeping the
+        // parameterised `fetch_ncen` family itself collapsed.
+        let (acquire_id, ncen_group_id) = model
+            .folded
+            .bands
+            .iter()
+            .find_map(|band| {
+                band.groups
+                    .iter()
+                    .find(|g| g.name == "sec_ncen")
+                    .map(|g| (band.id.clone(), g.id.clone()))
+            })
+            .expect("edgar_gleif Acquire band with sec_ncen group");
+        model.toggle_stage_fold(&acquire_id);
+        model.toggle_group_fold(&ncen_group_id);
+
+        let fam_row = model
+            .spine()
+            .into_iter()
+            .find(|r| {
+                r.fold
+                    .as_ref()
+                    .is_some_and(|f| f.kind == SpineFoldKind::Family && f.folded)
+            })
+            .expect("collapsed parameterised Family row inside open sec_ncen group");
+        assert_eq!(
+            fam_row.badge_text.as_deref(),
+            Some("1 warn"),
+            "collapsed Family row must roll up member warning badge: {fam_row:?}"
+        );
+
+        model.set_filter_query("2026q2".to_string());
+        let filtered_fam = model
+            .spine()
+            .into_iter()
+            .find(|r| {
+                r.fold
+                    .as_ref()
+                    .is_some_and(|f| f.kind == SpineFoldKind::Family && f.folded)
+            })
+            .expect("collapsed Family row under filter");
+        assert!(
+            filtered_fam.hidden_matches >= 1,
+            "collapsed Family row must report hidden matches for matching member: {filtered_fam:?}"
+        );
+        assert!(
+            !filtered_fam.dimmed,
+            "collapsed Family row with hidden match stays undimmed"
+        );
     }
 }
