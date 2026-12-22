@@ -904,6 +904,118 @@ pub(crate) fn ensure_dashboard_charts_contained(
     Ok(())
 }
 
+/// The text of the chart or dashboard file at `rel_path` under `dir`, and that text with each
+/// `chart:` entry replaced by the chart it names, once the file and those charts are known to sit
+/// inside `canon_dir`.
+///
+/// # Errors
+///
+/// One line starting with `rel_str`: the file or a chart it names resolves outside the folder, or
+/// the file could not be read as a YAML mapping.
+fn read_chart_source(
+    dir: &Path,
+    canon_dir: &Path,
+    rel_path: &Path,
+    rel_str: &str,
+) -> Result<(String, crate::dashboard_file::Resolved), String> {
+    let unread = |e: std::io::Error| format!("{rel_str}: could not read chart file: {e}");
+    let canon_file = dir.join(rel_path).canonicalize().map_err(unread)?;
+    if !canon_file.starts_with(canon_dir) || !canon_file.is_file() {
+        return Err(format!(
+            "{rel_str}: chart path resolves outside the Protocol folder"
+        ));
+    }
+    let raw = std::fs::read_to_string(&canon_file).map_err(unread)?;
+    ensure_dashboard_charts_contained(dir, canon_dir, &raw, rel_str)?;
+    let resolved = crate::dashboard_file::resolve(&raw, &dir.join(CHARTS_DIR))
+        .map_err(|e| format!("{rel_str}: {e}"))?;
+    Ok((raw, resolved))
+}
+
+/// The tables the chart or dashboard at `rel_str` (`charts/x.yaml` or `dashboards/x.yaml`) reads
+/// from the Protocol's database at `db`, as [`protocol_tables`] lists them. Nothing is composed,
+/// so a chart Brightfield cannot draw still answers.
+///
+/// arc's check of a dashboard looks at the dashboard's own marks and not at those of the charts it
+/// names, so each named chart is checked as well. Only the missing tables and columns of tables the
+/// dashboard as a whole reads from the database count there: the dashboard's own `data:` may define
+/// a table a chart reads by name.
+///
+/// # Errors
+///
+/// One line per problem: the file could not be read, a mark reads a table or column the database
+/// lacks, or the dashboard names a chart with no file. A table only a `data:` query names is
+/// answered whether or not the database holds it.
+pub(crate) fn chart_tables(
+    dir: &Path,
+    db: &Path,
+    rel_str: &str,
+) -> Result<Vec<String>, Vec<String>> {
+    let rel_path = validate_report_chart_rel(rel_str).map_err(|e| vec![e])?;
+    let canon_dir = dir
+        .canonicalize()
+        .map_err(|e| vec![format!("could not read {}: {e}", dir.display())])?;
+    let (raw, resolved) =
+        read_chart_source(dir, &canon_dir, &rel_path, rel_str).map_err(|e| vec![e])?;
+    let tables = protocol_tables(&resolved.text);
+
+    let _db_read = DbReadGuard::enter(dir);
+    let mut problems = chart_problems(dir, db, &rel_path, rel_str, |_| true);
+    if rel_path.starts_with(DASHBOARDS_DIR) {
+        let named: BTreeSet<String> = crate::dashboard_file::chart_names(&raw)
+            .into_iter()
+            .filter(|name| !resolved.missing.contains(name))
+            .collect();
+        for name in named {
+            let chart = format!("{CHARTS_DIR}/{name}.yaml");
+            problems.extend(chart_problems(
+                dir,
+                db,
+                Path::new(&chart),
+                &chart,
+                |finding| match finding {
+                    ChartFinding::MissingTable { from }
+                    | ChartFinding::MissingColumn { from, .. } => tables.contains(from),
+                    _ => false,
+                },
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(tables)
+    } else {
+        Err(problems)
+    }
+}
+
+/// arc's findings on the chart file at `rel_path` that `counts` keeps, one line each starting with
+/// `rel_str`; or the one line saying why it could not be checked. The caller holds the
+/// [`DbReadGuard`].
+fn chart_problems(
+    dir: &Path,
+    db: &Path,
+    rel_path: &Path,
+    rel_str: &str,
+    counts: impl Fn(&ChartFinding) -> bool,
+) -> Vec<String> {
+    match arc::spec::check_chart(dir, rel_path) {
+        Ok(findings) => findings
+            .iter()
+            .filter(|finding| !is_css_variable_colour(finding) && counts(finding))
+            .map(|finding| {
+                format!(
+                    "{rel_str}: {}",
+                    PanelProblem::from_finding(finding).message()
+                )
+            })
+            .collect(),
+        Err(e) => vec![format!(
+            "{rel_str}: {}",
+            check_problem(dir, db, &e.to_string()).message()
+        )],
+    }
+}
+
 /// Load and compose the specific report chart, dashboard, or panel paths (`charts/*.yaml`,
 /// `dashboards/*.yaml`, `panels/*.yaml`) referenced by a bound report.
 ///
@@ -935,7 +1047,6 @@ pub fn load_report_charts(
     let mut pending = Vec::with_capacity(chart_paths.len());
     let mut wanted = BTreeSet::new();
     let mut problems = Vec::new();
-    let charts_dir = dir.join(CHARTS_DIR);
 
     for rel_str in chart_paths {
         let rel_path = match validate_report_chart_rel(rel_str) {
@@ -945,50 +1056,22 @@ pub fn load_report_charts(
                 continue;
             }
         };
-        let full = dir.join(&rel_path);
-        let canon_file = match full.canonicalize() {
-            Ok(c) if c.starts_with(&canon_dir) && c.is_file() => c,
-            Ok(_) => {
+        let resolved = match read_chart_source(dir, &canon_dir, &rel_path, rel_str) {
+            Ok((_, resolved)) => resolved,
+            Err(e) => {
+                problems.push(e);
+                continue;
+            }
+        };
+        if matches!(source, ReportChartSource::ParquetResults(_)) && !resolved.missing.is_empty() {
+            for missing in &resolved.missing {
                 problems.push(format!(
-                    "{rel_str}: chart path resolves outside the Protocol folder"
+                    "{rel_str}: the dashboard names the chart {missing}, which has no file {CHARTS_DIR}/{missing}.yaml"
                 ));
-                continue;
             }
-            Err(e) => {
-                problems.push(format!("{rel_str}: could not read chart file: {e}"));
-                continue;
-            }
-        };
-        let raw = match std::fs::read_to_string(&canon_file) {
-            Ok(text) => text,
-            Err(e) => {
-                problems.push(format!("{rel_str}: could not read chart file: {e}"));
-                continue;
-            }
-        };
-        if let Err(e) = ensure_dashboard_charts_contained(dir, &canon_dir, &raw, rel_str) {
-            problems.push(e);
             continue;
         }
-        let resolved_text = match crate::dashboard_file::resolve(&raw, &charts_dir) {
-            Ok(resolved) => {
-                if matches!(source, ReportChartSource::ParquetResults(_)) {
-                    for missing in &resolved.missing {
-                        problems.push(format!(
-                            "{rel_str}: the dashboard names the chart {missing}, which has no file {CHARTS_DIR}/{missing}.yaml"
-                        ));
-                    }
-                    if !resolved.missing.is_empty() {
-                        continue;
-                    }
-                }
-                resolved.text
-            }
-            Err(e) => {
-                problems.push(format!("{rel_str}: {e}"));
-                continue;
-            }
-        };
+        let resolved_text = resolved.text;
         let final_source = if strip_title {
             without_top_level_title(&resolved_text)
         } else {
@@ -1020,25 +1103,13 @@ pub fn load_report_charts(
         ReportChartSource::Database(db_path) => {
             let _db_read = DbReadGuard::enter(dir);
             for item in &pending {
-                match arc::spec::check_chart(dir, &item.rel_path) {
-                    Ok(mut findings) => {
-                        findings.retain(|finding| !is_css_variable_colour(finding));
-                        for finding in findings {
-                            problems.push(format!(
-                                "{}: {}",
-                                item.rel_str,
-                                PanelProblem::from_finding(&finding).message()
-                            ));
-                        }
-                    }
-                    Err(e) => {
-                        problems.push(format!(
-                            "{}: {}",
-                            item.rel_str,
-                            check_problem(dir, db_path, &e.to_string()).message()
-                        ));
-                    }
-                }
+                problems.extend(chart_problems(
+                    dir,
+                    db_path,
+                    &item.rel_path,
+                    &item.rel_str,
+                    |_| true,
+                ));
             }
             if !problems.is_empty() {
                 return Err(problems);
