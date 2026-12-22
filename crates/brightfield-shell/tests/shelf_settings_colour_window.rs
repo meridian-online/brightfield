@@ -2032,3 +2032,70 @@ fn a_standalone_no_for_colour_legend_reads_as_right_and_moves_without_duplicatin
     w.move_to_row(LEGEND_ROW);
     assert_eq!(w.row(LEGEND_ROW).value, "none");
 }
+
+/// **Quantile and log redraw the chart and its legend, and Save keeps them**: `l`
+/// past steps draws the hero in nine equal counts and then along the logarithm,
+/// the legend beside it from the same scale; `\u{232b}` on the steps row puts nine
+/// back; and the saved file opens on what it was left with.
+#[test]
+fn quantile_and_log_redraw_the_chart_and_its_legend_and_are_kept() {
+    let mut win = Window::housing("quantile-log");
+    win.keep_on_colour("median_income");
+    win.open_colour_settings();
+    win.move_to_row(SCALE_ROW);
+    for _ in 0..3 {
+        win.type_letter(egui::Key::L, "l");
+    }
+    assert_eq!(win.row(SCALE_ROW).value, "quantile");
+    let blocks = |win: &Window| match win.hero().scales.get(Channel::Fill) {
+        Some(Scale::Quantile { colours, .. }) => colours.len(),
+        other => panic!("the hero's fill is not cut at quantiles: {other:?}"),
+    };
+    assert_eq!(blocks(&win), 9);
+    match LegendSpec::of_plot(win.hero()) {
+        Some(LegendSpec::Steps { colours, .. }) => assert_eq!(colours.len(), 9),
+        other => panic!("the legend is not stepped: {other:?}"),
+    }
+
+    win.press(egui::Key::Enter);
+    win.run(vec![egui::Event::Text("4".to_owned())]);
+    win.press(egui::Key::Enter);
+    assert_eq!(blocks(&win), 4, "a typed count is drawn as quantiles");
+    win.save();
+    let text = win.chart_text();
+    assert_eq!(lines_of_key(&text, "colorScale"), ["colorScale: quantile"]);
+    assert_eq!(lines_of_key(&text, "colorN"), ["colorN: 4"]);
+    let mut reopened = win.reopen();
+    assert_eq!(blocks(&reopened), 4);
+    reopened.open_colour_settings();
+    reopened.find_row(STEPS_ROW);
+    reopened.press(egui::Key::Backspace);
+    assert_eq!(reopened.row(STEPS_ROW).value, "9");
+    assert_eq!(blocks(&reopened), 9, "\u{232b} puts nine quantiles back");
+
+    let mut win = Window::housing("log");
+    win.keep_on_colour("median_income");
+    win.open_colour_settings();
+    win.move_to_row(SCALE_ROW);
+    for _ in 0..4 {
+        win.type_letter(egui::Key::L, "l");
+    }
+    assert_eq!(win.row(SCALE_ROW).value, "log");
+    let along_log = |win: &Window| {
+        matches!(
+            win.hero().scales.get(Channel::Fill),
+            Some(Scale::LogSequential { .. })
+        )
+    };
+    assert!(along_log(&win));
+    win.save();
+    let text = win.chart_text();
+    assert_eq!(lines_of_key(&text, "colorScale"), ["colorScale: log"]);
+    assert!(lines_of_key(&text, "colorN").is_empty(), "{text}");
+    let mut reopened = win.reopen();
+    assert!(along_log(&reopened));
+    reopened.open_colour_settings();
+    reopened.move_to_row(SCALE_ROW);
+    reopened.press(egui::Key::Backspace);
+    assert_eq!(reopened.row(SCALE_ROW).value, "linear");
+}

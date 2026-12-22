@@ -4,14 +4,14 @@ use brightfield_engine::ColumnMoments;
 use brightfield_keys::dispatch::DispatchContext;
 use brightfield_render::past_ends::PastEnds;
 use brightfield_render::scale::log_ends_refused;
-use brightfield_spec::layout::DEFAULT_COLOUR_STEPS;
 use brightfield_workbench::channel::ShelfChannel;
 
 use super::settings::{
     end_number, end_text, format_specifier, log_refusal, opacity_number, pivot_number, row_key,
-    size_number, steps_count, ticks_count, ChannelSettings, Ends, Number, RowEdit, RowStep,
-    SettingRow, SettingValue, DOMAIN_ROW, FORMAT_ROW, LEGEND_ROW, LOG_CANNOT, NO_TITLE,
-    OPACITY_ROW, PIVOT_ROW, RANGE_ROW, SCALE_ROW, SIZE_ROW, STEPS_ROW, TITLE_NEEDS_TEXT, TITLE_ROW,
+    size_number, steps_count, ticks_count, ChannelSettings, ColourScaleFacts, Ends, Number,
+    RowEdit, RowStep, SettingRow, SettingValue, DOMAIN_ROW, FORMAT_ROW, LEGEND_ROW, LOG_CANNOT,
+    NO_TITLE, OPACITY_ROW, PIVOT_ROW, RANGE_ROW, SCALE_ROW, SIZE_ROW, STEPS_ROW, TITLE_NEEDS_TEXT,
+    TITLE_ROW,
 };
 use super::{chord_token, key_token, shelf_keys, Binding, ShelfChannels, UNDO};
 use crate::shelf_edit::{default_marks, ListMark};
@@ -865,7 +865,7 @@ impl ColumnList {
             return;
         }
         if row.name == SCALE_ROW {
-            // A diverging or stepped scale opens on its parameter, which the
+            // A diverging, stepped or quantile scale opens on its parameter, which the
             // field keeps under the pivot's or the steps' own name.
             if let Some(facts) = &row.colour {
                 let diverging = row.value == "diverging";
@@ -1227,7 +1227,9 @@ impl ColumnList {
                     .and_then(|facts| facts.auto_pivot)
                     .and_then(Number::new)?,
             ),
-            (ShelfChannel::Colour, STEPS_ROW) => SettingValue::Count(DEFAULT_COLOUR_STEPS),
+            (ShelfChannel::Colour, STEPS_ROW) => {
+                SettingValue::Count(row.colour.as_ref().map(ColourScaleFacts::auto_count)?)
+            }
             // A format the column's type chose is put back by writing it, so the
             // row reads auto and the type's format is kept; with none to write,
             // the key comes out.
