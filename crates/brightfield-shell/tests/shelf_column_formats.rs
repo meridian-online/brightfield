@@ -17,6 +17,7 @@ use brightfield_shell::app::ChartDoc;
 use brightfield_shell::column_record;
 use brightfield_shell::data_file::{self, OpenOptions};
 use brightfield_shell::design::Mode;
+use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::ast::{Component, PlotNode, SpecValue, ValueOrParamRef};
@@ -94,6 +95,12 @@ fn window_over(path: &Path) -> (MeridianApp, Vec<ColumnProfile>) {
         .profiles
         .clone();
     (app, table)
+}
+
+/// The full housing file, four of whose columns have a long right tail.
+fn housing() -> PathBuf {
+    scratch_config();
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing.parquet")
 }
 
 /// The page's plot number of the tile drawn for `column`.
@@ -267,10 +274,7 @@ fn a_format_the_analyst_typed_stays_when_the_column_changes() {
 fn a_column_put_on_a_log_tile_takes_the_log_axis_out_and_one_undo_puts_it_back() {
     use brightfield_spec::layout::{PlotAxis, ScaleType};
 
-    scratch_config();
-    let housing =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing.parquet");
-    let (mut app, table) = window_over(&housing);
+    let (mut app, table) = window_over(&housing());
     let doc = app.chart_doc_mut();
     let population = tile_of(doc, "population");
     assert_eq!(
@@ -302,4 +306,36 @@ fn a_column_put_on_a_log_tile_takes_the_log_axis_out_and_one_undo_puts_it_back()
         Some(&text("log")),
         "a log axis no tail chose is the analyst's"
     );
+}
+
+/// A saved or drafted dashboard holds no tile list, so the log axis is read
+/// off the histogram's own bins there.
+#[test]
+fn a_log_tile_with_no_tile_list_loses_the_log_axis_with_its_column() {
+    let (mut app, table) = window_over(&housing());
+    let doc = app.chart_doc_mut();
+    let population = tile_of(doc, "population");
+    doc.set_tile_columns(Vec::new());
+    assert!(doc.keep_shelf_column(population, ShelfChannel::X, "median_income", &table));
+    assert_eq!(attribute(&plot_now(doc, population), "xScale"), None);
+}
+
+/// The generator opens only a histogram on a log axis, so one on a scatter is
+/// the explorer's, long tail or not.
+#[test]
+fn a_log_axis_on_a_scatter_of_a_long_tailed_column_stays() {
+    let (_app, table) = window_over(&housing());
+    let spec = format!(
+        "data:\n  homes: {{ file: '{}' }}\nplot:\n  - mark: dot\n    data: {{ from: homes }}\n    \
+         x: population\n    y: median_income\nxScale: log\nwidth: 600\nheight: 300\n",
+        housing().display()
+    );
+    let mut live = LiveDashboard::load_str(&spec, None).expect("the scatter loads");
+    let composed = live.present().expect("the scatter composes");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    assert!(doc.keep_shelf_column(0, ShelfChannel::X, "avg_rooms", &table));
+    let after = plot_now(&doc, 0);
+    assert_eq!(x_column(&after), Some("avg_rooms"));
+    assert_eq!(attribute(&after, "xScale"), Some(&text("log")));
 }
