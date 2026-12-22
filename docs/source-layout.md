@@ -205,7 +205,7 @@ In `crates/brightfield-protocol/src/`, two pure, deterministic modules (backed b
 
 ## The protocol view's modules
 
-`crates/brightfield-shell/src/protocol.rs` holds the module's doc comment, child `mod` declarations and `pub use` re-exports keeping every public item at `crate::protocol::*`, `fixed_steps`, the `ProtocolModel` struct with its core construction, layout and accessors, the `ProtocolDoc` struct with its drawn-record types and rail-graph/thin-spine/canvas presentation methods, pane IDs and `protocol_registry`, `ui_font` and `mono_font`, `host_on_device`, and cross-module canvas-key and offline-pipeline tests. Its ten private child modules under `crates/brightfield-shell/src/protocol/` hold:
+`crates/brightfield-shell/src/protocol.rs` holds the module's doc comment, child `mod` declarations and `pub use` re-exports keeping every public item at `crate::protocol::*`, `fixed_steps`, the `ProtocolModel` struct with its core construction, layout and accessors, the `ProtocolDoc` struct with its drawn-record types and rail-graph/thin-spine/canvas presentation methods, pane IDs and `protocol_registry`, `ui_font` and `mono_font`, `host_on_device`, and cross-module canvas-key and offline-pipeline tests. Its eleven private child modules under `crates/brightfield-shell/src/protocol/` hold:
 
 | Module | Holds |
 | --- | --- |
