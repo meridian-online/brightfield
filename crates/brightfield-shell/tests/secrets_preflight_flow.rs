@@ -838,8 +838,8 @@ fn model_pane_greys_every_run_route_with_reason_and_keeps_manage_credentials() {
         "Manage credentials remains available in the model pane"
     );
 
-    // The ribbon, the title band, the palette and the menus read this one value, so it greys
-    // them with the banner's sentence; the Run key is refused with it too.
+    // The title band and the menus read this one value, so it greys them with the banner's
+    // sentence; the Run key is refused with it too.
     assert_eq!(
         win.app.availability_of(RUN_PROTOCOL),
         Some(Availability::Missing(MODEL_RUN_NEEDS_SECRETS.to_string())),
