@@ -615,7 +615,7 @@ pub(super) fn seam_kind_word(graph: &AssetGraph, step: &StepId) -> &'static str 
 
 /// The Steps sheet's rows for the record `view` of a run of the steps of
 /// `graph`: the record's, and for each step a preview left out
-/// ([`crate::preview_writes`]) the row of a step not run, all in the order of
+/// ([`crate::preview_writes`]) the row of a step not run, in the order of
 /// `graph`.
 pub(super) fn sheet_rows_of_run(
     view: &brightfield_protocol::ContractView,

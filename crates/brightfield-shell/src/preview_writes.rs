@@ -164,8 +164,7 @@ fn strings(value: &Value, out: &mut Vec<String>) {
 
 impl Without {
     /// The manifest of the Protocol in `dir` without its writing, or `None`
-    /// when no step or hook writes a file, or when arc would refuse to load it
-    /// and so runs nothing.
+    /// when no step or hook writes a file, or when arc would refuse to load it.
     fn of(dir: &Path) -> Result<Option<Self>, String> {
         if arc::spec::Manifest::load(dir).is_err() {
             return Ok(None);

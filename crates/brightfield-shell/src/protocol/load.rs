@@ -357,8 +357,8 @@ impl ProtocolInputs {
     /// since been replaced by the file's own — and drawing its states against
     /// steps it did not run would put a run's outcome on the wrong rows.
     ///
-    /// A preview that left out the steps that write a file is a run of these
-    /// steps all the same ([`crate::run::records_these_steps`], which reads what
+    /// A preview that left out the steps that write a file is still a run of
+    /// these steps ([`crate::run::records_these_steps`], which reads what
     /// it left out from the Protocol folder `dir`), and those read as not run.
     pub fn adopt_run(&mut self, dir: &std::path::Path, view: &ContractView) -> bool {
         // A step typed and not yet saved is in no manifest a run read, so a

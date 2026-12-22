@@ -260,8 +260,8 @@ pub struct FileWrite {
 pub struct FileWrites {
     /// The statements that write a file, in order.
     pub writes: Vec<FileWrite>,
-    /// Whether another statement may change the database: anything but the
-    /// statements that only set up a session or read ([`SESSION_WORDS`]).
+    /// Whether another statement may change the database: one that does not
+    /// open with one of [`SESSION_WORDS`].
     pub makes_more: bool,
 }
 
@@ -274,8 +274,7 @@ const SESSION_WORDS: &[&str] = &[
 
 /// The statements of `sql` that write a file, read by token: a `COPY` or a `TO`
 /// in a comment, a string or a quoted name is not one, and neither is a
-/// `COPY ... FROM`. `None` when `sql` does not tokenise, so nothing can be
-/// said of it.
+/// `COPY ... FROM`. `None` when `sql` does not tokenise.
 #[must_use]
 pub fn file_writes(sql: &str) -> Option<FileWrites> {
     let dialect = DuckDbDialect {};
@@ -329,8 +328,8 @@ fn string_of(token: &Token) -> Option<String> {
     }
 }
 
-/// Where the statement of `tokens` writes a file: `None` when it writes none,
-/// and an inner `None` when the destination is an expression.
+/// Where the statement of `tokens` writes a file: `None` for a statement that
+/// does not, and an inner `None` when the destination is an expression.
 fn file_write_target(tokens: &[Token]) -> Option<Option<String>> {
     // `EXPLAIN ANALYZE` runs the statement it explains.
     let start = tokens
