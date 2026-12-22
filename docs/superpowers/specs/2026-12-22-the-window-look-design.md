@@ -67,7 +67,7 @@ A column whose label is missing or unusable, and which is not half of a coordina
 
 Colour is never the only sign. A glyph always sits beside the name, since the text colours of words and numbers are close for some colour-blind readers.
 
-**The colour is the kind, and the glyph is the type.** The icons the app draws for each FineType family today stay (`type_glyph.rs`): a post box, a plane, a coin. The stills show one glyph for each kind only because the example file has few types. Hugh has already ruled that coarse glyphs misrepresent the variety in the data. Where Brightfield has only the storage type it draws what it draws today: the clock, Aa and # in the stills, the toggle for true or false, and the question mark for nested, binary and unknown types.
+**The colour is the kind, and the glyph is the type.** The icons the app draws for each FineType family today stay (`type_glyph.rs`): a post box, a plane, a coin. The stills show one glyph for each kind only because the example file has few types. Hugh has already ruled that coarse glyphs misrepresent the variety in the data. Where Brightfield has only the storage type it draws what it draws today: the clock, Aa and # in the stills, the toggle for true or false, and the question mark for nested, binary and unknown types. One thing changes: UUID and enum columns, which draw the question mark today, take Aa to match their colour as words.
 
 **What gives up its colour:** the shelf's channel names (mark, x, y, colour) and the Protocol's stages are shown by word and glyph, with no hue. A shelf cell shows the column's own mark instead.
 
@@ -134,7 +134,7 @@ The Model screen's button writes the step and runs the Protocol at once today. I
 The first of these that applies, on every screen, so there is never more than one:
 
 1. A filter not yet kept: Keep as a step.
-2. An unsaved step or change: Save.
+2. A step or change the person has made and not saved: Save. The step made by opening a file does not count, so a file just opened fills nothing, though Save is still there to press.
 3. A saved step that has not run, or has changed since it ran: Run.
 4. Otherwise, the button the table below names for that screen, or none.
 
@@ -142,7 +142,7 @@ A screen that cannot offer the button, such as Keep as a step on the Protocol gr
 
 ## The eight screens
 
-"First" is what a person sees first. The filled button is the one for a Protocol with nothing to keep, save or run.
+"First" is what a person sees first. The filled button is the one shown when none of the first three lines above applies.
 
 | Screen | First | Then | Filled button | It has failed if |
 | --- | --- | --- | --- | --- |
