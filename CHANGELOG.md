@@ -8,6 +8,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
+### Changed
+
+- In a generated dashboard, the histogram of a column with a long right tail and no zero or negative values now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added
