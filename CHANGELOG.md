@@ -11,17 +11,23 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Added
 
 - The Add sources sheet sorts a folder with the newest first (`s`), and typing a name after `/` finds it in the folder.
+- Outcome-first Protocol grouping and folding: the Spine groups steps under uniform collapsible stage headers (`Acquire`, `Shape`, `Join`, `Model`, `Publish`, and custom stages), merges 1:1 `(Step, Asset)` rows, nests optional authored `group:` headers, and tucks mechanical ingest, key-cleaning, and publish-gate scaffolding into collapsible plumbing drawers beneath their outcome nodes with rolled-up warning and quarantine badges.
+- Default stage and group tile folding for large Protocols (`> 8` non-plumbing steps) with explicit neutral-ink stage eyebrows and kind badges on open Graph cards, stacked tiles for collapsed stages and groups, shared fold state across Spine, Graph, and Model view (`Compact` and `Expand all`), and automatic expansion of collapsed folds enclosing failed steps.
+- Non-destructive Workflow Graph filtering and lineage focus: quick-chip filter header (`Find step or table...`, stage chips, contextual kind chips, `Warnings` toggle, and one-click `Upstream` / `Downstream` / `Both` dimmed lineage focus), hidden-match pills on collapsed tiles and drawers, and a compact Spine `Filter` strip when viewing a Protocol's Grid, Chart, or Step pane.
+- Brightfield runs `opendal_fetch` steps, which copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the Protocol's folder. Earlier releases opened such a Protocol but refused to run it.
 
 ### Changed
 
 - The ribbon's Connect tab and the Protocol menu say Add sources, not Read a file, and `⇧A` opens the sheet from the grid of a Protocol with one table.
 - The spine shows a source file's path from `~`, in the case the file has.
+- Updated Protocol Graph keyboard shortcuts: `/` now focuses the Graph filter search in place of the retired node-jump overlay, `za` toggles stage, group, family, and CTE folds, `Enter` expands a focused folded tile or opens a node, and `Escape` unwinds filter search focus, active filters and lineage focus, and the Steps sheet in order.
 - In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
 
 ### Fixed
 
 - Adding a source to an open Protocol no longer freezes the window while the data loads.
 - In the Mac App Store edition, a file added from Downloads is recorded and shown by its own path, not one inside Brightfield's sandbox container.
+- A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
 
 ## [0.1.11] - 2026-12-22
 
@@ -43,6 +49,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Fixed
 
 - `export-data` finds a chart or dashboard in `charts/` and `dashboards/` as well as a panel in `panels/`, as `export-png` does. A dashboard writes every table its charts read. A name more than one folder holds now needs its folder in front.
+- The status band's mark count leaves out dashboard tiles that are not drawn.
 - Brightfield no longer links the private macOS window blur functions that App Review refuses in a Mac App Store build. Brightfield never used them.
 - Opening a tile from a Protocol's panel gallery, or changing an axis setting on the chart shelf, no longer freezes the window while the data loads.
 - A whole-number axis over a narrow range no longer prints the same label on two ticks.

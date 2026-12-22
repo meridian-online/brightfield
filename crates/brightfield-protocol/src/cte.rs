@@ -159,6 +159,12 @@ pub fn explode_ctes(graph: &AssetGraph, sql_by_step: &BTreeMap<StepId, String>) 
                     step: Some(step.clone()),
                     family_count: None,
                     issue,
+                    stage: None,
+                    group: None,
+                    kinds: Vec::new(),
+                    plumbing_drawer: None,
+                    tile_steps: Vec::new(),
+                    tile_group_count: None,
                 });
             }
 

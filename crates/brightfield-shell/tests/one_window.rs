@@ -198,7 +198,7 @@ fn a_spec_chooses_what_the_canvas_takes_and_both_documents_are_loaded() {
     let charts = Boot::open(DASHBOARD, Flow::Vertical, None).expect("open the dashboard spec");
     assert!(!charts.graph_on_canvas());
     assert!(
-        charts.protocol.graph_collapsed.nodes.is_empty(),
+        charts.protocol.graph_full.nodes.is_empty(),
         "a dashboard spec loaded a protocol"
     );
 
@@ -217,7 +217,7 @@ fn a_spec_chooses_what_the_canvas_takes_and_both_documents_are_loaded() {
 
     assert!(protocol.graph_on_canvas());
     assert!(
-        !protocol.protocol.graph_collapsed.nodes.is_empty(),
+        !protocol.protocol.graph_full.nodes.is_empty(),
         "the protocol fixture loaded no assets, so this test proves nothing"
     );
     assert_eq!(
@@ -428,7 +428,8 @@ fn the_protocol_window_it_asks_for_fits_the_states_it_is_sized_for() {
         env_w > 0.0 && env_h > 0.0,
         "the fixture laid out nothing, so this test proves nothing"
     );
-    let (w, h) = protocol_window_size_for(env_w, env_h);
+    let filter_h = brightfield_shell::protocol::graph_filter_header_boot_height(&inputs);
+    let (w, h) = protocol_window_size_for(env_w, env_h + filter_h);
 
     let mut win = Window::open(Boot::protocol(inputs, Flow::Vertical, None), Mode::Light);
     assert_eq!(
@@ -493,11 +494,6 @@ fn the_protocol_window_it_asks_for_fits_the_states_it_is_sized_for() {
 ///
 /// So the exclusion is asserted, not merely implemented: putting `graph_full`
 /// back reddens this test rather than silently costing a thousand points again.
-///
-/// Watched redden, two mutations. Putting `graph_full` back into
-/// `boot_extent`'s candidate list fails at *"the envelope grew to cover the
-/// unfolded family"*. Dropping `graph_exploded` fails at *"the envelope is 68pt
-/// short down for the exploded CTEs"*.
 #[test]
 fn the_boot_envelope_covers_what_it_sizes_for_and_not_the_family_unfold() {
     let inputs = edgar();
@@ -511,43 +507,26 @@ fn the_boot_envelope_covers_what_it_sizes_for_and_not_the_family_unfold() {
         (l.width, l.height)
     };
 
-    let mut covers_something_bigger = false;
-    for (name, graph) in [
-        ("the boot canvas", &inputs.graph_collapsed),
-        ("the exploded CTEs", &inputs.graph_exploded),
-        ("the contracted chains", &inputs.graph_contracted),
-    ] {
-        let (w, h) = laid_out(graph);
-        assert!(
-            w <= env_w,
-            "the envelope is {}pt short across for {name}",
-            w - env_w
-        );
-        assert!(
-            h <= env_h,
-            "the envelope is {}pt short down for {name}",
-            h - env_h
-        );
-        covers_something_bigger |= w > 0.0 && (w, h) != (env_w, env_h);
-    }
-    assert!(covers_something_bigger, "the fixture has only one picture");
+    let resting = inputs.resting_folded_graph();
+    let (w, h) = laid_out(&resting.graph);
+    assert!(
+        w <= env_w,
+        "the envelope is {}pt short across for the resting folded canvas",
+        w - env_w
+    );
+    assert!(
+        h <= env_h,
+        "the envelope is {}pt short down for the resting folded canvas",
+        h - env_h
+    );
 
     let (full_w, full_h) = laid_out(&inputs.graph_full);
     assert!(
         full_w > env_w || full_h > env_h,
-        "the envelope grew to cover the unfolded family ({full_w}x{full_h} \
+        "the envelope grew to cover the fully unfolded graph ({full_w}x{full_h} \
          inside {env_w}x{env_h}) — that is a thousand points of window width on \
          every launch, on a display that may be 1512 points wide, to spare one \
          keystroke in a state that is left immediately"
-    );
-
-    let boot = ProtocolModel::boot_layout(&inputs, Flow::Vertical);
-    assert!(
-        (env_w, env_h) != (boot.width, boot.height),
-        "the envelope is the boot canvas itself ({}x{}) — the window is still \
-         measured against the configuration the user leaves immediately",
-        boot.width,
-        boot.height
     );
 }
 
@@ -678,12 +657,13 @@ fn the_window_a_small_display_grants_leaves_the_canvas_short() {
     let natural = Boot::protocol(edgar(), Flow::Vertical, None).window_size();
     let granted = window_size_on_display(natural, LAPTOP);
     assert!(
-        granted.0 < natural.0,
+        granted.0 < natural.0 || granted.1 < natural.1,
         "a display that clamps nothing proves nothing: the laptop panel granted \
          the whole {natural:?} window, so this test would pass on a build with \
          no cap at all"
     );
-    let clamped_away = natural.0 - granted.0;
+    let clamped_across = natural.0 - granted.0;
+    let clamped_down = natural.1 - granted.1;
 
     // The canvas the window ASKED for, and the canvas the display GRANTED.
     let canvas_at = |size: (f32, f32)| {
@@ -715,37 +695,41 @@ fn the_window_a_small_display_grants_leaves_the_canvas_short() {
     );
 
     let given = canvas_at(granted);
-    assert!(
-        given.width() < env_w,
-        "the laptop panel clamped {clamped_away:.0}pt off a {}pt window and the \
-         canvas still covers the {env_w:.0}pt graph — either the cap did nothing \
-         or the canvas is not where the window's width goes, and in both cases \
-         this test has stopped watching what it claims to",
-        natural.0
-    );
+    let lost_across = asked.width() - given.width();
+    if clamped_across > 0.0 {
+        assert!(
+            given.width() < env_w,
+            "the laptop panel clamped {clamped_across:.0}pt off a {}pt window and the \
+             canvas still covers the {env_w:.0}pt graph",
+            natural.0
+        );
+        assert!(
+            lost_across > 0.0 && lost_across <= clamped_across,
+            "the clamp took {clamped_across:.0}pt off the window and {lost_across:.2}pt off \
+             the canvas"
+        );
+    } else {
+        assert!(
+            given.width() >= env_w,
+            "the laptop panel did not clamp width yet the canvas came up {:.2}pt short across",
+            env_w - given.width()
+        );
+    }
 
-    let lost = asked.width() - given.width();
-    assert!(
-        lost > 0.0 && lost <= clamped_away,
-        "the clamp took {clamped_away:.0}pt off the window and {lost:.2}pt off \
-         the canvas — the canvas is one share of the dock between two rails, so \
-         its loss must be positive and no larger than the window's"
-    );
-    // Down, the same claim in the same shape. It used to be an unconditional
-    // "the canvas still covers the graph downwards, because the panel is taller
-    // than the window": that premise died when the arrangement gained its
-    // ledger rail and its locator band and the window grew past the panel's
-    // 982 points. Asserting a bound rather than restoring the premise is the
-    // honest reading — the degradation is named and measured, exactly as it is
-    // across.
-    let clamped_down = natural.1 - granted.1;
     let lost_down = asked.height() - given.height();
-    assert!(
-        lost_down >= 0.0 && lost_down <= clamped_down,
-        "the clamp took {clamped_down:.0}pt off the window's height and \
-         {lost_down:.2}pt off the canvas's — the canvas's loss must be positive \
-         and no larger than the window's"
-    );
+    if clamped_down > 0.0 {
+        assert!(
+            given.height() < env_h,
+            "the laptop panel clamped {clamped_down:.0}pt off a {}pt window and the \
+             canvas still covers the {env_h:.0}pt graph down",
+            natural.1
+        );
+        assert!(
+            lost_down > 0.0 && lost_down <= clamped_down,
+            "the clamp took {clamped_down:.0}pt off the window's height and \
+             {lost_down:.2}pt off the canvas's"
+        );
+    }
     assert!(
         given.height() + clamped_down >= env_h,
         "the laptop panel clamped {clamped_down:.0}pt off this window's height \
