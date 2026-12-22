@@ -603,6 +603,20 @@ pub fn live_spec_sampled(
     spec_path: &str,
     sample: Option<SampleRate>,
 ) -> Result<(LiveDashboard, Composed), String> {
+    live_spec_sampled_in_mode(spec_path, sample, Mode::Light)
+}
+
+/// [`live_spec_sampled`] with the first composition inked directly for `mode`,
+/// avoiding a second composition on the first frame of a dark window.
+///
+/// # Errors
+///
+/// As [`live_spec`].
+pub fn live_spec_sampled_in_mode(
+    spec_path: &str,
+    sample: Option<SampleRate>,
+    mode: Mode,
+) -> Result<(LiveDashboard, Composed), String> {
     let parsed = parse_spec_path(spec_path).map_err(|e| format!("Parse error: {e}"))?;
     let mut dash = LiveDashboard::load_parsed(
         parsed,
@@ -616,6 +630,7 @@ pub fn live_spec_sampled(
     if sample.is_some() {
         dash.set_sample(sample);
     }
+    let _ = dash.set_mode(mode);
     let composed = dash.present()?;
     Ok((dash, composed))
 }

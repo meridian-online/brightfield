@@ -66,6 +66,8 @@ pub struct ProtocolPanels {
     /// Whether the tiles are composed with DuckDB confined to the snapshot, as a Protocol nobody
     /// has trusted is drawn ([`load_shipped`]).
     pub confined: bool,
+    /// The light or dark mode the tiles were composed in.
+    pub mode: Mode,
 }
 
 impl ProtocolPanels {
@@ -678,6 +680,7 @@ pub(crate) fn load_in(
         tables: Arc::new(tables),
         skipped,
         confined: false,
+        mode,
     })
 }
 
@@ -804,6 +807,7 @@ pub(crate) fn load_shipped_in(
         tables: Arc::new(tables),
         skipped,
         confined: true,
+        mode,
     })
 }
 

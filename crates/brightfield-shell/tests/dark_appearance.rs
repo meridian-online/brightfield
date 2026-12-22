@@ -876,3 +876,236 @@ fn macos_window_theme_and_bundle_integration() {
         );
     }
 }
+
+/// A dark-mode start composes its first chart scene once, directly in dark,
+/// rather than composing once in light during `Boot` and recomposing on the
+/// first frame via `ChartDoc::set_mode`.
+#[test]
+fn dark_start_composes_first_chart_scene_once_in_dark() {
+    use brightfield_protocol::layout::Flow;
+
+    let housing = own_housing_copy("dark_start_single_compose");
+    let housing_str = housing.to_str().expect("utf-8 housing path");
+    let bars_spec = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/bars.yaml");
+    let bars_str = bars_spec.to_str().expect("utf-8 bars spec path");
+
+    // 1. Data-file dark boot (`Boot::data_file_in_mode` and `startup::opening_boot_in_mode`):
+    //    one composition in Dark; `ChartDoc::set_mode(Mode::Dark)` is a no-op.
+    let boot = Boot::data_file_in_mode(housing_str, Mode::Dark).expect("dark data_file boot");
+    assert_eq!(boot.composed.mode, Mode::Dark);
+    let live = boot
+        .live
+        .as_ref()
+        .expect("data_file boot carries a live dashboard");
+    assert_eq!(live.mode(), Mode::Dark);
+    assert_eq!(
+        live.composes(),
+        1,
+        "Boot::data_file_in_mode must compose once"
+    );
+
+    let mut dark_data_app = MeridianApp::headless(boot, Mode::Dark)
+        .with_appearance(Appearance::System)
+        .with_initial_system_mode(Some(Mode::Dark));
+    assert!(
+        !dark_data_app.chart_doc_mut().set_mode(Mode::Dark),
+        "first-frame set_mode(Dark) must not recompose a dark-booted data file"
+    );
+    assert_eq!(
+        dark_data_app
+            .chart_doc()
+            .live_dashboard()
+            .expect("live dashboard")
+            .composes(),
+        1,
+        "data-file dark start must remain at one composition after set_mode(Dark)"
+    );
+
+    let startup_data_boot = brightfield_shell::startup::opening_boot_in_mode(
+        Some(housing_str),
+        None,
+        Flow::Vertical,
+        None,
+        Mode::Dark,
+    )
+    .expect("startup dark data_file boot");
+    assert_eq!(startup_data_boot.composed.mode, Mode::Dark);
+    assert_eq!(
+        startup_data_boot
+            .live
+            .as_ref()
+            .expect("live dashboard")
+            .composes(),
+        1
+    );
+
+    // 2. Chart-spec dark boot (`Boot::open_sampled_in_mode` and
+    //    `startup::opening_boot_in_mode`): one composition in Dark, and the
+    //    first full window frame performs the exact same number of compositions
+    //    as a Light start (no extra `set_mode` re-composition), whereas a
+    //    Light-booted document in a Dark window pays one extra composition.
+    let spec_dark_boot =
+        Boot::open_sampled_in_mode(bars_str, Flow::Vertical, None, None, Mode::Dark)
+            .expect("dark chart spec boot");
+    assert_eq!(spec_dark_boot.composed.mode, Mode::Dark);
+    assert_eq!(
+        spec_dark_boot
+            .live
+            .as_ref()
+            .expect("live dashboard")
+            .composes(),
+        1,
+        "Boot::open_sampled_in_mode must compose once"
+    );
+    let size = spec_dark_boot.window_size();
+    let screen = egui::vec2(size.0, size.1);
+
+    let mut dark_spec_app = MeridianApp::headless(spec_dark_boot, Mode::Dark)
+        .with_appearance(Appearance::System)
+        .with_initial_system_mode(Some(Mode::Dark));
+    assert!(
+        !dark_spec_app.chart_doc_mut().set_mode(Mode::Dark),
+        "first-frame set_mode(Dark) must not recompose a dark-booted chart spec"
+    );
+    assert_eq!(
+        dark_spec_app
+            .chart_doc()
+            .live_dashboard()
+            .expect("live dashboard")
+            .composes(),
+        1
+    );
+    let dark_ctx = egui::Context::default();
+    let _ = run_frame_with_system_theme(
+        &dark_ctx,
+        &mut dark_spec_app,
+        screen,
+        Vec::new(),
+        Some(egui::Theme::Dark),
+    );
+    assert_eq!(dark_spec_app.mode(), Mode::Dark);
+    assert_eq!(dark_spec_app.chart_doc().composed.mode, Mode::Dark);
+    let dark_frame_composes = dark_spec_app
+        .chart_doc()
+        .live_dashboard()
+        .expect("live dashboard")
+        .composes();
+
+    let spec_light_boot =
+        Boot::open_sampled_in_mode(bars_str, Flow::Vertical, None, None, Mode::Light)
+            .expect("light chart spec boot");
+    let mut light_spec_app = MeridianApp::headless(spec_light_boot, Mode::Light);
+    let light_ctx = egui::Context::default();
+    let _ = run_frame_with_system_theme(
+        &light_ctx,
+        &mut light_spec_app,
+        screen,
+        Vec::new(),
+        Some(egui::Theme::Light),
+    );
+    let light_frame_composes = light_spec_app
+        .chart_doc()
+        .live_dashboard()
+        .expect("live dashboard")
+        .composes();
+    assert_eq!(
+        dark_frame_composes, light_frame_composes,
+        "dark start must not perform an extra composition relative to a light start"
+    );
+
+    // Control check: a document booted in Light and handed to a Dark window
+    // still self-heals via `ChartDoc::set_mode`, paying one extra composition.
+    let legacy_light_boot =
+        Boot::open_sampled(bars_str, Flow::Vertical, None, None).expect("light boot");
+    let mut mismatched_app = MeridianApp::headless(legacy_light_boot, Mode::Dark);
+    let mismatched_ctx = egui::Context::default();
+    let _ = run_frame_with_system_theme(
+        &mismatched_ctx,
+        &mut mismatched_app,
+        screen,
+        Vec::new(),
+        Some(egui::Theme::Dark),
+    );
+    assert_eq!(mismatched_app.chart_doc().composed.mode, Mode::Dark);
+    assert_eq!(
+        mismatched_app
+            .chart_doc()
+            .live_dashboard()
+            .expect("live dashboard")
+            .composes(),
+        dark_frame_composes + 1,
+        "a mismatched Light boot in a Dark window must pay exactly one extra composition"
+    );
+
+    // 3. Shipped chart start dark boot (`Boot::start_in_mode` and
+    //    `startup::opening_boot_in_mode`).
+    let start_boot = brightfield_shell::startup::opening_boot_in_mode(
+        None,
+        Some(brightfield_shell::starts::DASHBOARD),
+        Flow::Vertical,
+        None,
+        Mode::Dark,
+    )
+    .expect("dark shipped start boot");
+    assert_eq!(start_boot.composed.mode, Mode::Dark);
+    assert_eq!(
+        start_boot.live.as_ref().expect("live dashboard").composes(),
+        1,
+        "shipped chart start dark boot must compose once"
+    );
+
+    // 4. Opening a data file inside an already-dark window composes once in Dark.
+    let mut open_app = MeridianApp::headless(Boot::empty(), Mode::Dark);
+    let open_ctx = egui::Context::default();
+    open_app.open_data_file(&open_ctx, housing_str);
+    assert_eq!(open_app.chart_doc().composed.mode, Mode::Dark);
+    assert_eq!(
+        open_app
+            .chart_doc()
+            .live_dashboard()
+            .expect("live dashboard")
+            .composes(),
+        1,
+        "open_data_file in a dark window must compose once in Dark"
+    );
+    assert!(!open_app.chart_doc_mut().set_mode(Mode::Dark));
+}
+
+/// `brightfield-shot --theme dark --vello-only` writes `boot.composed` directly
+/// without running an egui frame, so dark mode must reach `Boot::open_sampled_in_mode`.
+#[test]
+fn brightfield_shot_vello_only_dark_composes_in_dark_mode() {
+    let bars_spec = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/bars.yaml");
+    let out = scratch("brightfield_shot_vello_only_dark");
+    let status = Command::new(env!("CARGO_BIN_EXE_brightfield-shot"))
+        .args([
+            "--spec",
+            bars_spec.to_str().expect("utf-8 bars spec"),
+            "--theme",
+            "dark",
+            "--scale",
+            "1",
+            "--vello-only",
+            "--out",
+            out.to_str().expect("utf-8 out"),
+        ])
+        .status()
+        .expect("run brightfield-shot --vello-only");
+    assert!(
+        status.success(),
+        "brightfield-shot --theme dark --vello-only failed: {status}"
+    );
+
+    let image = image::open(&out)
+        .expect("read vello-only dark PNG")
+        .to_rgba8();
+    assert_eq!(
+        pixels_of(&image, INK_LIGHT.surface),
+        0,
+        "vello-only dark capture must contain zero light chart surface pixels"
+    );
+    assert!(
+        pixels_of(&image, INK_DARK.surface) > 0,
+        "vello-only dark capture must contain dark chart surface pixels"
+    );
+}

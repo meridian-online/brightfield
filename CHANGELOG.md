@@ -11,6 +11,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Added
 
 - The mark's size and opacity are set on the chart shelf: `Tab` on the mark cell's list turns to its settings.
+- `export-png --theme light|dark` draws a chart, dashboard or panel in the dark theme as well as the light one, which stays the default.
 
 ## [0.1.10] - 2026-12-20
 
