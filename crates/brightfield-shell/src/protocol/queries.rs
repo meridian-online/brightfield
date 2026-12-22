@@ -494,10 +494,9 @@ impl ProtocolModel {
     /// It survives the write: saving does not clear it, so saving twice writes
     /// the same bytes to the same place rather than the second Save finding
     /// nothing to do. `MeridianApp::has_protocol_to_save` is this question
-    /// asked of the window, and it is what decides what the **chart command
-    /// palette** offers. The inspector rail does not offer Save on any window
-    /// — the entry it would draw is the editor's own buffer save, under the
-    /// same verb name — see `crate::inspector::dispatchable`.
+    /// asked of the window, and it is what decides whether the YAML editor
+    /// offers Save Protocol beside its own Save file, in its toolbar and so in
+    /// the Inspector.
     #[must_use]
     pub const fn source(&self) -> Option<&OneStepProtocol> {
         self.source.as_ref()

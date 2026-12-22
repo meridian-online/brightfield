@@ -389,8 +389,9 @@ impl Window {
         self.press(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.text("save-spec");
+        self.text("save-protocol");
         self.press(egui::Key::Enter);
+        assert_eq!(self.app.open_overlay(), None, "the palette ran the save");
         self.settle();
     }
 

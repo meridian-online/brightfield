@@ -10,6 +10,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ### Changed
 
+- With the YAML editor focused, the Inspector offers **Save file** and, where there is a Protocol to save, **Save Protocol**. The palette lists the same two saves as **Save editor changes** (`save-spec`) and **Save** (`save-protocol`); `save-spec` used to save the Protocol there and now writes only the editor's file.
 - In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
 
 ## [0.1.11] - 2026-12-22
@@ -28,10 +29,6 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - The grid's compact header band names each column's type by its title on a row of its own.
 - When a ribbon tab's commands do not fit, the rest move into a `More` menu with their full labels, rather than shrinking to icons or keycaps.
 - Banners, refusals and other notices are reworded in plain language that says what to do next.
-
-### Changed
-
-- With the YAML editor focused, the Inspector offers **Save file** and, where there is a Protocol to save, **Save Protocol**. The palette lists the same two saves as **Save editor changes** (`save-spec`) and **Save** (`save-protocol`); `save-spec` used to save the Protocol there and now writes only the editor's file.
 
 ### Fixed
 
