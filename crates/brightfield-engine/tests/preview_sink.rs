@@ -201,6 +201,10 @@ fn a_step_after_a_sink_reads_what_the_sink_read() {
     assert_eq!(first_column(&page), ["6", "7"]);
     // With no step after the open, the read is of the sink itself.
     assert_eq!(warm.chain_row_count(&[], &stop).expect("counts"), 1);
+    let (rows, columns) = warm
+        .chain_profile(&[], "export", &stop)
+        .expect("the sink's rows are profiled");
+    assert_eq!((rows, columns.len()), (1, 1));
 }
 
 #[test]
@@ -230,4 +234,61 @@ fn a_sink_may_share_a_tables_name_and_end_in_a_comment() {
         ),
     ];
     assert!(engine(warm.chain_page(&chain, 1, &stop)).contains("export"));
+}
+
+#[test]
+fn a_sink_reads_the_steps_before_it_whatever_they_name() {
+    let (_dir, data) = orders();
+    let stop = PreviewStop::default();
+    // The first statement names a column as the sink is named; the second
+    // chain's filter is named as its sink is.
+    let mentions = [
+        step(
+            "rows",
+            PreviewOp::Statement("SELECT n, kind AS export FROM orders WHERE n > 2".to_owned()),
+        ),
+        step("export", sink("SELECT n FROM rows ORDER BY n", "out.csv")),
+    ];
+    let shares = [
+        step("kept", PreviewOp::Where("n > 5".to_owned())),
+        step("kept", sink("SELECT n FROM kept ORDER BY n", "out.csv")),
+    ];
+    let mut warm = open(&data, &[]);
+    let stale = [step("export", PreviewOp::Where("n > 6".to_owned()))];
+    assert_eq!(warm.chain_row_count(&stale, &stop).expect("counts"), 1);
+    for (chain, first, rows) in [(&mentions, "3", 5), (&shares, "6", 2)] {
+        // Twice, since the second read finds the first one's tables.
+        for _ in 0..2 {
+            let page = warm.chain_page(chain, 1, &stop).expect("the sink reads");
+            assert_eq!(first_column(&page), [first]);
+            assert_eq!(warm.chain_row_count(chain, &stop).expect("counts"), rows);
+        }
+        let cold = preview_row_count_stoppable(
+            &data,
+            FileReader::Csv,
+            "orders",
+            chain,
+            bounds(&stop),
+            PreviewExtensions::none(),
+        );
+        assert_eq!(cold.expect("the cold count reads"), rows);
+    }
+}
+
+#[test]
+fn one_read_of_a_sampling_sink_describes_one_set_of_rows() {
+    let (_dir, data) = orders();
+    let stop = PreviewStop::default();
+    let mut warm = open(&data, &[]);
+    let op = sink(
+        "SELECT a.n FROM orders a, orders b, orders c WHERE random() < 0.5",
+        "out.csv",
+    );
+    for _ in 0..5 {
+        let page = warm
+            .read("export", Some("orders"), &op, 1000, &stop)
+            .expect("the sink reads");
+        let shown: usize = page.batches.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(page.rows, shown as u64);
+    }
 }

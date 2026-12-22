@@ -2014,7 +2014,7 @@ impl crate::WarmPreview {
                 preloaded,
                 created_views,
                 unpreviewable_views,
-                (previous, open.upstream.last().map(|(_, op)| op.clone())),
+                (previous, open.upstream.last().cloned()),
             )
         };
 
