@@ -69,3 +69,41 @@ fn a_tile_with_no_room_for_its_name_draws_no_part_of_it() {
     }
     assert!(dropped > 0, "no page here was short enough to drop a name");
 }
+
+/// A category bar's own names come before its `Count` title: at the height a
+/// histogram keeps its x title, a bar tile gives it up and names both rows.
+#[test]
+fn a_short_category_tile_keeps_its_rows_names_over_its_count_title() {
+    let spec = "data:\n  t:\n    - { side: left, n: 3 }\n    - { side: right, n: 5 }\n\
+                plot:\n  - mark: barX\n    data: { from: t }\n    x: n\n    y: side\n";
+    let composed = compose_spec_str_at(spec, None, Rect::new(0.0, 0.0, 380.0, 52.0))
+        .unwrap_or_else(|e| panic!("the bars must compose: {e}"));
+    let plot = &composed.plots[0];
+    assert_eq!(plot.rect.height, 52.0);
+    let names = &plot.y_tick_label_boxes;
+    assert_eq!(names.len(), 2, "a row lost its name: {names:?}");
+    for (name, at) in names {
+        assert!(at.y0 >= 0.0, "{name} starts above the tile: {at:?}");
+    }
+    let title = plot.axes.x.and_then(|x| x.title);
+    assert!(title.is_none(), "the x title was kept: {title:?}");
+}
+
+/// The top row of ten sits hard against the frame, so its name is the one a
+/// tile without clearance above the frame cuts.
+#[test]
+fn a_short_tile_of_ten_categories_cuts_none_of_the_names_it_draws() {
+    let rows: String = (0..10)
+        .map(|i| format!("    - {{ side: cat{i}, n: {} }}\n", i + 1))
+        .collect();
+    let spec = format!(
+        "data:\n  t:\n{rows}plot:\n  - mark: barX\n    data: {{ from: t }}\n    x: n\n    y: side\n"
+    );
+    let composed = compose_spec_str_at(&spec, None, Rect::new(0.0, 0.0, 380.0, 52.0))
+        .unwrap_or_else(|e| panic!("the bars must compose: {e}"));
+    let names = &composed.plots[0].y_tick_label_boxes;
+    assert!(!names.is_empty(), "no row was named");
+    for (name, at) in names {
+        assert!(at.y0 >= 0.0, "{name} starts above the tile: {at:?}");
+    }
+}

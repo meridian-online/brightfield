@@ -809,6 +809,13 @@ pub(super) fn compose_from_results(
             } else {
                 6.0
             };
+            // A category axis sets a name level with its top row, so its labels
+            // need clearance above the frame that a number axis's do not.
+            let fit_top_floor = if band_y_count > 0 {
+                band_top_floor
+            } else {
+                title_top_floor
+            };
             // An x title is drawn whole or not at all. The margins' spare goes
             // first; a tile still too short for the title beside its heading,
             // tick labels and data area draws without it, since the title
@@ -816,7 +823,7 @@ pub(super) fn compose_from_results(
             if titles.x.is_some()
                 && !margin_floors_fit(
                     rect.height,
-                    title_top_floor,
+                    fit_top_floor,
                     brightfield_render::axis::x_axis_bottom_floor(true, plot_sample.is_some()),
                 )
             {
@@ -842,7 +849,7 @@ pub(super) fn compose_from_results(
                     ),
                     plot_sample.is_some(),
                 )
-                .fit_in(rect.width, rect.height, title_top_floor, base_bottom_floor)
+                .fit_in(rect.width, rect.height, fit_top_floor, base_bottom_floor)
                 .fit_band_y(
                     rect.height,
                     band_y_count,
@@ -880,7 +887,7 @@ pub(super) fn compose_from_results(
                     plot_sample.is_some(),
                 );
                 let grown = rows_past_band_margins(base_margins, &titles, past)
-                    .fit_in(rect.width, rect.height, title_top_floor, grown_bottom_floor)
+                    .fit_in(rect.width, rect.height, fit_top_floor, grown_bottom_floor)
                     .fit_band_y(
                         rect.height,
                         band_y_count,
