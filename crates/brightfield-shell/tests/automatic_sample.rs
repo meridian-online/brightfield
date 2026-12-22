@@ -823,6 +823,55 @@ fn zooming_out_after_in_returns_the_rate_the_plot_opened_with() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// **Zoomed in, the example is still a band, not the pattern of its generator.**
+///
+/// [`TEN_MILLION`]'s own `description` says the points are thickest along the
+/// band's middle and that a close zoom shows no regular pattern. Rows made by
+/// modular arithmetic sit on a lattice, which a whole-extent picture hides and
+/// a narrow one draws as evenly spaced stripes with nothing between them. So
+/// this lays a 200 by 200 grid of cells over the middle of the band between
+/// spread 40 and 45, following its slope: scattered points reach nearly every
+/// cell, and a lattice leaves most of them empty.
+#[test]
+fn the_ten_million_row_example_is_a_band_with_no_stripes_when_zoomed_in() {
+    let text = std::fs::read_to_string(TEN_MILLION).expect("read the example");
+    let spec: serde_yaml::Value = serde_yaml::from_str(&text).expect("the example is YAML");
+    let query = spec["data"]["points"]["query"]
+        .as_str()
+        .expect("the example generates `points` from a query");
+
+    let (occupied, middle, edge): (u64, u64, u64) = duckdb::Connection::open_in_memory()
+        .expect("duckdb")
+        .query_row(
+            &format!(
+                "WITH zoomed AS (
+                   SELECT spread, depth - 0.625 * spread AS across
+                   FROM ({query}) WHERE spread >= 40 AND spread < 45
+                 )
+                 SELECT
+                   count(DISTINCT (floor((spread - 40) * 40), floor((across - 15) * 20)))
+                     FILTER (across >= 15 AND across < 25),
+                   count(*) FILTER (across >= 15 AND across < 25),
+                   count(*) FILTER (across < 5 OR across >= 35)
+                 FROM zoomed"
+            ),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("count the zoomed rows");
+
+    assert!(
+        occupied >= 39_600,
+        "{middle} rows reach only {occupied} of the 40,000 cells across the middle of the \
+         band: the rest are the gaps between a lattice's stripes"
+    );
+    assert!(
+        middle > edge * 4,
+        "the middle quarter of the band holds {middle} rows and its two outer eighths {edge}: \
+         the band no longer thins out towards its edges"
+    );
+}
+
 /// **AC4: zooming in densifies; it does not reshuffle.**
 ///
 /// [`TEN_MILLION`]'s own `description` states the nesting claim this proves: a
