@@ -1255,15 +1255,12 @@ impl MeridianApp {
                 .is_some_and(|m| m.shown() && m.knows_step(step))
     }
 
-    /// Whether the manifest on disk rules `step` out: it parses and does not list it. One that
-    /// does not parse, as one half written by another program does not, rules nothing out.
+    /// Whether the manifest on disk rules `step` out: it parses and does not list it. One that is
+    /// missing or does not parse, as while another program writes it, rules nothing out.
     fn manifest_rules_out(&self, step: &str) -> bool {
         let Some(dir) = self.step_protocol_dir() else {
             return true;
         };
-        if !dir.join(arc::spec::MANIFEST_FILENAME).is_file() {
-            return true;
-        }
         arc::spec::Manifest::load(&dir).is_ok_and(|m| m.steps.iter().all(|s| s.name != step))
     }
 
@@ -1400,6 +1397,7 @@ impl MeridianApp {
     /// in `tests/step_pane.rs`).
     pub(super) fn reset_step_pane_state(&mut self, incoming_dir: Option<PathBuf>) {
         self.step_pane.buffers.clear();
+        self.step_pane.kept_unlisted.clear();
         self.step_pane.editor.clear();
         self.step_pane.last_analysis = None;
         self.step_pane.last_schema = None;

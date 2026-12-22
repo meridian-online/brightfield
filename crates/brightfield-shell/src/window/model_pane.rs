@@ -130,6 +130,9 @@ pub(super) struct ModelSpine {
     /// group never drops a valid derived table from Open Places
     /// (`folding_stage_in_model_spine_keeps_derived_table_open_place`).
     pub(super) all_tables: Vec<String>,
+    /// The raw and failed-rows tables of the steps the Protocol was made with, which no row opens
+    /// but a step's Grid does, so their open places stand while the Protocol makes them.
+    plumbing_tables: Vec<String>,
     /// The Protocol's steps by name, with the tables of [`Self::all_tables`] a step makes and
     /// then those it reads. Independent of fold state, as that is.
     pub(super) step_tables:
@@ -300,6 +303,7 @@ impl ModelDoc {
             // Any derived tabular step recorded after the model's own load/silver/failed steps
             // (for example a `join-tables` step) also opens its grid view when clicked on the
             // spine and stays valid in Open Places even when its stage or group is folded.
+            let mut plumbing_tables: Vec<String> = Vec::new();
             for node in model.full_graph().nodes.values() {
                 if node.kind == brightfield_protocol::graph::AssetKind::Source
                     || !node.kind.is_tabular()
@@ -310,7 +314,12 @@ impl ModelDoc {
                     .step
                     .as_deref()
                     .is_some_and(|step| made_with.contains(step));
-                if !is_made_with && !tables.iter().any(|t| t.eq_ignore_ascii_case(&node.label)) {
+                if tables.iter().any(|t| t.eq_ignore_ascii_case(&node.label)) {
+                    continue;
+                }
+                if is_made_with {
+                    plumbing_tables.push(node.label.clone());
+                } else {
                     tables.push(node.label.clone());
                 }
             }
@@ -348,6 +357,7 @@ impl ModelDoc {
                 tables: crate::protocol::SpineTables::of(&spine, &tables),
                 thin_tables: crate::protocol::SpineTables::of(&thin_spine, &tables),
                 all_tables: tables,
+                plumbing_tables,
                 step_tables,
                 spine,
                 thin_spine,
@@ -402,7 +412,7 @@ impl ModelDoc {
     }
 
     /// Whether the model still has what `place` shows: its table (including a derived step table
-    /// listed on its spine), or its join.
+    /// listed on its spine, and a raw or failed-rows table), or its join.
     pub(super) fn has_place(&self, place: &crate::spine::ModelPlace) -> bool {
         use crate::spine::ModelPlace;
         let model = &self.doc.model;
@@ -411,10 +421,12 @@ impl ModelDoc {
             ModelPlace::Table(name) => {
                 model.datasets.iter().any(|d| d.name == *name)
                     || self.grid_table.as_deref() == Some(name.as_str())
-                    || self
-                        .spine
-                        .as_ref()
-                        .is_some_and(|s| s.all_tables.iter().any(|t| t.eq_ignore_ascii_case(name)))
+                    || self.spine.as_ref().is_some_and(|s| {
+                        s.all_tables
+                            .iter()
+                            .chain(&s.plumbing_tables)
+                            .any(|t| t.eq_ignore_ascii_case(name))
+                    })
             }
             ModelPlace::Join(name) => model.relationships.iter().any(|r| r.name == *name),
             ModelPlace::Step(name) => self.knows_step(name),
@@ -1762,7 +1774,7 @@ impl MeridianApp {
                 graph.table() == Some(node),
             ),
             _ if moved => return,
-            _ => (behind, true),
+            _ => (behind.clone(), true),
         };
         // The canvas moves alone to what the window holds, and to a table no run has made, whose
         // preview is the grid's own to show.
@@ -1792,8 +1804,17 @@ impl MeridianApp {
             return;
         }
         if !self.open_model_in_grid(ctx, &Selection::Dataset(table)) {
-            // The banner says why the grid cannot show it, over the step it was asked from.
+            // The step goes back over the rows it was over, whose opening clears the banner that
+            // says why the grid cannot show these, so the banner is put up again after.
+            let id = NotificationId::new("open-model-grid");
+            let why = self.notifications.iter().find(|n| n.id == id).cloned();
+            if let Some(behind) = behind {
+                self.open_model_in_grid(ctx, &Selection::Dataset(behind));
+            }
             self.open_model_step(ctx, &step);
+            if let Some(why) = why {
+                self.notifications.raise(why);
+            }
             return;
         }
         if matches!(wanted, CanvasHolds::View { .. }) {

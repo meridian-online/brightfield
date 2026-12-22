@@ -2764,6 +2764,17 @@ fn a_derived_tables_mark_opens_its_step_and_its_name_opens_its_rows() {
         said(&win)
     );
     assert!(said(&win).is_empty(), "{:?}", said(&win));
+    // Asked for those rows from the step, the grid says why it cannot draw them, over the step.
+    click_place(&mut win, 0);
+    let at = win.drawn_row("sales_named").name_rect.center();
+    win.click(at);
+    win.frame(Vec::new());
+    let at = mark_of(&win, "sales_count");
+    win.click(at);
+    grid_key(&mut win);
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("sales_count"));
+    assert_eq!(said(&win), ["Could not open these rows in the grid"]);
+    assert_eq!(win.app.model_grid_table(), Some("sales_named"));
     click_place(&mut win, 0);
     assert!(!win.app.is_model_behind_grid());
     let at = mark(&win);
@@ -2987,7 +2998,8 @@ fn grid_from_a_step_over_another_table_opens_the_steps_own() {
     );
 }
 
-/// A manifest that does not parse when a run lands names no step as removed, so unsaved SQL stays.
+/// A manifest that does not parse when a run lands, or is then missing, names no step as removed,
+/// so unsaved SQL stays.
 #[test]
 fn a_manifest_that_does_not_parse_drops_no_unsaved_sql() {
     let mut win = Window::over_own_files();
@@ -3008,15 +3020,29 @@ fn a_manifest_that_does_not_parse_drops_no_unsaved_sql() {
         said(&win)
     );
     assert!(win.app.has_unsaved_work(), "the kept SQL is not marked");
+    std::fs::remove_file(dir.join("arcform.yaml")).unwrap();
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    assert!(
+        win.app.has_unsaved_work(),
+        "a missing manifest dropped the SQL: {:?}",
+        said(&win)
+    );
     win.app.reload_data_file(&ctx);
     assert!(win.app.close_question().is_some(), "nothing was asked");
 }
 
 /// Grid over a load step opens the raw table it makes, named by the place and the status band,
-/// and the table that was behind the step opens again from its row, with a later run's rows.
+/// and after a run that reads more rows, the table that was behind the step opens with them, from
+/// its own step's Grid and from its row.
 #[test]
 fn grid_from_a_load_step_opens_its_raw_table_and_the_way_back_works() {
-    let mut win = Window::over_own_files();
+    let data = scratch().join("own_files_that_grow");
+    std::fs::create_dir_all(&data).unwrap();
+    let file = data.join("sales.csv");
+    std::fs::write(&file, "id,name\n1,a\n2,b\n3,c\n").unwrap();
+    std::fs::write(data.join("items.csv"), "id,item\n1,x\n2,y\n3,z\n").unwrap();
+    let mut win = Window::open(&data, false);
     click_row(&mut win, "sales");
     let rows = |win: &Window| win.app.chart_doc().grid_drawn().expect("a grid").rows;
     win.frame(Vec::new());
@@ -3030,11 +3056,28 @@ fn grid_from_a_load_step_opens_its_raw_table_and_the_way_back_works() {
         "{}",
         win.app.status_lead()
     );
+    std::fs::write(&file, "id,name\n1,a\n2,b\n3,c\n4,d\n").unwrap();
     run_and_land(&mut win);
     click_row(&mut win, "silver_sales");
     grid_key(&mut win);
     assert_eq!(win.app.model_grid_table(), Some("sales"));
-    assert_eq!(rows(&win), sales);
+    assert_eq!(rows(&win), sales + 1);
+    click_row(&mut win, LOAD_SALES);
+    grid_key(&mut win);
+    assert_eq!(win.app.model_grid_table(), Some("raw_sales"));
+    click_row(&mut win, "sales");
+    win.frame(Vec::new());
+    assert_eq!(win.app.model_grid_table(), Some("sales"));
+    assert_eq!(rows(&win), sales + 1);
+
+    // The raw table's place stays open behind the other's, and opens it again.
+    let raw = place_labels(&win)
+        .iter()
+        .position(|label| label.starts_with("raw_sales"))
+        .unwrap_or_else(|| panic!("its place closed: {:?}", place_labels(&win)));
+    click_place(&mut win, raw);
+    win.frame(Vec::new());
+    assert_eq!(win.app.model_grid_table(), Some("raw_sales"));
     assert_eq!(said(&win), Vec::<String>::new());
 }
 
