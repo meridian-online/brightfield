@@ -4,7 +4,8 @@ This is libduckdb-sys 1.20001.0 as crates.io publishes it (duckdb-rs commit `e3b
 
 ## The changes
 
-**`managed-linked`**, a new feature, makes the build script link the DuckDB library Brightfield's managed edition builds (`scripts/build-duckdb.sh`, into `target/duckdb-managed/`) instead of compiling the bundled DuckDB. 
+**`managed-linked`**, a new feature, makes the build script link the DuckDB library Brightfield's managed edition builds (`scripts/build-duckdb.sh`, into `target/duckdb-managed/`) instead of compiling the bundled DuckDB.
+
 **A store of finished bundled builds.** The bundled build (`bundled` without `bundled-cmake`) links a DuckDB library that some checkout on the machine has already compiled from the same source, files, compiler and flags, when a directory outside the checkout holds one, and otherwise compiles as published and puts the result there. `docs/shared-duckdb-build.md` in Brightfield says what decides a match, where the directory is and how to turn it off (`BRIGHTFIELD_DUCKDB_BUILD_CACHE=off`). With the store off, and on a target that is not Unix, the bundled build is the published one.
 
 The files that differ from the published crate:
