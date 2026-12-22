@@ -15,10 +15,9 @@
 //! siblings — the move resolves to the node whose rendered centre is spatially
 //! nearest in the pressed direction (fed by [`set_geometry`](ProtocolNav::set_geometry)),
 //! so movement always matches the drawn layout. `za` folds/unfolds a
-//! parameterised family and `Enter`/`Esc` push/pop a drill stack whose
-//! breadcrumb tracks the path (no consecutive duplicates). No UI framework, no vello:
-//! the app's key handler calls these methods and re-reads
-//! [`cursor`](ProtocolNav::cursor); the headless tests drive the same surface.
+//! parameterised family. No UI framework, no vello: the app's key handler calls
+//! these methods and re-reads [`cursor`](ProtocolNav::cursor); the headless
+//! tests drive the same surface.
 //!
 //! Determinism: adjacency and sibling sets are `BTreeMap`/`Vec`-of-sorted-ids
 //! and geometry ties break by node id, so a move is reproducible.
@@ -54,7 +53,7 @@ pub enum FoldOutcome {
     NotAFamily,
 }
 
-/// The protocol panel's navigation + drill + fold state over one asset graph.
+/// The protocol panel's navigation and family-fold state over one asset graph.
 #[derive(Debug, Clone)]
 pub struct ProtocolNav {
     /// Consumers of each node (downstream), id-sorted — `l` targets.
@@ -71,8 +70,6 @@ pub struct ProtocolNav {
     expanded: BTreeSet<AssetId>,
     /// The focused node.
     cursor: Option<AssetId>,
-    /// The drill path — `Enter` pushes the cursor, `Esc` pops.
-    breadcrumb: Vec<AssetId>,
     /// The reading axis the spatial keys resolve against
     /// ([`set_geometry`](ProtocolNav::set_geometry)).
     flow: Flow,
@@ -154,7 +151,6 @@ impl ProtocolNav {
             families,
             expanded: BTreeSet::new(),
             cursor,
-            breadcrumb: Vec::new(),
             flow: Flow::default(),
             centers: BTreeMap::new(),
         }
@@ -366,41 +362,6 @@ impl ProtocolNav {
     #[must_use]
     pub fn is_expanded(&self, id: &AssetId) -> bool {
         self.expanded.contains(id)
-    }
-
-    /// `Enter` — drill into the focused node: push it onto the drill stack. The
-    /// breadcrumb tracks the drill PATH with **no consecutive duplicates** —
-    /// drilling the already-current node (a repeated `Enter`) is a no-op, so the
-    /// crumb never stacks `fetch › fetch › …`. Returns whether a node was pushed.
-    pub fn drill_in(&mut self) -> bool {
-        let Some(cur) = self.cursor.clone() else {
-            return false;
-        };
-        if self.breadcrumb.last() == Some(&cur) {
-            return false;
-        }
-        self.breadcrumb.push(cur);
-        true
-    }
-
-    /// `Esc` — pop one level off the drill stack, returning the cursor to the
-    /// parent level. Returns whether a level was popped.
-    pub fn drill_out(&mut self) -> bool {
-        if self.breadcrumb.pop().is_none() {
-            return false;
-        }
-        // The cursor returns to the now-deepest breadcrumb entry (the parent),
-        // or is left where it is when the stack empties.
-        if let Some(parent) = self.breadcrumb.last() {
-            self.cursor = Some(parent.clone());
-        }
-        true
-    }
-
-    /// The drill breadcrumb, root → deepest — the bottom-bar drill path.
-    #[must_use]
-    pub fn breadcrumb(&self) -> &[AssetId] {
-        &self.breadcrumb
     }
 }
 
@@ -625,29 +586,6 @@ steps:
     }
 
     #[test]
-    fn enter_esc_push_and_pop_the_drill_stack() {
-        let g = chain_graph();
-        let mut nav = ProtocolNav::new(&g);
-        assert!(nav.breadcrumb().is_empty());
-        let root = nav.cursor().cloned().unwrap();
-        assert!(nav.drill_in());
-        assert_eq!(nav.breadcrumb(), std::slice::from_ref(&root));
-        // Move down, drill again — the breadcrumb tracks the path.
-        nav.to_consumer();
-        let child = nav.cursor().cloned().unwrap();
-        assert!(nav.drill_in());
-        assert_eq!(nav.breadcrumb(), &[root.clone(), child.clone()]);
-        // Esc pops one level and returns the cursor to the parent.
-        assert!(nav.drill_out());
-        assert_eq!(nav.breadcrumb(), std::slice::from_ref(&root));
-        assert_eq!(nav.cursor().unwrap(), &root);
-        // Esc to empty, then Esc on an empty stack is a wall.
-        assert!(nav.drill_out());
-        assert!(nav.breadcrumb().is_empty());
-        assert!(!nav.drill_out());
-    }
-
-    #[test]
     fn nav_construction_is_deterministic() {
         let g = chain_graph();
         let a = ProtocolNav::new(&g);
@@ -787,20 +725,5 @@ steps:
         assert!(nav.move_dir(to_r), "the vertical key steps to the sibling");
         assert_eq!(nav.cursor().unwrap(), &right);
         assert_eq!(nav.layer[nav.cursor().unwrap()], base_layer);
-    }
-
-    /// A repeated `Enter` on the current node does not stack a duplicate crumb.
-    #[test]
-    fn drill_in_dedups_the_current_node() {
-        let g = chain_graph();
-        let mut nav = ProtocolNav::new(&g);
-        assert!(nav.drill_in(), "first drill pushes the crumb");
-        assert_eq!(nav.breadcrumb().len(), 1);
-        assert!(!nav.drill_in(), "a repeat on the same node is a no-op");
-        assert_eq!(nav.breadcrumb().len(), 1, "no consecutive-duplicate crumb");
-        // Moving to a new node, then drilling, grows the path.
-        nav.to_consumer();
-        assert!(nav.drill_in());
-        assert_eq!(nav.breadcrumb().len(), 2);
     }
 }

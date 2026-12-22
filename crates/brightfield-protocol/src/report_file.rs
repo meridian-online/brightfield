@@ -140,6 +140,12 @@ fn insert_report_node(
         step: None,
         family_count: None,
         issue,
+        stage: None,
+        group: None,
+        kinds: Vec::new(),
+        plumbing_drawer: None,
+        tile_steps: Vec::new(),
+        tile_group_count: None,
     });
     id
 }
@@ -273,6 +279,12 @@ mod tests {
                 step: Some("load_orders".to_string()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
         nodes.insert(
@@ -284,6 +296,12 @@ mod tests {
                 step: Some("load_unused".to_string()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
         nodes.insert(
@@ -295,6 +313,12 @@ mod tests {
                 step: None,
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
         nodes.insert(
@@ -306,6 +330,12 @@ mod tests {
                 step: Some("kpis".to_string()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
         nodes.insert(
@@ -317,6 +347,12 @@ mod tests {
                 step: Some("no_negative".to_string()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
         let mut g = AssetGraph {
@@ -539,6 +575,12 @@ All order totals remained positive throughout the period.
                 step: Some("summary".to_string()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
 
@@ -585,6 +627,12 @@ All values are positive.
                 step: None,
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
         let file_collision = format!("file.{PROTO}.kpis");
@@ -597,6 +645,12 @@ All values are positive.
                 step: None,
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
         let table_collision = format!("asset.{PROTO}.no_negative");
@@ -609,6 +663,12 @@ All values are positive.
                 step: Some("unrelated_step".to_string()),
                 family_count: None,
                 issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
 

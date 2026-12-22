@@ -58,6 +58,21 @@ fn collect_strokes(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Stroke)
     }
 }
 
+/// Every galley a frame painted, with the bounds its letters cover.
+fn collect_bounds(shape: &egui::Shape, out: &mut Vec<(egui::Rect, String)>) {
+    match shape {
+        egui::Shape::Text(text) => {
+            out.push((text.visual_bounding_rect(), text.galley.text().to_owned()));
+        }
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_bounds(shape, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// One headless window over the housing sample.
 struct Window {
     app: MeridianApp,
@@ -69,7 +84,10 @@ struct Window {
 
 impl Window {
     fn housing() -> Self {
-        let path = housing();
+        Self::over(&housing())
+    }
+
+    fn over(path: &std::path::Path) -> Self {
         let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
         let mut win = Self {
             app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light),
@@ -146,6 +164,36 @@ impl Window {
         self.run(vec![egui::Event::PointerMoved(at)]);
         self.run(vec![button(at, true), button(at, false)]);
         self.settle();
+    }
+
+    /// The cell in column `col` that drew `value`, among the first `rows`
+    /// rows, and the middle of the value's painted letters there.
+    fn on_the_letters(&self, col: usize, rows: u64, value: &str) -> (GridCursor, egui::Pos2) {
+        let drawn = self.drawn();
+        let (_, head, head_clip) = drawn
+            .header_cells
+            .iter()
+            .find(|(c, ..)| *c == col)
+            .unwrap_or_else(|| panic!("column {col} drew no header cell"));
+        // Painted bounds, not the galley's position: a right-aligned value's
+        // position is its right edge, past its last letter.
+        let mut text = Vec::new();
+        for shape in &self.shapes {
+            collect_bounds(shape, &mut text);
+        }
+        (0..rows)
+            .find_map(|row| {
+                let (_, line, line_clip) = drawn.row_cells.iter().find(|(r, ..)| *r == row)?;
+                let cell = egui::Rect::from_x_y_ranges(
+                    head.intersect(*head_clip).x_range(),
+                    line.intersect(*line_clip).y_range(),
+                );
+                let (bounds, _) = text
+                    .iter()
+                    .find(|(bounds, drawn)| drawn == value && cell.contains(bounds.center()))?;
+                Some((GridCursor { row, col }, bounds.center()))
+            })
+            .unwrap_or_else(|| panic!("column {col} drew no {value:?}"))
     }
 
     /// Press `key` and let the window settle.
@@ -611,4 +659,28 @@ fn with_the_grid_focused_the_frame_keys_leave_the_chart_alone() {
         win.doc().navigated(),
         "`=` did not zoom the chart with the chart pane focused"
     );
+}
+
+/// **A press on a value's own letters puts the cursor on its cell.** A label
+/// that could be selected would take the press from the cell under it, and a
+/// press at a numeric cell's middle misses the digits, so this presses on the
+/// drawn text: a left-aligned string, a sentinel pill and a SQL `NULL`.
+#[test]
+fn a_press_on_a_values_letters_puts_the_cursor_on_its_cell() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let path = dir.path().join("letters.csv");
+    std::fs::write(&path, "city,visits\nAlameda,1\nN/A,2\nConcord,\n").expect("the CSV writes");
+    let mut win = Window::over(&path);
+
+    for (col, value) in [(0, "Alameda"), (0, "N/A"), (1, "NULL")] {
+        let (here, at) = win.on_the_letters(col, 3, value);
+        win.run(vec![egui::Event::PointerMoved(at)]);
+        win.run(vec![button(at, true), button(at, false)]);
+        win.settle();
+        assert_eq!(
+            win.cursor().at,
+            here,
+            "a press on the letters of {value:?} did not put the cursor there"
+        );
+    }
 }

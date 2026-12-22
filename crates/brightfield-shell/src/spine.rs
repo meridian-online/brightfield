@@ -414,16 +414,30 @@ pub fn duration_text(ms: u64) -> String {
     format!("{}h {:02}m", minutes / 60, minutes % 60)
 }
 
-/// The fold control a row of a parameterised family carries.
+/// Which fold layer a [`SpineFold`] control toggles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpineFoldKind {
+    /// A topological stage band header (`ProtocolModel::toggle_stage_fold`).
+    Stage,
+    /// An authored group header inside an expanded stage (`ProtocolModel::toggle_group_fold`).
+    Group,
+    /// A parameterised family tile or its first expanded member (`ProtocolModel::toggle_family_fold`).
+    Family,
+    /// A plumbing drawer beneath an outcome node (`ProtocolModel::toggle_drawer_fold`).
+    Drawer,
+}
+
+/// The fold control a collapsible row carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpineFold {
-    /// The id of the family's tile, which a click on the control folds or
-    /// unfolds.
+    /// The fold target id (`StageBand::id`, `GroupBand::id`, `FamilyTile::id`,
+    /// or drawer anchor `AssetId`), which a click on the control toggles.
     pub family: String,
-    /// Whether the family is folded to its one row. An unfolded family carries
-    /// the control on the first row of its members.
+    /// Which fold layer clicking this control toggles.
+    pub kind: SpineFoldKind,
+    /// Whether this target is currently collapsed.
     pub folded: bool,
-    /// How many instances the family repeats.
+    /// How many steps or instances this fold encloses.
     pub members: usize,
 }
 
