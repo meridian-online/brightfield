@@ -218,7 +218,7 @@ In `crates/brightfield-protocol/src/`, two pure, deterministic modules (backed b
 | `outline_pane.rs` | `OutlinePane`, `places_ui` and open-place types (`PlaceTab`, `PlaceDrawn`, `PlaceAsk`), `spine_list_ui`, `spine_thin_ui`, stage/group/drawer rows, `Compact`/`Expand all` fold-controls row, and `caption_font`. |
 | `queries.rs` | `readers_in`, graph/table/chart/column/step-removal/inspector-fact/breadcrumb queries on `ProtocolModel`, outline column chords, and the shelf column list (`show_column_list_card`). |
 | `run_state.rs` | `Problem`, `check_message`, `run_header`, `format_step_line`, `EditOverlay`, `run_state_recorded`, status/gloss wording, `human_bytes`, `ProtocolModel` run/log/problem/status methods, and run-state tests. |
-| `spine.rs` | `PreviewedColumn`, `NodeView`, `SpineMarker`, `SpineRole`, `Spine`, `SpineRow` (with private `PlainSpineRow`), uniform left stage headers, merged 1:1 `(Step, Asset)` rows, plumbing drawers, lane geometry, `ProtocolModel` spine/outline builders, and file-row label tests. |
+| `spine.rs` | `ModelJoins`, `PreviewedColumn`, `NodeView`, `SpineMarker`, `SpineRole`, `Spine`, `SpineRow` (with private `PlainSpineRow`), uniform left stage headers, merged 1:1 `(Step, Asset)` rows, plumbing drawers, lane geometry, `ProtocolModel` spine/outline builders, and file-row label tests. |
 
 In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` groups the identity and display fields passed to `SpineRow::plain`, removing both `too_many_arguments` and `fn_params_excessive_bools` from its signature. In `crates/brightfield-shell/src/share_protocol.rs`, private `AttachTarget` groups the borrowed fields of a parsed `ATTACH` statement passed to `classify_attach`.
 

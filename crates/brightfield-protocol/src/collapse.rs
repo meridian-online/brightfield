@@ -404,7 +404,7 @@ fn authored_group_for_step(seam: &Seam, classification: &GraphClassification) ->
         .as_deref()
         .map(str::trim)
         .filter(|g| !g.is_empty())?;
-    if group.starts_with("ingest/")
+    if (group.starts_with("ingest/") || group.starts_with("join/"))
         && classification
             .step_to_drawer_anchor
             .contains_key(&seam.step)
@@ -3184,6 +3184,89 @@ steps:
                 .values()
                 .any(|n| matches!(n.kind, AssetKind::StageTile | AssetKind::GroupTile)),
             "expand_all opens all split GroupBands"
+        );
+    }
+
+    #[test]
+    fn opening_pre_join_drawer_above_auto_fold_threshold_reveals_clean_table_directly() {
+        let mut yaml = String::from("name: large_pre_join\nsteps:\n");
+        let mut raw = BTreeMap::new();
+        for i in 0..9 {
+            let name = format!("shape_{i}");
+            yaml.push_str(&format!(
+                "  - name: {name}\n    stage: shape\n    sql: sql/{name}.sql\n"
+            ));
+            raw.insert(
+                name.clone(),
+                Ok(format!("CREATE TABLE {name}_tbl AS SELECT {i} AS id;")),
+            );
+        }
+        yaml.push_str(concat!(
+            "  - name: clean_orders_key\n",
+            "    stage: join\n",
+            "    group: join/joined_orders\n",
+            "    tags: [plumbing, pre-join]\n",
+            "    sql: sql/clean_orders_key.sql\n",
+            "  - name: joined_orders\n",
+            "    stage: join\n",
+            "    sql: sql/joined_orders.sql\n",
+        ));
+        raw.insert(
+            "clean_orders_key".to_string(),
+            Ok(
+                "-- brightfield-clean-keys: joined_orders\nCREATE TABLE orders_clean AS SELECT * FROM shape_0_tbl;"
+                    .to_string(),
+            ),
+        );
+        raw.insert(
+            "joined_orders".to_string(),
+            Ok(
+                "CREATE TABLE joined_orders AS SELECT * FROM orders_clean JOIN shape_1_tbl USING (id);"
+                    .to_string(),
+            ),
+        );
+
+        let manifest = parse_manifest_str(&yaml).unwrap();
+        let full = build_graph(&manifest, &raw);
+        let sql = crate::cte::manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+
+        let mut state = FoldState::default_for(&full, &input);
+        let anchor = "asset.large_pre_join.joined_orders".to_string();
+        let clean_tbl = "asset.large_pre_join.orders_clean".to_string();
+
+        let resting = fold_graph(&full, &input, &state);
+        assert!(
+            resting
+                .graph
+                .nodes
+                .get(&anchor)
+                .and_then(|n| n.plumbing_drawer.as_ref())
+                .is_some(),
+            "joined_orders must carry a collapsed pre-join drawer at rest"
+        );
+        assert!(
+            !resting.graph.nodes.contains_key(&clean_tbl),
+            "clean table must be hidden while pre-join drawer is closed"
+        );
+
+        assert!(state.toggle_drawer(&anchor));
+        let opened = fold_graph(&full, &input, &state);
+        assert!(
+            opened.graph.nodes.contains_key(&clean_tbl),
+            "opening pre-join drawer above the auto-fold threshold must reveal orders_clean directly, not behind a collapsed join/ GroupTile"
+        );
+        assert!(
+            !opened
+                .graph
+                .nodes
+                .values()
+                .any(|n| n.kind == AssetKind::GroupTile && n.label.contains("join/")),
+            "pre-join drawer step must not create a join/ GroupTile when opened"
         );
     }
 }
