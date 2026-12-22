@@ -886,6 +886,18 @@ pub fn colour_reverse_applies(marks: &[MarkKind]) -> bool {
     })
 }
 
+/// Whether a plot's `colorScale: log` and `colorScale: quantile` set its colour
+/// scale: when a dot or a choropleth is among `marks`, the two renderers
+/// `default_renderers_scaled` hands the scale to. A hexbin, a raster and a cell
+/// draw their linear ramp under either name.
+///
+/// It is the judge an editor asks before it offers the two, of the marks whose
+/// fill reads data: a dot or a country in a literal ink builds no ramp.
+#[must_use]
+pub fn colour_log_quantile_applies(marks: &[MarkKind]) -> bool {
+    colour_reverse_applies(marks) || marks.contains(&MarkKind::Geo)
+}
+
 /// Run each colour scale the other way, as the plot's `colorReverse: true`
 /// asked: a ramp's stops from the far end, a category list from the last.
 ///
