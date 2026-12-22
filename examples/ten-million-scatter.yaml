@@ -20,22 +20,38 @@ meta:
     No flag turns this on. `--force-sample` still exists and still outranks the
     policy, but a plot that needs a sample no longer waits to be told.
 
-    The picture is a correlated band rather than uniform noise, so a reader can
-    see that a 1-in-n sample of a shape is still that shape. Power-of-two
-    moduli nest: every point drawn here is also drawn at every coarser rate, so
-    changing the rate densifies the picture instead of reshuffling it.
+    The picture is a correlated band rather than uniform noise: depth climbs
+    with spread, and the points are thickest along the band's middle and thin
+    out towards its edges. Zoom in and it is still that band, with no pattern
+    left over from how the rows were made, so a reader can see that a 1-in-n
+    sample of a shape is still that shape. Each value comes from a hash of the
+    row's number. Simple modular arithmetic would put the points on a regular
+    grid, which a close zoom draws as stripes. The dots are small so that they do
+    not merge into one solid block.
+
+    Power-of-two moduli nest: every point drawn here is also drawn at every
+    finer rate, so zooming in densifies the picture instead of reshuffling it.
 data:
   points:
     query: |
+      -- `u` is 0 to 1 and even, `noise` is 0 to 1 and thickest at 0.5. Each
+      -- hash reads its own run of numbers, so no two of them are related.
       SELECT
-        (i * 2654435761 % 100003) / 1000.0                                AS spread,
-        (i * 2654435761 % 100003) / 1600.0
-          + ((i * 40503 + 12345) % 40009) / 1000.0                        AS depth
-      FROM range(10000000) AS t(i)
+        100 * u                  AS spread,
+        62.5 * u + 40 * noise    AS depth
+      FROM (
+        SELECT
+          hash(i) / 18446744073709551616.0            AS u,
+          ( hash(i + 10000000) / 18446744073709551616.0
+          + hash(i + 20000000) / 18446744073709551616.0
+          + hash(i + 30000000) / 18446744073709551616.0 ) / 3  AS noise
+        FROM range(10000000) AS t(i)
+      )
 plot:
   - mark: dot
     data: { from: points }
     x: spread
     y: depth
+    r: 0.6
 width: 640
 height: 480

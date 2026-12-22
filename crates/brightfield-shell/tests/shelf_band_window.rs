@@ -391,10 +391,10 @@ fn composite(over: egui::Color32, ground: egui::Color32) -> [u8; 3] {
     ]
 }
 
-/// **The ground each of the band's cells is painted on**, as a live window
-/// draws it: the cell's fill laid over the band's own, read off the shapes a
-/// headless frame handed the painter.
-fn cell_grounds() -> Vec<[u8; 3]> {
+/// **The ground each of the band's cells is painted on** in a live window of
+/// `size`, and the rectangle the shelf band occupies over the hero pane, read
+/// off the shapes a headless frame handed the painter.
+fn cell_grounds(size: (f32, f32)) -> (Vec<[u8; 3]>, egui::Rect) {
     let path = housing();
     let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
     let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
@@ -403,7 +403,7 @@ fn cell_grounds() -> Vec<[u8; 3]> {
     let raw = |events| egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1440.0, 900.0),
+            egui::vec2(size.0, size.1),
         )),
         events,
         ..Default::default()
@@ -425,33 +425,51 @@ fn cell_grounds() -> Vec<[u8; 3]> {
             .expect("the band painted a fill over that rect")
     };
     let ground = at(drawn.rect);
-    ShelfChannel::ALL
+    let grounds = ShelfChannel::ALL
         .iter()
         .map(|c| composite(at(drawn.cells[c.index()]), ground))
-        .collect()
+        .collect();
+    (grounds, drawn.rect)
 }
 
-/// How many pixels of `image` are within `slack` of `colour` on each channel.
-fn pixels_of(image: &image::RgbaImage, colour: [u8; 3], slack: u8) -> usize {
-    image
-        .pixels()
-        .filter(|p| (0..3).all(|i| p.0[i].abs_diff(colour[i]) <= slack))
-        .count()
+/// How many pixels inside `rect` of `image` are within `slack` of `colour` on
+/// each channel.
+fn pixels_of_in_rect(
+    image: &image::RgbaImage,
+    rect: egui::Rect,
+    colour: [u8; 3],
+    slack: u8,
+) -> usize {
+    let x0 = (rect.min.x.max(0.0).floor() as u32).min(image.width());
+    let y0 = (rect.min.y.max(0.0).floor() as u32).min(image.height());
+    let x1 = (rect.max.x.max(0.0).ceil() as u32).min(image.width());
+    let y1 = (rect.max.y.max(0.0).ceil() as u32).min(image.height());
+    let mut count = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = image.get_pixel(x, y);
+            if (0..3).all(|i| p.0[i].abs_diff(colour[i]) <= slack) {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 /// **AC4.** A headless render of the dashboard, as `brightfield-shot` makes it,
-/// draws no band: no ground a live window gives the mark, x and y cells is on
-/// the page. A cell is the width of a third of the pane or more and 44 high, so
-/// a band would put thousands of pixels on each; the few that match by chance
-/// are the allowance. The colour cell is left out of the count: its ground is
-/// the warm off-white other surfaces of the window share.
+/// draws no band: no ground a live window gives the mark, x and y cells appears
+/// inside the shelf-band strip at the top of the map pane. A live band puts
+/// thousands of pixels of each ground in that strip; checking the strip itself
+/// avoids false positives from incidental anti-aliased pixels elsewhere in the
+/// window chrome. The colour cell is left out of the count: its ground is the
+/// warm off-white other surfaces of the window share.
 #[test]
 fn a_headless_capture_of_the_dashboard_draws_no_band() {
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
-    let grounds = cell_grounds();
     let path = housing();
     let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
     let size = boot.window_size();
+    let (grounds, band_rect) = cell_grounds(size);
     let out =
         std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shelf_band_window.capture.png");
     capture_png_prepared(
@@ -475,10 +493,10 @@ fn a_headless_capture_of_the_dashboard_draws_no_band() {
 
     for channel in [ShelfChannel::Mark, ShelfChannel::X, ShelfChannel::Y] {
         let ground = grounds[channel.index()];
-        let matched = pixels_of(&image, ground, 2);
+        let matched = pixels_of_in_rect(&image, band_rect, ground, 2);
         assert!(
             matched < 200,
-            "{} pixels of the capture are the {} cell's ground {ground:?}: \
+            "{} pixels in the shelf-band strip {band_rect:?} are the {} cell's ground {ground:?}: \
              the capture drew a band",
             matched,
             channel.word()

@@ -997,8 +997,8 @@ fn the_rows_pane_lists_the_rows_the_brush_selects() {
         .expect("the opened file has a live dashboard")
         .rows_mark();
     assert_eq!(
-        mark, 1,
-        "the hero's ghost is mark 0 and its subset is mark 1"
+        mark, 2,
+        "the hero's countries backdrop is mark 0, its ghost is mark 1, and its subset is mark 2"
     );
     let session = doc
         .live_coordinator()
@@ -1006,7 +1006,7 @@ fn the_rows_pane_lists_the_rows_the_brush_selects() {
         .session();
     assert_eq!(
         session
-            .step_rows_count(0, RowsAudience::Reader)
+            .step_rows_count(1, RowsAudience::Reader)
             .expect("ghost"),
         240,
         "the ghost layer declares no `filterBy:`, so it holds the whole file \

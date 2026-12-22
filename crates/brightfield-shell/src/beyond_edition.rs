@@ -825,6 +825,13 @@ mod tests {
                 reason: Reason::UnknownOperator("future_op@1".to_string()),
             })
         );
+        for edition in [Edition::Full, Edition::Managed] {
+            assert_eq!(
+                operator_step("fetch", "opendal_fetch@1", &empty, edition),
+                None,
+                "{edition:?} runs opendal_fetch, which starts no outside program"
+            );
+        }
         let with_ext = serde_json::json!({ "extension": "vendor/custom.duckdb_extension" });
         assert_eq!(
             operator_step(

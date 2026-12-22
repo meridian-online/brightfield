@@ -192,21 +192,7 @@ impl MeridianApp {
         if !self.folder_panel_active() {
             return;
         }
-        let area = egui::Area::new(egui::Id::new("bf-native-folder-sheet-modal"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::Pos2::ZERO)
-            .interactable(true);
-        ctx.memory_mut(|mem| mem.set_modal_layer(area.layer()));
-        area.show(ctx, |ui| {
-            let rect = ui.ctx().content_rect();
-            let mut blocker = ui.new_child(
-                egui::UiBuilder::new()
-                    .sense(egui::Sense::CLICK | egui::Sense::DRAG)
-                    .max_rect(rect),
-            );
-            blocker.set_min_size(rect.size());
-            let _ = blocker.response();
-        });
+        crate::ask_grant::draw_native_panel_modal_blocker(ctx);
     }
 
     /// Whether this window has someone to answer the panel the Protocols folder would be asked

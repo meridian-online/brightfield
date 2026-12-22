@@ -8,10 +8,10 @@ use brightfield_spec::layout::DEFAULT_COLOUR_STEPS;
 use brightfield_workbench::channel::ShelfChannel;
 
 use super::settings::{
-    end_number, end_text, format_specifier, log_refusal, pivot_number, row_key, steps_count,
-    ticks_count, ChannelSettings, Ends, Number, RowEdit, RowStep, SettingRow, SettingValue,
-    DOMAIN_ROW, FORMAT_ROW, LEGEND_ROW, LOG_CANNOT, NO_TITLE, PIVOT_ROW, RANGE_ROW, SCALE_ROW,
-    STEPS_ROW, TITLE_NEEDS_TEXT, TITLE_ROW,
+    end_number, end_text, format_specifier, log_refusal, opacity_number, pivot_number, row_key,
+    size_number, steps_count, ticks_count, ChannelSettings, Ends, Number, RowEdit, RowStep,
+    SettingRow, SettingValue, DOMAIN_ROW, FORMAT_ROW, LEGEND_ROW, LOG_CANNOT, NO_TITLE,
+    OPACITY_ROW, PIVOT_ROW, RANGE_ROW, SCALE_ROW, SIZE_ROW, STEPS_ROW, TITLE_NEEDS_TEXT, TITLE_ROW,
 };
 use super::{chord_token, key_token, shelf_keys, Binding, ShelfChannels, UNDO};
 use crate::shelf_edit::{default_marks, ListMark};
@@ -119,7 +119,7 @@ impl ListTab {
 /// query line does: a letter is text, `Enter` keeps the value, `Esc` drops it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowField {
-    /// The row the field is on: `title` or `ticks`.
+    /// The row the field is on: `title`, `ticks`, `size`.
     pub row: &'static str,
     /// What has been typed.
     pub text: String,
@@ -181,7 +181,7 @@ pub struct ColumnList {
     /// Which list is showing: the columns, the channel's settings, or every
     /// setting set on the chart.
     pub(super) tab: ListTab,
-    /// What the settings of x, y and colour read, handed in by the window, which
+    /// What the settings of each channel read, handed in by the window, which
     /// holds the plot. Empty until [`Self::set_settings`], and then a channel with no
     /// rows has no settings tab.
     pub(super) settings: ChannelSettings,
@@ -264,7 +264,7 @@ impl ColumnList {
         self.channel == ShelfChannel::Mark
     }
 
-    /// Hand the list what the settings of x, y and colour read. The cursor's row stays where
+    /// Hand the list what the settings of each channel read. The cursor's row stays where
     /// it is, as an index, and moves to the first row if the rows are fewer. On the set tab,
     /// the cursor stays on the same `(channel, row)` if still set, else lands on the same
     /// visual position among the remaining set rows (or clears to `None` once the list empties,
@@ -735,9 +735,8 @@ impl ColumnList {
     /// the chart's set rows, and back to its columns
     /// (`tab_turns_the_x_list_to_its_settings_and_tab_again_turns_it_back`).
     ///
-    /// A channel with no settings rows — the mark's, and any channel the list was
-    /// handed none for — stays on its columns. The query is kept across each turn
-    /// and narrows the rows of the tab it turns to. Turning away from the columns
+    /// A channel the list was handed no settings rows for stays on its columns.
+    /// The query is kept across each turn and narrows the rows of the tab it turns to. Turning away from the columns
     /// reports [`ListReport::Turned`], so the window backs out a preview that
     /// belongs to the columns; turning back, the cursor goes where the columns'
     /// own rule puts it (the column the channel holds, or the best match for a
@@ -940,6 +939,16 @@ impl ColumnList {
                 }
                 SettingValue::Number(pivot_number(&field.text)?)
             }
+            SIZE_ROW | OPACITY_ROW => {
+                if field.text.trim().is_empty() {
+                    return Ok(None);
+                }
+                SettingValue::Number(if field.row == SIZE_ROW {
+                    size_number(&field.text)?
+                } else {
+                    opacity_number(&field.text)?
+                })
+            }
             STEPS_ROW => {
                 if field.text.trim().is_empty() {
                     return Ok(None);
@@ -1082,6 +1091,8 @@ impl ColumnList {
                     Some(FORMAT_ROW) => format_specifier("").unwrap_err(),
                     Some(RANGE_ROW | DOMAIN_ROW) => end_number("").unwrap_err(),
                     Some(PIVOT_ROW) => pivot_number("").unwrap_err(),
+                    Some(SIZE_ROW) => size_number("").unwrap_err(),
+                    Some(OPACITY_ROW) => opacity_number("").unwrap_err(),
                     Some(STEPS_ROW) => steps_count("").unwrap_err(),
                     _ => ticks_count("").unwrap_err(),
                 };
@@ -1250,8 +1261,8 @@ impl ColumnList {
         self.cursor = self.held();
         self.scroll = true;
         // The tab is kept where the channel has it: x's settings or set tab to
-        // y's, and to colour's; a channel the list holds no rows for (the mark's)
-        // is left on its items.
+        // y's, colour's and the mark's; a channel the list holds no rows for is
+        // left on its items.
         match self.tab {
             ListTab::Settings => {
                 if self.has_settings() {
