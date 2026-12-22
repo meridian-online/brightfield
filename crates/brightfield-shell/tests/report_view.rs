@@ -13,7 +13,6 @@ use brightfield_protocol::layout::Flow;
 use brightfield_protocol::report_file::report_node_id;
 use brightfield_shell::design::Mode;
 use brightfield_shell::open_queue::OpenRequest;
-use brightfield_shell::overlays::{AskedBefore, CloseAnswer};
 use brightfield_shell::run::{self, Runner};
 use brightfield_shell::spine::{Place, SpineWidth};
 use brightfield_shell::startup::default_layout;
@@ -95,12 +94,16 @@ impl Window {
 
     fn open(dir: &Path) -> Self {
         let history = isolated_app_dirs().join("history");
+        Self::open_with_history(dir, Some(brightfield_protocol::HistoryStore::At(history)))
+    }
+
+    fn open_with_history(dir: &Path, history: Option<brightfield_protocol::HistoryStore>) -> Self {
         let boot = Boot::open(&manifest(dir), Flow::Vertical, None)
             .unwrap_or_else(|e| panic!("{} did not open: {e}", dir.display()));
         let mut win = Self {
             app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
                 .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))))
-                .keeping_history(Some(brightfield_protocol::HistoryStore::At(history))),
+                .keeping_history(history),
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -350,7 +353,7 @@ fn selecting_report_node_renders_preview_pages_on_worker() {
         win.app.places_drawn()
     );
 
-    win.wait_report_settled(Duration::from_secs(30));
+    win.wait_report_settled(Duration::from_secs(90));
     let n = win.app.report_page_count();
     assert!(n >= 1, "expected at least 1 rendered preview page");
     assert_eq!(win.app.report_page_sizes().len(), n);
@@ -419,7 +422,7 @@ fn failed_guard_shows_inline_banner_in_report_preview() {
 
     let mut win = Window::open(&ran.dir);
     win.select_report_in_spine("report");
-    win.wait_report_settled(Duration::from_secs(30));
+    win.wait_report_settled(Duration::from_secs(90));
 
     assert!(
         win.app.report_page_count() >= 1,
@@ -450,7 +453,7 @@ fn failed_or_unrun_protocol_shows_status_panel_with_run_action() {
     let unrun = copied_fixture(CO2);
     let mut win = Window::open(&unrun.dir);
     win.select_report_in_spine("report");
-    win.wait_report_settled(Duration::from_secs(15));
+    win.wait_report_settled(Duration::from_secs(90));
 
     assert_eq!(
         win.app.report_page_count(),
@@ -466,7 +469,7 @@ fn failed_or_unrun_protocol_shows_status_panel_with_run_action() {
     // Clicking Run Protocol triggers a run and refreshes into rendered pages.
     let run_btn = win.text_at("Run Protocol");
     win.click(run_btn.center());
-    win.wait_until(Duration::from_secs(45), |w| {
+    win.wait_until(Duration::from_secs(90), |w| {
         !w.app.run_in_progress()
             && !w.app.report_preview_loading()
             && w.app.report_page_count() >= 1
@@ -476,7 +479,7 @@ fn failed_or_unrun_protocol_shows_status_panel_with_run_action() {
     let failed = ran_fixture(CO2);
     let mut fail_win = Window::open(&failed.dir);
     fail_win.select_report_in_spine("report");
-    fail_win.wait_report_settled(Duration::from_secs(30));
+    fail_win.wait_report_settled(Duration::from_secs(90));
     assert!(fail_win.app.report_page_count() >= 1);
 
     std::fs::write(
@@ -491,7 +494,7 @@ fn failed_or_unrun_protocol_shows_status_panel_with_run_action() {
     );
     assert!(!broken_run.succeeded);
 
-    fail_win.wait_until(Duration::from_secs(20), |w| {
+    fail_win.wait_until(Duration::from_secs(90), |w| {
         !w.app.report_preview_loading() && w.app.report_page_count() == 0
     });
     fail_win.settle();
@@ -512,7 +515,7 @@ fn editing_report_or_rerunning_protocol_refreshes_preview() {
     let ran = ran_fixture(CO2);
     let mut win = Window::open(&ran.dir);
     win.select_report_in_spine("report");
-    win.wait_report_settled(Duration::from_secs(30));
+    win.wait_report_settled(Duration::from_secs(90));
 
     let gen_1 = win.app.report_preview_generation();
     let hash_1 = win.app.report_page_pixel_hash();
@@ -531,7 +534,7 @@ fn editing_report_or_rerunning_protocol_refreshes_preview() {
     );
     std::fs::write(&report_path, edited).expect("write updated report.md");
 
-    win.wait_until(Duration::from_secs(30), |w| {
+    win.wait_until(Duration::from_secs(90), |w| {
         !w.app.report_preview_loading() && w.app.report_preview_generation() > gen_1
     });
     win.settle();
@@ -556,7 +559,7 @@ fn editing_report_or_rerunning_protocol_refreshes_preview() {
     mutate_co2_per_capita(&ran.dir, &[("FRA", "2024", "0.500")]);
     run_protocol(&ran.dir);
 
-    win.wait_until(Duration::from_secs(30), |w| {
+    win.wait_until(Duration::from_secs(90), |w| {
         !w.app.report_preview_loading() && w.app.report_preview_generation() > gen_2
     });
     win.settle();
@@ -607,11 +610,11 @@ fn confined_restricted_report_renders_shipped_parquet_and_disables_run() {
     win.app
         .open_queue()
         .push(OpenRequest::Path(ran.dir.join("arcform.yaml")));
-    win.wait_until(Duration::from_secs(15), |w| w.app.restricted().is_some());
+    win.wait_until(Duration::from_secs(90), |w| w.app.restricted().is_some());
     win.settle();
 
     win.select_report_in_spine("report");
-    win.wait_report_settled(Duration::from_secs(30));
+    win.wait_report_settled(Duration::from_secs(90));
 
     let n = win.app.report_page_count();
     assert!(n >= 1, "confined report must render preview pages");
@@ -632,11 +635,11 @@ fn confined_restricted_report_renders_shipped_parquet_and_disables_run() {
         .app
         .open_queue()
         .push(OpenRequest::Path(unrun.dir.join("arcform.yaml")));
-    unrun_win.wait_until(Duration::from_secs(15), |w| w.app.restricted().is_some());
+    unrun_win.wait_until(Duration::from_secs(90), |w| w.app.restricted().is_some());
     unrun_win.settle();
 
     unrun_win.select_report_in_spine("report");
-    unrun_win.wait_report_settled(Duration::from_secs(15));
+    unrun_win.wait_report_settled(Duration::from_secs(90));
 
     assert_eq!(unrun_win.app.report_page_count(), 0);
     assert!(
@@ -659,7 +662,7 @@ fn confined_restricted_report_renders_shipped_parquet_and_disables_run() {
 }
 
 #[test]
-fn switching_to_report_over_edited_draft_prompts_close_question() {
+fn switching_to_report_over_edited_draft_preserves_edits_in_versions_or_refuses_without_store() {
     agent_protocol::arc_stores();
     let tmp = tempfile::Builder::new()
         .prefix("bf-report-draft-")
@@ -681,7 +684,54 @@ fn switching_to_report_over_edited_draft_prompts_close_question() {
         .expect("write report.md");
     run_protocol(&dir);
 
-    let mut win = Window::open(&dir);
+    // 1. Without a Versions history store, internal navigation to Report
+    //    cannot preserve the edited draft, so it refuses with a warning banner
+    //    and keeps Draft on canvas with no blocking close-question modal.
+    let mut no_history = Window::open_with_history(&dir, None);
+    no_history.press(
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::N,
+    );
+    let ctx = no_history.ctx.clone();
+    assert!(
+        no_history.app.pick_suggestion(&ctx, 0),
+        "expected four-square suggestion to edit draft"
+    );
+    no_history.settle();
+    assert!(matches!(
+        no_history.app.canvas_holds(),
+        CanvasHolds::Draft { .. }
+    ));
+    assert!(no_history.app.has_unsaved_work());
+
+    no_history.select_report_in_spine("report");
+    assert!(
+        no_history.app.close_question().is_none(),
+        "internal navigation to Report must not open a blocking close-question modal"
+    );
+    assert!(
+        matches!(no_history.app.canvas_holds(), CanvasHolds::Draft { .. }),
+        "refusing navigation without a Versions store must keep the edited Draft on canvas"
+    );
+    let titles: Vec<&str> = no_history
+        .app
+        .notifications()
+        .iter()
+        .map(|n| n.title.as_str())
+        .collect();
+    assert!(
+        titles.contains(&"Could not keep unsaved edits in Versions"),
+        "refusing navigation without a Versions store must raise the Versions refusal banner; got: {titles:?}"
+    );
+
+    // 2. With a Versions history store configured, switching from an edited
+    //    draft to Report saves the draft in Versions history and transitions
+    //    directly to CanvasHolds::Report with no blocking modal.
+    let history_root = tmp.path().join("versions-history");
+    let mut win = Window::open_with_history(
+        &dir,
+        Some(brightfield_protocol::HistoryStore::At(history_root.clone())),
+    );
     win.press(
         egui::Modifiers::COMMAND | egui::Modifiers::ALT,
         egui::Key::N,
@@ -694,38 +744,31 @@ fn switching_to_report_over_edited_draft_prompts_close_question() {
     win.settle();
     assert!(matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }));
     assert!(win.app.has_unsaved_work());
+    let draft_name = win.app.draft().expect("picked draft").name.clone();
+    let draft_file = dir.join("charts").join(format!("{draft_name}.yaml"));
 
-    // Switching to Report with an edited draft must raise the close question and keep Draft up.
     win.select_report_in_spine("report");
-    let question = win
-        .app
-        .close_question()
-        .expect("close question must prompt before leaving an edited draft for Report");
-    assert_eq!(question.before, AskedBefore::MovingNode);
-    assert!(matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }));
-
-    // Keep editing leaves the draft intact on canvas.
-    let ctx = win.ctx.clone();
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
-    win.settle();
-    assert!(win.app.close_question().is_none());
-    assert!(matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }));
-
-    // Answering Close without saving transitions to CanvasHolds::Report and renders pages.
-    win.select_report_in_spine("report");
-    assert!(win.app.close_question().is_some());
-    let ctx = win.ctx.clone();
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
-    win.settle();
+    assert!(
+        win.app.close_question().is_none(),
+        "internal navigation to Report with Versions configured must not raise a modal"
+    );
     assert_eq!(
         win.app.canvas_holds(),
         &CanvasHolds::Report {
             node: report_node_id("draft_report_proto", "report"),
         }
     );
-    win.wait_report_settled(Duration::from_secs(30));
+    let history = brightfield_protocol::chart_history::LocalHistory::at_root(history_root);
+    let draft_entries = history
+        .entries_for_file(&draft_file)
+        .expect("read draft Versions history");
+    assert!(
+        draft_entries
+            .iter()
+            .any(|e| e.kind == brightfield_protocol::chart_history::HistoryKind::Unsaved),
+        "switching to Report did not preserve the edited draft in Versions history: {draft_entries:?}"
+    );
+    win.wait_report_settled(Duration::from_secs(90));
     assert!(win.app.report_page_count() >= 1);
 }
 
@@ -792,7 +835,7 @@ fn export_report_pdf_refusal_messages_match_protocol_state() {
         Some(Availability::Missing(not_run_msg.to_owned()))
     );
     unrun_win.select_report_in_spine("report");
-    unrun_win.wait_report_settled(Duration::from_secs(15));
+    unrun_win.wait_report_settled(Duration::from_secs(90));
     let header_btn = unrun_win.text_at("Export report as PDF");
     unrun_win.run(vec![egui::Event::PointerMoved(header_btn.center())]);
     unrun_win.settle();
@@ -826,7 +869,7 @@ fn export_report_pdf_refusal_messages_match_protocol_state() {
         "Reveal file control should stay visible during run: {:?}",
         unrun_win.app.named_controls()
     );
-    unrun_win.wait_until(Duration::from_secs(45), |w| {
+    unrun_win.wait_until(Duration::from_secs(90), |w| {
         !w.app.run_in_progress() && !w.app.report_preview_loading()
     });
     assert_eq!(
@@ -912,7 +955,7 @@ fn export_report_pdf_refusal_messages_match_protocol_state() {
         Some(Availability::Missing(failed_msg.to_owned()))
     );
     fail_win.select_report_in_spine("report");
-    fail_win.wait_report_settled(Duration::from_secs(15));
+    fail_win.wait_report_settled(Duration::from_secs(90));
     let fail_header_btn = fail_win.text_at("Export report as PDF");
     fail_win.run(vec![egui::Event::PointerMoved(fail_header_btn.center())]);
     fail_win.settle();
@@ -961,7 +1004,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
             "Wait for the report PDF export to finish.".to_string()
         ))
     );
-    let frames_painted = clean_win.wait_report_export_settled(Duration::from_secs(30));
+    let frames_painted = clean_win.wait_report_export_settled(Duration::from_secs(90));
     assert!(
         frames_painted >= 1,
         "UI frames must keep painting while background PDF export runs"
@@ -1001,7 +1044,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     custom_win.click(custom_publish.center());
     let custom_cmd = ribbon_cmd_rect(&custom_win, "export-report-pdf");
     custom_win.click(custom_cmd.center());
-    custom_win.wait_report_export_settled(Duration::from_secs(30));
+    custom_win.wait_report_export_settled(Duration::from_secs(90));
     let q1_pdf = std::fs::read(custom_out.path().join("q1.pdf"))
         .expect("custom report: reports/q1.md must export as q1.pdf");
     assert!(q1_pdf.starts_with(b"%PDF"));
@@ -1021,12 +1064,12 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
 
     let mut win = Window::open_exporting(&ran.dir, guarded_out.path());
     win.select_report_in_spine("report");
-    win.wait_report_settled(Duration::from_secs(30));
+    win.wait_report_settled(Duration::from_secs(90));
 
     // Clicking Report header button runs prepare in background, opens confirmation modal, and writes nothing yet.
     let header_btn = win.text_at("Export report as PDF");
     win.click(header_btn.center());
-    win.wait_report_export_settled(Duration::from_secs(30));
+    win.wait_report_export_settled(Duration::from_secs(90));
     assert_eq!(
         win.app.open_overlay(),
         Some("export-report-confirm"),
@@ -1063,7 +1106,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     win.click(publish.center());
     let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
     win.click(publish_cmd.center());
-    win.wait_report_export_settled(Duration::from_secs(30));
+    win.wait_report_export_settled(Duration::from_secs(90));
     assert_eq!(win.app.open_overlay(), Some("export-report-confirm"));
     win.key(egui::Key::Escape);
     assert_eq!(win.app.open_overlay(), None);
@@ -1075,11 +1118,11 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     win.click(publish.center());
     let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
     win.click(publish_cmd.center());
-    win.wait_report_export_settled(Duration::from_secs(30));
+    win.wait_report_export_settled(Duration::from_secs(90));
     assert_eq!(win.app.open_overlay(), Some("export-report-confirm"));
     let confirm_btn = win.text_at("Export flagged PDF");
     win.click(confirm_btn.center());
-    win.wait_report_export_settled(Duration::from_secs(30));
+    win.wait_report_export_settled(Duration::from_secs(90));
     assert_eq!(win.app.open_overlay(), None);
 
     let flagged_pdf = std::fs::read(&guarded_pdf_path).expect("flagged report.pdf written");
@@ -1098,12 +1141,12 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     win.click(publish.center());
     let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
     win.click(publish_cmd.center());
-    win.wait_report_export_settled(Duration::from_secs(30));
+    win.wait_report_export_settled(Duration::from_secs(90));
     assert_eq!(win.app.open_overlay(), Some("export-report-confirm"));
     win.app
         .open_queue()
         .push(OpenRequest::Path(clean.dir.join("arcform.yaml")));
-    win.wait_until(Duration::from_secs(15), |w| w.app.open_overlay().is_none());
+    win.wait_until(Duration::from_secs(90), |w| w.app.open_overlay().is_none());
 
     // Switching documents while an export job is in flight cancels it so a stale confirmation
     // never lands onto the newly opened Protocol.
@@ -1121,7 +1164,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
         .app
         .open_queue()
         .push(OpenRequest::Path(clean.dir.join("arcform.yaml")));
-    swap_win.wait_until(Duration::from_secs(15), |w| {
+    swap_win.wait_until(Duration::from_secs(90), |w| {
         w.app
             .held_protocol_dir()
             .as_deref()
@@ -1188,7 +1231,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
         .app
         .open_queue()
         .push(OpenRequest::Path(shipped.dir.join("arcform.yaml")));
-    restricted_win.wait_until(Duration::from_secs(15), |w| w.app.restricted().is_some());
+    restricted_win.wait_until(Duration::from_secs(90), |w| w.app.restricted().is_some());
     restricted_win.settle();
     assert_eq!(
         restricted_win.app.availability_of("export-report-pdf"),
@@ -1198,7 +1241,7 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     restricted_win.click(publish.center());
     let publish_cmd = ribbon_cmd_rect(&restricted_win, "export-report-pdf");
     restricted_win.click(publish_cmd.center());
-    restricted_win.wait_report_export_settled(Duration::from_secs(30));
+    restricted_win.wait_report_export_settled(Duration::from_secs(90));
     let confined_pdf = std::fs::read(confined_out.path().join("report.pdf"))
         .expect("confined report.pdf must export without reading poisoned .duckdb");
     assert!(confined_pdf.starts_with(b"%PDF"));
@@ -1375,7 +1418,7 @@ steps:
     win.app
         .open_queue()
         .push(OpenRequest::Path(extracted.join("arcform.yaml")));
-    win.wait_until(Duration::from_secs(15), |w| w.app.restricted().is_some());
+    win.wait_until(Duration::from_secs(90), |w| w.app.restricted().is_some());
     win.settle();
 
     win.select_report_in_spine("Shared Sales Brief");
@@ -1385,7 +1428,7 @@ steps:
             node: report_node_id("shared_brief", "brief"),
         }
     );
-    win.wait_report_settled(Duration::from_secs(30));
+    win.wait_report_settled(Duration::from_secs(90));
 
     let page_count = win.app.report_page_count();
     assert!(

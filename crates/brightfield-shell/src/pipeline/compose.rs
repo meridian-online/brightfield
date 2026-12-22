@@ -621,15 +621,26 @@ pub(super) fn compose_from_results(
                     beyond_frame: beyond_frame.get(mi).copied().unwrap_or(false),
                 });
             }
-            if chart_data.is_empty() {
-                // A plot whose marks each queried clean and came back with no
+            let has_non_backdrop = group
+                .mark_indices
+                .iter()
+                .any(|&mi| !super::is_countries_backdrop(marks[mi]));
+            let non_backdrop_drawn = drawn
+                .iter()
+                .any(|&mi| !super::is_countries_backdrop(marks[mi]));
+            if chart_data.is_empty() || (has_non_backdrop && !non_backdrop_drawn) {
+                // A plot whose data marks each queried clean and came back with no
                 // rows — no engine refusal touched this group (`mark_faults`
                 // carries no entry for any of its marks) and the plot itself has
-                // a navigated extent in force. That second condition is what
-                // makes this the empty-under-NAVIGATION case rather than an
-                // ordinary empty result: an unnavigated plot with no marks to
-                // draw keeps today's behaviour (dropped below), because there is
-                // no "held frame" for it to stay honest about.
+                // a navigated extent in force. A countries backdrop (`geo` over
+                // the bundled countries source) still returns polygons when every
+                // data mark returns zero rows, so a map whose non-backdrop marks
+                // all came back empty takes this same path while keeping the
+                // drawn backdrop underneath. That second condition is what makes
+                // this the empty-under-NAVIGATION case rather than an ordinary
+                // empty result: an unnavigated plot with no marks to draw keeps
+                // today's behaviour (dropped below), because there is no "held
+                // frame" for it to stay honest about.
                 let no_faults = !group
                     .mark_indices
                     .iter()
@@ -638,20 +649,24 @@ pub(super) fn compose_from_results(
                     plot_extent.is_some() && no_faults && any_real_batch,
                     session,
                 ) {
-                    // Fetch each mark's real column types first, with no
+                    // Fetch each missing mark's real column types first, with no
                     // `ChartData` borrowing `synthetic_batches` yet — the second
                     // pass below is what turns them into entries, once this
-                    // plot's own marks have a home apiece. A schema miss on any
-                    // of them (the source has since vanished, say) abandons the
-                    // whole plot rather than drawing one layer's axes and not the
-                    // other's, so `chart_data` stays empty and the plot is
-                    // dropped exactly as it would be without this fallback.
-                    let renderers: Vec<(usize, &(dyn MarkRenderer + Send + Sync))> = group
+                    // plot's own missing marks have a home apiece. A schema miss
+                    // on any of them (the source has since vanished, say)
+                    // abandons the synthetic fallback rather than drawing one
+                    // layer's axes and not the other's.
+                    let missing_marks: Vec<usize> = group
                         .mark_indices
+                        .iter()
+                        .copied()
+                        .filter(|mi| !drawn.contains(mi))
+                        .collect();
+                    let renderers: Vec<(usize, &(dyn MarkRenderer + Send + Sync))> = missing_marks
                         .iter()
                         .filter_map(|&mi| find_renderer(&registry, kinds[mi]).map(|r| (mi, r)))
                         .collect();
-                    if renderers.len() == group.mark_indices.len() {
+                    if renderers.len() == missing_marks.len() {
                         for &(mi, _) in &renderers {
                             if let Ok(schema) = session.mark_schema(mi) {
                                 synthetic_batches.push(RecordBatch::new_empty(schema));
@@ -668,6 +683,10 @@ pub(super) fn compose_from_results(
                                 if plot_y_column.is_none() {
                                     plot_y_column =
                                         channel_maps[mi].get(Channel::Y).map(str::to_string);
+                                }
+                                if plot_group_column.is_none() {
+                                    plot_group_column =
+                                        channel_maps[mi].stacked_group().map(str::to_string);
                                 }
                                 if plot_fill_column.is_none() {
                                     plot_fill_column =

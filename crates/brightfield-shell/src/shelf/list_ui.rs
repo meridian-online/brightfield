@@ -961,6 +961,7 @@ impl ColumnList {
                 let open = tab == self.tab;
                 let ink = if open { primary } else { secondary };
                 let text = match tab {
+                    ListTab::Columns => self.items_word().to_string(),
                     ListTab::Set => format!("{} {set_count}", tab.word()),
                     _ => tab.word().to_string(),
                 };
@@ -1816,6 +1817,15 @@ impl ColumnList {
         }
     }
 
+    /// What the list's first tab is called: the mark's cell lists marks.
+    fn items_word(&self) -> &'static str {
+        if self.is_marks() {
+            "marks"
+        } else {
+            ListTab::Columns.word()
+        }
+    }
+
     /// The foot: a key chip and a word for each key the state the list is in
     /// answers, a pair to a unit and wrapped between pairs to the width.
     ///
@@ -1835,6 +1845,18 @@ impl ColumnList {
             // Before `Esc`, the last key of the columns' foot.
             columns_pairs.insert(columns_pairs.len() - 1, TURN_HINT);
         }
+        // `Tab` on the set tab goes back to the marks on the mark's cell.
+        let to_items = |hints: &[(&'static str, &'static str)]| {
+            hints
+                .iter()
+                .map(|&(key, word)| match key {
+                    "Tab" => (key, self.items_word()),
+                    _ => (key, word),
+                })
+                .collect::<Vec<_>>()
+        };
+        let set_pairs = to_items(&SET_HINTS);
+        let set_empty_pairs = to_items(&SET_EMPTY_HINTS);
         let pairs: &[(&str, &str)] = if self.field.is_some() {
             &FIELD_HINTS
         } else if self.querying {
@@ -1843,9 +1865,9 @@ impl ColumnList {
             &SETTINGS_HINTS
         } else if self.tab == ListTab::Set {
             if self.settings.set_count() > 0 || self.set_pinned.is_some() {
-                &SET_HINTS
+                &set_pairs
             } else {
-                &SET_EMPTY_HINTS
+                &set_empty_pairs
             }
         } else {
             &columns_pairs

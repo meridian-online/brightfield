@@ -688,10 +688,12 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
     assert_eq!(rows[step].lanes.to_below, [0], "the load makes the table");
     assert_eq!(rows[table].lanes.from_above, [0]);
     assert!(
-        rows.iter()
-            .filter(|r| r.role == SpineRole::View)
-            .all(|r| r.lanes.node.is_none()),
-        "a view is a way to look at a table, not a node of the graph"
+        rows[table].lanes.node.is_some(),
+        "the table Asset row occupies a graph lane"
+    );
+    assert!(
+        rows.iter().all(|r| r.role != SpineRole::View),
+        "interactive spine omits separate View rows: {rows:?}"
     );
 }
 

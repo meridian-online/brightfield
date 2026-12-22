@@ -510,16 +510,16 @@ fn the_window_is_sized_from_the_inspector_rails_declared_width() {
          {need_w:.0}pt raster — something will be clipped"
     );
 
-    // Down: the title band, the ribbon's command row, the status band and the
-    // ledger rail come off the window, and the pane frame takes its padding
-    // above and below. The canvas's own head band is NOT a term here because
-    // only the graph canvas draws one — the chart canvas's panes carry their
-    // own headers. The toolbar band is a term too, and for this gesture-less
-    // dashboard it must be exactly zero — quiet means no row, and no row means
-    // no budget.
+    // Down: the title band, the status band and the ledger rail come off the
+    // window, and the pane frame takes its padding above and below. The ribbon
+    // opens collapsed by default (matching `window/boot.rs::chrome_budget`),
+    // so `RIBBON_BAND_HEIGHT` is not reserved at first boot. The canvas's own
+    // head band is NOT a term here because only the graph canvas draws one —
+    // the chart canvas's panes carry their own headers. The toolbar band is a
+    // term too, and for this gesture-less dashboard it must be exactly zero —
+    // quiet means no row, and no row means no budget.
     let content_h = h
         - arrangement::TITLE_BAND_HEIGHT
-        - arrangement::RIBBON_BAND_HEIGHT
         - chrome::status_rail_height()
         - arrangement::LEDGER_RAIL_HEIGHT
         - 2.0 * inset;

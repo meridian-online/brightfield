@@ -731,7 +731,7 @@ fn every_table_opens_from_one_row(mut win: Window) {
         .app
         .spine_rows()
         .iter()
-        .filter(|r| r.control)
+        .filter(|r| r.control && r.role == brightfield_shell::protocol::SpineRole::Asset)
         .map(|r| r.label.clone())
         .collect();
     assert_eq!(
