@@ -692,6 +692,37 @@ fn symlog_tick_values(lo: f64, hi: f64) -> Vec<f64> {
     out
 }
 
+/// `format` as a linear axis stepping by `step` prints it: a whole-number format
+/// takes the decimals a fractional step needs, trimmed so a whole tick prints
+/// whole, and any other is left as it is.
+fn widened(format: NumberFormat, step: f64) -> NumberFormat {
+    format
+        .widened_for_step(step)
+        .map_or(format, NumberFormat::trimmed)
+}
+
+/// The tick format the axis `scale` draws with when a plot asked for `format`
+/// and `target_count` ticks, so a readout beside the axis prints a value the way
+/// its ticks do. It differs from `format` only where a linear axis widens a
+/// whole-number format over a fractional step.
+#[must_use]
+pub fn tick_format_as_drawn(scale: &Scale, target_count: usize, format: &AxisFormat) -> AxisFormat {
+    match (scale, format) {
+        (
+            Scale::Linear {
+                domain_min,
+                domain_max,
+                ..
+            },
+            AxisFormat::Number(number),
+        ) if domain_max > domain_min && target_count > 0 => AxisFormat::Number(widened(
+            *number,
+            nice_step(domain_max - domain_min, target_count),
+        )),
+        _ => format.clone(),
+    }
+}
+
 fn compute_linear_ticks(
     domain_min: f64,
     domain_max: f64,
@@ -710,10 +741,11 @@ fn compute_linear_ticks(
     // never carry a digit the ticks do not differ by, nor lose one they do.
     // With no explicit format, fixed-point grouping with trailing zeros trimmed
     // (`,~f`) carries as many decimals as `step` needs so fine steps below 0.1
-    // do not round adjacent ticks to the same label.
-    let text = format
-        .unwrap_or_else(|| NumberFormat::parse(",~f").expect("a grouping specifier parses"))
-        .tick_format(domain_min, domain_max, step);
+    // do not round adjacent ticks to the same label. A whole-number format is
+    // widened for the same reason.
+    let format =
+        format.unwrap_or_else(|| NumberFormat::parse(",~f").expect("a grouping specifier parses"));
+    let text = widened(format, step).tick_format(domain_min, domain_max, step);
     let first = (domain_min / step).ceil() * step;
 
     let mut ticks = Vec::new();
@@ -2036,6 +2068,32 @@ mod tests {
         assert_eq!(
             labels_under(&linear(0.0, 1.0), Some(".0%")),
             ["0%", "20%", "40%", "60%", "80%", "100%"]
+        );
+    }
+
+    /// A whole-number format over a range narrow enough to step by fractions
+    /// carries the decimals the step needs, so no two ticks read alike, and a
+    /// tick on a whole number still prints as one.
+    #[test]
+    fn a_whole_number_format_over_a_narrow_range_repeats_no_label() {
+        assert_eq!(
+            labels_under(&linear(1000.0, 1002.0), Some(",d")),
+            ["1,000", "1,000.5", "1,001", "1,001.5", "1,002"]
+        );
+        assert_eq!(
+            labels_under(&linear(2020.0, 2021.0), Some("d")),
+            ["2020", "2020.2", "2020.4", "2020.6", "2020.8", "2021"]
+        );
+        // d3-format ignores a precision on `d`, so one does not bring the
+        // repeats back.
+        assert_eq!(
+            labels_under(&linear(0.0, 2.0), Some(".0d")),
+            ["0", "0.5", "1", "1.5", "2"]
+        );
+        // A step of one or more leaves the format as written.
+        assert_eq!(
+            labels_under(&linear(1000.0, 1005.0), Some(",d")),
+            ["1,000", "1,001", "1,002", "1,003", "1,004", "1,005"]
         );
     }
 
