@@ -12,6 +12,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 - In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
 
+### Fixed
+
+- The NYC yellow taxi example opens without a warning: its trip-distance histogram counts on a linear axis, where the bars can be compared.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added
