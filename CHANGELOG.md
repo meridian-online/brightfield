@@ -8,6 +8,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
+### Fixed
+
+- A sorted bar over several rows a category orders its categories by their totals, and its `limit` counts categories. It counted rows, so a kept category could lose part of its total and one category could fill the whole limit.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added
@@ -27,7 +31,6 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Fixed
 
 - `export-data` finds a chart or dashboard in `charts/` and `dashboards/` as well as a panel in `panels/`, as `export-png` does. A dashboard writes every table its charts read. A name more than one folder holds now needs its folder in front.
-- A sorted bar over several rows a category orders its categories by their totals, and its `limit` counts categories. It counted rows, so a kept category could lose part of its total and one category could fill the whole limit.
 - Brightfield no longer links the private macOS window blur functions that App Review refuses in a Mac App Store build. Brightfield never used them.
 - Opening a tile from a Protocol's panel gallery, or changing an axis setting on the chart shelf, no longer freezes the window while the data loads.
 - A whole-number axis over a narrow range no longer prints the same label on two ticks.
