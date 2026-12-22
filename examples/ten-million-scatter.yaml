@@ -30,8 +30,7 @@ meta:
     not merge into one solid block.
 
     Power-of-two moduli nest: every point drawn here is also drawn at every
-    coarser rate, so changing the rate densifies the picture instead of
-    reshuffling it.
+    finer rate, so zooming in densifies the picture instead of reshuffling it.
 data:
   points:
     query: |
