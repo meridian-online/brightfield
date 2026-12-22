@@ -31,7 +31,7 @@ The first screen should read as a workflow without being explained: the file, th
 - Colour is used to mark anything but a column's kind, a status, or a chart's own marks.
 - Two places draw the same column differently.
 - A screen is judged from stills rather than in the running app.
-- A control that works today can no longer be found.
+- A control that works today, other than the breadcrumb, can no longer be found.
 
 ## The rules
 
