@@ -274,6 +274,10 @@ impl Item<ProtocolDoc> for OutlinePane {
         if let Some(pick) = &picking {
             for row in &mut spine.rows {
                 row.kind_badge = None;
+                // Clear filter dimming while picking a table so only the pick's
+                // own `muted` rule controls fading
+                // (`spine_pick_clears_active_filter_dimming_on_candidates`).
+                row.dimmed = false;
                 if let Some(table) = pick_table(row) {
                     pick.dress(row, &table);
                 } else {
@@ -1929,11 +1933,14 @@ pub const GRAPH_CHIP_HINT: &str =
 ///
 /// # What a row's mark says
 ///
-/// A step's mark is its [`SpineState`]. A table, a family tile and the model
-/// step have no run state of their own, so theirs reads their existence
-/// marker: a thing that is there is ok, and one that is not, or is in no file
-/// yet, is not run. A step made from typed SQL says `not recorded` where a step
-/// that ran says what it made, since its mark alone reads as any step not run.
+/// A step row, a merged 1:1 `(Step, Asset)` table row, a family tile (rolled
+/// up from its members), and the model step row carry a [`SpineState`] in
+/// `row.state` and draw that state's mark. Only rows with no `state` (such as
+/// an unproduced external file or a multi-output child table) fall back to
+/// their existence marker: a thing that is there is ok, and one that is not,
+/// or is in no file yet, is not run. A step made from typed SQL says
+/// `not recorded` where a step that ran says what it made, since its mark
+/// alone reads as any step not run.
 ///
 /// # What the row is told
 ///
@@ -1954,9 +1961,11 @@ pub const GRAPH_CHIP_HINT: &str =
 /// - A step short of the open standard has a warning flag after its name.
 ///
 /// `timed` says whether any step of the spine has a timing: a spine with none
-/// draws no timeline column on any row, and table or file rows never reserve
-/// an empty timeline column since they carry no bar or duration, so their
-/// names keep the row's width after a run.
+/// draws no timeline column on any row. Standalone `Step` and `Model` rows
+/// (`StepEntry::Step`) reserve the timeline column when `timed` holds; merged
+/// step/table rows (`StepEntry::Table`) still carry `row.timing` for row hover
+/// tooltips, but do not reserve the timeline column so table names keep full
+/// width after a run.
 fn spine_row(
     ui: &mut egui::Ui,
     row: &SpineRow,

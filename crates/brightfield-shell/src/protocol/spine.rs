@@ -1892,8 +1892,9 @@ impl ProtocolModel {
         }
 
         if self.filter_matches.active {
-            row.dimmed =
-                !self.filter_matches.visible_matches.contains(node_id) && row.hidden_matches == 0;
+            row.dimmed = !self.filter_matches.visible_matches.contains(node_id)
+                && !self.filter_matches.matched_full_nodes.contains(node_id)
+                && row.hidden_matches == 0;
         }
 
         Some(row)

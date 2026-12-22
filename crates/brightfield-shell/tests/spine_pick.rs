@@ -867,3 +867,36 @@ fn candidate_tables_inside_collapsed_bands_are_reachable_during_spine_pick() {
         win.spine_labels()
     );
 }
+
+#[test]
+fn spine_pick_clears_active_filter_dimming_on_candidates() {
+    use brightfield_protocol::stage::ResolvedStage;
+
+    let mut win = window();
+    // Activate a `Publish` stage filter so `by_age` and `top` (in Shape) are
+    // dimmed before the pick starts.
+    win.app
+        .protocol_model_mut()
+        .set_filter_stage(Some(ResolvedStage::Publish));
+    win.settle();
+    assert!(
+        table_row(&win, "by_age").dimmed,
+        "by_age starts dimmed under Publish stage filter before pick"
+    );
+
+    // Start a SpinePick: candidate rows must not be dimmed while picking.
+    assert!(start(&mut win, &JOIN_LIKE, "house_age"), "{:?}", win.said());
+    assert!(
+        !table_row(&win, "by_age").dimmed,
+        "candidate by_age must not be dimmed during SpinePick"
+    );
+    assert!(
+        !table_row(&win, "top").dimmed,
+        "candidate top must not be dimmed during SpinePick"
+    );
+    assert!(
+        !win.rows().iter().any(|r| r.dimmed),
+        "no Spine row should carry filter dimming during SpinePick: {:?}",
+        win.rows()
+    );
+}
