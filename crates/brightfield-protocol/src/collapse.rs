@@ -89,6 +89,15 @@ pub struct FoldedGraph {
     pub(crate) cte_working_graph: Option<AssetGraph>,
 }
 
+impl FoldedGraph {
+    /// Pre-fold working graph containing expanded CTE nodes, when any SQL step
+    /// currently has its CTEs expanded.
+    #[must_use]
+    pub fn cte_working_graph(&self) -> Option<&AssetGraph> {
+        self.cte_working_graph.as_ref()
+    }
+}
+
 /// A detected name-cycle is only a genuine parameterised family when its
 /// instances are parameter-variants of one another — here: the external SOURCE
 /// hosts the member steps fetch from must be the SAME across the whole family.
@@ -1330,7 +1339,12 @@ impl FoldState {
 
         let mut state = Self::default();
         if non_plumbing_step_count <= AUTO_FOLD_STEP_THRESHOLD {
-            for band in bands {
+            let (g_open_families, _, _) = apply_layer2_drawers(&working, &classification, &empty);
+            for band in bands
+                .into_iter()
+                .chain(topological_stage_bands(&g_open_families, &classification))
+                .chain(topological_stage_bands(&working, &classification))
+            {
                 state.open_stages.insert(band.id);
                 for group in band.groups {
                     state.open_groups.insert(group.id);
@@ -2641,5 +2655,76 @@ steps:
             .expect("Acquire band");
         let group_names: Vec<&str> = acq.groups.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(group_names, vec!["z_family_first", "a_regular_second"]);
+    }
+
+    #[test]
+    fn small_protocol_opening_cross_stage_family_produces_zero_stage_tiles() {
+        let yaml = r"
+name: small_xstage
+steps:
+  - name: fetch_p_q1
+    stage: acquire
+    op: http_fetch@1
+    with: { url: 'https://h.example/q1.zip', out: build/z/q1.zip }
+  - name: extract_p_q1
+    stage: shape
+    op: archive_extract@1
+    with: { archive: build/z/q1.zip, dest: build/p/q1, members: [p.tsv] }
+  - name: fetch_p_q2
+    stage: acquire
+    op: http_fetch@1
+    with: { url: 'https://h.example/q2.zip', out: build/z/q2.zip }
+  - name: extract_p_q2
+    stage: shape
+    op: archive_extract@1
+    with: { archive: build/z/q2.zip, dest: build/p/q2, members: [p.tsv] }
+  - name: publish_out
+    stage: publish
+    sql: models/publish_out.sql
+    depends_on: [build/p/q1/p.tsv, build/p/q2/p.tsv]
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "publish_out".to_string(),
+            Ok("CREATE TABLE final_out AS SELECT * FROM read_csv('build/p/*/p.tsv');".to_string()),
+        );
+        let full = build_graph(&manifest, &raw);
+        let sql = crate::cte::manifest_sql(&raw);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql,
+            source_steps: &source_steps,
+        };
+
+        let mut state = FoldState::default_for(&full, &input);
+        let resting = fold_graph(&full, &input, &state);
+        assert!(resting.non_plumbing_step_count <= AUTO_FOLD_STEP_THRESHOLD);
+        let fam_id = resting
+            .graph
+            .nodes
+            .iter()
+            .find(|(_, n)| n.kind == AssetKind::Family)
+            .map(|(id, _)| id.clone())
+            .expect("resting small protocol folds parameterised family");
+
+        state.toggle_family(&fam_id);
+        let opened = fold_graph(&full, &input, &state);
+        assert!(
+            !opened
+                .graph
+                .nodes
+                .values()
+                .any(|n| matches!(n.kind, AssetKind::StageTile | AssetKind::GroupTile)),
+            "opening a cross-stage family in a <= 8-step Protocol must not create any StageTile or GroupTile: {:?}",
+            opened.graph.nodes.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            opened
+                .bands
+                .iter()
+                .any(|b| b.stage == crate::stage::ResolvedStage::Shape),
+            "revealed Shape band from opened cross-stage family must be present and open"
+        );
     }
 }

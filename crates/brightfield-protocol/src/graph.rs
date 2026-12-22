@@ -347,8 +347,9 @@ pub struct Seam {
     pub group: Option<String>,
     /// Deduplicated short tags attached to the step.
     pub tags: Vec<String>,
-    /// Canonical id of the asset guarded by a `finetype_validate` gate,
-    /// resolved when building the graph or contract view.
+    /// Canonical id of the asset guarded by a `finetype_validate` gate (where
+    /// [`Self::gate`] is `true`), or the target table for `check:` and
+    /// `measure:` steps, resolved when building the graph or contract view.
     pub gate_target: Option<AssetId>,
 }
 

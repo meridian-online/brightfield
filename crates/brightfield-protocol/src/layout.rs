@@ -254,20 +254,25 @@ pub const OPEN_CARD_BODY_HEIGHT: f64 = CARD_PAD_Y
 pub const TILE_FACE_HEIGHT: f64 = OPEN_CARD_BODY_HEIGHT;
 
 /// Front-face height of a collapsed parameterised `Family` tile: top eyebrow
-/// row (`×N` count + optional `N matches` pill), row gap, and title row.
-pub const FAMILY_FACE_HEIGHT: f64 =
-    CARD_PAD_Y + PILL_HEIGHT + CARD_ROW_GAP + CARD_TITLE_HEIGHT + CARD_PAD_Y;
+/// row (`×N` count + optional `N matches` pill), title row, and bottom status
+/// row (optional amber warning badge).
+pub const FAMILY_FACE_HEIGHT: f64 = CARD_PAD_Y
+    + PILL_HEIGHT
+    + CARD_ROW_GAP
+    + CARD_TITLE_HEIGHT
+    + CARD_ROW_GAP
+    + PILL_HEIGHT
+    + CARD_PAD_Y;
 
 /// Total height of a collapsed `Family` tile including its stacked back card.
 pub const FAMILY_HEIGHT: f64 = FAMILY_FACE_HEIGHT + TILE_STACK_OFFSET;
 
 /// Compute the top-right `hidden_matches` pill rect and the dedicated label
-/// band rect inside a `Family` tile's front face (above any optional view-chip
-/// band), keeping both non-overlapping.
+/// band rect inside a `Family` tile's front face (above any bottom warning row
+/// or view-chip band), keeping them non-overlapping.
 #[must_use]
-pub fn family_pill_and_label_rects(rect: &Rect, match_label: &str, chips: bool) -> (Rect, Rect) {
+pub fn family_pill_and_label_rects(rect: &Rect, match_label: &str, _chips: bool) -> (Rect, Rect) {
     let fw = (rect.width - TILE_STACK_OFFSET).max(0.0);
-    let band = if chips { VIEW_CHIP_BAND } else { 0.0 };
     let pill_w = pill_width(match_label).min((fw - 2.0 * CARD_PAD_X).max(0.0));
     let pill_rect = Rect {
         x: rect.x + fw - CARD_PAD_X - pill_w,
@@ -280,10 +285,26 @@ pub fn family_pill_and_label_rects(rect: &Rect, match_label: &str, chips: bool) 
         x: rect.x + CARD_PAD_X,
         y: label_y,
         width: (fw - 2.0 * CARD_PAD_X).max(0.0),
-        height: (rect.height - TILE_STACK_OFFSET - band - CARD_PAD_Y - (label_y - rect.y))
-            .max(CARD_TITLE_HEIGHT),
+        height: CARD_TITLE_HEIGHT,
     };
     (pill_rect, label_rect)
+}
+
+/// Compute the bottom-row amber warning pill rect inside a `Family` tile's
+/// front face, strictly below the label band.
+#[must_use]
+pub fn family_warning_rect(rect: &Rect, warning_label: &str) -> Rect {
+    let fw = (rect.width - TILE_STACK_OFFSET).max(0.0);
+    let max_w = (fw - 2.0 * CARD_PAD_X).max(0.0);
+    let warn_w = pill_width(warning_label).min(max_w);
+    let warn_y =
+        rect.y + CARD_PAD_Y + PILL_HEIGHT + CARD_ROW_GAP + CARD_TITLE_HEIGHT + CARD_ROW_GAP;
+    Rect {
+        x: rect.x + fw - CARD_PAD_X - warn_w,
+        y: warn_y,
+        width: warn_w,
+        height: PILL_HEIGHT,
+    }
 }
 
 /// Approximate pixels per character for compact pill text.
@@ -1578,6 +1599,17 @@ steps:
         assert!(
             count_right + PILL_GAP <= pill.x,
             "Family count badge (right={count_right}) must clear hidden_matches pill {pill:?}"
+        );
+        let warning = family_warning_rect(rect, "2 warnings");
+        assert!(
+            label.y + label.height <= warning.y,
+            "Family warning pill {warning:?} must sit strictly below label band {label:?}"
+        );
+        assert!(
+            warning.x >= rect.x + CARD_PAD_X
+                && warning.x + warning.width <= front_right
+                && warning.y + warning.height <= front_bottom,
+            "Family warning pill {warning:?} must stay inside front face ({rect:?})"
         );
     }
 }

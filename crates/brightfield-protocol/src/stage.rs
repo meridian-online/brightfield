@@ -373,7 +373,9 @@ fn add_sql_reader_badges(sql: &str, out: &mut BTreeSet<KindBadge>) {
 }
 
 fn is_shared_outside(
+    graph: &AssetGraph,
     node_id: &AssetId,
+    anchor: Option<&str>,
     allowed_steps: &BTreeSet<StepId>,
     outgoing_by_node: &BTreeMap<AssetId, Vec<&Edge>>,
 ) -> bool {
@@ -381,11 +383,15 @@ fn is_shared_outside(
         .get(node_id)
         .into_iter()
         .flatten()
-        .any(|out_edge| {
-            out_edge
-                .via
-                .as_ref()
-                .is_some_and(|via| !allowed_steps.contains(via))
+        .any(|out_edge| match out_edge.via.as_ref() {
+            Some(via) => !allowed_steps.contains(via),
+            None => {
+                let to_anchor = anchor.is_some_and(|a| out_edge.to == a);
+                let to_allowed_producer = graph
+                    .earliest_producer(&out_edge.to)
+                    .is_some_and(|producer| allowed_steps.contains(producer));
+                !to_anchor && !to_allowed_producer
+            }
         })
 }
 
@@ -542,7 +548,10 @@ fn detect_ingest_drawers(
 
         let mut hidden_nodes: BTreeSet<AssetId> = produced_nodes
             .into_iter()
-            .filter(|id| *id != anchor && !is_shared_outside(id, &steps, outgoing_by_node))
+            .filter(|id| {
+                *id != anchor
+                    && !is_shared_outside(graph, id, Some(&anchor), &steps, outgoing_by_node)
+            })
             .collect();
 
         // Hide upstream source/file inputs only when nothing outside this drawer reads them.
@@ -557,7 +566,7 @@ fn detect_ingest_drawers(
                 if !matches!(node.kind, AssetKind::File | AssetKind::Source) {
                     continue;
                 }
-                if !is_shared_outside(&edge.from, &steps, outgoing_by_node) {
+                if !is_shared_outside(graph, &edge.from, Some(&anchor), &steps, outgoing_by_node) {
                     hidden_nodes.insert(edge.from.clone());
                 }
             }
@@ -696,9 +705,21 @@ fn resolve_node_stages(
     let mut out = BTreeMap::new();
     for (id, node) in &graph.nodes {
         let stage = match node.kind {
-            AssetKind::Chart | AssetKind::Dashboard | AssetKind::Report | AssetKind::Dataset => {
-                ResolvedStage::Publish
-            }
+            AssetKind::Chart | AssetKind::Dashboard | AssetKind::Report => ResolvedStage::Publish,
+            AssetKind::Dataset => match graph.earliest_producer(id) {
+                Some(step)
+                    if graph
+                        .seams
+                        .get(step)
+                        .is_some_and(|seam| seam.stage_authored) =>
+                {
+                    step_stages
+                        .get(step)
+                        .cloned()
+                        .unwrap_or(ResolvedStage::Publish)
+                }
+                _ => ResolvedStage::Publish,
+            },
             _ => match graph.earliest_producer(id) {
                 Some(step) => step_stages
                     .get(step)
@@ -786,7 +807,13 @@ fn attach_pre_join_drawers(
         let mut allowed_steps = drawer.steps.clone();
         allowed_steps.extend(join_steps);
         for node_id in candidates {
-            if !is_shared_outside(&node_id, &allowed_steps, outgoing_by_node) {
+            if !is_shared_outside(
+                graph,
+                &node_id,
+                Some(&anchor),
+                &allowed_steps,
+                outgoing_by_node,
+            ) {
                 drawer.hidden_nodes.insert(node_id);
             }
         }
@@ -3060,5 +3087,185 @@ steps:
         let (edgar_graph, edgar_sql) = load_start_graph("examples/protocol/edgar_gleif");
         let edgar_class = classify_graph(&edgar_graph, &empty_input(&edgar_sql, &empty_steps));
         assert!(edgar_class.step_kinds["tier"].contains(&KindBadge::Join));
+    }
+
+    #[test]
+    fn stepless_chart_edge_from_ingest_intermediate_keeps_node_visible() {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "asset.p.raw_countries".to_string(),
+            simple_node(
+                "asset.p.raw_countries",
+                AssetKind::Table,
+                "raw_countries",
+                Some("load_countries"),
+            ),
+        );
+        nodes.insert(
+            "asset.p.countries".to_string(),
+            simple_node(
+                "asset.p.countries",
+                AssetKind::Table,
+                "countries",
+                Some("silver_countries"),
+            ),
+        );
+        nodes.insert(
+            "asset.p.countries__failed".to_string(),
+            simple_node(
+                "asset.p.countries__failed",
+                AssetKind::Table,
+                "countries__failed",
+                Some("failed_countries"),
+            ),
+        );
+        nodes.insert(
+            "chart.p.raw_distribution".to_string(),
+            simple_node(
+                "chart.p.raw_distribution",
+                AssetKind::Chart,
+                "raw_distribution",
+                None,
+            ),
+        );
+        let mut seams = BTreeMap::new();
+        for (idx, name) in ["load_countries", "silver_countries", "failed_countries"]
+            .into_iter()
+            .enumerate()
+        {
+            seams.insert(
+                name.to_string(),
+                simple_seam(
+                    name,
+                    idx,
+                    SeamKind::Sql {
+                        model: format!("models/{name}.sql"),
+                    },
+                ),
+            );
+        }
+        let graph = AssetGraph {
+            protocol: "p".to_string(),
+            nodes,
+            seams,
+            edges: vec![
+                Edge {
+                    from: "asset.p.raw_countries".to_string(),
+                    to: "asset.p.countries".to_string(),
+                    via: Some("silver_countries".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "asset.p.raw_countries".to_string(),
+                    to: "asset.p.countries__failed".to_string(),
+                    via: Some("failed_countries".to_string()),
+                    shield: false,
+                },
+                Edge {
+                    from: "asset.p.raw_countries".to_string(),
+                    to: "chart.p.raw_distribution".to_string(),
+                    via: None,
+                    shield: false,
+                },
+            ],
+            first_producers: BTreeMap::new(),
+        };
+        let empty_sql = BTreeMap::new();
+        let empty_steps = BTreeSet::new();
+        let classified = classify_graph(&graph, &empty_input(&empty_sql, &empty_steps));
+        let drawer = &classified.drawers["asset.p.countries"];
+        assert!(
+            !drawer
+                .hidden_nodes
+                .contains(&"asset.p.raw_countries".to_string()),
+            "raw_countries feeding a stepless Chart edge must not hide inside the ingest drawer"
+        );
+        assert!(
+            drawer
+                .hidden_nodes
+                .contains(&"asset.p.countries__failed".to_string()),
+            "unshared quarantine table still hides inside the ingest drawer"
+        );
+    }
+
+    #[test]
+    fn authored_stage_on_terminal_parquet_export_preserved_on_dataset_and_band() {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "asset.p.items".to_string(),
+            simple_node(
+                "asset.p.items",
+                AssetKind::Table,
+                "items",
+                Some("build_items"),
+            ),
+        );
+        nodes.insert(
+            "file.p.build/audit.parquet".to_string(),
+            simple_node(
+                "file.p.build/audit.parquet",
+                AssetKind::Dataset,
+                "build/audit.parquet",
+                Some("export_audit"),
+            ),
+        );
+        let mut seams = BTreeMap::new();
+        seams.insert(
+            "build_items".to_string(),
+            simple_seam(
+                "build_items",
+                0,
+                SeamKind::Sql {
+                    model: "models/items.sql".to_string(),
+                },
+            ),
+        );
+        let mut export = simple_seam(
+            "export_audit",
+            1,
+            SeamKind::Op {
+                name: "parquet_export".to_string(),
+                version: "1".to_string(),
+            },
+        );
+        export.stage = Some("audit".to_string());
+        export.stage_authored = true;
+        seams.insert("export_audit".to_string(), export);
+        let graph = AssetGraph {
+            protocol: "p".to_string(),
+            nodes,
+            seams,
+            edges: vec![Edge {
+                from: "asset.p.items".to_string(),
+                to: "file.p.build/audit.parquet".to_string(),
+                via: Some("export_audit".to_string()),
+                shield: false,
+            }],
+            first_producers: BTreeMap::new(),
+        };
+        let empty_sql = BTreeMap::new();
+        let empty_steps = BTreeSet::new();
+        let input = empty_input(&empty_sql, &empty_steps);
+        let classified = classify_graph(&graph, &input);
+        assert_eq!(
+            classified.step_stages.get("export_audit"),
+            Some(&ResolvedStage::Custom("audit".to_string()))
+        );
+        assert_eq!(
+            classified.node_stages.get("file.p.build/audit.parquet"),
+            Some(&ResolvedStage::Custom("audit".to_string()))
+        );
+
+        let state = crate::collapse::FoldState::default_for(&graph, &input);
+        let folded = crate::collapse::fold_graph(&graph, &input, &state);
+        let audit_band = folded
+            .bands
+            .iter()
+            .find(|b| {
+                b.node_ids
+                    .contains(&"file.p.build/audit.parquet".to_string())
+            })
+            .expect("Dataset node must belong to a StageBand");
+        assert_eq!(audit_band.stage, ResolvedStage::Custom("audit".to_string()));
     }
 }

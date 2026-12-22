@@ -28,10 +28,10 @@ use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_protocol::filter::FilterMatches;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
 use brightfield_protocol::layout::{
-    family_pill_and_label_rects, is_open_card, pill_width, tile_summary, EdgeRoute, Flow, Layout,
-    ViewChip, CARD_META_GAP, CARD_META_HEIGHT, CARD_PAD_X, CARD_PAD_Y, CARD_ROW_GAP,
-    CARD_TITLE_HEIGHT, DRAWER_STRIP_HEIGHT, MAX_VISIBLE_KIND_PILLS, PILL_GAP, PILL_HEIGHT,
-    TILE_STACK_OFFSET,
+    family_pill_and_label_rects, family_warning_rect, is_open_card, pill_width, tile_summary,
+    EdgeRoute, Flow, Layout, ViewChip, CARD_META_GAP, CARD_META_HEIGHT, CARD_PAD_X, CARD_PAD_Y,
+    CARD_ROW_GAP, CARD_TITLE_HEIGHT, DRAWER_STRIP_HEIGHT, MAX_VISIBLE_KIND_PILLS, PILL_GAP,
+    PILL_HEIGHT, TILE_STACK_OFFSET,
 };
 use brightfield_protocol::stage::{KindBadge, ResolvedStage};
 use meridian_design::marks::{MarkShape, StepMark};
@@ -1170,6 +1170,7 @@ fn draw_node(
         mark,
         in_part,
         hidden_matches,
+        warning_badge,
         ..
     } = visual;
     let fill_for = |base: Color| {
@@ -1323,8 +1324,13 @@ fn draw_node(
         }
         AssetKind::StageTile | AssetKind::GroupTile => unreachable!("handled above"),
         AssetKind::Family => {
-            // A stacked back card hints at the collapsed instances.
-            let (border_colour, border_width) = border_for(palette.node_border, 1.0);
+            // A stacked back card hints at the collapsed instances, with border
+            // tinted from the family's resolved stage when classified.
+            let base_border = node
+                .stage
+                .as_ref()
+                .map_or(palette.node_border, |stage| palette.stage_ink(stage).2);
+            let (border_colour, border_width) = border_for(base_border, 1.0);
             let fw = w - TILE_STACK_OFFSET;
             let fh = h - TILE_STACK_OFFSET;
             let back = RoundedRect::new(
@@ -1408,6 +1414,25 @@ fn draw_node(
                 palette.label,
                 TextAnchor::Start,
             );
+
+            let warning_label = warning_badge.map(str::trim).filter(|s| !s.is_empty());
+            if let Some(warn) = warning_label {
+                let warn_rect = family_warning_rect(rect, warn);
+                draw_pill(
+                    scene,
+                    (warn_rect.x, warn_rect.y, warn_rect.width),
+                    warn,
+                    PillStyle {
+                        fill: palette.issue,
+                        border: None,
+                        fg: palette.badge_glyph,
+                        radius: PILL_HEIGHT / 2.0,
+                    },
+                );
+            } else if node.issue.is_some() {
+                draw_issue_badge(scene, x + fw - 2.0, y + 2.0, palette);
+            }
+
             // Family draws its own label and returns — draw view chips here too
             // so a family tile that declared views renders its chips.
             draw_view_chips(scene, chips, showing, palette);
@@ -3411,5 +3436,153 @@ steps:
             label_run.1,
             eyebrow_right.1
         );
+    }
+
+    #[test]
+    fn family_tile_renders_warning_badge_below_label_without_overlap() {
+        let family_id = "family.demo.fetch_ncen".to_string();
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            family_id.clone(),
+            AssetNode {
+                id: family_id.clone(),
+                kind: AssetKind::Family,
+                label: "ncen_{year}".to_string(),
+                step: None,
+                family_count: Some(4),
+                issue: None,
+                stage: Some(ResolvedStage::Acquire),
+                group: None,
+                kinds: vec![KindBadge::Http],
+                plumbing_drawer: None,
+                tile_steps: vec!["fetch_ncen_2022".to_string(), "fetch_ncen_2023".to_string()],
+                tile_group_count: None,
+            },
+        );
+        let graph = AssetGraph {
+            protocol: "demo".to_string(),
+            nodes,
+            seams: BTreeMap::new(),
+            edges: Vec::new(),
+            first_producers: BTreeMap::new(),
+        };
+        let layout = compute_layout(&graph, &LayoutConfig::default());
+        let status = BTreeMap::new();
+        let step_marks = BTreeMap::new();
+        let mut visible_matches = BTreeSet::new();
+        visible_matches.insert(family_id.clone());
+        let mut hidden_match_counts = BTreeMap::new();
+        hidden_match_counts.insert(family_id.clone(), 3);
+        let filter = FilterMatches {
+            active: true,
+            matched_full_nodes: BTreeSet::new(),
+            visible_matches,
+            hidden_match_counts,
+            lineage_nodes: None,
+        };
+        let mut warning_badges = BTreeMap::new();
+        warning_badges.insert(family_id.clone(), "2 warnings".to_string());
+
+        let fam_rect = &layout.positions[&family_id];
+        let runs_in =
+            |scene: &Scene, bounds: &brightfield_protocol::layout::Rect| -> Vec<(f64, f64)> {
+                scene
+                    .encoding()
+                    .resources
+                    .glyph_runs
+                    .iter()
+                    .map(|run| {
+                        let t = run.transform.translation;
+                        (f64::from(t[0]), f64::from(t[1]))
+                    })
+                    .filter(|(x, y)| {
+                        *x >= bounds.x
+                            && *x <= bounds.x + bounds.width
+                            && *y >= bounds.y
+                            && *y <= bounds.y + bounds.height
+                    })
+                    .collect()
+            };
+
+        for dark in [false, true] {
+            let mut plain = Scene::new();
+            render_asset_graph_with_marks(
+                &mut plain,
+                &layout,
+                &graph,
+                &GraphMarks {
+                    status: &status,
+                    marks: &step_marks,
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: Some(&filter),
+                    row_counts: None,
+                    warning_badges: None,
+                },
+                dark,
+            );
+
+            let mut warned = Scene::new();
+            render_asset_graph_with_marks(
+                &mut warned,
+                &layout,
+                &graph,
+                &GraphMarks {
+                    status: &status,
+                    marks: &step_marks,
+                    showing: None,
+                    picked_step: None,
+                    filter_matches: Some(&filter),
+                    row_counts: None,
+                    warning_badges: Some(&warning_badges),
+                },
+                dark,
+            );
+
+            let p = AssetInk::for_mode(dark);
+            let (_, _, acquire_border) = p.stage_ink(&ResolvedStage::Acquire);
+            assert!(
+                warned
+                    .encoding()
+                    .draw_data
+                    .contains(&packed(acquire_border)),
+                "dark={dark}: Family tile border must carry its stage border ink"
+            );
+            assert!(
+                warned.encoding().draw_data.contains(&packed(p.issue)),
+                "dark={dark}: Family tile warning badge must paint palette.issue ink"
+            );
+            assert!(
+                !plain.encoding().draw_data.contains(&packed(p.issue)),
+                "dark={dark}: unwarned Family tile paints no issue ink"
+            );
+
+            let plain_runs = runs_in(&plain, fam_rect);
+            let warned_runs = runs_in(&warned, fam_rect);
+            assert_eq!(
+                warned_runs.len(),
+                plain_runs.len() + 1,
+                "dark={dark}: Family warning badge adds one glyph run: {warned_runs:?}"
+            );
+            let mut by_y = warned_runs;
+            by_y.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.total_cmp(&b.0)));
+            let (eyebrow_left, eyebrow_right, label_run, warn_run) =
+                (by_y[0], by_y[1], by_y[2], by_y[3]);
+            assert!(
+                (eyebrow_left.1 - eyebrow_right.1).abs() < 1.0
+                    && eyebrow_right.0 - eyebrow_left.0 > 12.0,
+                "dark={dark}: count and hidden_matches pill sit separated on eyebrow row: {by_y:?}"
+            );
+            assert!(
+                label_run.1 - eyebrow_right.1 >= PILL_HEIGHT,
+                "dark={dark}: label sits strictly below eyebrow: {by_y:?}"
+            );
+            assert!(
+                warn_run.1 - label_run.1 >= CARD_TITLE_HEIGHT,
+                "dark={dark}: warning pill baseline ({}) sits strictly below label ({}): {by_y:?}",
+                warn_run.1,
+                label_run.1
+            );
+        }
     }
 }

@@ -15,7 +15,7 @@ When a step omits `stage:`, `brightfield_protocol::stage::classify_graph` resolv
 1. **Authored `stage:`** on the step, matched ASCII case-insensitively against the five canonical names or kept verbatim as `ResolvedStage::Custom`.
 2. **Catalog operator default** via `arc::spec::default_stage_for_operator`, with one contextual refinement for `parquet_export`: an export that feeds downstream steps resolves to `Shape`, while a terminal `AssetKind::Dataset` export resolves to `Publish`.
 3. **SQL and structural rules**: ingest chains resolve to `Acquire`, join steps and pre-join key-clean steps (`-- brightfield-join:` / `-- brightfield-clean-keys:` headers or `pre-join` tags) resolve to `Join`, `check:` and `measure:` steps resolve to the stage of their target table (falling back to `Publish`), and all other SQL or command steps resolve to `Shape`.
-4. **Synthetic artefact nodes**: charts, dashboards, bound reports, and terminal datasets resolve to `Publish`.
+4. **Synthetic artefact nodes**: charts, dashboards, bound reports, and unauthored terminal datasets resolve to `Publish`.
 
 ## Outcome-first plumbing drawers
 
@@ -34,7 +34,7 @@ Folding is a pure, deterministic three-layer pass in `brightfield_protocol::coll
 2. **Layer 2 - Plumbing drawers.** Closed plumbing drawers hide their constituent plumbing steps and internal intermediates behind the outcome anchor node, rewiring external inputs straight to the anchor and surfacing quarantine or failure badges on the anchor.
 3. **Layer 3 - Topological stage banding and two-level tiles.** Remaining nodes are partitioned into topological `StageBand`s (preserving DAG direction even when a later stage feeds back into an earlier stage name) and optional `GroupBand`s inside each stage. Closed stages render as stacked `StageTile` nodes (`Stage -> Group -> Step` drill-down); Brightfield draws no enclosing bounding-box hulls around open stages or groups, avoiding overlapping boxes on complex DAGs.
 
-At rest, `FoldState::resting_for` applies `AUTO_FOLD_STEP_THRESHOLD = 8` counted over non-plumbing steps:
+At rest, `FoldState::default_for` applies `AUTO_FOLD_STEP_THRESHOLD = 8` counted over non-plumbing steps:
 
 - **At `<= 8` non-plumbing steps**, every stage and group opens expanded (plumbing drawers remain collapsed at rest). Small Protocols such as getting-started examples show all analytical steps immediately with zero extra clicks.
 - **Above 8 non-plumbing steps**, `Acquire` and `Shape` stage bands default to collapsed while `Join`, `Model`, and `Publish` stay open so the analyst sees downstream outcomes first and drills into upstream preparation on demand.
@@ -57,7 +57,7 @@ In `SpineWidth::List` (248 pt default width, 160 pt minimum width), the Spine re
 The Vello Graph renderer (`brightfield_render::asset_scene`) uses `meridian-design`'s contrast-gated `StagePalette` tokens in both Light and Dark modes:
 
 - **Open cards.** Every open analytical card carries an explicit stage eyebrow tinted from its `StagePalette`, a single `StepMark` beside the title, up to three automatic `KindBadge` pills (`Csv`, `Parquet`, `Json`, `Excel`, `Http`, `Dlt`, `Zip`, `Splink`, `Ml`, `FineType`, `Check`, `Python`, `Join`, `Sql`, `Shell`, `DuckDb`, `Chart`, `Dashboard`, `Report`) with a `+N` rollup badge when more than three apply, a trailing amber warning badge when warnings or quarantine rows exist, and a clickable plumbing-drawer footer strip on drawer anchors.
-- **Stacked tiles and pointer folding.** Collapsed `StageTile`, `GroupTile`, and `Family` tiles render with a stacked-card silhouette (`TILE_STACK_OFFSET`), summary counts, and stage styling. Clicking a tile's fold affordance or a card's drawer footer strip toggles that fold in place; a double-click guard ensures double-clicking a table card to open its Grid never accidentally toggles a neighbouring fold control.
+- **Stacked tiles and pointer folding.** Collapsed `StageTile`, `GroupTile`, and `Family` tiles render with a stacked-card silhouette (`TILE_STACK_OFFSET`), summary counts, stage styling (`StageTile` and `GroupTile` show a stage pill and kind pills; `Family` tiles tint their border from their stage), and amber warning badges when issues exist. Clicking a tile's fold affordance or a card's drawer footer strip toggles that fold in place; a double-click guard ensures double-clicking a table card to open its Grid never accidentally toggles a neighbouring fold control.
 
 ## Quick-chip filtering, lineage focus and keyboard flow
 

@@ -145,15 +145,25 @@ impl ProtocolModel {
         let prev_cursor = self.nav.cursor().cloned();
         let prev_selected = self.selected().cloned();
         let prev_bands = self.folded.bands.clone();
+        let prev_cte_steps: BTreeMap<AssetId, StepId> = self
+            .folded
+            .cte_working_graph()
+            .map(|cte_g| {
+                cte_g
+                    .nodes
+                    .iter()
+                    .filter(|(id, _)| !self.graph_full.nodes.contains_key(*id))
+                    .filter_map(|(id, node)| node.step.as_ref().map(|s| (id.clone(), s.clone())))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let input = ClassificationInput {
             sql_sources: &self.sql_sources,
             source_steps: &self.source_steps,
         };
         self.folded = fold_graph(&self.graph_full, &input, &self.fold_state);
-        self.recompute_filter_matches();
 
-        self.nav = ProtocolNav::new(&self.folded.graph);
         let project = |id: &AssetId| -> Option<AssetId> {
             if self.folded.graph.nodes.contains_key(id) {
                 return Some(id.clone());
@@ -165,6 +175,17 @@ impl ProtocolModel {
                 .filter(|v| self.folded.graph.nodes.contains_key(*v))
             {
                 return Some(vis.clone());
+            }
+            // Closed CTE node: project back onto its parent step's visible node.
+            if let Some(step) = prev_cte_steps.get(id) {
+                if let Some(vis) = self
+                    .folded
+                    .step_to_visible
+                    .get(step)
+                    .filter(|v| self.folded.graph.nodes.contains_key(*v))
+                {
+                    return Some(vis.clone());
+                }
             }
             // Expanded StageTile or GroupTile: project onto its first visible member.
             for band in &prev_bands {
@@ -212,11 +233,92 @@ impl ProtocolModel {
             None
         };
 
-        if let Some(cur) = prev_cursor.as_ref().and_then(project) {
+        // Preserve lineage focus across fold/unfold changes and CTE collapses.
+        if let Some(anchor) = self.filter.lineage_anchor.clone() {
+            let eval_graph = self.folded.cte_working_graph().unwrap_or(&self.graph_full);
+            let parent_node_for_step = |step: &str| -> Option<AssetId> {
+                let mut produced: Vec<&brightfield_protocol::graph::AssetNode> = eval_graph
+                    .nodes
+                    .values()
+                    .filter(|n| {
+                        n.step.as_deref() == Some(step)
+                            || eval_graph.earliest_producer(&n.id) == Some(step)
+                    })
+                    .collect();
+                produced.sort_by_key(|n| {
+                    let rank = match n.kind {
+                        AssetKind::Table => 0,
+                        AssetKind::Dataset => 1,
+                        AssetKind::File => 2,
+                        AssetKind::Internal => 3,
+                        _ => 4,
+                    };
+                    (rank, n.id.as_str())
+                });
+                produced.first().map(|n| n.id.clone())
+            };
+
+            if !self.filter.lineage_seed_nodes.is_empty() {
+                let mut next_seeds = BTreeSet::new();
+                for seed in &self.filter.lineage_seed_nodes {
+                    if eval_graph.nodes.contains_key(seed) {
+                        next_seeds.insert(seed.clone());
+                    } else if let Some(step) = prev_cte_steps.get(seed) {
+                        if let Some(parent) = parent_node_for_step(step) {
+                            next_seeds.insert(parent);
+                        }
+                    }
+                }
+                self.filter.lineage_seed_nodes = next_seeds;
+            } else if !eval_graph.nodes.contains_key(&anchor) {
+                if let Some(step) = prev_cte_steps.get(&anchor) {
+                    if let Some(parent) = parent_node_for_step(step) {
+                        self.filter.lineage_seed_nodes.insert(parent);
+                    }
+                }
+            }
+
+            if !self.folded.graph.nodes.contains_key(&anchor) {
+                let next_anchor = project(&anchor).or_else(|| {
+                    self.filter.lineage_seed_nodes.iter().find_map(|nid| {
+                        let vis = self.folded.full_to_visible.get(nid).unwrap_or(nid);
+                        self.folded
+                            .graph
+                            .nodes
+                            .contains_key(vis)
+                            .then(|| vis.clone())
+                    })
+                });
+                let has_surviving_seed = !self.filter.lineage_seed_nodes.is_empty()
+                    || eval_graph.nodes.contains_key(&anchor);
+                if has_surviving_seed {
+                    if let Some(projected) = next_anchor {
+                        self.filter.lineage_anchor = Some(projected);
+                    } else {
+                        self.filter.lineage_anchor = None;
+                        self.filter.lineage_dir = None;
+                        self.filter.lineage_seed_nodes.clear();
+                    }
+                } else {
+                    self.filter.lineage_anchor = None;
+                    self.filter.lineage_dir = None;
+                    self.filter.lineage_seed_nodes.clear();
+                }
+            }
+        }
+
+        let next_cursor = prev_cursor.as_ref().and_then(&project);
+        let next_selected = prev_selected.map(|sel| project(&sel));
+
+        self.recompute_filter_matches();
+
+        self.nav = ProtocolNav::new(&self.folded.graph);
+
+        if let Some(cur) = next_cursor {
             self.nav.focus(&cur);
         }
-        if let Some(sel) = prev_selected {
-            let next = project(&sel).or_else(|| self.nav.cursor().cloned());
+        if let Some(projected_sel) = next_selected {
+            let next = projected_sel.or_else(|| self.nav.cursor().cloned());
             self.pick = next.map(super::Pick::Asset);
             if let Some(super::Pick::Asset(ref id)) = self.pick {
                 self.nav.focus(id);
@@ -387,6 +489,19 @@ impl ProtocolModel {
     /// Set or clear non-destructive lineage focus (upstream/downstream/both)
     /// and recompute matches.
     pub fn set_lineage_focus(&mut self, anchor: Option<AssetId>, dir: Option<LineageDirection>) {
+        self.filter.lineage_seed_nodes.clear();
+        if let Some(ref anchor_id) = anchor {
+            let eval_graph = self.folded.cte_working_graph().unwrap_or(&self.graph_full);
+            if eval_graph.nodes.contains_key(anchor_id) {
+                self.filter.lineage_seed_nodes.insert(anchor_id.clone());
+            } else {
+                for (full_id, vis_id) in &self.folded.full_to_visible {
+                    if vis_id == anchor_id && eval_graph.nodes.contains_key(full_id) {
+                        self.filter.lineage_seed_nodes.insert(full_id.clone());
+                    }
+                }
+            }
+        }
         self.filter.lineage_anchor = anchor;
         self.filter.lineage_dir = if self.filter.lineage_anchor.is_some() {
             dir
@@ -2169,5 +2284,105 @@ steps:
         assert!(doc.model.filter.query.is_empty());
         assert!(!doc.model.filter_matches.active);
         assert!(!doc.model.filter_search_focused);
+    }
+
+    #[test]
+    fn lineage_focus_survives_stage_unfold_and_cte_collapse() {
+        use brightfield_protocol::filter::LineageDirection;
+        use brightfield_protocol::stage::ResolvedStage;
+
+        // 1. Anchoring on a collapsed StageTile and unfolding it must preserve
+        //    lineage matches across its revealed members and downstream nodes.
+        let mut m = model_flow(Flow::Vertical);
+        let acquire_tile = m
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Acquire)
+            .expect("Acquire band")
+            .id
+            .clone();
+        assert!(
+            m.displayed_graph().nodes.contains_key(&acquire_tile),
+            "Acquire starts collapsed as a StageTile"
+        );
+        m.select_id(acquire_tile.clone());
+        m.set_lineage_focus(
+            Some(acquire_tile.clone()),
+            Some(LineageDirection::Downstream),
+        );
+        assert!(
+            !m.filter.lineage_seed_nodes.is_empty(),
+            "setting lineage focus on StageTile captures its full-graph seed nodes"
+        );
+        assert!(!m.filter_matches.visible_matches.is_empty());
+
+        m.toggle_stage_fold(&acquire_tile);
+        assert!(
+            !m.displayed_graph().nodes.contains_key(&acquire_tile),
+            "Acquire StageTile expanded into its constituent nodes"
+        );
+        assert!(
+            m.filter_matches.active,
+            "lineage filter stays active after expanding Acquire"
+        );
+        assert!(
+            !m.filter_matches.visible_matches.is_empty(),
+            "expanding an anchored StageTile must not dim the entire graph"
+        );
+        assert!(
+            m.filter_matches
+                .visible_matches
+                .contains("file.edgar_gleif.build/edgar_gleif.parquet"),
+            "downstream lineage from expanded Acquire still reaches terminal sink"
+        );
+        assert!(
+            m.filter
+                .lineage_anchor
+                .as_ref()
+                .is_some_and(|a| m.displayed_graph().nodes.contains_key(a)),
+            "lineage anchor projects cleanly onto a visible node"
+        );
+
+        // Clearing lineage focus clears seed nodes too.
+        m.set_lineage_focus(None, None);
+        assert!(m.filter.lineage_seed_nodes.is_empty());
+        assert!(!m.filter_matches.active);
+
+        // 2. Anchoring on an expanded CTE node and closing CTE expansion must
+        //    project onto its parent step's table rather than dimming the graph.
+        let mut m = model_stages_open(Flow::Vertical);
+        m.select_id(SQL_PRODUCED.to_string());
+        m.feed_events(&[key(egui::Key::Z)], None);
+        assert!(m.feed_events(&[key(egui::Key::A)], None));
+        assert!(m.is_cte_expanded());
+
+        let cte_node = m
+            .displayed_graph()
+            .nodes
+            .keys()
+            .find(|id| id.starts_with("cte."))
+            .cloned()
+            .expect("expanded CTE node");
+        m.select_id(cte_node.clone());
+        m.set_lineage_focus(Some(cte_node.clone()), Some(LineageDirection::Upstream));
+        assert!(m.filter_matches.visible_matches.contains(&cte_node));
+
+        // Close CTE expansion via `za` while focused on the CTE node.
+        m.feed_events(&[key(egui::Key::Z)], None);
+        assert!(m.feed_events(&[key(egui::Key::A)], None));
+        assert!(!m.is_cte_expanded());
+        assert!(
+            m.filter_matches.active,
+            "closing CTE expansion keeps lineage focus active on parent table"
+        );
+        assert!(
+            !m.filter_matches.visible_matches.is_empty(),
+            "closing an anchored CTE expansion must not dim the entire graph"
+        );
+        assert!(
+            m.filter_matches.visible_matches.contains(SQL_PRODUCED),
+            "closed CTE anchor projects onto sec_entities parent table"
+        );
     }
 }

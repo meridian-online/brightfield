@@ -38,6 +38,10 @@ pub struct FilterState {
     pub lineage_anchor: Option<AssetId>,
     /// Traversal direction from `lineage_anchor` (defaults to [`LineageDirection::Both`]).
     pub lineage_dir: Option<LineageDirection>,
+    /// Uncollapsed member nodes captured when `lineage_anchor` was set (such as
+    /// the full-graph nodes behind a collapsed `StageTile`, `GroupTile`, or
+    /// `Family` tile), keeping lineage focus alive across fold/unfold changes.
+    pub lineage_seed_nodes: BTreeSet<AssetId>,
 }
 
 /// External run-health signals consumed by [`evaluate_filter`].
@@ -95,15 +99,25 @@ fn compute_lineage_set(
     graph_full: &AssetGraph,
     folded: &FoldedGraph,
     anchor: &AssetId,
+    seed_nodes: &BTreeSet<AssetId>,
     dir: LineageDirection,
 ) -> BTreeSet<AssetId> {
     let mut seeds = BTreeSet::new();
-    if graph_full.nodes.contains_key(anchor) {
-        seeds.insert(anchor.clone());
-    } else {
-        for (full_id, vis_id) in &folded.full_to_visible {
-            if vis_id == anchor && graph_full.nodes.contains_key(full_id) {
-                seeds.insert(full_id.clone());
+    if !seed_nodes.is_empty() {
+        for id in seed_nodes {
+            if graph_full.nodes.contains_key(id) {
+                seeds.insert(id.clone());
+            }
+        }
+    }
+    if seeds.is_empty() {
+        if graph_full.nodes.contains_key(anchor) {
+            seeds.insert(anchor.clone());
+        } else {
+            for (full_id, vis_id) in &folded.full_to_visible {
+                if vis_id == anchor && graph_full.nodes.contains_key(full_id) {
+                    seeds.insert(full_id.clone());
+                }
             }
         }
     }
@@ -271,6 +285,7 @@ pub fn evaluate_filter(
             eval_graph,
             folded,
             anchor,
+            &filter.lineage_seed_nodes,
             filter.lineage_dir.unwrap_or(LineageDirection::Both),
         )
     });
@@ -537,6 +552,7 @@ mod tests {
             warnings_only: false,
             lineage_anchor: Some(sink.clone()),
             lineage_dir: Some(LineageDirection::Upstream),
+            lineage_seed_nodes: BTreeSet::new(),
         };
         let matches = evaluate_filter(&full, &folded, &signals, &filter);
         assert!(matches.active);
