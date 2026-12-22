@@ -2340,7 +2340,7 @@ fn axis_rows(inputs: AxisRowInputs<'_>) -> Vec<SettingRow> {
 
 /// The summary row of `axis` on `layer` of `plot`, or `None` where the layer's
 /// mark draws no summary there ([`axis_summary`]) or the axis was drawn over
-/// names or dates, which have none.
+/// names or dates.
 ///
 /// The row is set while the file holds a summary of a column, save the average a
 /// bar starts on, which is brightfield's own.

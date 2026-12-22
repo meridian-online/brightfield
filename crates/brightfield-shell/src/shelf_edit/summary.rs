@@ -6,8 +6,8 @@
 //! ([`mark_could_summarise`](brightfield_spec::analysis::mark_could_summarise)),
 //! so the shelf writes no summary the saved file would not read back as one.
 //!
-//! **A bar starts on the average.** A bar over raw rows says nothing about a
-//! group, so the edit that first gives a bar a column on each axis writes `avg`
+//! **A bar starts on the average.** A bar over raw rows draws a group's rows
+//! in one place, so the edit that first gives a bar a column on each axis writes `avg`
 //! beside it ([`settle`]). A bar whose summary was taken out keeps its rows
 //! when another column is put on it. Any other mark draws its rows until a
 //! summary is chosen, and keeps the one it has when its kind changes.
@@ -53,7 +53,7 @@ pub fn summary_word(func: AggregateFunc) -> &'static str {
 pub struct AxisSummary {
     /// The summary drawn, or `None` for the column's own values.
     pub func: Option<AggregateFunc>,
-    /// The column summarised. `None` for a count of rows, which names none.
+    /// The column summarised. `None` for a count of rows.
     pub column: Option<String>,
     /// Whether the mark is a bar, which starts on the average.
     pub bar: bool,
@@ -85,7 +85,7 @@ pub(super) fn column_drawn<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str>
 
 /// What the summary row of `axis` reads on `layer_index` of `plot`, or `None`
 /// where the layer's mark can draw no summary there: a mark or a map that takes
-/// none, an axis with nothing beside it to group by, a mark split by a colour
+/// no summary, an axis with nothing beside it to group by, a mark split by a colour
 /// column, or an axis that holds the column the groups are of.
 #[must_use]
 pub fn axis_summary(plot: &PlotNode, layer_index: usize, axis: PlotAxis) -> Option<AxisSummary> {

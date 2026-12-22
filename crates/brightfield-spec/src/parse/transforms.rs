@@ -1153,7 +1153,7 @@ mod tests {
             panic!("expected a mark")
         };
         // The shelf asks `mark_could_summarise` before it writes a summary, so
-        // the two must agree on every shape here.
+        // the two must agree on the shapes here.
         assert_eq!(
             crate::analysis::mark_could_summarise(mark, "y"),
             matches!(

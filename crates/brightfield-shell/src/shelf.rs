@@ -68,9 +68,9 @@
 //!
 //! An axis drawn as one figure a group says which after its column, `wind,
 //! average`, and a name too long for the cell is cut before the summary is. The
-//! summary row, first in the axis's settings, changes it. The row is there only
-//! where the mark can draw a summary, so an axis of names, a map and a mark
-//! split by colour have none (`crate::shelf_edit::axis_summary`).
+//! summary row, first in the axis's settings, changes it. The row is there
+//! where the mark can draw a summary, which leaves out an axis of names, a map
+//! and a mark split by colour (`crate::shelf_edit::axis_summary`).
 //!
 //! # The mark's settings
 //!

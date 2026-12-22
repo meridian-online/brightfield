@@ -1680,8 +1680,8 @@ fn grouped_plan(
 
     // The data filter scopes the aggregated rows, and the null check keeps a
     // NULL category from becoming a nameless group. There are no pixel extents
-    // to scope, so the row WHERE is the only place either applies — the same
-    // shape `CellLowerer` emits.
+    // to scope, so both go in the row WHERE, the same shape `CellLowerer`
+    // emits.
     let band_key = quoted_name(band);
     let row_filter = filter.map(|f| format!(" AND ({f})")).unwrap_or_default();
     let filtered = QueryPlan::Filter {
