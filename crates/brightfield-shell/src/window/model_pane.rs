@@ -118,7 +118,7 @@ pub(super) struct ModelSpine {
     /// group never drops a valid derived table from Open Places
     /// (`folding_stage_in_model_spine_keeps_derived_table_open_place`).
     pub(super) all_tables: Vec<String>,
-    /// Every step of the Protocol, by name, with the tables of [`Self::all_tables`] it makes and
+    /// The Protocol's steps by name, with the tables of [`Self::all_tables`] a step makes and
     /// then those it reads. Independent of fold state, as that is.
     pub(super) step_tables:
         std::collections::BTreeMap<brightfield_protocol::graph::StepId, Vec<String>>,
