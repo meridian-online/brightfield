@@ -2904,18 +2904,22 @@ impl MeridianApp {
         }
         // A click on the Protocol's spine while a table is in the grid: back to the model, and on
         // to another table's rows when that is what was clicked. Unsaved edits in the grid hold
-        // the way back, and then the click does nothing else. A step opens over the grid there.
+        // the way back, and then the click does nothing else. A step opens over the grid there,
+        // and a click on the row of the table behind it goes back to its rows as they were left.
         match self.protocol.doc.take_spine_ask() {
             Some(crate::protocol::SpineAsk::Model) => {
                 self.back_to_model();
             }
-            Some(crate::protocol::SpineAsk::Table(table)) if self.back_to_model() => {
-                self.select_source(&ctx, &table);
+            Some(crate::protocol::SpineAsk::Table(table)) => {
+                let rows = crate::spine::ModelPlace::Table(table.clone());
+                if !self.back_to_rows_behind_step(&ctx, &rows) && self.back_to_model() {
+                    self.select_source(&ctx, &table);
+                }
             }
             Some(crate::protocol::SpineAsk::Step(step)) => {
                 self.open_model_step(&ctx, &step);
             }
-            Some(crate::protocol::SpineAsk::Table(_)) | None => {}
+            None => {}
         }
         // **Edit step** from the Step section or a step row's menu.
         if let Some(step) = self.protocol.doc.take_edit_step_ask() {

@@ -615,6 +615,7 @@ pub fn places_ui(ui: &mut egui::Ui, places: &[PlaceTab]) -> (Vec<PlaceDrawn>, Op
                     rect: drawn.response.rect,
                     label: format!("{} \u{b7} {}", place.node, place.activity),
                     current: place.current,
+                    dirty: place.dirty,
                 });
                 if drawn.close_clicked {
                     place_ask = Some(PlaceAsk::Close(index));
@@ -640,6 +641,8 @@ pub struct PlaceDrawn {
     pub label: String,
     /// Whether it was drawn as the current place.
     pub current: bool,
+    /// Whether it was drawn with the unsaved dot.
+    pub dirty: bool,
 }
 
 /// What a reader asked of an open place.

@@ -2562,7 +2562,8 @@ fn a_step_row_beside_the_model_opens_its_step_pane() {
 }
 
 /// A step opened over a table's rows leaves the grid's document in place, so unsaved edits there
-/// hold nothing up and are still there; the table's row then goes back to its rows.
+/// hold nothing up, keep the rows' tab marked, and are still there when the step is closed or the
+/// table's row is clicked.
 #[test]
 fn a_step_row_beside_the_grid_opens_over_unsaved_edits() {
     let mut win = dirty_customers_grid();
@@ -2585,6 +2586,31 @@ fn a_step_row_beside_the_grid_opens_over_unsaved_edits() {
         step_on_canvas(&win).as_deref(),
         Some("silver_loyalty_visits")
     );
+    let rows_are_as_left = |win: &Window, how: &str| {
+        assert_eq!(step_on_canvas(win), None, "{how} left the step up");
+        assert_eq!(win.app.model_grid_table(), Some("customers"), "{how}");
+        assert!(
+            win.app.chart_doc().has_unsaved_work(),
+            "{how} dropped the grid's edits"
+        );
+        assert_eq!(said(win), Vec::<String>::new(), "{how}");
+    };
+    let marked = |win: &Window| -> Vec<String> {
+        let places = win.app.places_drawn().iter();
+        places
+            .filter(|p| p.dirty)
+            .map(|p| p.label.clone())
+            .collect()
+    };
+    assert_eq!(marked(&win), ["customers \u{b7} Grid"]);
+    close_key(&mut win);
+    rows_are_as_left(&win, "closing the step");
+    assert_eq!(marked(&win), ["customers \u{b7} Grid"]);
+
+    click_row(&mut win, "silver_customers");
+    assert_eq!(step_on_canvas(&win).as_deref(), Some("silver_customers"));
+    click_row(&mut win, "customers");
+    rows_are_as_left(&win, "the table's row");
 }
 
 /// The rows of the table whose grid stands behind a step open from its row.
@@ -2649,22 +2675,42 @@ fn a_steps_unsaved_sql_is_kept_across_the_model_and_saved_from_it() {
     );
 }
 
-/// Reloading the Protocol's files keeps the step on the canvas and its unsaved SQL.
+/// Reloading the Protocol's files asks about a step's unsaved SQL first, and then opens the
+/// Protocol afresh with the step still on the canvas.
 #[test]
-fn a_reload_keeps_the_step_and_its_unsaved_sql() {
+fn a_reload_asks_about_unsaved_sql_and_keeps_the_step() {
+    use brightfield_shell::overlays::CloseAnswer;
     let mut win = Window::over_own_files();
-    let edited = edit_load_sales(&mut win);
+    edit_load_sales(&mut win);
     let ctx = win.ctx.clone();
     win.app.reload_data_file(&ctx);
     win.frame(Vec::new());
+    assert!(win.app.close_question().is_some(), "nothing was asked");
+    assert!(!load_sales_on_disk(&win).contains("checked by hand"));
+
+    // A reload writes the model's own steps afresh, so a line added to one shows that it ran.
+    let silver = std::fs::read_dir(win.pane().protocol.dir.join("models"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().ends_with("silver_sales.sql"))
+        .expect("the silver step's file");
+    let written = std::fs::read_to_string(&silver).unwrap();
+    std::fs::write(&silver, format!("{written}-- not the model's\n")).unwrap();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::SaveAndClose);
     win.frame(Vec::new());
-    assert_eq!(step_on_canvas(&win).as_deref(), Some(LOAD_SALES));
+    win.frame(Vec::new());
+    assert!(win.app.close_question().is_none(), "{:?}", said(&win));
     assert_eq!(
-        win.app.step_sql_buffer(LOAD_SALES).map(|b| &b.current),
-        Some(&edited),
-        "{:?}",
+        std::fs::read_to_string(&silver).unwrap(),
+        written,
+        "the files were not reloaded: {:?}",
         said(&win)
     );
+    assert_eq!(step_on_canvas(&win).as_deref(), Some(LOAD_SALES));
+    assert!(load_sales_on_disk(&win).contains("checked by hand"));
+    let buffer = win.app.step_sql_buffer(LOAD_SALES).expect("its SQL");
+    assert!(!buffer.dirty && buffer.current.contains("checked by hand"));
 }
 
 /// **A derived table shares its row with the step that makes it**: beside the pane and beside the

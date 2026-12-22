@@ -374,6 +374,13 @@ impl ModelDoc {
         if let (Some(_), super::CanvasHolds::Step { step }) = (&self.in_grid, canvas) {
             return ModelPlace::Step(step.clone());
         }
+        self.place_behind_a_step()
+    }
+
+    /// The place a step on the canvas stands in front of: the rows in the grid, or the pane when
+    /// it opened none.
+    pub(super) fn place_behind_a_step(&self) -> crate::spine::ModelPlace {
+        use crate::spine::ModelPlace;
         match (&self.in_grid, &self.grid_table, &self.grid_join) {
             (None, _, _) => ModelPlace::Model,
             (Some(_), Some(table), _) => ModelPlace::Table(table.clone()),
@@ -1115,10 +1122,7 @@ impl MeridianApp {
                 return;
             }
         };
-        // The Protocol is the same one, so its unsaved step SQL stays with it.
-        if !self.keeping_step_sql(|window| {
-            window.open_model_pane_with(ctx, reloaded.protocol, runner, was_discovering, false)
-        }) {
+        if !self.open_model_pane_with(ctx, reloaded.protocol, runner, was_discovering, false) {
             return;
         }
         self.protocol.doc.model.fold_state = preserved_fold;
@@ -1635,6 +1639,41 @@ impl MeridianApp {
         self.graph_reached_from = None;
         self.canvas_holds = super::CanvasHolds::Step {
             step: step.to_string(),
+        };
+        ctx.request_repaint();
+        true
+    }
+
+    /// **Go back from a step to the rows it opened over**, when `place` is those rows: the grid's
+    /// document stayed in place behind the step, so the canvas moves alone and unsaved edits there
+    /// are as they were left. Answers `false`, moving nothing, for any other place, and once the
+    /// grid has moved on to a derived table, whose rows are not the place's.
+    pub(super) fn back_to_rows_behind_step(
+        &mut self,
+        ctx: &egui::Context,
+        place: &crate::spine::ModelPlace,
+    ) -> bool {
+        let over_them = self.model_behind_grid()
+            && matches!(self.canvas_holds, super::CanvasHolds::Step { .. })
+            && !self.holds_a_moved_node()
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|m| m.place_behind_a_step() == *place);
+        let Some(node) = self
+            .protocol
+            .doc
+            .model
+            .table()
+            .filter(|_| over_them)
+            .cloned()
+        else {
+            return false;
+        };
+        self.graph_reached_from = None;
+        self.canvas_holds = super::CanvasHolds::View {
+            node,
+            view: crate::protocol::NodeView::Grid,
         };
         ctx.request_repaint();
         true

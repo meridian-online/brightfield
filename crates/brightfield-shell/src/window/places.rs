@@ -634,7 +634,8 @@ impl MeridianApp {
 
     /// **Put `place` on the canvas over the model**, answering whether it is
     /// shown: back to the pane for the model, and on to the rows for a table
-    /// or a join, from the pane. A step opens over whichever grid is there.
+    /// or a join, from the pane. A step opens over whichever grid is there, and
+    /// the rows it opened over come back as they were left.
     /// Unsaved edits in the grid hold the way back, as they hold a click on
     /// the spine.
     fn show_model_place(&mut self, ctx: &egui::Context, place: &crate::spine::ModelPlace) -> bool {
@@ -650,6 +651,10 @@ impl MeridianApp {
             let shown = self.open_model_step(ctx, step);
             self.sync_places();
             return shown;
+        }
+        if self.back_to_rows_behind_step(ctx, place) {
+            self.sync_places();
+            return true;
         }
         if self.model_behind_grid() && !self.back_to_model() {
             return false;
@@ -798,8 +803,8 @@ impl MeridianApp {
         let unsaved = self.charts.doc.has_unsaved_work();
         if let Some(held) = self.model.as_ref() {
             // The model's tab carries the dot while the pane holds a draft, the
-            // rows' tab while the grid's dashboard holds unsaved edits, and a
-            // step's while its own SQL does.
+            // rows' tab while the grid's dashboard holds unsaved edits, a step
+            // in front of it or not, and a step's while its own SQL does.
             let draft = self.model_draft_unsaved();
             let current = held.places.current();
             return held
@@ -814,7 +819,7 @@ impl MeridianApp {
                     dirty: match place {
                         crate::spine::ModelPlace::Model => draft,
                         crate::spine::ModelPlace::Step(step) => self.step_pane.is_step_dirty(step),
-                        _ => unsaved && current == Some(i),
+                        rows => unsaved && *rows == held.place_behind_a_step(),
                     },
                 })
                 .collect();
