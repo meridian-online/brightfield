@@ -353,10 +353,11 @@ impl MeridianApp {
 
     /// **Open the Protocol in `dir` restricted**, as one nobody has trusted opens: its spine, its
     /// steps and their SQL, and the sources it reads and fetches, with nothing run, fetched or
-    /// loaded. Its panels draw from the results it carries, the database its manifest names inside
-    /// its folder, with DuckDB confined to them ([`crate::protocol_panels::load_shipped`]); one
-    /// with no panels shows its spine on the canvas. A band over the canvas names where it came
-    /// from and offers Trust.
+    /// loaded. Its `dashboards/`, `charts/` and `panels/` draw as tiles from the results it carries,
+    /// the database its manifest names inside its folder or its `.results/`, with DuckDB confined
+    /// to them ([`crate::protocol_panels::load_shipped`]). One with no charts shows its spine on
+    /// the canvas, and so does one that carries no results and has nothing in `panels/`. A band
+    /// over the canvas names where it came from and offers Trust.
     ///
     /// `beyond` is the first step this edition cannot run, as the caller found it, which holds it
     /// restricted for the edition rather than for its trust.
@@ -387,7 +388,7 @@ impl MeridianApp {
             }
         };
         let flow = self.protocol.doc.model.flow();
-        let count = crate::protocol_panels::panel_count(&dir);
+        let count = crate::protocol_panels::shipped_chart_count(&dir);
         let boot = if count > 0 {
             let viewport = crate::panel_tiles::viewport(boot_tile_body(count));
             match crate::protocol_panels::load_shipped_in(
@@ -400,6 +401,11 @@ impl MeridianApp {
                     protocol: inputs,
                     ..Boot::agent_protocol(panels, flow)
                 },
+                Err(crate::protocol_panels::OpenProblem::NotRun { .. })
+                    if crate::protocol_panels::panel_count(&dir) == 0 =>
+                {
+                    Boot::protocol(inputs, flow, None)
+                }
                 Err(problem) => Boot {
                     panels_problem: Some((dir.clone(), problem)),
                     protocol: inputs,
