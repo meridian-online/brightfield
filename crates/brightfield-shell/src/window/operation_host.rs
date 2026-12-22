@@ -583,20 +583,23 @@ impl MeridianApp {
             _ => false,
         };
         let loaded = (step_in_front.is_none() || step_held) && preview.is_none_or(|p| p.is_typed());
+        let step = step_in_front.as_ref().and_then(|label| {
+            crate::generated::find_step_for_label(
+                &model.generated()?.steps,
+                &label.to_lowercase(),
+                |s| model.is_typed(&s.name),
+            )
+        });
         let table = match &step_in_front {
-            Some(label) => model
-                .generated()
-                .and_then(|g| {
-                    crate::generated::find_step_for_label(&g.steps, &label.to_lowercase(), |s| {
-                        model.is_typed(&s.name)
-                    })
-                })
-                .map_or_else(
-                    || label.clone(),
-                    |s| crate::generated::step_display_table(s).unwrap_or_default(),
-                ),
+            Some(label) => step.map_or_else(
+                || label.clone(),
+                |s| crate::generated::step_display_table(s).unwrap_or_default(),
+            ),
             None => root.clone().unwrap_or_default(),
         };
+        // Its grid shows the rows it writes, which no table holds, so there is
+        // nothing for an operation to be on.
+        let writes_file = step.is_some_and(crate::generated::writes_file);
         let columns: Vec<String> = if loaded {
             doc.grid_foot().columns.clone()
         } else {
@@ -613,26 +616,27 @@ impl MeridianApp {
             && self.restricted.is_none()
             && self.held_untrusted().is_none()
             && preview.is_some_and(|p| !p.is_typed() && p.recorded());
-        let in_front = ((!table.is_empty() || !columns.is_empty()) && !self.graph_on_canvas())
-            .then(|| InFront {
-                table: table.clone(),
-                loaded,
-                runnable_step,
-                rows,
-                cell: rows && cursor_column.is_some(),
-                view_unrecorded: loaded && doc.grid_view_unrecorded(),
-                facts: if loaded {
-                    model.columns().to_vec()
-                } else {
-                    Vec::new()
-                },
-                cursor_column,
-                step_offer: preview
-                    .filter(|p| !p.is_typed())
-                    .map(crate::data_grid::GridPreview::offer),
-                where_held: doc.grid_condition_held().map(str::to_owned),
-                columns,
-            });
+        let in_front =
+            ((!table.is_empty() || !columns.is_empty()) && !writes_file && !self.graph_on_canvas())
+                .then(|| InFront {
+                    table: table.clone(),
+                    loaded,
+                    runnable_step,
+                    rows,
+                    cell: rows && cursor_column.is_some(),
+                    view_unrecorded: loaded && doc.grid_view_unrecorded(),
+                    facts: if loaded {
+                        model.columns().to_vec()
+                    } else {
+                        Vec::new()
+                    },
+                    cursor_column,
+                    step_offer: preview
+                        .filter(|p| !p.is_typed())
+                        .map(crate::data_grid::GridPreview::offer),
+                    where_held: doc.grid_condition_held().map(str::to_owned),
+                    columns,
+                });
         let mut tables: Vec<(String, Option<Vec<String>>)> = Vec::new();
         if let Some(source) = source {
             tables.push((
@@ -668,6 +672,9 @@ impl MeridianApp {
             protocol: source.map(|s| s.dir.clone()),
             takes_sources: self.protocol_taking_sources().is_some(),
             in_front,
+            no_table: step
+                .filter(|_| writes_file && !self.graph_on_canvas())
+                .map(|s| crate::generated::no_table_to(&s.name, "work on")),
             tables,
         }
     }

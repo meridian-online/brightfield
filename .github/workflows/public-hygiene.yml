@@ -241,11 +241,12 @@ jobs:
       - name: DuckDB parity comparison self-test
         run: cargo xtask ci --step duckdb-parity-selftest
 
-      # vendor/libduckdb-sys is crates.io's libduckdb-sys with one feature
-      # added for the managed edition. Cargo.lock records no checksum for a
+      # vendor/libduckdb-sys is crates.io's libduckdb-sys with two changes: a
+      # feature added for the managed edition, and a store of finished bundled
+      # builds that checkouts on one machine share. Cargo.lock records no checksum for a
       # path dependency, so this compares it, file by file, with the published
       # crate, checked against the checksum crates.io's index records.
-      - name: the vendored libduckdb-sys is the published crate and its one change
+      - name: the vendored libduckdb-sys is the published crate and its two changes
         run: cargo xtask ci --step vendored-libduckdb-sys
 
       # vendor/winit is crates.io's winit without the private macOS functions
