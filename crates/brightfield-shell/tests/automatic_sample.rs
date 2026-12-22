@@ -1042,3 +1042,35 @@ height: {H}
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// **A bar over more rows than can be drawn still ends at its total.** The
+/// same rows as a scatter are sampled; as a bar they are added up in the
+/// query, so the axis reaches the whole sum and no notice claims a sample.
+#[test]
+fn a_bar_past_the_ceiling_ends_at_the_total_of_all_its_rows() {
+    let rows = MEASURED_INKED_MAX + 4;
+    let bars = categorical_scatter(rows, 4, "x")
+        .replace("mark: dot", "mark: barY")
+        .replace("((i * 40503 + 12345) % 100019) / 1000.0 ", "1.0");
+    let (dir, path) = fixture("stacked-bar", &bars);
+    let composed = compose_unflagged(&path);
+    let top = composed.plots[0]
+        .scales
+        .get(Channel::Y)
+        .and_then(Scale::domain_max)
+        .expect("a value axis");
+    assert!(
+        top >= (rows / 4) as f64,
+        "each of the four bars holds {} rows of one unit, and the axis stops at {top}",
+        rows / 4
+    );
+    let png = dir.join("bars.png");
+    capture_vello_only(composed, 1.0, &png).expect("capture");
+    let sampled = {
+        let (_, path) = fixture("stacked-bar-dots", &bars.replace("mark: barY", "mark: dot"));
+        let png = dir.join("dots.png");
+        capture_vello_only(compose_unflagged(&path), 1.0, &png).expect("capture");
+        ink_in_band(&png)
+    };
+    assert!(sampled > ink_in_band(&png), "the notice is the dots' alone");
+}

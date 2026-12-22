@@ -1,8 +1,10 @@
 //! Mark SQL emission, DuckDB execution, unsampled fact measurement, and primitive count estimates.
 
+use brightfield_sql::bar_sums::BarSumPass;
 use brightfield_sql::binding::{EmittedQuery, ParamValues};
 use brightfield_sql::emit::emit_query_keyed;
 use brightfield_sql::ir::{SampleRate, SelectionPredicate};
+use brightfield_sql::passes::Pass;
 use duckdb::arrow::datatypes::SchemaRef;
 use duckdb::arrow::record_batch::RecordBatch;
 
@@ -123,16 +125,86 @@ impl Session {
         params: Option<&ParamValues>,
         selections: Option<&[SelectionPredicate]>,
     ) -> Result<EmittedQuery, brightfield_sql::error::EmitError> {
-        let passes = self.navigation_passes(index);
+        let mut passes = self.navigation_passes(index);
+        let mut sample = self.sample;
+        if self.sums_bar_rows(index, params) {
+            if let Some(pass) = self.bar_sum_pass(index) {
+                passes.push(Box::new(pass));
+                sample = None;
+            }
+        }
         emit_query_keyed(
             &self.spec,
             index,
             params,
             selections,
             &passes,
-            self.sample,
+            sample,
             &self.geometry_keys,
         )
+    }
+
+    /// The pass that adds up the rows of the bar at `index`, or `None` when
+    /// the mark is not a bar that stacks its rows.
+    fn bar_sum_pass(&self, index: usize) -> Option<BarSumPass> {
+        BarSumPass::for_mark(brightfield_sql::emit::collect_marks(&self.spec).get(index)?)
+    }
+
+    /// Whether the bar at `index` has its rows added up in SQL where another
+    /// row-level mark would be sampled.
+    ///
+    /// A stacked bar ends at the total of its rows, so a bar over one row in
+    /// sixteen ends at about a sixteenth of it, and nothing on the chart says
+    /// so. Adding the rows up in SQL draws the whole total from as many rows
+    /// as there are categories and colours.
+    ///
+    /// Asked when the session has a rate, and answered yes when the sums are
+    /// no more marks than the sample would keep. A bar over a column of
+    /// distinct ids has a category a row, so adding up saves nothing, and it
+    /// is sampled as it was before. A statement DuckDB refuses (a value that
+    /// is not a number) answers no as well.
+    ///
+    /// Measured once per statement, over the mark's rows before any brush or
+    /// zoom, so a gesture asks nothing.
+    fn sums_bar_rows(&self, index: usize, params: Option<&ParamValues>) -> bool {
+        let Some(rate) = self.sample else {
+            return false;
+        };
+        let Some(pass) = self.bar_sum_pass(index) else {
+            return false;
+        };
+        let emit = |passes: &[Box<dyn Pass>]| {
+            emit_query_keyed(
+                &self.spec,
+                index,
+                params,
+                None,
+                passes,
+                None,
+                &self.geometry_keys,
+            )
+        };
+        let (Ok(rows), Ok(sums)) = (emit(&[]), emit(&[Box::new(pass)])) else {
+            return false;
+        };
+        let key = (sums.sql, rate.modulus());
+        if let Some(known) = self.bar_sums.borrow().get(&key) {
+            return *known;
+        }
+        let sql = format!(
+            "SELECT (SELECT count(*) FROM ({}) AS __bf_sums) * {} \
+             <= (SELECT count(*) FROM ({}) AS __bf_bar_rows)",
+            key.0, key.1, rows.sql
+        );
+        let answer = match self.conn.query_row(&sql, [], |row| row.get::<_, bool>(0)) {
+            Ok(answer) => answer,
+            Err(e) => {
+                eprintln!("warning: cannot add up the rows of bar mark {index}, sampling it: {e}");
+                false
+            }
+        };
+        self.bar_sums.borrow_mut().insert(key, answer);
+        answer
     }
 
     /// What a sampled mark's plot needs to stay honest: the row count the
@@ -189,6 +261,10 @@ impl Session {
         } else {
             Some(&self.param_state)
         };
+        // A bar whose rows are added up is drawn from all of them.
+        if self.sums_bar_rows(index, params) {
+            return None;
+        }
         let selections = self.selection_predicates_for_emit();
         let selections_ref: Option<&[SelectionPredicate]> = if selections.is_empty() {
             None
@@ -1282,6 +1358,102 @@ plot:
         // Verify we got actual data.
         let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
         assert_eq!(total_rows, 2, "expected 2 rows from inline data");
+    }
+
+    // --- a stacked bar under a rate and under a zoom ---
+
+    /// 4,096 rows of one unit over four categories and two colours.
+    const BARS: &str = "data:
+  t:
+    query: |
+      SELECT
+        'k' || (3 - i % 4)::VARCHAR AS k,
+        'c' || ((i // 4) % 2)::VARCHAR AS c,
+        CASE WHEN i % 4 = 0 THEN -1.0 ELSE 1.0 END AS v,
+        i AS id
+      FROM range(4096) AS t(i)
+plot:
+  - mark: barY
+    data: { from: t }
+    x: k
+    y: v
+    fill: c
+";
+
+    fn bar_session(yaml: &str) -> Session {
+        let (spec, analysis) = parse_and_analyse(yaml);
+        Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session
+    }
+
+    /// The categories and values mark 0 is drawn from, in row order.
+    fn bar_rows(session: &mut Session) -> Vec<(String, f64)> {
+        use duckdb::arrow::array::{Array, Float64Array, StringArray};
+        let mut out = Vec::new();
+        for batch in session.execute_mark(0).expect("the bar's rows") {
+            let k = batch.column_by_name("k").expect("k");
+            let v = duckdb::arrow::compute::cast(
+                batch.column_by_name("v").expect("v"),
+                &duckdb::arrow::datatypes::DataType::Float64,
+            )
+            .expect("numbers");
+            let k = k.as_any().downcast_ref::<StringArray>().expect("text");
+            let v = v.as_any().downcast_ref::<Float64Array>().expect("doubles");
+            out.extend((0..k.len()).map(|i| (k.value(i).to_string(), v.value(i))));
+        }
+        out
+    }
+
+    /// Under a rate, a bar is drawn from sums over all its rows, in the order
+    /// the rows first named each category, and claims no sample.
+    #[test]
+    fn a_stacked_bar_is_summed_where_another_mark_is_sampled() {
+        let mut session = bar_session(BARS);
+        assert_eq!(bar_rows(&mut session).len(), 4_096, "no rate, every row");
+        session.set_sample(SampleRate::from_exponent(4));
+        let expected: Vec<(String, f64)> = ["c0", "c1"]
+            .iter()
+            .flat_map(|_| [("k3", -512.0), ("k2", 512.0), ("k1", 512.0), ("k0", 512.0)])
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(bar_rows(&mut session), expected);
+        assert!(session.unsampled_mark_facts(0).is_none());
+    }
+
+    /// A bar with a category a row has nothing to add up, so it is sampled.
+    #[test]
+    fn a_bar_with_a_category_a_row_is_sampled() {
+        let mut session = bar_session(&BARS.replace("x: k\n", "x: id\n"));
+        session.set_sample(SampleRate::from_exponent(4));
+        let rows = bar_rows(&mut session).len();
+        assert!((1..2_048).contains(&rows), "{rows} rows of 4,096");
+        assert!(session.unsampled_mark_facts(0).is_some());
+    }
+
+    /// A zoom along the totals takes no row out of a stack: the range is one
+    /// no single row's value is in.
+    #[test]
+    fn a_zoom_on_the_value_axis_keeps_every_row_of_a_stack() {
+        for rate in [None, SampleRate::from_exponent(4)] {
+            let mut session = bar_session(BARS);
+            session.set_sample(rate);
+            let whole = bar_rows(&mut session);
+            let plot = session.mark_plot_path(0).expect("the bar is in a plot");
+            session.navigate(
+                &plot,
+                crate::NavigationExtent {
+                    x: None,
+                    y: Some(crate::AxisExtent {
+                        column: "v".to_string(),
+                        min: 100.0,
+                        max: 900.0,
+                    }),
+                },
+            );
+            assert_eq!(bar_rows(&mut session), whole);
+        }
     }
 
     // --- unsampled facts: measured once per statement ---

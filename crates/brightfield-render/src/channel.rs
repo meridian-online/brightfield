@@ -216,6 +216,16 @@ pub struct ChannelMap {
     scale_types: PlotScales,
     bands: Vec<Channel>,
     ordered_bands: Vec<Channel>,
+    bar_stack: Option<BarStack>,
+}
+
+/// The two axes of a bar that stacks the rows sharing a category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BarStack {
+    /// The axis the categories are on.
+    pub band: Channel,
+    /// The axis the rows are stacked along.
+    pub value: Channel,
 }
 
 /// The channels a mark kind draws as bands of categories: a bar's band axis and
@@ -1009,6 +1019,17 @@ impl ChannelMap {
                 }
             }
         }
+        cm.bar_stack = match mark.kind {
+            MarkKind::BarY => Some((Channel::X, Channel::Y, [Channel::Y1, Channel::Y2])),
+            MarkKind::BarX => Some((Channel::Y, Channel::X, [Channel::X1, Channel::X2])),
+            _ => None,
+        }
+        .filter(|(_, _, ends)| {
+            !ends
+                .iter()
+                .any(|end| mark.options.contains_key(end.wire_name()))
+        })
+        .map(|(band, value, _)| BarStack { band, value });
         // A lifted `sort:` (`sort: { y: -x }`) orders the band axis in SQL
         // (`BarLowerer`), so scale inference keeps the query's row order
         // instead of re-sorting a numeric or date band by value.
@@ -1022,6 +1043,17 @@ impl ChannelMap {
             }
         }
         cm
+    }
+
+    /// The axes of a bar whose rows are stacked where they share a category,
+    /// or `None` for any other mark and for a bar that writes an end of its
+    /// own (`y1`, `y2`), as Observable Plot stacks a bar that names neither.
+    /// Set by [`ChannelMap::from_mark`]; scale inference and
+    /// [`crate::mark::BarRenderer`] both read it, so the axis reaches the total
+    /// the bar is drawn to.
+    #[must_use]
+    pub fn bar_stack(&self) -> Option<BarStack> {
+        self.bar_stack
     }
 
     /// Whether this mark draws `channel` as bands of categories, so a number

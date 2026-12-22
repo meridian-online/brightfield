@@ -37,6 +37,7 @@ mod rule;
 mod text;
 
 pub use area::{AreaAxis, AreaRenderer};
+pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
 pub use cell::CellRenderer;
 pub use contour::ContourRenderer;

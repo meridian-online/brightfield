@@ -15,6 +15,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ### Fixed
 
+- A bar over several rows that share a category ends at their total, as Mosaic draws it, where it stopped at the largest row. Rows below zero stack downwards, and a table too large to draw row by row is added up rather than sampled.
 - Brightfield no longer links the private macOS window blur functions that App Review refuses in a Mac App Store build. Brightfield never used them.
 
 ## [0.1.10] - 2026-12-20

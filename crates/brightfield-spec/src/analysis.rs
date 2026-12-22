@@ -2214,6 +2214,41 @@ pub fn non_additive_bar_aggregate(mark: &Mark) -> Option<AggregateFunc> {
     }
 }
 
+/// The columns of a bar that stacks its rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackedBar {
+    /// The column whose values are the bars' categories.
+    pub band: String,
+    /// The column whose values are stacked.
+    pub value: String,
+}
+
+/// The columns of a `barY` or `barX` that draws its rows as they come, one
+/// segment on another, or `None` for any other mark.
+///
+/// Observable Plot stacks a bar's rows when the bar names its value and
+/// neither end of it, so the rows that share a category end at their total. A
+/// bar that aggregates has one row a category and nothing to stack, and one
+/// that writes an end (`y1`, `y2`) has said where each row goes.
+#[must_use]
+pub fn stacked_bar(mark: &Mark) -> Option<StackedBar> {
+    let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
+    let column = |key: &str| match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(SpecValue::String(c))) => Some(c.clone()),
+        _ => None,
+    };
+    let writes_an_end = ["1", "2"]
+        .iter()
+        .any(|end| mark.options.contains_key(&format!("{value_key}{end}")));
+    if writes_an_end {
+        return None;
+    }
+    Some(StackedBar {
+        band: column(band_key)?,
+        value: column(value_key)?,
+    })
+}
+
 /// Whether `mark` can honour a plot's `select: highlight`.
 ///
 /// True when the mark's kind is in [`mark_honours_highlight`] and the mark does

@@ -301,6 +301,10 @@ pub struct Session {
     /// path gets forgotten and a brush quietly restores the full picture under
     /// a notice that still says otherwise.
     sample: Option<SampleRate>,
+    /// For each statement that adds up a bar's rows, with the modulus it was
+    /// weighed against: whether the bar is drawn from it. See
+    /// `Session::sums_bar_rows`.
+    bar_sums: std::cell::RefCell<HashMap<(String, u32), bool>>,
     /// The navigation extent each plot has been panned/zoomed to, keyed by the
     /// plot node path — **the durable half of navigation**.
     ///
@@ -598,6 +602,7 @@ impl Session {
         self.cache.clear();
         self.sql_cache.invalidate();
         self.facts_cache.clear();
+        self.bar_sums.borrow_mut().clear();
         self.preagg_retire_all();
         self.last_mark_query_ms.clear();
     }

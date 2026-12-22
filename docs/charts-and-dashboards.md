@@ -121,6 +121,15 @@ Clicking the shelf's mark cell, pressing `m` while the shelf holds the keys, or 
 - **A value equal to auto is the option taken out**, as on the axis rows. A size or opacity the file binds to a column, an expression or a `$param` reads as the file's own, and the row writes nothing over it, also where it is on another of the cell's marks than the one the row reads.
 - The edits are `ChartEdit::SetMarkOption` and `ChartEdit::RemoveMarkOption`, which Save writes as one line in the mark's own mapping with the file's comments kept.
 
+## A bar over rows that share a category
+
+A `barY` or `barX` that names a plain column for its value stacks the rows that share a category, so each bar ends at their total. Observable Plot does the same, so the file draws the same bars in Mosaic. An author who wants another figure, such as an average, writes the summary (`y: { avg: wind }`).
+
+- **How the rows stack.** They are laid end to end in the order the query returns them, rows below zero downwards from the baseline and the rest upwards. Neighbouring rows of one colour are drawn as one rectangle, since a thousand rows drawn apart are slivers thinner than a pixel that let the surface show through. A `label` is printed once a stack, with its total. A bar that writes an end of its own (`y1`, `y2`) is not stacked.
+- **The value axis reaches the totals.** Scale inference reads the stack through `ChannelMap::bar_stack`, as the renderer does, before a zoom or a fixed domain is applied.
+- **A zoom along the value axis crops the picture and filters no rows.** The range on that axis is a range of totals, and the column holds the rows the totals are made of.
+- **A bar is added up where another mark is sampled.** A sampled stack would end short of its total with nothing to say so. Past the number of marks a plot can draw, the session sums the rows in SQL by category, colour, opacity and whether they are highlighted (`BarSumPass`), and the plot carries no sample notice. The colours of a stack are then in the order they first appear, each in one piece. A bar over a column with nearly a category a row is still sampled, since adding it up would leave as many bars.
+
 ## Layering marks from a second table
 
 A plot in Mosaic may hold marks that each read a different table (`data: { from: <table> }`), and the engine resolves each mark's `from:` separately. Combining columns from two tables inside a single mark stays a join step upstream.
