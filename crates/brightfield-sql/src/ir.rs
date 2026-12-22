@@ -584,7 +584,7 @@ pub enum QueryPlan {
         /// The column added up, quoted.
         value: String,
         dir: SortDir,
-        /// How many bands to keep; `None` keeps them all.
+        /// How many bands to keep, when a `limit:` was written.
         limit: Option<usize>,
     },
 
