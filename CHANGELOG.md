@@ -16,6 +16,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 - In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
 
+### Fixed
+
+- Joining columns that hold different kinds of value, such as a number and text, now names both columns, what each contains and a value that does not fit, in place of DuckDB's error over generated names. The message also shows when a working join is changed to one that cannot run.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added

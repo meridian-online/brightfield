@@ -1963,7 +1963,7 @@ impl MeridianApp {
                                         state.error = None;
                                     }
                                     Err(err) => {
-                                        state.error = Some(err);
+                                        state.show_profile_error(err);
                                     }
                                 }
                             }
@@ -2241,7 +2241,7 @@ impl MeridianApp {
                                     state.error = None;
                                 }
                                 Err(err) => {
-                                    state.error = Some(err);
+                                    state.show_profile_error(err);
                                 }
                             }
                         } else {
@@ -2806,7 +2806,7 @@ impl MeridianApp {
                                 state.error = None;
                             }
                             Err(err) => {
-                                state.error = Some(err);
+                                state.show_profile_error(err);
                             }
                         }
                     }

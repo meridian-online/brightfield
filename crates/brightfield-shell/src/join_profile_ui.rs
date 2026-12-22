@@ -145,6 +145,15 @@ impl JoinWorkbenchState {
         }
     }
 
+    /// Show why the join could not be profiled. The profile of the join as it
+    /// was before the change goes, since its counts are no longer true and the
+    /// workbench draws a profile ahead of an error
+    /// (`a_profile_error_replaces_the_previous_profile`).
+    pub fn show_profile_error(&mut self, error: String) {
+        self.profile = None;
+        self.error = Some(error);
+    }
+
     /// Whether this join uses DuckDB's `USING` layout (equality clauses with
     /// matching left and right column names, merging the join keys into one
     /// output column).
@@ -309,6 +318,8 @@ pub struct JoinWorkbenchDrawn {
     pub venn_kinds: Vec<(JoinKind, egui::Rect)>,
     pub summary_bars: Vec<(BarSlice, String, egui::Rect)>,
     pub fanout_warning: Option<String>,
+    /// The reason drawn when the join could not be profiled.
+    pub profile_error: Option<String>,
     pub normalise_chips: Vec<(String, egui::Rect)>,
     pub normalise_recovery_badge: Option<(String, egui::Rect)>,
     pub left_column_note: Option<String>,
@@ -337,6 +348,7 @@ impl Default for JoinWorkbenchDrawn {
             venn_kinds: Vec::new(),
             summary_bars: Vec::new(),
             fanout_warning: None,
+            profile_error: None,
             normalise_chips: Vec::new(),
             normalise_recovery_badge: None,
             left_column_note: None,
@@ -1459,6 +1471,7 @@ fn draw_column_one(
             }
         }
     } else if let Some(err) = &state.error {
+        out.drawn.profile_error = Some(err.clone());
         egui::Frame::new()
             .fill(pal.danger_wash)
             .stroke(egui::Stroke::new(1.0, pal.danger_border))
@@ -3571,6 +3584,29 @@ mod tests {
             normalise_recovery_rows: 0,
             is_custom_condition: false,
         }
+    }
+
+    #[test]
+    fn a_profile_error_replaces_the_previous_profile() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+        let mut state = JoinWorkbenchState::new(
+            "airports",
+            "runways",
+            JoinKind::Left,
+            vec![JoinClause::new("id", "airport_ident")],
+        );
+        state.expanded = false;
+        state.profile = Some(clean_profile());
+        state.show_profile_error("Cannot join these columns: reason".to_string());
+        let (_, drawn) = run_frame(&ctx, egui::vec2(1200.0, 200.0), |ui| {
+            draw_collapsed_strip(ui, &mut state, Mode::Light)
+        });
+        let text = drawn.collapsed_strip_text.expect("strip text");
+        assert!(
+            text.contains("Cannot join these columns: reason") && !text.contains("matched"),
+            "{text}"
+        );
     }
 
     #[test]
