@@ -1893,8 +1893,8 @@ steps:
     );
 }
 
-/// arc lists `opendal_fetch` in every build and runs it only with its `opendal` feature on, so
-/// a run is what shows the window's child process has it.
+/// arc lists `opendal_fetch` whether or not its `opendal` feature is on, and needs the feature to
+/// run it, so a run is what shows the window's child process has it.
 #[test]
 fn a_run_fetches_an_opendal_step_into_the_protocols_folder() {
     agent_protocol::arc_stores();
