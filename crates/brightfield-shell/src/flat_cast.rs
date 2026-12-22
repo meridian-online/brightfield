@@ -35,10 +35,9 @@ use crate::pipeline::LiveDashboard;
 /// neither a number nor the type the label casts to.
 ///
 /// A label cast to any other type (JSON, UUID, INTERVAL, the coordinates struct) is read as it is
-/// (`a_label_no_format_needs_is_read_as_it_is`). No format reads it, and its cast may not even
-/// bind: DuckDB knows `JSON` as a type when its JSON extension loads, which the bundled build does
-/// not carry. `TRY` catches a value that fails to cast, not a cast that fails to bind, and one such
-/// cast fails the whole copy, which then casts no column.
+/// (`a_label_no_format_needs_is_read_as_it_is`). No format reads it, so its cast is not
+/// worth the risk to the rest: `TRY` catches a value that fails to cast, not a cast that fails to
+/// bind, and one such cast fails the whole copy, which then casts no column.
 ///
 /// A number is never cast through its text: DuckDB renders a large double as `1e+16`, which a
 /// currency transform reads as `116`, and rounds `123.456` to `123.46` on the way to a
@@ -603,12 +602,17 @@ mod tests {
             "DATE",
             "TIME",
             "TIMESTAMP",
+            "TIMESTAMP_NS",
             "TIMESTAMP WITH TIME ZONE",
             "BOOLEAN",
         ] {
             assert!(is_formatted_type(ty), "{ty}");
         }
-        for ty in ["JSON", "UUID", "INTERVAL", "POINT", "VARCHAR"] {
+        let unformatted = [
+            "JSON", "UUID", "INTERVAL", "VARCHAR", "STRUCT", "LIST", "MAP", "UNION", "VARIANT",
+            "GEOMETRY",
+        ];
+        for ty in unformatted {
             assert!(!is_formatted_type(ty), "{ty}");
         }
         // Every target the vendored transforms name is one or the other, so a new type in a
@@ -617,8 +621,7 @@ mod tests {
         for label in transforms.labels() {
             let ty = transforms.duckdb_type(label).unwrap_or_default();
             assert!(
-                is_formatted_type(ty)
-                    || ["JSON", "UUID", "INTERVAL", "POINT", "VARCHAR"].contains(&ty),
+                is_formatted_type(ty) || unformatted.contains(&ty),
                 "{label} casts to {ty}, which neither list names"
             );
         }

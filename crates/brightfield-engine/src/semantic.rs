@@ -651,6 +651,37 @@ pub fn sample_row_hash_key_sql(columns: &[&str]) -> String {
     format!("hash(xor(hash({args}), {SAMPLE_SEED}::UBIGINT)) AS \"{SAMPLE_KEY_COLUMN}\"")
 }
 
+/// Classify three email addresses and insist on the answer.
+fn canary(conn: &Connection) -> Result<(), String> {
+    let label: String = conn
+        .query_row(
+            "SELECT finetype_profile(v, 'email').\"type\" FROM (VALUES \
+             ('alice@example.com'), ('bob@example.org'), ('carol@example.net')) t(v)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if label != "identity.person.email" {
+        return Err(format!(
+            "the extension loaded but classified three email addresses as {label:?} — \
+             its model is not reachable, and every column would come back unlabelled"
+        ));
+    }
+    Ok(())
+}
+
+/// FineType's own account of itself: its version and the model it classifies
+/// with, e.g. `finetype 0.6.71 (model sha256:…, 244 labels, local)`.
+///
+/// Called after the canary, once this bundle's model is loaded, so the model
+/// it names is the bundle's. Asked before the model directory is set, FineType
+/// v0.6.70 and later look in the user's HuggingFace cache and name what is
+/// there, or say no model is loaded.
+fn version_text(conn: &Connection) -> Result<String, String> {
+    conn.query_row("SELECT finetype_version()", [], |r| r.get(0))
+        .map_err(|e| e.to_string())
+}
+
 /// A FineType extension + model + schema catalogue, loaded into one DuckDB
 /// connection and proved to work before it is handed out.
 pub struct FinetypeBundle {
@@ -805,18 +836,14 @@ impl FinetypeBundle {
         conn.execute_batch(&format!("LOAD '{quoted}';"))
             .map_err(|e| at("LOAD", e.to_string()))?;
 
-        let name = conn
-            .query_row("SELECT finetype_version()", [], |r| r.get::<_, String>(0))
-            .map_err(|e| at("finetype_version()", e.to_string()))?;
-
         // Immediately before the first call that needs a model, not earlier: a
         // bundle whose extension will not even load must not leave a pointer to
         // its model behind for the next bundle opened in this process.
         seal_model_dir_to(&model).map_err(|e| at(MODEL_DIR_ENV, e))?;
 
-        let bundle = FinetypeBundle { name, schemas };
-        bundle.canary(conn).map_err(|e| at("canary", e))?;
-        Ok(bundle)
+        canary(conn).map_err(|e| at("canary", e))?;
+        let name = version_text(conn).map_err(|e| at("finetype_version()", e))?;
+        Ok(FinetypeBundle { name, schemas })
     }
 
     /// Open a bundle whose FineType is compiled into the DuckDB `conn` runs
@@ -853,38 +880,27 @@ impl FinetypeBundle {
         let coverage = catalogue_coverage(&labels, &schemas).map_err(|e| at(LABEL_MAP_FILE, e))?;
         coverage.accept().map_err(|e| at("coverage", e))?;
 
-        let name = conn
-            .query_row("SELECT finetype_version()", [], |r| r.get::<_, String>(0))
-            .map_err(|e| {
-                at(
-                    "finetype_version()",
-                    format!("this DuckDB has no FineType compiled in: {e}"),
-                )
-            })?;
-        seal_model_dir_to(&model).map_err(|e| at(MODEL_DIR_ENV, e))?;
-
-        let bundle = FinetypeBundle { name, schemas };
-        bundle.canary(conn).map_err(|e| at("canary", e))?;
-        Ok(bundle)
-    }
-
-    /// Classify three email addresses and insist on the answer.
-    fn canary(&self, conn: &Connection) -> Result<(), String> {
-        let label: String = conn
+        // Asked of the catalog, not by calling the function: `version_text`
+        // says why the call waits for the canary.
+        let compiled_in: bool = conn
             .query_row(
-                "SELECT finetype_profile(v, 'email').\"type\" FROM (VALUES \
-                 ('alice@example.com'), ('bob@example.org'), ('carol@example.net')) t(v)",
+                "SELECT count(*) > 0 FROM duckdb_functions() \
+                 WHERE function_name = 'finetype_version'",
                 [],
                 |r| r.get(0),
             )
-            .map_err(|e| e.to_string())?;
-        if label != "identity.person.email" {
-            return Err(format!(
-                "the extension loaded but classified three email addresses as {label:?} — \
-                 its model is not reachable, and every column would come back unlabelled"
+            .map_err(|e| at("duckdb_functions()", e.to_string()))?;
+        if !compiled_in {
+            return Err(at(
+                "finetype_version()",
+                "this DuckDB has no FineType compiled in".into(),
             ));
         }
-        Ok(())
+        seal_model_dir_to(&model).map_err(|e| at(MODEL_DIR_ENV, e))?;
+
+        canary(conn).map_err(|e| at("canary", e))?;
+        let name = version_text(conn).map_err(|e| at("finetype_version()", e))?;
+        Ok(FinetypeBundle { name, schemas })
     }
 
     /// The label's schema, for labels with something checkable.

@@ -528,3 +528,74 @@ fn the_file_is_loaded_once_while_the_form_is_open() {
     assert_eq!(count(&fresh), "5");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A filter whose page is refused, here by an order DuckDB cannot read, still
+/// answers with its count, and carries why its rows are not shown.
+#[test]
+fn a_filter_whose_page_is_refused_says_why() {
+    let _beside = beside_the_others();
+    let mut source = housing_source();
+    source.order = Some("no_such_column".into());
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    answer(&mut r, FILTER);
+    let a = r.current().expect("the filter was answered");
+    assert_eq!(a.filter_rows, Some(8_831));
+    assert!(a.filter_page.is_none());
+    let why = a.filter_refused.as_deref().expect("why it was refused");
+    assert!(why.contains("no_such_column"), "{why}");
+    assert_eq!(answered(FILTER).filter_refused, None);
+}
+
+/// An arc that never answers is killed when the text moves on, so it neither
+/// outlives the read nor holds up the next one.
+#[cfg(unix)]
+#[test]
+fn an_edit_kills_an_arc_that_does_not_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let _beside = beside_the_others();
+    let dir = std::env::temp_dir().join(format!("bf-hung-arc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder for the script");
+    let (script, pid) = (dir.join("arc.sh"), dir.join("pid"));
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho $$ > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 600\n",
+            pid.display()
+        ),
+    )
+    .expect("the script writes");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("the script is executable");
+    let mut source = housing_source();
+    source.runner = Some(Runner::at(&script));
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    r.edit(FILTER, Instant::now());
+    r.read_now();
+    let until = Instant::now() + Duration::from_secs(60);
+    while !pid.is_file() {
+        assert!(Instant::now() < until, "arc was never asked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let id = std::fs::read_to_string(&pid).expect("the script's process id");
+    let runs = || {
+        std::process::Command::new("kill")
+            .args(["-0", id.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("kill runs")
+            .success()
+    };
+    assert!(runs(), "arc is under way before the edit");
+    r.edit("select 1", Instant::now());
+    // Well inside the deadline that would end it with no edit.
+    let until = Instant::now() + Duration::from_secs(5);
+    while runs() {
+        assert!(
+            Instant::now() < until,
+            "arc outlived the read it was asked for"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(r);
+    let _ = std::fs::remove_dir_all(&dir);
+}
