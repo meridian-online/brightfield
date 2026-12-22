@@ -502,16 +502,18 @@ fn collect_steps_for_nodes(graph: &AssetGraph, node_ids: &[AssetId]) -> Vec<Step
 }
 
 /// Partition the grouped nodes of one `StageBand` into contiguous, convex,
-/// topologically ordered [`GroupBand`] slices so collapsing any subset of
-/// groups never introduces a cycle in the folded graph.
+/// topologically ordered [`GroupBand`] slices so collapsing groups cannot
+/// introduce a cycle in the folded graph (checked by
+/// `non_convex_group_around_ungrouped_node_splits_without_cycle` and
+/// `interleaved_groups_split_into_strictly_acyclic_group_bands`).
 ///
 /// Uses Kahn topological sorting over the intra-band DAG:
-/// 1. Drain any ready ungrouped nodes first so they never split a group
+/// 1. Drain ready ungrouped nodes first so they do not split a group
 ///    needlessly and unlock downstream grouped nodes early.
 /// 2. Among groups with ready nodes, prefer one whose remaining unvisited
-///    nodes can all be drained right now (no unvisited predecessor outside
+///    nodes can be drained right now (no unvisited predecessor outside
 ///    the group), tie-breaking by earliest manifest index then group name.
-/// 3. Drain every ready node of the chosen group, emit one [`GroupBand`],
+/// 3. Drain the ready nodes of the chosen group, emit one [`GroupBand`],
 ///    and assign `group.{stage_band_id}.{name}` for the first occurrence
 ///    (`occ == 0`) and `group.{stage_band_id}.{name}.{occ}` for any split
 ///    occurrence (`occ > 0`).
