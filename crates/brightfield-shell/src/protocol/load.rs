@@ -683,6 +683,10 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
                 depends_on: Declared::Absent,
                 produces: Declared::Absent,
                 connection: None,
+                stage: None,
+                stage_authored: false,
+                group: None,
+                tags: Vec::new(),
             },
         );
         return;
@@ -733,6 +737,10 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
             depends_on: Declared::Absent,
             produces: Declared::Absent,
             connection: None,
+            stage: None,
+            stage_authored: false,
+            group: None,
+            tags: Vec::new(),
         },
     );
     if !is_check && !reading.assets.iter().any(|a| a.name == table) {

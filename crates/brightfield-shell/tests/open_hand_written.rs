@@ -1871,17 +1871,23 @@ steps:
             && e.via.as_deref() == Some("summarise")
     }));
 
-    // The build still lacks the opendal runtime feature, so Run remains refused.
+    // The build carries arc's opendal feature, so the full edition runs both steps, and the
+    // managed edition refuses the uv step alone.
     let manifest = brightfield_shell::unknown_operator::load_manifest(dir.path()).expect("loads");
-    let beyond = brightfield_shell::beyond_edition::beyond_edition(
-        dir.path(),
-        &manifest,
-        brightfield_shell::edition::Edition::Full,
-    )
-    .expect("opendal_fetch is beyond a build without the opendal feature");
+    let beyond = |edition| {
+        brightfield_shell::beyond_edition::every_step_beyond(dir.path(), &manifest, edition)
+            .into_iter()
+            .map(|b| b.step)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        beyond.reason,
-        brightfield_shell::beyond_edition::Reason::UnknownOperator("opendal_fetch@1".to_string())
+        beyond(brightfield_shell::edition::Edition::Full),
+        [""; 0],
+        "the full edition runs both"
+    );
+    assert_eq!(
+        beyond(brightfield_shell::edition::Edition::Managed),
+        ["summarise"]
     );
 }
 

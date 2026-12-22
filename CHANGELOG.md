@@ -11,6 +11,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ### Added
 
 - `export-png --theme light|dark` draws a chart, dashboard or panel in the dark theme as well as the light one, which stays the default.
+- Brightfield runs `opendal_fetch` steps, which copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the Protocol's folder. Earlier releases opened such a Protocol but refused to run it.
 
 ### Fixed
 

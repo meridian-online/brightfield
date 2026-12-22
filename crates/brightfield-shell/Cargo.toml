@@ -89,7 +89,9 @@ brightfield-protocol = { workspace = true }
 brightfield-ossie = { workspace = true }
 # The runner behind the ledger strip's Run control — `crate::run`. The workspace's
 # one `arc`, the package and rev `brightfield-protocol` links for its spec loader,
-# with `cli` on for the one item it adds:
+# with `cli` on for the one item it adds, and `opendal` for what that child process
+# can then do: run `opendal_fetch` steps and list remote storage. Neither feature is
+# asked for by any other member. The item is
 # `arc::cli_main`, arc's own binary entry point. That item parses the calling
 # process's argv, reads its working directory and ends the process on an error,
 # so nothing in this crate calls it on a thread of the window: `main` hands a
@@ -98,7 +100,7 @@ brightfield-ossie = { workspace = true }
 # What `cli` adds to the build is clap; `http-fetch`, the other half of it, was
 # already on. The rev is on `arc` in the workspace root's `[workspace.dependencies]`,
 # and BUMPING is README §"The arcform dependency".
-arc = { workspace = true, features = ["cli"] }
+arc = { workspace = true, features = ["cli", "opendal"] }
 # The own-files discoverer, `crate::discovery`. Its `cli_main` is dovetail's binary entry point:
 # it reads the calling process's argv, which the window's process has its own use for, so nothing
 # here calls it on a thread of the window. `main` hands a child process of this same binary to it, started with

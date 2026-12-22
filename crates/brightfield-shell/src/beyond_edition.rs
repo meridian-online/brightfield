@@ -168,6 +168,7 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("uv", Some("uv")),
     ("ducklake_publish", None),
     ("http_fetch", None),
+    ("opendal_fetch", None),
     ("html_link_discover", None),
     ("ducklake_write", None),
     ("convert_charset", None),
