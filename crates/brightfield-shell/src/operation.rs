@@ -700,6 +700,34 @@ fn notes_in(stderr: &str) -> Vec<String> {
         .collect()
 }
 
+/// Optional manifest metadata passed to `arc operation record` or `arc sql record`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StepMetadata<'a> {
+    /// Analytical stage written as `stage:`.
+    pub stage: Option<&'a str>,
+    /// Optional group written as `group:`.
+    pub group: Option<&'a str>,
+    /// Short tags written under `tags:`.
+    pub tags: &'a [&'a str],
+}
+
+impl StepMetadata<'_> {
+    fn push_args<'b>(&'b self, argv: &mut Vec<&'b str>) {
+        if let Some(stage) = self.stage {
+            argv.push("--stage");
+            argv.push(stage);
+        }
+        if let Some(group) = self.group {
+            argv.push("--group");
+            argv.push(group);
+        }
+        for tag in self.tags {
+            argv.push("--tag");
+            argv.push(tag);
+        }
+    }
+}
+
 /// Record `request` as a step named `name` in the Protocol in `dir`: `arc
 /// operation record <long name> [--on <table>] [--read <role>=<table>]… --name
 /// <name> [--arg <key>=<value>]…`. arc runs nothing.
@@ -716,6 +744,21 @@ pub fn record_step(
     request: &StepRequest,
 ) -> Result<Recorded, String> {
     record_step_with_history(runner, dir, name, request, None)
+}
+
+/// [`record_step`], attaching optional manifest metadata (`stage`, `group`, `tags`).
+///
+/// # Errors
+///
+/// As [`record_step`].
+pub fn record_step_with_metadata(
+    runner: &Runner,
+    dir: &Path,
+    name: &str,
+    request: &StepRequest,
+    metadata: &StepMetadata<'_>,
+) -> Result<Recorded, String> {
+    record_step_with_history_and_metadata(runner, dir, name, request, None, metadata)
 }
 
 /// The variable arc reads the folder of its history snapshots from, in place
@@ -739,6 +782,24 @@ pub fn record_step_with_history(
     name: &str,
     request: &StepRequest,
     history: Option<&Path>,
+) -> Result<Recorded, String> {
+    record_step_with_history_and_metadata(
+        runner,
+        dir,
+        name,
+        request,
+        history,
+        &StepMetadata::default(),
+    )
+}
+
+fn record_step_with_history_and_metadata(
+    runner: &Runner,
+    dir: &Path,
+    name: &str,
+    request: &StepRequest,
+    history: Option<&Path>,
+    metadata: &StepMetadata<'_>,
 ) -> Result<Recorded, String> {
     let reads: Vec<String> = request
         .reads
@@ -765,6 +826,7 @@ pub fn record_step_with_history(
         argv.push("--arg");
         argv.push(pair);
     }
+    metadata.push_args(&mut argv);
     // No `--dir`: the child stands in `dir`, and arc's default is its working
     // directory. Passing `dir` too would resolve a relative one twice.
     let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
@@ -815,9 +877,29 @@ pub fn record(
 /// arc's stderr without its `error: ` prefix when it refuses, with the folder
 /// untouched, or why the runner could not be started.
 pub fn record_sql(runner: &Runner, dir: &Path, sql: &str, name: &str) -> Result<String, String> {
+    record_sql_with_metadata(runner, dir, sql, name, &StepMetadata::default())
+}
+
+/// Record the statement `sql` as the step `name` with optional manifest
+/// metadata (`stage`, `group`, `tags`) at the end of the Protocol in `dir`.
+///
+/// # Errors
+///
+/// As [`record_sql`].
+pub fn record_sql_with_metadata(
+    runner: &Runner,
+    dir: &Path,
+    sql: &str,
+    name: &str,
+    metadata: &StepMetadata<'_>,
+) -> Result<String, String> {
     // No `--dir`, for the reason `record` gives. The statement follows `--`,
     // so text that opens with `-` is not read as a flag.
-    let out = arc_with_args(runner, dir, &["sql", "record", "--name", name, "--", sql]);
+    let mut argv: Vec<&str> = vec!["sql", "record", "--name", name];
+    metadata.push_args(&mut argv);
+    argv.push("--");
+    argv.push(sql);
+    let out = arc_with_args(runner, dir, &argv);
     if out.succeeded {
         Ok(out.stdout.trim().to_string())
     } else {

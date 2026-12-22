@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest something new, or a change to how Brightfield looks or behaves.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: "Please wait for a maintainer to agree before you write the code. Brightfield takes no code plug-ins: see [Extending Brightfield](https://github.com/meridian-online/brightfield/blob/main/CONTRIBUTING.md#extending-brightfield)."
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: The task, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like Brightfield to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What else have you tried?
+      description: A chart file, a Protocol or a SQL step, and where it fell short.

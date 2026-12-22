@@ -47,7 +47,7 @@
 //! cell, `h` `l` (and the arrows) move to the cell beside and stop at the
 //! mark's cell on the left and at colour on the right, `Tab` turns a cell's
 //! list between its columns or marks, its settings and what is set on the chart,
-//! and `Esc` leaves the open cell.
+//! as a click on one of those words does, and `Esc` leaves the open cell.
 //! The keycap a cell prints is read from the registry's binding for
 //! the verb that goes to it, so a key moved there moves on the band.
 //! `the_cell_keys_printed_on_the_band_are_the_registrys` holds it. The list of

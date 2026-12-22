@@ -242,14 +242,18 @@ fn step_values_script(narrow: bool) -> Vec<Vec<egui::Event>> {
     let rows = win.rows();
     let step = rows
         .iter()
-        .position(|r| r.role == SpineRole::Step && r.label == "project")
+        .position(|r| r.matches_step("project"))
         .expect("the project step's row");
-    let made = rows[step + 1..]
-        .iter()
-        .find(|r| r.role == SpineRole::Asset)
-        .expect("the row of what project makes")
-        .rect
-        .center();
+    let made = if rows[step].role == SpineRole::Asset {
+        rows[step].rect.center()
+    } else {
+        rows[step + 1..]
+            .iter()
+            .find(|r| r.role == SpineRole::Asset)
+            .expect("the row of what project makes")
+            .rect
+            .center()
+    };
     script.push(click_frame(made));
     script.extend(settle());
     win.select_made_by("project");
