@@ -8,6 +8,11 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ## [Unreleased]
 
+### Fixed
+
+- In the Mac App Store edition, dropping a folder of tables lands on the Model diagram. An empty Add sources sheet no longer opens over it when Brightfield cannot list the folder it sits in.
+- Join labels at the edge of the Model diagram are no longer cut off.
+
 ## [0.1.11] - 2026-12-22
 
 ### Added
