@@ -1131,8 +1131,8 @@ const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     ),
     (
         starts::NYC_YELLOW_TAXI,
-        5,
-        "c90e4253a8bd509bd454e9288020fbf5f3f6ffec7bf70f4739cdc5cd238e48a9",
+        6,
+        "dde787bfaa116acde7d973ed0e8913bbc2046dbfda145303c2a870b7c275e5a3",
     ),
     (
         starts::ONLINE_RETAIL,
@@ -2118,6 +2118,39 @@ fn half_width_gallery_dashboards_fit_inside_chart_pane_without_right_clipping() 
                 );
             }
         }
+    }
+}
+
+/// **A gallery dashboard opens with no banner**: these are the first pictures a
+/// newcomer meets, so none may raise a chart check, or any other diagnostic,
+/// against itself. The earthquake start's own test,
+/// `the_earthquake_map_draws_over_countries`, holds what that one opens with.
+#[test]
+fn gallery_dashboards_open_with_no_banner() {
+    let _config = datasets_into_scratch("gallery_no_banner");
+    for id in [
+        starts::PALMER_PENGUINS,
+        starts::NYC_YELLOW_TAXI,
+        starts::ONLINE_RETAIL,
+        starts::EPOCH_AI_MODELS,
+    ] {
+        let start = starts::find(id).unwrap_or_else(|| panic!("missing gallery start {id}"));
+        let boot = shipped_protocol::boot_start(start)
+            .unwrap_or_else(|e| panic!("{id} failed to boot offline: {e}"));
+        let mut win = Window::over(boot, runner());
+        win.settle();
+        let banners = win.banners();
+        assert!(banners.is_empty(), "{id} opened with {banners:?}");
+        let composed = &win.app.chart_doc().composed;
+        assert!(
+            composed.plots.len() >= 2,
+            "{id} did not land on its dashboard"
+        );
+        assert!(
+            composed.diagnostics.diagnostics.is_empty(),
+            "{id}: {:?}",
+            composed.diagnostics.lines()
+        );
     }
 }
 
