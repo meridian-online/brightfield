@@ -4,8 +4,8 @@
 //! of marks the renderer can draw, a row-level mark is sampled, and a sampled
 //! stack would end short of the total by the rows it left out.
 //! [`BarSumPass`] replaces the rows with one row for each part of a bar that
-//! looks different, carrying that part's sum, so the bar still ends where all
-//! its rows would put it.
+//! looks different, carrying that part's sum, so the bar still ends at its
+//! total.
 
 use brightfield_spec::analysis::{stacked_bar, StackedBar, SELECTED_COLUMN};
 use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};

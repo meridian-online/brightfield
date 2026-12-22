@@ -116,7 +116,8 @@ fn bar_spans(
 }
 
 /// The lowest and highest ends of the stacks `channel_map`'s bar draws from
-/// `batch`, or `None` when it stacks nothing or its band axis is not a band.
+/// `batch`, or `None` for a mark that does not stack or a band axis that is not
+/// a band.
 pub(crate) fn stacked_extent(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
