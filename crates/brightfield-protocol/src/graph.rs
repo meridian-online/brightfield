@@ -593,6 +593,10 @@ struct StepIr {
     declared_changes: Vec<String>,
     input_rels: Vec<String>,
     other_paths: Vec<String>,
+    /// Reading-route typed operator file inputs (not in `depends_on` / `with.input`):
+    /// create external File nodes when unproduced, without counting as strict
+    /// consumers against terminal `Dataset` re-kinding.
+    op_read_files: Vec<String>,
     /// Legacy manifest-route `depends_on` entries (classified syntactically).
     depends: Vec<String>,
     /// Reading-route file dependencies (classified directly by arc's asset kinds).
@@ -859,6 +863,7 @@ fn decode_step(
         declared_changes: Vec::new(),
         input_rels,
         other_paths,
+        op_read_files: Vec::new(),
         depends: step.depends_on.clone(),
         depends_files,
         stmts,
@@ -938,7 +943,8 @@ fn decode_step_from_reading(
     let mut declared_out_tables = Vec::new();
     let mut declared_changes = Vec::new();
     let mut input_rels = Vec::new();
-    let mut other_paths = Vec::new();
+    let other_paths = Vec::new();
+    let mut op_read_files = Vec::new();
     let mut depends = Vec::new();
     let mut depends_files = Vec::new();
     let mut stmts = Vec::new();
@@ -1108,7 +1114,7 @@ fn decode_step_from_reading(
                     }
                 } else if is_file_asset(read, asset_kinds) {
                     if step.op.is_some() && !explicit_dep_files.contains(&lower) {
-                        other_paths.push(lower);
+                        op_read_files.push(lower);
                     } else {
                         depends_files.push(lower);
                     }
@@ -1150,6 +1156,7 @@ fn decode_step_from_reading(
         declared_changes,
         input_rels,
         other_paths,
+        op_read_files,
         depends,
         depends_files,
         stmts,
@@ -1695,6 +1702,16 @@ fn build_graph_from_irs(proto: String, mut irs: Vec<StepIr>) -> AssetGraph {
                 };
                 for id in ids {
                     b.record_strict(&id, &ir.name);
+                    consumed.insert(id);
+                }
+            }
+            for path in &ir.op_read_files {
+                // Typed operator file inputs reported by arc's reading: draw an
+                // external File node when no step produced it, while not
+                // counting as a strict consumer so publish sidecars never strip
+                // Dataset re-kinding
+                // (`reading_route_op_step_draws_external_unproduced_file_input`).
+                for id in b.resolve_file_or_create(path) {
                     consumed.insert(id);
                 }
             }
@@ -3893,6 +3910,46 @@ steps:
                 .hidden_nodes
                 .contains(&"file.edgar_gleif.datapackage.json".to_string()),
             "publish drawer hides datapackage.json sidecar"
+        );
+    }
+
+    #[test]
+    fn reading_route_op_step_draws_external_unproduced_file_input() {
+        let dir = std::env::temp_dir().join(format!("bf-graph-ext-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tempdir");
+        let yaml = r"
+name: ext_zip
+steps:
+  - name: unpack
+    op: archive_extract@1
+    with:
+      archive: raw/breweries.zip
+      members: [breweries.csv]
+      dest: build/breweries
+";
+        std::fs::write(dir.join("arcform.yaml"), yaml).expect("write manifest");
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let reading = arc::spec::read_protocol(&dir, &arc::spec::ReadOptions::default())
+            .expect("read_protocol ext_zip");
+        let _ = std::fs::remove_dir_all(&dir);
+        let graph = build_graph_from_reading(&manifest, &reading);
+
+        let zip_id = "file.ext_zip.raw/breweries.zip".to_string();
+        let dest_id = "file.ext_zip.build/breweries/breweries.csv".to_string();
+        assert_eq!(
+            graph.nodes.get(&zip_id).map(|n| n.kind),
+            Some(AssetKind::File),
+            "unproduced external file input read by archive_extract must be drawn as a File node: {:?}",
+            graph.nodes.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|e| e.from == zip_id && e.to == dest_id && e.via.as_deref() == Some("unpack")),
+            "edge from external zip to extracted dest via unpack must exist: {:?}",
+            graph.edges
         );
     }
 }

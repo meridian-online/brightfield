@@ -1848,9 +1848,6 @@ impl ProtocolModel {
 
         if node.kind == AssetKind::Report {
             row.output = Some(kind_label(AssetKind::Report).to_string());
-            if let Some(issue) = node.issue.as_ref() {
-                row.marks.push(issue.clone());
-            }
         } else {
             let rows_measured = match typed {
                 Some(typed_rows) => *typed_rows,
@@ -1862,6 +1859,14 @@ impl ProtocolModel {
             } else {
                 rows_measured.map(rows_output)
             };
+        }
+
+        if node.kind != AssetKind::Family {
+            if let Some(issue) = node.issue.as_ref() {
+                if !row.marks.iter().any(|m| m == issue) {
+                    row.marks.push(issue.clone());
+                }
+            }
         }
 
         if node.kind == AssetKind::Family {
@@ -2604,6 +2609,56 @@ steps:
         assert!(
             !filtered_fam.dimmed,
             "collapsed Family row with hidden match stays undimmed"
+        );
+    }
+
+    #[test]
+    fn open_asset_row_surfaces_node_issue_as_warn_badge_and_hover_mark() {
+        use std::collections::BTreeMap;
+
+        use brightfield_protocol::graph::build_graph;
+        use brightfield_protocol::manifest::parse_manifest_str;
+
+        use crate::protocol::ProtocolInputs;
+
+        let yaml = r"
+name: issue_row
+steps:
+  - name: build_orders
+    stage: shape
+    sql: models/build_orders.sql
+";
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let mut sql_sources = BTreeMap::new();
+        sql_sources.insert(
+            "build_orders".to_string(),
+            Ok("CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;".to_string()),
+        );
+        let mut graph_full = build_graph(&manifest, &sql_sources);
+        let orders_id = "asset.issue_row.orders".to_string();
+        graph_full
+            .nodes
+            .get_mut(&orders_id)
+            .expect("orders node")
+            .issue = Some("not materialised: step build_orders failed".to_string());
+        let inputs = ProtocolInputs {
+            protocol: "issue_row".to_string(),
+            graph_full,
+            ..ProtocolInputs::empty()
+        };
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+        let row = model
+            .spine()
+            .into_iter()
+            .find(|r| r.id.as_deref() == Some(orders_id.as_str()))
+            .expect("orders row in Spine");
+        assert_eq!(row.badge_text.as_deref(), Some("1 warn"));
+        assert!(
+            row.marks
+                .iter()
+                .any(|m| m == "not materialised: step build_orders failed"),
+            "open asset row must expose node.issue in marks for hover text: {:?}",
+            row.marks
         );
     }
 }
