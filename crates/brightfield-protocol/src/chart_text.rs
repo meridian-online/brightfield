@@ -619,8 +619,11 @@ fn reads_back_as(
     let Ok(after) = parse_for_edit(written) else {
         return false;
     };
-    if after.spec != *expected && as_written(expected).as_ref() != Some(&after.spec) {
-        return false;
+    if after.spec != *expected {
+        let wanted = as_written(expected);
+        if wanted.is_none() || wanted != as_written(&after.spec) {
+            return false;
+        }
     }
     if check_paths {
         after.named_charts == expected_charts
@@ -640,9 +643,31 @@ fn reads_back_as(
 /// edit to one of those can leave `spec` holding a summary, or a plain map, that
 /// the same text parses the other way: a histogram whose x takes a plain column,
 /// until its mark is changed too. The written text is right in either case.
+///
+/// Both sides of a comparison go through here, since the serialiser spells some
+/// things its own way: the `meridian` scheme as its colours, and `mean` as `avg`.
 fn as_written(spec: &Spec) -> Option<Spec> {
-    let text = serde_yaml::to_string(spec).ok()?;
+    let mut value = serde_yaml::to_value(spec).ok()?;
+    spell_mean_as_avg(&mut value);
+    let text = serde_yaml::to_string(&value).ok()?;
     parse_for_edit(&text).ok().map(|doc| doc.spec)
+}
+
+/// Write each `{ mean: column }` in `value` as `{ avg: column }`, the same
+/// summary, which the parser has already done where it read one as a summary.
+fn spell_mean_as_avg(value: &mut serde_yaml::Value) {
+    match value {
+        serde_yaml::Value::Mapping(map) => {
+            if map.len() == 1 {
+                if let Some(column) = map.remove("mean") {
+                    map.insert("avg".into(), column);
+                }
+            }
+            map.values_mut().for_each(spell_mean_as_avg);
+        }
+        serde_yaml::Value::Sequence(items) => items.iter_mut().for_each(spell_mean_as_avg),
+        _ => {}
+    }
 }
 
 /// The key a plot's list of marks and other items is written under.

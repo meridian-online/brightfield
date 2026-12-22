@@ -867,8 +867,25 @@ pub fn put_colour_layer(
     {
         return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
     }
+    paint_marks(spec, plot, &painted, column, table)
+}
+
+/// Put `column` on the colour of the plot's marks `painted`, with what follows
+/// from it on the plot: its scheme, domain, scale and legend, as [`put_colour`]
+/// says.
+fn paint_marks(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    painted: &[usize],
+    column: &str,
+    table: &[ColumnProfile],
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let target =
+        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let marks = marks_of(target);
     let mut edits: Vec<ChartEdit> = painted
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|&i| column_of(marks[i], COLOUR_KEY) != Some(column))
         .map(|mark_ordinal| ChartEdit::SetChannel {
             plot: plot.clone(),

@@ -267,10 +267,10 @@ pub(super) fn colour_follows(
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
     let &Changed {
         plot,
-        layer_index,
         ordinals,
         before,
         table,
+        ..
     } = changed;
     let named: Vec<(usize, &str)> = ordinals
         .iter()
@@ -281,28 +281,19 @@ pub(super) fn colour_follows(
             mark_could_summarise(mark, other(channel)).then_some((i, group))
         })
         .collect();
-    let mut edits = Vec::new();
-    if named
+    let filled: Vec<usize> = named
         .iter()
-        .any(|&(i, group)| column_of(&before[i], super::COLOUR_KEY) == Some(group))
-    {
-        edits.extend(super::put_colour_layer(
-            spec,
-            plot,
-            layer_index,
-            column,
-            table,
-        )?);
+        .filter(|&&(i, group)| column_of(&before[i], super::COLOUR_KEY) == Some(group))
+        .map(|&(i, _)| i)
+        .collect();
+    let mut edits = Vec::new();
+    if !filled.is_empty() {
+        edits.extend(super::paint_marks(spec, plot, &filled, column, table)?);
     }
-    // The marks the shelf's colour does not paint, and the other channels that
-    // split a mark.
-    let target =
-        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-    let marks = marks_of(target);
     let mut rest = Vec::new();
     for (i, group) in named {
-        for key in [super::COLOUR_KEY, "stroke", "z"] {
-            if marks.get(i).and_then(|m| column_of(m, key)) == Some(group) {
+        for key in ["stroke", "z"] {
+            if column_of(&before[i], key) == Some(group) {
                 rest.push(write(plot, i, key, None, column));
             }
         }
@@ -391,6 +382,13 @@ pub(super) fn settle(
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
     let marks = marks_of(target);
     let projected = target.attributes.contains_key(PROJECTION_KEY);
+    // The bars of a layer share a cell, so they start together: a colour that
+    // splits the highlighted bars leaves the bars behind them on their rows too.
+    let all_could = ordinals.iter().filter_map(|&i| marks.get(i)).all(|mark| {
+        mark.kind
+            .band_aggregate_axes()
+            .is_none_or(|(value, _)| mark_could_summarise(mark, value))
+    });
     let mut edits = Vec::new();
     for &i in ordinals {
         let Some(mark) = marks.get(i) else { continue };
@@ -399,8 +397,8 @@ pub(super) fn settle(
             continue;
         };
         let starts = !projected
+            && all_could
             && !before.get(i).is_some_and(bar_of_rows)
-            && mark_could_summarise(mark, value)
             && column_of(mark, value) != column_of(mark, group);
         if let Some(column) = column_of(mark, value)
             .filter(|c| starts && classify_column(c, table) == ColClass::Numeric)

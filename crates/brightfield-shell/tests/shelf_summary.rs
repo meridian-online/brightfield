@@ -17,7 +17,7 @@ use brightfield_protocol::chart_text::write_chart_edit;
 use brightfield_render::scale::ScaleSet;
 use brightfield_shell::shelf::{
     Binding, ChannelSettings, ListTab, RowEdit, SettingRowDrawn, SettingValue, ShelfChannels,
-    SUMMARY_ROW,
+    RANGE_ROW, SUMMARY_ROW,
 };
 use brightfield_shell::shelf_edit::{
     put_column_layer, put_mark, put_summary, RuleWritten, ShelfRefusal,
@@ -385,9 +385,15 @@ fn chart(attributes: &str, marks: &str) -> String {
 
 #[test]
 fn a_colour_that_names_the_groups_follows_them_to_a_new_column() {
-    for (y, holds) in [("{ avg: wind }", "avg: wind"), ("{ count: }", "count:")] {
+    for (attributes, y, holds) in [
+        ("", "{ avg: wind }", "avg: wind"),
+        ("", "{ count: }", "count:"),
+        // Two spellings the serialiser writes its own way.
+        ("", "{ mean: wind }", "mean: wind"),
+        ("colorScheme: meridian\n", "{ avg: wind }", "avg: wind"),
+    ] {
         let text = chart(
-            "",
+            attributes,
             &format!(
                 "- mark: barY\n  data: {{ from: days }}\n  x: weather\n  y: {y}\n  fill: weather\n"
             ),
@@ -495,4 +501,92 @@ fn bars_put_the_range_set_for_a_dots_rows_back_to_auto() {
         put_mark(spec, plot, MarkKind::LineY, &columns())
     });
     assert!(saved.contains("yDomain: [20, 40]"), "{saved}");
+}
+
+#[test]
+fn a_colour_that_names_another_column_stays_when_the_groups_change() {
+    let text = chart(
+        "",
+        "- mark: dot\n  data: { from: days }\n  x: weather\n  y: wind\n  fill: goal\n- mark: barY\n  data: { from: days }\n  x: weather\n  y: { avg: wind }\n  fill: weather\n",
+    );
+    let saved = after(&text, |spec, plot| {
+        put_column_layer(
+            spec,
+            plot,
+            0,
+            PlotAxis::X,
+            "month",
+            &columns(),
+            &RuleWritten::default(),
+        )
+    });
+    assert_eq!(saved.matches("x: month").count(), 2, "{saved}");
+    assert!(
+        saved.contains("fill: goal"),
+        "the dot lost its colour:\n{saved}"
+    );
+    assert_eq!(saved.matches("fill: month").count(), 1, "{saved}");
+}
+
+#[test]
+fn bars_split_by_a_colour_start_on_their_rows_with_the_bars_behind_them() {
+    let pair = |fill: &str| {
+        chart(
+            "",
+            &format!(
+                "- mark: dot\n  data: {{ from: days }}\n  x: weather\n  y: wind\n  fill: '#b7b3ae'\n- mark: dot\n  data: {{ from: days, filterBy: $sel }}\n  x: weather\n  y: wind\n  fill: {fill}\n"
+            ),
+        )
+        .replacen("plot:", "params:\n  sel: { select: crossfilter }\nplot:", 1)
+    };
+    let bars = |text: &str| {
+        after(text, |spec, plot| {
+            put_mark(spec, plot, MarkKind::BarY, &columns())
+        })
+    };
+    let split = bars(&pair("month"));
+    assert!(
+        !split.contains("avg:"),
+        "half the bars are averages:\n{split}"
+    );
+    let whole = bars(&pair("steelblue"));
+    assert_eq!(whole.matches("avg: wind").count(), 2, "{whole}");
+}
+
+#[test]
+fn a_column_that_ends_the_other_axis_summary_says_whose_range_went() {
+    let mut win = weather_bars("sumrange");
+    open_summary(&mut win);
+    for _ in 0..12 {
+        let list = win.app.protocol_model().column_list().expect("y's list");
+        if list.setting_cursor().map(|r| r.name) == Some(RANGE_ROW) {
+            break;
+        }
+        win.press("j");
+    }
+    win.press("enter");
+    win.type_text("0");
+    win.press("enter");
+    win.type_text("9");
+    win.press("enter");
+    win.settle();
+    close_list(&mut win);
+    let words = |win: &Window| {
+        let said = win.app.chart_doc().last_shelf_edit();
+        said.expect("an edit was kept").to_string()
+    };
+    let ranged = words(&win);
+    assert!(
+        ranged.contains("0 \u{2013} 9"),
+        "no range was set: {ranged}"
+    );
+
+    // Bars by wind draw no average of wind, so y goes back to its rows.
+    put(&mut win, "x", "wind");
+    assert_eq!(cell(&win, ShelfChannel::Y), "wind");
+    let said = words(&win);
+    assert!(
+        said.ends_with(", and the y range 0 \u{2013} 9 \u{2192} auto"),
+        "the edit said {said}"
+    );
 }

@@ -2403,7 +2403,9 @@ impl ChartDoc {
     }
 
     /// The words that add a range put back to auto to an edit's, from the spec
-    /// `before` it: empty where `edits` take no range out.
+    /// `before` it: empty where `edits` take no range out. The range is the
+    /// edited axis's own, or the other's where the edit started that axis on a
+    /// summary, which the words then name.
     fn range_note(
         &self,
         plot: usize,
@@ -2412,28 +2414,35 @@ impl ChartDoc {
         before: &brightfield_spec::ast::Spec,
         edits: &[ChartEdit],
     ) -> String {
-        let cleared = edits.iter().any(|e| match e {
-            ChartEdit::RemovePlotAttribute { key, .. }
-            | ChartEdit::SetPlotAttribute { key, .. } => key.ends_with("Domain"),
-            _ => false,
-        });
         let Some(handle) = composed.plots.get(plot) else {
             return String::new();
         };
         // Only an axis has a range: a column put on colour takes the old
         // column's domain out, which is no range.
-        if !cleared || !matches!(channel, ShelfChannel::X | ShelfChannel::Y) {
-            return String::new();
+        let (other, other_name) = match channel {
+            ShelfChannel::X => (ShelfChannel::Y, "y"),
+            ShelfChannel::Y => (ShelfChannel::X, "x"),
+            ShelfChannel::Mark | ShelfChannel::Colour => return String::new(),
+        };
+        let path = ComponentPath(handle.path.clone());
+        let mut after = before.clone();
+        for e in edits {
+            if edit::apply_for_fresh_load(&mut after, e).is_err() {
+                return String::new();
+            }
         }
-        let ends = self.setting_text(
-            plot,
-            0,
-            before,
-            &ComponentPath(handle.path.clone()),
-            channel,
-            crate::shelf::RANGE_ROW,
-        );
-        format!(", and its range {ends} \u{2192} auto")
+        let mut note = String::new();
+        for (axis, whose) in [(channel, "its"), (other, other_name)] {
+            let range =
+                |spec| self.setting_text(plot, 0, spec, &path, axis, crate::shelf::RANGE_ROW);
+            // Read with no scales drawn, a range that is not set has no words.
+            let ends = range(before);
+            if !ends.is_empty() && range(&after).is_empty() {
+                let the = if axis == channel { "" } else { "the " };
+                note.push_str(&format!(", and {the}{whose} range {ends} \u{2192} auto"));
+            }
+        }
+        note
     }
 
     /// The title brightfield draws on `channel`'s axis of the plot at `path` when
