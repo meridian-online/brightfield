@@ -67,8 +67,10 @@
 //!
 //! **A step that writes a file is previewed by its rows** ([`PreviewOp::Sink`]):
 //! the read-only query whose rows the step will write is run on the shut
-//! connection, and the statement that writes them never is. The step makes no
-//! table, so a step after it in the chain reads what the sink read.
+//! connection, in place of the statement that writes them
+//! (`sink_preview_returns_exact_rows_and_count_without_writing_to_disk` in
+//! `tests/preview_sink.rs`). The step makes no table, so a step after it in the
+//! chain reads what the sink read.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -1461,8 +1463,8 @@ pub(crate) fn load_preview_extensions(
 
 /// Makes the step `name` as a table: `op` over `previous`, the table made just
 /// before it. A [`PreviewOp::ReadFile`] was loaded by [`load_and_shut`] and is
-/// left as it is, and a [`PreviewOp::Sink`] makes no table: its query is held to
-/// one read-only query here and run only when its own rows are read.
+/// left as it is. A [`PreviewOp::Sink`] makes no table: its query is checked here
+/// and run when its own rows are read.
 pub(crate) fn make_step(
     conn: &Connection,
     previous: &str,
