@@ -72,7 +72,7 @@ pub fn mark_kind_splits(kind: MarkKind) -> bool {
     )
 }
 
-/// Whether `plot` can be drawn as panels at all: it names no map projection,
+/// Whether `plot` can be drawn as panels: it names no map projection,
 /// and holds no layer that is laid out in the whole plot's pixels (a map, or a
 /// hexagon mesh, whose cells are cut to the plot's size before it is drawn).
 #[must_use]
@@ -88,10 +88,17 @@ pub fn plot_can_split(plot: &PlotNode) -> bool {
 /// that is not split.
 #[must_use]
 pub fn resolve_mark_facets(mark: &Mark, plot: &PlotNode) -> MarkFacets {
-    if !mark_kind_splits(mark.kind)
-        || mark.options.get("facet").is_some_and(switches_facets_off)
-        || !plot_can_split(plot)
-    {
+    if plot_can_split(plot) {
+        named_mark_facets(mark)
+    } else {
+        MarkFacets::default()
+    }
+}
+
+/// The columns `mark` asks to be split by, whether or not its plot can be:
+/// empty for a kind that is not split and for a mark that switches it off.
+pub(crate) fn named_mark_facets(mark: &Mark) -> MarkFacets {
+    if !mark_kind_splits(mark.kind) || mark.options.get("facet").is_some_and(switches_facets_off) {
         return MarkFacets::default();
     }
     let column = |key: &str| match mark.options.get(key) {

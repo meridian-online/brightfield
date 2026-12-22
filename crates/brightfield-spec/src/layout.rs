@@ -45,6 +45,7 @@ pub use colour::{
     ColourScaleReading, ColourSchemeReading, ColourStepsReading, DEFAULT_COLOUR_STEPS,
     DEFAULT_QUANTILE_STEPS, DRAWN_COLOUR_SCALES, DRAWN_COLOUR_SCHEMES, MAX_COLOUR_STEPS,
 };
+pub(crate) use facet::named_mark_facets;
 pub use facet::{
     mark_kind_splits, plot_can_split, plot_is_split, resolve_mark_facets, MarkFacets,
     FACET_OPTION_KEYS,

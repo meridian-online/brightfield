@@ -99,7 +99,8 @@ fn a_selection_narrows_the_rows_a_split_bars_bands_are_ranked_by() {
     for value in ["load", "{ sum: load }"] {
         let yaml = format!(
             "plot:\n- {{ mark: barY, data: {{ from: t, filterBy: $sel }}, x: site, y: {value}, \
-             fx: year, sort: {{ x: -y, limit: 2 }} }}\n"
+             fx: year, sort: {{ x: -y, limit: 2 }} }}\n\
+             params:\n  sel: {{ select: crossfilter }}\n"
         );
         let spec = parse_spec(&yaml, Format::Yaml).expect("parses").spec;
         let selected = [(

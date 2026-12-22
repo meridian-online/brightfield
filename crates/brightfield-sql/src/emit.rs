@@ -1313,9 +1313,10 @@ pub fn plan_for_mark_keyed(
 /// grouped result.
 ///
 /// Walks the row-preserving wrappers a lowerer puts above its aggregation
-/// (`Order`, `Limit`, `Filter`) to reach it. A `Projection` is walked through
-/// only when it passes every column on (`*`), as a split bar's ranking does:
-/// one that names its output columns would project the added aggregate away.
+/// (`Order`, `Limit`, `Filter`) to reach it. A `Projection` that
+/// passes its input's columns on (`*`), as a split bar's ranking does, is
+/// walked through too; one that names its output columns is left as it is,
+/// since it would project the added aggregate away.
 fn project_selected_count(plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
     match plan {
         QueryPlan::Order { input, keys } => QueryPlan::Order {

@@ -741,16 +741,12 @@ impl Walker {
                 let Component::Mark(mark) = item else {
                     continue;
                 };
-                if mark.status != ImplStatus::Implemented
-                    || !crate::layout::mark_kind_splits(mark.kind)
-                {
+                if mark.status != ImplStatus::Implemented {
                     continue;
                 }
-                for key in ["fx", "fy"] {
-                    if matches!(
-                        mark.options.get(key),
-                        Some(ValueOrParamRef::Value(SpecValue::String(_)))
-                    ) {
+                let named = crate::layout::named_mark_facets(mark);
+                for (key, column) in [("fx", named.fx), ("fy", named.fy)] {
+                    if column.is_some() {
                         self.warnings.push(ParseWarning::UnconsumedMarkOption {
                             mark: mark.kind.wire_name().to_string(),
                             key: key.to_string(),
@@ -1622,6 +1618,28 @@ mod tests {
     use crate::ast::{Component, SpecValue, ValueOrParamRef};
     use crate::error::NameSurface;
     use crate::vocab::InteractorKind;
+
+    /// On a map, which is drawn whole: a column asked for is named once, an
+    /// empty name once, and a mark that switched its split off not at all.
+    #[test]
+    fn a_split_a_map_cannot_draw_is_named_once() {
+        let noted = |mark: &str| {
+            let yaml = format!(
+                "plot:\n- {{ mark: dot, data: {{ from: t }}, x: a, y: b, {mark} }}\n\
+                 projectionType: mercator\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            out.warnings
+                .iter()
+                .filter(
+                    |w| matches!(w, ParseWarning::UnconsumedMarkOption { key, .. } if key == "fx"),
+                )
+                .count()
+        };
+        assert_eq!(noted("fx: region"), 1);
+        assert_eq!(noted("fx: ''"), 1);
+        assert_eq!(noted("fx: region, facet: null"), 0);
+    }
 
     #[test]
     fn nonnumeric_plot_inset_warns_but_param_defers() {

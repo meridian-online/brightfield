@@ -363,9 +363,9 @@ impl FacetGrid {
 
 /// One panel's share of a layer's rows ([`FacetGrid::split`]).
 pub(crate) struct PanelRows {
-    /// The grid column the rows are drawn in; `None` for every one.
+    /// The grid column the rows are drawn in; `None` when they are not split across.
     pub column: Option<usize>,
-    /// The grid row the rows are drawn in; `None` for every one.
+    /// The grid row the rows are drawn in; `None` when they are not split down.
     pub row: Option<usize>,
     /// The rows.
     pub batch: RecordBatch,
