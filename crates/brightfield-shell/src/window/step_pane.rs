@@ -1250,9 +1250,20 @@ impl MeridianApp {
                 .is_some_and(|m| m.shown() && m.knows_step(step))
     }
 
+    /// Whether the open Protocol's folder holds a manifest that does not parse.
+    fn manifest_does_not_parse(&self) -> bool {
+        self.step_protocol_dir().is_some_and(|dir| {
+            dir.join(arc::spec::MANIFEST_FILENAME).is_file()
+                && arc::spec::Manifest::load(&dir).is_err()
+        })
+    }
+
     /// Drop buffers and side-state for steps absent from both the Protocol
     /// manifest and pending `TypedStep` list. Dirty manifest-backed drafts push
     /// a warning toast; dropped pending `TypedStep` drafts clear quietly.
+    ///
+    /// While the manifest is there and does not parse, as one half written by another program
+    /// does not, it says nothing of which steps are gone, so unsaved SQL and all else is kept.
     pub(super) fn reconcile_step_buffers_with_model(&mut self) {
         let removed: Vec<(String, bool, bool)> = self
             .step_pane
@@ -1261,6 +1272,12 @@ impl MeridianApp {
             .filter(|(step, _)| !self.step_exists_in_protocol_or_typed(step))
             .map(|(step, buf)| (step.clone(), buf.dirty, buf.path.is_some()))
             .collect();
+        let unsaved = removed
+            .iter()
+            .any(|(_, dirty, had_path)| *dirty && *had_path);
+        if unsaved && self.manifest_does_not_parse() {
+            return;
+        }
         for (step, dirty, had_path) in removed {
             self.step_pane.buffers.remove(&step);
             self.step_pane.editor.remove(&step);

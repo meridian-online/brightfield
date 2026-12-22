@@ -41,9 +41,12 @@ pub(super) struct ModelDoc {
     /// The join whose joined rows the grid holds while the pane waits behind it: `None` while the
     /// pane is on the canvas, and for a table's rows.
     grid_join: Option<String>,
-    /// What the canvas held over the grid's document when a step opened in front of it, for the
-    /// way back. `None` until one opens, and again when that document goes.
+    /// What the canvas last held over the grid's document other than a step, for the way back
+    /// from one. `None` again when that document goes.
     behind_step: Option<super::CanvasHolds>,
+    /// The step the canvas held on the last frame drawn over the grid's document, by which the
+    /// frame that leaves it knows it did ([`MeridianApp::settle_canvas_behind_step`]).
+    step_in_front: Option<String>,
     /// Whether a run landed since the grid's document was opened, so its rows may be from before
     /// it.
     pub(super) grid_before_run: bool,
@@ -1020,6 +1023,7 @@ impl MeridianApp {
             grid_table: None,
             grid_join: None,
             behind_step: None,
+            step_in_front: None,
             grid_before_run: false,
             places: crate::spine::OpenPlaces::default(),
             spine: None,
@@ -1577,11 +1581,14 @@ impl MeridianApp {
                 model.grid_table = Some(table_name);
                 model.grid_join = None;
                 model.behind_step = None;
+                model.step_in_front = None;
                 model.grid_before_run = false;
                 model.in_grid = Some(showing);
                 self.model = Some(model);
                 self.notifications
                     .dismiss(NotificationId::new("open-model-grid"));
+                self.notifications
+                    .dismiss(NotificationId::new(GRID_BEFORE_RUN));
                 ctx.request_repaint();
                 true
             }
@@ -1665,9 +1672,8 @@ impl MeridianApp {
     /// **Go back from a step to the rows it opened over**, when `place` is those rows: the grid's
     /// document stayed in place behind the step, so the canvas moves alone, to the grid or the chart
     /// it held, and unsaved edits there are as they were left. Answers `false`, moving nothing,
-    /// for any other place, once the grid has moved on to a derived table, whose rows are not the
-    /// place's, and after a run with nothing unsaved there, so the caller opens the new rows. Over
-    /// unsaved edits the rows from before the run stay, and a banner says so.
+    /// for any other place, and once the grid has moved on to a derived table, whose rows are not
+    /// the place's. [`Self::settle_canvas_behind_step`] then reads the rows again if a run landed.
     pub(super) fn back_to_rows_behind_step(
         &mut self,
         ctx: &egui::Context,
@@ -1690,25 +1696,8 @@ impl MeridianApp {
         else {
             return false;
         };
-        let before_run = self.model.as_ref().is_some_and(|m| m.grid_before_run);
-        if before_run && !self.has_evictable_chart_or_editor_work() {
-            return false;
-        }
-        if before_run {
-            self.notifications.raise(
-                Notification::new(
-                    NotificationId::new(GRID_BEFORE_RUN),
-                    Severity::Warning,
-                    format!("{} shows rows from before the last run", place.node()),
-                )
-                .body(
-                    "It holds unsaved edits, so its rows were not read again. Save or undo the \
-                     edits, then open the table again from the Model to see the new rows.",
-                ),
-            );
-        }
         self.graph_reached_from = None;
-        let held = self.model.as_mut().and_then(|m| m.behind_step.take());
+        let held = self.model.as_ref().and_then(|m| m.behind_step.clone());
         self.canvas_holds = held
             .filter(|holds| {
                 matches!(
@@ -1725,6 +1714,105 @@ impl MeridianApp {
             });
         ctx.request_repaint();
         true
+    }
+
+    /// **Settle what a step was left for**, once a frame and before the canvas is followed, so it
+    /// holds for each way out of a step: its row, its place, its close, and its header's Grid and
+    /// Chart.
+    ///
+    /// After a run the table behind the step is opened again for its new rows, on the grid or
+    /// chart asked for. One with unsaved edits keeps them, over the rows from before the run, and
+    /// a banner says so. The grid of another of the model's tables is opened from the model, as
+    /// its row opens it, so the places and the status band name it; when unsaved edits hold the
+    /// table behind, the step stays.
+    pub(super) fn settle_canvas_behind_step(&mut self, ctx: &egui::Context) {
+        use super::CanvasHolds;
+        use brightfield_render::model_scene::Selection;
+        if self.closing || !self.model_behind_grid() {
+            return;
+        }
+        let wanted = self.canvas_holds.clone();
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
+        match &wanted {
+            CanvasHolds::Step { step } => {
+                model.step_in_front = Some(step.clone());
+                return;
+            }
+            // The graph and a report show no rows, and are left for them later.
+            CanvasHolds::Graph | CanvasHolds::Report { .. } => return,
+            CanvasHolds::View { .. }
+            | CanvasHolds::Dashboard { .. }
+            | CanvasHolds::Draft { .. }
+            | CanvasHolds::Chart => {}
+        }
+        model.behind_step = Some(wanted.clone());
+        let Some(step) = model.step_in_front.take() else {
+            return;
+        };
+        let before_run = model.grid_before_run;
+        let behind = model.grid_table.clone();
+        if self.holds_a_moved_node() {
+            return;
+        }
+        let graph = &self.protocol.doc.model;
+        let other = match &wanted {
+            CanvasHolds::View { node, .. } if graph.table() != Some(node) => {
+                Some(graph.label_of(node).unwrap_or(node).to_string())
+            }
+            _ => None,
+        };
+        let table = if let Some(other) = other {
+            // A table the model does not open, or that no run has made, is moved to instead.
+            let opens = self.model.as_ref().is_some_and(|m| {
+                m.has_place(&crate::spine::ModelPlace::Table(other.clone()))
+                    && crate::model_inspector::table_exists(&m.doc.protocol.dir, &other)
+                        .unwrap_or(false)
+            });
+            if !opens {
+                return;
+            }
+            other
+        } else {
+            let Some(behind) = behind.filter(|_| before_run) else {
+                return;
+            };
+            if self.has_evictable_chart_or_editor_work() {
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new(GRID_BEFORE_RUN),
+                        Severity::Warning,
+                        format!("{behind} shows rows from before the last run"),
+                    )
+                    .body(
+                        "It holds unsaved edits, so its rows were not read again. Save or undo \
+                         the edits, then open the table again from the Model to see the new rows.",
+                    ),
+                );
+                return;
+            }
+            behind
+        };
+        if !self.back_to_model() {
+            self.protocol.doc.model.select_step(step.clone());
+            self.canvas_holds = CanvasHolds::Step { step };
+            return;
+        }
+        if !self.open_model_in_grid(ctx, &Selection::Dataset(table)) {
+            return;
+        }
+        if matches!(wanted, CanvasHolds::View { .. }) {
+            if let Some(node) = self.protocol.doc.model.table().cloned() {
+                self.canvas_holds = CanvasHolds::View {
+                    node,
+                    view: crate::protocol::NodeView::Grid,
+                };
+            }
+        } else if self.canvas_is_held(&wanted) {
+            self.canvas_holds = wanted;
+        }
+        self.settled_canvas = self.canvas_holds.clone();
     }
 
     /// **Go back from the grid to the model pane** it was opened from: the grid's document goes,
@@ -1768,6 +1856,7 @@ impl MeridianApp {
         model.grid_table = None;
         model.grid_join = None;
         model.behind_step = None;
+        model.step_in_front = None;
         model.grid_before_run = false;
         model.doc.forget_raster();
         self.model = Some(model);

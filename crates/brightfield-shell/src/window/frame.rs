@@ -392,6 +392,7 @@ impl MeridianApp {
         // window to it, before the latch is reconciled against the documents.
         // A draft is left, or kept, before the canvas moves anywhere.
         self.follow_the_draft(&ctx);
+        self.settle_canvas_behind_step(&ctx);
         self.follow_the_canvas(&ctx);
         self.reconcile_canvas_holds();
         self.settle_pending_foot_ask(&ctx);

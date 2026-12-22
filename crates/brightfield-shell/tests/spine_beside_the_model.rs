@@ -2883,9 +2883,18 @@ fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
     assert_eq!(step_on_canvas(&win).as_deref(), Some("sales_named"));
     assert_eq!(open_rows(&mut win), rows * 2, "{:?}", said(&win));
 
-    // Run saves the edits it finds, so these are made once it has landed.
+    // The step header's Grid, by its key, goes back the same way.
     open_step(&mut win);
     win.app.set_step_sql_text(&ctx, "sales_named", &doubled(3));
+    run_and_land(&mut win);
+    grid_key(&mut win);
+    assert_eq!(step_on_canvas(&win), None, "Grid left the step up");
+    let drawn = win.app.chart_doc().grid_drawn().expect("the grid drew");
+    assert_eq!(drawn.rows, rows * 3, "{:?}", said(&win));
+
+    // Run saves the edits it finds, so these are made once it has landed.
+    open_step(&mut win);
+    win.app.set_step_sql_text(&ctx, "sales_named", &doubled(4));
     run_and_land(&mut win);
     win.app
         .chart_doc_mut()
@@ -2895,7 +2904,7 @@ fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
         });
     win.frame(Vec::new());
     assert!(win.app.chart_doc().has_unsaved_work(), "nothing is unsaved");
-    assert_eq!(open_rows(&mut win), rows * 2);
+    assert_eq!(open_rows(&mut win), rows * 3);
     assert!(win.app.chart_doc().has_unsaved_work(), "the edits went");
     assert_eq!(
         said(&win),
@@ -2934,6 +2943,70 @@ fn going_back_from_a_step_goes_back_to_the_saved_chart() {
         }
         assert_eq!(win.app.canvas_holds(), &held, "closed: {close}");
     }
+}
+
+/// Press ⌥⌘G, the key of the step header's Grid.
+fn grid_key(win: &mut Window) {
+    win.frame(vec![egui::Event::Key {
+        key: egui::Key::G,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            alt: true,
+            ..egui::Modifiers::COMMAND
+        },
+    }]);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+}
+
+/// Grid over a step that makes another table than the one behind it opens that table as its row
+/// does, with a place and a status band that name it.
+#[test]
+fn grid_from_a_step_over_another_table_opens_the_steps_own() {
+    let mut win = Window::over_own_files();
+    click_row(&mut win, "items");
+    assert_eq!(win.app.model_grid_table(), Some("items"));
+    click_row(&mut win, "silver_sales");
+    grid_key(&mut win);
+    assert_eq!(step_on_canvas(&win), None);
+    assert_eq!(win.app.model_grid_table(), Some("sales"));
+    let current: Vec<_> = win
+        .app
+        .places_drawn()
+        .iter()
+        .filter(|p| p.current)
+        .map(|p| p.label.clone())
+        .collect();
+    assert_eq!(current, ["sales \u{b7} Grid"]);
+    assert!(
+        win.app.status_lead().contains("sales"),
+        "{}",
+        win.app.status_lead()
+    );
+}
+
+/// A manifest that does not parse when a run lands names no step as removed, so unsaved SQL stays.
+#[test]
+fn a_manifest_that_does_not_parse_drops_no_unsaved_sql() {
+    let mut win = Window::over_own_files();
+    let dir = win.pane().protocol.dir.clone();
+    click_row(&mut win, "sales");
+    click_row(&mut win, LOAD_SALES);
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "the run did not start");
+    let edited = edit_load_sales(&mut win);
+    std::fs::write(dir.join("arcform.yaml"), "name: [half\n").unwrap();
+    land(&mut win);
+    assert_eq!(
+        win.app
+            .step_sql_buffer(LOAD_SALES)
+            .map(|b| (&b.current, b.dirty)),
+        Some((&edited, true)),
+        "{:?}",
+        said(&win)
+    );
 }
 
 /// A step taken out of the manifest while its SQL is edited over the model loses its buffer when
