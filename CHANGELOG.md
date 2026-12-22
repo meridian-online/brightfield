@@ -12,6 +12,10 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 - `export-png --theme light|dark` draws a chart, dashboard or panel in the dark theme as well as the light one, which stays the default.
 
+### Fixed
+
+- Brightfield no longer links the private macOS window blur functions that App Review refuses in a Mac App Store build. Brightfield never used them.
+
 ## [0.1.10] - 2026-12-20
 
 ### Added
