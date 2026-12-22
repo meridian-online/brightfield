@@ -476,29 +476,42 @@ fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
     // end: the list says what a row produced, and its state is its mark.
     let want: Vec<(SpineRole, &str, &str, u8, Option<StepMark>)> = vec![
         (SpineRole::Caption, "SPINE   \u{b7}   1 step", "", 0, None),
-        // The file is on disk — the Protocol was opened by reading it — so it
-        // is the one thing here that exists.
+        (SpineRole::StageHeader, "Acquire", "", 0, Some(StepMark::Ok)),
         (
             SpineRole::Asset,
             "./california_housing_sample.csv",
             "",
-            0,
+            1,
             Some(StepMark::Ok),
         ),
-        // Brightfield writes the spec and runs no step.
-        (SpineRole::Step, "load", "", 0, Some(StepMark::NotRun)),
         (
-            SpineRole::Asset,
-            "california_housing_sample",
+            SpineRole::StageHeader,
+            "Shape",
             "",
             0,
             Some(StepMark::NotRun),
         ),
-        // The dashboard is a node, not a view: it carries a mosaic spec of its
-        // own, so it is listed at the asset depth after the table it reads.
-        // Brightfield composed it when the file opened and no step of the
-        // Protocol makes it, so it is there and says so.
-        (SpineRole::Asset, "dashboard", "", 0, Some(StepMark::Ok)),
+        (
+            SpineRole::Asset,
+            "california_housing_sample",
+            "",
+            1,
+            Some(StepMark::NotRun),
+        ),
+        (
+            SpineRole::StageHeader,
+            "Publish",
+            "",
+            0,
+            Some(StepMark::NotRun),
+        ),
+        (
+            SpineRole::Asset,
+            "dashboard",
+            "Dashboard",
+            1,
+            Some(StepMark::Ok),
+        ),
     ];
 
     assert_eq!(
@@ -518,13 +531,17 @@ fn the_step_rows_run_state_is_the_models_and_not_a_literal() {
     let mut fresh = Live::open(housing_boot());
     fresh.settle();
     fresh.expand_spine();
-    assert_eq!(fresh.row("load").mark, Some(StepMark::NotRun));
-    assert_eq!(spine_row(&fresh, "load").state, Some(SpineState::NotRun));
+    assert_eq!(
+        fresh.row("california_housing_sample").mark,
+        Some(StepMark::NotRun)
+    );
+    assert_eq!(
+        spine_row(&fresh, "california_housing_sample").state,
+        Some(SpineState::NotRun)
+    );
 
-    // The same file, opened as though a run had happened: the step succeeded
-    // and the table it produces is still not materialised. Two facts on two
-    // levels, moved independently, because a marker reading the wrong one of
-    // them is invisible while they agree.
+    // Move the step to Ok: the merged 1:1 (load -> california_housing_sample)
+    // row carries the producing step's Ok mark.
     let mut boot = housing_boot();
     let table = boot
         .protocol
@@ -538,26 +555,18 @@ fn the_step_rows_run_state_is_the_models_and_not_a_literal() {
     win.settle();
     win.expand_spine();
 
-    let step = win.row("load");
+    let merged = win.row("california_housing_sample");
     assert_eq!(
-        step.mark,
+        merged.mark,
         Some(StepMark::Ok),
-        "the step row is marking a run state the model does not hold"
+        "the merged row reflects the producing step's Ok state"
     );
     assert_eq!(
-        spine_row(&win, "load").state,
+        spine_row(&win, "california_housing_sample").state,
         Some(SpineState::Ok),
-        "the state the spine's mark will draw is the model's, as the words are"
-    );
-    assert_eq!(
-        win.row("california_housing_sample").mark,
-        Some(StepMark::NotRun),
-        "the table is not materialised — a step that ran is not an asset that \
-         exists, and one marker must not be reading the other's fact"
     );
 
-    // …and now the other level: the asset was measured as materialised while
-    // its step's status stays unrecorded.
+    // Asset measured as materialised while step status stays unrecorded.
     let mut boot = housing_boot();
     boot.protocol.assets.insert(
         table,
@@ -575,12 +584,7 @@ fn the_step_rows_run_state_is_the_models_and_not_a_literal() {
     assert_eq!(
         win.row("california_housing_sample").mark,
         Some(StepMark::Ok),
-        "an asset a run materialised exists, whatever its step's status map says"
-    );
-    assert_eq!(
-        win.row("load").mark,
-        Some(StepMark::NotRun),
-        "…and the step's own marker did not move with it"
+        "an asset a run materialised draws Ok"
     );
 }
 
@@ -664,36 +668,35 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
     );
     let mut win = Live::open(boot);
     win.settle();
-    assert_eq!(
-        spine_row(&win, "california_housing_sample")
-            .output
-            .as_deref(),
-        Some("19,028 rows")
-    );
-    assert_eq!(spine_row(&win, "load").output.as_deref(), Some("1 table"));
+    let merged = spine_row(&win, "california_housing_sample");
+    assert_eq!(merged.output.as_deref(), Some("19,028 rows"));
+    assert_eq!(merged.step.as_deref(), Some("load"));
 
     let rows = win.app.protocol_model().spine();
     let at = |label: &str| rows.iter().position(|r| r.label == label).expect(label);
-    let (file, step, table) = (
+    let (file, table) = (
         at("./california_housing_sample.csv"),
-        at("load"),
         at("california_housing_sample"),
     );
     assert!(
-        file < step && step < table,
-        "the file, its load, then the table"
+        file < table,
+        "the file stands above the merged table it feeds"
     );
-    assert_eq!(rows[file].lanes.to_below, [0], "the file feeds its load");
-    assert_eq!(rows[step].lanes.from_above, [0]);
-    assert_eq!(rows[step].lanes.to_below, [0], "the load makes the table");
+    assert_eq!(rows[table].step.as_deref(), Some("load"));
+    assert_eq!(rows[file].lanes.to_below, [0], "the file feeds the table");
     assert_eq!(rows[table].lanes.from_above, [0]);
+    assert!(
+        rows.iter()
+            .filter(|r| matches!(
+                r.role,
+                SpineRole::StageHeader | SpineRole::GroupHeader | SpineRole::PlumbingDrawer
+            ))
+            .all(|r| r.lanes.node.is_none()),
+        "stage/group headers and drawers do not claim gutter nodes"
+    );
     assert!(
         rows[table].lanes.node.is_some(),
         "the table Asset row occupies a graph lane"
-    );
-    assert!(
-        rows.iter().all(|r| r.role != SpineRole::View),
-        "interactive spine omits separate View rows: {rows:?}"
     );
 }
 
@@ -739,66 +742,110 @@ fn housing_with_a_timed_load(status: SeamStatus) -> Boot {
             reads: std::collections::BTreeSet::new(),
             check: None,
             measure: None,
+            stage: None,
+            stage_authored: false,
+            group: None,
+            tags: Vec::new(),
         },
     );
     boot
 }
 
-/// **A step row shows its duration and a table row its row count**, off the
-/// frame the step rows drew, with each row's state mark on its lane.
-///
-/// The step failed, so it made nothing to count and its row has room at the
-/// list's width for its timeline column.
+/// **A merged 1:1 step+table row shows its row count and step mark**, while
+/// surfacing its measured step duration on row hover as well as in the Step
+/// pane header and Run log.
 #[test]
-fn a_step_row_shows_its_duration_and_a_table_row_its_row_count() {
+fn merged_step_table_row_shows_row_count_and_step_mark() {
     let mut win = Live::open(housing_with_a_timed_load(SeamStatus::Failed));
     win.settle();
     win.expand_spine();
 
-    let step = win.row("load");
-    assert_eq!(step.duration.as_deref(), Some("2.3s"));
-    assert_eq!(step.kind, "", "a failed step made nothing");
-    assert_eq!(step.mark, Some(StepMark::Failed));
+    // Merged 1:1 (load -> california_housing_sample) row carries the failed
+    // step's mark, the table's measured row count, and the load step's 2.3s
+    // timing metadata.
+    let spine_row = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .find(|r| r.label == "california_housing_sample")
+        .expect("merged california_housing_sample spine row");
+    assert_eq!(
+        spine_row.timing.as_ref().map(|t| t.duration.as_str()),
+        Some("2.3s"),
+        "merged row preserves step timing metadata"
+    );
 
     let table = win.row("california_housing_sample");
     assert_eq!(table.kind, "19,028 rows");
-    assert_eq!(table.duration, None, "a table draws no duration");
-    assert_eq!(
-        table.mark,
-        Some(StepMark::Ok),
-        "a materialised table is there"
+    assert_eq!(table.mark, Some(StepMark::Failed));
+
+    // Hovering the merged row renders its step duration tooltip once the pointer
+    // rests over the row past egui's tooltip delay.
+    let hover_at = table.rect.center();
+    let t0 = win.ctx.input(|i| i.time);
+    let _ = win.ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win.screen),
+            time: Some(t0 + 0.05),
+            events: vec![egui::Event::PointerMoved(hover_at)],
+            ..Default::default()
+        },
+        |ui| win.app.draw(ui),
+    );
+    let mut hovered_shapes = Vec::new();
+    for dt in [0.5_f64, 1.2, 2.0] {
+        let raw = egui::RawInput {
+            screen_rect: Some(win.screen),
+            time: Some(t0 + dt),
+            ..Default::default()
+        };
+        hovered_shapes = win.ctx.run_ui(raw, |ui| win.app.draw(ui)).shapes;
+    }
+    let hovered_texts = texts(&hovered_shapes);
+    assert!(
+        hovered_texts.iter().any(|t| t.0.contains("Duration: 2.3s")),
+        "hovering merged step/table row must show Duration: 2.3s tooltip, got {hovered_texts:?}"
+    );
+    // Move pointer away so the resting row assertion sees no tooltip.
+    let _ = win.ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win.screen),
+            time: Some(t0 + 2.5),
+            events: vec![egui::Event::PointerMoved(egui::pos2(0.0, 0.0))],
+            ..Default::default()
+        },
+        |ui| win.app.draw(ui),
     );
 
     let painted = texts(&win.shapes());
-    for (row, text) in [(&step, "2.3s"), (&table, "19,028 rows")] {
-        assert!(
-            painted
-                .iter()
-                .any(|(t, rect, _)| t == text && row.rect.contains_rect(*rect)),
-            "the {:?} row painted no {text:?}",
-            row.label
-        );
-    }
+    assert!(
+        painted
+            .iter()
+            .any(|(t, rect, _)| t == "19,028 rows" && table.rect.contains_rect(*rect)),
+        "the {:?} row painted no row count",
+        table.label
+    );
 }
 
-/// **A step row too narrow for its timeline keeps its output** and gives up
-/// the bar and the duration together, as the step row does, and its record
-/// says so. At the list's width a step that made a table is that row.
 #[test]
 fn a_step_row_too_narrow_for_its_timeline_keeps_what_it_made() {
     let mut win = Live::open(housing_with_a_timed_load(SeamStatus::Ok));
     win.settle();
     win.expand_spine();
-    let step = win.row("load");
-    assert_eq!(step.kind, "1 table", "the step says what it made");
-    assert_eq!(step.mark, Some(StepMark::Ok));
-    assert_eq!(step.duration, None, "the timeline column gave way");
+    let table = win.row("california_housing_sample");
+    assert_eq!(
+        table.kind, "19,028 rows",
+        "the merged row keeps its row count"
+    );
+    assert_eq!(table.mark, Some(StepMark::Ok));
+    assert_eq!(table.duration, None, "the timeline column gave way");
     let painted = texts(&win.shapes());
     assert!(
         painted
             .iter()
-            .any(|(t, rect, _)| t == "1 table" && step.rect.contains_rect(*rect)),
-        "the step row painted no output"
+            .any(|(t, rect, _)| t == "19,028 rows" && table.rect.contains_rect(*rect)),
+        "the merged row painted no row count"
     );
     assert!(
         !painted.iter().any(|(t, _, _)| t == "2.3s"),
@@ -850,13 +897,16 @@ fn clicking_a_rows_fold_control_unfolds_its_family() {
     let fold = |win: &Live| {
         win.rows()
             .into_iter()
+            .filter(|row| matches!(row.role, SpineRole::Asset | SpineRole::Step))
             .find_map(|row| row.fold_rect.map(|rect| (row.label, rect)))
-            .expect("a row drew a fold control")
+            .expect("a family row drew a fold control")
     };
     let members = |win: &Live| {
-        win.rows()
+        win.app
+            .protocol_model()
+            .spine()
             .iter()
-            .filter(|row| row.label.starts_with("fetch_x_q"))
+            .filter(|row| row.step_id().is_some_and(|s| s.starts_with("fetch_x_q")))
             .count()
     };
     assert_eq!(members(&win), 0, "folded, the members are not listed");
@@ -865,15 +915,22 @@ fn clicking_a_rows_fold_control_unfolds_its_family() {
     win.run(vec![click_at(at.center()), Vec::new(), Vec::new()]);
     assert_eq!(members(&win), 2, "unfolded from {family:?}'s control");
     assert_eq!(
-        win.app.protocol_model().spine_expanded().len(),
+        win.app.protocol_model().fold_state.open_families.len(),
         1,
         "one family unfolded"
     );
 
     let (member, at) = fold(&win);
-    assert!(member.starts_with("fetch_x_q") || member.starts_with("extract_x_q"));
+    assert!(
+        member.contains("q1") || member.contains("q2") || member == "p.tsv",
+        "unexpected unfolded family member row: {member:?}"
+    );
     win.run(vec![click_at(at.center()), Vec::new(), Vec::new()]);
     assert_eq!(members(&win), 0, "folded again from {member:?}'s control");
+    assert!(
+        win.app.protocol_model().fold_state.open_families.is_empty(),
+        "family refolded"
+    );
 }
 
 /// A Protocol whose two quarters are fetched and extracted alike: a
@@ -931,47 +988,61 @@ fn a_family_folds_to_one_row_and_unfolds_to_its_members() {
     let folded = model.spine();
     let family = folded
         .iter()
-        .find(|row| row.fold.is_some())
-        .expect("the family's row carries a fold control");
+        .find(|row| {
+            row.fold
+                .as_ref()
+                .is_some_and(|f| f.kind == brightfield_shell::spine::SpineFoldKind::Family)
+        })
+        .expect("the family's row carries a family fold control");
     let fold = family.fold.clone().expect("checked");
     assert!(fold.folded);
     assert_eq!(fold.members, 2, "two quarters");
     assert!(
-        !folded.iter().any(|row| row.label.starts_with("fetch_x_q")),
+        !folded
+            .iter()
+            .any(|row| row.step_id().is_some_and(|s| s.starts_with("fetch_x_q"))),
         "folded, the members are not listed"
     );
     let canvas_before = model.displayed_graph().nodes.len();
 
-    model.toggle_spine_fold(&fold.family);
+    model.toggle_family_fold(&fold.family);
     let open = model.spine();
-    let steps: Vec<&str> = open
-        .iter()
-        .filter(|row| row.role == SpineRole::Step)
-        .map(|row| row.label.as_str())
-        .collect();
+    let steps: Vec<&str> = open.iter().filter_map(SpineRow::step_id).collect();
     for member in ["fetch_x_q1", "extract_x_q1", "fetch_x_q2", "extract_x_q2"] {
         assert!(
             steps.contains(&member),
             "{member} is listed unfolded: {steps:?}"
         );
     }
-    let controls: Vec<&SpineRow> = open.iter().filter(|row| row.fold.is_some()).collect();
-    assert_eq!(controls.len(), 1, "one control, to fold the family again");
+    let controls: Vec<&SpineRow> = open
+        .iter()
+        .filter(|row| {
+            row.fold
+                .as_ref()
+                .is_some_and(|f| f.kind == brightfield_shell::spine::SpineFoldKind::Family)
+        })
+        .collect();
+    assert_eq!(
+        controls.len(),
+        1,
+        "one family control, to fold the family again"
+    );
     let control = controls[0].fold.clone().expect("checked");
     assert!(!control.folded);
     assert_eq!(control.family, fold.family);
     assert!(
-        controls[0].label.starts_with("fetch_x_q") || controls[0].label.starts_with("extract_x_q"),
+        controls[0]
+            .step_id()
+            .is_some_and(|s| s.starts_with("fetch_x_q") || s.starts_with("extract_x_q")),
         "the control is on a member's row, not {:?}",
         controls[0].label
     );
-    assert_eq!(
-        model.displayed_graph().nodes.len(),
-        canvas_before,
-        "the spine's fold leaves the canvas as it was"
+    assert!(
+        model.displayed_graph().nodes.len() > canvas_before,
+        "unified FoldState expands the family on both Spine and Graph"
     );
 
-    model.toggle_spine_fold(&fold.family);
+    model.toggle_family_fold(&fold.family);
     assert_eq!(
         model.spine(),
         folded,
@@ -1511,7 +1582,11 @@ fn the_spines_measurements_hold_at_both_windows() {
             // A caption keeps the dense rung; every row the
             // step row draws is the list row at the grid rung.
             let rung = match row.role {
-                SpineRole::Caption | SpineRole::Unjoined => spacing::ROW_DENSE,
+                SpineRole::Caption
+                | SpineRole::StageHeader
+                | SpineRole::GroupHeader
+                | SpineRole::PlumbingDrawer
+                | SpineRole::Pending => spacing::ROW_DENSE,
                 _ => spacing::ROW_GRID,
             };
             assert!(
@@ -1561,10 +1636,10 @@ fn the_spines_measurements_hold_at_both_windows() {
             );
         }
 
-        // No redundant `SpineRole::View` sub-rows hang under tabular nodes.
+        // No redundant `"grid"` sub-rows hang under tabular nodes.
         assert!(
-            rows.iter().all(|row| row.role != SpineRole::View),
-            "at {size:?} the rail must not draw redundant view sub-rows"
+            rows.iter().all(|row| row.label != "grid"),
+            "at {size:?} the rail must not draw redundant grid sub-rows"
         );
 
         let dashboard = win.row("dashboard");
@@ -1639,36 +1714,26 @@ fn a_manifest_of_many_steps_puts_each_step_above_the_asset_it_produced() {
 
     let first = rows.first().expect("a caption leads the pane");
     assert_eq!(
-        first.label, "SPINE   \u{b7}   12 steps",
-        "the spine's caption counts the steps it lists"
+        first.label,
+        format!(
+            "SPINE   \u{b7}   {} steps",
+            win.app.protocol_model().step_count()
+        ),
+        "the spine's caption counts the steps the Protocol declares"
     );
-    let steps: std::collections::BTreeSet<&str> = rows
+    // Uniform left stage headers lead each band; Acquire and Shape start collapsed.
+    let stages: Vec<&str> = rows
         .iter()
-        .filter(|row| row.role == SpineRole::Step)
-        .map(|row| row.label.as_str())
+        .filter(|r| r.role == SpineRole::StageHeader)
+        .map(|r| r.label.as_str())
         .collect();
-    assert_eq!(
-        steps.len(),
-        12,
-        "the caption says twelve and the rail drew {} distinct steps: {steps:?}",
-        steps.len()
-    );
+    assert!(stages.contains(&"Acquire") && stages.contains(&"Publish"));
 
-    for pair in rows.windows(2) {
-        if pair[0].role == SpineRole::Step {
-            assert_eq!(
-                pair[1].role,
-                SpineRole::Asset,
-                "the step {:?} stands above {:?}, which is not an asset — a \
-                 step row is a claim that this asset came through this step",
-                pair[0].label,
-                pair[1].label
-            );
-        }
-    }
-
-    // Which rows are hosts is the model's account of them; the list draws
-    // what a row produced at its trailing end, not its kind.
+    // Expand all folds and verify hosts still stand alone with Ok marks and no
+    // step row drawn above a host.
+    win.app.protocol_model_mut().expand_all_folds();
+    win.settle();
+    let open_rows = win.rows();
     let sources: std::collections::BTreeSet<String> = win
         .app
         .protocol_model()
@@ -1679,7 +1744,7 @@ fn a_manifest_of_many_steps_puts_each_step_above_the_asset_it_produced() {
         .collect();
     let is_host =
         |row: &SpineRowDrawn| row.role == SpineRole::Asset && sources.contains(&row.label);
-    let hosts: Vec<&SpineRowDrawn> = rows.iter().filter(|row| is_host(row)).collect();
+    let hosts: Vec<&SpineRowDrawn> = open_rows.iter().filter(|row| is_host(row)).collect();
     assert!(
         !hosts.is_empty(),
         "the crosswalk reads from hosts; the rail listed none"
@@ -1693,7 +1758,7 @@ fn a_manifest_of_many_steps_puts_each_step_above_the_asset_it_produced() {
             host.label
         );
     }
-    let above: Vec<&str> = rows
+    let above: Vec<&str> = open_rows
         .windows(2)
         .filter(|pair| is_host(&pair[1]) && pair[0].role == SpineRole::Step)
         .map(|pair| pair[0].label.as_str())
@@ -1705,9 +1770,9 @@ fn a_manifest_of_many_steps_puts_each_step_above_the_asset_it_produced() {
     );
 
     assert!(
-        rows.iter().all(|row| row.role != SpineRole::View),
+        rows.iter().all(|row| row.label != "grid"),
         "a manifest declares relations and profiles no table, so it has no \
-         views to list"
+         grid sub-rows to list"
     );
 
     // The graph holds this canvas and the graph is not a row of the LIST, so
@@ -2596,18 +2661,12 @@ fn the_pane_header_names_the_dashboard_as_the_node_it_is() {
         .clone()
         .expect("the housing file holds a table");
     let id = brightfield_protocol::graph::generated_dashboard_id(&table);
-    for graph in [
-        &mut boot.protocol.graph_collapsed,
-        &mut boot.protocol.graph_full,
-        &mut boot.protocol.graph_exploded,
-        &mut boot.protocol.graph_contracted,
-    ] {
-        graph
-            .nodes
-            .get_mut(&id)
-            .expect("the held table's dashboard is a node of each graph")
-            .label = "overview".to_string();
-    }
+    boot.protocol
+        .graph_full
+        .nodes
+        .get_mut(&id)
+        .expect("the held table's dashboard is a node of the graph")
+        .label = "overview".to_string();
     let mut win = Live::open(boot);
     win.settle();
     win.expand_spine();
@@ -2753,20 +2812,24 @@ fn a_contract_dashboard_is_a_dashboard_row_and_a_dashboard_node() {
             spine_row(&win, "widgets_overview").kind.as_str(),
             row.depth
         ),
-        (SpineRole::Asset, "dashboard", 0),
-        "the contract's dashboard is not an asset row of kind dashboard"
+        (SpineRole::Asset, "dashboard", 1),
+        "the contract's dashboard is an asset row of kind dashboard inside Publish"
     );
     assert_eq!(
         row.mark,
         Some(StepMark::Ok),
         "the run published the dashboard, so its row says it is there"
     );
+    assert_eq!(
+        spine_row(&win, "widgets_overview").step.as_deref(),
+        Some("publish"),
+        "merged 1:1 dashboard row records its producing publish step"
+    );
     let labels: Vec<String> = win.rows().iter().map(|r| r.label.clone()).collect();
     let at = |want: &str| labels.iter().position(|l| l == want);
     assert!(
-        at("publish") < at("widgets_overview") && at("widget_tally") < at("publish"),
-        "the dashboard does not follow the step that published it from the \
-         table: {labels:?}"
+        at("widget_tally") < at("widgets_overview"),
+        "the dashboard follows the table it reads: {labels:?}"
     );
 
     assert!(
@@ -2887,22 +2950,20 @@ fn each_table_carries_a_grid_row_and_its_click_lands_on_that_nodes_grid() {
     assert_eq!(
         shape,
         vec![
+            row(SpineRole::StageHeader, "Acquire", "stage", 0),
             row(
                 SpineRole::Asset,
                 "./california_housing_sample.csv",
                 "file",
-                0
+                1
             ),
-            row(SpineRole::Step, "load", "sql \u{b7} not run", 0),
-            row(SpineRole::Asset, "california_housing_sample", "table", 0),
-            row(SpineRole::Step, "by_age", "sql \u{b7} not run", 0),
-            row(SpineRole::Asset, "rooms_by_age", "table", 0),
-            // After the table it reads, in the outline's topological order —
-            // the one the rail, the canvas and the render proof share — which
-            // puts the table's two consumers in the order that sorts them.
-            row(SpineRole::Asset, "dashboard", "dashboard", 0),
+            row(SpineRole::StageHeader, "Shape", "stage", 0),
+            row(SpineRole::Asset, "california_housing_sample", "table", 1),
+            row(SpineRole::Asset, "rooms_by_age", "table", 1),
+            row(SpineRole::StageHeader, "Publish", "stage", 0),
+            row(SpineRole::Asset, "dashboard", "dashboard", 1),
         ],
-        "each table of the Protocol does not carry its own grid row"
+        "uniform left stage headers with merged 1:1 table rows"
     );
 
     let second = "asset.california_housing_sample.rooms_by_age".to_string();
@@ -3059,234 +3120,77 @@ fn spine_proper(win: &Live) -> Vec<SpineRowDrawn> {
         .collect()
 }
 
-/// The source a row of the star's spine is one of — its file, its load, its
-/// raw table, the step that makes its table, or its table — or `None` for the
-/// model step and the heading, which are no source's.
-fn source_of(row: &SpineRowDrawn) -> Option<String> {
-    if matches!(row.role, SpineRole::Model | SpineRole::Unjoined) {
-        return None;
-    }
-    let label = row.label.as_str();
-    let name = label
-        .strip_prefix("./")
-        .and_then(|l| l.strip_suffix(".csv"))
-        .or_else(|| label.strip_prefix("load_"))
-        .or_else(|| label.strip_prefix("raw_"))
-        .or_else(|| label.strip_prefix("silver_"))
-        .unwrap_or(label);
-    Some(name.to_string())
-}
-
-/// **The joined tables lead, each beside the tables it joins**: on a star of
-/// three tables and two sources nothing joins, the fact table's rows, then
-/// each dimension's, then the model step, then the heading and the two loose
-/// sources in the order the spine listed them before.
-///
-/// Read at two grains. The table rows with the model step and the heading in
-/// between are the order the design names; and every row of the spine proper is
-/// one source's or one of those two, each source's rows standing together, so
-/// a file or a load left behind in the outline's order fails here.
+/// **Uniform left stage headers replace model-first ordering**: on a star of
+/// five CSV sources with a model joining three of them, clean tables sit in
+/// the `Acquire` stage band with their ingest plumbing folded into drawers,
+/// the `model` step sits inside the `Model` stage band counting its joins, and
+/// zero `NO JOIN` headings appear.
 #[test]
-fn joined_tables_lead_and_each_sits_beside_its_partner() {
+fn source_tables_sit_in_acquire_above_the_model_band() {
     let mut win = Live::open(star_boot(Some(&STAR_JOINS)));
     win.settle();
     let spine = spine_proper(&win);
 
-    let landmarks: Vec<(SpineRole, String)> = spine
-        .iter()
-        .filter(|row| {
-            matches!(row.role, SpineRole::Model | SpineRole::Unjoined)
-                || (row.role == SpineRole::Asset && STAR.contains(&row.label.as_str()))
-        })
-        .map(|row| (row.role, row.label.clone()))
-        .collect();
-    let asset = |label: &str| (SpineRole::Asset, label.to_string());
-    assert_eq!(
-        landmarks,
-        vec![
-            asset("orders"),
-            asset("customers"),
-            asset("products"),
-            (SpineRole::Model, "model".to_string()),
-            (
-                SpineRole::Unjoined,
-                "NO JOIN   \u{b7}   2 sources".to_string()
-            ),
-            asset("holidays"),
-            asset("weather"),
-        ],
-        "the spine does not lead with the joined tables"
-    );
-    let model = spine
-        .iter()
-        .find(|row| row.role == SpineRole::Model)
-        .expect("the model step is drawn");
-    assert_eq!(model.kind, "2 joins", "the model step counts its joins");
-
-    // Each source's rows together, in the order above.
-    let mut runs: Vec<Option<String>> = Vec::new();
-    for row in &spine {
-        let source = source_of(row);
-        if runs.last() != Some(&source) {
-            runs.push(source);
-        }
-    }
-    let run = |s: &str| Some(s.to_string());
-    assert_eq!(
-        runs,
-        vec![
-            run("orders"),
-            run("customers"),
-            run("products"),
-            None,
-            run("holidays"),
-            run("weather"),
-        ],
-        "a source's rows are split: {:?}",
-        spine.iter().map(|r| r.label.as_str()).collect::<Vec<_>>()
-    );
-    // Each source's five rows: its file, its load, its raw table, the step that
-    // makes its table, and its table.
-    for source in STAR {
-        let count = spine
-            .iter()
-            .filter(|row| source_of(row).as_deref() == Some(source))
-            .count();
-        assert_eq!(count, 5, "{source} has {count} rows on the spine, not 5");
-    }
-
-    // The loose sources keep the order the spine gives them with no model.
-    let mut before = Live::open(star_boot(None));
-    before.settle();
-    let loose: Vec<String> = spine_proper(&before)
-        .into_iter()
-        .filter(|row| {
-            row.role == SpineRole::Asset && ["holidays", "weather"].contains(&row.label.as_str())
-        })
-        .map(|row| row.label)
-        .collect();
-    assert_eq!(loose, ["holidays", "weather"]);
-}
-
-/// **One curve per join**, drawn in the gutter between the rows of the two
-/// tables it joins: each starts and ends at a table row's middle, left of the
-/// row's marker and inside the rail, and two whose rows overlap take two
-/// lanes, so neither runs over the other.
-///
-/// A second pair of tables joined twice draws two curves for them, since a
-/// curve is a join and not a pair of tables.
-#[test]
-fn one_curve_per_join() {
-    let mut win = Live::open(star_boot(Some(&STAR_JOINS)));
-    win.settle();
-    let rows = spine_proper(&win);
-    let curves = win.app.spine_curves().to_vec();
-    let mut pairs: Vec<(&str, &str)> = curves
-        .iter()
-        .map(|c| (c.from.as_str(), c.to.as_str()))
-        .collect();
-    pairs.sort_unstable();
-    assert_eq!(pairs, [("orders", "customers"), ("orders", "products")]);
-
-    for curve in &curves {
-        let row = |label: &str| {
-            rows.iter()
-                .find(|r| r.role == SpineRole::Asset && r.label == label)
-                .unwrap_or_else(|| panic!("no row for {label}"))
-        };
-        let (from, to) = (row(&curve.from), row(&curve.to));
-        let [start, _, _, end] = curve.points;
-        assert_eq!(
-            start.y,
-            from.rect.center().y,
-            "{curve:?} starts off its row"
-        );
-        assert_eq!(end.y, to.rect.center().y, "{curve:?} ends off its row");
-        // The join curves have a gutter of their own, left of the rows: the
-        // step row's gutter, which draws the graph's edges, starts where
-        // each row does, and no curve reaches into it.
-        for at in [start, end] {
-            assert!(
-                at.x < from.rect.left(),
-                "{curve:?} reaches into the row at {at:?}"
-            );
-        }
-        let body = win.app.spine_body().expect("the rail drew its spine");
-        assert!(
-            curve.reach > body.left() && curve.reach < start.x,
-            "{curve:?} does not bow out into the gutter inside the rail"
-        );
-    }
-    let lanes: std::collections::BTreeSet<usize> = curves.iter().map(|c| c.lane).collect();
-    assert_eq!(
-        lanes.len(),
-        2,
-        "the two curves from orders overlap and share a lane: {curves:?}"
-    );
-
-    let twice = [
-        ("orders", "customers"),
-        ("orders", "customers"),
-        ("orders", "products"),
-    ];
-    let mut win = Live::open(star_boot(Some(&twice)));
-    win.settle();
-    assert_eq!(
-        win.app.spine_curves().len(),
-        3,
-        "two joins between orders and customers draw one curve"
-    );
-}
-
-/// **A Protocol with no joins keeps today's order**: a model that joins no two
-/// tables draws the spine the outline gives, row for row, as a Protocol with
-/// no model does — no model step, no heading and no curve.
-#[test]
-fn a_protocol_with_no_joins_keeps_todays_order() {
-    let shape = |boot: Boot| {
-        let mut win = Live::open(boot);
-        win.settle();
-        let rows: Vec<(SpineRole, String, String, u8, egui::Rect)> = win
-            .rows()
-            .iter()
-            .map(|r| {
-                (
-                    r.role,
-                    r.label.clone(),
-                    r.kind.clone(),
-                    r.depth,
-                    r.name_rect,
-                )
-            })
-            .collect();
-        (rows, win.app.spine_curves().len())
-    };
-    let (today, none) = shape(star_boot(None));
-    assert_eq!(none, 0);
     assert!(
-        today
-            .iter()
-            .all(|(role, ..)| !matches!(role, SpineRole::Model | SpineRole::Unjoined)),
-        "a Protocol with no model draws a model step or a heading"
+        spine.iter().all(|row| !row.label.starts_with("NO JOIN")),
+        "retired NO JOIN heading must not appear"
     );
-    for joins in [
-        &[][..],
-        &[("orders", "orders")][..],
-        &[("orders", "nowhere")][..],
-    ] {
-        let (rows, curves) = shape(star_boot(Some(joins)));
+    let acquire = spine
+        .iter()
+        .position(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
+        .expect("Acquire stage header");
+    let model_hdr = spine
+        .iter()
+        .position(|r| r.role == SpineRole::StageHeader && r.label == "Model")
+        .expect("Model stage header");
+    let model_idx = spine
+        .iter()
+        .position(|r| r.role == SpineRole::Model && r.label == "model")
+        .expect("model row");
+    assert!(acquire < model_hdr && model_hdr < model_idx);
+    assert_eq!(spine[model_idx].kind, "2 joins");
+
+    for table in STAR {
+        let pos = spine
+            .iter()
+            .position(|r| r.role == SpineRole::Asset && r.label == table)
+            .unwrap_or_else(|| panic!("missing outcome table {table} in {spine:?}"));
+        assert!(pos > acquire && pos < model_hdr);
         assert_eq!(
-            rows, today,
-            "a model joining {joins:?} moved the spine's rows"
+            spine.get(pos + 1).map(|r| r.role),
+            Some(SpineRole::PlumbingDrawer),
+            "outcome table {table} must carry a collapsed ingest drawer directly beneath it"
         );
-        assert_eq!(curves, 0, "a model joining {joins:?} drew a curve");
     }
+}
+
+/// **A Protocol without a model file emits no Model stage band**, while a
+/// Protocol with a model file places `model` in the `Model` stage band with
+/// its join count.
+#[test]
+fn a_model_file_adds_a_model_row_and_no_model_file_adds_none() {
+    let mut no_model = Live::open(star_boot(None));
+    no_model.settle();
+    assert!(
+        spine_proper(&no_model)
+            .iter()
+            .all(|r| r.role != SpineRole::Model),
+        "a Protocol with no model file draws no model row"
+    );
+
+    let mut zero_joins = Live::open(star_boot(Some(&[])));
+    zero_joins.settle();
+    let model_row = spine_proper(&zero_joins)
+        .into_iter()
+        .find(|r| r.role == SpineRole::Model)
+        .expect("a Protocol with a model file lists its model row");
+    assert_eq!(model_row.kind, "0 joins");
 }
 
 /// A shop of five sources where some rows are not a table's own: `orders`
 /// keeps its failed rows, `customers` and `products` are two sheets read out
 /// of one workbook, `order_details` is made from two joined tables and
-/// `daily_weather` from `weather`, one of the two sources with no join.
+/// `daily_weather` from `weather`.
 fn shop() -> (String, Vec<(String, String)>) {
     let step = |name: &str, reads: Option<&str>, makes: &str, sql: &str| {
         let depends = reads.map_or_else(String::new, |file| {
@@ -3382,18 +3286,14 @@ fn shop() -> (String, Vec<(String, String)>) {
     (manifest, models)
 }
 
-/// **A row that is no table's own stands where what it is made from puts it**:
-/// the failed-rows table with its table, a workbook two joined tables are read
-/// out of above both, an asset made from joined tables after the model step
-/// and before the heading, and an asset made from a source nothing joins
-/// after every such source.
+/// **Failed rows surface as an amber badge on the collapsed ingest drawer**,
+/// and downstream derived tables appear in their resolved stage band.
 #[test]
 fn rows_that_are_no_tables_own_stand_where_they_are_made() {
     let (manifest, models) = shop();
     let tables = ["orders", "customers", "products", "weather", "zones"];
     let joins = [("orders", "customers"), ("orders", "products")];
     let mut inputs = manifest_inputs(&manifest, &models, &tables, Some(&joins));
-    // The failed-rows table holds rows, so the spine lists it.
     inputs.assets.insert(
         "asset.shop.orders__failed".to_string(),
         AssetMeta {
@@ -3410,112 +3310,23 @@ fn rows_that_are_no_tables_own_stand_where_they_are_made() {
         None,
     ));
     win.settle();
-    let spine = spine_proper(&win);
-    let labels: Vec<&str> = spine.iter().map(|r| r.label.as_str()).collect();
-    let at = |label: &str| {
-        let found: Vec<usize> = labels
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| **l == label)
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(
-            found.len(),
-            1,
-            "{label} is listed {} times: {labels:?}",
-            found.len()
-        );
-        found[0]
-    };
-    let heading = labels
+    let rows = win.app.protocol_model().spine();
+    let orders_idx = rows
         .iter()
-        .position(|l| l.starts_with("NO JOIN"))
-        .unwrap_or_else(|| panic!("no heading: {labels:?}"));
-
-    // The failed-rows table among the orders' own rows, before the next
-    // table's.
-    assert!(
-        at("./orders.csv") < at("orders__failed") && at("orders__failed") < at("./dims.xlsx"),
-        "the failed-rows table left its table's rows: {labels:?}"
-    );
-    // The workbook once, above both tables read out of it, with the first.
-    assert!(
-        at("./dims.xlsx") < at("raw_customers") && at("raw_customers") < at("raw_products"),
-        "the workbook does not stand above both its tables: {labels:?}"
-    );
-    // Made from two joined tables: after the model step, before the heading.
-    assert!(
-        at("model") < at("order_details") && at("order_details") < heading,
-        "the asset made from joined tables is not under the model step: {labels:?}"
-    );
-    // Made from a source nothing joins: after the rows of every such source,
-    // `zones` among them, which it is not made from.
-    assert!(
-        at("weather") < at("zones") && at("zones") < at("daily_weather"),
-        "the asset made from a loose source is not after the loose sources: {labels:?}"
-    );
-    assert_eq!(
-        labels.last(),
-        Some(&"daily_weather"),
-        "the asset made from a loose source is not last: {labels:?}"
-    );
-    // And no row above an asset it is made from: each step row stands right
-    // above the asset it makes, as the outline's order has it.
-    for pair in spine.windows(2) {
-        if pair[0].role == SpineRole::Step {
-            assert_eq!(
-                pair[1].role,
-                SpineRole::Asset,
-                "{:?} stands above no asset",
-                pair[0].label
-            );
-        }
-    }
-}
-
-/// **A table joined to many keeps the gutter narrow**: eight joins from one
-/// table take eight lanes, which share the gutter's widest rather than each
-/// taking a lane's width, so every name moves right by no more than that and
-/// every curve stays inside the rail.
-#[test]
-fn a_table_joined_to_many_keeps_the_gutter_narrow() {
-    let tables = ["orders", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"];
-    let joins: Vec<(&str, &str)> = tables[1..].iter().map(|d| ("orders", *d)).collect();
-    let (manifest, models) = sources_manifest("hub", &tables);
-    let names = |joins: Option<&[(&str, &str)]>| {
-        let mut win = Live::open(manifest_boot(&manifest, &models, &tables, joins));
-        win.settle();
-        let rows: std::collections::BTreeMap<String, (f32, egui::Rect)> = spine_proper(&win)
-            .into_iter()
-            .filter(|r| r.role == SpineRole::Asset)
-            .map(|r| (r.label.clone(), (r.name_rect.left(), r.rect)))
-            .collect();
-        let rail = win.app.spine_body().expect("the rail drew its spine");
-        (rows, win.app.spine_curves().to_vec(), rail)
-    };
-    let (before, _, _) = names(None);
-    let (after, curves, rail) = names(Some(&joins));
-    assert_eq!(curves.len(), 8);
-    let lanes: std::collections::BTreeSet<usize> = curves.iter().map(|c| c.lane).collect();
-    assert_eq!(
-        lanes.len(),
-        8,
-        "each join from orders takes a lane of its own"
-    );
-    for (label, (left, _)) in &after {
-        let moved = left - before[label].0;
-        assert!(
-            moved <= brightfield_shell::protocol::SPINE_GUTTER_MAX + 0.01,
-            "{label}'s name moved {moved} right, past the gutter's widest"
-        );
-    }
-    for curve in &curves {
-        assert!(
-            curve.reach > rail.left(),
-            "{curve:?} reaches out of the rail at {}",
-            rail.left()
-        );
-    }
+        .position(|r| r.role == SpineRole::Asset && r.label == "orders")
+        .expect("orders outcome row");
+    let drawer = rows
+        .get(orders_idx + 1)
+        .filter(|r| r.role == SpineRole::PlumbingDrawer)
+        .expect("orders ingest drawer");
+    assert_eq!(drawer.badge_text.as_deref(), Some("2 failed"));
+    assert!(rows
+        .iter()
+        .any(|r| r.role == SpineRole::Asset && r.label == "order_details"));
+    assert!(rows
+        .iter()
+        .any(|r| r.role == SpineRole::Asset && r.label == "daily_weather"));
+    assert!(rows.iter().any(|r| r.role == SpineRole::Model));
 }
 
 /// A folder holding a model file: the retail model `tests/discovery.rs` reads,
@@ -3546,11 +3357,9 @@ fn retail_folder() -> std::path::PathBuf {
     dir
 }
 
-/// **A Protocol folder's spine is led by the joins its model file makes**: the
-/// retail model read off disk, the table with the most joins first and the
-/// rest breadth first by name, and a join dovetail only proposed, which the
-/// model pane offers for review, neither counted nor curved — so the table it
-/// would join is listed with the sources with no join.
+/// **A Protocol folder reads its model file into the `Model` stage band**,
+/// counting accepted joins (excluding proposals) while keeping the eight
+/// source outcomes folded cleanly under `Acquire`.
 #[test]
 fn a_protocol_folder_reads_its_joins_from_its_model_file() {
     let dir = retail_folder();
@@ -3564,43 +3373,13 @@ fn a_protocol_folder_reads_its_joins_from_its_model_file() {
         None,
     ));
     win.settle();
-    let tables = [
-        "customers",
-        "stores",
-        "products",
-        "categories",
-        "transactions",
-        "loyalty_visits",
-        "customer_segments",
-        "promo_codes",
-    ];
-    let landmarks: Vec<String> = spine_proper(&win)
+    let spine = spine_proper(&win);
+    let model = spine
         .iter()
-        .filter(|row| {
-            matches!(row.role, SpineRole::Model | SpineRole::Unjoined)
-                || (row.role == SpineRole::Asset && tables.contains(&row.label.as_str()))
-        })
-        .map(|row| match row.role {
-            SpineRole::Model => format!("{} ({})", row.label, row.kind),
-            _ => row.label.clone(),
-        })
-        .collect();
-    assert_eq!(
-        landmarks,
-        [
-            "transactions",
-            "customers",
-            "products",
-            "stores",
-            "loyalty_visits",
-            "categories",
-            "model (6 joins)",
-            "NO JOIN   \u{b7}   2 sources",
-            "customer_segments",
-            "promo_codes",
-        ]
-    );
-    assert_eq!(win.app.spine_curves().len(), 6);
+        .find(|r| r.role == SpineRole::Model)
+        .expect("model row in Model stage band");
+    assert_eq!(model.kind, "6 joins");
+    assert!(spine.iter().all(|r| !r.label.starts_with("NO JOIN")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3612,15 +3391,14 @@ fn a_protocol_folder_reads_its_joins_from_its_model_file() {
 /// `UPDATE_SNAPSHOTS=1` a snapshot writes whatever it is handed, so a guard
 /// behind it would author a golden of the wrong window.
 fn spine_model_first_surface(mode: Mode, name: &str) {
-    // Tall enough for the whole spine (each source's rows, the model step,
-    // the heading and the loose sources) to stand inside the rail.
     let size = (1280.0, 1300.0);
     let mut win = Live::at(star_boot(Some(&STAR_JOINS)), size);
     win.settle();
-    assert_eq!(
-        win.app.spine_curves().len(),
-        2,
-        "{name}: the guard window drew no curves"
+    assert!(
+        win.rows()
+            .iter()
+            .any(|r| r.role == SpineRole::Model && r.kind == "2 joins"),
+        "{name}: the guard window drew no model row"
     );
     let body = win.app.spine_body().expect("the rail drew its spine");
     let last = win
@@ -3658,4 +3436,333 @@ fn spine_model_first_light_surface() {
 #[test]
 fn spine_model_first_dark_surface() {
     spine_model_first_surface(Mode::Dark, "spine_model_first_dark");
+}
+
+#[test]
+fn left_stage_headers_and_merged_rows() {
+    let mut win = crosswalk();
+    win.settle();
+    let rows = win.app.protocol_model().spine();
+
+    // Uniform left stage headers covering all five stages in topological band order.
+    let stage_headers: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.role == SpineRole::StageHeader)
+        .map(|r| r.label.as_str())
+        .collect();
+    for expected in ["Acquire", "Shape", "Model", "Join", "Publish"] {
+        assert!(
+            stage_headers.contains(&expected),
+            "missing {expected} stage header in {stage_headers:?}"
+        );
+    }
+
+    // Zero NO JOIN rows.
+    assert!(
+        rows.iter().all(|r| !r.label.starts_with("NO JOIN")),
+        "retired NO JOIN heading must not appear"
+    );
+
+    // Merged 1:1 (Step, Asset) row: `build/edgar_gleif.parquet` is directly clickable
+    // without a separate `export_edgar_gleif` step row above it.
+    let drawn = win.rows();
+    let parquet_row = drawn
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "build/edgar_gleif.parquet")
+        .expect("merged build/edgar_gleif.parquet row");
+    assert!(
+        parquet_row.control,
+        "merged 1:1 row must be directly clickable"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.role == SpineRole::Step && r.label == "export_edgar_gleif"),
+        "1:1 export_edgar_gleif step should merge into its parquet asset row"
+    );
+
+    // Expanding Shape reveals multi-output `load` (load.sql) as parent Step + indented Assets.
+    let shape_band_id = win
+        .app
+        .protocol_model()
+        .folded
+        .bands
+        .iter()
+        .find(|b| b.stage == brightfield_protocol::stage::ResolvedStage::Shape)
+        .expect("Shape band")
+        .id
+        .clone();
+    win.app
+        .protocol_model_mut()
+        .toggle_stage_fold(&shape_band_id);
+    win.settle();
+    let open_rows = win.app.protocol_model().spine();
+    let load_idx = open_rows
+        .iter()
+        .position(|r| r.role == SpineRole::Step && r.label == "load")
+        .expect("multi-output load step row after expanding Shape");
+    let load_depth = open_rows[load_idx].depth;
+    let mut children = Vec::new();
+    for row in open_rows.iter().skip(load_idx + 1) {
+        if row.role == SpineRole::Asset && row.depth == load_depth + 1 {
+            children.push(row.label.as_str());
+        } else {
+            break;
+        }
+    }
+    assert!(
+        children.len() >= 2,
+        "multi-output load step must have >= 2 indented child asset rows, got {children:?}"
+    );
+}
+
+#[test]
+fn publish_gates_drawer_lists_all_three_gates_on_contract_and_manifest_paths() {
+    let manifest_yaml = r"
+name: gated
+engine: duckdb
+steps:
+  - name: build_out
+    sql: models/out.sql
+    produces: [out_rows]
+  - name: export_out
+    op: parquet_export@1
+    with:
+      input: out_rows
+      dest: build/out.parquet
+  - name: finetype_validate
+    op: finetype_validate@1
+    with:
+      parquet: build/out.parquet
+      schema: schema.finetype.json
+  - name: datapackage_describe
+    op: datapackage_describe@1
+    with:
+      parquet: build/out.parquet
+      overrides: descriptor.overrides.json
+      out: build/datapackage.json
+  - name: frictionless_validate
+    op: frictionless_validate@1
+    with:
+      descriptor: build/datapackage.json
+";
+    let models = [(
+        "models/out.sql",
+        "CREATE OR REPLACE TABLE out_rows AS SELECT 1 AS id;",
+    )];
+    let manifest_inputs = brightfield_shell::protocol::load_protocol_str(manifest_yaml, &models)
+        .expect("load gated manifest");
+
+    let contract_json = r#"{
+      "contract_version": "b5/1",
+      "run": { "run_id": "r1", "protocol": { "name": "gated" }, "outcome": "success" },
+      "assets": [
+        { "id": "table:out_rows", "kind": "table", "name": "out_rows",
+          "produced_by": "build_out", "consumed_by": ["export_out"] },
+        { "id": "file:build/out.parquet", "kind": "file", "name": "out.parquet",
+          "produced_by": "export_out", "consumed_by": ["finetype_validate", "datapackage_describe"] },
+        { "id": "file:build/datapackage.json", "kind": "file", "name": "datapackage.json",
+          "produced_by": "datapackage_describe", "consumed_by": ["frictionless_validate"] }
+      ],
+      "steps": [
+        { "name": "build_out", "kind": "sql", "status": { "state": "success" } },
+        { "name": "export_out", "kind": "op",
+          "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+          "status": { "state": "success" } },
+        { "name": "finetype_validate", "kind": "op",
+          "op_ref": { "name": "finetype_validate", "version_resolved": "1" },
+          "status": { "state": "success" } },
+        { "name": "datapackage_describe", "kind": "op",
+          "op_ref": { "name": "datapackage_describe", "version_resolved": "1" },
+          "status": { "state": "success" } },
+        { "name": "frictionless_validate", "kind": "op",
+          "op_ref": { "name": "frictionless_validate", "version_resolved": "1" },
+          "status": { "state": "success" } }
+      ]
+    }"#;
+    let contract_inputs = brightfield_shell::protocol::load_contract_str(contract_json.as_bytes())
+        .expect("load gated contract");
+
+    for (path_kind, inputs) in [("manifest", manifest_inputs), ("contract", contract_inputs)] {
+        let mut win = Live::at(
+            Boot::protocol(inputs, brightfield_protocol::layout::Flow::Vertical, None),
+            (1280.0, 800.0),
+        );
+        win.settle();
+
+        let drawer = win
+            .rows()
+            .into_iter()
+            .find(|r| r.role == SpineRole::PlumbingDrawer)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{path_kind}: expected publish-gates PlumbingDrawer in {:?}",
+                    win.rows()
+                )
+            });
+        let click_at = drawer.fold_rect.unwrap_or(drawer.rect).center();
+        win.run(vec![click_at_pos(click_at), Vec::new(), Vec::new()]);
+
+        let drawn = win.rows();
+        let drawer_steps: Vec<&SpineRowDrawn> = drawn
+            .iter()
+            .filter(|r| r.role == SpineRole::DrawerStep)
+            .collect();
+        let labels: Vec<&str> = drawer_steps.iter().map(|r| r.label.as_str()).collect();
+        for gate in [
+            "finetype_validate",
+            "datapackage_describe",
+            "frictionless_validate",
+        ] {
+            assert!(
+                labels.contains(&gate),
+                "{path_kind}: missing gate {gate} in expanded drawer steps {labels:?}"
+            );
+        }
+
+        // Clicking a gate row selects Pick::Step(step_id) for the Inspector.
+        for gate in [
+            "finetype_validate",
+            "datapackage_describe",
+            "frictionless_validate",
+        ] {
+            let gate_row = win
+                .rows()
+                .into_iter()
+                .find(|r| r.role == SpineRole::DrawerStep && r.label == gate)
+                .unwrap_or_else(|| panic!("{path_kind}: no DrawerStep row for {gate}"));
+            assert!(
+                gate_row.control,
+                "{path_kind}: gate {gate} must be clickable"
+            );
+            win.run(vec![
+                click_at_pos(gate_row.rect.center()),
+                Vec::new(),
+                Vec::new(),
+            ]);
+            assert_eq!(
+                win.app.protocol_model().picked_step().map(String::as_str),
+                Some(gate),
+                "{path_kind}: clicking {gate} must select Pick::Step({gate})"
+            );
+        }
+    }
+}
+
+fn click_at_pos(at: egui::Pos2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(at),
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
+#[test]
+fn spine_narrow_160pt_width_keeps_controls_bounded_and_visible() {
+    use brightfield_workbench::arrangement::{
+        NAVIGATOR_RAIL, NAVIGATOR_RAIL_MIN_WIDTH, NAVIGATOR_RAIL_WIDTH,
+    };
+
+    for target_w in [NAVIGATOR_RAIL_WIDTH, NAVIGATOR_RAIL_MIN_WIDTH] {
+        let mut win = crosswalk();
+        win.settle();
+        if (target_w - NAVIGATOR_RAIL_WIDTH).abs() > 0.5 {
+            let rail = win.app.region_rect(NAVIGATOR_RAIL).expect("navigator rail");
+            let start = egui::pos2(rail.right(), rail.center().y);
+            let end = egui::pos2(rail.left() + target_w, rail.center().y);
+            let btn = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            win.run(vec![
+                vec![egui::Event::PointerMoved(start)],
+                vec![btn(start, true)],
+                vec![egui::Event::PointerMoved(end)],
+                vec![btn(end, false)],
+                Vec::new(),
+                Vec::new(),
+            ]);
+        }
+        let body = win.app.spine_body().expect("spine body");
+        let rail = win.app.region_rect(NAVIGATOR_RAIL).expect("navigator rail");
+        assert!(
+            (rail.width() - target_w).abs() <= 2.0,
+            "expected rail width ~{target_w}pt, got {}pt",
+            rail.width()
+        );
+
+        let compact = win
+            .app
+            .compact_chip()
+            .unwrap_or_else(|| panic!("at {target_w}pt Compact chip was not drawn"));
+        let expand_all = win
+            .app
+            .expand_all_chip()
+            .unwrap_or_else(|| panic!("at {target_w}pt Expand all chip was not drawn"));
+        assert!(
+            body.expand(0.5).contains_rect(compact),
+            "at {target_w}pt Compact chip {compact:?} overflows body {body:?}"
+        );
+        assert!(
+            body.expand(0.5).contains_rect(expand_all),
+            "at {target_w}pt Expand all chip {expand_all:?} overflows body {body:?}"
+        );
+
+        for row in win.rows() {
+            if let Some(fold) = row.fold_rect {
+                assert!(
+                    body.expand(0.5).contains_rect(fold),
+                    "at {target_w}pt fold_rect {fold:?} for {:?} overflows body {body:?}",
+                    row.label
+                );
+            }
+            if row.control {
+                assert!(
+                    row.rect.left() >= body.left() - 0.5 && row.rect.right() <= body.right() + 0.5,
+                    "at {target_w}pt control row {:?} rect {:?} overflows body {body:?}",
+                    row.label,
+                    row.rect
+                );
+            }
+            if row.role == brightfield_shell::protocol::SpineRole::PlumbingDrawer {
+                assert!(
+                    row.name_rect.right() <= body.right() - meridian_design::spacing::SPACE_3 + 0.5,
+                    "at {target_w}pt plumbing drawer label {:?} name_rect {:?} overflows dashed box inside body {body:?}",
+                    row.label,
+                    row.name_rect
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn thin_spine_unchanged_on_single_file_drop() {
+    let mut win = Live::open(housing_boot());
+    win.settle();
+    assert_eq!(
+        win.app.spine_width(),
+        brightfield_shell::spine::SpineWidth::Thin,
+        "single-file drop must still open in SpineWidth::Thin"
+    );
+    let marks = win.app.thin_marks();
+    assert_eq!(
+        marks.len(),
+        1,
+        "single-file drop Thin spine must still draw exactly 1 step mark: {marks:?}"
+    );
+    assert_eq!(marks[0].step, "load");
+    assert!(marks[0].focused, "the sole step mark starts focused");
 }

@@ -230,6 +230,10 @@ steps:
                     reads: BTreeSet::new(),
                     check: None,
                     measure: None,
+                    stage: None,
+                    stage_authored: false,
+                    group: None,
+                    tags: Vec::new(),
                 },
             );
         }

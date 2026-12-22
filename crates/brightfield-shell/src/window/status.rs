@@ -363,8 +363,15 @@ impl MeridianApp {
                 .map(|col| format!("column {col}"))
                 .or_else(|| {
                     model
-                        .is_drilled()
-                        .then(|| "focused - Esc to widen".to_string())
+                        .filter
+                        .lineage_anchor
+                        .is_some()
+                        .then(|| "lineage focused - Esc to clear".to_string())
+                        .or_else(|| {
+                            model
+                                .has_active_filter()
+                                .then(|| "filtered - Esc to clear".to_string())
+                        })
                 })
         } else if self.model.as_ref().is_some_and(ModelDoc::shown) {
             None
