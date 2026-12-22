@@ -1310,6 +1310,99 @@ fn a_brush_on_one_tile_filters_the_others_and_not_itself() {
     }
 }
 
+/// The rows in each occupied bin of `column`'s ghost layer, as the live session
+/// returns them: one number per bar that tile draws.
+fn bin_rows(live: &mut brightfield_shell::pipeline::LiveDashboard, column: &str) -> Vec<f64> {
+    use arrow::array::Float64Array;
+    use arrow::compute::cast;
+    use arrow::datatypes::DataType;
+    for mark in 0..64 {
+        let Ok(batches) = live.coordinator().chart_rows(mark) else {
+            break;
+        };
+        let counted = batches.first().is_some_and(|b| {
+            b.schema().index_of(column).is_ok() && b.schema().index_of("__bf_count").is_ok()
+        });
+        if !counted {
+            continue;
+        }
+        return batches
+            .iter()
+            .flat_map(|b| {
+                let at = b.schema().index_of("__bf_count").expect("a count");
+                let counts = cast(b.column(at), &DataType::Float64).expect("numeric counts");
+                let counts = counts
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .expect("f64 counts");
+                counts.values().to_vec()
+            })
+            .collect();
+    }
+    panic!("no layer bins {column:?}");
+}
+
+/// **A long-tailed column's tile opens with its rows spread over its bins.**
+///
+/// The full housing file holds four columns with a long right tail. Each opens
+/// on a log axis, and the bins its session returns are read beside the bins the
+/// same spec returns with that one key taken out: the same rows, with a smaller
+/// share of them in the fullest bin. The columns with no long tail stay linear.
+#[test]
+fn a_long_tailed_housing_column_opens_on_a_log_axis_with_its_bins_filled() {
+    use brightfield_render::channel::Channel;
+    use brightfield_render::scale::Scale;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing.parquet");
+    let dashboard = data_file::open(&path.to_string_lossy())
+        .expect("the housing file opens")
+        .dashboard;
+    let spec = dashboard.to_spec();
+    // An open composes its hero alone, so the whole page is composed from the
+    // spec's text, as a saved dashboard is.
+    let compose = |spec: &str| {
+        let mut live = brightfield_shell::pipeline::LiveDashboard::load_str(spec, None)
+            .expect("the spec loads");
+        let composed = live.present().expect("the spec composes");
+        (live, composed)
+    };
+    let (mut live, composed) = compose(&spec);
+
+    let on_log: Vec<&str> = dashboard
+        .plot_order()
+        .iter()
+        .zip(&composed.plots)
+        .filter(|(_, plot)| matches!(plot.scales.get(Channel::X), Some(Scale::Log { .. })))
+        .map(|(tile, _)| tile.column())
+        .collect();
+    let mut sorted = on_log.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        sorted,
+        ["avg_bedrooms", "avg_occupancy", "avg_rooms", "population"],
+        "the tiles drawn on a log x axis"
+    );
+
+    let (mut linear, _) = compose(&spec.replace("xScale: log", "xScale: linear"));
+    for column in on_log {
+        let (log, even) = (bin_rows(&mut live, column), bin_rows(&mut linear, column));
+        let rows = |bins: &[f64]| bins.iter().sum::<f64>();
+        let fullest = |bins: &[f64]| bins.iter().copied().fold(0.0, f64::max) / rows(bins);
+        assert!(
+            (rows(&log) - rows(&even)).abs() < f64::EPSILON,
+            "{column} draws {} rows on log and {} on linear",
+            rows(&log),
+            rows(&even)
+        );
+        assert!(
+            fullest(&log) < fullest(&even),
+            "{column}'s fullest bin holds {:.2} of its rows on log and {:.2} on linear",
+            fullest(&log),
+            fullest(&even)
+        );
+    }
+}
+
 /// How many data rows [`TWO_MEASURES_CSV`] holds — counted off the fixture so
 /// the assertions below carry no second copy of it.
 fn fixture_total() -> u64 {
