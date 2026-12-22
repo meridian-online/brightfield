@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use brightfield_keys::Availability;
 use brightfield_shell::credentials_sheet::MANAGE_LABEL;
 use brightfield_shell::data_file::{self, Opened};
 use brightfield_shell::design::Mode;
@@ -25,7 +26,7 @@ use brightfield_shell::secrets_run_sheet::{
     Mode as SupplyMode, SecretsRunAction, CONFIGURE_AND_RUN,
 };
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_shell::window::{Boot, MeridianApp, RUN_PROTOCOL};
 use zeroize::Zeroizing;
 
 use crate::support::harness::{press, runner};
@@ -758,7 +759,7 @@ fn an_own_files_protocol_reading_a_secret_still_reopens() {
 }
 
 #[test]
-fn model_pane_banner_greys_configure_and_run_with_reason_and_keeps_manage_credentials() {
+fn model_pane_greys_every_run_route_with_reason_and_keeps_manage_credentials() {
     let token = "BF_FLOW_MODEL_BANNER_TOKEN";
     let input = scenes::scratch()
         .join("input")
@@ -837,6 +838,22 @@ fn model_pane_banner_greys_configure_and_run_with_reason_and_keeps_manage_creden
         "Manage credentials remains available in the model pane"
     );
 
+    // The ribbon, the title band, the palette and the menus read this one value, so it greys
+    // them with the banner's sentence; the Run key is refused with it too.
+    assert_eq!(
+        win.app.availability_of(RUN_PROTOCOL),
+        Some(Availability::Missing(MODEL_RUN_NEEDS_SECRETS.to_string())),
+        "Run is greyed on every route while the model pane is shown"
+    );
+    win.frame_with(vec![press(egui::Key::Enter, egui::Modifiers::COMMAND)]);
+    win.frame();
+    assert_eq!(
+        win.app.ribbon_reason().map(|r| r.longname),
+        Some(RUN_PROTOCOL),
+        "the Run key says why rather than running"
+    );
+    win.escape();
+
     // Opening a table from the model in the grid hands Run back to the secret run gate, so
     // Configure & run becomes available again, and going back to the model pane greys it again.
     assert!(
@@ -855,6 +872,12 @@ fn model_pane_banner_greys_configure_and_run_with_reason_and_keeps_manage_creden
         "Configure & run is enabled once the grid holds a table and Run uses the secret gate"
     );
 
+    assert_eq!(
+        win.app.availability_of(RUN_PROTOCOL),
+        Some(Availability::Available),
+        "Run can act once the grid holds a table"
+    );
+
     assert!(win.app.back_to_model(), "return to the model pane");
     win.frame();
     let configure_back = win
@@ -868,5 +891,10 @@ fn model_pane_banner_greys_configure_and_run_with_reason_and_keeps_manage_creden
         configure_back.description(),
         Some(MODEL_RUN_NEEDS_SECRETS),
         "the refusal reason returns with the model pane"
+    );
+    assert_eq!(
+        win.app.availability_of(RUN_PROTOCOL),
+        Some(Availability::Missing(MODEL_RUN_NEEDS_SECRETS.to_string())),
+        "Run is greyed again with the model pane"
     );
 }
