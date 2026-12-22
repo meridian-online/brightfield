@@ -751,7 +751,7 @@ impl MeridianApp {
         if self.work_outstanding() {
             // An open's worker wakes the window before its thread reads as finished, so the frame
             // it wakes can still find it running: the window looks again until it has finished.
-            if self.open_writers.iter().any(|w| !w.is_finished()) {
+            if self.open_writing() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             return;

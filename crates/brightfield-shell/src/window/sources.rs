@@ -341,7 +341,8 @@ impl MeridianApp {
     /// `groups` as [`crate::ribbon::ribbon_views`] reads them for what the window holds, with `A`
     /// shown on Add sources, and not on Append rows, where it opens the sources browser
     /// ([`Self::add_sources_takes_the_key`]).
-    pub(super) fn ribbon_views_here(
+    #[must_use]
+    pub fn ribbon_views_here(
         &self,
         groups: &[Vec<brightfield_keys::ribbon::RibbonEntry>],
     ) -> Vec<Vec<crate::ribbon::CommandView>> {
@@ -632,6 +633,18 @@ impl MeridianApp {
             );
             return;
         }
+        // A preview of a step no run has reached runs it in the folder, over the database the add
+        // runs the Protocol in.
+        if self.node_preview.runs_in(&protocol.dir) {
+            self.say_open_failed(
+                ctx,
+                &chosen,
+                "A step's preview is still running in this Protocol. Add the source once it \
+                 finishes."
+                    .to_string(),
+            );
+            return;
+        }
         if self.open_writing() {
             self.say_open_failed(ctx, &chosen, OPEN_WRITING.to_string());
             return;
@@ -688,9 +701,9 @@ impl MeridianApp {
     /// window remembers of the Protocol follows it, and its canvas opens on the sources it now
     /// has. Or say why they were not added.
     ///
-    /// The canvas is left as it is, and a banner says how to see the sources, over a close
-    /// question, over work the add was not told to drop, and while the window waits to close. A
-    /// window that has gone to another document since keeps that document.
+    /// Work the add was not told to drop is kept in Versions first, as a move inside the window
+    /// keeps it. Where it cannot be, the canvas is left as it is and a banner says how to see the
+    /// sources. A window that has gone to another document since keeps that document.
     pub(super) fn land_added(&mut self, ctx: &egui::Context, read: AddedRead) {
         let AddedRead { asked, added } = read;
         let AddAsked {
@@ -754,9 +767,8 @@ impl MeridianApp {
             );
         }
         let canvas_free = held
-            && !self.close_after_runs
             && !matches!(self.overlay, Some(Overlay::CloseQuestion(_)))
-            && (drops_draft || !self.carries_unsaved_mark());
+            && (drops_draft || !self.carries_unsaved_mark() || self.kept_before_landing());
         if canvas_free {
             match canvas {
                 Ok(AddedCanvas::OneTable(read)) => {
@@ -794,6 +806,16 @@ impl MeridianApp {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Keep the window's unsaved work in Versions, so an add can land over it. Answers whether it
+    /// was kept.
+    fn kept_before_landing(&mut self) -> bool {
+        let kept = self.keep_unsaved().is_ok();
+        if kept {
+            self.unsaved_kept();
+        }
+        kept
     }
 
     /// **Select the source `table` on the spine**: the canvas shows that table's grid and

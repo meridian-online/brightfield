@@ -141,7 +141,13 @@ impl MeridianApp {
     /// writes beneath, so a Save, a run or a model edit landing on a missing folder would make an
     /// empty Protocol where the analyst removed one; [`Self::refuse_if_the_folder_is_gone`]
     /// refuses them first.
+    ///
+    /// It waits while sources are being added: the first sources rename the folder on the add's
+    /// worker, and the window follows it once the add lands.
     pub(super) fn say_if_the_folder_is_gone(&mut self, ctx: &egui::Context) {
+        if self.adding_sources() {
+            return;
+        }
         let banner = NotificationId::new(FOLDER_GONE_BANNER);
         match self.gone_protocol_dir() {
             Some(dir) => {
