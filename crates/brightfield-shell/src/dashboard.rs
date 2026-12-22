@@ -80,11 +80,13 @@
 //! A histogram cut into equal widths over a column with a long right tail puts
 //! nearly every row in its first bins and says little about them. So a
 //! histogram tile opens on `xScale: log`, which cuts its bins at equal ratios,
-//! when the column's skew is past 3 and its minimum is above zero:
+//! when the column's skew is past 3, its minimum is above zero and its maximum
+//! is at least ten times that. The first two are
 //! [`crate::grid_scale::resolve`]'s `auto` rule, the one a column card draws
-//! by, so the tile and the card agree on a column. A column reaching zero or
-//! below stays linear, since a log axis would leave those rows out. The tile's
-//! comment says when the rule chose the axis.
+//! by. A column reaching zero or below stays linear, since a log axis would
+//! leave those rows out, and so does one spanning less than a decade, over
+//! which a log axis can hold no tick. The tile's comment says when the rule
+//! chose the axis.
 //!
 //! # One selection, every tile
 //!
@@ -1195,10 +1197,15 @@ fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> 
 }
 
 /// Whether `column`'s histogram opens on a log x axis: the `auto` rule of
-/// [`grid_scale::resolve`], a skew past 3 over a minimum above zero. A column
+/// [`grid_scale::resolve`], a skew past 3 over a minimum above zero, and a
+/// maximum at least ten times that minimum. Over less than a decade a log axis
+/// can hold no tick, and a tile has only its axis to read values by. A column
 /// profiled with no moments stays linear.
 pub(crate) fn opens_on_log(column: &ColumnProfile) -> bool {
-    grid_scale::resolve(GridScale::Auto, column.moments.as_ref()).scale == ScaleType::Log
+    column.moments.as_ref().is_some_and(|m| {
+        grid_scale::resolve(GridScale::Auto, Some(m)).scale == ScaleType::Log
+            && m.max >= 10.0 * m.min
+    })
 }
 
 /// Whether `column` numbers the rows: an integer column whose values run from
@@ -3461,7 +3468,8 @@ mod tests {
 
     /// **A long right tail over positive values opens its histogram on a log
     /// axis, and the tile says so.** A column whose tail starts at zero, one
-    /// with no long tail and one profiled with no moments each stay linear.
+    /// with no long tail, one spanning less than a decade and one profiled
+    /// with no moments each stay linear.
     #[test]
     fn a_long_tailed_histogram_opens_on_a_log_axis_and_says_why() {
         let log = of(&[tailed("amount", 1.0, 5.2)]).to_spec();
@@ -3476,6 +3484,7 @@ mod tests {
         for linear in [
             tailed("amount", 0.0, 5.2),
             tailed("amount", 1.0, 3.0),
+            tailed("amount", 1_000.0, 5.2),
             column("amount", "DOUBLE", 900),
         ] {
             let spec = of(&[linear]).to_spec();
