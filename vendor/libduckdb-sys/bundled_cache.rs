@@ -8,7 +8,7 @@
 //! name.
 //!
 //! The store is a directory outside any checkout. An entry is named by the hash
-//! of a [`Recipe`], everything that decides the compiled output, and holds the
+//! of a [`Recipe`], the inputs that decide the compiled output, and holds the
 //! finished libraries. `build_bundled_cc.rs` works the recipe out, links the
 //! entry when there is one, and otherwise compiles as the published crate does
 //! and stores the result.
@@ -193,7 +193,7 @@ fn is_whole(entry: &Path, libraries: &[&str]) -> bool {
     entry.join(COMPLETE).is_file() && libraries.iter().all(|name| entry.join(name).is_file())
 }
 
-/// The entry for `key`, when it is complete and holds every file in
+/// The entry for `key`, when it is complete and holds each file named in
 /// `libraries`. A hit marks the entry as used now.
 pub fn lookup(root: &Path, key: &str, libraries: &[&str]) -> Option<PathBuf> {
     let entry = root.join(key);
@@ -263,8 +263,8 @@ pub fn store(root: &Path, key: &str, recipe: &str, libraries: &[&Path]) -> io::R
     )))
 }
 
-/// Remove every entry but `keep` that no build has linked for `max_age`, and
-/// every staging directory that old, which a build that died left behind.
+/// Remove the entries other than `keep` that no build has linked for `max_age`,
+/// and the staging directories that old, which a build that died left behind.
 ///
 /// An entry is removed under its own lock, taken without waiting, and its age
 /// read again once the lock is held, so an entry a build is looking up or has
