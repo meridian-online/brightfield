@@ -121,13 +121,15 @@ The right rail has two tabs, defaulting to 348 pt wide (minimum 220 pt). `Column
 
 The bottom rail, with four tabs: Run log, Problems, Versions and Editor. Collapsed, it is one line showing the latest entry. ⌘J opens and closes it. The README's "The console" has the detail.
 
+A chart spec opened on its own stays a chart with no Protocol behind it: it is no place, and Save writes the chart's own file. So the navigator, the Run log and Problems do not speak of a Protocol's missing tables or runs. They name the chart's file, the navigator lists the data sources it reads, and each says that opening a data file or a Protocol is what fills it (`crates/brightfield-shell/src/protocol/bare_chart.rs`).
+
 ### The status band
 
 A band that is always drawn over an open document.
 
 - **The left end** names the focused node, the activity and the selected column.
 - **The centre** teaches. After a command is chosen with the pointer, from the ribbon, a menu, the activity switcher, an open place or the inspector, it shows the command's name and "next time, press" with its key for four seconds, the length of the window's toasts. A command run from its key or from the palette teaches nothing, and neither does one that was refused. While the graph holds the canvas, the centre carries the graph's key grammar (including `s step` for `pick-step`), and a teaching message takes its place for its four seconds.
-- **The right end** carries the count for what the canvas holds (`19,028 rows`, or `12 of 19,028 rows` under a selection) and whether the engine is idle or working.
+- **The right end** carries the count for what the canvas holds (`19,028 rows`, or `12 of 19,028 rows` under a selection) and whether the engine is idle or working. A chart with no row count says, when it is sampled, how many rows it drew of those its query returns under the current filter and zoom (`500 of 19028 rows sampled`, the first sampled plot's on a dashboard), and otherwise its marks (`3 marks`), counting only the plots drawn: a dashboard tile the page skipped is left out.
 - **When the left end is wider than its room**, the right end keeps its whole width and the widest left-end line gives way first, cut short with an ellipsis (no shorter than a word), then the next widest. A brush's condition is the usual long line, so it is shortened before the selected count and `Keep as filter` after it are pushed out of the band, and no left-end line runs into the row count. The whole line is the cut line's hover text.
 
 ### The palette
