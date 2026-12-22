@@ -36,11 +36,13 @@ A SHA-256 over, in order:
 4. The sorted list of C++ files to compile, relative to the unpacked source. This is where the feature set enters: `parquet`, `json` and `bundled-icu` each add files.
 5. The compiler `cc` resolved for the DuckDB build and for the static-extension wrapper build: its path, its environment, and its full argument list (target, optimisation level, debug flags, `-std`, each `-D`, each `-I`, and anything `CXXFLAGS` adds), with the unpacked source's absolute path replaced by a fixed word so two checkouts agree.
 6. What the compiler prints for `--version`, so a compiler update under the same path changes the key.
-7. `TARGET`, `OPT_LEVEL` and `DEBUG` as cargo gives them to the build script.
+7. The directories the compiler searches for headers, from what it prints for `-E -v`, and on an Apple target the SDK's version from `xcrun --show-sdk-version`, since the SDK's path is often a link with no version in it.
+8. The variables a compiler reads for itself, which choose headers or change output without appearing among the arguments: `SDKROOT`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`, `OBJCPLUS_INCLUDE_PATH`, `CCC_OVERRIDE_OPTIONS` and `SOURCE_DATE_EPOCH`, unset told apart from empty. The build script runs again when one changes.
+9. `TARGET`, `OPT_LEVEL` and `DEBUG` as cargo gives them to the build script.
 
-If any of these cannot be read (the compiler will not report a version, say), the store is not used for that build.
+If any of these cannot be read (the compiler will not report a version or its search list, say), the store is not used for that build.
 
-Anything that reaches the compile through a route not listed makes the argument list differ, which is a miss and a normal compile. The failure direction is a wasted compile, not a stale link.
+What the key does not see is a header changed in place under an unchanged compiler, SDK version and search list, such as a system package updated on Linux. Removing the store's directory is always safe and costs one compile.
 
 ### The store
 
@@ -48,13 +50,14 @@ Anything that reaches the compile through a route not listed makes the argument 
 - **An entry** is `<store>/<key>/`, holding `libduckdb.a`, `libduckdb_static_extension_autoregister.a` when the build has one, `recipe.txt` (the text that was hashed, for a person reading a miss), `.used` (rewritten at each hit) and `.complete`.
 - **Writing.** After a compile, the libraries are copied into `<store>/.staging-<pid>-<n>/`, `.complete` is written last, and the directory is renamed to `<store>/<key>`. A reader sees a whole entry or none. If another build got there first, this copy is discarded.
 - **One compile at a time per key.** Before looking, the build script takes an exclusive lock on `<store>/<key>.lock` and holds it until it has linked or stored. A second checkout wanting the same library waits for the first and then links its result. The lock is the operating system's, so a build that dies releases it. If the lock cannot be taken the build goes on without it.
-- **Pruning.** After storing, entries whose `.used` is more than 30 days old are removed, never the one just written.
+- **Times.** Each stored library is given one fixed old modification time (2000-01-01). Cargo runs a build script again when a watched file is newer than the script's last start, and a build that waited on the lock started before the entry was written. An entry never changes, so only its absence has to be seen.
+- **Pruning.** After storing, entries whose `.used` is more than 30 days old are removed, never the one just written. Each is removed under its own lock, taken without waiting, with its age read again once held; lock files are left.
 
 ### A hit
 
 The build script still unpacks the source into the checkout's `target/duckdb-sources/` (the headers are what `DEP_DUCKDB_INCLUDE` points other build scripts at) and writes the bindings. It then prints the lines `cc` would have printed, pointing at the entry: the search path, the static-extension library with `+whole-archive`, `duckdb`, the C++ standard library, and `lib_dir`. It also prints `rerun-if-changed` for the entry's `libduckdb.a`, so a checkout whose entry was pruned compiles again by itself at its next build.
 
-The library is linked from the store, not copied into the checkout. A checkout's `target/` then holds no DuckDB objects at all for a hit, where each build folder holds 0.65 to 4 GB today.
+The library is linked from the store, not copied into the checkout's build folder, so for a hit that folder holds no DuckDB objects or archive, where each holds 0.65 to 4 GB today. Each `libduckdb-sys` rlib in `deps` still embeds the archive, as rustc bundles a static library into the crate that links it, so that copy stays.
 
 ### A miss
 
@@ -70,7 +73,7 @@ DuckDB's objects hold the absolute path of the source they were compiled from wh
 
 ## Checking it
 
-- `bundled_cache.rs` uses only `std` and `sha2`, so `xtask`'s tests include it by path and test it without compiling DuckDB: a key changes when any one ingredient changes and not when only the source's absolute path changes; an entry without `.complete` or with a library missing is not a hit; two concurrent stores leave one whole entry; the second locker waits for the first; pruning removes only old entries; each spelling of off is off.
+- `bundled_cache.rs` uses only `std` and `sha2`, so `xtask`'s tests include it by path and test it without compiling DuckDB: a key changes when any one ingredient changes and not when only the source's absolute path changes; a variable the compiler reads for itself changes the key; a stored library carries the fixed time; an entry without `.complete` or with a library missing is not a hit; two concurrent stores leave one whole entry; the second locker waits for the first; pruning removes only old entries and leaves one whose lock is held; each spelling of off is off.
 - `scripts/check-vendored-libduckdb-sys.sh` holds the vendored crate to the published one plus `BRIGHTFIELD.patch` and the listed added files, as now.
 - Measured by hand, on this tree, and recorded in the pull request: a cold build of the shell's tests with the store off, and the same build in a second empty target directory with the store filled.
 
