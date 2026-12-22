@@ -47,6 +47,8 @@ const INHERITED_CHANNELS: &[&str] = &["x", "y", "x1", "x2", "y1", "y2"];
 /// snapshot so undo is total and near-free. [`ChartEdit::ChangeMarkType`],
 /// [`ChartEdit::AddMark`], [`ChartEdit::SetChannel`] and
 /// [`ChartEdit::RemoveMark`] target the focused plot's primary mark;
+/// [`ChartEdit::SetMarkOption`] and [`ChartEdit::RemoveMarkOption`] target the
+/// options of the mark they name;
 /// [`ChartEdit::SetPlotAttribute`] and [`ChartEdit::RemovePlotAttribute`]
 /// target the plot's own attribute map instead, and
 /// [`ChartEdit::AddColourLegend`] and [`ChartEdit::RemoveColourLegend`] put a
@@ -55,7 +57,8 @@ const INHERITED_CHANNELS: &[&str] = &["x", "y", "x1", "x2", "y1", "y2"];
 /// `vconcat` under the plot, and out of the file. [`ChartEdit::AddMark`]
 /// and [`ChartEdit::RemoveMark`] are count-CHANGING; [`ChartEdit::ChangeMarkType`],
 /// [`ChartEdit::SetChannel`], [`ChartEdit::SetPlotAttribute`],
-/// [`ChartEdit::RemovePlotAttribute`], [`ChartEdit::AddColourLegend`],
+/// [`ChartEdit::RemovePlotAttribute`], [`ChartEdit::SetMarkOption`],
+/// [`ChartEdit::RemoveMarkOption`], [`ChartEdit::AddColourLegend`],
 /// [`ChartEdit::RemoveColourLegend`] and [`ChartEdit::PlaceColourLegend`] are
 /// count-STABLE. The transient apply
 /// treats the two groups differently (the coordinator flat-index rebuild). The
@@ -153,6 +156,32 @@ pub enum ChartEdit {
         /// Plot-node path of the focused plot.
         plot: ComponentPath,
         /// The attribute key to remove, as the spec spells it (`yScale`).
+        key: String,
+    },
+    /// Write `key: value` into the options of one of the plot's marks, as a
+    /// number or a word the mark reads for itself (`opacity: 0.5`). Count-stable.
+    ///
+    /// A column goes on a channel by [`ChartEdit::SetChannel`]; this edit binds
+    /// none.
+    SetMarkOption {
+        /// Plot-node path of the focused plot.
+        plot: ComponentPath,
+        /// Ordinal of the target mark among the plot's marks.
+        mark_ordinal: usize,
+        /// The option key, as the spec spells it (`opacity`).
+        key: String,
+        /// The value to write.
+        value: SpecValue,
+    },
+    /// Take `key` out of the options of one of the plot's marks, so the mark
+    /// draws that option's default. Count-stable. Every other option keeps its
+    /// position, and a key the mark does not carry leaves the spec equal.
+    RemoveMarkOption {
+        /// Plot-node path of the focused plot.
+        plot: ComponentPath,
+        /// Ordinal of the target mark among the plot's marks.
+        mark_ordinal: usize,
+        /// The option key to remove, as the spec spells it (`opacity`).
         key: String,
     },
     /// Append `legend: color` to the focused plot's items, after the last of
@@ -277,6 +306,8 @@ impl ChartEdit {
             | ChartEdit::InsertMark { plot, .. }
             | ChartEdit::SetPlotAttribute { plot, .. }
             | ChartEdit::RemovePlotAttribute { plot, .. }
+            | ChartEdit::SetMarkOption { plot, .. }
+            | ChartEdit::RemoveMarkOption { plot, .. }
             | ChartEdit::AddColourLegend { plot }
             | ChartEdit::RemoveColourLegend { plot }
             | ChartEdit::PlaceColourLegend { plot, .. } => plot.0.as_str(),
@@ -293,6 +324,8 @@ impl ChartEdit {
             | ChartEdit::InsertMark { plot, .. }
             | ChartEdit::SetPlotAttribute { plot, .. }
             | ChartEdit::RemovePlotAttribute { plot, .. }
+            | ChartEdit::SetMarkOption { plot, .. }
+            | ChartEdit::RemoveMarkOption { plot, .. }
             | ChartEdit::AddColourLegend { plot }
             | ChartEdit::RemoveColourLegend { plot }
             | ChartEdit::PlaceColourLegend { plot, .. } => plot,
@@ -312,6 +345,8 @@ impl ChartEdit {
             ChartEdit::InsertMark { .. } => "insert-mark",
             ChartEdit::SetPlotAttribute { .. } => "set-plot-attribute",
             ChartEdit::RemovePlotAttribute { .. } => "remove-plot-attribute",
+            ChartEdit::SetMarkOption { .. } => "set-mark-option",
+            ChartEdit::RemoveMarkOption { .. } => "remove-mark-option",
             ChartEdit::AddColourLegend { .. } => "add-colour-legend",
             ChartEdit::RemoveColourLegend { .. } => "remove-colour-legend",
             ChartEdit::PlaceColourLegend { .. } => "place-colour-legend",
@@ -339,6 +374,8 @@ impl ChartEdit {
             ChartEdit::ChangeMarkType { mark_ordinal, .. }
             | ChartEdit::SetChannel { mark_ordinal, .. }
             | ChartEdit::RemoveMark { mark_ordinal, .. }
+            | ChartEdit::SetMarkOption { mark_ordinal, .. }
+            | ChartEdit::RemoveMarkOption { mark_ordinal, .. }
             | ChartEdit::InsertMark { mark_ordinal, .. } => *mark_ordinal,
             ChartEdit::AddMark { .. }
             | ChartEdit::SetPlotAttribute { .. }
@@ -368,11 +405,13 @@ impl ChartEdit {
             ChartEdit::RemoveMark { .. }
             | ChartEdit::AddColourLegend { .. }
             | ChartEdit::RemoveColourLegend { .. } => kind.to_string(),
-            ChartEdit::SetPlotAttribute { key, value, .. } => match value {
+            ChartEdit::SetPlotAttribute { key, value, .. }
+            | ChartEdit::SetMarkOption { key, value, .. } => match value {
                 SpecValue::String(s) => format!("{kind}: {key} -> {s}"),
                 other => format!("{kind}: {key} -> {other:?}"),
             },
-            ChartEdit::RemovePlotAttribute { key, .. } => format!("{kind}: {key}"),
+            ChartEdit::RemovePlotAttribute { key, .. }
+            | ChartEdit::RemoveMarkOption { key, .. } => format!("{kind}: {key}"),
             ChartEdit::PlaceColourLegend { at, .. } => format!("{kind}: {}", at.wire_name()),
         }
     }
@@ -533,6 +572,28 @@ fn apply_unchecked(spec: &mut Spec, edit: &ChartEdit) {
             // take the removed one's place in the map's order.
             p.attributes.shift_remove(key);
         }
+        ChartEdit::SetMarkOption {
+            mark_ordinal,
+            key,
+            value,
+            ..
+        } => {
+            if let Some(item) = nth_mark_item_index(p, *mark_ordinal) {
+                if let Component::Mark(m) = &mut p.items[item] {
+                    m.options
+                        .insert(key.clone(), ValueOrParamRef::Value(value.clone()));
+                }
+            }
+        }
+        ChartEdit::RemoveMarkOption {
+            mark_ordinal, key, ..
+        } => {
+            if let Some(item) = nth_mark_item_index(p, *mark_ordinal) {
+                if let Component::Mark(m) = &mut p.items[item] {
+                    m.options.shift_remove(key);
+                }
+            }
+        }
         ChartEdit::AddColourLegend { .. } => {
             if !holds_colour_legend(p) {
                 p.items.push(Component::Legend(LegendNode {
@@ -684,6 +745,8 @@ fn check_target<'a>(spec: &'a Spec, edit: &ChartEdit) -> Result<&'a PlotNode, Re
     match edit {
         ChartEdit::ChangeMarkType { mark_ordinal, .. }
         | ChartEdit::SetChannel { mark_ordinal, .. }
+        | ChartEdit::SetMarkOption { mark_ordinal, .. }
+        | ChartEdit::RemoveMarkOption { mark_ordinal, .. }
         | ChartEdit::RemoveMark { mark_ordinal, .. }
             if *mark_ordinal >= mark_count =>
         {

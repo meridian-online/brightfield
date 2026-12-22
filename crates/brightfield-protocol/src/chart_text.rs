@@ -80,6 +80,12 @@
 //!   keeping its quotes and any comment beside it, with the whole-spec
 //!   serialiser's spelling as fallback.
 //!
+//! - A [`ChartEdit::SetMarkOption`] and a [`ChartEdit::RemoveMarkOption`], the
+//!   edits the mark's size and opacity rows make on each layer they set. They
+//!   are the plot attribute edits' splices, made in the mark's own mapping, so
+//!   a comment on or above the line stays
+//!   (`a_mark_option_is_set_replaced_and_taken_out_and_the_comments_stay`).
+//!
 //! Add mark is refused by kind until it has a writer of its own.
 //!
 //! The splices are arcform's, so a placement move nests and lifts lines rather
@@ -238,7 +244,9 @@ impl std::error::Error for ChartTextRefusal {}
 pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTextRefusal> {
     let (plot, key) = match edit {
         ChartEdit::SetPlotAttribute { plot, key, .. }
-        | ChartEdit::RemovePlotAttribute { plot, key } => (plot, key.as_str()),
+        | ChartEdit::RemovePlotAttribute { plot, key }
+        | ChartEdit::SetMarkOption { plot, key, .. }
+        | ChartEdit::RemoveMarkOption { plot, key, .. } => (plot, key.as_str()),
         ChartEdit::SetChannel { plot, channel, .. } => (plot, channel.as_str()),
         ChartEdit::ChangeMarkType { plot, .. } => (plot, "mark"),
         ChartEdit::AddColourLegend { plot }
@@ -300,6 +308,38 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
             }
             let mut path = route;
             path.push(PathPart::from(key.as_str()));
+            vec![vec![SpecEdit::Delete { path }]]
+        }
+        ChartEdit::SetMarkOption {
+            mark_ordinal,
+            key,
+            value,
+            ..
+        } => {
+            let index = plot_at_path(&parsed, &plot.0)
+                .and_then(|p| mark_item_index(p, *mark_ordinal))
+                .ok_or(ChartTextRefusal::Refused {
+                    reason: RefuseReason::NoSuchMark,
+                })?;
+            let mut mark = route;
+            mark.extend([PathPart::from(PLOT_LIST_KEY), PathPart::from(index)]);
+            let spelled = one_line(key, value)?;
+            vec![vec![set_key(text, mark, key, spelled)]]
+        }
+        ChartEdit::RemoveMarkOption {
+            mark_ordinal, key, ..
+        } => {
+            let index = plot_at_path(&parsed, &plot.0)
+                .and_then(|p| mark_item_index(p, *mark_ordinal))
+                .ok_or(ChartTextRefusal::Refused {
+                    reason: RefuseReason::NoSuchMark,
+                })?;
+            let mut path = route;
+            path.extend([
+                PathPart::from(PLOT_LIST_KEY),
+                PathPart::from(index),
+                PathPart::from(key.as_str()),
+            ]);
             vec![vec![SpecEdit::Delete { path }]]
         }
         ChartEdit::SetChannel {

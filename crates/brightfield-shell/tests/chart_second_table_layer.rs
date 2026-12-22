@@ -326,6 +326,49 @@ fn add_layer_from_second_table_edit_per_layer_save_and_gain_graph_edge() {
         "editing layer 1 must leave layer 0's bindings untouched"
     );
 
+    // An opacity kept on layer 1's mark cell is layer 1's alone, and `u` takes
+    // it back.
+    let opacities = |win: &Window| -> Vec<bool> {
+        let doc = win.app.chart_doc();
+        let spec = doc.live_spec().expect("live spec");
+        brightfield_spec::edit::plot_at_path(spec, &doc.composed.plots[0].path)
+            .expect("hero plot")
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                brightfield_spec::ast::Component::Mark(m) => {
+                    Some(m.options.contains_key("opacity"))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    win.app.select_shelf_layer(1);
+    win.settle();
+    let mark_cell = win.app.shelf_drawn().expect("band").cells[ShelfChannel::Mark.index()];
+    win.click(mark_cell.center());
+    win.press(egui::Key::Tab);
+    win.press(egui::Key::ArrowDown);
+    win.press(egui::Key::Enter);
+    win.run(vec![egui::Event::Text("0.5".to_string())]);
+    win.press(egui::Key::Enter);
+    let after = opacities(&win);
+    assert_eq!(after.last(), Some(&true), "layer 1's mark takes it");
+    assert_eq!(
+        after.iter().filter(|set| **set).count(),
+        1,
+        "layer 0's marks do not: {after:?}"
+    );
+    win.run(vec![
+        crate::support::harness::key_down(egui::Key::U),
+        egui::Event::Text("u".to_string()),
+    ]);
+    win.settle();
+    assert!(opacities(&win).iter().all(|set| !set), "u takes it back");
+    win.press(egui::Key::Escape);
+    win.app.select_shelf_layer(0);
+    win.settle();
+
     // Save the draft chart -> writes `charts/<name>.yaml` reading both tables by
     // name (no absolute data paths), and the chart node gains edges from BOTH
     // `stores` and `benchmarks` in the Protocol graph!
