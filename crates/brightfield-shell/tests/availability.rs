@@ -74,6 +74,7 @@ fn a_data_file_protocol_holds_a_chart_its_rows_and_its_source() {
             Condition::FileToReload,
             Condition::ShelfDrawn,
             Condition::NotRunning,
+            Condition::SecretsSupplied,
         ],
     );
     assert!(!situation.selected.contains(&Selected::Graph));
