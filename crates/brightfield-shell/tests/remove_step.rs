@@ -559,6 +559,43 @@ fn a_load_step_and_the_model_step_cannot_be_removed() {
     );
     assert_eq!(win.manifest(), before);
 
+    // Every fixed drawer step (`load_*` and any `failed_*` rows inside the open
+    // ingest drawer) must also be refused by both the palette and `d d`.
+    let drawer_fixed: Vec<String> = fixed
+        .iter()
+        .filter(|s| {
+            win.step_row(s)
+                .is_some_and(|r| r.role == SpineRole::DrawerStep)
+        })
+        .cloned()
+        .collect();
+    assert!(
+        drawer_fixed.contains(&load),
+        "load step must be checked as an open drawer step: {drawer_fixed:?}"
+    );
+    for other in &drawer_fixed {
+        win.graph_to_canvas();
+        let row = win
+            .step_row(other)
+            .unwrap_or_else(|| panic!("missing drawer step row for {other}"));
+        win.click(row.rect.center());
+        assert_eq!(
+            win.app.protocol_model().selected_step().map(String::as_str),
+            Some(other.as_str()),
+            "clicking drawer step row selected {other}"
+        );
+        assert!(
+            !win.palette_rows().iter().any(|r| r == "remove-step"),
+            "the palette offers no removal of fixed drawer step {other}"
+        );
+        win.d_d();
+        assert!(
+            win.step_row(other).is_some_and(|r| !r.struck) && !win.marked(),
+            "d d on fixed drawer step {other} removes nothing"
+        );
+        assert_eq!(win.manifest(), before);
+    }
+
     // The step kept from typed SQL is offered it.
     win.select_made_by(&step);
     assert!(

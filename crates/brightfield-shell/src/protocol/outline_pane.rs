@@ -1270,13 +1270,16 @@ fn stage_header_row(
     };
     let tint = |c: egui::Color32| c.gamma_multiply(alpha);
 
-    if interactive && response.hovered() {
-        painter.rect_filled(
-            rect,
-            radius::NONE,
-            chrome::colour(sem.rows.hover_background),
-        );
-    }
+    let _ = paint_row_marks(
+        &painter,
+        rect,
+        RowMarks {
+            picked: row.selected,
+            hovered: interactive && response.hovered(),
+            on_canvas: false,
+        },
+        mode,
+    );
 
     let mut x = rect.left() + spacing::SPACE_3;
     let cy = rect.center().y;
@@ -1461,13 +1464,16 @@ fn group_header_row(
     };
     let tint = |c: egui::Color32| c.gamma_multiply(alpha);
 
-    if interactive && response.hovered() {
-        painter.rect_filled(
-            rect,
-            radius::NONE,
-            chrome::colour(sem.rows.hover_background),
-        );
-    }
+    let _ = paint_row_marks(
+        &painter,
+        rect,
+        RowMarks {
+            picked: row.selected,
+            hovered: interactive && response.hovered(),
+            on_canvas: false,
+        },
+        mode,
+    );
 
     let mut x = rect.left() + spacing::SPACE_5;
     let cy = rect.center().y;

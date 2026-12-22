@@ -56,7 +56,7 @@ In `SpineWidth::List` (248 pt default width, 160 pt minimum width), the Spine re
 
 Colour in Brightfield means only what kind of column something is: stages are told apart by word and symbol rather than hue. The Vello Graph renderer (`brightfield_render::asset_scene`), the Spine's stage header pill, collapsed stage and group tiles, and the Stage filter chips all share one neutral contrast-gated warm grey (`meridian-design`'s `StagePalette::custom` in both Light and Dark modes), while `StepMark` glyphs and status/warning colours stay unchanged:
 
-- **Open cards.** Every open analytical card carries an explicit stage eyebrow in the shared neutral stage ink, a single `StepMark` beside the title, up to three automatic `KindBadge` pills (`Csv`, `Parquet`, `Json`, `Excel`, `Http`, `Dlt`, `Zip`, `Splink`, `Ml`, `FineType`, `Check`, `Python`, `Join`, `Sql`, `Shell`, `DuckDb`, `Chart`, `Dashboard`, `Report`) with a `+N` rollup badge when more than three apply, a trailing amber warning badge when warnings or quarantine rows exist, and a clickable plumbing-drawer footer strip on drawer anchors.
+- **Open cards.** Every open analytical card carries an explicit stage eyebrow in the shared neutral stage ink with a single `StepMark` beside the stage pill above the title, up to three automatic `KindBadge` pills (`Csv`, `Parquet`, `Json`, `Excel`, `Http`, `Dlt`, `Zip`, `Splink`, `Ml`, `FineType`, `Check`, `Python`, `Join`, `Sql`, `Shell`, `DuckDb`, `Chart`, `Dashboard`, `Report`) with a `+N` rollup badge when more than three apply, a trailing amber warning badge when warnings or quarantine rows exist, and a clickable plumbing-drawer footer strip on drawer anchors.
 - **Stacked tiles and pointer folding.** Collapsed `StageTile`, `GroupTile`, and `Family` tiles render with a stacked-card silhouette (`TILE_STACK_OFFSET`), summary counts, the shared neutral stage pill and kind pills (`Family` tiles use the same neutral stage border), and amber warning badges when issues exist. Clicking a tile's fold affordance or a card's drawer footer strip expands that fold in place (refolding is done with `za` on the drawer's anchor or member, or from the Spine's stage/group headers, drawer rows, or `Compact`); a double-click guard ensures double-clicking a table card to open its Grid never accidentally expands a neighbouring fold control.
 
 ## Quick-chip filtering, lineage focus and keyboard flow
@@ -73,7 +73,7 @@ Colour in Brightfield means only what kind of column something is: stages are to
 - **Keyboard shortcuts and strict three-step `Escape` unwind.**
   - **`/` (`focus-jump`)** focuses the Graph filter search input (and is unavailable when the Graph filter header is hidden, such as on the Steps sheet or an empty Protocol).
   - **`za` (`toggle-fold`)** toggles the focused `StageTile`, `GroupTile`, `Family` tile, plumbing drawer, or SQL CTE expansion (cycling drawer then CTEs then closing both on a drawer anchor whose SQL declares CTEs; no-op under `Pick::Step`).
-  - **`Enter`** expands a focused folded tile or opens the focused node.
+  - **`Enter`** expands a focused folded tile or opens the focused table or report.
   - **`Escape`** unwinds strictly in three steps inside Protocol view before yielding to outer window handlers (overlays, panel tiles):
     1. Blur and clear the filter search input if focused.
     2. Clear active lineage focus and filter chips if any filter is active.
