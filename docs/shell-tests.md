@@ -217,7 +217,7 @@ Things the audit saw and left alone:
 | `mark_options_dark` | `mark_options.rs::mark_options_dark_baseline` | keep | The same three plots in dark. |
 | `mark_options_light` | `mark_options.rs::mark_options_light_baseline` | keep | Whole window at 1392x560 over an inline spec: sqrt-sized translucent bubbles with offset labels, inset bars and inset cells with white value text. |
 | `spine_model_first_dark` | `navigator_spine.rs::spine_model_first_dark_surface` | keep | The same in dark. |
-| `spine_model_first_light` | `navigator_spine.rs::spine_model_first_light_surface` | keep | The star's rail: the join curves beside the spine, the model step and the NO JOIN group, whole and unclipped. |
+| `spine_model_first_light` | `navigator_spine.rs::spine_model_first_light_surface` | keep | The star's rail in List width: uniform left stage headers, merged outcome rows, and collapsible plumbing drawers with no join curves or unjoined heading, whole and unclipped. |
 | `outline_list_inc_dark` | `outline_list.rs::the_list_with_inc_typed_dark_matches_its_baseline` | keep | The whole column list with `inc` typed: caret and focus underline in the query line, the match above a divider, rugs, the query-mode foot chips. |
 | `outline_list_inc_light` | `outline_list.rs::the_list_with_inc_typed_light_matches_its_baseline` | keep | The whole column list with `inc` typed: caret and focus underline in the query line, the match above a divider, rugs, the query-mode foot chips. |
 | `outline_list_mixed_dark` | `outline_list.rs::the_list_with_one_numeric_row_among_others_dark_matches_its_baseline` | keep | The list over a table of mixed types: one row with a rug beside three with type words, right-aligned in the same column. |

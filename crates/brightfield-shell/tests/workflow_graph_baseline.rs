@@ -254,8 +254,7 @@ fn assert_workflow_graph_structure(app: &MeridianApp) {
         "the spine's head row does not carry the on-canvas bar"
     );
     assert!(
-        rows.iter()
-            .all(|r| r.role != brightfield_shell::protocol::SpineRole::View),
+        rows.iter().all(|r| r.label != "grid"),
         "the List spine carries no redundant grid sub-row beneath a table"
     );
     for row in rows.iter().skip(1) {

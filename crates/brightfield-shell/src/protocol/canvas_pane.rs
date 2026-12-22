@@ -2,7 +2,7 @@
 //! testing, and the graph status-band key grammar line.
 
 use brightfield_keys::BindingContext;
-use brightfield_protocol::graph::AssetId;
+use brightfield_protocol::graph::{AssetId, AssetKind};
 use brightfield_protocol::layout::{Flow, Layout, Rect};
 use brightfield_workbench::{Affordance, EmptyState, Item, ItemCtx, ItemId, Subject};
 use meridian_design::spacing;
@@ -10,7 +10,7 @@ use meridian_design::spacing;
 use crate::starts;
 
 use super::spine::NodeView;
-use super::{CanvasChipDrawn, ProtocolDoc, ProtocolModel, CANVAS, ICON_CANVAS};
+use super::{CanvasChipDrawn, CanvasDrawerDrawn, ProtocolDoc, ProtocolModel, CANVAS, ICON_CANVAS};
 
 /// The DAG canvas: the presented Vello raster in a scroll area, with the
 /// keyboard cursor ringed and click → select hit-testing.
@@ -47,7 +47,7 @@ impl Item<ProtocolDoc> for CanvasPane {
             ICON_CANVAS,
             "Nothing to draw",
             "No protocol is open, or the graph in view holds no assets. \
-             Start from the example below, or widen the drill scope.",
+             Start from the example below.",
         );
         if let Some(start) = starts::for_pane(CANVAS) {
             empty = empty.with_next(Affordance::open(start.label, start.id));
@@ -77,6 +77,7 @@ impl Item<ProtocolDoc> for CanvasPane {
             (l.width as f32, l.height as f32)
         };
         let mut chips: Vec<CanvasChipDrawn> = Vec::new();
+        let mut drawers: Vec<CanvasDrawerDrawn> = Vec::new();
         let mut hit: Option<CanvasHit> = None;
         let mut double_clicked = false;
         egui::ScrollArea::both()
@@ -103,6 +104,12 @@ impl Item<ProtocolDoc> for CanvasPane {
                         }
                     }
                 }
+                for (anchor, drawer_rect) in &doc.model.layout().drawer_rects {
+                    drawers.push(CanvasDrawerDrawn {
+                        anchor: anchor.clone(),
+                        rect: node_rect(rect.min, drawer_rect),
+                    });
+                }
 
                 // The keyboard cursor, ringed with the design system's ONE
                 // focus ring — `meridian-egui`'s, the same primitive every
@@ -111,10 +118,11 @@ impl Item<ProtocolDoc> for CanvasPane {
                 // chrome's second ring implementation; the hand-rolled 2px
                 // stroke at a 4px radius both replaced matched nothing else
                 // in the product.
-                // `selection_site`, not `selected`: while the chain fold is open
-                // the selection can name a node the fold absorbed, which the
-                // rail and the Operator still answer for and the canvas has
-                // no rectangle for. The ring goes on the node it folded into.
+                // `selection_site`, not `selected`: when a stage, group,
+                // family, or plumbing-drawer fold is collapsed, the selection
+                // can name a node the fold absorbed, which the rail and the
+                // Inspector still answer for while the canvas has no rectangle
+                // for it. The ring goes on the node or tile it folded into.
                 if let Some(sel) = doc.model.selection_site() {
                     if let Some(node) = doc.model.layout().positions.get(&sel).cloned() {
                         let r = node_rect(rect.min, &node);
@@ -138,36 +146,82 @@ impl Item<ProtocolDoc> for CanvasPane {
                 // chip moves the canvas, a single click on a card moves the
                 // selection, and a double-click on a tabular card opens its
                 // Grid view directly.
+                let mut clicked_canvas = false;
                 if resp.double_clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let lx = f64::from(p.x - rect.min.x);
                         let ly = f64::from(p.y - rect.min.y);
                         hit = hit_test(doc.model.layout(), lx, ly);
                         double_clicked = true;
+                        clicked_canvas = true;
                     }
                 } else if resp.clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
                         let lx = f64::from(p.x - rect.min.x);
                         let ly = f64::from(p.y - rect.min.y);
                         hit = hit_test(doc.model.layout(), lx, ly);
+                        clicked_canvas = true;
                     }
+                }
+                if clicked_canvas && double_clicked && doc.fold_toggle_consumed_click {
+                    // Click 1 already toggled a folded tile or drawer footer and
+                    // rebuilt the layout; ignore click 2 so it cannot toggle an
+                    // unrelated tile or open a tabular node's Grid.
+                    doc.fold_toggle_consumed_click = false;
+                    hit = None;
+                } else if clicked_canvas && !double_clicked {
+                    doc.fold_toggle_consumed_click = false;
                 }
             });
         doc.canvas_chips = chips;
+        doc.canvas_drawers = drawers;
         match hit {
+            Some(CanvasHit::Drawer(anchor)) => {
+                doc.fold_toggle_consumed_click = !double_clicked;
+                doc.model.toggle_drawer_fold(&anchor);
+                cx.request_repaint();
+            }
             Some(CanvasHit::Node(id)) => {
-                if doc.model.is_report_node(&id) {
-                    doc.canvas_pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
-                    cx.request_repaint();
-                } else if double_clicked && doc.model.has_views() && doc.model.is_tabular_node(&id)
-                {
-                    doc.canvas_pick = Some(crate::window::CanvasHolds::View {
-                        node: id.clone(),
-                        view: NodeView::Grid,
-                    });
-                    cx.request_repaint();
+                let kind = doc.model.displayed_graph().nodes.get(&id).map(|n| n.kind);
+                match kind {
+                    Some(AssetKind::StageTile) => {
+                        doc.fold_toggle_consumed_click = !double_clicked;
+                        doc.model.select_id(id.clone());
+                        doc.model.toggle_stage_fold(&id);
+                        cx.request_repaint();
+                    }
+                    Some(AssetKind::GroupTile) => {
+                        doc.fold_toggle_consumed_click = !double_clicked;
+                        doc.model.select_id(id.clone());
+                        doc.model.toggle_group_fold(&id);
+                        cx.request_repaint();
+                    }
+                    Some(AssetKind::Family) => {
+                        doc.fold_toggle_consumed_click = !double_clicked;
+                        doc.model.select_id(id.clone());
+                        doc.model.toggle_family_fold(&id);
+                        cx.request_repaint();
+                    }
+                    _ => {
+                        if doc.model.is_report_node(&id) {
+                            doc.canvas_pick =
+                                Some(crate::window::CanvasHolds::Report { node: id.clone() });
+                            cx.request_repaint();
+                        } else if double_clicked
+                            && doc.model.has_views()
+                            && doc.model.is_tabular_node(&id)
+                        {
+                            doc.canvas_pick = Some(crate::window::CanvasHolds::View {
+                                node: id.clone(),
+                                view: NodeView::Grid,
+                            });
+                            cx.request_repaint();
+                        } else {
+                            cx.request_repaint();
+                        }
+                        doc.model.select_id(id);
+                    }
                 }
-                doc.model.select_id(id);
             }
             // The same channel a view row in the rail reports through, so the
             // window has one writer of what the canvas holds however the
@@ -219,13 +273,18 @@ fn node_rect(origin: egui::Pos2, r: &Rect) -> egui::Rect {
 
 /// What a click on the DAG canvas landed on.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum CanvasHit {
-    /// A node's card — the click selects it.
+pub(crate) enum CanvasHit {
+    /// A node's card — clicking a collapsed tile/family expands its fold;
+    /// clicking a regular node selects it (clicking a Report node also opens
+    /// the Report, and double-clicking a tabular node opens its Grid).
     Node(AssetId),
     /// One of a node's **view chips**, which sits inside that node's card and
     /// is resolved before it. The click moves the canvas rather than the
     /// selection.
     Chip(AssetId, NodeView),
+    /// An anchor node's collapsed plumbing drawer footer strip, checked before
+    /// node cards so clicking the footer expands the drawer cleanly.
+    Drawer(AssetId),
 }
 
 /// Whether `(lx, ly)` is inside `r`.
@@ -235,13 +294,13 @@ fn inside(r: &Rect, lx: f64, ly: f64) -> bool {
 
 /// What the canvas has at `(lx, ly)`, in canvas-local coordinates.
 ///
-/// **Chips before cards, and the order is the whole of it.** A chip is drawn
-/// inside the foot of the node it belongs to, so a point on a chip is a point
-/// on that node too, and a walk that asked the cards first would resolve to
-/// `Node` for a click anywhere on a chip — the chips would draw perfectly and
-/// go dead. `clicking_a_view_chip_on_the_graph_puts_that_view_on_the_canvas`
-/// is what holds the order: it clicks the middle of the `grid` chip and reads
-/// the canvas back.
+/// **Chips and drawer footers before cards, and the order is the whole of it.**
+/// View chips sit strictly above an anchor's drawer footer strip, and both sit
+/// inside the anchor's card rectangle; checking both before `positions` ensures
+/// clicks on either control resolve to `CanvasHit::Chip` or `CanvasHit::Drawer`
+/// rather than `CanvasHit::Node`
+/// (`clicking_a_view_chip_on_the_graph_puts_that_view_on_the_canvas` and
+/// `graph_canvas_click_toggles_stage_group_tile_and_drawer_footer`).
 ///
 /// Cards are id-descending, as they were, so the topmost of two overlapping
 /// cards wins.
@@ -253,6 +312,11 @@ pub(super) fn hit_test(layout: &Layout, lx: f64, ly: f64) -> Option<CanvasHit> {
                     return Some(CanvasHit::Chip(id.clone(), view));
                 }
             }
+        }
+    }
+    for (anchor, drawer_rect) in &layout.drawer_rects {
+        if inside(drawer_rect, lx, ly) {
+            return Some(CanvasHit::Drawer(anchor.clone()));
         }
     }
     layout
@@ -275,10 +339,10 @@ pub(crate) fn graph_grammar_line(model: &ProtocolModel) -> &'static str {
     } else {
         match model.flow() {
             Flow::Vertical => {
-                "k/j producer·consumer   h/l siblings   s step   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
+                "k/j producer·consumer   h/l siblings   s step   za fold   t flip   Enter expand/open   / filter   Esc unwind   S steps   y yank"
             }
             Flow::Horizontal => {
-                "h/l producer·consumer   j/k siblings   s step   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
+                "h/l producer·consumer   j/k siblings   s step   za fold   t flip   Enter expand/open   / filter   Esc unwind   S steps   y yank"
             }
         }
     }

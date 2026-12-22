@@ -174,6 +174,9 @@ pub enum Condition {
     /// The open model holds at least two materialised datasets that can be
     /// joined.
     TwoModelTables,
+    /// The Graph canvas filter header is drawn (Protocol graph visible on the
+    /// canvas, not the Steps sheet).
+    GraphFilterDrawn,
 }
 
 impl Need {
@@ -340,6 +343,9 @@ impl Need {
             }
             Need::Condition(Condition::TwoModelTables) => {
                 "{command} needs at least two loaded tables in the model."
+            }
+            Need::Condition(Condition::GraphFilterDrawn) => {
+                "{command} needs the Protocol graph on the canvas. Close the Steps sheet or open the graph first."
             }
         }
     }
@@ -632,7 +638,8 @@ mod tests {
             Condition::WhereEditable => Some(Condition::EditableProtocol),
             Condition::EditableProtocol => Some(Condition::ExploratoryMove),
             Condition::ExploratoryMove => Some(Condition::TwoModelTables),
-            Condition::TwoModelTables => None,
+            Condition::TwoModelTables => Some(Condition::GraphFilterDrawn),
+            Condition::GraphFilterDrawn => None,
         }
     }
 
@@ -680,7 +687,7 @@ mod tests {
             "\u{2013}",
         ];
         let needs = every_need();
-        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 32, "a need is walked once");
+        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 33, "a need is walked once");
         for need in needs {
             let sentence = need.default_sentence();
             for banned in BANNED {

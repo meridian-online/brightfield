@@ -74,7 +74,7 @@ fn a_click_on_a_sql_steps_row_in_the_spine_opens_its_grid_and_its_sql() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Step && r.label == "bands")
+        .find(|r| r.matches_step("bands"))
         .cloned()
         .unwrap_or_else(|| {
             panic!(
@@ -82,12 +82,15 @@ fn a_click_on_a_sql_steps_row_in_the_spine_opens_its_grid_and_its_sql() {
                 win.app
                     .spine_rows()
                     .iter()
-                    .map(|r| (r.role, r.label.clone()))
+                    .map(|r| (r.role, r.label.clone(), r.step.clone()))
                     .collect::<Vec<_>>()
             )
         });
     assert!(row.control, "the step row does not answer a click");
-    win.click(row.rect.center());
+    let step_target = row
+        .step_rect
+        .expect("merged 1:1 row must expose a clickable step open target");
+    win.click(step_target.center());
     win.settle();
     assert_eq!(
         win.app.canvas_holds(),

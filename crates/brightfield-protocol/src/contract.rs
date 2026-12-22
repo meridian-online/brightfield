@@ -575,6 +575,15 @@ pub struct Narrative {
     /// Pipeline stage grouping.
     #[serde(default)]
     pub stage: Option<String>,
+    /// Whether `stage` was explicitly authored rather than defaulted from the operator.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stage_authored: bool,
+    /// Optional group bundling related steps inside a stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Short labels attached to the step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// Longer prose / documentation string.
     #[serde(default)]
     pub doc: Option<String>,
