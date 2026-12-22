@@ -943,8 +943,9 @@ fn read_chart_source(
 ///
 /// # Errors
 ///
-/// One line per problem: the file could not be read, or it reads a table or column the database
-/// lacks or names a chart with no file.
+/// One line per problem: the file could not be read, a mark reads a table or column the database
+/// lacks, or the dashboard names a chart with no file. A table only a `data:` query names is
+/// answered whether or not the database holds it.
 pub(crate) fn chart_tables(
     dir: &Path,
     db: &Path,

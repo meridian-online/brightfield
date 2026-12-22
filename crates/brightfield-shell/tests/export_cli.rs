@@ -588,6 +588,37 @@ fn data_of_a_chart_or_its_dashboard_refuses_a_missing_table_or_column() {
 }
 
 #[test]
+fn data_of_a_query_over_a_missing_table_writes_nothing() {
+    let ran = ran_fixture("co2-per-capita");
+    let queried = "data:\n  q: SELECT * FROM no_such_table\nplot:\n  - mark: barX\n    \
+                   data: { from: q }\n    x: change_pct\n    y: country\n";
+    panel_as_chart(&ran.dir, CHANGE, "change");
+    write_yaml(&ran.dir, "charts", "queried", queried);
+    let both = "vconcat:\n  - chart: change\n  - chart: queried\n";
+    write_yaml(&ran.dir, "dashboards", "overview", both);
+    // A panel that reads a table that is there and queries one that is not.
+    let panel = "data:\n  q: SELECT * FROM no_such_table\nplot:\n  - mark: barX\n    \
+                 data: { from: co2_per_capita_change }\n    x: change_pct\n    y: country\n  \
+                 - mark: barX\n    data: { from: q }\n    x: change_pct\n    y: country\n";
+    write_yaml(&ran.dir, "panels", "mixed", panel);
+
+    for name in ["dashboards/overview", "panels/mixed"] {
+        let out = export(&["export-data", path_arg(&ran.dir), name]);
+        assert_eq!(code(&out), 1, "{name}");
+        let err = stderr(&out);
+        assert!(
+            err.contains(&format!("{name}.yaml: ")) && err.contains("no_such_table"),
+            "{name}: {err}"
+        );
+        assert!(stdout(&out).is_empty(), "{name}");
+        assert!(
+            !ran.dir.join("exports").exists(),
+            "{name}: nothing was written"
+        );
+    }
+}
+
+#[test]
 fn data_of_a_dashboard_naming_a_chart_with_no_file_fails() {
     let ran = ran_fixture("co2-per-capita");
     panel_as_chart(&ran.dir, CHANGE, "change");

@@ -590,13 +590,9 @@ pub fn export_table_in(
     export_table_with_raw_tables(db, table, format, out, &raw_tables)
 }
 
-fn export_table_with_raw_tables(
-    db: &Path,
-    table: &str,
-    format: DataFormat,
-    out: &Path,
-    raw_tables: &BTreeSet<String>,
-) -> Result<PathBuf, String> {
+/// An in-memory DuckDB with the database at `db` attached read-only as
+/// [`EXPORT_ATTACHED`].
+fn attach_for_export(db: &Path) -> Result<duckdb::Connection, String> {
     let conn =
         duckdb::Connection::open_in_memory().map_err(|e| format!("could not start DuckDB: {e}"))?;
     conn.execute_batch(&format!(
@@ -605,7 +601,39 @@ fn export_table_with_raw_tables(
         quote(EXPORT_ATTACHED),
     ))
     .map_err(|e| format!("could not open {}: {e}", db.display()))?;
+    Ok(conn)
+}
 
+/// Check that the database at `db` holds each of `tables`, so an export of
+/// several writes none when one is missing. arc's check looks at the tables
+/// marks read and not at those a `data:` query names
+/// (`data_of_a_query_over_a_missing_table_writes_nothing`).
+///
+/// # Errors
+///
+/// One line for each table that is missing, or the one line saying why the
+/// database could not be read.
+fn all_tables_present(db: &Path, tables: &[String]) -> Result<(), Vec<String>> {
+    let conn = attach_for_export(db).map_err(|e| vec![e])?;
+    let missing: Vec<String> = tables
+        .iter()
+        .filter_map(|table| resolve_attached_table(&conn, db, table).err())
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing)
+    }
+}
+
+fn export_table_with_raw_tables(
+    db: &Path,
+    table: &str,
+    format: DataFormat,
+    out: &Path,
+    raw_tables: &BTreeSet<String>,
+) -> Result<PathBuf, String> {
+    let conn = attach_for_export(db)?;
     let result = copy_attached_table(&conn, db, table, format, out, raw_tables);
     let detach = conn.execute_batch(&format!("DETACH {}", quote(EXPORT_ATTACHED)));
     let path = result?;
@@ -762,6 +790,12 @@ fn export_data(
             tables.join(", ")
         )]);
     }
+    all_tables_present(&db, &tables).map_err(|missing| {
+        missing
+            .iter()
+            .map(|m| format!("{}: {m}", file.display()))
+            .collect::<Vec<_>>()
+    })?;
     let folder = out.map_or_else(|| dir.join("exports"), Path::to_path_buf);
     let mut written = Vec::new();
     for table in &tables {
