@@ -1649,6 +1649,61 @@ fn restricted_drawing_reads_only_shipped_results() {
     assert!(confined.is_err(), "a remote read is refused too");
 }
 
+/// A Protocol whose charts are in `charts/` opens restricted with them drawn on the canvas, and a
+/// chart added to the folder while it is open is drawn too. One that carries no results opens on
+/// its spine, as it has no picture to show.
+#[test]
+fn a_restricted_protocol_draws_its_charts_folder_and_follows_it() {
+    let dir = input("charts-folder");
+    let shipped = dir.join("shipped");
+    shipped_protocol(&shipped, "charts_shipped");
+    std::fs::rename(shipped.join("panels"), shipped.join("charts")).unwrap();
+    let unrun = dir.join("unrun");
+    shipped_protocol(&unrun, "charts_unrun");
+    std::fs::rename(unrun.join("panels"), unrun.join("charts")).unwrap();
+    std::fs::remove_dir_all(unrun.join("build")).unwrap();
+
+    let mut app = app();
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx);
+    app.open_queue().push(OpenRequest::Path(unrun));
+    until(&mut app, &ctx, "the Protocol with no results opens", |a| {
+        a.restricted().is_some()
+    });
+    assert!(app.panel_tiles().is_none(), "no tiles without results");
+
+    let drawn = |a: &MeridianApp| -> Vec<(String, bool)> {
+        a.panel_tiles()
+            .map(|tiles| {
+                tiles
+                    .drawn()
+                    .iter()
+                    .map(|t| (t.file.to_string_lossy().into_owned(), t.drew))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    app.open_queue().push(OpenRequest::Path(shipped.clone()));
+    until(&mut app, &ctx, "the chart is drawn", |a| {
+        drawn(a) == [("charts/overview.yaml".to_string(), true)]
+    });
+    assert!(app.restricted().is_some_and(|r| r.dir == shipped));
+
+    std::fs::copy(
+        shipped.join("charts/overview.yaml"),
+        shipped.join("charts/second.yaml"),
+    )
+    .unwrap();
+    until(&mut app, &ctx, "the added chart is drawn", |a| {
+        drawn(a)
+            == [
+                ("charts/overview.yaml".to_string(), true),
+                ("charts/second.yaml".to_string(), true),
+            ]
+    });
+    assert!(app.panel_tiles().is_some_and(|t| t.is_confined()));
+}
+
 /// One table the snapshot cannot write to Parquet stops only the panels that read it, whether
 /// the Protocol is drawn trusted or restricted. The table here has a name whose Parquet file name
 /// is longer than a file system allows, so its write fails at the step a type Parquet cannot

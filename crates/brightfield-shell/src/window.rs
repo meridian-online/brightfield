@@ -1083,6 +1083,9 @@ pub struct MeridianApp {
     /// The counts of kept statements' rows under way, each landed on the chart
     /// document and the Protocol once it arrives.
     typed_counts: Vec<TypedCount>,
+    /// The kept step whose grid was in front on the last frame, so a step
+    /// whose count was refused is counted again when it comes back.
+    typed_front: Option<String>,
     /// The keystrokes that open overlays, read off the registry at boot.
     overlay_keys: OverlayKeys,
     /// The `open-home` keystroke token, read off the registry at boot — the
@@ -1893,6 +1896,7 @@ impl MeridianApp {
             typed_where_in_grid: None,
             typed_profile_in_grid: None,
             typed_counts: Vec::new(),
+            typed_front: None,
             overlay_keys: OverlayKeys::from_registry(),
             home_binding: brightfield_keys::registry()
                 .iter()
@@ -2440,6 +2444,7 @@ impl MeridianApp {
         self.typed_in_grid = None;
         self.typed_where_in_grid = None;
         self.typed_counts.clear();
+        self.typed_front = None;
         self.charts.doc.take_making_check();
         self.operation.clear_check_state();
         self.charts.doc.take_making_by_example();

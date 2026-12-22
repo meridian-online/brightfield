@@ -2,7 +2,9 @@
 //! references joined in, and the values that did not cast kept in a companion table.
 
 use brightfield_ossie::{read, Model};
-use brightfield_protocol::silver::{cast_projection, failed_sql, silver_sql, FinetypeTransforms};
+use brightfield_protocol::silver::{
+    cast_projection, cast_rows_sql, failed_sql, silver_sql, FinetypeTransforms,
+};
 use duckdb::Connection;
 
 const RETAIL: &str =
@@ -23,6 +25,55 @@ fn varchar_passes_through() {
     let label = "representation.text.word";
     assert_eq!(t.duckdb_type(label), Some("VARCHAR"));
     assert_eq!(cast_projection("w", Some(label), &t), "\"w\"");
+}
+
+#[test]
+fn a_native_column_keeps_its_type() {
+    // FineType's labels for columns DuckDB already holds as a list, a struct and the like carry
+    // the column itself as their transform.
+    let t = transforms();
+    for label in [
+        "container.array.list",
+        "container.key_value.map",
+        "container.object.struct",
+        "container.object.union",
+        "container.object.variant",
+        "geography.format.geometry",
+    ] {
+        assert_eq!(cast_projection("c", Some(label), &t), "\"c\"", "{label}");
+    }
+
+    let mut model = retail();
+    let products = model
+        .datasets
+        .iter_mut()
+        .find(|d| d.name == "products")
+        .unwrap();
+    products.fields[3].meta.finetype = Some("container.array.list".into());
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE raw_products AS SELECT 'f' AS __source_file, NULL::VARCHAR AS __source_part, \
+         1::BIGINT AS __source_row, 'A' AS sku, 'a' AS name, 10 AS category_id, [1, 2] AS unit_price;",
+    )
+    .unwrap();
+    let ty: String = conn
+        .query_row(
+            &format!(
+                "SELECT typeof(unit_price) FROM ({})",
+                cast_rows_sql(
+                    model
+                        .datasets
+                        .iter()
+                        .find(|d| d.name == "products")
+                        .unwrap(),
+                    &t
+                )
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ty, "INTEGER[]");
 }
 
 #[test]
