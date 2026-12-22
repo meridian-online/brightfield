@@ -74,6 +74,7 @@ use brightfield_spec::vocab::{ImplStatus, MarkKind};
 use crate::chart_kinds::{is_binnable_type, type_base, POINT_MAP_PROJECTION};
 use crate::dashboard::coordinate_pair;
 use crate::shelf::{auto_pivot, own_colour_range, ColourScaleWrite};
+pub(crate) use summary::holds_no_numbers;
 pub use summary::{
     axis_summary, put_summary, summary_word, AxisSummary, NO_SUMMARY, SUMMARY_STEPS,
 };
@@ -339,7 +340,21 @@ pub fn put_column_over(
     summary::apply_all(&mut edited, &edits)?;
     if !edits.is_empty() {
         let all: Vec<usize> = (0..before.len()).collect();
-        edits.extend(summary::settle(&mut edited, plot, &all, &before, table)?);
+        let changed = summary::Changed {
+            plot,
+            layer_index: 0,
+            ordinals: &all,
+            before: &before,
+            table,
+        };
+        edits.extend(summary::colour_follows(
+            &mut edited,
+            &changed,
+            channel,
+            column,
+        )?);
+        edits.extend(summary::settle(&mut edited, &changed)?);
+        edits.extend(summary::ranges_to_auto(&mut edited, &changed)?);
     }
     // A new column on the axis puts a range the file set for the old one back to
     // auto, which the same edit list carries so one `u` takes both back.
@@ -447,14 +462,21 @@ pub fn put_column_layer(
     let mut edited = spec.clone();
     summary::apply_all(&mut edited, &edits)?;
     if !edits.is_empty() {
-        let layer_marks = &layer.mark_ordinals;
-        edits.extend(summary::settle(
-            &mut edited,
+        let changed = summary::Changed {
             plot,
-            layer_marks,
-            &before,
+            layer_index,
+            ordinals: &layer.mark_ordinals,
+            before: &before,
             table,
+        };
+        edits.extend(summary::colour_follows(
+            &mut edited,
+            &changed,
+            channel,
+            column,
         )?);
+        edits.extend(summary::settle(&mut edited, &changed)?);
+        edits.extend(summary::ranges_to_auto(&mut edited, &changed)?);
     }
     let changed = !edits.is_empty();
     if let Some((lon, lat)) = pair {
@@ -1489,13 +1511,15 @@ pub fn put_mark_layer(
     }
     let mut edited = spec.clone();
     summary::apply_all(&mut edited, &edits)?;
-    edits.extend(summary::settle(
-        &mut edited,
+    let changed = summary::Changed {
         plot,
-        &ordinals,
-        &before,
+        layer_index,
+        ordinals: &ordinals,
+        before: &before,
         table,
-    )?);
+    };
+    edits.extend(summary::settle(&mut edited, &changed)?);
+    edits.extend(summary::ranges_to_auto(&mut edited, &changed)?);
     *spec = edited;
     Ok(edits)
 }

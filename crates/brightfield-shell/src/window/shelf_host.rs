@@ -340,6 +340,7 @@ fn page_axis_settings(
             moments,
         )
         .with_mark_layer(plot, layer, &hero.scales)
+        .with_columns_counted(plot, layer, table)
         .with_rule_formats(x.as_deref(), y.as_deref())
         .with_rows_past(hero.rows_past),
     )

@@ -1,6 +1,6 @@
 //! Mark, axis and colour settings rows, parsers, format presets, and row-stepping rules.
 
-use brightfield_engine::ColumnMoments;
+use brightfield_engine::{ColumnMoments, ColumnProfile};
 use brightfield_render::axis::{axis_kind, tick_count_applies, top_tick_text, AxisKind};
 use brightfield_render::channel::Channel;
 use brightfield_render::mark::{zero_baseline_channel_for, DOT_RADIUS};
@@ -30,8 +30,8 @@ use brightfield_workbench::channel::ShelfChannel;
 
 use super::{binding, Binding, ShelfChannels, AN_EXPRESSION};
 use crate::shelf_edit::{
-    axis_summary, mark_cell_marks, marks_of, number_value, reads_selection, summary_word,
-    NO_SUMMARY, SUMMARY_STEPS,
+    axis_summary, holds_no_numbers, mark_cell_marks, marks_of, number_value, reads_selection,
+    summary_word, NO_SUMMARY, SUMMARY_STEPS,
 };
 
 // ---------------------------------------------------------------------------
@@ -51,11 +51,15 @@ pub const SUMMARY_ROW: &str = "summary";
 
 /// The foot's sentence for the summary row.
 const SUMMARY_SAYS: &str =
-    "The figure drawn for each group: its average, total, count, smallest or largest. None draws the column's own values.";
+    "The figure drawn for each group: its average, total, smallest, largest or count. None draws the column's own values.";
 
 /// Why the summary row does not step on a count of rows (`{ count: }`).
 const SUMMARY_COUNTS_ROWS: &str =
     "This counts rows, so there is no column to summarise. Choose one from the columns first";
+
+/// Why the summary row does not step over a count of a column of names or dates.
+const SUMMARY_NO_NUMBERS: &str =
+    "This column holds no numbers, so it can only be counted. Choose a column of numbers first";
 
 /// The name of the title row.
 pub const TITLE_ROW: &str = "title";
@@ -573,8 +577,9 @@ const DOMAIN_THE_FILES: &str =
 /// muted, and warns where the chart cannot draw the file's word
 /// ([`SettingRow::warns`]), as
 /// `a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files` holds.
-const LEFT_AS_WRITTEN: [&str; 5] = [
+const LEFT_AS_WRITTEN: [&str; 6] = [
     SUMMARY_COUNTS_ROWS,
+    SUMMARY_NO_NUMBERS,
     SCALE_THE_FILES,
     DOMAIN_THE_FILES,
     SIZE_THE_FILES,
@@ -1558,6 +1563,28 @@ impl ChannelSettings {
     pub fn with_mark_layer(mut self, plot: &PlotNode, layer: usize, drawn: &ScaleSet) -> Self {
         self.mark = mark_rows(plot, layer);
         self.put_summary_rows(plot, layer, drawn);
+        self
+    }
+
+    /// These rows with a file's count of a column that `table`, the layer's
+    /// profile, says holds no numbers left as it is: there is no average of a
+    /// station's name for the summary row to step to.
+    #[must_use]
+    pub fn with_columns_counted(
+        mut self,
+        plot: &PlotNode,
+        layer: usize,
+        table: &[ColumnProfile],
+    ) -> Self {
+        for (rows, axis) in [(&mut self.x, PlotAxis::X), (&mut self.y, PlotAxis::Y)] {
+            let names = axis_summary(plot, layer, axis)
+                .and_then(|held| held.column)
+                .is_some_and(|column| holds_no_numbers(&column, table));
+            if let Some(row) = rows.iter_mut().find(|row| names && row.name == SUMMARY_ROW) {
+                row.reason = Some(SUMMARY_NO_NUMBERS.to_string());
+                row.set = false;
+            }
+        }
         self
     }
 

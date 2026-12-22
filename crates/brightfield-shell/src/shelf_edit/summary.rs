@@ -28,14 +28,15 @@ use super::{
 pub const NO_SUMMARY: &str = "none";
 
 /// The summaries the row steps through, in order, each with the function the
-/// file writes.
+/// file writes. Count is last because it takes out the format a generated chart
+/// wrote for the column, so no other summary is reached through it.
 pub const SUMMARY_STEPS: [(&str, Option<AggregateFunc>); 6] = [
     (NO_SUMMARY, None),
     ("average", Some(AggregateFunc::Avg)),
     ("total", Some(AggregateFunc::Sum)),
-    ("count", Some(AggregateFunc::Count)),
     ("smallest", Some(AggregateFunc::Min)),
     ("largest", Some(AggregateFunc::Max)),
+    ("count", Some(AggregateFunc::Count)),
 ];
 
 /// The word the shelf says for `func`: `average` for `avg`.
@@ -133,7 +134,8 @@ fn other(channel: &str) -> &'static str {
 ///
 /// A range the file set for the old figures goes back to auto in the same list,
 /// and so do the tick format and title a generated tile wrote for the column
-/// when the axis comes to count: a count of prices is not in pounds.
+/// when the axis comes to count: a count of prices is not in pounds. Both are
+/// the first layer's, so a summary changed on another layer leaves them.
 ///
 /// Where the row does not apply ([`axis_summary`]), and where a count of rows
 /// names no column to summarise, there are no edits.
@@ -173,9 +175,11 @@ pub fn put_summary(
     }
     let mut edited = spec.clone();
     apply_all(&mut edited, &edits)?;
-    edits.extend(put_range_to_auto(&mut edited, plot, axis)?);
-    if func == Some(AggregateFunc::Count) {
-        edits.extend(take_out_rule_written(&mut edited, plot, axis, old)?);
+    if layer_index == 0 {
+        edits.extend(put_range_to_auto(&mut edited, plot, axis)?);
+        if func == Some(AggregateFunc::Count) {
+            edits.extend(take_out_rule_written(&mut edited, plot, axis, old)?);
+        }
     }
     *spec = edited;
     Ok(edits)
@@ -236,10 +240,115 @@ pub(super) fn column_edit(
     let func = aggregate_of(mark, channel)
         .filter(|(_, held)| held.is_some())
         .map(|(func, _)| func)
-        .filter(|func| {
-            *func == AggregateFunc::Count || classify_column(column, table) == ColClass::Numeric
-        });
+        .filter(|_| classify_column(column, table) == ColClass::Numeric);
     Some(write(plot, mark_ordinal, channel, func, column))
+}
+
+/// Whether `column` is known from `table` to hold no numbers, so that rows
+/// holding it can be counted and nothing else.
+pub(crate) fn holds_no_numbers(column: &str, table: &[ColumnProfile]) -> bool {
+    !matches!(
+        classify_column(column, table),
+        ColClass::Numeric | ColClass::Unknown
+    )
+}
+
+/// **The colour that named the groups follows them to `column`**, the column
+/// just put on `channel` of `spec`, and return the edits applied.
+///
+/// Bars at `x: weather` coloured by `weather` draw one figure a weather. Left as
+/// it was, the colour would split each group of the new column, and the chart
+/// could draw no summary. A colour by any other column is not touched.
+pub(super) fn colour_follows(
+    spec: &mut Spec,
+    changed: &Changed<'_>,
+    channel: &str,
+    column: &str,
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let &Changed {
+        plot,
+        layer_index,
+        ordinals,
+        before,
+        table,
+    } = changed;
+    let named: Vec<(usize, &str)> = ordinals
+        .iter()
+        .filter_map(|&i| {
+            let mark = before.get(i)?;
+            aggregate_of(mark, other(channel))?;
+            let group = column_of(mark, channel).filter(|g| *g != column)?;
+            mark_could_summarise(mark, other(channel)).then_some((i, group))
+        })
+        .collect();
+    let mut edits = Vec::new();
+    if named
+        .iter()
+        .any(|&(i, group)| column_of(&before[i], super::COLOUR_KEY) == Some(group))
+    {
+        edits.extend(super::put_colour_layer(
+            spec,
+            plot,
+            layer_index,
+            column,
+            table,
+        )?);
+    }
+    // The marks the shelf's colour does not paint, and the other channels that
+    // split a mark.
+    let target =
+        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let marks = marks_of(target);
+    let mut rest = Vec::new();
+    for (i, group) in named {
+        for key in [super::COLOUR_KEY, "stroke", "z"] {
+            if marks.get(i).and_then(|m| column_of(m, key)) == Some(group) {
+                rest.push(write(plot, i, key, None, column));
+            }
+        }
+    }
+    apply_all(spec, &rest)?;
+    edits.extend(rest);
+    Ok(edits)
+}
+
+/// The edits, made to `spec`, that put back to auto the range of each axis whose
+/// summary an edit has changed, since the range was set for the old figures.
+/// None on a layer after the first, whose axes are the first's.
+pub(super) fn ranges_to_auto(
+    spec: &mut Spec,
+    changed: &Changed<'_>,
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let &Changed {
+        plot,
+        ordinals,
+        before,
+        ..
+    } = changed;
+    if changed.layer_index != 0 {
+        return Ok(Vec::new());
+    }
+    let target =
+        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let marks = marks_of(target);
+    let func = |mark: Option<&Mark>, channel: &str| {
+        mark.and_then(|m| aggregate_of(m, channel))
+            .map(|(func, _)| func)
+    };
+    let axes: Vec<PlotAxis> = [PlotAxis::X, PlotAxis::Y]
+        .into_iter()
+        .filter(|axis| {
+            let channel = channel_key(*axis);
+            ordinals
+                .iter()
+                .any(|&i| func(before.get(i), channel) != func(marks.get(i).copied(), channel))
+        })
+        .collect();
+    let mut edits = Vec::new();
+    for axis in axes {
+        edits.extend(put_range_to_auto(spec, plot, axis)?);
+    }
+    Ok(edits)
 }
 
 /// Whether `mark` is a bar already drawing a plain column on each axis: its
@@ -250,18 +359,34 @@ fn bar_of_rows(mark: &Mark) -> bool {
         && column_of(mark, "y").is_some()
 }
 
+/// A layer whose marks an edit has just changed, as the edits that follow it
+/// read it.
+pub(super) struct Changed<'a> {
+    pub(super) plot: &'a ComponentPath,
+    /// The layer's place in [`shelf_layers`](super::shelf_layers).
+    pub(super) layer_index: usize,
+    /// The marks the edits may reach, by their place on the plot.
+    pub(super) ordinals: &'a [usize],
+    /// The plot's marks as they were, by the same ordinals.
+    pub(super) before: &'a [Mark],
+    /// The profile of the table the layer reads.
+    pub(super) table: &'a [ColumnProfile],
+}
+
 /// The edits that follow a column or a mark put on the plot, made to `spec`
 /// after it: a bar that has just gained a column on each axis starts on the
 /// average, and a summary its mark can no longer draw goes back to its column.
-///
-/// `before` holds the plot's marks as they were, by the same ordinals.
 pub(super) fn settle(
     spec: &mut Spec,
-    plot: &ComponentPath,
-    ordinals: &[usize],
-    before: &[Mark],
-    table: &[ColumnProfile],
+    changed: &Changed<'_>,
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let &Changed {
+        plot,
+        ordinals,
+        before,
+        table,
+        ..
+    } = changed;
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
     let marks = marks_of(target);

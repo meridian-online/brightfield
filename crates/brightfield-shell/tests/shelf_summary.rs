@@ -13,10 +13,20 @@ use std::collections::BTreeMap;
 use arrow::array::{Float64Array, StringArray};
 use arrow::compute::cast;
 use arrow::datatypes::DataType;
+use brightfield_protocol::chart_text::write_chart_edit;
+use brightfield_render::scale::ScaleSet;
 use brightfield_shell::shelf::{
-    Binding, ListTab, RowEdit, SettingRowDrawn, SettingValue, SUMMARY_ROW,
+    Binding, ChannelSettings, ListTab, RowEdit, SettingRowDrawn, SettingValue, ShelfChannels,
+    SUMMARY_ROW,
 };
-use brightfield_spec::ast::AggregateFunc;
+use brightfield_shell::shelf_edit::{
+    put_column_layer, put_mark, put_summary, RuleWritten, ShelfRefusal,
+};
+use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::ast::{AggregateFunc, PlotNode, Spec};
+use brightfield_spec::edit::{plot_at_path, ChartEdit};
+use brightfield_spec::layout::PlotAxis;
+use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::channel::ShelfChannel;
 
@@ -237,9 +247,9 @@ fn every_summary_is_reached_by_key_and_reset_goes_back_to_the_average() {
     open_summary(&mut win);
     for (said, stands) in [
         ("wind, total", 2352.0),
-        ("wind, count", 641.0),
         ("wind, smallest", 3.0),
         ("wind, largest", 4.0),
+        ("wind, count", 641.0),
     ] {
         win.press("l");
         assert_eq!(cell(&win, ShelfChannel::Y), said);
@@ -321,4 +331,168 @@ fn a_new_column_keeps_the_summary_chosen_and_an_axis_of_names_has_no_summary_row
         MarkKind::from_wire(&cell(&win, ShelfChannel::Mark)),
         Some(MarkKind::BarY)
     );
+}
+
+// ---------------------------------------------------------------------------
+// The edits themselves, over a chart file's text
+// ---------------------------------------------------------------------------
+
+fn parsed(text: &str) -> Spec {
+    parse_spec(text, Format::Yaml)
+        .unwrap_or_else(|e| panic!("{e:?}\n{text}"))
+        .spec
+}
+
+fn plot_of(spec: &Spec) -> &PlotNode {
+    plot_at_path(spec, "root").expect("the file is one plot")
+}
+
+fn columns() -> Vec<brightfield_engine::ColumnProfile> {
+    use crate::support::orders_protocol::column;
+    vec![
+        column("weather", "VARCHAR"),
+        column("month", "VARCHAR"),
+        column("wind", "DOUBLE"),
+        column("goal", "DOUBLE"),
+    ]
+}
+
+/// Make `change` to the chart `text` holds, save each of its edits in order, and
+/// answer the file. What it reads back as is what the window was drawing.
+fn after(
+    text: &str,
+    change: impl FnOnce(&mut Spec, &ComponentPath) -> Result<Vec<ChartEdit>, ShelfRefusal>,
+) -> String {
+    let mut spec = parsed(text);
+    let edits = change(&mut spec, &ComponentPath("root".to_string())).expect("the edit is taken");
+    assert!(!edits.is_empty(), "nothing changed:\n{text}");
+    let mut saved = text.to_string();
+    for edit in &edits {
+        saved = write_chart_edit(&saved, edit).unwrap_or_else(|e| panic!("{edit:?}: {e}"));
+    }
+    let reopened = parsed(&saved);
+    assert_eq!(
+        plot_of(&reopened),
+        plot_of(&spec),
+        "the file reads back as another chart:\n{saved}"
+    );
+    saved
+}
+
+fn chart(attributes: &str, marks: &str) -> String {
+    format!("data:\n  days: {{ file: days.csv }}\n  goals: {{ file: goals.csv }}\n{attributes}plot:\n{marks}")
+}
+
+#[test]
+fn a_colour_that_names_the_groups_follows_them_to_a_new_column() {
+    for (y, holds) in [("{ avg: wind }", "avg: wind"), ("{ count: }", "count:")] {
+        let text = chart(
+            "",
+            &format!(
+                "- mark: barY\n  data: {{ from: days }}\n  x: weather\n  y: {y}\n  fill: weather\n"
+            ),
+        );
+        let saved = after(&text, |spec, plot| {
+            put_column_layer(
+                spec,
+                plot,
+                0,
+                PlotAxis::X,
+                "month",
+                &columns(),
+                &RuleWritten::default(),
+            )
+        });
+        assert!(saved.contains("x: month"), "{saved}");
+        assert!(saved.contains("fill: month"), "{saved}");
+        assert!(saved.contains(holds), "the summary went:\n{saved}");
+    }
+}
+
+#[test]
+fn a_summary_on_a_second_layer_leaves_the_axis_the_first_wrote() {
+    let text = chart(
+        "yTickFormat: '$,~f'\nyLabel: wind\nyDomain: [0, 40]\n",
+        "- mark: dot\n  data: { from: days }\n  x: weather\n  y: wind\n- mark: barY\n  data: { from: goals }\n  x: weather\n  y: { avg: goal }\n",
+    );
+    let rule = RuleWritten {
+        tick_format: Some("$,~f".to_string()),
+        titles: vec!["wind".to_string()],
+        log_x: false,
+    };
+    let count = Some(AggregateFunc::Count);
+    let saved = after(&text, |spec, plot| {
+        put_summary(spec, plot, 1, PlotAxis::Y, count, &rule)
+    });
+    assert!(saved.contains("count: goal"), "{saved}");
+    for kept in ["yTickFormat: '$,~f'", "yLabel: wind", "yDomain: [0, 40]"] {
+        assert!(saved.contains(kept), "{kept} went:\n{saved}");
+    }
+    // The first layer's own count takes all three out.
+    let saved = after(&text, |spec, plot| {
+        put_summary(spec, plot, 0, PlotAxis::Y, count, &rule)
+    });
+    for gone in ["yTickFormat", "yLabel", "yDomain"] {
+        assert!(!saved.contains(gone), "{gone} stayed:\n{saved}");
+    }
+}
+
+#[test]
+fn a_count_gives_way_to_a_column_of_names_and_a_files_own_does_not_step() {
+    let text = chart(
+        "",
+        "- mark: barY\n  data: { from: days }\n  x: weather\n  y: { count: wind }\n",
+    );
+    let put = |column: &'static str| {
+        after(&text, |spec, plot| {
+            put_column_layer(
+                spec,
+                plot,
+                0,
+                PlotAxis::Y,
+                column,
+                &columns(),
+                &RuleWritten::default(),
+            )
+        })
+    };
+    assert!(put("goal").contains("count: goal"));
+    let names = put("month");
+    assert!(names.contains("y: month"), "{names}");
+
+    let row = |y: &str| {
+        let spec = parsed(&text.replace("{ count: wind }", y));
+        let plot = plot_of(&spec);
+        let channels = ShelfChannels::of_plot(plot).expect("channels");
+        ChannelSettings::of_plot(&spec, plot, "root", &channels)
+            .with_mark_layer(plot, 0, &ScaleSet::new())
+            .with_columns_counted(plot, 0, &columns())
+            .rows(ShelfChannel::Y)
+            .iter()
+            .find(|r| r.name == SUMMARY_ROW)
+            .cloned()
+            .expect("a summary row")
+    };
+    let of_numbers = row("{ count: wind }");
+    assert!(of_numbers.steps(), "{:?}", of_numbers.reason);
+    let of_names = row("{ count: month }");
+    assert_eq!(of_names.value, "count");
+    assert!(!of_names.steps(), "there is no average of a name");
+    assert!(!of_names.set, "nor an average for reset to go back to");
+}
+
+#[test]
+fn bars_put_the_range_set_for_a_dots_rows_back_to_auto() {
+    let marks = "- mark: dot\n  data: { from: days }\n  x: weather\n  y: wind\n";
+    let text = chart("yDomain: [20, 40]\n", marks);
+    let saved = after(&text, |spec, plot| {
+        put_mark(spec, plot, MarkKind::BarY, &columns())
+    });
+    assert!(saved.contains("avg: wind"), "{saved}");
+    assert!(!saved.contains("yDomain"), "{saved}");
+    // A mark that keeps its rows keeps the range.
+    let saved = after(&text, |spec, plot| {
+        put_mark(spec, plot, MarkKind::LineY, &columns())
+    });
+    assert!(saved.contains("yDomain: [20, 40]"), "{saved}");
 }
