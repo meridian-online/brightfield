@@ -300,6 +300,12 @@ pub struct ProtocolModel {
     model_joins: Option<ModelJoins>,
     /// See [`ProtocolInputs::manifest_dir`].
     manifest_dir: Option<PathBuf>,
+    /// The files the Protocol's record of its sources names, by their path in
+    /// lower case, which is how arc names the asset: what a file's row on the
+    /// spine is spelled from.
+    written_paths: BTreeMap<String, PathBuf>,
+    /// The analyst's home folder, which a file's row reads from as `~`.
+    home: PathBuf,
     /// Which column the chart document has selected — a tile's, or a column
     /// of the table the dashboard draws no tile for — mirrored in from it each
     /// frame so the Outline's `z` and the inspector's heading cannot name two
@@ -417,6 +423,17 @@ impl ProtocolModel {
             reading_refused: inputs.reading_refused,
             typed: inputs.typed,
             model_joins: inputs.model_joins,
+            written_paths: inputs
+                .manifest_dir
+                .as_deref()
+                .and_then(|dir| crate::own_files::read_sources(dir).ok())
+                .into_iter()
+                .flat_map(|sources| sources.tables)
+                .map(|t| (t.file.to_string_lossy().to_lowercase(), t.file))
+                .collect(),
+            home: crate::protocols_dir::home_outside_container(
+                &std::env::home_dir().unwrap_or_default(),
+            ),
             manifest_dir: inputs.manifest_dir,
             selected_column: None,
             previewed_columns: None,

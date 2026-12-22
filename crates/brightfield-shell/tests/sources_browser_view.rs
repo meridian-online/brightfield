@@ -319,7 +319,8 @@ fn the_foot_shows_the_keys_for_the_focused_pane() {
         "l Enter open or add",
         "a add",
         "Space mark",
-        "/ glob",
+        "/ find",
+        "s newest first",
     ] {
         assert!(list.contains(&key.to_string()), "the list's foot: {list:?}");
     }
@@ -832,6 +833,101 @@ fn new_protocol_a_and_add_source_open_the_browser() {
         Some("sources-browser"),
         "A opens it"
     );
+}
+
+/// A window with one table open, made of a CSV named for `test`.
+fn one_table(test: &str) -> (Window, PathBuf) {
+    let place = input(test);
+    let csv = place.join(format!("{}.csv", test.replace('-', "_")));
+    std::fs::write(&csv, QUAKES).expect("a CSV");
+    let mut win = Window::previewing(instant(Vec::new()));
+    win.app.open_queue().push(OpenRequest::Path(csv));
+    win.settle();
+    assert!(win.app.own_protocol().is_some(), "{}", win.said());
+    (win, place)
+}
+
+/// `A` in a grid with no second table to append opens the sources browser, and the ribbon shows
+/// the key on Add sources. With a second table the key is Append rows' again.
+#[test]
+fn a_in_a_one_table_grid_opens_the_sources_browser() {
+    let (mut win, place) = one_table("shift-a-grid");
+    win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::data_grid::DATA,
+    ));
+    win.settle();
+    assert!(win.app.add_sources_takes_the_key());
+    win.run(vec![
+        press_with(egui::Key::A, egui::Modifiers::SHIFT),
+        egui::Event::Text("A".into()),
+    ]);
+    win.settle();
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("sources-browser"),
+        "{}",
+        win.said()
+    );
+    win.key(egui::Key::Escape);
+
+    let second = place.join("customers.csv");
+    std::fs::write(&second, CUSTOMERS).expect("a CSV");
+    win.app.open_queue().push(OpenRequest::AddSource(second));
+    win.settle();
+    assert!(win.app.model_pane().is_some(), "{}", win.said());
+    assert!(
+        !win.app.add_sources_takes_the_key(),
+        "two tables: the key is the model's"
+    );
+}
+
+/// The window goes on drawing while an add runs on a worker, under a sheet Esc does not close,
+/// and shows the Protocol's tables once the add lands.
+#[test]
+fn an_add_runs_on_a_worker_under_a_sheet_until_it_lands() {
+    let (mut win, place) = one_table("worker-add");
+    let runways = place.join("runways.csv");
+    std::fs::write(&runways, CUSTOMERS).expect("a CSV");
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app.hold_worker_opens(true);
+    win.app.open_queue().push(OpenRequest::AddSource(runways));
+    win.run(Vec::new());
+    win.run(Vec::new());
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("adding-sources"),
+        "{}",
+        win.said()
+    );
+    win.key(egui::Key::Escape);
+    assert_eq!(win.app.open_overlay(), Some("adding-sources"));
+    win.until("the add is read", 120, |w| w.app.worker_open_read());
+    assert!(win.app.model_pane().is_none(), "it has not landed");
+    win.app.hold_worker_opens(false);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    let pane = win.app.model_pane().expect("two tables show the model");
+    assert_eq!(pane.protocol.sources.tables.len(), 2);
+}
+
+/// An add that fails on the worker says so, and leaves the Protocol and its canvas as they were.
+#[test]
+fn an_add_that_fails_on_a_worker_leaves_the_protocol_open() {
+    let (mut win, place) = one_table("worker-add-fails");
+    let before = win.app.own_protocol().expect("one table").clone();
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app
+        .open_queue()
+        .push(OpenRequest::AddSource(place.join("missing.csv")));
+    win.run(Vec::new());
+    win.until("the add lands", 120, |w| {
+        w.app.opening_protocol().is_none() && w.app.open_overlay().is_none()
+    });
+    win.settle();
+    assert!(win.said().contains("missing.csv"), "{}", win.said());
+    let after = win.app.own_protocol().expect("still open");
+    assert_eq!(after.dir, before.dir);
+    assert_eq!(after.sources.tables.len(), 1);
 }
 
 #[test]

@@ -644,17 +644,25 @@ pub fn title(long_name: &str) -> String {
 }
 
 /// The catalogue title of the built operation or operator `verb` starts, if
-/// `verb` is one.
+/// `verb` is one, for the ribbon, the menus and the status band. `None` for a
+/// verb that opens the sources browser, which those call by its registry
+/// label, Add sources, as its sheet is headed: it adds folders and databases as
+/// well as the file its catalogue title names
+/// (`the_command_that_opens_the_sources_browser_is_called_what_its_sheet_is`).
 #[must_use]
 pub fn verb_title(verb: &str) -> Option<String> {
-    by_verb(verb).map(|ui| title(ui.long_name)).or_else(|| {
+    let operation = by_verb(verb);
+    if operation.is_some_and(|ui| ui.starts == [Start::SourcesBrowser]) {
+        return None;
+    }
+    operation.map(|ui| title(ui.long_name)).or_else(|| {
         crate::operator_ui::by_verb(verb).map(|ui| crate::operator_ui::title(ui.op_name))
     })
 }
 
 /// What `verb` is called where the window lists a command: the operation's
 /// catalogue title when `verb` starts a built operation, and its registry
-/// label otherwise.
+/// label otherwise ([`verb_title`]).
 #[must_use]
 pub fn verb_label(verb: &brightfield_keys::VerbEntry) -> String {
     verb_title(verb.longname).unwrap_or_else(|| verb.label.to_string())
@@ -673,6 +681,17 @@ pub fn verb_availability(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_that_opens_the_sources_browser_is_called_what_its_sheet_is() {
+        let reg = brightfield_keys::registry();
+        let label = |longname: &str| {
+            let verb = reg.iter().find(|v| v.longname == longname);
+            verb_label(verb.expect("a registered verb"))
+        };
+        assert_eq!(label("open-sources-browser"), "Add sources");
+        assert_eq!(label("limit-rows"), title("limit-rows"));
+    }
 
     fn draft(values: &[(&'static str, &str)]) -> Draft {
         let mut draft = Draft::empty("limit-rows");

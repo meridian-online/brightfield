@@ -65,6 +65,8 @@ pub(super) struct OpeningProtocol {
     answer: std::sync::mpsc::Receiver<OpenRead>,
     /// What arrived while a test held the landing ([`MeridianApp::hold_worker_opens`]).
     arrived: Option<OpenRead>,
+    /// What is being added, when this is sources added to the open Protocol.
+    adding: Option<String>,
 }
 
 /// A worker's open that finished over unsaved work made while it read, waiting on the close
@@ -118,6 +120,8 @@ pub(super) enum OpenRead {
     /// A new Protocol made in the Protocols folder of the paths named, and the runner it ran
     /// with.
     Made(Vec<PathBuf>, Result<MadeRead, String>, crate::run::Runner),
+    /// Sources added to the open Protocol.
+    Added(Box<super::sources::AddedRead>),
 }
 
 impl OpenRead {
@@ -128,6 +132,9 @@ impl OpenRead {
             Self::Saved(read) => read.is_ok(),
             Self::OneSource(_, read) => read.is_ok(),
             Self::Model(_, read, _) => read.is_ok(),
+            // An add changes the Protocol the window holds, so it lands whatever came of it and
+            // asks nothing ([`MeridianApp::land_added`]).
+            Self::Added(_) => false,
         }
     }
 }
@@ -368,7 +375,7 @@ impl MeridianApp {
     }
 
     /// [`Self::adopt_one_source`] once its saved chart is drawn.
-    fn adopt_one_source_boot(
+    pub(super) fn adopt_one_source_boot(
         &mut self,
         ctx: &egui::Context,
         read: OneSourceRead,
@@ -1497,7 +1504,7 @@ impl MeridianApp {
     /// so in a banner. An open already under way is dropped for this one, the last asked for.
     /// Answers whether the open is under way there: with no thread to run it on, it opens here
     /// before this returns.
-    fn begin_opening(
+    pub(super) fn begin_opening(
         &mut self,
         ctx: &egui::Context,
         path: &str,
@@ -1576,9 +1583,21 @@ impl MeridianApp {
             then,
             answer,
             arrived: None,
+            adding: None,
         });
         ctx.request_repaint();
         true
+    }
+
+    /// The open just begun on a worker adds `what` to the open Protocol: a sheet says so until it
+    /// lands, in place of the banner an open stands under.
+    pub(super) fn opening_adds(&mut self, what: String) {
+        self.notifications
+            .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+        if let Some(opening) = self.opening.as_mut() {
+            opening.adding = Some(what.clone());
+            self.overlay = Some(Overlay::Adding(what));
+        }
     }
 
     /// Take the Protocol a worker has finished opening, if it has: called at the head of
@@ -1602,6 +1621,10 @@ impl MeridianApp {
             };
         }
         if opening.arrived.is_none() || self.holding_opens {
+            // The add's sheet stands until the add lands, whatever took its place meanwhile.
+            if let (Some(what), None) = (&opening.adding, &self.overlay) {
+                self.overlay = Some(Overlay::Adding(what.clone()));
+            }
             return;
         }
         let Some(OpeningProtocol {
@@ -1609,11 +1632,26 @@ impl MeridianApp {
             telemetry,
             then,
             arrived: Some(opened),
+            adding,
             ..
         }) = self.opening.take()
         else {
             return;
         };
+        if adding.is_some() {
+            if matches!(self.overlay, Some(Overlay::Adding(_))) {
+                self.overlay = None;
+            }
+            // Its worker ended without an answer.
+            if !matches!(opened, OpenRead::Added(_)) {
+                self.say_open_failed(
+                    ctx,
+                    &path,
+                    "Brightfield stopped before it finished adding it. Add it again.".to_string(),
+                );
+                return;
+            }
+        }
         if opened.is_ok()
             && (self.close_after_runs
                 || self.carries_unsaved_mark()
@@ -1671,6 +1709,9 @@ impl MeridianApp {
             self.notifications
                 .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
             self.forget_rest_of_open(&dropped.path);
+            if matches!(self.overlay, Some(Overlay::Adding(_))) {
+                self.overlay = None;
+            }
         }
     }
 
@@ -1741,6 +1782,11 @@ impl MeridianApp {
                     self.telemetry_open_how = how;
                 }
                 self.land_made(ctx, &paths, read, runner);
+            }
+            OpenRead::Added(read) => {
+                self.notifications
+                    .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+                self.land_added(ctx, *read);
             }
         }
         self.grant_report_only = report_only;

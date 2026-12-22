@@ -3,7 +3,7 @@
 //! outline rows.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brightfield_protocol::contract::StepKind;
 use brightfield_protocol::contract_graph::{SeamStatus, StepView};
@@ -312,11 +312,24 @@ impl SpineRow {
     }
 }
 
-/// Display text for a file row whose label starts with `./`, dropping the
-/// manifest's leading `./` prefix so long file names fit the navigator rail.
-/// Returns `None` when `label` has no leading `./` or is empty after stripping
-/// it (`file_rows_drop_leading_dot_slash_for_display_only`).
-fn file_row_shown(label: &str) -> Option<String> {
+/// Display text for a file row, short enough for the navigator rail, or `None`
+/// to show `label` as it is.
+///
+/// A label starting with `./` drops that prefix
+/// (`file_rows_drop_leading_dot_slash_for_display_only`). An absolute path reads
+/// from `~` where it is under `home`, and out of an App Sandbox container's
+/// links to the analyst's own folders. arc records a file's path in lower case,
+/// so it is shown as `written`, the Protocol's sources by their lower-case
+/// path, spells it, where one does
+/// (`a_file_row_reads_from_home_and_out_of_a_sandbox_container`).
+fn file_row_shown(label: &str, written: &BTreeMap<String, PathBuf>, home: &Path) -> Option<String> {
+    if label.starts_with('/') {
+        let path = written
+            .get(&label.to_lowercase())
+            .map_or(Path::new(label), PathBuf::as_path);
+        let shown = crate::protocols_dir::shown_from_home(path, home);
+        return (shown != label).then_some(shown);
+    }
     let plain = label.trim_start_matches("./");
     (!plain.is_empty() && plain.len() < label.len()).then(|| plain.to_string())
 }
@@ -1242,7 +1255,7 @@ impl ProtocolModel {
                 struck,
             });
             if row.kind == AssetKind::File {
-                asset_row.shown = file_row_shown(&row.label);
+                asset_row.shown = file_row_shown(&row.label, &self.written_paths, &self.home);
             }
             if row.kind == AssetKind::Report {
                 asset_row.output = Some(kind_label(AssetKind::Report).to_string());
@@ -1447,6 +1460,9 @@ impl ProtocolModel {
 
 #[cfg(test)]
 mod file_row_label_tests {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
     use brightfield_protocol::layout::Flow;
 
     use super::super::load::load_protocol_str;
@@ -1508,8 +1524,38 @@ steps:
         assert_eq!(by_label("./data/sales.csv").shown(), "data/sales.csv");
         assert_eq!(by_label("../outside.csv").shown(), "../outside.csv");
         assert_eq!(by_label("raw/items.csv").shown(), "raw/items.csv");
-        assert_eq!(file_row_shown("./"), None);
-        assert_eq!(file_row_shown("././a.csv").as_deref(), Some("a.csv"));
+        let shown = |label: &str| file_row_shown(label, &BTreeMap::new(), Path::new("/Users/ana"));
+        assert_eq!(shown("./"), None);
+        assert_eq!(shown("././a.csv").as_deref(), Some("a.csv"));
+    }
+
+    #[test]
+    fn a_file_row_reads_from_home_and_out_of_a_sandbox_container() {
+        let home = Path::new("/Users/ana");
+        let container =
+            "/Users/ana/Library/Containers/online.meridian.brightfield/Data/Downloads/Runways.csv";
+        let written = BTreeMap::from([(container.to_lowercase(), PathBuf::from(container))]);
+        let shown = |label: &str| file_row_shown(label, &written, home);
+        assert_eq!(
+            shown(&container.to_lowercase()).as_deref(),
+            Some("~/Downloads/Runways.csv"),
+            "as the Protocol's sources spell it"
+        );
+        assert_eq!(
+            shown("/users/ana/data/x.csv").as_deref(),
+            Some("~/data/x.csv")
+        );
+        assert_eq!(shown("/volumes/disk/x.csv"), None, "outside home, as it is");
+        assert_eq!(
+            shown("/users/anabel/x.csv"),
+            None,
+            "a longer name is not home"
+        );
+        assert_eq!(
+            shown("/users/ana/library/containers/other/data/tmp/x.csv").as_deref(),
+            Some("~/library/containers/other/data/tmp/x.csv"),
+            "a container's own folder is no link"
+        );
     }
 
     #[test]

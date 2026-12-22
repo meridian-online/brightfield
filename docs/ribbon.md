@@ -56,7 +56,8 @@ These were made while Hugh was away and can each be undone without changing what
 - **⌘S is not refused while an operation is being made,** since Save keeps the operation first whatever else is left to write.
 - **The reason's time is the window's frame clock,** not the wall clock, so a test's frames decide when it comes down.
 - **The command row's region draws in the rail frame,** which has no margin: the row draws its own 32-point band, and a band margin would push it past the height the arrangement declares.
-- **A ribbon command named by both a form and the taxonomy** (the sources browser, on Connect) is listed once, with the forms.
+- **A ribbon command named by both a form and the taxonomy** (the sources browser, on Connect) is listed once, with the forms. It reads "Add sources", the title of the sheet it opens, not its catalogue title "Read a file", since it adds folders and databases too.
+- **`⇧A` in a grid opens the sources browser while the Protocol has one table.** There the key is Append rows', which needs a second table and could only refuse. The ribbon draws the key on Add sources and not on Append rows for as long as that holds (`MeridianApp::add_sources_takes_the_key`, read by the key and the ribbon). With a second table the key is Append rows' again, and on the model it is Add join's.
 - **A double click on any tab collapses or opens the ribbon,** not on the selected tab alone. The double click's first click selects the tab, so by the time the double click is read the tab is the selected one either way.
 - **The dropped row spans the window,** from its left edge, rather than starting under the tab clicked, so its commands sit where the open row draws them.
 - **A tab's key on a collapsed ribbon drops the row,** as a click on the tab does, so the key and the click do one thing.

@@ -593,6 +593,9 @@ impl MeridianApp {
         // Keep a brushed selection as the grid's `where` filter, ahead of the
         // grid's cursor keys so Shift+W never falls through to bare `w`.
         self.keep_selection_as_filter_key(&ctx, graph_on_canvas);
+        // `A` where it opens the sources browser, ahead of the grid's keys, whose Append rows
+        // has the same key once there is a second table to append.
+        self.browser_key(&ctx);
         // The grid's cursor keys, ahead of the frame verbs: with the grid
         // focused its keys are the cursor's, and the frame verbs stand down.
         self.grid_cursor_keys(&ctx, graph_on_canvas);
@@ -815,12 +818,7 @@ impl MeridianApp {
         let mut overflow_toggled = false;
         if !door && !self.ribbon.collapsed {
             let ribbon_band = plan.expect_region(arrangement::RIBBON_BAND);
-            let views = crate::ribbon::ribbon_views(
-                &self.ribbon_groups(),
-                &self.situation(),
-                self.dispatch_context(),
-                brightfield_keys::KeyPlatform::host(),
-            );
+            let views = self.ribbon_views_here(&self.ribbon_groups());
             let mut row = RibbonRowDrawn::default();
             let drawn = Panel::top(panel_id(ribbon_band, "open"))
                 .resizable(false)
@@ -2853,7 +2851,6 @@ impl MeridianApp {
         // ⌘⇧U and ⌘⇧R, which reopen the Protocol as a rename does.
         self.untrust_key(&ctx);
         self.reload_key(&ctx);
-        self.browser_key(&ctx);
         self.new_protocol_key(&ctx);
         self.preferences_key(&ctx);
         // What the menus read until the next frame.

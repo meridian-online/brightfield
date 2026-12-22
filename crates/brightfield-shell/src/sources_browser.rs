@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use brightfield_keys::{keymap_bindings, registry, BindingContext, BoundKey};
 
@@ -36,8 +37,10 @@ pub const ADD: &str = "add-sources";
 pub const MARK_OR_ACCEPT: &str = "mark-or-accept";
 /// The registry's verb that moves between the places, the list and a folder's canvas.
 pub const NEXT_PANE: &str = "next-browser-pane";
-/// The registry's verb that opens the glob for typing.
+/// The registry's verb that opens the find field, which takes a name or a glob.
 pub const TYPE_GLOB: &str = "type-glob";
+/// The registry's verb that sorts the list by name, or by newest first.
+pub const SORT: &str = "sort-browser-list";
 /// The registry's verb that fills the browser with the preview, or gives the columns back.
 pub const FILL: &str = "fill-browser-with-preview";
 /// The registry's verb that previews a folder as its canvas or as its list of files.
@@ -46,7 +49,7 @@ pub const SWITCH_PREVIEW: &str = "switch-folder-preview";
 pub const CLOSE: &str = "close-sources-browser";
 
 /// The verbs [`Browser::key`] answers, in the registry's order.
-pub const VERBS: [&str; 11] = [
+pub const VERBS: [&str; 12] = [
     MOVE_DOWN,
     MOVE_UP,
     GO_UP,
@@ -55,6 +58,7 @@ pub const VERBS: [&str; 11] = [
     MARK_OR_ACCEPT,
     NEXT_PANE,
     TYPE_GLOB,
+    SORT,
     FILL,
     SWITCH_PREVIEW,
     CLOSE,
@@ -74,6 +78,17 @@ pub enum Pane {
     /// The preview of what is under the list's cursor. For a folder it is the canvas of the joins
     /// dovetail proposes, where `j` and `k` move between joins and `Space` accepts one.
     Canvas,
+}
+
+/// The order the list shows its rows in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Order {
+    /// Folders first, then by name.
+    #[default]
+    Name,
+    /// The most recently modified first, folders among the files, so a file just downloaded is
+    /// at the top.
+    Newest,
 }
 
 /// How a folder under the cursor is previewed.
@@ -145,6 +160,8 @@ pub struct Entry {
     pub path: PathBuf,
     /// What it is.
     pub kind: Kind,
+    /// When it was last modified, where the disk says.
+    pub modified: Option<SystemTime>,
 }
 
 impl Entry {
@@ -180,12 +197,17 @@ impl Listing for Disk {
             .map(|e| {
                 let path = e.path();
                 // `metadata` follows a link, so a link to a folder lists as the folder it reaches.
-                let kind = if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+                let metadata = std::fs::metadata(&path).ok();
+                let kind = if metadata.as_ref().is_some_and(std::fs::Metadata::is_dir) {
                     Kind::Folder
                 } else {
                     Kind::of_file(&path)
                 };
-                Entry { path, kind }
+                Entry {
+                    path,
+                    kind,
+                    modified: metadata.and_then(|m| m.modified().ok()),
+                }
             })
             .collect();
         sort_entries(&mut entries);
@@ -203,6 +225,12 @@ pub fn sort_entries(entries: &mut [Entry]) {
             .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
             .then_with(|| a.name().cmp(&b.name()))
     });
+}
+
+/// `entries` with the most recently modified first, those with no time last. Entries modified at
+/// the same time keep the order they came in.
+fn sort_newest_first(entries: &mut [Entry]) {
+    entries.sort_by_key(|e| std::cmp::Reverse(e.modified));
 }
 
 /// A folder in the places column.
@@ -241,6 +269,13 @@ impl Place {
 /// The label of the places' last entry in the managed edition, which asks for a folder to grant.
 pub const GRANT_A_FOLDER: &str = "Allow access to a folder…";
 
+/// The analyst's own home folder. Under App Sandbox the home the app is given is its container,
+/// whose Downloads is a link to the analyst's: listed through it, a file added would be recorded
+/// in the Protocol by its container path.
+fn home() -> PathBuf {
+    crate::protocols_dir::home_outside_container(&std::env::home_dir().unwrap_or_default())
+}
+
 /// The places the browser offers on this Mac: the home folder, its Desktop, Documents and
 /// Downloads, the Protocols folder, and each volume mounted under `/Volumes` (a removable disk
 /// among them), leaving out a folder that is not there.
@@ -250,7 +285,7 @@ pub const GRANT_A_FOLDER: &str = "Allow access to a folder…";
 /// (`the_sources_browser_lists_granted_places_and_downloads`).
 #[must_use]
 pub fn places() -> Vec<Place> {
-    let home = std::env::home_dir().unwrap_or_default();
+    let home = home();
     if !crate::edition::current().allows(crate::edition::Capability::UngrantedPaths) {
         return granted_places(&crate::grants::store().folders(), &home.join("Downloads"));
     }
@@ -374,8 +409,11 @@ pub struct Browser {
     /// The column that holds the keys.
     pub focus: Pane,
     /// The glob typed after `/`, while one is: the list shows the files under the folder it
-    /// matches. `Some` and empty while it is being typed and holds no text yet.
+    /// matches. `Some` and empty while it is being typed and holds no text yet. Text with none of
+    /// a glob's marks is a name to find in the folder ([`Browser::active_find`]).
     glob: Option<String>,
+    /// The order the list is in, kept from folder to folder.
+    order: Order,
     /// Whether the glob stopped reading folders at `glob_limit` with more left to read.
     glob_stopped: bool,
     /// The most folders a glob reads: [`GLOB_FOLDER_LIMIT`], and fewer in a test.
@@ -407,8 +445,16 @@ impl Browser {
     /// home folder when there is no source, over this Mac's [`places`].
     #[must_use]
     pub fn open_at(first_source: Option<&Path>, fs: &dyn Listing) -> Self {
-        let home = std::env::home_dir().unwrap_or_default();
-        Self::open_among(places(), &home, first_source, fs)
+        let home = home();
+        // The managed edition cannot list the home folder, so it opens on Downloads, which it can.
+        let start = if crate::edition::current().allows(crate::edition::Capability::UngrantedPaths)
+        {
+            home
+        } else {
+            home.join("Downloads")
+        };
+        let first_source = first_source.map(crate::protocols_dir::outside_container);
+        Self::open_among(places(), &start, first_source.as_deref(), fs)
     }
 
     /// [`Self::open_at`] over `places`, with `home` the folder it opens on when there is no
@@ -440,6 +486,7 @@ impl Browser {
             marks: BTreeSet::new(),
             focus: Pane::List,
             glob: None,
+            order: Order::Name,
             glob_stopped: false,
             glob_limit: GLOB_FOLDER_LIMIT,
             preview: PreviewMode::Canvas,
@@ -470,13 +517,33 @@ impl Browser {
         self.glob.as_deref()
     }
 
-    /// The glob in force: the one typed, when it holds more than spaces.
-    #[must_use]
-    pub fn active_glob(&self) -> Option<&str> {
+    /// The text typed after `/`, when it holds more than spaces.
+    fn typed(&self) -> Option<&str> {
         self.glob
             .as_deref()
             .map(str::trim)
             .filter(|g| !g.is_empty())
+    }
+
+    /// The glob in force: the text typed, when it holds one of a glob's marks (`*`, `?` or `/`).
+    #[must_use]
+    pub fn active_glob(&self) -> Option<&str> {
+        self.typed().filter(|t| t.contains(['*', '?', '/']))
+    }
+
+    /// The name being found in the folder: the text typed, when it is no glob. The list then
+    /// shows the folder's own entries whose names hold it, with case ignored, and the keys act on
+    /// the row under the cursor as they do in the whole folder
+    /// (`a_name_typed_after_slash_finds_it_in_the_folder`).
+    #[must_use]
+    pub fn active_find(&self) -> Option<&str> {
+        self.typed().filter(|_| self.active_glob().is_none())
+    }
+
+    /// The order the list is in.
+    #[must_use]
+    pub fn order(&self) -> Order {
+        self.order
     }
 
     /// Whether the glob in force stopped reading folders before it had read each folder it could
@@ -666,6 +733,19 @@ impl Browser {
                 self.full = false;
                 return Effect::None;
             }
+            SORT => {
+                self.order = match self.order {
+                    Order::Name => Order::Newest,
+                    Order::Newest => Order::Name,
+                };
+                self.read_rows(fs);
+                self.cursor = 0;
+                self.join_cursor = 0;
+                if self.focus == Pane::Canvas {
+                    self.focus = Pane::List;
+                }
+                return Effect::None;
+            }
             _ => {}
         }
         match self.focus {
@@ -724,6 +804,7 @@ impl Browser {
                     Some(Entry {
                         path,
                         kind: Kind::Folder,
+                        ..
                     }) => self.go_to(&path, None, fs),
                     Some(_) => return self.add(fs),
                     None => {}
@@ -813,17 +894,18 @@ impl Browser {
     fn read_rows(&mut self, fs: &dyn Listing) {
         if let Some(glob) = self.active_glob().map(str::to_string) {
             let (found, stopped) = glob_walk(fs, &self.dir, &glob, self.glob_limit);
-            self.rows = found
-                .into_iter()
-                .map(|path| Entry {
-                    path,
-                    kind: Kind::Data,
-                })
-                .collect();
+            self.rows = found;
             self.glob_stopped = stopped;
         } else {
             self.rows = fs.list(&self.dir);
+            if let Some(find) = self.active_find().map(str::to_lowercase) {
+                self.rows
+                    .retain(|e| e.name().to_lowercase().contains(&find));
+            }
             self.glob_stopped = false;
+        }
+        if self.order == Order::Newest {
+            sort_newest_first(&mut self.rows);
         }
     }
 
@@ -961,7 +1043,7 @@ pub(crate) fn browser_verb(keystrokes: &str) -> Option<&'static str> {
 /// The data files under `top` whose path from it matches `glob`, in that path's order with case
 /// ignored, and whether the walk stopped with folders left to read. Folders are read breadth
 /// first, as deep as the glob's parts reach, and the walk stops once it has read `limit` folders.
-fn glob_walk(fs: &dyn Listing, top: &Path, glob: &str, limit: usize) -> (Vec<PathBuf>, bool) {
+fn glob_walk(fs: &dyn Listing, top: &Path, glob: &str, limit: usize) -> (Vec<Entry>, bool) {
     let pattern: Vec<&str> = glob.split('/').filter(|s| !s.is_empty()).collect();
     let depth = if pattern.contains(&"**") {
         usize::MAX
@@ -970,7 +1052,7 @@ fn glob_walk(fs: &dyn Listing, top: &Path, glob: &str, limit: usize) -> (Vec<Pat
     };
     let mut queue = VecDeque::from([(top.to_path_buf(), String::new(), depth)]);
     let mut read = 0;
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    let mut found: Vec<(String, Entry)> = Vec::new();
     let mut stopped = false;
     while let Some((dir, rel, depth)) = queue.pop_front() {
         if read == limit {
@@ -989,7 +1071,7 @@ fn glob_walk(fs: &dyn Listing, top: &Path, glob: &str, limit: usize) -> (Vec<Pat
                 Kind::Data => {
                     let parts: Vec<&str> = here.split('/').collect();
                     if segments_match(&pattern, &parts) {
-                        found.push((here, entry.path));
+                        found.push((here, entry));
                     }
                 }
                 Kind::Folder if depth > 1 => queue.push_back((entry.path, here, depth - 1)),
@@ -998,7 +1080,7 @@ fn glob_walk(fs: &dyn Listing, top: &Path, glob: &str, limit: usize) -> (Vec<Pat
         }
     }
     found.sort_by(|(a, _), (b, _)| a.to_lowercase().cmp(&b.to_lowercase()).then(a.cmp(b)));
-    (found.into_iter().map(|(_, path)| path).collect(), stopped)
+    (found.into_iter().map(|(_, entry)| entry).collect(), stopped)
 }
 
 /// Whether the path `parts` matches the glob `pattern`, a part each: `**` takes any number of
@@ -1079,6 +1161,7 @@ mod tests {
                                 Kind::of_file(&path)
                             },
                             path,
+                            modified: None,
                         })
                         .collect();
                     sort_entries(&mut entries);
@@ -1465,6 +1548,84 @@ mod tests {
         assert_eq!(b.glob(), None, "h clears the glob");
         assert_eq!(b.dir(), Path::new(DATA), "and stays in the folder");
         assert_eq!(b.entries().len(), 5, "and lists the folder again");
+    }
+
+    #[test]
+    fn a_name_typed_after_slash_finds_it_in_the_folder() {
+        let fs = disk();
+        let mut b = at("earthquakes.csv", &fs);
+        b.press("/", &fs);
+        b.set_glob("ES", &fs);
+        let names = |b: &Browser| b.entries().iter().map(Entry::name).collect::<Vec<_>>();
+        assert_eq!(names(&b), ["tides", "earthquakes.csv", "notes.txt"]);
+        assert_eq!(b.active_glob(), None, "a name is no glob");
+        assert_eq!(
+            b.canvas_folder(),
+            Some(Path::new(TIDES)),
+            "a folder found is previewed as one"
+        );
+        b.set_glob("quake", &fs);
+        assert_eq!(
+            b.clone().press("enter", &fs),
+            Effect::Add(vec![path("/home/ana/data/earthquakes.csv")], Vec::new()),
+            "Enter adds the file under the cursor"
+        );
+        b.set_glob("tid", &fs);
+        assert_eq!(b.press("enter", &fs), Effect::None);
+        assert_eq!(b.dir(), Path::new(TIDES), "and goes into a folder");
+        assert_eq!(b.glob(), None, "letting the name go");
+        b.press("/", &fs);
+        b.set_glob("nothing here", &fs);
+        assert!(b.entries().is_empty());
+        assert_eq!(b.press("a", &fs), Effect::None, "no row, so nothing to add");
+        b.press("h", &fs);
+        assert_eq!(b.entries().len(), 2, "h lists the whole folder again");
+    }
+
+    #[test]
+    fn s_sorts_the_newest_first_and_back_by_name() {
+        let mut fs = disk();
+        for (dir, name, secs) in [
+            (DATA, "notes.txt", 40),
+            (DATA, "tides", 30),
+            (DATA, "earthquakes.csv", 20),
+            (DATA, "shop", 10),
+            (TIDES, "tides.csv", 9),
+            (TIDES, "stations.csv", 8),
+        ] {
+            let listed = fs.0.get_mut(Path::new(dir)).expect("a folder");
+            let entry = listed.iter_mut().find(|e| e.name() == name);
+            entry.expect("an entry").modified =
+                Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+        }
+        let names = |b: &Browser| b.entries().iter().map(Entry::name).collect::<Vec<_>>();
+        let mut b = at("shop", &fs);
+        let by_name = names(&b);
+        b.press("s", &fs);
+        assert_eq!(b.order(), Order::Newest);
+        assert_eq!(
+            names(&b),
+            ["notes.txt", "tides", "earthquakes.csv", "shop", "archive"],
+            "newest first, the one with no time last"
+        );
+        assert_eq!(under_cursor(&b), "notes.txt", "the cursor is on the newest");
+        b.press("j", &fs);
+        b.press("l", &fs);
+        assert_eq!(
+            names(&b),
+            ["tides.csv", "stations.csv"],
+            "the order is kept in the folder gone into"
+        );
+        b.press("h", &fs);
+        b.set_glob("**/*s.csv", &fs);
+        assert_eq!(
+            names(&b)[..3],
+            ["earthquakes.csv", "tides.csv", "stations.csv"],
+            "a glob's matches are in the order too"
+        );
+        b.press("h", &fs);
+        b.press("s", &fs);
+        assert_eq!(names(&b), by_name);
     }
 
     #[test]
