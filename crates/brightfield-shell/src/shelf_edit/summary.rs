@@ -85,7 +85,7 @@ pub(super) fn column_drawn<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str>
 
 /// What the summary row of `axis` reads on `layer_index` of `plot`, or `None`
 /// where the layer's mark can draw no summary there: a mark or a map that takes
-/// no summary, an axis with nothing beside it to group by, a mark split by a colour
+/// no summary, an axis with no column across from it to group by, a mark split by a colour
 /// column, or an axis that holds the column the groups are of.
 #[must_use]
 pub fn axis_summary(plot: &PlotNode, layer_index: usize, axis: PlotAxis) -> Option<AxisSummary> {
