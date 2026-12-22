@@ -565,7 +565,7 @@ MIT — see [`LICENSE`](LICENSE)
 
 ## Contributing
 
-Contributions welcome! Please open an issue or PR.
+Bug reports, fixes, documentation and tests are welcome directly; a new feature starts as an issue. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build and test Brightfield, what the Mac App Store edition can run, and how to extend it.
 
 ## Credits
 

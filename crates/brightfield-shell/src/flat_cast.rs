@@ -603,12 +603,17 @@ mod tests {
             "DATE",
             "TIME",
             "TIMESTAMP",
+            "TIMESTAMP_NS",
             "TIMESTAMP WITH TIME ZONE",
             "BOOLEAN",
         ] {
             assert!(is_formatted_type(ty), "{ty}");
         }
-        for ty in ["JSON", "UUID", "INTERVAL", "POINT", "VARCHAR"] {
+        let unformatted = [
+            "JSON", "UUID", "INTERVAL", "VARCHAR", "STRUCT", "LIST", "MAP", "UNION", "VARIANT",
+            "GEOMETRY",
+        ];
+        for ty in unformatted {
             assert!(!is_formatted_type(ty), "{ty}");
         }
         // Every target the vendored transforms name is one or the other, so a new type in a
@@ -617,8 +622,7 @@ mod tests {
         for label in transforms.labels() {
             let ty = transforms.duckdb_type(label).unwrap_or_default();
             assert!(
-                is_formatted_type(ty)
-                    || ["JSON", "UUID", "INTERVAL", "POINT", "VARCHAR"].contains(&ty),
+                is_formatted_type(ty) || unformatted.contains(&ty),
                 "{label} casts to {ty}, which neither list names"
             );
         }
