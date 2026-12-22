@@ -3694,6 +3694,14 @@ fn spine_narrow_160pt_width_keeps_controls_bounded_and_visible() {
                     row.rect
                 );
             }
+            if row.role == brightfield_shell::protocol::SpineRole::PlumbingDrawer {
+                assert!(
+                    row.name_rect.right() <= body.right() - meridian_design::spacing::SPACE_3 + 0.5,
+                    "at {target_w}pt plumbing drawer label {:?} name_rect {:?} overflows dashed box inside body {body:?}",
+                    row.label,
+                    row.name_rect
+                );
+            }
         }
     }
 }

@@ -1574,15 +1574,16 @@ fn plumbing_drawer_row(
     let tint = |c: egui::Color32| c.gamma_multiply(alpha);
 
     let indent = f32::from(row.depth.min(3)) * spacing::SPACE_3;
+    let right_bound = if ui.clip_rect().is_positive() {
+        rect.right().min(ui.clip_rect().right())
+    } else {
+        rect.right()
+    };
+    let box_left = rect.left() + spacing::SPACE_3 + indent;
+    let box_right = (right_bound - spacing::SPACE_3).max(box_left);
     let box_rect = egui::Rect::from_min_max(
-        egui::pos2(
-            rect.left() + spacing::SPACE_3 + indent,
-            rect.top() + spacing::SPACE_1 / 2.0,
-        ),
-        egui::pos2(
-            rect.right() - spacing::SPACE_3,
-            rect.bottom() - spacing::SPACE_1 / 2.0,
-        ),
+        egui::pos2(box_left, rect.top() + spacing::SPACE_1 / 2.0),
+        egui::pos2(box_right, rect.bottom() - spacing::SPACE_1 / 2.0),
     );
     let bg = if interactive && response.hovered() {
         chrome::colour(sem.rows.hover_background)
@@ -1643,12 +1644,15 @@ fn plumbing_drawer_row(
         .0;
     }
 
-    let text = match &row.kind_badge {
+    let full_text = match &row.kind_badge {
         Some(kinds) if !kinds.is_empty() => format!("{} \u{b7} {kinds}", row.label),
         _ => row.label.clone(),
     };
     let text_ink = tint(chrome::colour(sem.text.secondary));
-    let galley = painter.layout_no_wrap(text, caption_font(), text_ink);
+    let font = caption_font();
+    let max_text_w = (right_x - x).max(0.0);
+    let fitted = fit_text_with_ellipsis(&painter, &full_text, &font, max_text_w);
+    let galley = painter.layout_no_wrap(fitted, font, text_ink);
     let name_rect =
         egui::Rect::from_min_size(egui::pos2(x, cy - galley.size().y / 2.0), galley.size());
     let room = egui::Rect::from_min_max(
@@ -2831,4 +2835,87 @@ fn paint_row_marks(
 /// size.
 pub(crate) fn caption_font() -> egui::FontId {
     egui::FontId::monospace(meridian_design::typography::UI_SIZE - 1.0)
+}
+
+/// Truncate `text` to fit within `max_width` pixels in `font`, appending an
+/// ellipsis (`…`) when truncated and trimming trailing spaces or middle dots
+/// before the ellipsis.
+fn fit_text_with_ellipsis(
+    painter: &egui::Painter,
+    text: &str,
+    font: &egui::FontId,
+    max_width: f32,
+) -> String {
+    if max_width <= 0.0 || text.is_empty() {
+        return String::new();
+    }
+    let measure = |s: &str| {
+        painter
+            .layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    };
+    if measure(text) <= max_width {
+        return text.to_owned();
+    }
+    let ellipsis = "\u{2026}";
+    if measure(ellipsis) > max_width {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let prefix: String = chars[..mid].iter().collect();
+        let trimmed = prefix.trim_end_matches([' ', '\u{b7}']);
+        let candidate = format!("{trimmed}{ellipsis}");
+        if measure(&candidate) <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let prefix: String = chars[..lo].iter().collect();
+    let trimmed = prefix.trim_end_matches([' ', '\u{b7}']);
+    format!("{trimmed}{ellipsis}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plumbing_drawer_label_truncates_with_ellipsis_inside_160pt_box() {
+        let ctx = egui::Context::default();
+        let label = "3 ingest steps \u{b7} CSV \u{b7} SQL";
+        let font = caption_font();
+        let mut narrow_fitted = String::new();
+        let mut narrow_w = 0.0_f32;
+        let mut wide_fitted = String::new();
+        let max_narrow = 112.0_f32;
+        let max_wide = 220.0_f32;
+
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            narrow_fitted = fit_text_with_ellipsis(painter, label, &font, max_narrow);
+            narrow_w = painter
+                .layout_no_wrap(narrow_fitted.clone(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x;
+            wide_fitted = fit_text_with_ellipsis(painter, label, &font, max_wide);
+        });
+
+        assert!(
+            narrow_fitted.ends_with('\u{2026}'),
+            "narrow 160pt drawer label must end with ellipsis: {narrow_fitted:?}"
+        );
+        assert!(
+            narrow_w <= max_narrow + 0.1,
+            "truncated width {narrow_w} must stay within inner width {max_narrow}"
+        );
+        assert_eq!(
+            wide_fitted, label,
+            "248pt width keeps full drawer label untruncated"
+        );
+    }
 }

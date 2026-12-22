@@ -938,6 +938,7 @@ fn decode_step_from_reading(
     let mut declared_out_tables = Vec::new();
     let mut declared_changes = Vec::new();
     let mut input_rels = Vec::new();
+    let mut other_paths = Vec::new();
     let mut depends = Vec::new();
     let mut depends_files = Vec::new();
     let mut stmts = Vec::new();
@@ -1091,6 +1092,12 @@ fn decode_step_from_reading(
                     out_tables.push(lower);
                 }
             }
+            let explicit_dep_files: BTreeSet<String> = step
+                .depends_on
+                .iter()
+                .map(|d| d.to_lowercase())
+                .chain(step.with_str("input").map(str::to_lowercase))
+                .collect();
             for read in &sr.reads {
                 let lower = read.to_lowercase();
                 if is_remote_asset(read, asset_kinds) {
@@ -1100,7 +1107,11 @@ fn decode_step_from_reading(
                         depends_files.push(read.clone());
                     }
                 } else if is_file_asset(read, asset_kinds) {
-                    depends_files.push(lower);
+                    if step.op.is_some() && !explicit_dep_files.contains(&lower) {
+                        other_paths.push(lower);
+                    } else {
+                        depends_files.push(lower);
+                    }
                 } else {
                     input_rels.push(lower);
                 }
@@ -1138,7 +1149,7 @@ fn decode_step_from_reading(
         declared_out_tables,
         declared_changes,
         input_rels,
-        other_paths: Vec::new(),
+        other_paths,
         depends,
         depends_files,
         stmts,
@@ -4076,5 +4087,51 @@ steps:
             assert_eq!(audit.stage.as_deref(), Some("Audit"), "{label}");
             assert!(audit.stage_authored, "{label}");
         }
+    }
+
+    #[test]
+    fn reading_path_preserves_terminal_dataset_and_publish_drawer_on_edgar_gleif() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/protocol/edgar_gleif");
+        let yaml = std::fs::read_to_string(dir.join("arcform.yaml")).expect("edgar_gleif yaml");
+        let manifest = parse_manifest_str(&yaml).expect("parse edgar_gleif");
+        let reading = arc::spec::read_protocol(&dir, &arc::spec::ReadOptions::default())
+            .expect("read_protocol edgar_gleif");
+        let graph = build_graph_from_reading(&manifest, &reading);
+
+        let sink_id = "file.edgar_gleif.build/edgar_gleif.parquet".to_string();
+        let mid_id = "file.edgar_gleif.build/sec_entities.parquet".to_string();
+        assert_eq!(
+            graph.nodes.get(&sink_id).map(|n| n.kind),
+            Some(AssetKind::Dataset),
+            "terminal parquet_export read only by publish sidecars must re-kind to Dataset"
+        );
+        assert_eq!(
+            graph.nodes.get(&mid_id).map(|n| n.kind),
+            Some(AssetKind::File),
+            "mid-pipeline parquet_export feeding downstream splink must stay File"
+        );
+
+        let sources = load_model_sources(&manifest, &dir);
+        let sql_sources = crate::cte::manifest_sql(&sources);
+        let source_steps = BTreeSet::new();
+        let input = crate::stage::ClassificationInput {
+            sql_sources: &sql_sources,
+            source_steps: &source_steps,
+        };
+        let classification = crate::stage::classify_graph(&graph, &input);
+        let drawer = classification
+            .drawers
+            .get(&sink_id)
+            .expect("terminal Dataset must carry publish-gate drawer on reading path");
+        assert_eq!(drawer.label, "2 publish gates");
+        assert!(drawer.steps.contains(&"validate".to_string()));
+        assert!(drawer.steps.contains(&"describe".to_string()));
+        assert!(
+            drawer
+                .hidden_nodes
+                .contains(&"file.edgar_gleif.datapackage.json".to_string()),
+            "publish drawer hides datapackage.json sidecar"
+        );
     }
 }
