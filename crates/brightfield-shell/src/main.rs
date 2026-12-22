@@ -179,8 +179,9 @@ Options:
                                   then exit.
 
 Exports (no window; <PROTOCOL> is a Protocol folder or its arcform.yaml, and
-<PANEL> is x, x.yaml or panels/x.yaml; each written path is printed, and the
-Protocol must have run):
+<PANEL> is a chart, dashboard or panel: x or x.yaml, looked for in charts/,
+dashboards/ and panels/, or either with its folder in front, as charts/x; each
+written path is printed, and the Protocol must have run):
   export-pdf                      The Protocol's bound report (report.md or
                                   manifest report:) as a PDF, with inline
                                   bindings, tables, charts, guard callouts, and
@@ -188,15 +189,12 @@ Protocol must have run):
                                   --allow-failed-guards exports despite failed
                                   premise checks).
   export-png                      One chart, dashboard or panel as a PNG
-                                  (<PANEL> may also be charts/x or
-                                  dashboards/x, and a bare x is looked for in
-                                  all three folders; default:
-                                  <PROTOCOL>/exports/<x>.png, at --scale 2 and
-                                  --theme light).
-  export-data                     The rows a panel reads from the database, one
-                                  file per table (default:
+                                  (default: <PROTOCOL>/exports/<x>.png, at
+                                  --scale 2 and --theme light).
+  export-data                     The rows a chart, dashboard or panel reads from
+                                  the database, one file per table (default:
                                   <PROTOCOL>/exports/<table>.csv). --out is a
-                                  directory when the panel reads several tables.
+                                  directory when it reads several tables.
   Exit 0 wrote the files, 1 an export failed (each problem on stderr), 2 the
   command line is wrong.
 
