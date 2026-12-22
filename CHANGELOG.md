@@ -19,11 +19,14 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 - Updated Protocol Graph keyboard shortcuts: `/` now focuses the Graph filter search in place of the retired node-jump overlay, `za` toggles stage, group, family, and CTE folds, `Enter` expands a focused folded tile or opens a node, and `Escape` unwinds filter search focus, active filters and lineage focus, and the Steps sheet in order.
 - In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
+- Upgraded FineType to `v0.6.71`. Opening a CSV or Parquet file with typed columns is faster, since FineType no longer rebuilds its value checks for every value, and six more timestamp formats are recognised.
 
 ### Fixed
 
-- A bar over several rows that share a category ends at their total, as Mosaic draws it, where it stopped at the largest row. Rows below zero stack downwards, `sort` and `limit` rank and keep whole categories, and a table too large to draw row by row is added up rather than sampled.
+- A Protocol you have not trusted yet now shows the charts in its `charts/` and `dashboards/` folders, drawn from the results it came with. Before, only charts in `panels/` were shown.
 - A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
+- A bar over several rows that share a category ends at their total, as Mosaic draws it, where it stopped at the largest row. Rows below zero stack downwards, `sort` and `limit` rank and keep whole categories, and a table too large to draw row by row is added up rather than sampled.
+- The NYC yellow taxi example opens without a warning: its trip-distance histogram counts on a linear axis, where the bars can be compared.
 
 ## [0.1.11] - 2026-12-22
 
