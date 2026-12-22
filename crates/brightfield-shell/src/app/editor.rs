@@ -808,8 +808,10 @@ impl ChartDoc {
     }
 
     /// The clauses [`Self::publish_grid_condition`] would publish to a page
-    /// loaded from `spec`. The page is first composed under them, so the
-    /// publish that follows finds them held and does not compose it again
+    /// loaded from `spec`. Where the page can be first composed under them
+    /// ([`LiveDashboard::present_holding`](crate::pipeline::LiveDashboard::present_holding)
+    /// says where it cannot), the publish that follows finds them held and
+    /// does not compose it again
     /// (`a_rebuild_under_a_grid_filter_composes_once`).
     pub(super) fn grid_clauses_for(
         &self,

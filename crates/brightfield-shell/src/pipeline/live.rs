@@ -945,7 +945,8 @@ impl LiveDashboard {
     /// after. One draws a plot with a `Domain: Fixed` axis or colour, which is
     /// pinned to what its first composition drew and so has to see every row.
     /// The other does not draw under the clauses: the refusal is the clause's,
-    /// and is not a reason to refuse the page.
+    /// and is not a reason to refuse the page. That page is tried once more
+    /// when the caller publishes them, which is what records the refusal.
     ///
     /// # Errors
     ///
