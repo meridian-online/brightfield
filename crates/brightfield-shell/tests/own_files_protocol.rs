@@ -813,6 +813,58 @@ fn opening_an_own_files_protocol_writes_no_export() {
 }
 
 #[test]
+fn opening_an_own_files_protocol_runs_no_operator_that_exports_or_publishes() {
+    let p = own_files::create(&csv_folder("exporting-op").join("orders.csv")).unwrap();
+    let manifest = p.dir.join("arcform.yaml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str(
+        "  - name: export\n    op: parquet_export@1\n    with:\n      input: raw_orders\n      \
+         dest: out/orders.parquet\n  - name: back\n    sql: models/back.sql\n  \
+         - name: counted\n    sql: models/counted.sql\n",
+    );
+    std::fs::write(&manifest, text).unwrap();
+    for (step, sql) in [
+        ("back", "back AS FROM read_parquet('out/orders.parquet')"),
+        (
+            "counted",
+            "counted AS SELECT count(*)::VARCHAR AS n FROM raw_orders",
+        ),
+    ] {
+        std::fs::write(
+            p.dir.join(format!("models/{step}.sql")),
+            format!("CREATE OR REPLACE TABLE {sql};\n"),
+        )
+        .unwrap();
+    }
+    let exported = p.dir.join("out/orders.parquet");
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+
+    own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+    assert!(!exported.exists(), "the open exported");
+    assert_eq!(query_strings(&db, "SELECT n FROM counted"), ["2"]);
+
+    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+    assert!(run.succeeded, "{}", run.log);
+    assert!(exported.exists(), "Run exports");
+    let back = "SELECT count(*)::VARCHAR FROM back";
+    assert_eq!(query_strings(&db, back), ["2"]);
+
+    // A later open leaves the file alone though its table changed, and the next Run writes it.
+    let before = std::fs::read(&exported).unwrap();
+    std::fs::write(
+        csv_folder("exporting-op").join("orders.csv"),
+        "id,customer_id,total\n10,1,19.5\n",
+    )
+    .unwrap();
+    own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+    assert_eq!(query_strings(&db, "SELECT n FROM counted"), ["1"]);
+    assert_eq!(std::fs::read(&exported).unwrap(), before);
+    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+    assert!(run.succeeded, "{}", run.log);
+    assert_eq!(query_strings(&db, back), ["1"]);
+}
+
+#[test]
 fn declared_outputs_and_a_report_do_not_stop_a_preview_without_its_export() {
     let (p, _) = exporting("exporting-outputs");
     let manifest = p.dir.join("arcform.yaml");

@@ -2,8 +2,9 @@
 //! Protocol by itself to make the tables it shows: when an own-files Protocol
 //! opens, when a file or a join is added to it, and when the canvas moves to a
 //! node no run has reached. A step whose SQL is `COPY ... TO` or `EXPORT
-//! DATABASE` would write or overwrite its file on each of those, so such a
-//! preview leaves the writing out, and only the analyst's Run writes the file.
+//! DATABASE`, or whose operator writes or publishes a file ([`PUBLISHERS`]),
+//! would do so on each of those, so such a preview leaves the writing out, and
+//! only the analyst's Run writes the file.
 //!
 //! arc runs a whole manifest, and runs the manifest of the folder it works in.
 //! So a preview of a Protocol that writes a file runs in a **stand-in** folder:
@@ -16,7 +17,8 @@
 //!
 //! What is left out:
 //!
-//! - a step whose SQL only writes a file;
+//! - a step whose SQL only writes a file, or whose operator writes or publishes
+//!   one;
 //! - the writing statements of a step that also makes a table, which runs
 //!   without them;
 //! - a step that reads a file one of those would write and that is not on disk
@@ -137,9 +139,37 @@ struct Without {
     db: PathBuf,
 }
 
-/// `path` without a leading `./`.
+/// The operators that write a file or publish one for others to read, each with
+/// the `with:` keys that say where on this machine: the operators arc stages as
+/// `publish`, less those that only check a file
+/// (`every_operator_arc_stages_as_publish_is_left_out_or_only_checks`).
+///
+/// An operator that fetches, unpacks or models writes a file too, but as a step
+/// on the way to a table, and a preview runs it.
+const PUBLISHERS: [(&str, &[&str]); 5] = [
+    ("parquet_export", &["dest", "descriptor_out"]),
+    ("datapackage_describe", &["out"]),
+    ("ducklake_write", &["local_catalog"]),
+    ("ducklake_publish", &["catalog"]),
+    ("lake_descriptor", &["out", "all"]),
+];
+
+/// The `with:` keys naming what the operator `op`, as a step writes it with or
+/// without a version, publishes; `None` when it is not one of [`PUBLISHERS`].
+fn published_by(op: &str) -> Option<&'static [&'static str]> {
+    let name = op.split_once('@').map_or(op, |(name, _)| name).trim();
+    PUBLISHERS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, keys)| *keys)
+}
+
+/// `path` without a leading `./`, nor the `ducklake:` a lake's catalogue may
+/// be named with.
 fn plain(path: &str) -> &str {
-    path.trim_start_matches("./")
+    path.strip_prefix("ducklake:")
+        .unwrap_or(path)
+        .trim_start_matches("./")
 }
 
 /// The name of the step `step`.
@@ -189,6 +219,20 @@ impl Without {
 
         // The step `step` without its writing; whether any of it is left.
         let mut strip = |step: &mut Value| -> Result<bool, String> {
+            if let Some(keys) = step
+                .get("op")
+                .and_then(Value::as_str)
+                .and_then(published_by)
+            {
+                writes_a_file = true;
+                let with = step.get("with");
+                unwritten.extend(
+                    keys.iter()
+                        .filter_map(|key| with?.get(key)?.as_str())
+                        .map(str::to_string),
+                );
+                return Ok(false);
+            }
             let Some(rel) = step.get("sql").and_then(Value::as_str) else {
                 return Ok(true);
             };
@@ -620,8 +664,85 @@ mod tests {
     }
 
     #[test]
+    fn every_operator_arc_stages_as_publish_is_left_out_or_only_checks() {
+        // Each reads a file, says whether it is sound, and writes nothing.
+        const CHECKS: [&str; 2] = ["finetype_validate", "frictionless_validate"];
+        for name in arc::spec::operator_catalog_names() {
+            let publishes = arc::spec::default_stage_for_operator(name) == Some("publish");
+            let keys = published_by(&format!("{name}@1"));
+            assert_eq!(
+                keys.is_some(),
+                publishes && !CHECKS.contains(&name),
+                "{name}"
+            );
+            let writes = arc::spec::operator_roles(name)
+                .unwrap_or_else(|| panic!("arc describes {name}"))
+                .writes;
+            if CHECKS.contains(&name) {
+                assert!(writes.is_empty(), "{name} writes {writes:?}");
+            }
+            for role in writes {
+                assert!(
+                    keys.is_none_or(|keys| keys.contains(&role.name.as_str())),
+                    "{name} also writes {}",
+                    role.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_operator_that_publishes_is_left_out_with_what_reads_its_file() {
+        let steps = "steps:\n  - name: a\n    sql: models/a.sql\n  \
+                     - name: export\n    op: parquet_export@1\n    with:\n      input: a\n      \
+                     dest: ./out/a.parquet\n  \
+                     - name: check\n    op: finetype_validate@1\n    with:\n      \
+                     parquet: out/a.parquet\n      schema: a.json\n  \
+                     - name: publish\n    op: ducklake_publish@1\n    with:\n      \
+                     file: out/a.parquet\n      catalog: ducklake:lake.ducklake\n      table: a\n  \
+                     - name: back\n    sql: models/back.sql\n  \
+                     - name: lake\n    sql: models/lake.sql\n  \
+                     - name: more\n    sql: models/more.sql\n";
+        let dir = protocol(
+            steps,
+            &[
+                ("a.sql", "CREATE TABLE a AS SELECT 1 AS n;"),
+                (
+                    "back.sql",
+                    "CREATE TABLE back AS FROM read_parquet('out/a.parquet');",
+                ),
+                (
+                    "lake.sql",
+                    "ATTACH 'ducklake:lake.ducklake' AS l; CREATE TABLE lake AS FROM l.a;",
+                ),
+                ("more.sql", "CREATE TABLE more AS FROM a;"),
+            ],
+        );
+        let left_out = || {
+            Without::of(dir.path())
+                .unwrap()
+                .expect("it publishes")
+                .left_out
+        };
+        assert_eq!(
+            left_out(),
+            BTreeSet::from(["export", "check", "publish", "back", "lake"].map(String::from))
+        );
+
+        // Once a Run has written them, what reads them is previewed over them.
+        std::fs::create_dir_all(dir.path().join("out")).unwrap();
+        std::fs::write(dir.path().join("out/a.parquet"), "").unwrap();
+        std::fs::write(dir.path().join("lake.ducklake"), "").unwrap();
+        assert_eq!(
+            left_out(),
+            BTreeSet::from(["export", "publish"].map(String::from))
+        );
+    }
+
+    #[test]
     fn a_literal_names_the_file_the_folder_or_a_glob_over_it() {
         for (read, file, expected) in [
+            ("ducklake:./l.ducklake", "l.ducklake", true),
             ("./out/a.csv", "out/a.csv", true),
             ("out/a.csv", "out/b.csv", false),
             ("out/parts/x.parquet", "out/parts", true),

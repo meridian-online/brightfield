@@ -38,7 +38,7 @@ Why: the folder was readable, since its manifest was, so a refused file in it is
 
 ## A step that writes a file
 
-Opening a Protocol of the analyst's own files runs it as a preview, and so does adding a file or a join to it, and moving the canvas to a table no run has made. None of those writes a file for the analyst: a step whose SQL is `COPY ... TO` or `EXPORT DATABASE` is left to their own Run (`crates/brightfield-shell/src/preview_writes.rs`).
+Opening a Protocol of the analyst's own files runs it as a preview, and so does adding a file or a join to it, and moving the canvas to a table no run has made. None of those writes a file for the analyst: a step whose SQL is `COPY ... TO` or `EXPORT DATABASE`, or whose operator writes or publishes a file, is left to their own Run (`crates/brightfield-shell/src/preview_writes.rs`).
 
 - **A step that only writes a file is left out**, and shows as not run. A step that also makes a table runs without its writing statements, so the table is there to look at. A hook is treated as a step is.
 - **A step that reads a file not yet written is left out too**, with each step that reads or changes what it makes, since the run would stop at it. Once the analyst's Run has written the file, a preview runs those steps over it as it stands.
@@ -49,7 +49,9 @@ Opening a Protocol of the analyst's own files runs it as a preview, and so does 
 
 Why not leave the statement in and undo it: arc would record the step as done, and the analyst's Run would then skip it as current and write nothing. Why not hold back the whole preview, as for a step that reads a secret: every Protocol with an export would open over old tables and refuse a new file or join.
 
-An `op:` step that writes a file, such as `parquet_export`, still runs in a preview. Its file is often what a later step reads.
+The operators left out are `parquet_export`, `datapackage_describe`, `ducklake_write`, `ducklake_publish` and `lake_descriptor`: the ones arc stages as `publish`, less `finetype_validate` and `frictionless_validate`, which only check a file and still run once it is there. The operator decides, not the step's own `stage:`. A `parquet_export` in the middle of a Protocol is left out too, though a later step may read its file, since a `COPY ... TO` there is; that later step waits for the first Run, and is previewed over the file from then on. A unit test holds the list to arc's catalogue, so an operator arc adds to the stage has to be placed.
+
+What a preview still runs: an operator that fetches, unpacks or models, whose file is a step on the way to a table; a `command:` step, since what it writes cannot be read from the manifest; and a `run_protocol` step, whose own Protocol may hold an export.
 
 ## The read runs on a worker
 
