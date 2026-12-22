@@ -3,8 +3,8 @@
 //! `y: { avg: wind }` with `x: weather` draws one shape a weather, at that
 //! weather's average wind. The words and the choices are here; which marks can
 //! draw one is the spec crate's
-//! ([`mark_could_summarise`](brightfield_spec::analysis::mark_could_summarise)),
-//! so the shelf writes no summary the saved file would not read back as one.
+//! ([`mark_could_summarise`]), so the shelf writes no summary the saved file
+//! would not read back as one.
 //!
 //! **A bar starts on the average.** A bar over raw rows draws a group's rows
 //! in one place, so the edit that first gives a bar a column on each axis writes `avg`
