@@ -889,3 +889,22 @@ fn a_deferred_run_does_not_start_when_the_window_is_waiting_to_close() {
         "only the preview run should have executed, not the deferred run"
     );
 }
+
+/// A node no run has reached is previewed in the Protocol's own database, and a hand-written
+/// `COPY` beside it is left to the analyst's Run.
+#[test]
+fn a_preview_of_a_node_writes_no_file_another_step_would() {
+    let (manifest, mut models) = bands_manifest();
+    let manifest = format!("{manifest}  - name: export\n    sql: models/export.sql\n");
+    models.push(("models/export.sql", "COPY price_bands TO 'bands.csv';\n"));
+    let dir = folder("beside-an-export", &manifest, &models);
+    let mut win = open(&dir, &manifest, &models);
+    click_grid_under(&mut win, "price_bands");
+    until(&mut win, "the node's rows", |win| draws(win, "7002"));
+    assert!(!dir.join("bands.csv").exists(), "the preview exported");
+    assert_eq!(
+        records(&dir).len(),
+        1,
+        "its record is in the Protocol's folder"
+    );
+}

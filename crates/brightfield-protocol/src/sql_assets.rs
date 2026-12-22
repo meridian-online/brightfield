@@ -245,6 +245,157 @@ pub fn split_statements(sql: &str) -> Vec<Fragment> {
     fragments
 }
 
+/// One statement of a SQL file that writes a file rather than a table: a
+/// `COPY ... TO` or an `EXPORT DATABASE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileWrite {
+    /// Byte range of the statement in the SQL, its trailing semicolon left out.
+    pub range: (usize, usize),
+    /// Where it writes, when that is a string and not an expression.
+    pub to: Option<String>,
+}
+
+/// What a SQL file writes outside its database ([`file_writes`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileWrites {
+    /// The statements that write a file, in order.
+    pub writes: Vec<FileWrite>,
+    /// Whether another statement may change the database: one that does not
+    /// open with one of [`SESSION_WORDS`].
+    pub makes_more: bool,
+}
+
+impl FileWrites {
+    /// The SQL `sql`, which these were read from, without the statements that
+    /// write a file.
+    #[must_use]
+    pub fn cut_from(&self, sql: &str) -> String {
+        let mut text = sql.to_string();
+        for FileWrite { range, .. } in self.writes.iter().rev() {
+            let (start, end) = *range;
+            // The semicolon goes too, so no empty statement is left.
+            let rest = &sql[end..];
+            let gap = rest.len() - rest.trim_start().len();
+            let end = if rest.trim_start().starts_with(';') {
+                end + gap + 1
+            } else {
+                end
+            };
+            text.replace_range(start..end, "");
+        }
+        text
+    }
+}
+
+/// The first words of statements that leave nothing in the database for a
+/// later step.
+const SESSION_WORDS: &[&str] = &[
+    "load", "install", "set", "reset", "use", "attach", "detach", "pragma", "begin", "commit",
+    "select", "from",
+];
+
+/// The statements of `sql` that write a file, read by token: a `COPY` or a `TO`
+/// in a comment, a string or a quoted name is not one, and neither is a
+/// `COPY ... FROM`. `None` when `sql` does not tokenise.
+#[must_use]
+pub fn file_writes(sql: &str) -> Option<FileWrites> {
+    let dialect = DuckDbDialect {};
+    Tokenizer::new(&dialect, sql).tokenize().ok()?;
+    let mut out = FileWrites::default();
+    for fragment in split_statements(sql) {
+        let tokens: Vec<Token> = Tokenizer::new(&dialect, &fragment.text)
+            .tokenize()
+            .ok()?
+            .into_iter()
+            .filter(|token| !matches!(token, Token::Whitespace(_)))
+            .collect();
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        if let Some(to) = file_write_target(&tokens) {
+            out.writes.push(FileWrite {
+                range: (fragment.start, fragment.end),
+                to,
+            });
+        } else if !SESSION_WORDS.iter().any(|word| is_word(first, word)) {
+            out.makes_more = true;
+        }
+    }
+    Some(out)
+}
+
+/// The string literals of `sql`, in order, comments left out. Empty when it
+/// does not tokenise.
+#[must_use]
+pub fn string_literals(sql: &str) -> Vec<String> {
+    Tokenizer::new(&DuckDbDialect {}, sql)
+        .tokenize()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(string_of)
+        .collect()
+}
+
+/// Whether `sql` holds one of `names`, each lowercased, as a word outside its
+/// strings and comments. A name with a schema is looked for by its last part.
+#[must_use]
+pub fn mentions(sql: &str, names: &BTreeSet<String>) -> bool {
+    let names: BTreeSet<&str> = names
+        .iter()
+        .filter_map(|name| name.rsplit('.').next())
+        .collect();
+    Tokenizer::new(&DuckDbDialect {}, sql)
+        .tokenize()
+        .unwrap_or_default()
+        .iter()
+        .any(|token| {
+            matches!(token, Token::Word(w) if names.contains(w.value.to_lowercase().as_str()))
+        })
+}
+
+/// Whether `token` is the bare word `word`, in any case.
+fn is_word(token: &Token, word: &str) -> bool {
+    matches!(token, Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(word))
+}
+
+/// The text of a string token.
+fn string_of(token: &Token) -> Option<String> {
+    match token {
+        Token::SingleQuotedString(s) | Token::EscapedStringLiteral(s) => Some(s.clone()),
+        Token::DollarQuotedString(s) => Some(s.value.clone()),
+        _ => None,
+    }
+}
+
+/// Where the statement of `tokens` writes a file: `None` for a statement that
+/// does not, and an inner `None` when the destination is an expression.
+fn file_write_target(tokens: &[Token]) -> Option<Option<String>> {
+    // `EXPLAIN ANALYZE` runs the statement it explains.
+    let start = tokens
+        .iter()
+        .position(|t| !is_word(t, "explain") && !is_word(t, "analyze"))?;
+    let tokens = &tokens[start..];
+    if is_word(&tokens[0], "export") {
+        return Some(tokens.iter().find_map(string_of));
+    }
+    // `COPY FROM DATABASE a TO b` copies between databases, not to a file.
+    if !is_word(&tokens[0], "copy") || tokens.get(1).is_some_and(|t| is_word(t, "from")) {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth -= 1,
+            _ if depth == 0 && is_word(token, "to") => {
+                return Some(tokens.get(at + 1).and_then(string_of));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Collects consumed relations/files from one statement's AST. CTE names are
 /// gathered separately and subtracted afterwards — a CTE reference is
 /// statement-local, not lineage.
@@ -778,6 +929,48 @@ pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_statement_that_writes_a_file_is_told_from_one_that_does_not() {
+        let targets = |sql: &str| -> Vec<Option<String>> {
+            file_writes(sql)
+                .expect("it tokenises")
+                .writes
+                .into_iter()
+                .map(|w| w.to)
+                .collect()
+        };
+        let to = |path: &str| vec![Some(path.to_string())];
+        for (sql, expected) in [
+            ("COPY orders TO 'out.csv' (HEADER);", to("out.csv")),
+            ("copy \"to\" to 'it''s.csv'", to("it's.csv")),
+            (
+                "COPY(SELECT a AS \"to\" FROM t)TO's3://b/k'",
+                to("s3://b/k"),
+            ),
+            ("-- why\nCOPY t (a, b) TO 'x.parquet'", to("x.parquet")),
+            ("EXPLAIN ANALYZE COPY t TO 'x.csv'", to("x.csv")),
+            ("EXPORT DATABASE 'all' (FORMAT parquet)", to("all")),
+            ("COPY t TO (getvariable('p'))", vec![None]),
+            ("COPY t FROM 'in.csv'", vec![]),
+            ("COPY FROM DATABASE a TO b", vec![]),
+            ("-- COPY t TO 'x.csv'\nSELECT 'COPY t TO x'", vec![]),
+        ] {
+            assert_eq!(targets(sql), expected, "{sql}");
+        }
+        assert_eq!(file_writes("COPY t TO 'unended"), None);
+    }
+
+    #[test]
+    fn a_file_write_beside_a_table_says_more_is_made() {
+        let sql = "LOAD httpfs;\nCREATE TABLE a AS SELECT 1;\nCOPY a TO 'a.csv';";
+        let mixed = file_writes(sql).unwrap();
+        assert!(mixed.makes_more);
+        let (start, end) = mixed.writes[0].range;
+        assert_eq!(&sql[start..end], "COPY a TO 'a.csv'");
+        let alone = file_writes("LOAD httpfs; SET VARIABLE x = 1; COPY a TO 'a.csv';").unwrap();
+        assert!(!alone.makes_more);
+    }
 
     #[test]
     fn pds_split_semicolon_in_string_never_splits() {

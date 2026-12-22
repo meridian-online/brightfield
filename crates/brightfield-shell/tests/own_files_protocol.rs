@@ -676,3 +676,193 @@ fn a_raw_table_that_cannot_be_read_keeps_the_written_recorded() {
         Some(column_record::Negatives::Parentheses)
     );
 }
+
+/// A Protocol of `orders.csv` whose own load is followed by a table, a step that exports it, a
+/// step that reads the export, and a step that writes a file and makes a table.
+fn exporting(name: &str) -> (own_files::OwnProtocol, PathBuf) {
+    let input = csv_folder(name).join("orders.csv");
+    let p = own_files::create(&input).unwrap();
+    let outside = scratch().join(format!("{name}-outside.csv"));
+    let _ = std::fs::remove_file(&outside);
+    let manifest = p.dir.join("arcform.yaml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    for (step, sql) in [
+        (
+            "big",
+            "CREATE OR REPLACE TABLE big AS FROM raw_orders WHERE total > 10;\n".to_string(),
+        ),
+        ("export", "COPY big TO 'big.csv' (HEADER);\n".to_string()),
+        (
+            "back",
+            "CREATE OR REPLACE TABLE back AS FROM read_csv('big.csv');\n".to_string(),
+        ),
+        (
+            "both",
+            format!(
+                "CREATE OR REPLACE TABLE counted AS SELECT count(*)::VARCHAR AS n FROM big;\n\
+                 COPY counted TO '{}';\n",
+                outside.display()
+            ),
+        ),
+    ] {
+        std::fs::write(p.dir.join(format!("models/{step}.sql")), sql).unwrap();
+        text.push_str(&format!("  - name: {step}\n    sql: models/{step}.sql\n"));
+    }
+    std::fs::write(manifest, text).unwrap();
+    (p, outside)
+}
+
+#[test]
+fn opening_an_own_files_protocol_writes_no_export() {
+    let (p, outside) = exporting("exporting");
+    let before = std::fs::read(p.dir.join("arcform.yaml")).unwrap();
+    let opened = own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+    assert!(matches!(
+        opened.protocol.profiles[0].outcome,
+        ProfileOutcome::Profiled { row_count: 2, .. }
+    ));
+
+    assert!(!p.dir.join("big.csv").exists(), "the open exported");
+    assert!(!outside.exists(), "the open wrote outside the folder");
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    assert_eq!(query_strings(&db, "SELECT n FROM counted"), ["1"]);
+    assert_eq!(std::fs::read(p.dir.join("arcform.yaml")).unwrap(), before);
+
+    // The window takes the preview's record on, with the steps left out as not run.
+    let mut inputs = brightfield_shell::protocol::load_protocol_through_arc(
+        &p.dir,
+        brightfield_shell::run::reading_duckdb().as_deref(),
+    )
+    .unwrap();
+    let name = inputs.protocol.clone();
+    inputs.adopt_newest_run(&p.dir, &name);
+    assert!(inputs.run.is_some(), "the preview's record is taken on");
+    assert!(inputs.run_is_preview);
+    let ran: Vec<(&str, &str)> = inputs
+        .sheet_rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.status))
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            ("load_orders", "ok"),
+            ("big", "ok"),
+            ("export", "not run"),
+            ("back", "not run"),
+            ("both", "ok"),
+        ]
+    );
+
+    // The step that ran without its writing is not one the analyst has edited, until they do.
+    let read = || {
+        let sql = |step: &str| {
+            let text = std::fs::read_to_string(p.dir.join(format!("models/{step}.sql"))).unwrap();
+            (step.to_string(), text)
+        };
+        std::collections::BTreeMap::from(["big", "both"].map(sql))
+    };
+    inputs.mark_stale_edits(&read());
+    assert!(inputs.edits.is_empty(), "{:?}", inputs.edits);
+    let both = p.dir.join("models/both.sql");
+    let kept = std::fs::read_to_string(&both).unwrap();
+    std::fs::write(&both, kept.replace("count(*)", "count(id)")).unwrap();
+    inputs.mark_stale_edits(&read());
+    assert!(!inputs.edits.is_empty(), "an edit to the table's SQL shows");
+    std::fs::write(&both, kept).unwrap();
+
+    // The analyst's Run writes both files: no preview recorded a write as done.
+    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+    assert!(run.succeeded, "{}", run.log);
+    assert!(p.dir.join("big.csv").exists());
+    assert!(outside.exists());
+    assert_eq!(
+        query_strings(&db, "SELECT total::VARCHAR FROM back"),
+        ["20.0"]
+    );
+
+    let exported = std::fs::read(p.dir.join("big.csv")).unwrap();
+
+    // And a later open leaves what the Run wrote alone, though the source changed.
+    std::fs::write(p.dir.join("big.csv"), "total\n99.0\n").unwrap();
+    std::fs::remove_file(&outside).unwrap();
+    std::fs::write(
+        csv_folder("exporting").join("orders.csv"),
+        "id,customer_id,total\n10,1,19.5\n11,2,20.0\n",
+    )
+    .unwrap();
+    own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(p.dir.join("big.csv")).unwrap(),
+        "total\n99.0\n"
+    );
+    assert!(!outside.exists());
+    assert_eq!(query_strings(&db, "SELECT n FROM counted"), ["2"]);
+
+    // The next Run writes the table that open made afresh, though the export's SQL and the file
+    // the last Run wrote are as they were.
+    std::fs::write(p.dir.join("big.csv"), exported).unwrap();
+    let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+    assert!(run.succeeded, "{}", run.log);
+    let big = std::fs::read_to_string(p.dir.join("big.csv")).unwrap();
+    assert!(big.contains("19.5") && big.contains("20.0"), "{big}");
+    assert_eq!(
+        query_strings(&db, "SELECT total::VARCHAR FROM back ORDER BY total"),
+        ["19.5", "20.0"]
+    );
+}
+
+#[test]
+fn declared_outputs_and_a_report_do_not_stop_a_preview_without_its_export() {
+    let (p, _) = exporting("exporting-outputs");
+    let manifest = p.dir.join("arcform.yaml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(p.dir.join("report.md"), "# Orders\n").unwrap();
+    std::fs::write(
+        &manifest,
+        format!("outputs:\n  - big.csv\nreport: report.md\n{text}"),
+    )
+    .unwrap();
+    own_files::run_preview(&p.dir, &runner()).unwrap();
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    assert_eq!(query_strings(&db, "SELECT n FROM counted"), ["1"]);
+    assert!(!p.dir.join("big.csv").exists());
+}
+
+#[test]
+fn a_preview_that_cannot_leave_the_writing_out_does_not_run() {
+    let (p, outside) = exporting("exporting-held");
+    std::fs::write(
+        p.dir.join("models/big.sql"),
+        "CREATE OR REPLACE TABLE big AS FROM read_csv('../elsewhere.csv');\n",
+    )
+    .unwrap();
+    assert_eq!(
+        own_files::run_preview(&p.dir, &runner()),
+        Err(brightfield_shell::preview_writes::NOT_PREVIEWED.to_string())
+    );
+    assert_eq!(
+        own_files::run_preview_for_open(&p.dir, &runner()),
+        Ok(None),
+        "the open goes on over the tables the last run made"
+    );
+    assert!(!p.dir.join("big.csv").exists());
+    assert!(!outside.exists());
+}
+
+#[test]
+fn a_sample_writes_no_file_outside_its_copy() {
+    let (p, outside) = exporting("exporting-sample");
+    let into = tempfile::tempdir().unwrap();
+    let copy = brightfield_shell::node_preview::sample_run(
+        &p.dir,
+        &runner(),
+        into.path(),
+        &brightfield_shell::node_preview::Upstream::default(),
+    )
+    .unwrap();
+    let db = arc::spec::protocol_db_path(&copy).unwrap();
+    assert_eq!(query_strings(&db, "SELECT n FROM counted"), ["1"]);
+    assert!(!outside.exists(), "the sample wrote outside its copy");
+    assert!(!p.dir.join("big.csv").exists());
+}
