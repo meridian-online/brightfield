@@ -544,7 +544,7 @@ impl Place {
 }
 
 /// **One open place while the window holds the model**: the model pane
-/// itself, or the rows it opened in the grid.
+/// itself, the rows it opened in the grid, or a step of its Protocol.
 ///
 /// A place of its own rather than a [`Place`], because the model swaps the
 /// window's documents to open a table's rows: the grid it opens is another
@@ -559,25 +559,29 @@ pub enum ModelPlace {
     Table(String),
     /// A join's joined rows, opened in the grid.
     Join(String),
+    /// A step of the model's Protocol, opened with its SQL beside its output.
+    Step(String),
 }
 
 impl ModelPlace {
-    /// The name its tab gives it: the table or join, or "Protocol" for the
+    /// The name its tab gives it: the table, join or step, or "Protocol" for the
     /// model, which is the whole Protocol's.
     #[must_use]
     pub fn node(&self) -> &str {
         match self {
             Self::Model => "Protocol",
-            Self::Table(name) | Self::Join(name) => name,
+            Self::Table(name) | Self::Join(name) | Self::Step(name) => name,
         }
     }
 
-    /// The activity its tab names: the model, or the grid its rows are in.
+    /// The activity its tab names: the model, the grid its rows are in, or
+    /// the step.
     #[must_use]
     pub const fn activity(&self) -> &'static str {
         match self {
             Self::Model => "Model",
             Self::Table(_) | Self::Join(_) => "Grid",
+            Self::Step(_) => "Step",
         }
     }
 }

@@ -17,6 +17,9 @@ use super::{
     rail_collapse, remembered_id, Boot, MeridianApp, Overlay, ProtocolOpenTelemetry,
 };
 
+/// The banner over rows from before the last run, kept for the unsaved edits they hold.
+const GRID_BEFORE_RUN: &str = "model-grid-before-run";
+
 /// The model pane's document and its live item, while the window holds an own-files Protocol.
 ///
 /// It is kept, as the panel tiles are, while the inspector's Open in grid puts rows on the
@@ -38,6 +41,15 @@ pub(super) struct ModelDoc {
     /// The join whose joined rows the grid holds while the pane waits behind it: `None` while the
     /// pane is on the canvas, and for a table's rows.
     grid_join: Option<String>,
+    /// What the canvas last held over the grid's document other than a step, for the way back
+    /// from one. `None` again when that document goes.
+    behind_step: Option<super::CanvasHolds>,
+    /// The step the canvas held on the last frame drawn over the grid's document, by which the
+    /// frame that leaves it knows it did ([`MeridianApp::settle_canvas_behind_step`]).
+    step_in_front: Option<String>,
+    /// Whether a run landed since the grid's document was opened, so its rows may be from before
+    /// it.
+    pub(super) grid_before_run: bool,
     /// The places the reader has been while the window holds the model, listed above its spine:
     /// the pane, and each table's or join's rows it opened in the grid. Kept with the pane, so
     /// they go when it does.
@@ -118,6 +130,13 @@ pub(super) struct ModelSpine {
     /// group never drops a valid derived table from Open Places
     /// (`folding_stage_in_model_spine_keeps_derived_table_open_place`).
     pub(super) all_tables: Vec<String>,
+    /// The raw and failed-rows tables of the steps the Protocol was made with, which no row opens
+    /// but a step's Grid does, so their open places stand while the Protocol makes them.
+    plumbing_tables: Vec<String>,
+    /// The Protocol's steps by name, with the tables of [`Self::all_tables`] a step makes and
+    /// then those it reads. Independent of fold state, as that is.
+    pub(super) step_tables:
+        std::collections::BTreeMap<brightfield_protocol::graph::StepId, Vec<String>>,
     /// Cache key: model generation, last run id, manifest mtime, runs dir mtime,
     /// the shared [`brightfield_protocol::FoldState`], and any temporarily
     /// revealed pick tables.
@@ -284,6 +303,7 @@ impl ModelDoc {
             // Any derived tabular step recorded after the model's own load/silver/failed steps
             // (for example a `join-tables` step) also opens its grid view when clicked on the
             // spine and stays valid in Open Places even when its stage or group is folded.
+            let mut plumbing_tables: Vec<String> = Vec::new();
             for node in model.full_graph().nodes.values() {
                 if node.kind == brightfield_protocol::graph::AssetKind::Source
                     || !node.kind.is_tabular()
@@ -294,10 +314,37 @@ impl ModelDoc {
                     .step
                     .as_deref()
                     .is_some_and(|step| made_with.contains(step));
-                if !is_made_with && !tables.iter().any(|t| t.eq_ignore_ascii_case(&node.label)) {
+                if tables.iter().any(|t| t.eq_ignore_ascii_case(&node.label)) {
+                    continue;
+                }
+                if is_made_with {
+                    plumbing_tables.push(node.label.clone());
+                } else {
                     tables.push(node.label.clone());
                 }
             }
+            let full = model.full_graph();
+            let listed = |id: &brightfield_protocol::graph::AssetId| {
+                let label = &full.nodes.get(id)?.label;
+                tables.iter().find(|t| *t == label).cloned()
+            };
+            let step_tables = full
+                .seams
+                .keys()
+                .map(|step| {
+                    let made = full
+                        .nodes
+                        .iter()
+                        .filter(|(_, n)| n.step.as_ref() == Some(step))
+                        .map(|(id, _)| id);
+                    let read = full
+                        .edges
+                        .iter()
+                        .filter(|e| e.via.as_ref() == Some(step))
+                        .map(|e| &e.from);
+                    (step.clone(), made.chain(read).filter_map(listed).collect())
+                })
+                .collect();
             let updated_key = (
                 base_key.0,
                 base_key.1,
@@ -310,6 +357,8 @@ impl ModelDoc {
                 tables: crate::protocol::SpineTables::of(&spine, &tables),
                 thin_tables: crate::protocol::SpineTables::of(&thin_spine, &tables),
                 all_tables: tables,
+                plumbing_tables,
+                step_tables,
                 spine,
                 thin_spine,
                 caption: model.spine_caption(),
@@ -340,8 +389,19 @@ impl ModelDoc {
         self.in_grid.is_none()
     }
 
-    /// The place the canvas shows: the pane, or the rows it opened in the grid.
-    pub(super) fn place_shown(&self) -> crate::spine::ModelPlace {
+    /// The place the canvas shows: the pane, or, behind the grid, the step `canvas` holds or the
+    /// rows the pane opened.
+    pub(super) fn place_shown(&self, canvas: &super::CanvasHolds) -> crate::spine::ModelPlace {
+        use crate::spine::ModelPlace;
+        if let (Some(_), super::CanvasHolds::Step { step }) = (&self.in_grid, canvas) {
+            return ModelPlace::Step(step.clone());
+        }
+        self.place_behind_a_step()
+    }
+
+    /// The place a step on the canvas stands in front of: the rows in the grid, or the pane when
+    /// it opened none.
+    pub(super) fn place_behind_a_step(&self) -> crate::spine::ModelPlace {
         use crate::spine::ModelPlace;
         match (&self.in_grid, &self.grid_table, &self.grid_join) {
             (None, _, _) => ModelPlace::Model,
@@ -352,7 +412,7 @@ impl ModelDoc {
     }
 
     /// Whether the model still has what `place` shows: its table (including a derived step table
-    /// listed on its spine), or its join.
+    /// listed on its spine, and a raw or failed-rows table), or its join.
     pub(super) fn has_place(&self, place: &crate::spine::ModelPlace) -> bool {
         use crate::spine::ModelPlace;
         let model = &self.doc.model;
@@ -361,13 +421,53 @@ impl ModelDoc {
             ModelPlace::Table(name) => {
                 model.datasets.iter().any(|d| d.name == *name)
                     || self.grid_table.as_deref() == Some(name.as_str())
-                    || self
-                        .spine
-                        .as_ref()
-                        .is_some_and(|s| s.all_tables.iter().any(|t| t.eq_ignore_ascii_case(name)))
+                    || self.spine.as_ref().is_some_and(|s| {
+                        s.all_tables
+                            .iter()
+                            .chain(&s.plumbing_tables)
+                            .any(|t| t.eq_ignore_ascii_case(name))
+                    })
             }
             ModelPlace::Join(name) => model.relationships.iter().any(|r| r.name == *name),
+            ModelPlace::Step(name) => self.knows_step(name),
         }
+    }
+
+    /// Whether the Protocol has a step named `step`, by the spine last built and whatever is
+    /// folded on it. A spine not built yet, or one of a manifest that would not read, lists no
+    /// step to judge by, and drops none.
+    pub(super) fn knows_step(&self, step: &str) -> bool {
+        self.spine
+            .as_ref()
+            .is_none_or(|s| s.step_tables.is_empty() || s.step_tables.contains_key(step))
+    }
+
+    /// The tables whose rows the grid could hold while `step` is on the canvas, first choice
+    /// first: those `step` makes, those it reads, then any the model or a step makes, so a step
+    /// that makes no table, or whose table no run has made, opens too. Only tables the
+    /// Protocol's database holds are listed.
+    fn tables_beside_step(
+        &mut self,
+        step: &str,
+        fold_state: &mut brightfield_protocol::FoldState,
+    ) -> Vec<String> {
+        let dir = self.doc.protocol.dir.clone();
+        let held = self.spine(fold_state, &[]);
+        let mut tables: Vec<String> = Vec::new();
+        for table in held
+            .step_tables
+            .get(step)
+            .into_iter()
+            .flatten()
+            .chain(&held.all_tables)
+        {
+            if !tables.contains(table)
+                && crate::model_inspector::table_exists(&dir, table).unwrap_or(false)
+            {
+                tables.push(table.clone());
+            }
+        }
+        tables
     }
 }
 
@@ -384,7 +484,12 @@ pub(super) fn draw_model_navigator_rail(
     model: &mut ModelDoc,
     protocol_doc: &mut ProtocolDoc,
     mode: Mode,
-) -> (Option<chrome::StripDrawn>, egui::Rect, Option<String>) {
+) -> (
+    Option<chrome::StripDrawn>,
+    egui::Rect,
+    Option<crate::protocol::SpineAsk>,
+) {
+    use crate::protocol::SpineAsk;
     let navigator_collapsed = spine_width == crate::spine::SpineWidth::Thin;
     let navigator_widget = navigator_panel(navigator, spine_width);
     let (
@@ -420,8 +525,9 @@ pub(super) fn draw_model_navigator_rail(
     for row in &mut spine.rows {
         row.selected = row.role == SpineRole::Model;
     }
+    let spine = crate::protocol::with_dirty_steps(spine, &protocol_doc.dirty_steps);
     let mut rail_strip = None;
-    let mut rail_clicked: Option<String> = None;
+    let mut rail_clicked: Option<SpineAsk> = None;
     let mut fold_clicked: Option<crate::spine::SpineFold> = None;
     let mut compact_picked = false;
     let mut expand_all_picked = false;
@@ -450,10 +556,15 @@ pub(super) fn draw_model_navigator_rail(
                     mode,
                 );
                 protocol_doc.thin_marks = marks;
-                if let Some(idx) = clicked_idx {
-                    rail_clicked =
-                        crate::protocol::step_target_table(&thin_spine, idx, &thin_tables);
-                }
+                // A mark opens its step's table, and a step that makes none opens itself.
+                rail_clicked = clicked_idx.and_then(|idx| {
+                    crate::protocol::step_target_table(&thin_spine, idx, &thin_tables)
+                        .map(SpineAsk::Table)
+                        .or_else(|| {
+                            let step = thin_spine.rows.get(idx)?.step_id()?;
+                            Some(SpineAsk::Step(step.to_string()))
+                        })
+                });
                 return;
             }
             ui.set_min_width(ui.available_width());
@@ -528,23 +639,13 @@ pub(super) fn draw_model_navigator_rail(
                                                 .flatten()
                                         })
                                     })
-                                    .map(str::to_string);
+                                    .map(|table| SpineAsk::Table(table.to_string()));
                             }
                         }
                     }
                     Some(crate::protocol::CanvasHit::Chip(..)) | None => {}
                 }
             } else {
-                let model_steps: std::collections::BTreeSet<String> = spine
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, r)| {
-                        r.role == SpineRole::Step
-                            && crate::protocol::step_target_table(&spine, *i, &tables).is_some()
-                    })
-                    .map(|(_, r)| r.label.clone())
-                    .collect();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(&mut child, |ui| {
@@ -556,9 +657,8 @@ pub(super) fn draw_model_navigator_rail(
                             new_chart: None,
                             shows: &|row| row.role == SpineRole::Model,
                             senses_click: &|row| {
-                                tables.table(row).is_some()
-                                    || (row.role == SpineRole::Step
-                                        && model_steps.contains(&row.label))
+                                row.role != SpineRole::Model
+                                    && crate::protocol::row_ask(&tables, row, false).is_some()
                             },
                             muted: &|_| false,
                             folds: true,
@@ -577,11 +677,7 @@ pub(super) fn draw_model_navigator_rail(
                             .and_then(|row| row.fold.clone());
                         rail_clicked = listed.clicked.or(listed.step_clicked).and_then(|i| {
                             let row = spine.rows.get(i)?;
-                            if row.role == SpineRole::Step {
-                                crate::protocol::step_target_table(&spine, i, &tables)
-                            } else {
-                                tables.table(row).map(str::to_string)
-                            }
+                            crate::protocol::row_ask(&tables, row, listed.step_clicked.is_some())
                         });
                     });
             }
@@ -938,6 +1034,9 @@ impl MeridianApp {
             last_run_said: None,
             grid_table: None,
             grid_join: None,
+            behind_step: None,
+            step_in_front: None,
+            grid_before_run: false,
             places: crate::spine::OpenPlaces::default(),
             spine: None,
             reveal_spine: None,
@@ -1125,6 +1224,9 @@ impl MeridianApp {
                         if let Some(table) = self.protocol.doc.model.table().cloned() {
                             self.canvas_holds = super::CanvasHolds::Dashboard { node, table };
                         }
+                    }
+                    super::CanvasHolds::Step { step } => {
+                        self.open_model_step(ctx, &step);
                     }
                     _ => {}
                 }
@@ -1490,10 +1592,15 @@ impl MeridianApp {
                 let showing = format!("Table {table_name}");
                 model.grid_table = Some(table_name);
                 model.grid_join = None;
+                model.behind_step = None;
+                model.step_in_front = None;
+                model.grid_before_run = false;
                 model.in_grid = Some(showing);
                 self.model = Some(model);
                 self.notifications
                     .dismiss(NotificationId::new("open-model-grid"));
+                self.notifications
+                    .dismiss(NotificationId::new(GRID_BEFORE_RUN));
                 ctx.request_repaint();
                 true
             }
@@ -1512,6 +1619,215 @@ impl MeridianApp {
                 false
             }
         }
+    }
+
+    /// **Open `step` of the model's Protocol on the canvas**, its SQL beside its output, with the
+    /// pane waiting behind it as it waits behind a table's rows. The grid of a table the step
+    /// makes or reads is opened first when none is, since its document is what lays the
+    /// Protocol's steps out; over a grid already open the canvas moves alone, and unsaved chart
+    /// edits stay where they are. Answers whether the step is on the canvas.
+    pub(super) fn open_model_step(&mut self, ctx: &egui::Context, step: &str) -> bool {
+        if self.model_behind_grid()
+            && !self.protocol.doc.model.knows_step(step)
+            && !self.back_to_model()
+        {
+            return false;
+        }
+        let banner = NotificationId::new("open-model-step");
+        if !self.model_behind_grid() {
+            let Some(model) = self.model.as_mut() else {
+                return false;
+            };
+            let tables = model.tables_beside_step(step, &mut self.protocol.doc.model.fold_state);
+            if tables.is_empty() {
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Error, "Could not open this step").body(
+                        format!(
+                            "This Protocol has no tables to show {step} beside yet. Run the \
+                             Protocol, then open the step again."
+                        ),
+                    ),
+                );
+                ctx.request_repaint();
+                return false;
+            }
+            // The grid refuses a table it cannot draw, which is no reason to refuse the step: the
+            // next one stands behind it instead.
+            let opened = tables.into_iter().any(|table| {
+                self.open_model_in_grid(
+                    ctx,
+                    &brightfield_render::model_scene::Selection::Dataset(table),
+                )
+            });
+            if !opened {
+                return false;
+            }
+        }
+        if !self.protocol.doc.model.knows_step(step) {
+            return false;
+        }
+        self.notifications.dismiss(banner);
+        self.protocol.doc.model.select_step(step.to_string());
+        self.graph_reached_from = None;
+        if !matches!(self.canvas_holds, super::CanvasHolds::Step { .. }) {
+            if let Some(model) = self.model.as_mut() {
+                model.behind_step = Some(self.canvas_holds.clone());
+            }
+        }
+        self.canvas_holds = super::CanvasHolds::Step {
+            step: step.to_string(),
+        };
+        ctx.request_repaint();
+        true
+    }
+
+    /// **Go back from a step to the rows it opened over**, when `place` is those rows: the grid's
+    /// document stayed in place behind the step, so the canvas moves alone, to the grid or the chart
+    /// it held, and unsaved edits there are as they were left. Answers `false`, moving nothing,
+    /// for any other place, and once the grid has moved on to a derived table, whose rows are not
+    /// the place's. [`Self::settle_canvas_behind_step`] then reads the rows again if a run landed.
+    pub(super) fn back_to_rows_behind_step(
+        &mut self,
+        ctx: &egui::Context,
+        place: &crate::spine::ModelPlace,
+    ) -> bool {
+        let over_them = self.model_behind_grid()
+            && matches!(self.canvas_holds, super::CanvasHolds::Step { .. })
+            && !self.holds_a_moved_node()
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|m| m.place_behind_a_step() == *place);
+        let Some(node) = self
+            .protocol
+            .doc
+            .model
+            .table()
+            .filter(|_| over_them)
+            .cloned()
+        else {
+            return false;
+        };
+        self.graph_reached_from = None;
+        let held = self.model.as_ref().and_then(|m| m.behind_step.clone());
+        self.canvas_holds = held
+            .filter(|holds| {
+                matches!(
+                    holds,
+                    super::CanvasHolds::View { .. }
+                        | super::CanvasHolds::Dashboard { .. }
+                        | super::CanvasHolds::Draft { .. }
+                        | super::CanvasHolds::Chart
+                ) && self.canvas_is_held(holds)
+            })
+            .unwrap_or(super::CanvasHolds::View {
+                node,
+                view: crate::protocol::NodeView::Grid,
+            });
+        ctx.request_repaint();
+        true
+    }
+
+    /// **Settle what a step was left for**, once a frame and before the canvas is followed, so it
+    /// holds for each way out of a step: its row, its place, its close, and its header's Grid and
+    /// Chart.
+    ///
+    /// After a run the table behind the step is opened again for its new rows, on the grid or
+    /// chart asked for. One with unsaved edits keeps them, over the rows from before the run, and
+    /// a banner says so. The grid of another table a run has made is opened from the model, as
+    /// a row opens one, so the places and the status band name it; when unsaved edits hold the
+    /// table behind, or the grid cannot draw the other, the step stays.
+    pub(super) fn settle_canvas_behind_step(&mut self, ctx: &egui::Context) {
+        use super::CanvasHolds;
+        use brightfield_render::model_scene::Selection;
+        if self.closing || !self.model_behind_grid() {
+            return;
+        }
+        let wanted = self.canvas_holds.clone();
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
+        match &wanted {
+            CanvasHolds::Step { step } => {
+                model.step_in_front = Some(step.clone());
+                return;
+            }
+            // The graph and a report show no rows, and are left for them later.
+            CanvasHolds::Graph | CanvasHolds::Report { .. } => return,
+            CanvasHolds::View { .. }
+            | CanvasHolds::Dashboard { .. }
+            | CanvasHolds::Draft { .. }
+            | CanvasHolds::Chart => {}
+        }
+        model.behind_step = Some(wanted.clone());
+        let Some(step) = model.step_in_front.take() else {
+            return;
+        };
+        let before_run = model.grid_before_run;
+        let behind = model.grid_table.clone();
+        let dir = model.doc.protocol.dir.clone();
+        let moved = self.holds_a_moved_node();
+        let graph = &self.protocol.doc.model;
+        let (table, held) = match &wanted {
+            CanvasHolds::View { node, .. } if moved || graph.table() != Some(node) => (
+                Some(graph.label_of(node).unwrap_or(node).to_string()),
+                graph.table() == Some(node),
+            ),
+            _ if moved => return,
+            _ => (behind.clone(), true),
+        };
+        // The canvas moves alone to what the window holds, and to a table no run has made, whose
+        // preview is the grid's own to show.
+        let Some(table) = table.filter(|table| {
+            (before_run || !held)
+                && crate::model_inspector::table_exists(&dir, table).unwrap_or(false)
+        }) else {
+            return;
+        };
+        if held && self.has_evictable_chart_or_editor_work() {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(GRID_BEFORE_RUN),
+                    Severity::Warning,
+                    format!("{table} shows rows from before the last run"),
+                )
+                .body(
+                    "It holds unsaved edits, so its rows were not read again. Save or undo the \
+                     edits, then open the table again from the Model to see the new rows.",
+                ),
+            );
+            return;
+        }
+        if !self.back_to_model() {
+            self.protocol.doc.model.select_step(step.clone());
+            self.canvas_holds = CanvasHolds::Step { step };
+            return;
+        }
+        if !self.open_model_in_grid(ctx, &Selection::Dataset(table)) {
+            // The step goes back over the rows it was over, whose opening clears the banner that
+            // says why the grid cannot show these, so the banner is put up again after.
+            let id = NotificationId::new("open-model-grid");
+            let why = self.notifications.iter().find(|n| n.id == id).cloned();
+            if let Some(behind) = behind {
+                self.open_model_in_grid(ctx, &Selection::Dataset(behind));
+            }
+            self.open_model_step(ctx, &step);
+            if let Some(why) = why {
+                self.notifications.raise(why);
+            }
+            return;
+        }
+        if matches!(wanted, CanvasHolds::View { .. }) {
+            if let Some(node) = self.protocol.doc.model.table().cloned() {
+                self.canvas_holds = CanvasHolds::View {
+                    node,
+                    view: crate::protocol::NodeView::Grid,
+                };
+            }
+        } else if self.canvas_is_held(&wanted) {
+            self.canvas_holds = wanted;
+        }
+        self.settled_canvas = self.canvas_holds.clone();
     }
 
     /// **Go back from the grid to the model pane** it was opened from: the grid's document goes,
@@ -1541,17 +1857,22 @@ impl MeridianApp {
             self.drop_editor_buffer();
         }
         self.notifications.dismiss(banner);
+        self.notifications
+            .dismiss(NotificationId::new(GRID_BEFORE_RUN));
         let Some(mut model) = self.model.take() else {
             return false;
         };
         let preserved_fold = self.protocol.doc.model.fold_state.clone();
-        self.adopt_boot(Boot::empty());
+        self.keeping_step_sql(|window| window.adopt_boot(Boot::empty()));
         self.protocol.doc.model.fold_state = preserved_fold;
         self.join_workbench.clear_grid_state();
         self.charts.doc.ephemeral_grid_condition = None;
         model.in_grid = None;
         model.grid_table = None;
         model.grid_join = None;
+        model.behind_step = None;
+        model.step_in_front = None;
+        model.grid_before_run = false;
         model.doc.forget_raster();
         self.model = Some(model);
         self.ribbon
