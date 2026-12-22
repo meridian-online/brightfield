@@ -23,13 +23,14 @@ pub const MOVE_ALL_BANNER: &str = "move-all-protocols";
 /// macOS left with the apps they had.
 pub const DEFAULT_APP_BANNER: &str = "default-app";
 
-/// Whether `dir` is inside `folder`, as written or once both are resolved.
+/// Whether `dir` is inside `folder`, as written or once both are resolved. A folder is not inside
+/// itself: a move takes the Protocols in the old folder, never the old folder.
 fn is_within(dir: &std::path::Path, folder: &std::path::Path) -> bool {
-    dir.starts_with(folder)
-        || matches!(
-            (dir.canonicalize(), folder.canonicalize()),
-            (Ok(d), Ok(f)) if d.starts_with(&f)
-        )
+    let inside = |d: &std::path::Path, f: &std::path::Path| d != f && d.starts_with(f);
+    match (dir.canonicalize(), folder.canonicalize()) {
+        (Ok(d), Ok(f)) => inside(&d, &f),
+        _ => inside(dir, folder),
+    }
 }
 
 /// The variable that sets the Protocols folder for this launch, when it is set: Preferences then

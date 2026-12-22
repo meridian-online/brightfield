@@ -505,6 +505,34 @@ fn an_open_protocol_is_moved_after_the_close_question_or_left() {
     assert!(report.said().contains("left_one"), "{}", report.said());
 }
 
+/// The old Protocols folder, when it is itself the open Protocol, is not one of those the move
+/// takes, so its draft is not asked about and stays.
+#[test]
+fn the_old_folder_open_as_a_protocol_keeps_its_draft_through_the_move() {
+    let _serial = serial();
+    let (parent, elsewhere) = roots("open_is_the_old_folder");
+    let mut win = Window::opened("outer");
+    let outer = win.dir().expect("a Protocol");
+    let copy = elsewhere.join("copy");
+    copy_dir(&outer, &copy);
+    std::fs::rename(&copy, outer.join("inner")).expect("a Protocol inside the open one");
+    // By way of a folder that holds neither, since a folder inside the one now is refused.
+    protocols_dir::set_root(&elsewhere).unwrap();
+    protocols_dir::set_root(&outer).unwrap();
+    win.keep_filter();
+    win.choose(&parent);
+    assert!(win.app.move_offer().is_some(), "{}", win.said());
+    win.answer_offer(true);
+    assert!(
+        win.app.close_question().is_none(),
+        "nothing is asked about a Protocol that is not moving"
+    );
+    let moved = win.report().moved;
+    assert_eq!(moved, vec![(outer.join("inner"), parent.join("inner"))]);
+    assert_eq!(win.dir(), Some(outer), "the open one stays");
+    assert!(win.app.title().contains(UNSAVED_MARK), "with its draft");
+}
+
 /// Copy the folder `from` to `to`.
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("a folder");

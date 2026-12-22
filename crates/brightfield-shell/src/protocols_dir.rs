@@ -691,10 +691,14 @@ pub fn count_to_move(from: &Path, to: &Path) -> usize {
     }
     let mut held = Vec::new();
     protocols_in(&crate::door_tree::read(from), from, &mut held);
+    if held.is_empty() {
+        return 0;
+    }
     if let (Ok(was), Ok(now)) = (from.canonicalize(), to.canonicalize()) {
         if was.starts_with(&now) {
             let mut listed = Vec::new();
             protocols_in(&crate::door_tree::read(&now), &now, &mut listed);
+            let listed: std::collections::HashSet<PathBuf> = listed.into_iter().collect();
             let is_listed = |dir: &PathBuf| dir.canonicalize().is_ok_and(|d| listed.contains(&d));
             if held.iter().all(is_listed) {
                 return 0;
