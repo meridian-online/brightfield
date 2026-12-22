@@ -69,6 +69,7 @@ mod shelf_band;
 mod shelf_band_window;
 mod shelf_edit;
 mod shelf_fallback;
+mod shot_size;
 mod snapshot;
 mod sorted_bar_ink;
 mod step_pane_baseline;

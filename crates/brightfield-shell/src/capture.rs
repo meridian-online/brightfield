@@ -93,8 +93,9 @@ pub fn capture_png(
 /// [`capture_png`] at an explicit logical window size, instead of the size the
 /// boot's content asks for.
 ///
-/// The caller that needs this is the one whose boot has no content to derive
-/// a size from: [`Boot::empty`], whose window is the front door. The live
+/// For a caller that names the window itself, as `brightfield-shot --size` and
+/// the pixel baselines of a fixed window do, and for a boot with no content to
+/// derive a size from: [`Boot::empty`], whose window is the front door. The live
 /// binary answers that case from the saved geometry or
 /// [`WindowGeometry`](brightfield_workbench::WindowGeometry)'s default — see
 /// [`Boot::is_empty`] — and a capture has neither, so the size is a parameter
@@ -1082,9 +1083,8 @@ pub fn bench_frames_with_events(
 /// measures, so what an agent screenshots is what the gate held.
 ///
 /// `size` is the logical window; `None` takes the component's own
-/// [`solo_size`](crate::gallery::ComponentInfo::solo_size). (On this path
-/// `--size` is honoured; on the `--spec` path it remains a reserved
-/// override, because there the window is derived from the document.)
+/// [`solo_size`](crate::gallery::ComponentInfo::solo_size). `brightfield-shot --size`
+/// names it here and, over a document, for [`capture_png_at`].
 ///
 /// # Errors
 /// An unknown id — reported with the catalog, before any GPU work — or a

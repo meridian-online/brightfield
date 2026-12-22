@@ -493,6 +493,22 @@ Pillow, `oxipng`) will not match these bytes even when its pixels are identical,
 different encoders produce different compressed streams for the same input. Diff decoded
 pixels, not files, when comparing across tools.
 
+### Regenerating the homepage's picture
+
+The picture of Brightfield on [meridian.online](https://meridian.online) is the dashboard it
+generates for the California Housing sample, in both themes at 2x, cut at a release tag so it
+shows what the installed app draws:
+
+```sh
+cargo build -p brightfield-shell --bin brightfield-shot
+scripts/homepage-plate.sh target/debug/brightfield-shot out/
+```
+
+The script opens the file in a 1320x814 point window (`--size`), clicks its way to the whole
+dashboard and crops away the run log and status bands. Its clicks are fixed positions, so look at
+both pictures before publishing them: a changed layout can send a click astray without an error.
+`--size` is what makes the text larger on the page; `--scale` only makes it sharper.
+
 ### Recording the first hour as a clip
 
 `brightfield-shot --clip <data file> --out clip.mp4` records the real window opening a file, drawing its dashboard, brushing a chart and copying it. [`docs/clip.md`](docs/clip.md) says what it needs and what it shows.

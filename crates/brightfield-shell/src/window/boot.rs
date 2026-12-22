@@ -335,8 +335,8 @@ pub enum DisplayFit {
 ///
 /// **The live window's, and only the live window's.** Deliberately not part of
 /// [`MeridianApp::draw`], which is the one frame source every tier shares: the
-/// headless capture path and the pixel tier are sized from their content on
-/// purpose — a baseline that changed with the reviewer's monitor would be no
+/// headless capture path and the pixel tier are sized from their content, or by
+/// a size the caller names, on purpose — a baseline that changed with the reviewer's monitor would be no
 /// baseline — and they have no viewport to command anyway.
 ///
 /// # Why this is a frame and not a `ViewportBuilder`
@@ -1806,8 +1806,8 @@ impl Boot {
     /// **A saved layout outranks this.** The live binary consults it only when
     /// nothing was restored, and never for a [`Boot::empty`] — see
     /// [`Boot::is_empty`]. The headless capture path and the pixel tier have
-    /// no saved layout and no user to have arranged one, so this stays their
-    /// only answer.
+    /// no saved layout and no user to have arranged one, so this is their
+    /// answer unless the caller names a size.
     ///
     /// **And the display outranks the answer.** *Natural* is the operative
     /// word: this is what the content wants, in a vacuum, and for the graph it
