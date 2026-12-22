@@ -2003,7 +2003,7 @@ impl crate::WarmPreview {
                         inspect: Some(target),
                         ..
                     } => previous = target.clone(),
-                    PreviewOp::Ddl { inspect: None, .. } => {}
+                    PreviewOp::Ddl { inspect: None, .. } | PreviewOp::Sink { .. } => {}
                     _ => previous = name.clone(),
                 }
             }
