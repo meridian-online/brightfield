@@ -76,7 +76,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `notices.rs` | The window's standing notices: the banners over a chart's load, over a Protocol folder that could not be read, and over paths the system refused. |
 | `open.rs` | Opening files and Protocols: a data file, a folder, a workbook or a database, a saved Protocol's open on the window's thread or a worker, a reload, and the banners a failed open leaves. |
 | `operation_host.rs` | The window's side of an operation: starting it, reading it as it is made, keeping it, dropping it, and saying what it needs. |
-| `overlay.rs` | The overlay slot: the one overlay over the workspace, its sheets and their words, the command palettes, the node jump and quick open. |
+| `overlay.rs` | The overlay slot: the one overlay over the workspace, its sheets and their words, the command palettes and quick open. |
 | `panel_tiles.rs` | A dashboard's panel tiles: opening a tile over the grid and going back, saving the open panel, and reading the panels again after a reload or a run. |
 | `places.rs` | The places above the spine and the title band's place fields: their keys, verbs and tabs, and the Protocol's name and Location fields. |
 | `preferences.rs` | Preferences and what the sheet reaches: choosing the Protocols folder, the default-app question, and usage telemetry. |
@@ -194,22 +194,32 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 | `walk.rs` | `Walker` and its `Value` to typed-AST traversal methods, plot/mark/interactor/input warning emission, and plot-attribute key tables and deferral checks. |
 | `warnings.rs` | `ParseWarning`, `ChartRef`, and `Display` formatting for every parse warning. |
 
+## The protocol crate's grouping and filtering modules
+
+In `crates/brightfield-protocol/src/`, two pure, deterministic modules (backed by `BTreeMap` and `BTreeSet` with no UI dependencies) support `collapse.rs`'s three-layer folding pipeline (`docs/protocol-grouping-and-filtering.md`):
+
+| Module | Holds |
+| --- | --- |
+| `stage.rs` | `ResolvedStage`, `KindBadge`, `PlumbingDrawer`, `GraphClassification`, `ClassificationInput`, and `classify_graph` (four-tier stage resolution via authored `stage:`, `arc::spec::default_stage_for_operator` with mid-pipeline vs terminal `parquet_export` refinement, SQL/structural rules, and synthetic artefact defaults; automatic kind badges; and outcome-first plumbing drawer detection). |
+| `filter.rs` | `LineageDirection`, `FilterState`, `FilterSignals`, `FilterMatches`, `evaluate_filter`, and `step_matches_filter` (non-destructive search, stage/kind/warning filtering, and directed lineage BFS over the full uncollapsed graph projected onto `FoldedGraph`). |
+
 ## The protocol view's modules
 
-`crates/brightfield-shell/src/protocol.rs` holds the module's doc comment, child `mod` declarations and `pub use` re-exports keeping every public item at `crate::protocol::*`, `fixed_steps`, the `ProtocolModel` struct with its core construction, layout and accessors, the `ProtocolDoc` struct with its drawn-record types and rail-graph/thin-spine/canvas presentation methods, pane IDs and `protocol_registry`, `ui_font` and `mono_font`, `host_on_device`, and cross-module canvas-key and offline-pipeline tests. Its ten private child modules under `crates/brightfield-shell/src/protocol/` hold:
+`crates/brightfield-shell/src/protocol.rs` holds the module's doc comment, child `mod` declarations and `pub use` re-exports keeping every public item at `crate::protocol::*`, `fixed_steps`, the `ProtocolModel` struct with its core construction, layout and accessors, the `ProtocolDoc` struct with its drawn-record types and rail-graph/thin-spine/canvas presentation methods, pane IDs and `protocol_registry`, `ui_font` and `mono_font`, `host_on_device`, and cross-module canvas-key and offline-pipeline tests. Its eleven private child modules under `crates/brightfield-shell/src/protocol/` hold:
 
 | Module | Holds |
 | --- | --- |
 | `bare_chart.rs` | `BareChart`, and what the navigator, Run log and Problems say over a chart opened with no Protocol behind it. |
 | `canvas_pane.rs` | `CanvasPane`, `frame_selection`, canvas hit testing (`node_rect`, `CanvasHit`, `inside`, `hit_test`), and `graph_grammar_line`. |
 | `console_panes.rs` | The console bottom-dock panes: `StepsPane`, `LogPane`, and `QualityPane`. |
+| `filter_bar.rs` | `FilterBarDrawn`, `SpineFilterDrawn`, the Graph canvas quick-chip filter header and contextual one-click lineage strip, and the compact Spine filter toggle and inline filter strip. |
 | `inspector_pane.rs` | `InspectorPane`, `checks_and_measures_ui`, `inspector_body`, `field`, `kind_gloss`, `run_state_field`, and inspector drawing tests. |
 | `load.rs` | `ProtocolInputs`, offline/arc/contract loading (`load_protocol_offline`, `load_protocol_through_arc`, `load_protocol_through_arc_with_typed`, `load_protocol_str`, `load_manifest`, `load_contract_str`), run adoption, stale-edit marking, and stale-edit loading tests. |
-| `nav.rs` | Protocol key dispatch (`protocol_key_table`, verb constants, `PUT_COLUMN_VERBS`, `chord_letter`, `key_token`), keyboard navigation, drilling, folding (families, SQL CTEs, chain contraction), yanking, `ProtocolModel::perform`, and navigation/fold tests. |
-| `outline_pane.rs` | `OutlinePane`, `places_ui` and open-place types (`PlaceTab`, `PlaceDrawn`, `PlaceAsk`), `spine_list_ui`, `spine_thin_ui`, join curves, and `caption_font`. |
+| `nav.rs` | Protocol key dispatch (`protocol_key_table`, verb constants, `PUT_COLUMN_VERBS`, `chord_letter`, `key_token`), keyboard navigation, drilling, folding (stages, groups, families, drawers, SQL CTEs), filtering, strict `Escape` unwind, yanking, `ProtocolModel::perform`, and navigation/fold tests. |
+| `outline_pane.rs` | `OutlinePane`, `places_ui` and open-place types (`PlaceTab`, `PlaceDrawn`, `PlaceAsk`), `spine_list_ui`, `spine_thin_ui`, stage/group/drawer rows, `Compact`/`Expand all` fold-controls row, and `caption_font`. |
 | `queries.rs` | `readers_in`, graph/table/chart/column/step-removal/inspector-fact/breadcrumb queries on `ProtocolModel`, outline column chords, and the shelf column list (`show_column_list_card`). |
 | `run_state.rs` | `Problem`, `check_message`, `run_header`, `format_step_line`, `EditOverlay`, `run_state_recorded`, status/gloss wording, `human_bytes`, `ProtocolModel` run/log/problem/status methods, and run-state tests. |
-| `spine.rs` | `PreviewedColumn`, `NodeView`, `SpineMarker`, `SpineRole`, `ModelJoins`, `Spine`, `SpineRow` (with private `PlainSpineRow`), lane geometry, model-first join ordering, `ProtocolModel` spine/outline builders, and file-row label tests. |
+| `spine.rs` | `ModelJoins`, `PreviewedColumn`, `NodeView`, `SpineMarker`, `SpineRole`, `Spine`, `SpineRow` (with private `PlainSpineRow`), uniform left stage headers, merged 1:1 `(Step, Asset)` rows, plumbing drawers, lane geometry, `ProtocolModel` spine/outline builders, and file-row label tests. |
 
 In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` groups the identity and display fields passed to `SpineRow::plain`, removing both `too_many_arguments` and `fn_params_excessive_bools` from its signature. In `crates/brightfield-shell/src/share_protocol.rs`, private `AttachTarget` groups the borrowed fields of a parsed `ATTACH` statement passed to `classify_attach`.
 

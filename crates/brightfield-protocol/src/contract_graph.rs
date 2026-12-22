@@ -128,6 +128,14 @@ pub struct StepView {
     /// What the step measured: a measure step's columns, and the built-in
     /// `table:<t>.row_count` and `table:<t>.bytes` of each table it made.
     pub measure: Option<MeasureSection>,
+    /// Analytical stage for the step from `narrative.stage`, when present.
+    pub stage: Option<String>,
+    /// Whether `stage` was explicitly authored rather than defaulted from the operator.
+    pub stage_authored: bool,
+    /// Optional group name bundling related steps inside a stage.
+    pub group: Option<String>,
+    /// Short labels attached to the step.
+    pub tags: Vec<String>,
 }
 
 /// A recorded number of seconds as whole milliseconds: `None` for a missing,
@@ -502,6 +510,12 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 step: asset.produced_by.clone(),
                 family_count: None,
                 issue,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
             },
         );
         assets.insert(
@@ -519,6 +533,7 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
     // Seams — one per step, in contract order (collapse needs the order).
     let mut seams: BTreeMap<StepId, Seam> = BTreeMap::new();
     for (index, step) in contract.steps.iter().enumerate() {
+        let narrative = step.narrative.as_ref();
         seams.insert(
             step.name.clone(),
             Seam {
@@ -526,13 +541,16 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 index,
                 kind: seam_kind(step),
                 gate: step.op_name() == Some(GATE_OP),
-                description: step
-                    .narrative
-                    .as_ref()
+                description: narrative
                     .and_then(|n| n.doc.as_deref())
                     .map(str::trim)
                     .filter(|d| !d.is_empty())
                     .map(str::to_string),
+                stage: narrative.and_then(|n| n.stage.clone()),
+                stage_authored: narrative.is_some_and(|n| n.stage_authored),
+                group: narrative.and_then(|n| n.group.clone()),
+                tags: narrative.map(|n| n.tags.clone()).unwrap_or_default(),
+                gate_target: None,
             },
         );
     }
@@ -596,20 +614,57 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         }
     }
 
-    // Gates: shield every edge into a guarded (gate-consumed) asset.
+    // Gates: shield every edge into a guarded (gate-consumed) asset and record
+    // the resolved target id on the gate seam. Also record the target tabular
+    // asset for nodeless check/measure seams to match the manifest graph path.
     for step in &contract.steps {
-        if !seams[&step.name].gate {
-            continue;
-        }
-        let guarded: BTreeSet<AssetId> = contract
-            .assets
-            .iter()
-            .filter(|a| a.consumed_by.contains(&step.name))
-            .map(|a| id_of[a.id.as_str()].clone())
-            .collect();
-        for edge in &mut edges {
-            if guarded.contains(&edge.to) {
-                edge.shield = true;
+        if seams[&step.name].gate {
+            let guarded: BTreeSet<AssetId> = contract
+                .assets
+                .iter()
+                .filter(|a| a.consumed_by.contains(&step.name))
+                .map(|a| id_of[a.id.as_str()].clone())
+                .collect();
+            if let Some(seam) = seams.get_mut(&step.name) {
+                seam.gate_target = guarded.iter().next().cloned();
+            }
+            for edge in &mut edges {
+                if guarded.contains(&edge.to) {
+                    edge.shield = true;
+                }
+            }
+        } else if matches!(step.kind, StepKind::Check | StepKind::Measure) {
+            let target = step
+                .sql
+                .as_ref()
+                .and_then(|sql| {
+                    sql.statements
+                        .iter()
+                        .flat_map(|stmt| stmt.reads.iter())
+                        .find_map(|read| {
+                            resolve_read(&id_of_name, &nodes, &proto, read)
+                                .filter(|id| nodes.get(id).is_some_and(|n| n.kind.is_tabular()))
+                                .or_else(|| {
+                                    nodes
+                                        .iter()
+                                        .find(|(_, node)| {
+                                            node.kind.is_tabular()
+                                                && node.label.eq_ignore_ascii_case(read)
+                                        })
+                                        .map(|(id, _)| id.clone())
+                                })
+                        })
+                })
+                .or_else(|| {
+                    contract
+                        .assets
+                        .iter()
+                        .filter(|a| a.consumed_by.contains(&step.name))
+                        .map(|a| id_of[a.id.as_str()].clone())
+                        .find(|id| nodes.get(id).is_some_and(|n| n.kind.is_tabular()))
+                });
+            if let Some(seam) = seams.get_mut(&step.name) {
+                seam.gate_target = target;
             }
         }
     }
@@ -708,6 +763,14 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                         .collect(),
                     check: step.check.clone(),
                     measure: step.measure.clone(),
+                    stage: step.narrative.as_ref().and_then(|n| n.stage.clone()),
+                    stage_authored: step.narrative.as_ref().is_some_and(|n| n.stage_authored),
+                    group: step.narrative.as_ref().and_then(|n| n.group.clone()),
+                    tags: step
+                        .narrative
+                        .as_ref()
+                        .map(|n| n.tags.clone())
+                        .unwrap_or_default(),
                 },
             )
         })
@@ -920,6 +983,9 @@ mod tests {
             Some(crate::contract::Narrative {
                 label: None,
                 stage: None,
+                stage_authored: false,
+                group: None,
+                tags: Vec::new(),
                 doc: Some(text.to_string()),
             })
         };
@@ -1045,5 +1111,204 @@ mod tests {
             "a record from before start_sec"
         );
         assert_eq!(view.steps["older"].duration_ms, Some(1000));
+    }
+
+    #[test]
+    fn contract_view_propagates_narrative_stage_group_and_tags() {
+        let json = r#"{ "contract_version": "b5/1",
+            "run": { "run_id": "r1", "protocol": { "name": "staged" }, "outcome": "success" },
+            "assets": [],
+            "steps": [
+              { "name": "prep_join", "kind": "sql", "status": { "state": "success" },
+                "narrative": {
+                  "label": "Prep",
+                  "stage": "join",
+                  "stage_authored": true,
+                  "group": "sec_entities",
+                  "tags": ["plumbing", "pre-join"],
+                  "doc": "Combines keys"
+                } },
+              { "name": "fetch_raw", "kind": "op", "status": { "state": "success" },
+                "narrative": {
+                  "label": "Fetch",
+                  "stage": "acquire"
+                } },
+              { "name": "plain", "kind": "sql", "status": { "state": "success" } }
+            ] }"#;
+        let view = build_contract_view(&parse_contract(json.as_bytes()).expect("parses"));
+
+        let prep_seam = &view.graph.seams["prep_join"];
+        let prep_step = &view.steps["prep_join"];
+        assert_eq!(prep_seam.stage.as_deref(), Some("join"));
+        assert!(prep_seam.stage_authored);
+        assert_eq!(prep_seam.group.as_deref(), Some("sec_entities"));
+        assert_eq!(
+            prep_seam.tags,
+            vec!["plumbing".to_string(), "pre-join".to_string()]
+        );
+        assert_eq!(prep_step.stage.as_deref(), Some("join"));
+        assert!(prep_step.stage_authored);
+        assert_eq!(prep_step.group.as_deref(), Some("sec_entities"));
+        assert_eq!(
+            prep_step.tags,
+            vec!["plumbing".to_string(), "pre-join".to_string()]
+        );
+
+        let fetch_seam = &view.graph.seams["fetch_raw"];
+        let fetch_step = &view.steps["fetch_raw"];
+        assert_eq!(fetch_seam.stage.as_deref(), Some("acquire"));
+        assert!(!fetch_seam.stage_authored);
+        assert_eq!(fetch_seam.group, None);
+        assert!(fetch_seam.tags.is_empty());
+        assert_eq!(fetch_step.stage.as_deref(), Some("acquire"));
+        assert!(!fetch_step.stage_authored);
+        assert_eq!(fetch_step.group, None);
+        assert!(fetch_step.tags.is_empty());
+
+        let plain_seam = &view.graph.seams["plain"];
+        let plain_step = &view.steps["plain"];
+        assert_eq!(plain_seam.stage, None);
+        assert!(!plain_seam.stage_authored);
+        assert_eq!(plain_seam.group, None);
+        assert!(plain_seam.tags.is_empty());
+        assert_eq!(plain_step.stage, None);
+        assert!(!plain_step.stage_authored);
+        assert_eq!(plain_step.group, None);
+        assert!(plain_step.tags.is_empty());
+    }
+
+    #[test]
+    fn check_gate_target_prefers_sql_reads_before_consumed_by_matching_manifest_path() {
+        use crate::graph::build_graph;
+        use crate::manifest::parse_manifest_str;
+        use crate::stage::{classify_graph, ClassificationInput, ResolvedStage};
+
+        let yaml = r#"
+name: check_parity
+steps:
+  - name: load_customers
+    sql: models/load_customers.sql
+    stage: acquire
+  - name: build_orders
+    sql: models/build_orders.sql
+  - name: check_orders_vs_raw
+    check: checks/check_orders_vs_raw.sql
+    risk: orders missing customer records
+    depends_on: [load_customers, build_orders]
+"#;
+        let manifest = parse_manifest_str(yaml).expect("parse manifest");
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "load_customers".to_string(),
+            Ok("CREATE TABLE raw_customers AS SELECT 1 AS id;".to_string()),
+        );
+        raw.insert(
+            "build_orders".to_string(),
+            Ok("CREATE TABLE orders AS SELECT 1 AS id, 10 AS amount;".to_string()),
+        );
+        raw.insert(
+            "check_orders_vs_raw".to_string(),
+            Ok("SELECT * FROM orders LEFT JOIN raw_customers ON orders.id = raw_customers.id WHERE raw_customers.id IS NULL;".to_string()),
+        );
+        let m_graph = build_graph(&manifest, &raw);
+
+        // Contract lists `raw_customers` before `orders` in `assets`, while
+        // `check_orders_vs_raw`'s SQL reads `orders` first. `check_sql_only`
+        // appears in no tabular asset's `consumed_by`, relying on
+        // `sql.statements[].reads`. `check_consumed_fallback` has no SQL
+        // statements and falls back to `consumed_by`.
+        let contract_json = r#"{
+          "contract_version": "b5/1",
+          "run": { "run_id": "r1", "protocol": { "name": "check_parity" }, "outcome": "success" },
+          "assets": [
+            { "id": "table:raw_customers", "kind": "table", "name": "raw_customers",
+              "produced_by": "load_customers",
+              "consumed_by": ["check_orders_vs_raw", "check_consumed_fallback"] },
+            { "id": "table:orders", "kind": "table", "name": "orders",
+              "produced_by": "build_orders",
+              "consumed_by": ["check_orders_vs_raw"] }
+          ],
+          "steps": [
+            { "name": "load_customers", "kind": "sql", "status": { "state": "success" },
+              "narrative": { "stage": "acquire", "stage_authored": true } },
+            { "name": "build_orders", "kind": "sql", "status": { "state": "success" } },
+            { "name": "check_orders_vs_raw", "kind": "check", "status": { "state": "success" },
+              "sql": { "statements": [{ "reads": ["orders", "raw_customers"], "produces": [] }] } },
+            { "name": "check_sql_only", "kind": "check", "status": { "state": "success" },
+              "sql": { "statements": [{ "reads": ["orders"], "produces": [] }] } },
+            { "name": "check_consumed_fallback", "kind": "check", "status": { "state": "success" } }
+          ]
+        }"#;
+        let c_view = build_contract_view(&parse_contract(contract_json.as_bytes()).expect("parse"));
+
+        let orders_id = "asset.check_parity.orders".to_string();
+        let raw_customers_id = "asset.check_parity.raw_customers".to_string();
+
+        assert_eq!(
+            m_graph.seams["check_orders_vs_raw"].gate_target.as_ref(),
+            Some(&orders_id)
+        );
+        assert_eq!(
+            c_view.graph.seams["check_orders_vs_raw"]
+                .gate_target
+                .as_ref(),
+            Some(&orders_id),
+            "contract path must prefer SQL statement read order over consumed_by order"
+        );
+        assert_eq!(
+            c_view.graph.seams["check_sql_only"].gate_target.as_ref(),
+            Some(&orders_id),
+            "SQL reads resolve gate_target when consumed_by lists no tabular asset"
+        );
+        assert_eq!(
+            c_view.graph.seams["check_consumed_fallback"]
+                .gate_target
+                .as_ref(),
+            Some(&raw_customers_id),
+            "consumed_by remains fallback when a check has no SQL statement reads"
+        );
+
+        let sql_sources = BTreeMap::new();
+        let source_steps = BTreeSet::new();
+        let input = ClassificationInput {
+            sql_sources: &sql_sources,
+            source_steps: &source_steps,
+        };
+        let m_class = classify_graph(&m_graph, &input);
+        let c_class = classify_graph(&c_view.graph, &input);
+
+        assert_eq!(
+            m_class.node_stages.get(&raw_customers_id),
+            Some(&ResolvedStage::Acquire)
+        );
+        assert_eq!(
+            m_class.node_stages.get(&orders_id),
+            Some(&ResolvedStage::Shape)
+        );
+        assert_eq!(
+            c_class.node_stages.get(&raw_customers_id),
+            Some(&ResolvedStage::Acquire)
+        );
+        assert_eq!(
+            c_class.node_stages.get(&orders_id),
+            Some(&ResolvedStage::Shape)
+        );
+
+        assert_eq!(
+            m_class.step_stages.get("check_orders_vs_raw"),
+            Some(&ResolvedStage::Shape)
+        );
+        assert_eq!(
+            c_class.step_stages.get("check_orders_vs_raw"),
+            Some(&ResolvedStage::Shape)
+        );
+        assert_eq!(
+            c_class.step_stages.get("check_sql_only"),
+            Some(&ResolvedStage::Shape)
+        );
+        assert_eq!(
+            c_class.step_stages.get("check_consumed_fallback"),
+            Some(&ResolvedStage::Acquire)
+        );
     }
 }

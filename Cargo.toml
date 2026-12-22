@@ -88,8 +88,8 @@ indexmap = "2"
 # builds one jsonschema without pulling reqwest.
 jsonschema = { version = "0.42", default-features = false }
 kurbo = "0.13"
-meridian-design = { git = "https://github.com/meridian-online/design", rev = "5ab64926cd5d4a1130714da4cebc24ed6507c410" }
-meridian-egui = { git = "https://github.com/meridian-online/design", rev = "5ab64926cd5d4a1130714da4cebc24ed6507c410" }
+meridian-design = { git = "https://github.com/meridian-online/design", rev = "d2f2f67624c50bdad05a292570eeaa157a65676d" }
+meridian-egui = { git = "https://github.com/meridian-online/design", rev = "d2f2f67624c50bdad05a292570eeaa157a65676d" }
 peniko = "0.6"
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }

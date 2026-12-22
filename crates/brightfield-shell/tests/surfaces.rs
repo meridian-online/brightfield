@@ -889,15 +889,6 @@ const OVERLAY_CASES: &[OverlayCase] = &[
         prepare: None,
     },
     OverlayCase {
-        what: "jump-to-asset over the protocol graph",
-        area: "bf-overlay-jump",
-        key: egui::Key::Slash,
-        command: false,
-        narrow: false,
-        protocol: true,
-        prepare: None,
-    },
-    OverlayCase {
         what: "quick open over the chart",
         area: "bf-overlay-quick-open",
         key: egui::Key::P,

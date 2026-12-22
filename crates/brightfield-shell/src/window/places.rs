@@ -735,7 +735,7 @@ impl MeridianApp {
         // first when a save or run invalidated it so derived step tables stay retained in
         // Open Places while still dropping tables genuinely removed from the Protocol.
         if let Some(model) = self.model.as_mut() {
-            let _ = model.spine();
+            let _ = model.spine(&mut self.protocol.doc.model.fold_state, &[]);
             let mut kept = std::mem::take(&mut model.places);
             kept.retain(|place| model.has_place(place));
             kept.open(model.place_shown());

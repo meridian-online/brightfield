@@ -349,6 +349,10 @@ impl MeridianApp {
             self.fetching.is_none() && self.has_data_to_reload(),
             Condition::FileToReload,
         );
+        when(
+            self.graph_filter_header_visible(),
+            Condition::GraphFilterDrawn,
+        );
         // The band is drawn where `carve_shelf_band` draws it: in the hero's
         // pane group, with the shelf on and the hero's channels to read. A
         // chart drawn as one picture in one pane draws none, and the band

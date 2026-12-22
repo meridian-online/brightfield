@@ -520,9 +520,9 @@ impl MeridianApp {
     /// [`Self::open_chart_palette`] restricts the list to
     /// [`CHART_PALETTE_VERBS`](crate::overlays::CHART_PALETTE_VERBS): exactly
     /// what [`Self::apply`]'s chart arm dispatches. A palette of rows that
-    /// silently no-op would be worse than none. The node jump stays with the
-    /// graph — it has no chart equivalent yet — and the help sheet is
-    /// read-only and opens anywhere.
+    /// silently no-op would be worse than none. The Graph filter search (`/` /
+    /// `focus-jump`) stays with the graph — it has no chart equivalent — and
+    /// the help sheet is read-only and opens anywhere.
     pub(super) fn overlay_open_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         if self.overlay.is_some() {
             return;
@@ -555,9 +555,15 @@ impl MeridianApp {
                 self.answered(QUICK_OPEN);
                 self.open_quick_open();
             }
-        } else if graph_on_canvas && pressed(self.overlay_keys.jump) {
-            self.open_jump();
+        } else if self.graph_filter_header_visible() && pressed(self.overlay_keys.jump) {
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Text(text) if text == "/"));
+            });
+            self.protocol.doc.model.drop_chord();
+            self.protocol.doc.model.filter_search_focused = true;
             self.answered("focus-jump");
+            ctx.request_repaint();
         } else if pressed(self.overlay_keys.help) {
             self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
             self.answered("open-help");
