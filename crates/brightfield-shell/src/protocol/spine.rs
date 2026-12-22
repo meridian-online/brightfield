@@ -2027,6 +2027,20 @@ impl ProtocolModel {
     /// for open Graph cards and folded tiles.
     pub(crate) fn graph_warning_badges(&self) -> BTreeMap<AssetId, String> {
         let mut badges = BTreeMap::new();
+        let failed_step_label = |count: usize| -> Option<String> {
+            match count {
+                0 => None,
+                1 => Some("1 step failed".to_string()),
+                n => Some(format!("{n} steps failed")),
+            }
+        };
+        let count_failed_steps = |steps: &BTreeSet<&str>| -> usize {
+            steps
+                .iter()
+                .filter(|s| self.statuses.get(**s) == Some(&SeamStatus::Failed))
+                .count()
+        };
+
         for (id, node) in &self.folded.graph.nodes {
             let badge = match node.kind {
                 AssetKind::StageTile => self
@@ -2034,19 +2048,77 @@ impl ProtocolModel {
                     .bands
                     .iter()
                     .find(|band| band.id == *id)
-                    .and_then(|band| self.rolled_up_badge(&band.step_ids, &band.node_ids)),
+                    .and_then(|band| {
+                        let mut failed_candidates: BTreeSet<&str> =
+                            band.step_ids.iter().map(String::as_str).collect();
+                        for nid in &band.node_ids {
+                            if let Some(drawer) = self.folded.classification.drawers.get(nid) {
+                                failed_candidates.extend(drawer.steps.iter().map(String::as_str));
+                            }
+                        }
+                        failed_step_label(count_failed_steps(&failed_candidates))
+                            .or_else(|| self.rolled_up_badge(&band.step_ids, &band.node_ids))
+                    }),
                 AssetKind::GroupTile => self
                     .folded
                     .bands
                     .iter()
                     .flat_map(|band| band.groups.iter())
                     .find(|group| group.id == *id)
-                    .and_then(|group| self.rolled_up_badge(&group.step_ids, &group.node_ids)),
-                AssetKind::Family => self.rolled_up_badge(&node.tile_steps, &[]),
+                    .and_then(|group| {
+                        let mut failed_candidates: BTreeSet<&str> =
+                            group.step_ids.iter().map(String::as_str).collect();
+                        for nid in &group.node_ids {
+                            if let Some(drawer) = self.folded.classification.drawers.get(nid) {
+                                failed_candidates.extend(drawer.steps.iter().map(String::as_str));
+                            }
+                        }
+                        failed_step_label(count_failed_steps(&failed_candidates))
+                            .or_else(|| self.rolled_up_badge(&group.step_ids, &group.node_ids))
+                    }),
+                AssetKind::Family => {
+                    let failed_candidates: BTreeSet<&str> =
+                        node.tile_steps.iter().map(String::as_str).collect();
+                    failed_step_label(count_failed_steps(&failed_candidates))
+                        .or_else(|| self.rolled_up_badge(&node.tile_steps, &[]))
+                }
                 _ => {
-                    let step_slice: Vec<StepId> = node.step.iter().cloned().collect();
-                    let node_slice = [id.clone()];
-                    self.rolled_up_badge(&step_slice, &node_slice)
+                    // On an open card, do not add a redundant failure badge for
+                    // the card's own producing step (its own `StepMark::Failed`
+                    // already shows it), but DO surface failed steps inside an
+                    // attached plumbing drawer that have no visible Graph card
+                    // of their own (closed drawer steps and nodeless publish
+                    // gates:
+                    // `graph_warning_badges_surface_failed_steps_on_folded_tiles_and_nodeless_drawer_gates`).
+                    let drawer_failed =
+                        self.folded
+                            .classification
+                            .drawers
+                            .get(id)
+                            .and_then(|drawer| {
+                                let drawer_open = self.fold_state.open_drawers.contains(id);
+                                let failed_candidates: BTreeSet<&str> = drawer
+                                    .steps
+                                    .iter()
+                                    .filter(|s| node.step.as_deref() != Some(s.as_str()))
+                                    .filter(|s| {
+                                        !drawer_open
+                                            || !self
+                                                .folded
+                                                .graph
+                                                .nodes
+                                                .values()
+                                                .any(|n| n.step.as_deref() == Some(s.as_str()))
+                                    })
+                                    .map(String::as_str)
+                                    .collect();
+                                failed_step_label(count_failed_steps(&failed_candidates))
+                            });
+                    drawer_failed.or_else(|| {
+                        let step_slice: Vec<StepId> = node.step.iter().cloned().collect();
+                        let node_slice = [id.clone()];
+                        self.rolled_up_badge(&step_slice, &node_slice)
+                    })
                 }
             };
             if let Some(label) = badge {
@@ -2659,6 +2731,87 @@ steps:
                 .any(|m| m == "not materialised: step build_orders failed"),
             "open asset row must expose node.issue in marks for hover text: {:?}",
             row.marks
+        );
+    }
+
+    #[test]
+    fn graph_warning_badges_surface_failed_steps_on_folded_tiles_and_nodeless_drawer_gates() {
+        use brightfield_protocol::contract_graph::SeamStatus;
+        use brightfield_protocol::stage::ResolvedStage;
+
+        use crate::protocol::load_protocol_offline;
+
+        let edgar_yaml = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/protocol/edgar_gleif/arcform.yaml"
+        );
+
+        // 1. Failed Acquire step folded back into its Acquire StageTile shows
+        //    `"1 step failed"` on the tile, while an open card whose own step
+        //    failed gets no redundant step-failed badge.
+        let mut inputs = load_protocol_offline(edgar_yaml).expect("load edgar_gleif");
+        inputs
+            .statuses
+            .insert("fetch_ncen_2026q2".to_string(), SeamStatus::Failed);
+        inputs
+            .statuses
+            .insert("build_sec_entities".to_string(), SeamStatus::Failed);
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        // `build_sec_entities` auto-expanded Shape + sec_entities on open: its
+        // own open card already paints `StepMark::Failed`, so no redundant
+        // `"1 step failed"` badge is added on that card.
+        let open_badges = model.graph_warning_badges();
+        let sec_entities_id = "file.edgar_gleif.build/sec_entities.parquet";
+        assert!(
+            open_badges
+                .get(sec_entities_id)
+                .is_none_or(|b| !b.contains("step failed")),
+            "open card whose own step failed must not get redundant step-failed badge: {:?}",
+            open_badges.get(sec_entities_id)
+        );
+        // Re-folding back to compact puts Acquire back into a StageTile, which
+        // must carry `"1 step failed"`.
+        model.reset_compact();
+        let acquire_tile = model
+            .folded
+            .bands
+            .iter()
+            .find(|b| b.stage == ResolvedStage::Acquire)
+            .expect("Acquire band")
+            .id
+            .clone();
+        let compact_badges = model.graph_warning_badges();
+        assert_eq!(
+            compact_badges.get(&acquire_tile).map(String::as_str),
+            Some("1 step failed"),
+            "re-folded Acquire StageTile with failed step must show '1 step failed': {compact_badges:?}"
+        );
+
+        // 2. Failed nodeless publish gate (`validate` / `finetype_validate`)
+        //    surfaces `"1 step failed"` on the terminal Dataset anchor card
+        //    both when its publish drawer is auto-opened and when closed.
+        let mut gate_inputs = load_protocol_offline(edgar_yaml).expect("load edgar_gleif");
+        gate_inputs
+            .statuses
+            .insert("validate".to_string(), SeamStatus::Failed);
+        let mut gate_model = ProtocolModel::new(gate_inputs, Flow::Vertical);
+        let sink_id = "file.edgar_gleif.build/edgar_gleif.parquet".to_string();
+        assert_eq!(
+            gate_model
+                .graph_warning_badges()
+                .get(&sink_id)
+                .map(String::as_str),
+            Some("1 step failed"),
+            "failed nodeless publish gate must show '1 step failed' on Dataset anchor while drawer is open"
+        );
+        gate_model.reset_compact();
+        assert_eq!(
+            gate_model
+                .graph_warning_badges()
+                .get(&sink_id)
+                .map(String::as_str),
+            Some("1 step failed"),
+            "failed nodeless publish gate must show '1 step failed' on Dataset anchor while drawer is closed"
         );
     }
 }
