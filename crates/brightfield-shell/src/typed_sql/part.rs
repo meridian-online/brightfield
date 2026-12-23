@@ -293,6 +293,14 @@ impl TypedReads {
             .is_none_or(|edited| now.saturating_duration_since(edited) >= self.pause);
         if rested && self.wants_part_read() {
             self.read_part_now();
+        } else if let (Some(at), Some(read)) = (self.part(), &self.parts.in_flight) {
+            // Back at a part already read, a read of another part is stopped,
+            // so its page does not land over the part at the cursor. A read
+            // still profiling the shown part goes on.
+            let other = read.key.0 != self.text || read.key.1 != at.sql;
+            if other && !self.parts.profiling && !self.wants_part_read() {
+                self.stop_part();
+            }
         }
     }
 
@@ -368,6 +376,16 @@ impl TypedReads {
                 self.poll_parts();
             }
             PartLanded::Page(Err(why)) => {
+                // Another part's rows are not kept to come back while this
+                // part is edited: the whole statement's stay in their place.
+                if self
+                    .parts
+                    .shown
+                    .as_ref()
+                    .is_some_and(|shown| !same_part(&shown.part, &read.part))
+                {
+                    self.parts.shown = None;
+                }
                 self.parts.refused = Some((read.key.clone(), why));
                 self.parts.in_flight = None;
             }

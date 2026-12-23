@@ -368,8 +368,14 @@ fn another_parts_rows_are_not_brought_back_under_the_part_at_the_cursor() {
     win.read();
     let line = win.app.typed_part_line().expect("a line above the grid");
     assert!(line.starts_with("Cannot preview the subquery"), "{line}");
-    // Half typed there, nothing reads; the CTE's rows do not come back.
+    // Half typed there, nothing reads; the CTE's rows do not come back,
+    // neither while the edit waits to be read nor once it is refused.
     win.type_text(" and");
+    let line = win.app.typed_part_line();
+    assert!(
+        !line.as_deref().is_some_and(|l| l.contains("old")),
+        "{line:?}"
+    );
     win.read();
     let line = win.app.typed_part_line();
     assert!(
