@@ -37,6 +37,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - A Protocol you have not trusted yet now shows the charts in its `charts/` and `dashboards/` folders, drawn from the results it came with. Before, only charts in `panels/` were shown.
 - In the Mac App Store edition, dropping a folder of tables lands on the Model diagram. An empty Add sources sheet no longer opens over it when Brightfield cannot list the folder it sits in.
 - Join labels at the edge of the Model diagram are no longer cut off.
+- The Join Profile offers a match in one click only where the other table's value begins the unmatched one, word for word, such as "Fiji" for "Fiji region" or "Solomon Is." for "Solomon Islands". Near spellings, such as "Togo" for "Tonga", now wait behind Choose. A value that has already matched is still suggested for other spellings of it.
 - A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
 - Two Brightfield processes opening the same gallery start for the first time no longer run it at once, where the second could delete the database the first was writing. The second waits, then opens on the first one's run. A Run and a preview of one Protocol folder in two processes take turns too.
 - Preferences takes a folder that holds the current Protocols folder, so a subfolder chosen by mistake can be set back to its parent. The Protocols already inside it stay where they are.
