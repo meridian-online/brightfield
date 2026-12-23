@@ -1054,6 +1054,13 @@ fn spec_scratch_dir() -> PathBuf {
     std::env::temp_dir().join(format!("brightfield-generated-{}", std::process::id()))
 }
 
+/// Remove the directory this process wrote its generated specs to, which a
+/// process calls as it ends: its name holds the process id, so no later run
+/// reads it.
+pub fn remove_generated_specs() {
+    let _ = std::fs::remove_dir_all(spec_scratch_dir());
+}
+
 /// Where `data`'s generated spec is written: one path per data file, and the
 /// same path each time that file is opened, however the caller spelled it.
 ///
