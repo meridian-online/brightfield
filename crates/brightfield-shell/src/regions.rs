@@ -158,9 +158,9 @@ pub fn regions_switched_off(spec: &Spec, plot_path: &str) -> bool {
 /// offers none either (`a_plot_over_inline_rows_offers_no_switch`).
 #[must_use]
 pub fn offers_regions_switch(session: &Session, spec: &Spec, plot: &PlotHandle) -> bool {
-    drawable_layer(spec, &plot.path)
-        .is_some_and(|(mark, _, _)| session.region_rows_sql(mark).is_ok())
-        && displayed_extent(plot).is_some()
+    drawable_layer(spec, &plot.path).is_some_and(|(mark, _, _)| {
+        !plot.undrawn_splits.contains(&mark) && session.region_rows_sql(mark).is_ok()
+    }) && displayed_extent(plot).is_some()
 }
 
 /// [`qualifying_layer`], whatever the plot's `regions` key says.
@@ -259,8 +259,12 @@ fn axis_titles(spec: &Spec) -> BTreeMap<String, String> {
 
 /// The grid over the extent `plot` is drawn at, when it is drawn on two linear
 /// axes in data units: no projection, or one that leaves longitude and
-/// latitude as they are.
+/// latitude as they are, and not split into small multiples, whose scales
+/// place one panel of several.
 fn displayed_extent(plot: &PlotHandle) -> Option<GridExtent> {
+    if plot.scales.is_split() {
+        return None;
+    }
     if !matches!(
         plot.scales.projection(),
         None | Some(Projection::Equirectangular | Projection::Identity)
@@ -302,6 +306,9 @@ struct JobKey {
 /// The key for `plot` as it is drawn now. Builds SQL text and runs nothing.
 fn key_for(session: &Session, spec: &Spec, plot: &PlotHandle) -> Option<JobKey> {
     let (mark, x, y) = qualifying_layer(spec, &plot.path)?;
+    if plot.undrawn_splits.contains(&mark) {
+        return None;
+    }
     let extent = displayed_extent(plot)?;
     Some(JobKey {
         mark,
