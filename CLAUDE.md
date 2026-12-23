@@ -26,6 +26,8 @@ Before each commit, run `cargo xtask ci --step fmt` and `--step clippy`, and the
 
 Pixel baselines are drawn on the Mac Studio's Apple M5 Max, which holds every snapshot to `kittest.toml`'s floor. The hosted runner's paravirtual GPU is allowed the per-test failed-pixel counts its runs measured (`crates/brightfield-shell/tests/support/gpu_jitter.rs`). Never redraw a baseline from a hosted run's output.
 
+A change someone using Brightfield would notice gets a changelog entry in a file of its own, `changelog.d/<short-name>.md`, and never a line in `CHANGELOG.md`, where pull requests clash. `changelog.d/README.md` says how to write one, `cargo xtask ci --step changelog-entries` checks it, and preparing a release gathers the files.
+
 A full run needs the pinned toolchain, `cargo-deny`, `cargo-nextest`, `python3` and the pinned DuckDB CLI in `target/duckdb-cli`. A step missing one of them stops and says what to install or where to put it. The gate tests Brightfield's own Protocols only. The nightly also reports which Protocols on open-analytics' `main` the pinned arc refuses (`cargo xtask ci --step sibling-manifests`, with a clone of `open-analytics` beside this checkout), on its own status and outside the gate's verdict, since a check against another repository's `main` never blocks a merge.
 
 Keep private planning identifiers out of code, commit messages, pull request text and branch names; no CI step scans for them.

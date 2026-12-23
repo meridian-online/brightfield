@@ -13,6 +13,8 @@ WHAT IT REFUSES
                 packages and the version scripts/package.sh checks the tag against
         exit 5  CHANGELOG.md has no `## [X.Y.Z]` heading for that number
         exit 6  the heading is there with nothing under it
+        exit 9  changelog.d/ still holds an entry, which the release would carry
+                and its notes would miss (scripts/changelog.py gathers them)
 
     On success it writes that heading's section of the changelog as the step
     output `notes` (to the file `--github-output` names, which on a runner is
@@ -42,8 +44,9 @@ WHAT ONLY A PUSHED TAG RUNS, AND WHAT STANDS IN FOR IT
     `--release-rehearsal` goes further for the guard itself: it executes the
     `tag-guard` job's own `run:` lines, read out of release.yml, against a copy
     of this tree's shell crate manifest and CHANGELOG.md, once with the tag a
-    release of this tree would carry and once for each refusal. Nothing is
-    published.
+    release of this tree would carry and once for each refusal. The copy leaves
+    out this tree's changelog.d/, since a pull request between releases rightly
+    has entries there. Nothing is published.
 
         exit 7  --wiring found the release path not wired as described above
         exit 8  --release-rehearsal found the guard step not doing its job
@@ -79,6 +82,7 @@ RELEASE_WORKFLOW = ".github/workflows/release.yml"
 SCRIPT_REL = "scripts/check-release-tag.py"
 MANIFEST_REL = "crates/brightfield-shell/Cargo.toml"
 CHANGELOG_REL = "CHANGELOG.md"
+ENTRIES_REL = "changelog.d"
 
 GUARD_JOB = "tag-guard"
 GUARD_STEP_ID = "guard"
@@ -107,6 +111,7 @@ EXIT_NO_HEADING = 5
 EXIT_EMPTY_SECTION = 6
 EXIT_WIRING = 7
 EXIT_REHEARSAL = 8
+EXIT_ENTRIES_LEFT = 9
 
 
 class Refused(Exception):
@@ -168,6 +173,25 @@ def changelog_section(changelog: Path, version: str) -> str:
     return body + "\n"
 
 
+def refuse_entries_left(root: Path) -> None:
+    """Refuse while changelog.d/ holds anything but its README or a dotfile.
+
+    Read here rather than through scripts/changelog.py, so the rehearsal's copy
+    of the tree needs this script alone.
+    """
+    folder = root / ENTRIES_REL
+    if not folder.is_dir():
+        return
+    left = sorted(p.name for p in folder.iterdir() if p.name != "README.md" and not p.name.startswith("."))
+    if left:
+        raise Refused(
+            EXIT_ENTRIES_LEFT,
+            f"{ENTRIES_REL}/ still holds {', '.join(left)}. The release would carry those changes and its "
+            "notes would not. Run `scripts/changelog.py gather X.Y.Z` before tagging. If this version's "
+            f"section is already in {CHANGELOG_REL}, move the entries into it by hand and delete their files.",
+        )
+
+
 def write_output(github_output: Path, body: str) -> None:
     """Append `notes` to a GitHub step-output file, multi-line form.
 
@@ -205,6 +229,7 @@ def check_tag(root: Path, tag: str, github_output: Path | None) -> None:
             "Tag the commit that bumps the version, or bump it first.",
         )
     body = changelog_section(root / CHANGELOG_REL, version)
+    refuse_entries_left(root)
     if github_output is not None:
         write_output(github_output, body)
     print(f"{tag}: {MANIFEST_REL} and {CHANGELOG_REL} agree; release notes are that section.")
@@ -507,7 +532,7 @@ def check_rehearsal(root: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
 
-        def tree(name: str, drop_heading: bool = False) -> Path:
+        def tree(name: str, drop_heading: bool = False, entry_left: bool = False) -> Path:
             work = base / name
             # The guard as it stands in the tree under check, so a rehearsal of
             # a mutated workflow runs that tree's script, not this one.
@@ -520,6 +545,9 @@ def check_rehearsal(root: Path) -> None:
                     rf"^## \[{re.escape(version)}\].*$", "## [renamed]", changelog, flags=re.M
                 )
             (work / CHANGELOG_REL).write_text(changelog, encoding="utf-8")
+            if entry_left:
+                (work / ENTRIES_REL).mkdir()
+                (work / ENTRIES_REL / "left.md").write_text("### Fixed\n\n- Left.\n", encoding="utf-8")
             return work
 
         good = tree("good")
@@ -536,6 +564,7 @@ def check_rehearsal(root: Path) -> None:
             ("a tag that is not a version", f"v{version}-rc1", tree("form"), EXIT_TAG_FORM),
             ("a version the manifest does not carry", f"v{major}.{minor}.{patch + 1}", tree("manifest"), EXIT_MANIFEST),
             ("a version with no changelog heading", f"v{version}", tree("heading", drop_heading=True), EXIT_NO_HEADING),
+            ("an entry left in changelog.d/", f"v{version}", tree("entry", entry_left=True), EXIT_ENTRIES_LEFT),
         ):
             rc = _run_guard(lines, work, tag)
             if rc != want:
@@ -545,7 +574,7 @@ def check_rehearsal(root: Path) -> None:
 
     if findings:
         raise Refused(EXIT_REHEARSAL, "\n".join(f"{RELEASE_WORKFLOW} `{GUARD_JOB}`: {f}" for f in findings))
-    print(f"release rehearsal: `{GUARD_JOB}` passes v{version} and refuses the three bad tags.")
+    print(f"release rehearsal: `{GUARD_JOB}` passes v{version} and refuses the four bad releases.")
 
 
 # ── self-test ───────────────────────────────────────────────────────────────
@@ -604,6 +633,18 @@ def self_test() -> int:
         expect("an empty changelog section", lambda: check_tag(empty, "v1.2.3", None), EXIT_EMPTY_SECTION)
         last = tag_tree("last", log="## [1.2.3]\n\n- Only entry.\n")
         expect("the last section, undated", lambda: check_tag(last, "v1.2.3", None), 0)
+        waiting = tag_tree("waiting")
+        (waiting / ENTRIES_REL).mkdir()
+        (waiting / ENTRIES_REL / "README.md").write_text("How to write one.\n", encoding="utf-8")
+        (waiting / ENTRIES_REL / ".DS_Store").write_text("x", encoding="utf-8")
+        expect("changelog.d/ holding its README alone", lambda: check_tag(waiting, "v1.2.3", None), 0)
+        (waiting / ENTRIES_REL / "left.md").write_text("### Fixed\n\n- Left.\n", encoding="utf-8")
+        left_output = base / "left_output"
+        expect("an entry left in changelog.d/", lambda: check_tag(waiting, "v1.2.3", left_output), EXIT_ENTRIES_LEFT)
+        if left_output.exists():
+            failed.append("an entry left in changelog.d/: the notes were written anyway")
+        else:
+            passed += 1
         no_manifest = base / "no-manifest"
         no_manifest.mkdir()
         expect("no shell crate manifest", lambda: check_tag(no_manifest, "v1.2.3", None), EXIT_CANNOT_RUN)
@@ -663,6 +704,7 @@ def self_test() -> int:
             ("the guard call replaced by `true`", (RELEASE_WORKFLOW, f"        run: {guard_call}", f"        run: true # {guard_call}")),
             ("the guard's notes sent nowhere", (RELEASE_WORKFLOW, '--github-output "${GITHUB_OUTPUT}"', "--github-output /dev/null")),
             ("the guard's manifest check removed", (SCRIPT_REL, "    if version != manifest_version:", "    if False:")),
+            ("the guard's check for entries left removed", (SCRIPT_REL, "    refuse_entries_left(root)\n", "")),
         )
         for label, edit in rehearsal_cases:
             try:

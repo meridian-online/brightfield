@@ -2,43 +2,13 @@
 
 What each Brightfield release changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) with the caveat the README gives: before 1.0, any release may change spec semantics, CLI arguments or rendering output.
 
-A release's section here is its release notes. The release workflow refuses a tag that has no section, and publishes the section at the head of the GitHub release. To cut a release, bump `version` in `crates/brightfield-shell/Cargo.toml`, move the items under `[Unreleased]` beneath a heading for that version and the date, and tag the commit that does both.
+A release's section here is its release notes. The release workflow refuses a tag that has no section, and publishes the section at the head of the GitHub release. It refuses one with entries still waiting in `changelog.d/`, too. To cut a release, bump `version` in `crates/brightfield-shell/Cargo.toml`, run `scripts/changelog.py gather X.Y.Z`, which moves those entries into a section for that version and today's date, and tag the commit that does both.
 
 Releases before 0.1.6 predate this file; their tags and the commit history are the record of what they carried.
 
 ## [Unreleased]
 
-### Added
-
-- A chart file whose marks name `fx` or `fy` draws a grid of small charts, one for each value of the column, all on the same axes.
-- Outcome-first Protocol grouping and folding: the Spine groups steps under uniform collapsible stage headers (`Acquire`, `Shape`, `Join`, `Model`, `Publish`, and custom stages), merges 1:1 `(Step, Asset)` rows, nests optional authored `group:` headers, and tucks mechanical ingest, key-cleaning, and publish-gate scaffolding into collapsible plumbing drawers beneath their outcome nodes with rolled-up warning and quarantine badges.
-- Default stage and group tile folding for large Protocols (`> 8` non-plumbing steps) with explicit neutral-ink stage eyebrows and kind badges on open Graph cards, stacked tiles for collapsed stages and groups, shared fold state across Spine, Graph, and Model view (`Compact` and `Expand all`), and automatic expansion of collapsed folds enclosing failed steps.
-- Non-destructive Workflow Graph filtering and lineage focus: quick-chip filter header (`Find step or table...`, stage chips, contextual kind chips, `Warnings` toggle, and one-click `Upstream` / `Downstream` / `Both` dimmed lineage focus), hidden-match pills on collapsed tiles and drawers, and a compact Spine `Filter` strip when viewing a Protocol's Grid, Chart, or Step pane.
-- The Credentials sheet has templates for Google Cloud Storage and Azure Blob.
-- Brightfield runs `opendal_fetch` steps, which copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the Protocol's folder. Earlier releases opened such a Protocol but refused to run it.
-- A saved filter's condition is edited in the Inspector's Step section. The filter's rows preview as you type, and Save writes the condition into the same step.
-
-### Changed
-
-- Updated Protocol Graph keyboard shortcuts: `/` now focuses the Graph filter search in place of the retired node-jump overlay, `za` toggles stage, group, family, and CTE folds, `Enter` expands a focused folded tile or opens a node, and `Escape` unwinds filter search focus, active filters and lineage focus, and the Steps sheet in order.
-- In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
-- The downloaded and Homebrew app is now `Brightfield Studio.app`, so it reads apart from the Mac App Store's `Brightfield.app` in Spotlight, Launchpad, the Dock and Open With when both are installed. The `brightfield` command, `brew install meridian-online/tap/brightfield` and your settings are unchanged. Homebrew replaces the old app when it upgrades. If you installed from the disk image, delete the old `Brightfield.app` after you drag the new one in, unless it came from the App Store. A Dock icon kept from the old app needs adding again.
-- Upgraded FineType to `v0.6.71`. Opening a CSV or Parquet file with typed columns is faster, since FineType no longer rebuilds its value checks for every value, and six more timestamp formats are recognised.
-
-### Fixed
-
-- Joining columns that hold different kinds of value, such as a number and text, now names both columns, what each contains and a value that does not fit, in place of DuckDB's error over generated names. The message also shows when a working join is changed to one that cannot run.
-- The USGS earthquakes example opens without a warning: its depth histogram counts on a linear axis, where the bars can be compared.
-- The chart shelf names the mark drawn over a map's or chart's grey background marks, so the earthquake map reads `hexbin` rather than `dot`, and the mark list switches it between hexagons and points.
-- Choosing Keep when macOS asks about making Brightfield the default app no longer shows "The file couldn't be opened" for each kind of file. The banner says which files kept their app and how to change that, and the question says beforehand to choose Use.
-- A Protocol you have not trusted yet now shows the charts in its `charts/` and `dashboards/` folders, drawn from the results it came with. Before, only charts in `panels/` were shown.
-- In the Mac App Store edition, dropping a folder of tables lands on the Model diagram. An empty Add sources sheet no longer opens over it when Brightfield cannot list the folder it sits in.
-- Join labels at the edge of the Model diagram are no longer cut off.
-- A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
-- In a short window, a dashboard's tiles keep their column names whole instead of cutting them in half. A tile too short for its name leaves it out.
-- With a filter typed in the grid, changing a chart's scale, column or mark, or showing one of its versions, runs the chart's queries once instead of twice, unless a chart on the page has a fixed domain.
-- The NYC yellow taxi example opens without a warning: its trip-distance histogram counts on a linear axis, where the bars can be compared.
-- A table is drawn as a map only when FineType labels a longitude and a latitude column, or two columns are named as them. Two ordinary measures whose values happened to fit degrees, such as a rating from 0 to 1 beside a duration of 60 to 180 minutes, used to draw one.
+Entries for the next release are files in [`changelog.d/`](changelog.d/README.md), gathered here when the release is prepared.
 
 ## [0.1.11] - 2026-12-22
 
