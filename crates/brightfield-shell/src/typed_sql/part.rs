@@ -191,6 +191,13 @@ impl TypedReads {
         let Some(focus) = self.focus_at(text, caret) else {
             return;
         };
+        // Two parts with the same query share their rows; the shown rows
+        // take the name of the one the cursor is in.
+        if let (Some(part), Some(shown)) = (&focus.part, self.parts.shown.as_mut()) {
+            if shown.text == text && shown.part.sql == part.sql {
+                shown.part = part.clone();
+            }
+        }
         self.parts.at = focus.part.map(|part| (text.to_owned(), part));
     }
 

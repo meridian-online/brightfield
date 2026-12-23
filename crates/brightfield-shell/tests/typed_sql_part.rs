@@ -326,3 +326,24 @@ fn a_parts_profile_stopped_by_an_edit_is_read_again_on_coming_back() {
         profile(&r)
     );
 }
+
+#[test]
+fn two_subqueries_with_the_same_query_are_each_named_by_their_own_alias() {
+    let mut win = Window::open();
+    let text = "select * from (select house_age from california_housing limit 3) a \
+                union all select * from (select house_age from california_housing limit 3) b";
+    win.state(&[text]);
+    win.keys(egui::Key::ArrowLeft, ") b".len());
+    win.read();
+    assert_eq!(
+        win.app.typed_part_line().as_deref(),
+        Some("Previewing b, the part of the statement at the cursor")
+    );
+    let into_a = text.len() - text.find(") a").expect("the first alias");
+    win.keys(egui::Key::ArrowLeft, into_a - ") b".len());
+    win.read();
+    assert_eq!(
+        win.app.typed_part_line().as_deref(),
+        Some("Previewing a, the part of the statement at the cursor")
+    );
+}

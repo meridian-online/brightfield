@@ -433,8 +433,15 @@ impl MeridianApp {
             Some(answer) => self.kept_name(answer, card.replacing()),
             None => part.part.called(),
         };
-        let shown_as = format!("part\u{0}{}\u{0}{}", part.text, part.part.sql);
-        let (page, profile, line) = (part.page.clone(), part.profile.clone(), part.part.line());
+        // The step and the line are in the key, so a name that changes
+        // with the rows unchanged (the statement's answer landing after the
+        // part's, or a second part with the same query) is drawn.
+        let line = part.part.line();
+        let shown_as = format!(
+            "part\u{0}{}\u{0}{}\u{0}{step}\u{0}{line}",
+            part.text, part.part.sql
+        );
+        let profile = part.profile.clone();
         self.typed_where_in_grid = None;
         self.charts.doc.clear_typed_where();
         if self.typed_in_grid.as_deref() != Some(shown_as.as_str())
@@ -442,7 +449,7 @@ impl MeridianApp {
         {
             let statistics =
                 crate::data_grid::PreviewStatistics::of(&profile, &self.charts.doc.column_facts());
-            let preview = crate::data_grid::GridPreview::of_typed(step.clone(), page)
+            let preview = crate::data_grid::GridPreview::of_typed(step.clone(), part.page.clone())
                 .with_statistics(statistics)
                 .with_part_line(line);
             self.charts.doc.show_typed_preview(preview);
