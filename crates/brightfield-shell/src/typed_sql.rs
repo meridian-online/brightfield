@@ -18,7 +18,7 @@
 //!
 //! **The pause and the stop.** [`TypedReads`] holds the text being typed, the
 //! read of it under way, and the last answer whose rows read. A read starts
-//! once the text has rested for [`TYPED_PAUSE`], 300 ms. It parses the
+//! once the text has rested for [`TYPED_PAUSE`], 100 ms. It parses the
 //! statement, runs it on the isolated connection with external access off and
 //! under the preview's file limit and deadline, reads its first page, and asks
 //! arc's library what it makes of the statement, which ends when the read is
@@ -27,7 +27,8 @@
 //! one. An edit while a read is under way stops that read, and so does closing
 //! the form. A statement that is not exactly one query that reads rows is
 //! refused before it runs, and the row under the query line gives DuckDB's
-//! reason.
+//! reason once the text has rested for [`REFUSAL_PAUSE`], so the reasons for
+//! half-typed text do not come and go between keys. Cmd+Enter gives it at once.
 //!
 //! **The file is loaded once for the form.** The reader keeps one preview
 //! connection ([`brightfield_engine::WarmPreview`]) from the form's opening,
@@ -422,8 +423,17 @@ pub(crate) fn lineage_model_of(name: &str, reads: &[String]) -> String {
     format!("CREATE OR REPLACE TABLE {} AS SELECT {from}", quoted(name))
 }
 
-/// How long the text must rest after an edit before it is read.
-pub const TYPED_PAUSE: Duration = Duration::from_millis(300);
+/// How long the text must rest after an edit before it is read: short, since a
+/// read runs on data already loaded and the next edit stops it. A key each
+/// 180 ms or so is read at nearly every edit, and a faster burst mostly at its
+/// end. A shorter pause starts many more reads in a burst, for a wait a few
+/// tens of milliseconds shorter.
+pub const TYPED_PAUSE: Duration = Duration::from_millis(100);
+
+/// How long the text must rest after an edit before its refusal is said. Most
+/// prefixes of a statement do not parse, so a refusal said as soon as it is
+/// read would come and go under the hands of someone still typing.
+pub const REFUSAL_PAUSE: Duration = Duration::from_millis(300);
 
 /// What a typed statement is read against: the data file, the table it loads
 /// as, and the steps the statement may read, in order.
@@ -875,6 +885,9 @@ pub struct TypedReads {
     profiles_held: Arc<AtomicBool>,
     shown: Option<TypedAnswer>,
     refused: Option<(String, String)>,
+    /// Whether the text as it stands was read because the author asked
+    /// ([`Self::ask`]), so its refusal is said without waiting.
+    asked: bool,
     started: usize,
     superseded: usize,
     /// The connection the reads share, dropped with the reader.
@@ -908,6 +921,7 @@ impl TypedReads {
             profiles_held: Arc::default(),
             shown: None,
             refused: None,
+            asked: false,
             started: 0,
             superseded: 0,
             warm: WarmSlot::default(),
@@ -972,6 +986,7 @@ impl TypedReads {
     pub fn edit(&mut self, text: &str, now: Instant) {
         if text != self.text {
             text.clone_into(&mut self.text);
+            self.asked = false;
             self.stop_profiling();
             self.profile_again();
             if self
@@ -1242,6 +1257,27 @@ impl TypedReads {
             .map(|(_, reason)| reason.as_str())
     }
 
+    /// Read the text now because the author asked for it: started without
+    /// waiting out the pause, and its refusal said as soon as it lands.
+    pub fn ask(&mut self) {
+        self.asked = true;
+        self.read_now();
+    }
+
+    /// How long until [`Self::refusal`] is said: `None` when the text was not
+    /// refused, and zero once the text has rested for [`REFUSAL_PAUSE`] or the
+    /// author asked for the read.
+    #[must_use]
+    pub fn refusal_left(&self, now: Instant) -> Option<Duration> {
+        self.refusal()?;
+        Some(match self.edited {
+            Some(edited) if !self.asked => {
+                REFUSAL_PAUSE.saturating_sub(now.saturating_duration_since(edited))
+            }
+            _ => Duration::ZERO,
+        })
+    }
+
     /// Whether a read is under way.
     #[must_use]
     pub const fn reading(&self) -> bool {
@@ -1478,7 +1514,9 @@ fn profile_rows(
 ///
 /// The statement is parsed first, here on the worker, so its page is read
 /// after only the steps it reads and theirs. A statement DuckDB cannot parse
-/// is read after no step, and its preview refuses it in DuckDB's words.
+/// is refused in DuckDB's words there, before the warm connection is asked for
+/// (`text_that_does_not_parse_leaves_the_loaded_steps_as_they_are` in
+/// `tests/typed_sql_reads.rs`).
 fn read_typed(
     hooks: &PreviewHooks,
     source: &TypedSource,
@@ -1490,6 +1528,14 @@ fn read_typed(
     let parsed = statement_reading(text);
     if over.is_stopped() || stop.is_stopped() {
         return None;
+    }
+    // Text that does not parse reads no table, so the connection made for the
+    // steps the statement reads is left for the text that parses next.
+    if parsed.is_err() {
+        if let Err(why) = brightfield_engine::read_only_statement(text) {
+            let why = PreviewRefusal::Engine(why).to_string();
+            return Some((Err((text.to_string(), why)), None));
+        }
     }
     let of = profile_of(source, text, parsed.as_ref());
     let (upstream, statement) = split_chain(&of.chain, 1);

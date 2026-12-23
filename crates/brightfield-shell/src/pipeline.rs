@@ -49,6 +49,7 @@ use brightfield_workbench::subject::RunState;
 use vello::Scene;
 
 use crate::design::Mode;
+pub(crate) use compose::page_has_no_charts;
 use compose::{
     compose_from_results, marks_beyond_frame, resolved_sample, unsampled_facts, ComposeInputs,
 };
@@ -249,7 +250,8 @@ pub struct Composed {
     /// The spec's `meta.title`, if declared.
     pub title: Option<String>,
     /// The placed plots, with the scales and gesture bindings each was
-    /// composed against. Empty only for [`Composed::empty`].
+    /// composed against. Empty for [`Composed::empty`] and for a page with no
+    /// charts. A plot the placements skip stays here as a zero-sized handle.
     pub plots: Vec<PlotHandle>,
     /// The spec's slider-backed scalar params, for the controls rail.
     pub params: Vec<ParamControl>,
@@ -441,9 +443,10 @@ impl std::fmt::Display for MarkFault {
 impl Composed {
     /// A dashboard with no plots on it: an empty scene, no area, no title.
     ///
-    /// [`compose_spec`] never produces this — it returns `Err` when nothing
-    /// rendered, and a dashboard's size is the union of its placed plots' rects,
-    /// so any success has area. This exists for
+    /// [`compose_spec`] does not produce this: it returns `Err` when it lays
+    /// plots out and draws no mark, a dashboard's size is the union of its
+    /// placed plots' rects, and a page with no charts is a blank page of one
+    /// pixel, so a success has area. This exists for
     /// [`brightfield_workbench::audit`], which constructs every pane of a view
     /// and asks it what it shows over a document with nothing in it, and so
     /// needs "nothing in it" to be a value that can be built without a spec, a
@@ -944,9 +947,13 @@ pub fn presenting_rows_mark(spec: &Spec) -> usize {
 /// mark itself, an annotation rule say, and its later layers from a table.
 /// That chart still reads the table, so the presenting mark's inline rows
 /// pass it to the next mark rather than answer that there is none. `None`
-/// when no mark reads a source.
+/// when no mark reads a source. A page with no charts reads the table it was
+/// written for ([`brightfield_spec::analysis::rows_page`]).
 #[must_use]
 pub fn reads_source(spec: &Spec) -> Option<(usize, String)> {
+    if let Some(page) = brightfield_spec::analysis::rows_page(spec) {
+        return Some((0, page.source.to_string()));
+    }
     let marks = collect_marks(spec);
     let from = |at: usize| match marks.get(at)?.data.as_ref()? {
         MarkData::From { source, .. } => Some((at, source.clone())),

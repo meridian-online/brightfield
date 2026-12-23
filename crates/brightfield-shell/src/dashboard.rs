@@ -961,6 +961,12 @@ impl Dashboard {
                 file.to_string_lossy().replace('\'', "''")
             );
         }
+        // No column to chart: a page of no charts, whose rows the grid shows.
+        // A bare `vconcat:` would be a null, which the parser refuses.
+        if self.tiles.is_empty() {
+            let _ = writeln!(out, "vconcat: []");
+            return out;
+        }
         let Some(hero) = self.hero_index() else {
             let _ = writeln!(out, "vconcat:");
             for row in self.tiles.chunks(TILES_PER_ROW) {

@@ -14,7 +14,7 @@ use brightfield_shell::generated::{GeneratedStep, KnownOperation, StepEffect};
 use brightfield_shell::operation::Recognised;
 use brightfield_shell::run::Runner;
 use brightfield_shell::typed_sql::{
-    spawn_row_count, TypedAnswer, TypedProfile, TypedReads, TypedSource, TYPED_PAUSE,
+    spawn_row_count, TypedAnswer, TypedProfile, TypedReads, TypedSource, REFUSAL_PAUSE, TYPED_PAUSE,
 };
 
 const FILTER: &str = "select * from california_housing where house_age > 28";
@@ -91,7 +91,7 @@ fn a_read_starts_only_after_the_pause() {
     let _beside = beside_the_others();
     let (mut r, t0) = (reads(TYPED_PAUSE), Instant::now());
     r.edit(FILTER, t0);
-    r.tick(t0 + Duration::from_millis(299));
+    r.tick(t0 + TYPED_PAUSE - Duration::from_millis(1));
     assert_eq!(r.started(), 0);
     r.tick(t0 + TYPED_PAUSE);
     assert_eq!(r.started(), 1);
@@ -105,8 +105,8 @@ fn the_time_left_in_the_pause_is_what_a_frame_waits_for() {
     assert_eq!(r.pause_left(t0), None, "nothing typed, nothing to wait for");
     r.edit(FILTER, t0);
     assert_eq!(
-        r.pause_left(t0 + Duration::from_millis(100)),
-        Some(Duration::from_millis(200))
+        r.pause_left(t0 + TYPED_PAUSE / 4),
+        Some(TYPED_PAUSE * 3 / 4)
     );
     assert_eq!(r.pause_left(t0 + TYPED_PAUSE * 2), Some(Duration::ZERO));
     r.tick(t0 + TYPED_PAUSE);
@@ -577,4 +577,64 @@ fn a_filter_is_recognised_without_starting_the_runner() {
     assert!(!started.exists(), "the runner was started");
     drop(r);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A statement over a step keeps that step loaded while the text passes
+/// through words that do not parse: the file, changed since, is not read again.
+#[test]
+fn text_that_does_not_parse_leaves_the_loaded_steps_as_they_are() {
+    let _beside = beside_the_others();
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let data = dir.path().join("tally.csv");
+    std::fs::write(&data, "v\n1\n2\n3\n").expect("the file");
+    let mut source = housing_source();
+    source.data = data.clone();
+    source.reader = FileReader::Csv;
+    source.root_table = "tally".into();
+    source.runner = None;
+    source.steps = vec![sql_step(
+        "doubled",
+        "select v * 2 as w from tally",
+        &["tally"],
+    )];
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    answer(&mut r, "select * from doubled");
+    assert_eq!(r.current().expect("answered").page.rows.len(), 3);
+
+    std::fs::write(&data, "v\n1\n2\n3\n4\n5\n").expect("the file is rewritten");
+    answer(&mut r, "select * from doubled where");
+    let why = r.refusal().expect("refused").to_owned();
+    assert!(why.contains("syntax error"), "DuckDB's own words: {why}");
+    answer(&mut r, "select * from doubled where w > 0");
+    assert_eq!(
+        r.current().expect("answered").page.rows.len(),
+        3,
+        "the rows loaded before the text stopped parsing"
+    );
+}
+
+/// A refusal is read as soon as the text is, and said once the text has
+/// rested, unless the author asked for the read.
+#[test]
+fn a_refusal_is_said_once_the_text_rests_or_the_author_asks() {
+    let _beside = beside_the_others();
+    let mut r = reads(TYPED_PAUSE);
+    answer(&mut r, FILTER);
+    assert_eq!(r.refusal_left(Instant::now()), None, "nothing was refused");
+    let t0 = Instant::now();
+    r.edit("select * from", t0);
+    r.read_now();
+    poll_until(&mut r, |r| r.refusal().is_some(), Duration::from_secs(60));
+    assert_eq!(r.refusal_left(t0), Some(REFUSAL_PAUSE));
+    assert_eq!(r.refusal_left(t0 + REFUSAL_PAUSE), Some(Duration::ZERO));
+    r.ask();
+    assert_eq!(r.refusal_left(t0), Some(Duration::ZERO), "asked for");
+    r.edit("select * from no", t0);
+    r.read_now();
+    poll_until(&mut r, |r| r.refusal().is_some(), Duration::from_secs(60));
+    assert_eq!(
+        r.refusal_left(t0),
+        Some(REFUSAL_PAUSE),
+        "an edit after asking waits again"
+    );
 }
