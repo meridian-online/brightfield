@@ -234,8 +234,10 @@ impl MeridianApp {
     /// text as it stands was refused; otherwise, once it has been read, the
     /// filter it would be when arc reads it as a filter of the loaded table,
     /// the held step it would take the place of, and a step of its own when
-    /// neither. Nothing while it is being read, nor between a refusal and the
-    /// text resting for [`crate::typed_sql::REFUSAL_PAUSE`].
+    /// neither. Nothing while it is being read. A refusal waits until the text
+    /// has rested for [`crate::typed_sql::REFUSAL_PAUSE`]
+    /// (`a_refusal_waits_for_the_text_to_rest_before_the_row_says_it` in
+    /// `tests/typed_sql_palette.rs`).
     /// `replacing` is the held step the form opened over, when there is one;
     /// the form is out of the overlay slot while it is drawn, so it is handed
     /// in.
