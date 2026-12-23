@@ -2719,10 +2719,12 @@ fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, mode: Mode) -> SpineRowD
             egui::Stroke::new(1.25, accent),
         );
     }
+    // At rest the disc takes the tone of the sheet the row stands on, so it hides the lane
+    // line behind it and the dashed ring reads as hollow.
     let circle_fill = if response.hovered() {
         sem.rows.hover_background
     } else {
-        sem.surfaces.sidebar
+        sem.surfaces.raised
     };
     painter.circle_filled(egui::pos2(mark_x, mark_y), r, chrome::colour(circle_fill));
     paint_dashed_circle(

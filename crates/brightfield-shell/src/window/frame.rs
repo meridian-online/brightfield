@@ -1108,7 +1108,7 @@ impl MeridianApp {
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
             let spine_width = self.spine_width;
             let navigator_collapsed = spine_width == crate::spine::SpineWidth::Thin;
-            let navigator_widget = navigator_panel(navigator, spine_width);
+            let navigator_widget = super::rails::door_navigator_panel(navigator, spine_width);
             let mut door_strip = None;
             let drawn = navigator_widget
                 .frame(rail_frame_at(
@@ -1179,7 +1179,9 @@ impl MeridianApp {
             // declares, stands on a sheet as any content does, and adds the
             // padding a region leaves around an occupant that brings no
             // padding itself: a pane brings `chrome::pane_content_inset`, the
-            // door's cards are drawn straight onto the sheet. No rail stands
+            // door's cards are drawn straight onto the sheet. Its sides take
+            // the door's own narrower padding, so that the row of cards
+            // stands on one row of the default window. No rail stands
             // at the door's right and no status band below it, so its sheet
             // meets the window's edge on both sides. Recording it is what puts this branch
             // inside the same cover every other window is held to: a band
@@ -1195,7 +1197,10 @@ impl MeridianApp {
             let drawn = CentralPanel::default().frame(door_frame).show(ui, |ui| {
                 let sheet = ui.max_rect();
                 chrome::sheet(ui.painter(), sheet, mode);
-                let padded = sheet.shrink(chrome::view_padding());
+                let padded = sheet.shrink2(egui::vec2(
+                    super::front_door::DOOR_SIDE_PADDING,
+                    chrome::view_padding(),
+                ));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(padded), |ui| {
                     self.front_door_ui(ui, &mut requests);
                 });

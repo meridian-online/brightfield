@@ -384,6 +384,16 @@ impl ModelDoc {
         }
     }
 
+    /// Each step's mark on the Protocol's resting spine, as last built on a frame: `None`
+    /// before one has been.
+    pub(super) fn spine_marks(
+        &self,
+    ) -> Option<
+        &std::collections::BTreeMap<brightfield_protocol::graph::StepId, meridian_egui::StepMark>,
+    > {
+        self.spine.as_ref().map(|spine| &spine.marks)
+    }
+
     /// Whether the pane is on the canvas, rather than waiting behind the grid.
     pub(super) fn shown(&self) -> bool {
         self.in_grid.is_none()

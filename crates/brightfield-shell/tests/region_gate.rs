@@ -723,6 +723,13 @@ fn every_regions_drawn_extent_is_the_one_it_declares() {
             };
 
             let drawn = extent_across(region.edge, rect);
+                // The door's navigator opens at a width of its own, which
+                // leaves the door's row of cards its room.
+                Extent::Rail { .. }
+                    if region.id == arrangement::NAVIGATOR_RAIL && app.front_door_is_live() =>
+                {
+                    brightfield_shell::window::DOOR_NAVIGATOR_WIDTH
+                }
             assert!(
                 (drawn - declared).abs() < 1e-3,
                 "{name}: {} drew at {drawn}pt against the {declared}pt the \

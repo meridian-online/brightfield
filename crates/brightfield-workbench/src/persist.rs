@@ -157,10 +157,13 @@ impl PartialEq for WindowGeometry {
     }
 }
 
+/// The size a window opens at when nothing was saved for it, in points.
+pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [1280.0, 820.0];
+
 impl Default for WindowGeometry {
     fn default() -> Self {
         Self {
-            size: [1280.0, 820.0],
+            size: DEFAULT_WINDOW_SIZE,
             position: None,
         }
     }

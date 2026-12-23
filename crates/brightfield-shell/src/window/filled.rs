@@ -82,14 +82,18 @@ impl MeridianApp {
             && self.protocol.doc.model.source().is_none_or(|source| {
                 crate::one_step::OneStepProtocol::manifest_path_in(&source.dir).is_file()
             });
+        let owed = |mark: &StepMark| matches!(mark, StepMark::NotRun | StepMark::Stale);
+        // While the window holds the model pane, on the canvas or waiting behind a table's
+        // rows, the navigator draws the pane's spine, and the Protocol's own document holds
+        // no steps or one table's. So the marks read are that spine's, as last built on a
+        // frame.
         let step_to_run = saved
-            && self
-                .protocol
-                .doc
-                .model
-                .step_marks()
-                .values()
-                .any(|mark| matches!(mark, StepMark::NotRun | StepMark::Stale));
+            && match &self.model {
+                Some(model) => model
+                    .spine_marks()
+                    .is_some_and(|marks| marks.values().any(owed)),
+                None => self.protocol.doc.model.step_marks().values().any(owed),
+            };
         Screen {
             filter_not_kept,
             can_keep: filter_not_kept && can(KEEP_SELECTION_AS_FILTER),

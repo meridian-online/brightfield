@@ -1462,6 +1462,78 @@ mod tests {
         );
     }
 
+    /// The needs-run panel's *Run Protocol* is the solid button only while the title band's
+    /// Run is not, so the window never shows two.
+    #[test]
+    fn the_needs_run_panels_run_steps_down_while_the_bands_run_is_filled() {
+        let solid_behind_run = |filled_in_band: bool| {
+            let ctx = egui::Context::default();
+            let mut state = ReportViewState {
+                landed: Some(LandedReportState::NeedsRun {
+                    heading: "Protocol has not run yet".to_string(),
+                    detail: "Run the Protocol to preview its report.".to_string(),
+                    report_file: None,
+                }),
+                ..Default::default()
+            };
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        state.begin_frame();
+                        let _ = draw_report_canvas(
+                            ui,
+                            ReportCanvasContext {
+                                state: &mut state,
+                                fallback_title: "Test Report",
+                                export_unavailable_reason: None,
+                                can_run: true,
+                                run_unavailable_reason: None,
+                                run_filled_in_band: filled_in_band,
+                                has_panels: false,
+                                mode: Mode::Light,
+                            },
+                        );
+                    },
+                );
+                shapes = out.shapes;
+            }
+            let run = state
+                .controls()
+                .iter()
+                .find(|c| c.name == "Run Protocol")
+                .expect("Run Protocol control")
+                .rect;
+            // The button takes its tones from the context's own theme, which this bare
+            // context leaves unset, so the accent's solid is looked for in either mode.
+            let solid = [false, true].map(|dark| {
+                chrome::colour(
+                    semantic(dark)
+                        .role(meridian_design::Role::Accent)
+                        .background
+                        .base,
+                )
+            });
+            shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Rect(rect)
+                    if solid.contains(&rect.fill) && rect.rect.contains(run.center()))
+            })
+        };
+        assert!(
+            solid_behind_run(false),
+            "with the band's Run quiet, the panel's Run Protocol is not the solid button"
+        );
+        assert!(
+            !solid_behind_run(true),
+            "the panel's Run Protocol is solid while the band's Run is filled too"
+        );
+    }
+
     #[test]
     fn unavailable_reveal_and_run_buttons_show_reason_popovers_on_hover() {
         let ctx = egui::Context::default();

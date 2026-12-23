@@ -595,9 +595,16 @@ fn the_navigator_rail_collapses_from_its_strip_and_reopens() {
 #[test]
 fn the_doors_navigator_rail_collapses_from_its_strip_and_reopens() {
     let navigator = arrangement::default_arrangement().expect_region(arrangement::NAVIGATOR_RAIL);
-    let declared = navigator
-        .default_extent()
-        .expect("the navigator rail opens at a declared width");
+    // The door's rail opens at a width of its own, narrower than a document's,
+    // which leaves the door's row of cards its room.
+    let declared = brightfield_shell::window::DOOR_NAVIGATOR_WIDTH;
+    assert!(
+        declared
+            <= navigator
+                .default_extent()
+                .expect("the navigator rail opens at a declared width"),
+        "the door's rail is wider than a document's"
+    );
     let collapsed = navigator
         .collapsed_extent()
         .expect("the arrangement declares the navigator rail collapsible");
@@ -951,8 +958,8 @@ fn a_rail_reopens_at_the_extent_it_was_dragged_to() {
 /// out a tight window and asserts the drawn extent is at or above the floor —
 /// but an `egui::Panel` is laid out at its default whatever room is left, so
 /// the floor never binds on a plain layout. Measured on 620x480, 560x400 and
-/// 700x520: the navigator drew 240 on all three, so that assertion was 240 at
-/// or above 160 rather than a reading of the floor. Handing the navigator the
+/// 700x520: the navigator drew 257 on all three, so that assertion was 257 at
+/// or above 169 rather than a reading of the floor. Handing the navigator the
 /// *ledger's* floor left every suite in this workspace green.
 ///
 /// A drag is what makes the floor bind, so a drag is what reads it. The

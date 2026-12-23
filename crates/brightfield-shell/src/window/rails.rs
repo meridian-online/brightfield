@@ -97,6 +97,23 @@ pub(super) fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidt
     navigator_panel_sized(navigator, width).show_separator_line(false)
 }
 
+/// The navigator rail's panel on the front door. At list width it has an id
+/// and a default of its own ([`super::front_door::DOOR_NAVIGATOR_WIDTH`]): the
+/// door's rail gives width to the door's row of cards, and a width dragged
+/// over a document is not narrowed by a visit to the door.
+pub(super) fn door_navigator_panel(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
+    match width {
+        crate::spine::SpineWidth::List => Panel::left(panel_id(navigator, "door"))
+            .default_size(super::front_door::DOOR_NAVIGATOR_WIDTH.max(rail_min(navigator)))
+            .min_size(rail_min(navigator))
+            .resizable(true)
+            .show_separator_line(false),
+        crate::spine::SpineWidth::Thin | crate::spine::SpineWidth::Graph => {
+            navigator_panel(navigator, width)
+        }
+    }
+}
+
 /// [`navigator_panel`]'s panel, by its id and size alone.
 fn navigator_panel_sized(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
     match width {
