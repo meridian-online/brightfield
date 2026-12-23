@@ -57,11 +57,13 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/ribbon.md` says what the ribbon's tabs list, how a command reads against the window, and how a greyed command or its refused key says why; read it before changing the ribbon or a Global key handler's refusal.
 
-`docs/inspector.md` says what the right rail's Inspector tab's sections are and when each opens, how an operator step's values are drawn in the Step section and why arc works them out, how Edit step rewrites a saved operator step in place, the rail's key, and what a table's checks and measures show and which earlier run a measure is compared with; read it before changing what the Inspector tab draws, which section opens when, how a step's values are asked for or drawn, Edit step, or how a run's checks and measures are shown.
+`docs/inspector.md` says what the right rail's Inspector tab's sections are and when each opens, how an operator step's values are drawn in the Step section and why arc works them out, how Edit step rewrites a saved operator step in place, how a saved filter's Condition field is edited, previewed and saved, the rail's key, and what a table's checks and measures show and which earlier run a measure is compared with; read it before changing what the Inspector tab draws, which section opens when, how a step's values are asked for or drawn, Edit step, the Condition field, or how a run's checks and measures are shown.
 
 `docs/open-places.md` says what a place above the spine is, when one is added or closed, and its keys; read it before changing the navigator's place list.
 
 `docs/charts-and-dashboards.md` says what a chart and a dashboard node are, the `charts/` and `dashboards/` folders, what Chart and New chart do over a table or view, the preview run and sample, the suggestion four-square, drafts, their Save and leave question, Rename chart, Add to dashboard and where it puts the chart, what the mark's size and opacity rows write, why the shelf loads a changed column's page on a worker, and where a shelf cell's list is drawn and how its card is placed; read it before changing any of these.
+
+`docs/small-multiples.md` says how a chart is split into a grid of small charts by `fx` and `fy`, which marks and plots split, how the split is queried and drawn in the first panel's coordinates, and what is off on a split plot and why; read it before changing `layout/facet.rs`, `facet.rs`, `scene/facet.rs`, or anything that turns a pointer into data through a plot's scales.
 
 `docs/copy-standard.md` says who Brightfield's on-screen words are written for, the five rules a notice follows, the glossary of words to avoid and what to say instead, how a diagnostic names a chart, the length a banner title and a tile note must fit, and when an advisory banner says settings were not used and when it says notes; read it before adding or changing a banner, chart check, spec diagnostic, modal, folder prompt, refusal sentence or toast.
 

@@ -807,6 +807,31 @@ impl ChartDoc {
         }
     }
 
+    /// The clauses [`Self::publish_grid_condition`] would publish to a page
+    /// loaded from `spec`. Where the page can be first composed under them
+    /// ([`LiveDashboard::present_holding`](crate::pipeline::LiveDashboard::present_holding)
+    /// says where it cannot), the publish that follows finds them held and
+    /// does not compose it again
+    /// (`a_rebuild_under_a_grid_filter_composes_once`).
+    pub(super) fn grid_clauses_for(
+        &self,
+        spec: &brightfield_spec::ast::Spec,
+    ) -> Vec<(String, ComponentPath, brightfield_engine::SqlPredicate)> {
+        let Some(condition) = self.grid_condition() else {
+            return Vec::new();
+        };
+        conjunctive_selection_names(spec)
+            .into_iter()
+            .map(|name| {
+                (
+                    name,
+                    ComponentPath(GRID_CONTRIBUTOR.to_string()),
+                    brightfield_engine::SqlPredicate::Expr(condition.clone()),
+                )
+            })
+            .collect()
+    }
+
     /// The condition the grid shows, trimmed; nothing when it is blank.
     pub(super) fn grid_condition(&self) -> Option<String> {
         self.grid_view
