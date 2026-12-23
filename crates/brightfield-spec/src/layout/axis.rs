@@ -920,7 +920,7 @@ plot:
     /// **The override, not just the reach.** The merge only fills a key the
     /// plot left unset (`attributes.entry(key).or_insert(default)`), so a
     /// plot's own, different instruction at the same key is not overwritten
-    /// by the default sitting next to it — the first of AC1's three
+    /// by the default sitting next to it — the first of three
     /// precedence pairs, "a per-plot value of the same attribute wins over
     /// the default".
     #[test]
@@ -1239,8 +1239,8 @@ xDomain: [0, 100]
         );
     }
 
-    /// **A value that is not a target leaves that axis at the default —
-    /// AC4's warned case.** Zero, negative, fractional and non-numeric are
+    /// **A value that is not a target leaves that axis at the default,
+    /// and is warned about.** Zero, negative, fractional and non-numeric are
     /// each a value `nice_step` cannot aim a step at; a `$param` is a
     /// recorded deferral (`resolve_fixed_domains`'s own exclusion), not
     /// a bad request, and defers the same way.

@@ -2398,7 +2398,7 @@ steps:
         build_graph(&manifest, &sources)
     }
 
-    /// AC2 at the derivation layer: a model that is not there and a model that
+    /// At the derivation layer, a model that is not there and a model that
     /// is there and refused are two different chips, and the difference is in
     /// the part of the label a narrow chip still shows.
     #[test]
@@ -2440,7 +2440,7 @@ steps:
             .is_some_and(|i| i.contains("Access, not authorship")));
     }
 
-    /// AC4 at the derivation layer: the graph answers "did this draw
+    /// At the derivation layer, the graph answers "did this draw
     /// everything it was asked for" without anyone looking at it.
     #[test]
     fn pds_degrades_reports_complete_and_classifies_each_degrade() {

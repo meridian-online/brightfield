@@ -1282,7 +1282,7 @@ plot:
         assert_eq!(ghost_subset_marks(&spec), None);
     }
 
-    /// AC1: a freshly opened document with a ghost/subset device reads its
+    /// A freshly opened document with a ghost/subset device reads its
     /// row count straight off the engine — selected equal to total, because
     /// nobody has brushed yet, over a fixture with no file metadata at all
     /// (the rows are inline literals) to prove the number cannot have come
@@ -1301,7 +1301,7 @@ plot:
         );
     }
 
-    /// AC2: a brush moves the selected figure to exactly the compiled
+    /// A brush moves the selected figure to exactly the compiled
     /// predicate's `COUNT(*)` and leaves the total where it was — proof that
     /// the total is the table's own count, not re-derived under the brush.
     #[test]
@@ -1377,7 +1377,7 @@ plot:
         );
     }
 
-    /// AC3: the count is issued to the engine and not computed from a batch
+    /// The count is issued to the engine and not computed from a batch
     /// this side already fetched. `Session::duckdb_execute_count` advances on
     /// the cached mark-execution path (`execute_mark`/`execute_emitted`) and
     /// not on the raw query path `step_rows_count` rides (see its own doc),

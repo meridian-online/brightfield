@@ -1787,7 +1787,7 @@ mod tests {
 
     #[test]
     fn invalid_tick_count_warns_but_valid_and_param_defer() {
-        // AC4: a tick count that is not a whole number above zero degrades to
+        // A tick count that is not a whole number above zero degrades to
         // the default count AND names itself — mirroring the NonNumericInset /
         // NonStringLabel parse-time checks. `xTicks: -3` is the card's own
         // example.

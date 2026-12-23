@@ -2094,7 +2094,7 @@ mod tests {
         );
     }
 
-    /// AC2: with no precision named, the precision follows the tick step. An
+    /// With no precision named, the precision follows the tick step. An
     /// SI axis shares the one prefix its larger end takes, so its zero reads
     /// `0.0k` and not `0`.
     #[test]
@@ -2114,7 +2114,7 @@ mod tests {
         );
     }
 
-    /// AC1: a format that names its precision prints each value as d3-format
+    /// A format that names its precision prints each value as d3-format
     /// does, whatever the step. The one exception is an SI axis, which keeps
     /// the analyst's decimals and still shares the prefix of its largest tick.
     #[test]

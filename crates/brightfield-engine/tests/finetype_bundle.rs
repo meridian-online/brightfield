@@ -113,7 +113,7 @@ fn column<'a>(
         .unwrap_or_else(|| panic!("no column {name}"))
 }
 
-/// AC1. The engine loads the extension out of a bundle directory with the
+/// The engine loads the extension out of a bundle directory with the
 /// network denied, and gets back a label DuckDB's own type system has no way
 /// to express.
 ///
@@ -160,7 +160,7 @@ fn a_label_arrives_that_a_database_type_could_not_have_produced() {
     }
 }
 
-/// AC3. A column the classifier labels and the values contradict is
+/// A column the classifier labels and the values contradict is
 /// `Unusable`, and `Unusable` is not `Unlabelled`.
 ///
 /// Both facts are asserted here rather than in two tests because the point is
@@ -219,7 +219,7 @@ fn a_column_whose_values_contradict_its_label_is_unusable_and_not_merely_unlabel
     );
 }
 
-/// AC5, live. The bundled extension's own metadata trailer is compared against
+/// The bundled extension's own metadata trailer is compared against
 /// the DuckDB this workspace links, through the same function the bundle
 /// loader uses — and then the extension is actually loaded and made to answer,
 /// because a stamp comparison cannot see a runtime break.
