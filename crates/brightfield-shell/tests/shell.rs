@@ -100,6 +100,7 @@ mod examples_exercise;
 mod explorer_crossfilter;
 mod export_cli;
 mod export_pdf;
+mod filter_condition_edit;
 mod finetype_helper;
 mod first_launch_protocols_folder;
 mod fixed_domain;

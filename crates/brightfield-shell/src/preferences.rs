@@ -250,7 +250,7 @@ pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<Prefere
         );
         let button = ui.add_enabled(can.is_ok(), egui::Button::new(MAKE_DEFAULT));
         let button = match can {
-            Ok(()) => button.on_hover_text("macOS shows its own confirmation for each kind"),
+            Ok(()) => button.on_hover_text("macOS asks about each kind. Choose Use, not Keep."),
             Err(why) => button.on_disabled_hover_text(why.as_str()),
         };
         if button.clicked() {

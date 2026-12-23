@@ -18,7 +18,9 @@
 //! as `longitude` is. A column put on either axis that takes the plot off the
 //! pair takes `projectionType` out with it, so the page draws a dot plot with
 //! axes to read that column by; putting the pair back puts the projection
-//! back. A plot whose mapping does not cross that line keeps whatever
+//! back. A saved map over two columns that nothing calls coordinates leaves
+//! the same way, and does not come back. A plot whose mapping does not cross
+//! that line keeps whatever
 //! projection it has, because a projection the edit did not cause is the
 //! analyst's.
 //!
@@ -118,7 +120,8 @@ impl std::error::Error for ShelfRefusal {}
 /// `table` is the profile of the table the chart reads: `column` must be one
 /// of its columns, and its coordinate pair, as the crate-private
 /// `dashboard::coordinate_pair` finds it, decides whether the plot is a map
-/// afterwards.
+/// afterwards. When the table has no pair, a plot that already carries the
+/// generator's projection is a map of the two columns it draws.
 ///
 /// The list holds, in order:
 ///
@@ -231,17 +234,6 @@ pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
         };
         if let Some(existing) = existing {
             existing.mark_ordinals.push(ordinal);
-            // Prefer the kind of the first mark in the layer that binds x or y
-            // so a rule or auxiliary mark listed first does not mask the
-            // primary mark's kind.
-            let prev_positioned = existing.mark_ordinals[..existing.mark_ordinals.len() - 1]
-                .iter()
-                .any(|&o| marks[o].options.contains_key("x") || marks[o].options.contains_key("y"));
-            if !prev_positioned
-                && (mark.options.contains_key("x") || mark.options.contains_key("y"))
-            {
-                existing.kind = mark.kind;
-            }
             continue;
         }
         layers.push(ShelfLayer {
@@ -249,6 +241,14 @@ pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
             table,
             kind: mark.kind,
         });
+    }
+    // A layer is named by the mark a reader sees, so neither a rule listed first
+    // nor a ghost drawn behind the selected rows names it.
+    for layer in &mut layers {
+        let of_layer: Vec<&Mark> = layer.mark_ordinals.iter().map(|&o| marks[o]).collect();
+        if let Some(mark) = positioned_mark(&of_layer) {
+            layer.kind = mark.kind;
+        }
     }
     if layers.is_empty() && !marks.is_empty() {
         for (ordinal, mark) in marks.iter().enumerate() {
@@ -293,11 +293,11 @@ pub fn put_column_over(
     let channel = channel_key(axis);
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-    let pair = coordinate_pair(table)
-        .map(|(lon, lat, _)| (table[lon].name.as_str(), table[lat].name.as_str()));
+    let marks = marks_of(target);
+    let every_mark: Vec<usize> = (0..marks.len()).collect();
+    let pair = map_pair(target, &every_mark, table);
     let was_map = pair.is_some_and(|(lon, lat)| holds_pair(target, lon, lat));
 
-    let marks = marks_of(target);
     if marks.is_empty() {
         return Err(ShelfRefusal::Edit(RefuseReason::NoSuchMark));
     }
@@ -400,10 +400,7 @@ pub fn put_column_layer(
         .get(layer_index)
         .ok_or(ShelfRefusal::Edit(RefuseReason::NoSuchMark))?;
     let pair = (layer_index == 0)
-        .then(|| {
-            coordinate_pair(table)
-                .map(|(lon, lat, _)| (table[lon].name.as_str(), table[lat].name.as_str()))
-        })
+        .then(|| map_pair(target, &layer.mark_ordinals, table))
         .flatten();
     let was_map =
         pair.is_some_and(|(lon, lat)| holds_pair_in_layer(target, &layer.mark_ordinals, lon, lat));
@@ -1247,7 +1244,26 @@ pub(crate) fn marks_of(plot: &PlotNode) -> Vec<&Mark> {
         .collect()
 }
 
-/// The plot's primary mark: the first mark that binds `x` or `y`, or else the
+/// The one of `marks` a reader sees as the picture: the first that binds `x` or
+/// `y` and reads through a selection, or else the first that binds either.
+///
+/// A plot may draw its whole table behind the rows selected in a different mark,
+/// as the earthquake start does with grey dots under a hexbin. The layer drawn
+/// over the ghost carries the encoding, so it names the mark, as it already
+/// names the colour.
+fn positioned_mark<'a>(marks: &[&'a Mark]) -> Option<&'a Mark> {
+    let positioned = || {
+        marks
+            .iter()
+            .copied()
+            .filter(|m| m.options.contains_key("x") || m.options.contains_key("y"))
+    };
+    positioned()
+        .find(|m| reads_selection(m))
+        .or_else(|| positioned().next())
+}
+
+/// The plot's primary mark: the mark `positioned_mark` finds, or else the
 /// first non-backdrop mark, or the first mark when every mark is a backdrop.
 ///
 /// Shared by [`crate::shelf::ShelfChannels::of_plot`], [`put_mark`] and
@@ -1256,10 +1272,7 @@ pub(crate) fn marks_of(plot: &PlotNode) -> Vec<&Mark> {
 pub(crate) fn primary_mark(plot: &PlotNode) -> Option<&Mark> {
     let marks = marks_of(plot);
     let first = *marks.first()?;
-    marks
-        .iter()
-        .copied()
-        .find(|m| m.options.contains_key("x") || m.options.contains_key("y"))
+    positioned_mark(&marks)
         .or_else(|| marks.iter().copied().find(|m| !is_backdrop(m)))
         .or(Some(first))
 }
@@ -1394,9 +1407,11 @@ pub fn offer_marks_for_layer(
 ///
 /// Each non-backdrop mark on the plot that carries the plot's primary mark
 /// kind (`primary_mark`) is retyped together, so a two-layer plot such as a
-/// ghost-and-highlighted scatter moves both layers in one edit batch. Asking
-/// for the kind the plot already carries yields no edits and leaves `spec`
-/// equal.
+/// ghost-and-highlighted scatter moves both layers in one edit batch. A change
+/// to `hexbin` is the exception: it moves the highlighted layer alone, because a
+/// hexbin draws no literal ink, so a ghost retyped with it would stand as solid
+/// hexagons around the counted ones. Asking for
+/// the kind the plot already carries yields no edits and leaves `spec` equal.
 ///
 /// # Errors
 ///
@@ -1429,8 +1444,12 @@ pub fn put_mark_layer(
     if current == new_kind {
         return Ok(Vec::new());
     }
+    let marks = marks_of(target);
+    let ghost_stays =
+        new_kind == MarkKind::Hexbin && ordinals.iter().any(|&i| reads_selection(marks[i]));
     let edits: Vec<ChartEdit> = ordinals
         .into_iter()
+        .filter(|&i| !ghost_stays || reads_selection(marks[i]))
         .map(|mark_ordinal| ChartEdit::ChangeMarkType {
             plot: plot.clone(),
             mark_ordinal,
@@ -1815,11 +1834,7 @@ fn mark_reason_for_layer(
                 .iter()
                 .filter_map(|&ord| marks.get(ord).copied())
                 .collect();
-            layer_marks
-                .iter()
-                .copied()
-                .find(|m| m.options.contains_key("x") || m.options.contains_key("y"))
-                .or_else(|| layer_marks.first().copied())
+            positioned_mark(&layer_marks).or_else(|| layer_marks.first().copied())
         })
     }) else {
         return Some("chart has no mark".to_string());
@@ -2178,6 +2193,36 @@ fn leading_backdrop_edits(
     }
 }
 
+/// The two columns, longitude first, that make the plot a map while the marks
+/// in `mark_ordinals` hold them: the table's coordinate pair, or, in a table
+/// without one, the two columns a plot that carries the generator's projection
+/// already draws. The second is a map saved over columns no label or name calls
+/// coordinates, and a column put on either of its axes takes it off the map:
+/// `a_saved_map_over_ordinary_measures_becomes_a_dot_plot_when_an_axis_moves`.
+fn map_pair<'a>(
+    plot: &'a PlotNode,
+    mark_ordinals: &[usize],
+    table: &'a [ColumnProfile],
+) -> Option<(&'a str, &'a str)> {
+    if let Some((lon, lat, _)) = coordinate_pair(table) {
+        return Some((table[lon].name.as_str(), table[lat].name.as_str()));
+    }
+    let projected = matches!(
+        plot.attributes.get(PROJECTION_KEY),
+        Some(SpecValue::String(text)) if text == POINT_MAP_PROJECTION
+    );
+    if !projected {
+        return None;
+    }
+    let marks = marks_of(plot);
+    let (x, y) = mark_ordinals.iter().find_map(|&i| {
+        let mark = marks.get(i)?;
+        Some((column_of(mark, "x")?, column_of(mark, "y")?))
+    })?;
+    let held = |name: &str| table.iter().any(|c| c.name == name);
+    (held(x) && held(y)).then_some((x, y))
+}
+
 /// Whether the marks in `mark_ordinals` draw the coordinate pair (`lon`, `lat`).
 fn holds_pair_in_layer(plot: &PlotNode, mark_ordinals: &[usize], lon: &str, lat: &str) -> bool {
     let marks = marks_of(plot);
@@ -2484,6 +2529,66 @@ mod layer_tests {
         assert_eq!(column_of(marks[3], "x"), Some("w_lon"));
     }
 
+    /// A map saved over two columns that no label or name calls coordinates, as
+    /// releases that paired columns by their range drew it. A column put on its
+    /// x turns it into a dot plot, with and without a second table's layer on
+    /// the plot, and putting the first column back does not make it a map again.
+    #[test]
+    fn a_saved_map_over_ordinary_measures_becomes_a_dot_plot_when_an_axis_moves() {
+        let table = [
+            col("duration_minutes", "DOUBLE"),
+            col("viewer_rating", "DOUBLE"),
+            col("attendance", "DOUBLE"),
+        ];
+        let sibling = "  - mark: dot\n    data: { from: venues }\n    x: v_lon\n    y: v_lat\n";
+        for (others, sibling) in [(0, ""), (1, sibling)] {
+            let mut spec = parse_spec(
+                &format!(
+                    "data:\n  countries: {{ file: countries.parquet }}\nplot:\n  - mark: geo\n    data: {{ from: countries }}\n    stroke: '#ccc'\n  - mark: dot\n    data: {{ from: events }}\n    x: duration_minutes\n    y: viewer_rating\n  - mark: dot\n    data: {{ from: events, filterBy: $brush }}\n    x: duration_minutes\n    y: viewer_rating\n{sibling}projectionType: equirectangular\n"
+                ),
+                Format::Yaml,
+            )
+            .expect("parses")
+            .spec;
+            let plot = ComponentPath("root".to_string());
+            let mut put = |column: &str| {
+                let edits = put_column_layer(
+                    &mut spec,
+                    &plot,
+                    0,
+                    PlotAxis::X,
+                    column,
+                    &table,
+                    &RuleWritten::default(),
+                )
+                .expect("the column goes on x");
+                let p = plot_at_path(&spec, "root").expect("plot");
+                let marks = marks_of(p);
+                (
+                    edits.len(),
+                    p.attributes.contains_key(PROJECTION_KEY),
+                    marks.iter().filter(|m| is_backdrop(m)).count(),
+                    marks.len(),
+                )
+            };
+
+            let (edits, projected, backdrops, marks) = put("duration_minutes");
+            assert_eq!(edits, 0, "the column already on x makes no edit");
+            assert!(projected);
+            assert_eq!((backdrops, marks), (1, 3 + others));
+
+            for column in ["attendance", "duration_minutes"] {
+                let (_, projected, backdrops, marks) = put(column);
+                assert!(!projected, "{column} on x left the plot projected");
+                assert_eq!(
+                    (backdrops, marks),
+                    (0, 2 + others),
+                    "{column} on x left the countries behind the points"
+                );
+            }
+        }
+    }
+
     #[test]
     fn put_mark_layer_on_mixed_kind_layer_retypes_only_primary_kind() {
         let mut spec = parse_spec(
@@ -2519,5 +2624,42 @@ mod layer_tests {
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].table.as_deref(), Some("sales"));
         assert_eq!(layers[0].mark_ordinals, vec![0]);
+    }
+
+    /// A ghost of the whole table in one mark with the selected rows over it in
+    /// another is one layer, named by the mark on top, and a new mark retypes
+    /// that one alone. Both the lone layer and one beside a second table hold it.
+    #[test]
+    fn a_ghost_in_another_mark_neither_names_the_layer_nor_is_retyped() {
+        let plot = ComponentPath("root".to_string());
+        let map = "params:\n  sel: { select: crossfilter }\nplot:\n  - mark: dot\n    data: { from: quakes }\n    x: lon\n    y: lat\n    fill: \"#b7b3ae\"\n  - mark: hexbin\n    data: { from: quakes, filterBy: $sel }\n    x: lon\n    y: lat\n    fill: { count: }\n";
+        let second = "  - mark: line\n    data: { from: faults }\n    x: lon\n    y: lat\n";
+        for source in [map.to_string(), format!("{map}{second}")] {
+            let mut spec = parse_spec(&source, Format::Yaml).expect("parses").spec;
+            let target = plot_at_path(&spec, "root").expect("plot");
+            assert_eq!(shelf_layers(target)[0].kind, MarkKind::Hexbin);
+            let channels =
+                crate::shelf::ShelfChannels::of_plot_layer(target, 0).expect("the channels");
+            assert_eq!(channels.mark, "hexbin");
+            let offered = offer_marks_for_layer(target, 0, &[]);
+            assert!(offered
+                .iter()
+                .any(|m| m.kind == MarkKind::Dot && m.available()));
+
+            let edits = put_mark_layer(&mut spec, &plot, 0, MarkKind::Dot).expect("retype");
+            assert_eq!(edits.len(), 1, "{edits:?}");
+            assert_eq!(edits[0].mark_ordinal(), 1, "the ghost was retyped");
+
+            put_mark_layer(&mut spec, &plot, 0, MarkKind::Hexbin).expect("retype back");
+            let kinds: Vec<MarkKind> = marks_of(plot_at_path(&spec, "root").expect("plot"))
+                .iter()
+                .map(|m| m.kind)
+                .collect();
+            assert_eq!(
+                kinds[..2],
+                [MarkKind::Dot, MarkKind::Hexbin],
+                "choosing the hexbin again puts the map back as it was"
+            );
+        }
     }
 }
