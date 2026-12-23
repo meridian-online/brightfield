@@ -450,10 +450,10 @@ fn shape_of(row: &SpineRowDrawn) -> (SpineRole, &str, &str, u8, Option<StepMark>
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the rows, in order, each with its label, kind, depth and marker
+// The rows, in order, each with its label, kind, depth and marker
 // ---------------------------------------------------------------------------
 
-/// **AC1.** Opening the fixture draws the spine: the file, the step that reads
+/// Opening the fixture draws the spine: the file, the step that reads
 /// it with its kind and run state, the table, that table's grid as a child
 /// row, and the dashboard that reads the table as an asset of its own. No
 /// column is listed under them: the Columns tab lists the table's columns.
@@ -520,7 +520,7 @@ fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
     );
 }
 
-/// **AC1, the run state.** The step row's words are the model's, not a literal
+/// **The run state.** The step row's words are the model's, not a literal
 /// this pane types: move the step to a run that succeeded and the row says so.
 ///
 /// The pair matters. The test above pins `sql · not run` against a fixture
@@ -1051,10 +1051,10 @@ fn a_family_folds_to_one_row_and_unfolds_to_its_members() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — two marks, and what a click on a view row moves
+// Two marks, and what a click on a view row moves
 // ---------------------------------------------------------------------------
 
-/// **AC2.** A fresh open holds the table's `grid` on calm Screen 1: that row
+/// A fresh open holds the table's `grid` on calm Screen 1: that row
 /// carries the bar, no row carries the wash, and switching to the `dashboard`
 /// brings the pane group and moves the bar to its row.
 #[test]
@@ -1269,7 +1269,7 @@ fn a_selected_node_on_a_manifest_window_draws_the_yank_hint() {
     );
 }
 
-/// **AC2.** A click on `grid` puts the table's grid on the canvas: the bar
+/// A click on `grid` puts the table's grid on the canvas: the bar
 /// moves to that row, the canvas body becomes one pane headed
 /// `Grid · california_housing_sample`, and a click on `dashboard` brings the
 /// group back.
@@ -1532,13 +1532,13 @@ fn a_window_with_no_protocol_reports_no_spine_rows() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the measurements, at two window sizes
+// The measurements, at two window sizes
 // ---------------------------------------------------------------------------
 
 /// The window the contract names beside the boot's own.
 const MEASURED_AT: (f32, f32) = (1440.0, 900.0);
 
-/// **AC3.** The contract's measurements, off the drawn rects, at 1440x900 and
+/// The contract's measurements, off the drawn rects, at 1440x900 and
 /// at the window the dashboard baseline is photographed in.
 ///
 /// Two sizes because every measure here is a constant offset from an edge, and
@@ -1798,7 +1798,7 @@ fn a_manifest_of_many_steps_puts_each_step_above_the_asset_it_produced() {
 // The graph chip: the way from the picture to the map, and back
 // ---------------------------------------------------------------------------
 
-/// **AC1.** The spine's head carries a `graph` chip at its trailing end, and on
+/// The spine's head carries a `graph` chip at its trailing end, and on
 /// a fresh open of a data file it is unfilled — because what the canvas holds
 /// is the table's dashboard, not the graph.
 ///
@@ -1882,7 +1882,7 @@ fn the_spines_head_carries_an_unfilled_graph_chip_over_a_dashboard() {
     );
 }
 
-/// **AC1, at the rail's floor rather than its default.** The test above skips
+/// **At the rail's floor rather than its default.** The test above skips
 /// `spine_head_row`'s `with_clip_rect(room)` call: at the default
 /// 240-point rail the caption's own galley already ends left of the chip. Its
 /// "ends left of the chip" assertion reads `name_rect` — which
@@ -1970,7 +1970,7 @@ fn the_head_captions_clip_keeps_it_off_the_chip_at_the_rails_floor() {
     );
 }
 
-/// **AC2.** Clicking the chip puts the asset graph on the canvas, and clicking
+/// Clicking the chip puts the asset graph on the canvas, and clicking
 /// it again brings back exactly the view it left.
 ///
 /// Six facts, each read off a drawn frame rather than off the model: what the
@@ -2102,7 +2102,7 @@ fn clicking_the_graph_chip_puts_the_graph_on_the_canvas_and_a_second_click_bring
     );
 }
 
-/// **AC2, the round trip is to where you were and not to a default.** The chip
+/// **The round trip is to where you were and not to a default.** The chip
 /// clicked off the `grid` comes back to the `grid`.
 ///
 /// The pair with the test above matters: that one leaves from the dashboard,
@@ -2132,7 +2132,7 @@ fn the_graph_chip_comes_back_to_the_view_it_left_and_not_to_the_dashboard() {
     );
 }
 
-/// **AC3, the click half.** A click on the `grid` chip in the table node's foot
+/// A click on the `grid` chip in the table node's foot
 /// puts the grid on the canvas, with the bar on the `grid` row.
 ///
 /// This is the assertion the chips exist for, and it is driven through the real
@@ -2352,7 +2352,7 @@ fn opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard()
     );
 }
 
-/// **AC1 — the closed inspector stub is the rail's own width, and reads its
+/// **The closed inspector stub is the rail's own width, and reads its
 /// own name with no dot.**
 ///
 /// A one-step Protocol collapses the inspector by default —
@@ -2791,7 +2791,7 @@ fn dashboard_contract() -> Live {
     ))
 }
 
-/// **AC3.** A run contract whose assets include a dashboard reaches the spine
+/// A run contract whose assets include a dashboard reaches the spine
 /// as a dashboard row and the graph as a dashboard node, not as a file.
 ///
 /// The row is read off the drawn frame and the node off the graph the canvas
@@ -2853,7 +2853,7 @@ fn a_contract_dashboard_is_a_dashboard_row_and_a_dashboard_node() {
 /// Protocol's `load`, and a `by_age` step that summarises the table it made.
 ///
 /// The engine holds the table the file opened as and nothing else, which is
-/// the pair AC4 is about — one tabular node the session can list and one it
+/// the pair a grid row depends on — one tabular node the session can list and one it
 /// cannot.
 fn housing_with_a_second_table() -> Boot {
     let mut boot = housing_boot();
@@ -2910,7 +2910,7 @@ impl Live {
     }
 }
 
-/// **AC4.** On a Protocol with more than one table node each table row
+/// On a Protocol with more than one table node each table row
 /// carries a `grid` row, and a click on one lands on that node's grid: the
 /// rows, for the table the engine holds; an empty state naming the node, for
 /// the one it does not.

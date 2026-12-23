@@ -181,7 +181,7 @@ fn question_mark_opens_the_help_sheet_on_both_views() {
     assert_eq!(win.app.open_overlay(), None);
 }
 
-/// **AC1 + AC6.** `space` opens the palette over a chart too — the gate that
+/// `space` opens the palette over a chart too — the gate that
 /// used to fire only where the graph held the canvas now fires either way —
 /// and escape closes it exactly as it does over the graph. The candidate list
 /// it opens with is restricted to [`CHART_PALETTE_VERBS`]; that restriction
@@ -283,7 +283,7 @@ fn slash_focuses_protocol_filter_search_and_escape_blurs() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 + AC3: the chart palette lists nothing it cannot run
+// The chart palette lists nothing it cannot run
 // ---------------------------------------------------------------------------
 
 /// How many rows a mark's own query holds — the un-fakeable read: it comes
@@ -313,7 +313,7 @@ fn domain_span(doc: &ChartDoc) -> (f64, f64) {
     (span(Channel::X), span(Channel::Y))
 }
 
-/// A directory of this test's own for the `save-spec` case, which writes.
+/// A directory of this test's own for the `save-protocol` case, which writes.
 fn save_fixture_dir() -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -426,9 +426,10 @@ fn a_chart_start_greys_save_and_run_with_their_sentences() {
          is not the chart palette: {rows:?}"
     );
     for (verb, sentence) in [
+        ("save-protocol", "Nothing to save: every change is saved."),
         (
             "save-spec",
-            "Save the spec needs a Protocol to save. Open a data file or a folder, or open a chart from the Protocol gallery.",
+            "Nothing to save in the editor: its text matches the file.",
         ),
         (
             "run-protocol",
@@ -451,6 +452,39 @@ fn a_chart_start_greys_save_and_run_with_their_sentences() {
         "zoom-in is greyed over a chart: {missing:?}"
     );
     win.key(egui::Key::Escape);
+}
+
+/// A chart edit over a window with no Protocol leaves Save greyed, saying what
+/// it needs: there is no file for it to write. The edit stays unsaved.
+#[test]
+fn save_is_greyed_over_a_chart_edit_with_no_protocol() {
+    let spec = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/rect-bin-count-grouped-shares.yaml");
+    let boot = Boot::open(
+        spec.to_str().expect("utf-8 example path"),
+        Flow::Vertical,
+        None,
+    )
+    .expect("the example opens");
+    let mut win = Window::open(boot);
+    win.settle();
+    assert!(win.app.chart_doc_mut().set_plot_scale(
+        0,
+        brightfield_spec::layout::PlotAxis::Y,
+        brightfield_spec::layout::ScaleType::Log
+    ));
+    win.settle();
+    assert!(win.app.has_unsaved_work() && !win.app.has_protocol_to_save());
+
+    win.key(egui::Key::Space);
+    assert_eq!(win.app.open_overlay(), Some("palette"));
+    win.settle();
+    let missing = win.app.open_palette_missing();
+    assert!(
+        missing.iter().any(|(v, s)| *v == "save-protocol"
+            && s == "Open or create a Protocol before saving this chart."),
+        "Save is live, or greyed with other words: {missing:?}"
+    );
 }
 
 /// Confirming a greyed row keeps the palette open, with the row still saying
@@ -561,7 +595,15 @@ fn a_greyed_row_is_drawn_disabled_and_says_its_sentence() {
     win.key(egui::Key::Escape);
 }
 
-/// **AC2 + AC3.** Every verb the chart palette lists is dispatchable at the
+/// Run one arm of the sweep below in a stack frame of its own. An unoptimised
+/// build gives a function room for every arm's window at once, and the sweep's
+/// arms together left too little of a test thread's stack to draw a window in.
+#[inline(never)]
+fn own_frame(prove: impl FnOnce()) {
+    prove();
+}
+
+/// Every verb the chart palette lists is dispatchable at the
 /// chart altitude.
 ///
 /// This walks the REAL candidate list — [`chart_palette_candidates`], not a
@@ -570,7 +612,7 @@ fn a_greyed_row_is_drawn_disabled_and_says_its_sentence() {
 /// one piece of live state that verb is documented to change. An
 /// unrecognised longname panics rather than being skipped: that is what
 /// stops a verb added to [`CHART_PALETTE_VERBS`] later from riding through
-/// this sweep unproven, which is the exact silent-no-op AC3 exists to catch.
+/// this sweep unproven, which is the exact silent no-op the sweep exists to catch.
 ///
 /// Proof this sweep can fail: deleting the `"reset-extent" => { ... }` arm
 /// below (so it falls to the `other => panic!` case) reddens this test with
@@ -594,7 +636,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
 
     for longname in candidates {
         match longname {
-            "clear-selection" => {
+            "clear-selection" => own_frame(|| {
                 let mut win = Window::live_chart("crossfilter.yaml");
                 assert!(
                     win.app
@@ -612,8 +654,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     !win.app.chart_doc().selection_active(),
                     "clear-selection did not clear the held selection"
                 );
-            }
-            "keep-selection-as-filter" => {
+            }),
+            "keep-selection-as-filter" => own_frame(|| {
                 let mut win = Window::live_chart("crossfilter.yaml");
                 assert!(
                     win.app
@@ -636,8 +678,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     Some("temp > 5"),
                     "keep-selection-as-filter did not move the brushed SQL into the grid's where"
                 );
-            }
-            "split-canvas" => {
+            }),
+            "split-canvas" => own_frame(|| {
                 let mut win = Window::live_chart("scatter.yaml");
                 assert!(
                     win.app.canvas_panes().panes.is_empty(),
@@ -659,8 +701,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     win.app.canvas_panes().panes.is_empty(),
                     "a second split-canvas from the chart palette did not close the split"
                 );
-            }
-            "pan-left" | "pan-right" | "pan-up" | "pan-down" => {
+            }),
+            "pan-left" | "pan-right" | "pan-up" | "pan-down" => own_frame(|| {
                 let mut win = Window::live_chart("scatter.yaml");
                 assert!(
                     !win.app.chart_doc().navigated(),
@@ -678,8 +720,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     "{longname} changed the frame's span ({before:?} -> {after:?}) — \
                      that is a zoom, not a pan"
                 );
-            }
-            "zoom-in" => {
+            }),
+            "zoom-in" => own_frame(|| {
                 let mut win = Window::live_chart("scatter.yaml");
                 let before = mark_rows(win.app.chart_doc_mut(), 0);
                 confirm_chart_verb(&mut win, longname);
@@ -688,8 +730,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     after < before,
                     "zoom-in did not narrow the picture: {after} vs {before}"
                 );
-            }
-            "zoom-out" => {
+            }),
+            "zoom-out" => own_frame(|| {
                 let mut win = Window::live_chart("scatter.yaml");
                 assert!(
                     win.app.chart_doc_mut().zoom_view(2.0),
@@ -702,8 +744,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     after > zoomed,
                     "zoom-out did not widen the picture: {after} vs {zoomed}"
                 );
-            }
-            "cycle-axis-lock" => {
+            }),
+            "cycle-axis-lock" => own_frame(|| {
                 let mut win = Window::live_chart("scatter.yaml");
                 assert_eq!(win.app.chart_doc().axis_lock, AxisLock::Both);
                 confirm_chart_verb(&mut win, longname);
@@ -712,8 +754,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     AxisLock::XOnly,
                     "cycle-axis-lock did not cycle the lock"
                 );
-            }
-            "reset-extent" => {
+            }),
+            "reset-extent" => own_frame(|| {
                 let mut win = Window::live_chart("scatter.yaml");
                 assert!(
                     win.app.chart_doc_mut().zoom_view(2.0),
@@ -725,8 +767,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     !win.app.chart_doc().navigated(),
                     "reset-extent did not clear the navigated frame"
                 );
-            }
-            "open-home" => {
+            }),
+            "open-home" => own_frame(|| {
                 let mut win = Window::live_chart("scatter.yaml");
                 assert!(!win.app.chart_doc().is_empty(), "fixture starts loaded");
                 confirm_chart_verb(&mut win, longname);
@@ -734,8 +776,28 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     win.app.chart_doc().is_empty(),
                     "open-home did not return to the front door"
                 );
-            }
-            "save-spec" => {
+            }),
+            "save-spec" => own_frame(|| {
+                // The YAML editor's save: its buffer reaches its file.
+                let mut win = scenes::data_file();
+                assert!(scenes::arrange(
+                    &mut win,
+                    brightfield_keys::Need::Condition(brightfield_keys::Condition::EditorChanges)
+                ));
+                let (file, text) = win
+                    .app
+                    .chart_doc()
+                    .editor_buffer()
+                    .cloned()
+                    .expect("the editor holds changes");
+                assert_eq!(choose_on_chart_palette(&mut win, longname), None);
+                assert_eq!(
+                    std::fs::read_to_string(&file).expect("the file reads"),
+                    text,
+                    "save-spec did not write the editor's text"
+                );
+            }),
+            "save-protocol" => own_frame(|| {
                 // The window's Save. A chart window has no Protocol behind it,
                 // so the proof needs a window that does: a data file, opened
                 // into a directory this test owns. What is read back is the
@@ -759,12 +821,12 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 confirm_chart_verb(&mut win, longname);
                 assert!(
                     spec.is_file(),
-                    "save-spec did not write {} — the verb reached no handler",
+                    "save-protocol did not write {} — the verb reached no handler",
                     spec.display()
                 );
                 let _ = std::fs::remove_dir_all(&dir);
-            }
-            "run-protocol" => {
+            }),
+            "run-protocol" => own_frame(|| {
                 // The window's Run, over a data file in a directory this test
                 // owns, with the runner cargo built beside this suite. What is
                 // read back is the RECORD `arc` wrote — a verb that reached no
@@ -803,8 +865,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     "run-protocol wrote no run record"
                 );
                 let _ = std::fs::remove_dir_all(&dir);
-            }
-            "copy-chart-picture" => {
+            }),
+            "copy-chart-picture" => own_frame(|| {
                 // What is read back is the picture the frame handed the
                 // clipboard: a verb that reached no handler copies nothing.
                 let mut win = Window::live_chart("scatter.yaml");
@@ -815,8 +877,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 });
                 let size = copied.expect("copy-chart-picture put no picture on the clipboard");
                 assert!(size[0] > 0 && size[1] > 0, "the copied picture is empty");
-            }
-            "export-chart-picture" => {
+            }),
+            "export-chart-picture" => own_frame(|| {
                 // What is read back is the FILE, written into a folder the
                 // test owns in place of the dialog's answer.
                 let dir = save_fixture_dir();
@@ -842,8 +904,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 });
                 assert!(picture.width() > 0 && picture.height() > 0);
                 let _ = std::fs::remove_dir_all(&dir);
-            }
-            "save-rows-csv" | "save-rows-excel" => {
+            }),
+            "save-rows-csv" | "save-rows-excel" => own_frame(|| {
                 // Run a fixture Protocol so the node has rows in the last run's
                 // database, then confirm the save verb from the palette and
                 // check that the file is written (or, when DuckDB's excel
@@ -910,8 +972,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     );
                 }
                 let _ = std::fs::remove_dir_all(&dir);
-            }
-            "share-protocol" => {
+            }),
+            "share-protocol" => own_frame(|| {
                 // Save a copy to share opens its dialog over a Protocol folder
                 // with a manifest on disk. Confirming it from the palette swaps
                 // the palette for the Share dialog.
@@ -923,7 +985,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
                 );
                 win.settle();
-                confirm_chart_verb(&mut win, "save-spec");
+                confirm_chart_verb(&mut win, "save-protocol");
                 win.key(egui::Key::Space);
                 assert_eq!(win.app.open_overlay(), Some("palette"));
                 win.settle();
@@ -936,8 +998,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     "share-protocol opened no Share dialog"
                 );
                 let _ = std::fs::remove_dir_all(&dir);
-            }
-            "export-report-pdf" => {
+            }),
+            "export-report-pdf" => own_frame(|| {
                 // Run a minimal Protocol holding a bound report with no charts
                 // so Typst compiles without GPU, confirm export-report-pdf from
                 // the palette, and verify the PDF lands in exports.
@@ -985,11 +1047,11 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 });
                 assert!(pdf.starts_with(b"%PDF"), "expected %PDF header");
                 let _ = std::fs::remove_dir_all(&dir);
-            }
+            }),
             // read-file's verb is the sources browser's, over a Protocol
             // Brightfield made of a data file: what is read back is the browser
             // over the window, which a verb that reached no handler does not open.
-            "open-sources-browser" => {
+            "open-sources-browser" => own_frame(|| {
                 // The Protocols folder is the scenes' one, which
                 // `every_window_verb_on_the_chart_palette_acts_from_it` reads
                 // on a thread of its own, perhaps at the same time: repointing
@@ -1038,12 +1100,12 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     "open-sources-browser opened no sources browser"
                 );
                 let _ = std::fs::remove_dir_all(&dir);
-            }
+            }),
             // An operation's verb, over a data file in a directory this test
             // owns, with the grid's cursor on a cell. What is read back is that
             // the operation started, or said on the status band what it needs:
             // a verb that reached no handler does neither.
-            verb if brightfield_shell::operation_ui::by_verb(verb).is_some() => {
+            verb if brightfield_shell::operation_ui::by_verb(verb).is_some() => own_frame(|| {
                 let dir = save_fixture_dir();
                 let csv = dir.join("harbour.csv");
                 std::fs::write(
@@ -1074,7 +1136,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
                         "{verb} cannot start here and its row is not greyed with {sentence:?}"
                     );
                     let _ = std::fs::remove_dir_all(&dir);
-                    continue;
+                    return;
                 }
                 confirm_chart_verb(&mut win, verb);
                 win.settle();
@@ -1087,12 +1149,12 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     "{verb} started no operation and said nothing"
                 );
                 let _ = std::fs::remove_dir_all(&dir);
-            }
+            }),
             // A built packaged operator's verb, over a data file in a directory
             // this test owns, with the grid's cursor on a cell. Confirming it
             // from the chart palette starts the operator form (or reports its
             // pending arc description / refusal on the status band).
-            verb if brightfield_shell::operator_ui::by_verb(verb).is_some() => {
+            verb if brightfield_shell::operator_ui::by_verb(verb).is_some() => own_frame(|| {
                 let dir = save_fixture_dir();
                 let csv = dir.join("harbour.csv");
                 std::fs::write(
@@ -1119,7 +1181,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
                         "{verb} cannot start here and its row is not greyed with {sentence:?}"
                     );
                     let _ = std::fs::remove_dir_all(&dir);
-                    continue;
+                    return;
                 }
                 confirm_chart_verb(&mut win, verb);
                 win.settle();
@@ -1130,47 +1192,49 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     "{verb} started no operator and said nothing"
                 );
                 let _ = std::fs::remove_dir_all(&dir);
-            }
+            }),
             verb if brightfield_shell::share_door::Want::from_verb(verb).is_some() => {
-                let want =
-                    brightfield_shell::share_door::Want::from_verb(verb).expect("matched above");
-                let dir = save_fixture_dir();
-                let csv = dir.join("harbour.csv");
-                std::fs::write(
-                    &csv,
-                    "station,reading\nnorth,12\nsouth,31\neast,7\nwest,52\n",
-                )
-                .expect("the fixture writes");
-                let mut win = Window::open(
-                    Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
-                );
-                win.settle();
-                if win.app.canvas_holds().view()
-                    == Some(brightfield_shell::protocol::NodeView::Grid)
-                {
-                    win.app.open_queue().ask_verb("show-chart");
+                own_frame(|| {
+                    let want = brightfield_shell::share_door::Want::from_verb(verb)
+                        .expect("matched above");
+                    let dir = save_fixture_dir();
+                    let csv = dir.join("harbour.csv");
+                    std::fs::write(
+                        &csv,
+                        "station,reading\nnorth,12\nsouth,31\neast,7\nwest,52\n",
+                    )
+                    .expect("the fixture writes");
+                    let mut win = Window::open(
+                        Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
+                    );
                     win.settle();
-                }
-                win.commands.clear();
-                confirm_chart_verb(&mut win, verb);
-                let opened: Vec<_> = win
-                    .commands
-                    .iter()
-                    .filter_map(|c| match c {
-                        egui::OutputCommand::OpenUrl(open) => Some(open.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                assert_eq!(
-                    opened,
-                    vec![egui::OpenUrl::new_tab(
-                        brightfield_shell::share_door::door_url(want)
-                    )],
-                    "{verb} did not open its door URL"
-                );
-                let _ = std::fs::remove_dir_all(&dir);
+                    if win.app.canvas_holds().view()
+                        == Some(brightfield_shell::protocol::NodeView::Grid)
+                    {
+                        win.app.open_queue().ask_verb("show-chart");
+                        win.settle();
+                    }
+                    win.commands.clear();
+                    confirm_chart_verb(&mut win, verb);
+                    let opened: Vec<_> = win
+                        .commands
+                        .iter()
+                        .filter_map(|c| match c {
+                            egui::OutputCommand::OpenUrl(open) => Some(open.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(
+                        opened,
+                        vec![egui::OpenUrl::new_tab(
+                            brightfield_shell::share_door::door_url(want)
+                        )],
+                        "{verb} did not open its door URL"
+                    );
+                    let _ = std::fs::remove_dir_all(&dir);
+                })
             }
-            "share" => {
+            "share" => own_frame(|| {
                 // Share opens its menu below the title band's Share button:
                 // confirming it from the palette swaps the palette for the
                 // menu, which draws its rows.
@@ -1190,8 +1254,8 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     !win.app.share_menu_rows().is_empty(),
                     "the Share menu drew no rows"
                 );
-            }
-            verb if brightfield_keys::ribbon::RIBBON_VERBS.contains(&verb) => {
+            }),
+            verb if brightfield_keys::ribbon::RIBBON_VERBS.contains(&verb) => own_frame(|| {
                 let dir = save_fixture_dir();
                 let csv = dir.join("harbour.csv");
                 std::fs::write(&csv, "station,reading\nnorth,12\nsouth,31\n")
@@ -1212,7 +1276,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 confirm_chart_verb(&mut win, verb);
                 assert_ne!(win.app.ribbon(), before, "{verb} did not move the ribbon");
                 let _ = std::fs::remove_dir_all(&dir);
-            }
+            }),
             // The window's own verbs are proved by
             // `every_window_verb_on_the_chart_palette_acts_from_it`, on a
             // test thread of their own: this test's frame already holds a

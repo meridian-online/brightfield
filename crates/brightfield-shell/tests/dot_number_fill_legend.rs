@@ -80,7 +80,7 @@ fn laid_out(composed: Composed) -> (ChartDoc, egui::Rect) {
     (out, plot)
 }
 
-/// **AC1.** A dot filled by a number column draws a sequential legend, and the
+/// A dot filled by a number column draws a sequential legend, and the
 /// legend is the fill scale the marks were painted against — its ends span the
 /// column's values — in a band beside the plot, not on it.
 #[test]
@@ -130,7 +130,7 @@ fn a_number_fill_on_a_dot_draws_a_sequential_legend_beside_the_plot() {
     );
 }
 
-/// **AC2, through the pipeline.** The tile the point map is generated as: a
+/// **Through the pipeline.** The tile the point map is generated as: a
 /// ghost dot with a literal fill, then a dot filled by a number column. The
 /// ghost's literal contributes no fill scale and the second layer's column does,
 /// so the page's legend is the ramp over the second layer's values.
@@ -157,7 +157,7 @@ fn a_literal_ghost_layer_leaves_the_second_layers_ramp_and_its_legend() {
     }
 }
 
-/// **AC3, through the pipeline.** A literal fill draws no legend and gives up no
+/// **Through the pipeline.** A literal fill draws no legend and gives up no
 /// band; a string column draws the categorical legend it drew before.
 #[test]
 fn a_literal_fill_and_a_string_fill_draw_the_legends_they_drew_before() {

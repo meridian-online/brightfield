@@ -1547,7 +1547,7 @@ mod tests {
         ]
     }
 
-    /// **AC1** — a coordinate column's own histogram entry names that
+    /// A coordinate column's own histogram entry names that
     /// histogram's own reason, not the pair's, and carries no pairing.
     ///
     /// Reddens if `tiles_in_plot_order` (or `facts_for` beneath it) goes back
@@ -1593,7 +1593,7 @@ mod tests {
         }
     }
 
-    /// **AC2** — the degree glyph on a coordinate row and the map pane's
+    /// The degree glyph on a coordinate row and the map pane's
     /// title do not depend on where the joint tile falls in the generator's
     /// own list.
     ///

@@ -180,7 +180,7 @@ impl Window {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(self.app.open_overlay(), None);
@@ -275,10 +275,10 @@ fn assert_reopens_over(manifest: &str, expected: &Path) {
 }
 
 // ---------------------------------------------------------------------------
-// AC6
+// The chart's relative `file:` resolves from any working directory
 // ---------------------------------------------------------------------------
 
-/// **AC6, the same working directory.** Opened as `data/<file>` from `<root>`,
+/// **The same working directory.** Opened as `data/<file>` from `<root>`,
 /// Saved, and the Protocol opened again as `data/arcform.yaml` from `<root>`:
 /// the chart's relative `file:` is spelled against `<root>`, and the reopen
 /// draws over the file it names.
@@ -307,7 +307,7 @@ fn a_protocol_saved_from_a_relative_path_reopens_from_the_same_directory() {
     assert_reopens_over("data/arcform.yaml", &data);
 }
 
-/// **AC6, another working directory.** The same Protocol opened by its absolute
+/// **Another working directory.** The same Protocol opened by its absolute
 /// path — the spelling a front-door row is remembered under — from a directory
 /// with a different file at the relative path the chart spells. The chart's
 /// `data/<file>` is resolved against where it was written from, which the two
@@ -335,7 +335,7 @@ fn a_protocol_saved_from_a_relative_path_reopens_from_another_directory() {
     assert_reopens_over(manifest.to_str().expect("utf-8 path"), &data);
 }
 
-/// **AC6, opened from inside the data file's folder.** The chart spells the
+/// **Opened from inside the data file's folder.** The chart spells the
 /// bare file name, and the reopen from another directory — with a decoy of that
 /// name in it — still draws over the file beside the Protocol.
 #[test]
@@ -359,7 +359,7 @@ fn a_protocol_saved_from_beside_its_data_file_reopens_from_another_directory() {
     assert_reopens_over(manifest.to_str().expect("utf-8 path"), &data);
 }
 
-/// **AC6, a `..` in the chart's `file:`.** Saved from `<root>/launch` over
+/// **A `..` in the chart's `file:`.** Saved from `<root>/launch` over
 /// `../data/<file>`, which leaves `file: '../data/<file>'` in the chart, and
 /// reopened after `launch` has been removed, from a directory whose own
 /// `../data/<file>` is a decoy. The `..` has to be resolved through directories

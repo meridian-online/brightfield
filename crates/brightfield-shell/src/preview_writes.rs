@@ -89,11 +89,15 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
         Ok(stand_in) => stand_in,
         Err(why) => return held(dir, &why),
     };
+    // Held until arc's record is put right below, so a run in another Brightfield
+    // process neither meets that write nor reads the record before it
+    // (`a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten`).
+    let lock = crate::run_lock::wait(dir);
     // A run waits for this process's reads of the database, and holds the
     // folders the Protocol reads, by the folder it is given.
     crate::protocol_panels::wait_for_db_reads(dir);
     let _hold = crate::run::hold_for(dir);
-    let mut finished = Run::begin(runner, stand_in.folder(), || {}).wait();
+    let mut finished = Run::finish_under(&lock, runner, stand_in.folder());
     if let Err(e) = stand_in.bring_back(dir) {
         eprintln!(
             "could not keep what a preview made in {}: {e}",
@@ -115,6 +119,7 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
             finished.log = format!("Brightfield could not finish the preview: {e}");
         }
     }
+    drop(lock);
     finished
 }
 

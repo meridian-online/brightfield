@@ -306,7 +306,7 @@ fn records(dir: &Path) -> Vec<PathBuf> {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — a control a stranger can read without the palette
+// A control a stranger can read without the palette
 // ---------------------------------------------------------------------------
 
 /// **The housing file's first screen carries Run in the title band, and the
@@ -402,7 +402,7 @@ fn a_protocol_with_no_spec_behind_it_offers_no_run_to_take() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the run writes the record, and the shell reads it in the session
+// The run writes the record, and the shell reads it in the session
 // ---------------------------------------------------------------------------
 
 /// **Taking Run writes the record where `arc run` writes it, and the strip, the
@@ -490,7 +490,7 @@ fn taking_run_writes_the_record_where_arc_writes_it() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the window draws while the run executes
+// The window draws while the run executes
 // ---------------------------------------------------------------------------
 
 /// **Frames go by while the run is under way, the control says so on them, and
@@ -551,7 +551,7 @@ fn the_window_keeps_drawing_while_the_run_executes() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a failed step reads failed, and the Log carries the error
+// A failed step reads failed, and the Log carries the error
 // ---------------------------------------------------------------------------
 
 /// **A step whose SQL fails leaves the strip reading *last run · failed*, the
@@ -599,7 +599,7 @@ fn a_step_whose_sql_fails_reads_failed_and_the_log_says_why() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — a second launch reads the record the first run wrote
+// A second launch reads the record the first run wrote
 // ---------------------------------------------------------------------------
 
 /// **A second window on the same file reads the last run without running.**

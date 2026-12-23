@@ -2314,6 +2314,7 @@ steps:
         doc.model.toggle_stage_fold(&acquire_stage);
         doc.model.set_filter_query("gleif".to_string());
         doc.model.spine_filter_open = true;
+        doc.model.filter_search_focused = true;
         assert!(doc.model.fold_state.open_stages.contains(&acquire_stage));
         assert!(!doc.model.fold_state.open_stages.contains(&shape_stage));
 
@@ -2345,12 +2346,15 @@ steps:
             doc.model.spine_filter_open,
             "same-dir reload preserves spine_filter_open alongside FilterState"
         );
+        assert!(
+            doc.model.filter_search_focused,
+            "same-dir reload leaves the keyboard in the filter search"
+        );
 
         // Switching to a different Protocol dir resets FoldState to default_for and clears FilterState.
         let mut inputs_b = load_protocol_offline(EDGAR).expect("load other");
         inputs_b.manifest_dir = Some(dir_b.path().to_path_buf());
-        doc.model.filter_search_focused = true;
-        doc.open(inputs_b);
+        doc.open_for_reload(inputs_b, false);
 
         assert!(
             !doc.model.fold_state.open_stages.contains(&acquire_stage),

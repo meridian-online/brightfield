@@ -259,7 +259,7 @@ fn mirrored_all(default: &Composed, channel: Channel, values: &[f64]) -> Vec<f64
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — yReverse
+// yReverse
 // ---------------------------------------------------------------------------
 
 /// **With `yReverse: true` the y axis draws its lowest value at the top, and
@@ -372,7 +372,7 @@ fn y_reverse_draws_the_largest_y_value_lowest_on_the_screen() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — xReverse
+// xReverse
 // ---------------------------------------------------------------------------
 
 /// **With `xReverse: true` the x axis draws its lowest value at the right.**
@@ -526,7 +526,7 @@ fn x_reverse_runs_a_band_axis_from_the_last_category_to_the_first() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a spec that sets neither key
+// A spec that sets neither key
 // ---------------------------------------------------------------------------
 
 /// **A spec that sets neither key draws what it drew before the keys were
@@ -579,7 +579,7 @@ fn a_spec_that_sets_neither_key_draws_what_it_drew() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — a brush on a reversed axis
+// A brush on a reversed axis
 // ---------------------------------------------------------------------------
 
 const SCREEN: egui::Vec2 = egui::vec2(1280.0, 820.0);

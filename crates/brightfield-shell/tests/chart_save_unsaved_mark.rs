@@ -263,7 +263,7 @@ fn clean_title(live: &Live) -> String {
     title
 }
 
-/// **AC1, through the gesture.** Throwing a tile's scale switch marks the
+/// **Through the gesture.** Throwing a tile's scale switch marks the
 /// title, and the mark is the constant after the subject the title had.
 #[test]
 fn throwing_a_tiles_scale_switch_marks_the_title() {
@@ -306,7 +306,7 @@ fn throwing_a_switch_re_titles_the_os_window() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **AC1, on the y axis.** The generated tiles bin their x axis, so no click
+/// **On the y axis.** The generated tiles bin their x axis, so no click
 /// reaches a `yScale` write; the document's own entry point is the one the
 /// control calls, and it takes the axis.
 #[test]
@@ -334,7 +334,7 @@ fn a_y_scale_write_marks_the_title() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **AC2.** Throwing the `count · share` normalise control is a view-only
+/// Throwing the `count · share` normalise control is a view-only
 /// interaction toggle: it updates the rendered stack offset without marking
 /// the window title unsaved or recording pending edits.
 #[test]
@@ -379,7 +379,7 @@ fn throwing_the_normalise_control_leaves_the_title_unmarked() {
     );
 }
 
-/// **AC3, the two refusals that leave the previous page standing.** A plot the
+/// **The two refusals that leave the previous page standing.** A plot the
 /// page does not have, and a rebuild the engine refuses: the second is the one
 /// where the spec edit was accepted and changed the spec, so the mark has to
 /// wait for the rebuild rather than follow the edit.

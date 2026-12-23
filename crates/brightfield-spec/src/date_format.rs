@@ -406,7 +406,7 @@ mod tests {
             .format(micros)
     }
 
-    /// The three formats the card's first criterion names, on the day it names.
+    /// `%b`, `%Y-%m-%d` and `%B %Y`, on the first of March 2024.
     #[test]
     fn a_day_prints_as_its_month_its_iso_date_and_its_month_and_year() {
         let march = at(2024, 3, 1, 0, 0, 0);
@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(print("%B %Y", march), "March 2024");
     }
 
-    /// The card's second criterion: five past two in the afternoon.
+    /// Five past two in the afternoon, on the 24-hour and the 12-hour clock.
     #[test]
     fn five_past_two_in_the_afternoon_prints_as_fourteen_oh_five() {
         assert_eq!(print("%H:%M", at(2024, 3, 1, 14, 5, 0)), "14:05");
