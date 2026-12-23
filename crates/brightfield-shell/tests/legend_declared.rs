@@ -147,7 +147,7 @@ fn at_the_right(laid: &Laid, what: &str) {
     );
 }
 
-/// **AC1.** A number column on `fill` with the item draws its sequential legend
+/// A number column on `fill` with the item draws its sequential legend
 /// in a band at its right; the same plot with the item taken out draws none,
 /// gives up no band, and the plot takes the width the band held.
 #[test]
@@ -200,7 +200,7 @@ fn a_number_fill_draws_its_legend_with_the_item_and_none_without_it() {
     );
 }
 
-/// **AC2.** A string column on `fill` does the same: swatches with the item, no
+/// A string column on `fill` does the same: swatches with the item, no
 /// legend and no band without it.
 #[test]
 fn a_string_fill_draws_swatches_with_the_item_and_none_without_it() {
@@ -227,7 +227,7 @@ fn a_string_fill_draws_swatches_with_the_item_and_none_without_it() {
     assert_eq!(p.without_doc.doc.legend_rect, None);
 }
 
-/// **AC3.** An item over a plot with no colour scale draws no legend and
+/// An item over a plot with no colour scale draws no legend and
 /// gives up no band, so the plot keeps its whole box: a literal fill, no fill at all, and an item for another
 /// channel over a plot that does have a colour scale.
 #[test]
@@ -271,7 +271,7 @@ fn an_item_over_a_plot_with_no_colour_scale_draws_nothing() {
     );
 }
 
-/// **AC4, by `for:`.** A standalone colour legend that names the plot keeps the
+/// **By `for:`.** A standalone colour legend that names the plot keeps the
 /// plot's legend at its right.
 #[test]
 fn a_standalone_legend_that_names_its_plot_by_for_keeps_the_legend_at_its_right() {
@@ -292,7 +292,7 @@ fn a_standalone_legend_that_names_its_plot_by_for_keeps_the_legend_at_its_right(
     at_the_right(&laid_out(&source), "named by for:");
 }
 
-/// **AC4, with no `for:`.** A standalone colour legend with no `for:` belongs to
+/// **With no `for:`.** A standalone colour legend with no `for:` belongs to
 /// the file's one plot whose scales call for a legend — whether it stands alone
 /// in the file or beside plots that have none.
 #[test]

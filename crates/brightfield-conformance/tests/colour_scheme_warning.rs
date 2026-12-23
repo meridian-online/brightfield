@@ -35,7 +35,7 @@ fn about_the_scheme(d: &LoadDiagnostics) -> Vec<String> {
         .collect()
 }
 
-/// **AC1.** A scheme brightfield does not draw is an advisory on the plot,
+/// A scheme brightfield does not draw is an advisory on the plot,
 /// headed by the key, and its sentence holds the value as written.
 #[test]
 fn a_scheme_brightfield_does_not_draw_is_an_advisory_naming_the_key_and_the_value() {
@@ -60,7 +60,7 @@ fn a_scheme_brightfield_does_not_draw_is_an_advisory_naming_the_key_and_the_valu
     );
 }
 
-/// **AC2 and AC3.** Each name the renderer draws, a `$param`, and `null` leave
+/// Each name the renderer draws, a `$param`, and `null` leave
 /// the load diagnostics with nothing to say about the key. These are the
 /// parser's: a param that holds a name the renderer does not draw is named when
 /// the plot is composed, which the shell's `colour_vocabulary_scheme_warning`

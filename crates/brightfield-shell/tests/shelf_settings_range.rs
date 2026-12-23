@@ -117,7 +117,7 @@ fn list_on_range(attrs: &str, drawn: &ScaleSet) -> ColumnList {
     list
 }
 
-/// **AC1.** The row is third, ahead of the format, and reads the drawn ends as
+/// The row is third, ahead of the format, and reads the drawn ends as
 /// auto, or the file's two ends as a set value.
 #[test]
 fn the_range_row_stands_third_and_reads_auto_or_the_files_two_ends() {
@@ -139,7 +139,7 @@ fn the_range_row_stands_third_and_reads_auto_or_the_files_two_ends() {
     assert_eq!((set.value.as_str(), set.set), ("10 \u{2013} 90", true));
 }
 
-/// **AC2.** `Enter` opens both fields on the drawn ends with the low selected,
+/// `Enter` opens both fields on the drawn ends with the low selected,
 /// `Enter` on the low moves to the high, and `Enter` on the high keeps the pair.
 #[test]
 fn enter_opens_low_and_high_and_keeps_the_pair() {
@@ -174,7 +174,7 @@ fn enter_opens_low_and_high_and_keeps_the_pair() {
     assert!(list.field().is_none(), "keeping closed the fields");
 }
 
-/// **AC2.** A high at or below the low is refused under the row and the edit
+/// A high at or below the low is refused under the row and the edit
 /// stays open.
 #[test]
 fn a_high_at_or_below_the_low_is_refused_and_the_edit_stays_open() {
@@ -197,7 +197,7 @@ fn a_high_at_or_below_the_low_is_refused_and_the_edit_stays_open() {
     );
 }
 
-/// **AC6.** A log axis refuses a low end at zero as it is typed: the row says why
+/// A log axis refuses a low end at zero as it is typed: the row says why
 /// under itself, `Enter` reports it for the status band, and no edit is kept.
 #[test]
 fn a_log_axis_refuses_a_range_through_zero() {
@@ -225,7 +225,7 @@ fn a_log_axis_refuses_a_range_through_zero() {
     assert_eq!(field.ends.as_ref().map(|f| f.on), Some(End::Low));
 }
 
-/// **AC4.** A range the file set comes out of the plot, and a pair held under
+/// A range the file set comes out of the plot, and a pair held under
 /// `xyDomain` is handed to the other axis under its own key.
 #[test]
 fn putting_a_range_back_to_auto_takes_the_axis_keys_out() {
@@ -290,7 +290,7 @@ fn map() -> ScaleSet {
     drawn
 }
 
-/// **AC3.** On an axis of dates, an axis of names and a map the row carries its
+/// On an axis of dates, an axis of names and a map the row carries its
 /// reason, and `Enter` on it opens no field and keeps no edit, even where the
 /// file holds a pair.
 #[test]
@@ -341,7 +341,7 @@ fn on_dates_names_and_a_map_the_row_carries_its_reason_and_enter_changes_nothing
     assert!(row.reason.is_none(), "a linear axis takes a range");
 }
 
-/// **AC2.** `\u{232b}` on the range row reports it put back to auto, which the
+/// `\u{232b}` on the range row reports it put back to auto, which the
 /// window turns into the key coming out of the file.
 #[test]
 fn backspace_on_the_range_row_reports_it_back_to_auto() {
@@ -356,7 +356,7 @@ fn backspace_on_the_range_row_reports_it_back_to_auto() {
     );
 }
 
-/// **AC2.** Typing a low end previews the pair on the axis, and a low typed above
+/// Typing a low end previews the pair on the axis, and a low typed above
 /// the high is no preview and no refusal, since the high is asked next.
 #[test]
 fn a_typed_pair_previews_on_the_axis_and_a_low_above_the_high_does_not() {

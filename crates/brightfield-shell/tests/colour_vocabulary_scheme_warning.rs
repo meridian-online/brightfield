@@ -61,7 +61,7 @@ fn about_the_scheme(composed: &Composed) -> Vec<String> {
         .collect()
 }
 
-/// **AC1.** A `colorScheme` brightfield does not draw, `magma` say, draws the
+/// A `colorScheme` brightfield does not draw, `magma` say, draws the
 /// default ramp — the stops and the painted scene are what no `colorScheme`
 /// draws — and the page's warning names the key and the value.
 #[test]
@@ -94,7 +94,7 @@ fn a_scheme_brightfield_does_not_draw_draws_viridis_and_the_page_names_it() {
     );
 }
 
-/// **AC2.** A `colorScheme` given as a `$param`, and one given as `null`, raise
+/// A `colorScheme` given as a `$param`, and one given as `null`, raise
 /// no warning; the param's plot draws the scheme the param holds.
 #[test]
 fn a_param_and_null_raise_no_warning_and_the_param_draws_the_scheme_it_holds() {
@@ -121,7 +121,7 @@ fn a_param_and_null_raise_no_warning_and_the_param_draws_the_scheme_it_holds() {
     );
 }
 
-/// **AC3.** The names the warning accepts and the names the renderer draws are
+/// The names the warning accepts and the names the renderer draws are
 /// one list: each of `viridis`, `blues`, `turbo` and `meridian` raises no
 /// warning and draws its own ramp. A name the warning would accept that the
 /// renderer did not draw would show here as the default ramp under a name that

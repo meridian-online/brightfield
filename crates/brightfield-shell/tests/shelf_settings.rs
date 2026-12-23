@@ -343,7 +343,7 @@ fn drawn_row<'a>(frame: &'a Frame, name: &str) -> &'a SettingRowDrawn {
 }
 
 // ---------------------------------------------------------------------------
-// AC1: Tab turns the list, and the list's head says what it is.
+// Tab turns the list, and the list's head says what it is.
 // ---------------------------------------------------------------------------
 
 /// **`Tab` turns x's list from its columns to its settings, to what is set on
@@ -719,7 +719,7 @@ fn h_l_and_enter_do_nothing_on_a_settings_row_and_j_k_move_the_cursor_silently()
 }
 
 // ---------------------------------------------------------------------------
-// AC2: a row reads auto where the value is brightfield's own, else what is set.
+// A row reads auto where the value is brightfield's own, else what is set.
 // ---------------------------------------------------------------------------
 
 /// **A row is *set* by comparing values, and each reading is the one the
@@ -987,7 +987,7 @@ fn a_format_row_agrees_with_the_reader_over_what_is_a_format() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3: the foot's sentence for the row under the cursor.
+// The foot's sentence for the row under the cursor.
 // ---------------------------------------------------------------------------
 
 /// **The foot carries one sentence for the row under the cursor: what it does

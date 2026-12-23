@@ -75,7 +75,7 @@ hconcat:
       x: a
 "#;
 
-/// AC1 — the validation-time diagnosis names the mark, the column, and the
+/// The validation-time diagnosis names the mark, the column, and the
 /// projected alternatives.
 #[test]
 fn diagnosis_names_mark_column_and_alternatives() {
@@ -96,7 +96,7 @@ fn diagnosis_names_mark_column_and_alternatives() {
     }
 }
 
-/// AC2 — the runtime DuckDB binder path is unreachable for validated specs.
+/// The runtime DuckDB binder path is unreachable for validated specs.
 ///
 /// The unbindable spec is rejected at `analyse_spec`, so the standard
 /// parse → analyse → load pipeline never constructs a `Session` for it: no
@@ -134,7 +134,7 @@ fn validated_spec_never_reaches_the_binder() {
     }
 }
 
-/// AC3 — behaviour is identical with the cube layer on and off.
+/// Behaviour is identical with the cube layer on and off.
 ///
 /// Validation is a pure function of the spec, upstream of the cube: the
 /// unbindable spec is rejected regardless, and the accepted spec's brushed

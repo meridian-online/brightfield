@@ -283,7 +283,7 @@ fn y_pixel_of(composed: &Composed, value: f64) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — xDomain
+// xDomain
 // ---------------------------------------------------------------------------
 
 /// **With `xDomain: [0, 100]`, a plot whose rows run from 4 to 150 draws an x
@@ -348,7 +348,7 @@ fn x_domain_of_two_numbers_fixes_the_x_axis_and_a_row_past_its_end_draws_nothing
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — yDomain and xyDomain
+// yDomain and xyDomain
 // ---------------------------------------------------------------------------
 
 /// **`yDomain: [a, b]` does the same for y, and `xyDomain: [a, b]` sets both
@@ -382,7 +382,7 @@ fn y_domain_fixes_y_and_xy_domain_fixes_both_axes() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — what draws as it did
+// What draws as it did
 // ---------------------------------------------------------------------------
 
 /// **`xDomain: Fixed` draws as it does today, a plot with no domain key draws as
@@ -456,7 +456,7 @@ fn a_pair_of_ends_holds_through_a_brush() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a value that is not two numbers
+// A value that is not two numbers
 // ---------------------------------------------------------------------------
 
 /// **A domain that is not two numbers low first draws as if the key were
@@ -556,7 +556,7 @@ fn a_param_is_read_for_the_value_it_holds() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — two numbers on an axis that does not take them
+// Two numbers on an axis that does not take them
 // ---------------------------------------------------------------------------
 
 /// **Two numbers on a date axis, or an axis of names, are named by the page's
@@ -603,7 +603,7 @@ fn two_numbers_on_a_date_or_a_name_axis_are_named_as_changing_nothing() {
 }
 
 // ---------------------------------------------------------------------------
-// AC6 — nice and zero beside fixed ends
+// Nice and zero beside fixed ends
 // ---------------------------------------------------------------------------
 
 /// **`xNice` or `xZero` beside an `xDomain` of two numbers leaves the ends as
