@@ -34,8 +34,10 @@
 //! from the first refusal until a text answers or the line returns to the
 //! statement they are of. The grid gives them up only when the form closes or
 //! its text stops being a statement and the palette is a search again. A
-//! statement that reads but returns nothing is an answer, and the grid says so
-//! ([`crate::data_grid::TYPED_NO_ROWS`]).
+//! statement that returns no rows is an answer, and the grid says so with
+//! [`crate::data_grid::TYPED_NO_ROWS`]
+//! (`a_statement_that_returns_no_rows_says_so` in
+//! `tests/typed_sql_palette.rs`).
 //!
 //! **The file is loaded once for the form.** The reader keeps one preview
 //! connection ([`brightfield_engine::WarmPreview`]) from the form's opening,
