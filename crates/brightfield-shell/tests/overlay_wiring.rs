@@ -454,6 +454,39 @@ fn a_chart_start_greys_save_and_run_with_their_sentences() {
     win.key(egui::Key::Escape);
 }
 
+/// A chart edit over a window with no Protocol leaves Save greyed, saying what
+/// it needs: there is no file for it to write. The edit stays unsaved.
+#[test]
+fn save_is_greyed_over_a_chart_edit_with_no_protocol() {
+    let spec = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/rect-bin-count-grouped-shares.yaml");
+    let boot = Boot::open(
+        spec.to_str().expect("utf-8 example path"),
+        Flow::Vertical,
+        None,
+    )
+    .expect("the example opens");
+    let mut win = Window::open(boot);
+    win.settle();
+    assert!(win.app.chart_doc_mut().set_plot_scale(
+        0,
+        brightfield_spec::layout::PlotAxis::Y,
+        brightfield_spec::layout::ScaleType::Log
+    ));
+    win.settle();
+    assert!(win.app.has_unsaved_work() && !win.app.has_protocol_to_save());
+
+    win.key(egui::Key::Space);
+    assert_eq!(win.app.open_overlay(), Some("palette"));
+    win.settle();
+    let missing = win.app.open_palette_missing();
+    assert!(
+        missing.iter().any(|(v, s)| *v == "save-protocol"
+            && s == "Open or create a Protocol before saving this chart."),
+        "Save is live, or greyed with other words: {missing:?}"
+    );
+}
+
 /// Confirming a greyed row keeps the palette open, with the row still saying
 /// the sentence it declares, and runs nothing: over a shipped chart
 /// start, Run starts no run.

@@ -653,6 +653,61 @@ fn untrusted_manifest_protocol_is_not_editable_and_refuses_saving_or_recording()
     assert_eq!(before, after, "untrusted manifest must never be modified");
 }
 
+/// Save is greyed over a Protocol whose file cannot be written, and stays live over one whose
+/// folder is gone, where it says so in a banner.
+#[test]
+fn save_over_unsaved_work_reads_whether_the_protocols_folder_can_be_written() {
+    use brightfield_keys::Availability;
+    let (_held, root) = isolate("manifest_read_only");
+    let dir = root.join("proto_read_only");
+    write_manifest_protocol(&dir, "# read only");
+    trust::Store::current().trust(&dir).expect("trust dir");
+    let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
+    let mut win = Window::empty(&root.join("history"));
+    win.open_protocol(&dir);
+    let fetch_op = checked_operator_step(
+        "http_fetch@1",
+        serde_json::json!({
+            "url": "https://example.com/feed.csv",
+            "out": "raw/feed.csv"
+        }),
+        None,
+    );
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .keep_operator_step("fetch_feed".to_string(), fetch_op, &ctx));
+    assert_eq!(
+        win.app.availability_of("save-protocol"),
+        Some(Availability::Available)
+    );
+
+    let mut permissions = std::fs::metadata(&manifest_path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&manifest_path, permissions).unwrap();
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .open(&manifest_path)
+        .is_ok()
+    {
+        eprintln!("this process ignores file permissions; the file cannot be made read-only");
+        return;
+    }
+    assert!(win.app.has_unsaved_work());
+    assert_eq!(
+        win.app.availability_of("save-protocol"),
+        Some(Availability::Missing(
+            "Brightfield cannot save changes to this Protocol's folder.".to_owned()
+        ))
+    );
+
+    std::fs::remove_dir_all(&dir).expect("the folder goes");
+    assert_eq!(
+        win.app.availability_of("save-protocol"),
+        Some(Availability::Available)
+    );
+}
+
 #[test]
 fn closing_manifest_opened_protocol_without_saving_keeps_unsaved_operator_step_and_leaves_disk_untouched(
 ) {

@@ -37,6 +37,14 @@ const NEEDS_NEWER_BRIGHTFIELD: &str =
     "{command} needs a newer version of Brightfield, one that knows every operator this Protocol \
      uses.";
 
+/// Said where a chart's edits have no Protocol to be saved into: by the greyed
+/// Save, and by the close question's Save.
+pub(super) const NO_PROTOCOL_TO_SAVE_INTO: &str =
+    "Open or create a Protocol before saving this chart.";
+
+/// Said by the greyed Save over a Protocol whose folder or file is read-only.
+const FOLDER_NOT_WRITABLE: &str = "Brightfield cannot save changes to this Protocol's folder.";
+
 /// Whether `dir` is an existing writable Protocol folder on disk: verifies
 /// `dir` is a directory whose permissions are not read-only (since arc writes
 /// `arcform.yaml` via an atomic temporary file and rename inside `dir`) and,
@@ -109,6 +117,31 @@ impl MeridianApp {
         self.protocol.doc.model.source().is_some()
             || self.staged_protocol_dir().is_some()
             || self.editable_protocol_dir().is_some()
+    }
+
+    /// Why the work this window holds has nowhere to be saved: it is over a chart
+    /// with no Protocol, or a Protocol whose folder cannot be written to, where
+    /// [`Self::save_protocol`] writes nothing and answers `None`. `None` where a
+    /// Save writes something, the YAML editor's changes included, or raises a
+    /// banner of its own, as over a deleted folder. A Protocol not yet trusted
+    /// has its own sentence, so it is not answered for here.
+    fn nowhere_to_save(&self) -> Option<&'static str> {
+        if self.has_protocol_to_save()
+            || self.open_tile_path().is_some()
+            || self.editor_unsaved()
+            || self.model_draft_unsaved()
+            || self.has_dirty_step_sql()
+            || self.restricted.is_some()
+            || self.held_untrusted().is_some()
+            || self.gone_protocol_dir().is_some()
+        {
+            return None;
+        }
+        Some(if self.held_protocol_dir().is_some() {
+            FOLDER_NOT_WRITABLE
+        } else {
+            NO_PROTOCOL_TO_SAVE_INTO
+        })
     }
 
     /// The writable directory of the trusted Protocol this window holds, when
@@ -312,7 +345,11 @@ impl MeridianApp {
                 >= 2
         });
         when(two_model_tables, Condition::TwoModelTables);
-        when(self.anything_to_save(), Condition::UnsavedWork);
+        // Work with nowhere to be saved greys Save, which would write nothing
+        // (`save_is_greyed_over_a_chart_edit_with_no_protocol`).
+        let unsaved = self.anything_to_save();
+        let nowhere = unsaved.then(|| self.nowhere_to_save()).flatten();
+        when(unsaved && nowhere.is_none(), Condition::UnsavedWork);
         // What Run acts on: a Protocol a data file or a folder made, one whose
         // panels the window holds as tiles, the model pane's, or a trusted one
         // opened through arc's reading with no table held yet. A Protocol held
@@ -398,6 +435,12 @@ impl MeridianApp {
         when(node_run, Condition::NodeRun);
         when(fits_sheet, Condition::RowsFitASheet);
         let mut instead = Vec::new();
+        if let Some(why) = nowhere {
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::UnsavedWork),
+                why.to_string(),
+            ));
+        }
         if let Some(step) = exporting {
             for (need, to) in [
                 (Condition::ChartOpens, "chart"),

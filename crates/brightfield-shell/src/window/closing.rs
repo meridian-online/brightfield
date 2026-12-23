@@ -1267,7 +1267,7 @@ impl MeridianApp {
                         Severity::Error,
                         "Could not save this chart",
                     )
-                    .body("Open or create a Protocol before saving this chart."),
+                    .body(super::situation::NO_PROTOCOL_TO_SAVE_INTO),
                 );
                 false
             }
