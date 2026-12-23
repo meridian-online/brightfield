@@ -523,8 +523,8 @@ fn text_typed_after_a_step_back_over_a_generated_chart_is_what_cmd_s_writes() {
     win.assert_the_dashboard_holds_the_text("Cmd+S after a step back");
 }
 
-/// A step back made after the editor's save replaces that text, so the close question names the
-/// step back and not the text.
+/// A step back made after the editor's save replaces that text, so the close question does not
+/// list the text.
 #[test]
 fn the_close_question_leaves_out_editor_text_a_step_back_replaced() {
     let mut win = Window::reopened_with_a_kept_version("generated_replaced");
