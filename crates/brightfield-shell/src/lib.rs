@@ -156,6 +156,7 @@ pub mod discovery;
 pub mod door_tree;
 pub mod downloaded_assets;
 pub mod draft;
+pub mod earlier_examples;
 pub mod edition;
 pub mod editor;
 pub mod explorer_filter;
