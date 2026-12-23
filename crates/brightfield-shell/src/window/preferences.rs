@@ -6,7 +6,6 @@ use std::path::PathBuf;
 
 use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
-use super::front_door::count_protocols;
 use super::{
     classify_protocol_run_outcome, consume_token, DefaultAppQuestion, Leaving, MeridianApp,
     Overlay, OPEN_PREFERENCES,
@@ -24,13 +23,14 @@ pub const MOVE_ALL_BANNER: &str = "move-all-protocols";
 /// macOS left with the apps they had.
 pub const DEFAULT_APP_BANNER: &str = "default-app";
 
-/// Whether `dir` is inside `folder`, as written or once both are resolved.
+/// Whether `dir` is inside `folder`, as written or once both are resolved. A folder is not inside
+/// itself: a move takes the Protocols in the old folder, never the old folder.
 fn is_within(dir: &std::path::Path, folder: &std::path::Path) -> bool {
-    dir.starts_with(folder)
-        || matches!(
-            (dir.canonicalize(), folder.canonicalize()),
-            (Ok(d), Ok(f)) if d.starts_with(&f)
-        )
+    let inside = |d: &std::path::Path, f: &std::path::Path| d != f && d.starts_with(f);
+    match (dir.canonicalize(), folder.canonicalize()) {
+        (Ok(d), Ok(f)) => inside(&d, &f),
+        _ => inside(dir, folder),
+    }
 }
 
 /// The variable that sets the Protocols folder for this launch, when it is set: Preferences then
@@ -531,9 +531,10 @@ impl MeridianApp {
 
     /// Make `dir` the Protocols folder, as the Preferences sheet's Choose… does once the folder
     /// picker answers ([`crate::protocols_dir::set_root`]). The door's tree reads the new folder
-    /// on its next frame. When the old folder holds Protocols, the sheet offers once to move them
-    /// across ([`Self::answer_move_offer`]). A folder refused, by the system or for being inside
-    /// the old one or holding it, is said in a banner, and the old setting stays.
+    /// on its next frame. When the old folder holds Protocols the new one does not list already, the
+    /// sheet offers once to move them across ([`crate::protocols_dir::count_to_move`],
+    /// [`Self::answer_move_offer`]). A folder refused, by the system or for being inside the old
+    /// one, is said in a banner, and the old setting stays.
     pub fn choose_protocols_folder(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
         let old = crate::protocols_dir::root();
         let set = match protocols_dir_override() {
@@ -571,13 +572,7 @@ impl MeridianApp {
         }
         self.forget_door_listing();
         let new = crate::protocols_dir::root();
-        let same = old == new
-            || matches!((old.canonicalize(), new.canonicalize()), (Ok(a), Ok(b)) if a == b);
-        let count = if same {
-            0
-        } else {
-            count_protocols(&crate::door_tree::read(&old))
-        };
+        let count = crate::protocols_dir::count_to_move(&old, &new);
         self.open_preferences();
         if let Some(Overlay::Preferences(sheet)) = self.overlay.as_mut() {
             sheet.offer = (count > 0).then_some(crate::preferences::MoveOffer {
@@ -622,14 +617,16 @@ impl MeridianApp {
         let holds_one_there = self
             .held_protocol_dir()
             .is_some_and(|dir| is_within(&dir, &offer.from));
-        let to = Leaving::MoveAll {
-            from: offer.from,
-            to: offer.to,
-        };
         if holds_one_there {
+            let to = Leaving::MoveAll {
+                from: offer.from,
+                to: offer.to,
+            };
             self.leave(ctx, to);
         } else {
-            self.go(ctx, to);
+            // Not a way out of the open Protocol, which keeps its work: `go` would drop a map not
+            // saved and take back the steps it added.
+            self.move_all_protocols(ctx, &offer.from, &offer.to, false);
         }
     }
 

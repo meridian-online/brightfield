@@ -122,7 +122,9 @@ impl MeridianApp {
     /// Put the sources browser over the window, on `at` in its folder with it under the cursor,
     /// or on the home folder. With `joins_of`, `at` is a folder the open Protocol was just made of
     /// or given, and its canvas shows those joins from the Protocol's model, each as proposed,
-    /// and holds the keys.
+    /// and holds the keys. When the browser cannot show that folder, since the one it sits in
+    /// cannot be listed, it stays closed: it would cover the model with an empty list and none of
+    /// the joins (`a_folder_whose_parent_cannot_be_listed_lands_on_the_model`).
     fn show_sources_browser(
         &mut self,
         ctx: &egui::Context,
@@ -138,9 +140,10 @@ impl MeridianApp {
             sheet.previews_mut().know_joins(&folder, joins.clone());
             let b = &mut sheet.browser;
             b.set_joins(&folder, joins);
-            if !b.canvas_joins().is_empty() {
-                b.focus = Pane::Canvas;
+            if b.canvas_joins().is_empty() {
+                return;
             }
+            b.focus = Pane::Canvas;
             made_of = Some(folder);
         }
         self.overlay = Some(Overlay::SourcesBrowser(Box::new(BrowserOverlay {
@@ -158,7 +161,9 @@ impl MeridianApp {
     /// decided by the analyst. A folder of one table, or whose tables dovetail proposes no join
     /// between, leaves the browser closed: a join from one of its tables to a table the Protocol
     /// had before stays a proposal on the model, as a file's join does
-    /// (`a_folder_of_one_table_dropped_on_an_open_protocol_is_added_at_once`).
+    /// (`a_folder_of_one_table_dropped_on_an_open_protocol_is_added_at_once`). So does a folder
+    /// the browser cannot show, as a dropped folder is under App Sandbox when the one it sits in
+    /// has not been granted: its joins wait on the model.
     pub(super) fn offer_folder_joins(&mut self, ctx: &egui::Context, folder: &std::path::Path) {
         let Some(model) = self.model.as_ref() else {
             return;

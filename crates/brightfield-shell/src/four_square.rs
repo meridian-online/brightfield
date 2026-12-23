@@ -1103,8 +1103,8 @@ mod tests {
     #[test]
     fn a_table_with_a_coordinate_pair_offers_the_point_map_bound_to_it() {
         let columns = vec![
-            ranged("easting", "-120.5", "150.2"),
-            ranged("northing", "-40.0", "60.0"),
+            ranged("longitude", "-120.5", "150.2"),
+            ranged("latitude", "-40.0", "60.0"),
             column("region", "VARCHAR", 4),
         ];
         let cells = suggestions(&columns, "Sites", path(), None);
@@ -1113,11 +1113,8 @@ mod tests {
             _ => None,
         });
         let spec = map.expect("the map is among the suggestions");
-        assert!(
-            spec.contains("x: 'easting'") || spec.contains("easting"),
-            "{spec}"
-        );
-        assert!(spec.contains("northing"), "{spec}");
+        assert!(spec.contains("longitude"), "{spec}");
+        assert!(spec.contains("latitude"), "{spec}");
         assert!(spec.contains("Sites"), "{spec}");
     }
 

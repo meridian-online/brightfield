@@ -7,11 +7,11 @@
 
 use std::path::PathBuf;
 
-use brightfield_ossie::{layout, read, Model, ModelLayout};
+use brightfield_ossie::{layout, read, Model, ModelLayout, Role};
 use brightfield_render::ink::ink;
 use brightfield_render::model_scene::{
-    card_port_point, hit_test, hit_test_detailed, render_model, render_model_interactive, DragWire,
-    ModelFocus, ModelHit, ModelHover, PortSide, Selection,
+    card_port_point, hit_test, hit_test_detailed, label_rects, lay_out, render_model,
+    render_model_interactive, DragWire, ModelFocus, ModelHit, ModelHover, PortSide, Selection,
 };
 use brightfield_render::vello_renderer::VelloRenderer;
 use vello::Scene;
@@ -478,4 +478,59 @@ fn render_model_interactive_draws_ports_drag_wire_and_badges_in_light_and_dark()
             "dark={dark}: fan-out join should draw a Danger badge"
         );
     }
+}
+
+/// A join between two cards of one band swings outside the band, where its label once ran past
+/// the canvas: off the right for entities, off the left for events, off the foot for the row
+/// below.
+#[test]
+fn every_join_label_and_curve_lies_inside_the_canvas_whatever_band_its_cards_share() {
+    for role in [Role::Entity, Role::Event, Role::Reference] {
+        let mut model = retail();
+        for d in &mut model.datasets {
+            d.meta.role = role;
+        }
+        let l = lay_out(&model);
+        let labels: Vec<_> = label_rects(&l).into_iter().flatten().collect();
+        assert!(!labels.is_empty(), "{role:?}: the joins are labelled");
+        for r in &labels {
+            assert!(
+                r.x0 >= 0.0 && r.y0 >= 0.0 && r.x1 <= l.width && r.y1 <= l.height,
+                "{role:?}: label {r:?} leaves the {} by {} canvas",
+                l.width,
+                l.height
+            );
+        }
+        // The curves' own reach, read from the pixels: nothing is drawn on the canvas's rim.
+        let (w, h) = size(&l);
+        let pixels = render(&model, &l, &ModelFocus::default(), false);
+        let empty = ink(meridian_design::semantic(false).surfaces.app)
+            .to_rgba8()
+            .to_u8_array();
+        let rim = (0..w)
+            .flat_map(|x| [(x, 0), (x, h - 1)])
+            .chain((0..h).flat_map(|y| [(0, y), (w - 1, y)]));
+        for (x, y) in rim {
+            assert_eq!(
+                pixel(&pixels, w, f64::from(x), f64::from(y)),
+                empty,
+                "{role:?}: something is cut off at ({x}, {y})"
+            );
+        }
+        // A click on a label still finds its join.
+        for (e, r) in l.edges.iter().zip(label_rects(&l)) {
+            let c = r.expect("labelled").center();
+            assert!(
+                matches!(hit_test(&l, c.x, c.y), Some(Selection::Relationship(_))),
+                "{role:?}: no join under {}'s label",
+                e.relationship
+            );
+        }
+    }
+}
+
+#[test]
+fn a_model_whose_labels_already_fit_is_laid_out_unchanged() {
+    let model = retail();
+    assert_eq!(lay_out(&model), layout(&model));
 }
