@@ -29,6 +29,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - Choosing Keep when macOS asks about making Brightfield the default app no longer shows "The file couldn't be opened" for each kind of file. The banner says which files kept their app and how to change that, and the question says beforehand to choose Use.
 - A Protocol you have not trusted yet now shows the charts in its `charts/` and `dashboards/` folders, drawn from the results it came with. Before, only charts in `panels/` were shown.
 - A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
+- With a filter typed in the grid, changing a chart's scale, column or mark, or showing one of its versions, runs the chart's queries once instead of twice, unless a chart on the page has a fixed domain.
 - The NYC yellow taxi example opens without a warning: its trip-distance histogram counts on a linear axis, where the bars can be compared.
 
 ## [0.1.11] - 2026-12-22

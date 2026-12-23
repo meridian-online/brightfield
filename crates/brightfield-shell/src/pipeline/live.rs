@@ -18,7 +18,10 @@ use brightfield_render::selection::{
 use brightfield_spec::analysis::{analyse_spec, ChannelField, ComponentPath, SpecAnalysis};
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
 use brightfield_spec::edit::plot_at_path;
-use brightfield_spec::layout::{resolve_plot_stack_offset, Rect, StackOffset, STACK_OFFSET_KEY};
+use brightfield_spec::layout::{
+    collect_plot_nodes, resolve_fixed_domains, resolve_plot_stack_offset, Rect, StackOffset,
+    STACK_OFFSET_KEY,
+};
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
 use brightfield_sql::emit::as_bound_selection_default;
@@ -932,6 +935,52 @@ impl LiveDashboard {
     /// As [`compose_spec`](super::compose_spec) (returns `Err` when composition fails).
     pub fn present(&mut self) -> Result<Composed, String> {
         self.present_inner(0.0)
+    }
+
+    /// [`Self::present`] for a page just loaded, with `clauses` already held by
+    /// its selections, so the page composes once and not again when they are
+    /// published over it.
+    ///
+    /// Two pages are composed without them, and the caller publishes them
+    /// after. One draws a plot with a `Domain: Fixed` axis or colour, which is
+    /// pinned to what its first composition drew and so has to see every row.
+    /// The other does not draw under the clauses: the refusal is the clause's,
+    /// and is not a reason to refuse the page. That page is tried once more
+    /// when the caller publishes them, which is what records the refusal.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::present`], for the page without the clauses.
+    pub(crate) fn present_holding(
+        &mut self,
+        clauses: Vec<(String, ComponentPath, Predicate)>,
+    ) -> Result<Composed, String> {
+        if clauses.is_empty() || self.first_present_pins_a_domain() {
+            return self.present();
+        }
+        let session = self.coordinator.session_mut();
+        for (name, contributor, predicate) in &clauses {
+            session.set_selection_state(name, contributor.clone(), predicate.clone());
+        }
+        if let Ok(composed) = self.present() {
+            return Ok(composed);
+        }
+        let session = self.coordinator.session_mut();
+        for (name, contributor, _) in clauses {
+            session.clear_selection_state(&name, contributor);
+        }
+        self.present()
+    }
+
+    /// Whether a plot the next [`Self::present`] composes asks for a
+    /// `Domain: Fixed`, which that composition pins.
+    fn first_present_pins_a_domain(&self) -> bool {
+        let placements = self.plot_placements.as_deref();
+        collect_plot_nodes(&self.spec)
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| placements.and_then(|p| p.get(*i)) != Some(&PlotPlacement::Skip))
+            .any(|(_, (_, node))| !resolve_fixed_domains(node).is_empty())
     }
 
     fn present_inner(&mut self, pre_query_ms: f64) -> Result<Composed, String> {
