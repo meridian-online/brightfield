@@ -98,6 +98,10 @@ pub struct PlotHandle {
     /// summarising marks (such as category bars) and for plots whose axes
     /// cannot be inverted.
     pub hover: Option<HoverLayer>,
+    /// The marks with rows that were left undrawn because their `fx` or `fy`
+    /// names a column their data does not have. Neither a hover nor the named
+    /// regions read one.
+    pub undrawn_splits: Vec<usize>,
     /// **The shapes this plot's `geo` layer drew**, when it has one — what a
     /// click on a shape and its tip read. See [`ShapeLayer`].
     pub shapes: Option<ShapeLayer>,

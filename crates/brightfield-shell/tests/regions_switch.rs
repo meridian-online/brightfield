@@ -293,6 +293,17 @@ fn the_switch_shows_only_on_qualifying_plots() {
         "a log axis offers no regions switch: {:?}",
         live.switches()
     );
+
+    // Split by a column its data lacks, the dot layer is not drawn, so there is
+    // nothing on the plot for a region to describe.
+    let misspelt = PANEL.replacen("y: y", "y: y\n        fy: nope", 1);
+    let dir = TempDir::new("undrawn-split");
+    let live = Live::open(&dir.panel(&misspelt));
+    assert!(
+        live.switches().is_empty() && !live.draws_regions(0),
+        "dots that are not drawn offer no regions: {:?}",
+        live.switches()
+    );
 }
 
 /// A dot layer over rows written inline on the mark, rather than read from a
