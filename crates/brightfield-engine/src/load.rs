@@ -842,7 +842,7 @@ plot:
     /// GeoJSON text the renderer parses. This is the hermetic path the inline
     /// example baselines on.
     #[test]
-    fn ac03_inline_geojson_executes_offline_unwrapped() {
+    fn inline_geojson_executes_offline_unwrapped() {
         let yaml = r#"
 data:
   areas:

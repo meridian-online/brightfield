@@ -10,7 +10,7 @@
 //! `brightfield-model`; these delegates adapt it to
 //! [`PickerDelegate`] without re-deriving any of it.
 //!
-//! Four delegates, three picker shapes:
+//! Five delegates, four picker shapes:
 //!
 //! - [`CommandPalette`] — query + ranked corpus:
 //!   `brightfield_keys::palette_filter` over the registry at one altitude,

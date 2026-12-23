@@ -170,7 +170,7 @@ fn hundred() -> Vec<f64> {
 /// How many points the [`hundred`] fixture puts in each of its five steps.
 const HUNDRED_COUNTS: [usize; 5] = [2, 3, 4, 5, 6];
 
-/// **AC1.** With `colorScale: quantize` and `colorN: 5` on a number column running
+/// With `colorScale: quantize` and `colorN: 5` on a number column running
 /// 0 to 100, each point wears one of five colours: points below 20 share the
 /// first, points from 20 up to but not including 40 the second, and so on, with
 /// points from 80 to 100 in the fifth. The first step wears the scheme's lowest
@@ -207,7 +207,7 @@ fn five_steps_cut_nought_to_a_hundred_into_twenties_and_each_point_wears_its_ste
     );
 }
 
-/// **AC3.** With `colorScale: quantize` and no `colorN`, the same column draws
+/// With `colorScale: quantize` and no `colorN`, the same column draws
 /// five steps.
 #[test]
 fn quantize_with_no_count_draws_five_steps() {
@@ -263,7 +263,7 @@ fn five_steps_over_fifty_thousand_to_half_a_million_are_five_equal_steps() {
     );
 }
 
-/// **AC5.** With `colorDomain: [0, 50]` as well, the five steps are each 10 wide,
+/// With `colorDomain: [0, 50]` as well, the five steps are each 10 wide,
 /// and a point past the end wears the last step's colour.
 #[test]
 fn a_fixed_domain_is_cut_before_the_steps_are() {
@@ -296,7 +296,7 @@ fn a_fixed_domain_is_cut_before_the_steps_are() {
     );
 }
 
-/// **AC6.** With `colorReverse: true` as well, the first step wears the colour
+/// With `colorReverse: true` as well, the first step wears the colour
 /// the fifth wore, and the edges read as they did.
 #[test]
 fn reverse_gives_the_first_step_the_colour_the_fifth_wore() {
@@ -323,7 +323,7 @@ fn reverse_gives_the_first_step_the_colour_the_fifth_wore() {
     );
 }
 
-/// **AC7.** With a `colorRange` of four colours as well, the plot draws four
+/// With a `colorRange` of four colours as well, the plot draws four
 /// steps, one in each colour, whatever `colorN` says.
 #[test]
 fn a_range_of_four_colours_draws_four_steps_whatever_the_count_says() {
@@ -343,7 +343,7 @@ fn a_range_of_four_colours_draws_four_steps_whatever_the_count_says() {
     }
 }
 
-/// **AC8.** A `colorN` that is not a whole number above zero draws five steps,
+/// A `colorN` that is not a whole number above zero draws five steps,
 /// and the page's warning names the key and the value.
 #[test]
 fn a_count_that_is_no_count_draws_five_steps_and_the_page_names_it() {
@@ -369,7 +369,7 @@ fn a_count_that_is_no_count_draws_five_steps_and_the_page_names_it() {
     }
 }
 
-/// **AC8, the other half.** A `$param` raises no warning: it draws as the param's
+/// A `$param` raises no warning: it draws as the param's
 /// value would when the param holds a count, and as a file without the key when it
 /// does not.
 #[test]
@@ -420,7 +420,7 @@ fn the_page_does_not_warn_of_quantize() {
     );
 }
 
-/// **AC9.** A plot whose fill is a string column draws as it does today under
+/// A plot whose fill is a string column draws as it does today under
 /// `colorScale: quantize`, and a plot that sets no `colorScale` draws as it does
 /// today whatever `colorN` says.
 #[test]

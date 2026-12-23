@@ -176,7 +176,7 @@ fn step_colours(composed: &Composed) -> Vec<[f32; 4]> {
 
 const STEPS: &str = "colorScale: quantize\ncolorN: 5\n";
 
-/// **AC2, at the right.** The legend draws N flat blocks of one whole-point
+/// **At the right.** The legend draws N flat blocks of one whole-point
 /// height each, stacked with the lowest step at the foot and the highest at the
 /// top, the stack as tall as the continuous ramp to within the rounding, with the
 /// N plus one boundary values beside them.
@@ -286,7 +286,7 @@ fn the_stack_is_as_tall_as_the_ramp_for_each_count() {
     }
 }
 
-/// **AC2, under the plot.** N blocks of equal width, the lowest at the left, with
+/// **Under the plot.** N blocks of equal width, the lowest at the left, with
 /// the boundaries under them.
 #[test]
 fn the_legend_under_the_plot_runs_n_equal_blocks_from_the_left_with_the_values_under_them() {

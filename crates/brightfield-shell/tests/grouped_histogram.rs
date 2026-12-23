@@ -209,7 +209,7 @@ fn counts(pixels: u32, unit: f64) -> u32 {
     (f64::from(pixels) / unit).round() as u32
 }
 
-/// **AC1.** Each bin draws one segment per category present in it, in the
+/// Each bin draws one segment per category present in it, in the
 /// categorical colour scale, at that category's own count.
 ///
 /// Removing the category from `RectLowerer`'s `group_by` collapses the rows
@@ -251,7 +251,7 @@ fn a_categorical_fill_splits_each_bin_into_one_stacked_segment_per_category() {
     );
 }
 
-/// **AC1, the stacking half.** The segments of a bin touch, in category order,
+/// **The stacking half.** The segments of a bin touch, in category order,
 /// from the baseline up to the bin's total.
 ///
 /// This is the assertion that separates a stack from three overlapping bars

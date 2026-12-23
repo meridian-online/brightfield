@@ -141,7 +141,7 @@ fn legend_ends(composed: &Composed, plot: usize) -> (f64, f64) {
     }
 }
 
-/// **AC1.** On a linear scale with `colorDomain: [0, 10]` a plot whose dots are
+/// On a linear scale with `colorDomain: [0, 10]` a plot whose dots are
 /// filled by a number column draws a legend whose ends read 0 and 10, paints a
 /// point at 5 in the ramp's middle colour, and paints a point above 10 in the
 /// colour of 10.
@@ -192,7 +192,7 @@ fn a_fixed_domain_sets_a_ramps_ends_and_a_point_past_an_end_wears_its_colour() {
     );
 }
 
-/// The brush-and-filtered-dots dashboard AC2 sweeps: the first plot is brushed
+/// The brush-and-filtered-dots dashboard the sweep test drives: the first plot is brushed
 /// on `temp`, the second draws the rows the brush leaves, filled by `v`.
 fn swept_spec(attrs: &str) -> String {
     format!(
@@ -230,7 +230,7 @@ hconcat:
     )
 }
 
-/// **AC2.** After a range is swept on another tile, the legend's ends still
+/// After a range is swept on another tile, the legend's ends still
 /// read 0 and 10, and what the sweep leaves is painted along the same ramp.
 #[test]
 fn the_legends_ends_hold_when_a_range_is_swept_on_another_tile() {
@@ -277,7 +277,7 @@ fn the_legends_ends_hold_when_a_range_is_swept_on_another_tile() {
     );
 }
 
-/// **AC3.** On a diverging scale with `colorDomain: [0, 10]` and `colorPivot: 2`
+/// On a diverging scale with `colorDomain: [0, 10]` and `colorPivot: 2`
 /// a point at 0 wears the low pole, a point at 2 the midpoint colour and a point
 /// at 10 the high pole; each arm runs over its own span.
 #[test]
@@ -330,7 +330,7 @@ fn a_diverging_domain_is_drawn_as_written_about_the_pivot() {
     );
 }
 
-/// **AC4.** With `colorRange` naming two or more colours the ramp runs through
+/// With `colorRange` naming two or more colours the ramp runs through
 /// them in order; on a diverging scale with an odd count the middle colour sits at
 /// the pivot; and with both a `colorScheme` and a `colorRange` the range draws.
 #[test]
@@ -415,7 +415,7 @@ fn a_range_runs_the_ramp_through_its_colours_and_wins_over_a_scheme() {
     }
 }
 
-/// **AC5.** On a string column `colorDomain` as a list of categories fixes their
+/// On a string column `colorDomain` as a list of categories fixes their
 /// order in the legend, and `colorRange` gives them its colours in that order.
 #[test]
 fn a_string_domain_fixes_the_order_and_a_range_gives_the_colours_in_that_order() {
@@ -477,7 +477,7 @@ fn a_string_domain_fixes_the_order_and_a_range_gives_the_colours_in_that_order()
     );
 }
 
-/// **AC6.** A `colorDomain` or a `colorRange` given as a `$param` that names a
+/// A `colorDomain` or a `colorRange` given as a `$param` that names a
 /// literal array draws as the array would.
 #[test]
 fn a_param_that_names_a_literal_array_draws_as_the_array_would() {
@@ -528,7 +528,7 @@ fn a_param_that_names_a_literal_array_draws_as_the_array_would() {
     );
 }
 
-/// **AC7.** `colorDomain: Fixed`, and every other value that is no domain or no
+/// `colorDomain: Fixed`, and every other value that is no domain or no
 /// colour list, draws as a file without the key draws, and the page says nothing
 /// of it.
 #[test]

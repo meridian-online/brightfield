@@ -36,6 +36,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - Joining columns that hold different kinds of value, such as a number and text, now names both columns, what each contains and a value that does not fit, in place of DuckDB's error over generated names. The message also shows when a working join is changed to one that cannot run.
 - The USGS earthquakes example opens without a warning: its depth histogram counts on a linear axis, where the bars can be compared.
 - The chart shelf names the mark drawn over a map's or chart's grey background marks, so the earthquake map reads `hexbin` rather than `dot`, and the mark list switches it between hexagons and points.
+- On the chart shelf, colour's scale row now warns when a chart file asks for a `log` or `quantile` colour scale on a mark that does not draw one, such as a hexbin or a cell, and says the chart draws linear.
 - Choosing Keep when macOS asks about making Brightfield the default app no longer shows "The file couldn't be opened" for each kind of file. The banner says which files kept their app and how to change that, and the question says beforehand to choose Use.
 - A Protocol you have not trusted yet now shows the charts in its `charts/` and `dashboards/` folders, drawn from the results it came with. Before, only charts in `panels/` were shown.
 - In the Mac App Store edition, dropping a folder of tables lands on the Model diagram. An empty Add sources sheet no longer opens over it when Brightfield cannot list the folder it sits in.

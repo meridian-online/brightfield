@@ -249,7 +249,7 @@ fn states() -> Vec<State> {
 
 /// **No two texts the shell paints land in the same pixels.**
 ///
-/// AC1, over each window state above, each layer and each galley.
+/// Checked over each window state above, each layer and each galley.
 /// The judgement about what is not a defect lives in `text_ink::EXEMPTIONS`
 /// and `every_exemption_excuses_a_case_and_no_other` drives it, so there is
 /// no tolerance here to widen and no predicate here to soften.

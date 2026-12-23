@@ -117,7 +117,7 @@ const READ: [Case; 28] = [
     ("yGrid", "true", false),
 ];
 
-/// **AC1.** A key given through a param that holds a value the key reads is read
+/// A key given through a param that holds a value the key reads is read
 /// as that value, and a key whose value moves the plot moves it through the param.
 #[test]
 fn a_param_holding_a_literal_resolves_as_the_literal_does() {
@@ -140,7 +140,7 @@ fn a_param_holding_a_literal_resolves_as_the_literal_does() {
     }
 }
 
-/// **AC1.** The reading follows the value the param holds, not the value it held
+/// The reading follows the value the param holds, not the value it held
 /// when the file was parsed: a param read after it is written answers with the
 /// new value.
 #[test]
@@ -157,7 +157,7 @@ fn a_param_read_after_it_is_written_answers_with_the_new_value() {
     assert_ne!(read(&out), at_three);
 }
 
-/// **AC2.** A param the file never declares reads as the key absent.
+/// A param the file never declares reads as the key absent.
 #[test]
 fn a_param_nobody_declared_reads_as_the_key_absent() {
     let none = read(&parsed("", ""));
@@ -171,7 +171,7 @@ fn a_param_nobody_declared_reads_as_the_key_absent() {
     }
 }
 
-/// **AC2.** A param that holds a selection holds no value, so the key reads as
+/// A param that holds a selection holds no value, so the key reads as
 /// absent.
 #[test]
 fn a_param_that_holds_a_selection_reads_as_the_key_absent() {
@@ -217,7 +217,7 @@ const REFUSED: [(&str, &str); 24] = [
     ("grid", "[true]"),
 ];
 
-/// **AC1.** A param that holds a value its key refuses raises the warning the
+/// A param that holds a value its key refuses raises the warning the
 /// same value written in the file raises — the same variant, key and value text —
 /// where the parser, having no value to judge, said nothing.
 #[test]
@@ -243,7 +243,7 @@ fn a_param_holding_a_bad_literal_raises_the_warning_the_literal_raises() {
     }
 }
 
-/// **AC1.** A value the key reads raises nothing through a param, as it raises
+/// A value the key reads raises nothing through a param, as it raises
 /// nothing written in the file — including a format of either kind.
 #[test]
 fn a_param_holding_a_value_the_key_reads_raises_nothing() {
@@ -305,7 +305,7 @@ const ATTRIBUTE_READS: [(&str, &str); 9] = [
     ("xDomain: [0, $hi]\n", "params:\n  hi: 100\n"),
 ];
 
-/// **AC1.** A param that only a plot attribute reads is read: the subscriber
+/// A param that only a plot attribute reads is read: the subscriber
 /// graph lists the attribute against it, and the analysis does not call it dead.
 #[test]
 fn a_param_only_a_plot_attribute_reads_has_a_subscriber_and_is_not_dead() {
@@ -335,7 +335,7 @@ fn a_param_only_a_plot_attribute_reads_has_a_subscriber_and_is_not_dead() {
     }
 }
 
-/// **AC1.** A declared param nothing reads is still called dead, beside one a
+/// A declared param nothing reads is still called dead, beside one a
 /// plot attribute reads, so reading the attributes did not silence the line.
 #[test]
 fn a_declared_param_nothing_reads_is_still_dead_beside_one_a_plot_attribute_reads() {
@@ -345,7 +345,7 @@ fn a_declared_param_nothing_reads_is_still_dead_beside_one_a_plot_attribute_read
     assert_eq!(dead_params(&none), vec!["orphan".to_string()]);
 }
 
-/// **AC2.** A param that holds a param is a deferral: the key raises no warning
+/// A param that holds a param is a deferral: the key raises no warning
 /// through it, for each of the six groups and both axes, and it reads as the key
 /// absent, as a param nobody declared does.
 #[test]

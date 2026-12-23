@@ -177,7 +177,7 @@ fn assert_ratios(found: &[f64], expected: &[f64], case: &str) {
     }
 }
 
-/// **AC1, in pixels.** The control draws the bands in band order; the ranked
+/// **In pixels.** The control draws the bands in band order; the ranked
 /// chart draws them longest-first.
 ///
 /// The control is asserted FIRST and by its exact sequence. It is the same
@@ -210,7 +210,7 @@ fn a_sorted_bar_chart_draws_its_bars_in_value_order() {
     );
 }
 
-/// **AC2, in pixels.** `limit: n` leaves n bars in the frame, and they are the
+/// **In pixels.** `limit: n` leaves n bars in the frame, and they are the
 /// n longest.
 ///
 /// Both halves are needed. A limit that kept the FIRST two bands would also
