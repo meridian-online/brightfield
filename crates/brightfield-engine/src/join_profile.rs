@@ -15,7 +15,8 @@ use duckdb::{AccessMode, Config, Connection};
 pub const DEFAULT_TOP_KEY_LIMIT: usize = 50;
 
 /// Maximum right-side keys scored for a near spelling, unmatched ones first. The
-/// word rule behind [`KeySuggestion::one_click`] reads every right-side key.
+/// word rule behind [`KeySuggestion::one_click`] reads past this cap
+/// (`one_click_reads_right_keys_past_the_near_spelling_cap`).
 pub const FUZZY_RIGHT_CANDIDATE_CAP: usize = 500;
 
 /// Minimum similarity score required for a fuzzy target suggestion.
@@ -1353,9 +1354,8 @@ fn query_unmatched_entries(
 }
 
 /// Read the right-side keys `right_keys_sql` returns and give each unmatched
-/// left entry its suggestions: the best key whose words begin it, looked for
-/// among all of them, then near spellings among the first
-/// [`FUZZY_RIGHT_CANDIDATE_CAP`].
+/// left entry its suggestions: the best key whose words begin it, then near
+/// spellings among the first [`FUZZY_RIGHT_CANDIDATE_CAP`].
 fn attach_suggestions(
     conn: &Connection,
     right_keys_sql: &str,
@@ -1366,7 +1366,7 @@ fn attach_suggestions(
         .iter()
         .map(|e| key_words(&e.display_value))
         .collect();
-    let mut best: Vec<Option<(WordStart, String)>> = vec![None; entries.len()];
+    let mut best: Vec<Option<BestStart>> = vec![None; entries.len()];
     let mut pool: Vec<String> = Vec::new();
 
     let mut stmt = conn.prepare(right_keys_sql).map_err(|e| e.to_string())?;
@@ -1385,11 +1385,17 @@ fn attach_suggestions(
             let Some(start) = word_start(left, &words) else {
                 continue;
             };
-            let better = best
-                .as_ref()
-                .is_none_or(|(held, target)| start > *held || (start == *held && key < *target));
-            if better {
-                *best = Some((start, key.clone()));
+            match best {
+                Some(held) if start < held.start => {}
+                Some(held) if start == held.start => held.tie(&key, &words),
+                _ => {
+                    *best = Some(BestStart {
+                        start,
+                        words: words.clone(),
+                        targets: vec![key.clone()],
+                        ambiguous: false,
+                    });
+                }
             }
         }
         if pool.len() < FUZZY_RIGHT_CANDIDATE_CAP {
@@ -1399,16 +1405,18 @@ fn attach_suggestions(
 
     for (entry, best) in entries.iter_mut().zip(best) {
         let mut suggestions = rank_fuzzy_suggestions(&entry.display_value, &pool);
-        if let Some((_, target)) = best {
-            suggestions.retain(|s| s.target != target);
-            suggestions.insert(
-                0,
-                KeySuggestion {
+        if let Some(best) = best {
+            suggestions.retain(|s| !best.targets.contains(&s.target));
+            let starts = best
+                .targets
+                .into_iter()
+                .enumerate()
+                .map(|(i, target)| KeySuggestion {
                     score: fuzzy_similarity(&entry.display_value, &target),
                     target,
-                    one_click: true,
-                },
-            );
+                    one_click: i == 0 && !best.ambiguous,
+                });
+            suggestions.splice(0..0, starts);
             suggestions.truncate(MAX_FUZZY_SUGGESTIONS);
         }
         entry.suggestions = suggestions;
@@ -1574,6 +1582,33 @@ fn key_words(text: &str) -> Vec<KeyWord> {
     words
 }
 
+/// The right keys that begin one left key best.
+#[derive(Debug, Clone)]
+struct BestStart {
+    start: WordStart,
+    /// The words of the first such key read.
+    words: Vec<KeyWord>,
+    /// Up to [`MAX_FUZZY_SUGGESTIONS`] of the keys, in order.
+    targets: Vec<String>,
+    /// Whether two of the keys differ in their words, as "Jane Smith" and "John
+    /// Smith" do for "J. Smith". Neither is then the one to offer.
+    ambiguous: bool,
+}
+
+impl BestStart {
+    /// Add a key that begins the left key exactly as well.
+    fn tie(&mut self, key: &str, words: &[KeyWord]) {
+        self.ambiguous |= !self
+            .words
+            .iter()
+            .map(|w| &w.text)
+            .eq(words.iter().map(|w| &w.text));
+        let at = self.targets.partition_point(|t| t.as_str() < key);
+        self.targets.insert(at, key.to_string());
+        self.targets.truncate(MAX_FUZZY_SUGGESTIONS);
+    }
+}
+
 /// How well a right key's words begin a left key: more words first, then more
 /// of them spelt in full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1583,8 +1618,9 @@ struct WordStart {
 }
 
 /// Whether `right`'s words begin `left`, in order. An abbreviated word on either
-/// side stands for a word it begins. At least one word must be the same in full,
-/// or the left key "S. Korea" would be offered "Sudan".
+/// side stands for a word it begins. At least one word with a letter in it must
+/// be the same in full, or the left key "S. Korea" would be offered "Sudan", and
+/// "-1" and "1.5" would be offered "1".
 fn word_start(left: &[KeyWord], right: &[KeyWord]) -> Option<WordStart> {
     if right.is_empty() || right.len() > left.len() {
         return None;
@@ -1592,7 +1628,7 @@ fn word_start(left: &[KeyWord], right: &[KeyWord]) -> Option<WordStart> {
     let mut in_full = 0;
     for (l, r) in left.iter().zip(right) {
         if l.text == r.text {
-            in_full += 1;
+            in_full += usize::from(l.text.chars().any(char::is_alphabetic));
         } else if !(r.abbreviated && l.text.starts_with(&r.text)
             || l.abbreviated && r.text.starts_with(&l.text))
         {
@@ -1739,7 +1775,7 @@ fn fuzzy_similarity(source: &str, candidate: &str) -> f64 {
 /// [`FUZZY_RIGHT_CANDIDATE_CAP`] candidates with
 /// `score >= FUZZY_SUGGESTION_THRESHOLD`, sorted deterministically by score
 /// descending then target ascending. These are near spellings to choose from, so
-/// none is marked [`KeySuggestion::one_click`].
+/// [`KeySuggestion::one_click`] is `false`.
 #[must_use]
 pub fn rank_fuzzy_suggestions(unmatched_key: &str, candidates: &[String]) -> Vec<KeySuggestion> {
     if unmatched_key.trim().is_empty() || candidates.is_empty() {
@@ -2349,6 +2385,29 @@ mod tests {
                 found[region]
             );
         }
+    }
+
+    #[test]
+    fn a_number_is_never_offered_another_number_in_one_click() {
+        let ids = ["1", "2024", "7 Eleven"].map(String::from);
+        let found = region_suggestions(&["-1", "1.5", "2024-01-02", "7-Eleven store"], &ids);
+        for number in ["-1", "1.5", "2024-01-02"] {
+            assert_eq!(one_click(&found[number]), None, "{:?}", found[number]);
+        }
+        assert_eq!(one_click(&found["7-Eleven store"]), Some("7 Eleven"));
+    }
+
+    #[test]
+    fn keys_that_fit_an_abbreviation_equally_well_wait_behind_choose() {
+        let names = ["John Smith", "Jane Smith", "FIJI", "Fiji"].map(String::from);
+        let found = region_suggestions(&["J. Smith", "Fiji region"], &names);
+        let smith = &found["J. Smith"];
+        assert_eq!(one_click(smith), None, "{smith:?}");
+        for name in ["Jane Smith", "John Smith"] {
+            assert!(smith.iter().any(|s| s.target == name), "{smith:?}");
+        }
+        // Two spellings of the same words are not a choice between two things.
+        assert_eq!(one_click(&found["Fiji region"]), Some("FIJI"));
     }
 
     #[test]
