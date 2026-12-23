@@ -270,7 +270,7 @@ fn a_parts_profile_stopped_by_an_edit_is_read_again_on_coming_back() {
     };
     let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
     let until = Instant::now() + PATIENCE;
-    let mut wait = |r: &mut TypedReads, done: &dyn Fn(&TypedReads) -> bool| {
+    let wait = |r: &mut TypedReads, done: &dyn Fn(&TypedReads) -> bool| {
         while !done(r) {
             assert!(Instant::now() < until, "no answer in time");
             r.poll();
