@@ -113,7 +113,7 @@ fn word(name: &str) -> SettingValue {
     SettingValue::Word(name.to_string())
 }
 
-/// **AC1.** On the scale row `l` steps linear to log to symlog and stops there,
+/// On the scale row `l` steps linear to log to symlog and stops there,
 /// `h` steps back, and `→` and `←` do what `l` and `h` do.
 #[test]
 fn l_steps_the_scale_forward_and_h_back_and_the_arrows_do_the_same() {
@@ -148,7 +148,7 @@ fn l_steps_the_scale_forward_and_h_back_and_the_arrows_do_the_same() {
     );
 }
 
-/// **AC1.** Grid, zero and reverse switch their value on `h` and on `l`, found
+/// Grid, zero and reverse switch their value on `h` and on `l`, found
 /// by their names, and the arrows step them from the query line too.
 #[test]
 fn h_and_l_turn_a_switch_row_over() {
@@ -199,7 +199,7 @@ fn muted_zero() -> ColumnList {
     list_over("xScale: log\nxZero: true", &drawn)
 }
 
-/// **AC1.** On a row drawn muted as not applying, `h`, `l`, `←`, `→`, `Enter`
+/// On a row drawn muted as not applying, `h`, `l`, `←`, `→`, `Enter`
 /// and `⌫` report no write, and the foot reads the reason.
 #[test]
 fn a_row_that_does_not_apply_changes_nothing_and_the_foot_gives_the_reason() {
@@ -234,7 +234,7 @@ fn a_row_that_does_not_apply_changes_nothing_and_the_foot_gives_the_reason() {
     );
 }
 
-/// **AC3.** `⌫` on a set row reports the row back to auto, and while the query
+/// `⌫` on a set row reports the row back to auto, and while the query
 /// has the keys it edits the query and reports nothing.
 #[test]
 fn backspace_puts_a_set_row_back_to_auto_and_edits_the_query_while_it_is_typed() {
@@ -285,7 +285,7 @@ impl Stage {
     }
 }
 
-/// **AC5.** A click on a row's value does what `l` does; a click on the `←` chip
+/// A click on a row's value does what `l` does; a click on the `←` chip
 /// does what `h` does; a click on a row's name only moves the cursor to it. The
 /// row under the pointer draws the chips the cursor's row draws, and a row that
 /// takes no step draws none.
@@ -438,7 +438,7 @@ fn attribute(text: &str, key: &str) -> Option<SpecValue> {
         .cloned()
 }
 
-/// **AC2.** A number or a switch reaches the file as that type, and a string is
+/// A number or a switch reaches the file as that type, and a string is
 /// not what a number was typed as.
 #[test]
 fn a_number_and_a_switch_reach_the_file_as_their_type() {
@@ -459,7 +459,7 @@ fn a_number_and_a_switch_reach_the_file_as_their_type() {
     }
 }
 
-/// **AC2.** A key the plot takes from `plotDefaults` is written on the plot and
+/// A key the plot takes from `plotDefaults` is written on the plot and
 /// the plot's value wins, where Save refuses a removal of the key.
 #[test]
 fn a_key_the_plot_inherits_from_plot_defaults_is_written_on_the_plot_and_wins() {
@@ -511,7 +511,7 @@ fn backspace_on_a_set_row_keeps_the_comment_above_its_key() {
     assert!(!row_in(&written, SCALE_ROW).set, "the row reads auto");
 }
 
-/// **AC3.** A value equal to brightfield's own is the key taken out, and `⌫`
+/// A value equal to brightfield's own is the key taken out, and `⌫`
 /// takes out the axis's own key and nothing else: with `grid:` naming both
 /// axes, the row then reads the value from `grid`, as set, and the foot says so.
 #[test]
@@ -716,7 +716,18 @@ impl Window {
     /// the query for a row found by name.
     fn cursor_to_row(&mut self, name: &str) {
         if name == SCALE_ROW {
-            self.type_letter(egui::Key::J, "j");
+            // Under the title, which is under the summary where the axis has one.
+            for _ in 0..2 {
+                if self
+                    .app
+                    .protocol_model()
+                    .column_list()
+                    .and_then(|l| l.setting_cursor().map(|r| r.name))
+                    != Some(SCALE_ROW)
+                {
+                    self.type_letter(egui::Key::J, "j");
+                }
+            }
         } else {
             self.type_letter(egui::Key::Slash, "/");
             for ch in name.chars() {
@@ -816,7 +827,7 @@ impl Window {
     }
 }
 
-/// **AC4, AC6.** Keep scale log, then grid off, then reverse on: the status
+/// Keep scale log, then grid off, then reverse on: the status
 /// band's leading end names the last edit and the key that undoes it; `u` three
 /// times restores reverse, grid and scale in turn, each redrawn; after the third
 /// the window is not marked unsaved and Save writes what it wrote before.
@@ -889,7 +900,7 @@ fn u_steps_back_over_a_scale_a_grid_and_a_reverse_each_redrawn() {
     );
 }
 
-/// **AC7.** After Save the file and the chart both show each value set, and the
+/// After Save the file and the chart both show each value set, and the
 /// row stepped back to brightfield's own reads auto with no key in the file.
 #[test]
 fn save_writes_each_value_set_and_none_for_a_row_stepped_back_to_auto() {

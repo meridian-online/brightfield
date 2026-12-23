@@ -2563,13 +2563,32 @@ fn load_sales_on_disk(win: &Window) -> String {
     .expect("the load step's file")
 }
 
+/// Wait for the step on the canvas to preview its output, which must hold rows.
+fn previews_its_rows(win: &mut Window) {
+    use brightfield_shell::window::StepPreviewStatus;
+    let step = step_on_canvas(win);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let snap = win.app.step_pane_snapshot();
+        // A step just opened may still hold the status of the one before it.
+        if matches!(snap.status, StepPreviewStatus::Ready) && snap.preview_rows > 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{step:?} has no preview: {snap:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.frame(Vec::new());
+    }
+}
+
 /// **A step row beside the model pane opens the step**, over the waiting pane, as a place of its
-/// own, its row the one marked, and the crumb goes back. A step that reads the Protocol's tables previews
-/// its output there.
+/// own, its row the one marked, and the crumb goes back. A load step, whose file is outside the
+/// Protocol's folder, and a step that reads the Protocol's tables each preview their output there.
 #[test]
 fn a_step_row_beside_the_model_opens_its_step_pane() {
     use brightfield_shell::spine::ModelPlace;
-    use brightfield_shell::window::StepPreviewStatus;
     let mut win = Window::over_own_files();
     click_row(&mut win, LOAD_SALES);
     assert_eq!(step_on_canvas(&win).as_deref(), Some(LOAD_SALES));
@@ -2603,21 +2622,9 @@ fn a_step_row_beside_the_model_opens_its_step_pane() {
     );
     let snap = win.app.step_pane_snapshot();
     assert!(!snap.is_read_only, "a load step's SQL is the reader's");
+    previews_its_rows(&mut win);
     click_row(&mut win, "silver_sales");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !matches!(
-        win.app.step_pane_snapshot().status,
-        StepPreviewStatus::Ready
-    ) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no preview: {:?}",
-            win.app.step_pane_snapshot()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        win.frame(Vec::new());
-    }
-    assert!(win.app.step_pane_snapshot().preview_rows > 0);
+    previews_its_rows(&mut win);
 
     let crumb = win
         .app

@@ -884,7 +884,7 @@ fn the_protocol_grammar_does_not_reach_the_dag_while_a_chart_holds_the_canvas() 
 // ---------------------------------------------------------------------------
 /// The navigator rail's toggle reaches the protocol spine and comes back.
 ///
-/// AC1's round trip, and the reason the verb is a dock toggle rather than a
+/// The round trip is the reason the verb is a dock toggle rather than a
 /// view switch: one keystroke reaches the spine, the same keystroke returns
 /// focus to the work, and the cursor is never left parked in a rail. A window
 /// that treated the second press as a second move would leave focus on the

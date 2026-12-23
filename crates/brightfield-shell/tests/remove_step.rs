@@ -13,7 +13,7 @@ use crate::support::agent_protocol;
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::support::harness::press;
 use brightfield_shell::design::Mode;
@@ -21,7 +21,7 @@ use brightfield_shell::open_queue::OpenRequest;
 use brightfield_shell::protocol::{SpineRole, SpineRowDrawn};
 use brightfield_shell::run::Runner;
 use brightfield_shell::versions::{Listing, CLOSED_UNSAVED};
-use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
+use brightfield_shell::window::{Boot, MeridianApp, RUN_PROTOCOL, UNSAVED_MARK};
 
 /// The close question's overlay name.
 const QUESTION: &str = "close-question";
@@ -1296,5 +1296,55 @@ fn a_long_list_of_places_scrolls_in_its_share_of_the_pane() {
     assert!(
         current.rect.top() >= top && current.rect.bottom() <= spine.top(),
         "the current place is scrolled out of view: {current:?}, spine at {spine:?}"
+    );
+}
+
+/// A run that lands while the graph's search holds the keyboard leaves it there: the letters typed
+/// next go on the query, the selection and the reading axis stay, and `d d` asks for no removal.
+#[test]
+fn a_run_that_lands_leaves_the_keyboard_in_the_graphs_search() {
+    let mut win = Window::opened("searching");
+    let step = win.saved_grouping();
+    win.graph_to_canvas();
+    win.letter(egui::Key::Slash, "/");
+    win.letter(egui::Key::S, "s");
+    assert_eq!(win.app.protocol_model().filter.query, "s");
+
+    win.app.open_queue().ask_verb(RUN_PROTOCOL);
+    win.run(Vec::new());
+    assert!(win.app.run_in_progress(), "no run started: {}", win.said());
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while win.app.run_in_progress() {
+        assert!(Instant::now() < deadline, "the run did not land");
+        win.run(Vec::new());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(win.app.graph_on_canvas());
+
+    // The step is picked after the landing, so a `d d` the graph took would remove it.
+    let made = win
+        .app
+        .protocol_model()
+        .node_of_step_table(&step)
+        .expect("the saved step's table is a node")
+        .clone();
+    win.app.protocol_model_mut().select_id(made.clone());
+    let flow = win.app.protocol_model().flow();
+    for (key, text) in [
+        (egui::Key::D, "d"),
+        (egui::Key::D, "d"),
+        (egui::Key::T, "t"),
+        (egui::Key::K, "k"),
+    ] {
+        win.letter(key, text);
+    }
+
+    let model = win.app.protocol_model();
+    assert_eq!(model.filter.query, "sddtk");
+    assert_eq!(model.selected(), Some(&made));
+    assert_eq!(model.flow(), flow);
+    assert!(
+        win.app.chart_doc().removing_steps().is_empty(),
+        "the letters asked for a removal"
     );
 }

@@ -229,13 +229,13 @@ impl Session {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "confirming save-spec did not close the palette"
+            "confirming save-protocol did not close the palette"
         );
         self.settle();
     }
@@ -334,15 +334,15 @@ fn the_one_changed_line(before: &str, after: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the saved scale comes back
+// The saved scale comes back
 // ---------------------------------------------------------------------------
 
-/// **AC1.** A tile thrown to log and Saved is drawn on a log x scale when the
+/// A tile thrown to log and Saved is drawn on a log x scale when the
 /// Protocol is opened again, and the tile beside it is still on the scale the
 /// generator drew. Opening it is not an edit, so the new window is not marked.
 #[test]
 fn a_reopened_protocol_draws_the_tile_on_the_scale_its_save_wrote() {
-    let saved = saved_with_log("ac1", &["population"]);
+    let saved = saved_with_log("scale", &["population"]);
     assert!(
         saved.chart_text().contains("xScale: log"),
         "Save did not write the scale the test then looks for"
@@ -363,12 +363,12 @@ fn a_reopened_protocol_draws_the_tile_on_the_scale_its_save_wrote() {
     assert!(!reopened.marked(), "opening a Protocol marked it unsaved");
 }
 
-/// **AC1, the front door.** A window that is already open takes a saved
+/// **The front door.** A window that is already open takes a saved
 /// Protocol in through `open_protocol_path`, the route a front-door row for it
 /// takes, and draws the saved chart there too.
 #[test]
 fn a_front_door_row_for_a_saved_protocol_draws_the_saved_chart() {
-    let saved = saved_with_log("ac1-door", &["population"]);
+    let saved = saved_with_log("door", &["population"]);
     let manifest = saved.manifest();
     let Session {
         folder,
@@ -401,15 +401,15 @@ fn a_front_door_row_for_a_saved_protocol_draws_the_saved_chart() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the document names the chart file and the editor shows its text
+// The document names the chart file and the editor shows its text
 // ---------------------------------------------------------------------------
 
-/// **AC2.** The reopened window's chart document names the chart file as its
+/// The reopened window's chart document names the chart file as its
 /// spec, and the editor pane draws that file's text — including a comment the
 /// analyst typed into it, which the generator never wrote.
 #[test]
 fn the_reopened_document_names_the_chart_file_and_the_editor_shows_its_text() {
-    let saved = saved_with_log("ac2", &["population"]);
+    let saved = saved_with_log("names-file", &["population"]);
     let typed = type_a_note_into(&saved);
     assert!(typed.contains(NOTE));
 
@@ -454,16 +454,16 @@ fn the_reopened_document_names_the_chart_file_and_the_editor_shows_its_text() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — a switch thrown after the reopen is one line of the same file
+// A switch thrown after the reopen is one line of the same file
 // ---------------------------------------------------------------------------
 
-/// **AC3.** A switch thrown on the reopened window and Saved changes one line
+/// A switch thrown on the reopened window and Saved changes one line
 /// of the chart file the window was opened from: the comment typed into it
 /// stays, the line saved before stays, the folder gains no file, and the
 /// window's unsaved mark clears.
 #[test]
 fn a_switch_thrown_after_the_reopen_changes_one_line_of_the_same_file() {
-    let saved = saved_with_log("ac3", &["population"]);
+    let saved = saved_with_log("switch", &["population"]);
     type_a_note_into(&saved);
 
     let mut reopened = saved.reopen();
@@ -494,7 +494,7 @@ fn a_switch_thrown_after_the_reopen_changes_one_line_of_the_same_file() {
     assert!(!reopened.marked(), "the Save left the window marked");
 }
 
-/// **AC3, the watch.** The reopened window watches the chart file, so an edit
+/// **The watch.** The reopened window watches the chart file, so an edit
 /// made to it from outside is noticed as a change to the spec — the watch does
 /// not sit on the scratch file the generator wrote.
 #[test]
@@ -526,17 +526,17 @@ fn an_edit_made_to_the_reopened_chart_file_from_outside_is_noticed() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a Protocol with no chart file opens as it did
+// A Protocol with no chart file opens as it did
 // ---------------------------------------------------------------------------
 
-/// **AC4.** A saved Protocol with no chart file beside it — one saved before
+/// A saved Protocol with no chart file beside it — one saved before
 /// Save wrote charts, or whose chart was deleted — opens with a generated
 /// dashboard: every tile on the generator's scale, the document naming a
 /// generated spec that holds no scale key, and nothing written into the folder
 /// by opening it.
 #[test]
 fn a_saved_protocol_with_no_chart_file_opens_with_a_generated_dashboard() {
-    let saved = saved_with_log("ac4", &["population"]);
+    let saved = saved_with_log("no-chart", &["population"]);
     std::fs::remove_dir_all(saved.folder.join("dashboards")).expect("remove the chart");
     let files = saved.files();
     assert!(!files.iter().any(|f| f.starts_with("dashboards")));
@@ -566,16 +566,16 @@ fn a_saved_protocol_with_no_chart_file_opens_with_a_generated_dashboard() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — a chart that will not parse is refused and left as it is
+// A chart that will not parse is refused and left as it is
 // ---------------------------------------------------------------------------
 
-/// **AC5.** A chart file that does not parse is refused with the message the
+/// A chart file that does not parse is refused with the message the
 /// same file gives when it is opened by name, its bytes are as they were, the
 /// folder gains nothing, and no dashboard is generated in its place — opening
 /// returns the refusal and no window.
 #[test]
 fn a_chart_file_that_does_not_parse_is_reported_and_left_as_it_is() {
-    let saved = saved_with_log("ac5", &["population"]);
+    let saved = saved_with_log("unparsed", &["population"]);
     let broken = "data: [unclosed\n";
     std::fs::write(saved.chart_file(), broken).expect("break the chart file");
     let files = saved.files();

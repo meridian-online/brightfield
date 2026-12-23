@@ -18,7 +18,8 @@ use crate::ir::{
     SelectionPredicate,
 };
 use crate::lower::{
-    compile_selection, default_lowerers, find_lowerer, quoted_name, GeometryKey, LowerCtx,
+    compile_selection, default_lowerers, find_lowerer, quoted_name, ranks_bands, GeometryKey,
+    LowerCtx,
 };
 use crate::passes::apply_passes;
 use crate::render::render_query;
@@ -474,6 +475,43 @@ fn collect_mark_stack_offsets(spec: &Spec) -> Vec<brightfield_spec::layout::Stac
     out
 }
 
+/// The columns the mark at `mark_index` is split into small multiples by,
+/// judged against the plot that holds it; empty for a mark with no plot.
+#[must_use]
+pub fn enclosing_plot_facets(
+    spec: &Spec,
+    mark_index: usize,
+) -> brightfield_spec::layout::MarkFacets {
+    fn walk(
+        component: &Component,
+        plot: Option<&brightfield_spec::ast::PlotNode>,
+        left: &mut usize,
+    ) -> Option<brightfield_spec::layout::MarkFacets> {
+        match component {
+            Component::Plot(node) => node.items.iter().find_map(|i| walk(i, Some(node), left)),
+            Component::HConcat(concat) | Component::VConcat(concat) => {
+                concat.items.iter().find_map(|i| walk(i, plot, left))
+            }
+            Component::Mark(mark) => {
+                if *left == 0 {
+                    return Some(
+                        plot.map(|p| brightfield_spec::layout::resolve_mark_facets(mark, p))
+                            .unwrap_or_default(),
+                    );
+                }
+                *left -= 1;
+                None
+            }
+            _ => None,
+        }
+    }
+    let mut left = mark_index;
+    spec.root
+        .as_ref()
+        .and_then(|root| walk(root, None, &mut left))
+        .unwrap_or_default()
+}
+
 /// Declared plot `(width, height)` for each mark, in depth-first mark order —
 /// mirroring [`collect_marks`]. A mark inside a plot inherits that plot's
 /// declared size (or the Mosaic defaults); a mark with no enclosing plot gets
@@ -811,12 +849,26 @@ pub fn lower_mark_plan_keyed(
         plot_px: enclosing_plot_area_px(spec, mark_index),
         scales: enclosing_plot_scales(spec, mark_index),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
+        facets: enclosing_plot_facets(spec, mark_index),
         geometry_keys,
     };
 
     let lowerer = find_lowerer(mark.kind, &lowerers);
     let plan = lowerer.lower(mark, &ctx)?;
     Ok((plan, (*mark_path).to_string()))
+}
+
+/// Whether `plan` ranks a bar's bands, whole or panel by panel. A selection
+/// narrows the rows such a ranking is of, so it belongs beneath it.
+fn plan_ranks_bands(plan: &QueryPlan) -> bool {
+    match plan {
+        QueryPlan::RankBands { .. } => true,
+        QueryPlan::Projection { input, columns } => ranks_bands(columns) || plan_ranks_bands(input),
+        QueryPlan::Order { input, .. }
+        | QueryPlan::Limit { input, .. }
+        | QueryPlan::Filter { input, .. } => plan_ranks_bands(input),
+        _ => false,
+    }
 }
 
 /// Thread a compiled selection predicate into a lowered plan at the
@@ -854,6 +906,25 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             limit,
             offset,
         },
+        // The totals bands are ranked by are totals of the rows the selection
+        // keeps, sampled or not.
+        QueryPlan::RankBands {
+            input,
+            band,
+            value,
+            dir,
+            limit,
+        } => QueryPlan::RankBands {
+            input: Box::new(apply_selection_filter(*input, predicate)),
+            band,
+            value,
+            dir,
+            limit,
+        },
+        QueryPlan::Sample { input, modulus } if plan_ranks_bands(&input) => QueryPlan::Sample {
+            input: Box::new(apply_selection_filter(*input, predicate)),
+            modulus,
+        },
         QueryPlan::Aggregation {
             input,
             group_by,
@@ -867,6 +938,23 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             input: Box::new(QueryPlan::Filter { input, predicate }),
             aggregates,
         },
+        // A split bar's ranking of its bands sits above its rows, grouped or
+        // not, and the selection narrows the rows the ranking is of.
+        QueryPlan::Projection { input, columns } if ranks_bands(&columns) => {
+            QueryPlan::Projection {
+                input: Box::new(apply_selection_filter(*input, predicate)),
+                columns,
+            }
+        }
+        QueryPlan::Filter {
+            input,
+            predicate: outer,
+        } if matches!(&*input, QueryPlan::Projection { columns, .. } if ranks_bands(columns)) => {
+            QueryPlan::Filter {
+                input: Box::new(apply_selection_filter(*input, predicate)),
+                predicate: outer,
+            }
+        }
         // The rows are grouped inside the join, and that is where a selection
         // narrows them: every shape stays in the result and only its value
         // moves. Above the join the rows' own columns are not in scope.
@@ -1257,9 +1345,10 @@ pub fn plan_for_mark_keyed(
 /// grouped result.
 ///
 /// Walks the row-preserving wrappers a lowerer puts above its aggregation
-/// (`Order`, `Limit`) to reach it. `Projection` is NOT walked through: a
-/// projection above an aggregation names its output columns, and an aggregate
-/// added underneath one would be projected away.
+/// (`Order`, `Limit`, `Filter`) to reach it. A `Projection` that
+/// passes its input's columns on (`*`), as a split bar's ranking does, is
+/// walked through too; one that names its output columns is left as it is,
+/// since it would project the added aggregate away.
 fn project_selected_count(plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
     match plan {
         QueryPlan::Order { input, keys } => QueryPlan::Order {
@@ -1274,6 +1363,21 @@ fn project_selected_count(plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
             input: Box::new(project_selected_count(*input, predicate)),
             limit,
             offset,
+        },
+        QueryPlan::Projection { input, columns }
+            if columns.first().is_some_and(|c| c == "*") && plan_aggregates(&input) =>
+        {
+            QueryPlan::Projection {
+                input: Box::new(project_selected_count(*input, predicate)),
+                columns,
+            }
+        }
+        QueryPlan::Filter {
+            input,
+            predicate: outer,
+        } if plan_aggregates(&input) => QueryPlan::Filter {
+            input: Box::new(project_selected_count(*input, predicate)),
+            predicate: outer,
         },
         QueryPlan::Aggregation {
             input,
@@ -1306,6 +1410,7 @@ fn project_selected_count(plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
 /// value aggregate, or `None` when the aggregate is non-additive.
 ///
 /// * `COUNT(*)` emits `CAST(SUM(CAST((<pred>) AS INT)) AS DOUBLE) AS __bf_selected_count`.
+/// * `COUNT(col)` emits `CAST(COUNT(col) FILTER (WHERE <pred>) AS DOUBLE) AS __bf_selected_count`.
 /// * `sum(col)` emits `CAST(COALESCE(sum(col) FILTER (WHERE <pred>), 0) AS DOUBLE) AS __bf_selected_count`.
 ///   `COALESCE(..., 0)` matches `COUNT`'s zero for groups with no selected rows,
 ///   so an unselected group's label reads `0 / total` rather than dropping the
@@ -1329,6 +1434,15 @@ fn selected_part_aggregate(
             ..
         }) if args.as_slice() == ["*"] => Some(AggregateExpr::Raw(format!(
             "CAST(SUM(CAST(({predicate}) AS INT)) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}"
+        ))),
+        AggregateExpr::Call(AggregateCall {
+            func: AggregateFunction::Count,
+            args,
+            filter: None,
+            ..
+        }) if args.len() == 1 => Some(AggregateExpr::Raw(format!(
+            "CAST(COUNT({}) FILTER (WHERE {predicate}) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}",
+            args[0]
         ))),
         AggregateExpr::Call(AggregateCall {
             func: AggregateFunction::Sum,
@@ -1421,7 +1535,9 @@ impl RowsAudience {
 /// # Errors
 ///
 /// [`EmitError::InvariantViolation`] if `mark_index` is out of bounds, or
-/// [`EmitError::UnsupportedMark`] for a mark without a `from`-source.
+/// [`EmitError::UnsupportedMark`] for a mark without a `from`-source. A page of
+/// rows alone ([`brightfield_spec::analysis::rows_page`]) has no mark, and its
+/// rows are read at index 0.
 pub fn emit_rows_query(
     spec: &Spec,
     mark_index: usize,
@@ -1430,6 +1546,22 @@ pub fn emit_rows_query(
     audience: RowsAudience,
 ) -> Result<EmittedQuery, EmitError> {
     let marks_with_paths = collect_marks_with_paths(spec);
+    // A page of rows alone has no mark to read them at, and is read as though
+    // its source were mark 0. No plot publishes into its selection, so
+    // both audiences drop nothing.
+    if let Some(page) = brightfield_spec::analysis::rows_page(spec).filter(|_| mark_index == 0) {
+        let plan = QueryPlan::Source {
+            table: page.source.to_string(),
+        };
+        return Ok(emit_rows_plan(
+            spec,
+            plan,
+            page.filter_by,
+            crate::lower::NO_SELF_EXCLUDE,
+            param_values,
+            selection_predicates,
+        ));
+    }
     let (mark, mark_path) =
         marks_with_paths
             .get(mark_index)
@@ -1460,15 +1592,34 @@ pub fn emit_rows_query(
     let base = QueryPlan::Source {
         table: source.clone(),
     };
-    let mut plan = crate::lower::apply_data_filter(extras, base);
+    let plan = crate::lower::apply_data_filter(extras, base);
 
-    // The same live selection filter and the same `compile_selection` the chart
-    // mark receives. What `audience` decides is the self-exclusion identity: a
-    // mark passes its own plot node path and drops the clause that plot
-    // published, a reader passes the sentinel and drops nothing.
-    if let Some(selection_name) = mark_filter_by_name(mark) {
+    // What `audience` decides is the self-exclusion identity: a mark passes its
+    // own plot node path and drops the clause that plot published, a reader
+    // passes the sentinel and drops nothing.
+    Ok(emit_rows_plan(
+        spec,
+        plan,
+        mark_filter_by_name(mark),
+        audience.self_source(mark_path),
+        param_values,
+        selection_predicates,
+    ))
+}
+
+/// [`emit_rows_query`]'s SQL for the rows of `plan` under the selection
+/// `filter_by` names: the same live selection filter and the same
+/// `compile_selection` a chart's mark receives.
+fn emit_rows_plan(
+    spec: &Spec,
+    mut plan: QueryPlan,
+    filter_by: Option<&str>,
+    self_source: &str,
+    param_values: Option<&ParamValues>,
+    selection_predicates: Option<&[SelectionPredicate]>,
+) -> EmittedQuery {
+    if let Some(selection_name) = filter_by {
         if let Some(ParamNode::Selection(sel_node)) = spec.params.get(selection_name) {
-            let self_source = audience.self_source(mark_path);
             let contributors: &[(String, Predicate)] = selection_predicates
                 .and_then(|all| {
                     all.iter()
@@ -1494,11 +1645,11 @@ pub fn emit_rows_query(
         None => rendered,
     };
 
-    Ok(EmittedQuery {
+    EmittedQuery {
         sql,
         bindings,
         plan_hash,
-    })
+    }
 }
 
 /// Substitute `$name` param placeholders in `sql` with escaped literals drawn
@@ -1678,6 +1829,7 @@ fn plan_aggregates(plan: &QueryPlan) -> bool {
         | QueryPlan::Bin { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_aggregates(input),
         QueryPlan::Source { .. } | QueryPlan::Singleton { .. } => false,
     }
@@ -1705,6 +1857,7 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         | QueryPlan::Projection { input, .. }
         | QueryPlan::Order { input, .. }
         | QueryPlan::Limit { input, .. }
+        | QueryPlan::RankBands { input, .. }
         | QueryPlan::Sample { input, .. } => plan_returns_rows(input),
         QueryPlan::Source { .. } => true,
     }
@@ -1766,6 +1919,7 @@ mod query_tests {
             plot_px: None,
             scales: brightfield_spec::layout::PlotScales::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
+            facets: brightfield_spec::layout::MarkFacets::default(),
             geometry_keys: &keys,
         };
         let plan = GeoLowerer.lower(marks[0].0, &ctx).expect("lowers");
@@ -2406,6 +2560,28 @@ plot:
         }
     }
 
+    /// A summary on any mark that draws one is one row a group, `count` of a
+    /// column leaves out its empty values, and the plain axis passes through.
+    #[test]
+    fn a_summary_groups_a_dot_a_line_and_an_area_as_it_groups_a_bar() {
+        for kind in ["barY", "dot", "line", "lineY", "areaY"] {
+            let plan = |y: &str| {
+                let yaml = format!(
+                    "plot:\n  - mark: {kind}\n    data: {{ from: t }}\n    x: weather\n    y: {y}\n"
+                );
+                let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
+                plan_for_mark(&spec, 0, None, None).expect("plan")
+            };
+            let avg = plan("{ avg: wind }");
+            assert!(plan_aggregates(&avg), "{kind}: {avg:?}");
+            assert!(!plan_returns_rows(&avg), "{kind}: {avg:?}");
+            let rendered = |y| format!("{:?}", plan(y));
+            assert!(rendered("{ count: wind }").contains("wind"), "{kind}");
+            assert!(!rendered("{ count: }").contains("wind"), "{kind}");
+            assert!(!plan_aggregates(&plan("wind")), "{kind}");
+        }
+    }
+
     /// reference a grouped-away column and SQL-error.
     #[test]
     fn emit_skips_projection_for_aggregate() {
@@ -2486,6 +2662,42 @@ plot:
             "no per-row membership boolean on a grouped plan: {}",
             emitted.sql
         );
+    }
+
+    /// A bar that counts a column counts the selected rows that hold one, a
+    /// count of rows counts them all, and a summarised dot or line has no
+    /// selected part to draw.
+    #[test]
+    fn a_highlight_over_a_count_of_a_column_counts_that_column() {
+        let sql = |mark: &str, y: &str| {
+            let yaml = format!(
+                "params:\n  brush: {{ select: single }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: weather\n    y: {y}\n  - select: highlight\n    by: $brush\n"
+            );
+            let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
+            let selections = vec![(
+                "brush".to_string(),
+                vec![(
+                    "root/other".to_string(),
+                    Predicate::Expr("temp > 1".to_string()),
+                )],
+            )];
+            emit_query(&spec, 0, None, Some(&selections))
+                .expect("emit")
+                .sql
+        };
+        let column = sql("barY", "{ count: wind }");
+        assert!(
+            column.contains(&format!(
+                "CAST(COUNT(\"wind\") FILTER (WHERE temp > 1) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}"
+            )),
+            "{column}"
+        );
+        let rows = sql("barY", "{ count: }");
+        assert!(rows.contains("SUM(CAST((temp > 1) AS INT))"), "{rows}");
+        for mark in ["dot", "line"] {
+            let drawn = sql(mark, "{ count: wind }");
+            assert!(!drawn.contains(SELECTED_COUNT_COLUMN), "{mark}: {drawn}");
+        }
     }
 
     /// The same binned rect, at rest, emits SQL byte-identical to the plot

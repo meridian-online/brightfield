@@ -18,7 +18,7 @@
 # repository with no CI of its own, by a stranger's `brew install`. As a script
 # it is run by scripts/check-cask-layout-selftest.sh on every pull request.
 #
-# WHY A CASK. The release ships a notarised Brightfield.app in a disk image.
+# WHY A CASK. The release ships a notarised Brightfield Studio.app in a disk image.
 # A cask installs the app whole, so its signature and notarisation ticket stay
 # intact; a formula would have had to unpack the app into a Cellar, where
 # Homebrew relocates what it installs and would invalidate the signature.
@@ -32,7 +32,7 @@
 # later edit loses `#{arch}`, both architectures fetch the same disk image;
 # scripts/check-cask-layout.sh refuses that.
 #
-# WHY AN EXEC SHIM RATHER THAN `binary "Brightfield.app/Contents/MacOS/..."`.
+# WHY AN EXEC SHIM RATHER THAN `binary "Brightfield Studio.app/Contents/MacOS/..."`.
 #
 # The app bundles `finetype/`, the semantic type classifier, and
 # `brightfield_engine::semantic::bundle_beside` looks for it relative to the
@@ -99,7 +99,7 @@ CASK
 
 # The rest: quoted, so nothing in it is expanded by the shell.
 cat <<'CASK'
-  name "Brightfield"
+  name "Brightfield Studio"
   desc "Grammar-of-graphics renderer for Meridian data"
   homepage "https://meridian.online/brightfield"
 
@@ -113,7 +113,7 @@ cat <<'CASK'
 
   depends_on :macos
 
-  app "Brightfield.app"
+  app "Brightfield Studio.app"
   binary "brightfield.wrapper.sh", target: "brightfield"
 
   preflight_steps do
@@ -132,7 +132,7 @@ cat <<'CASK'
     SH
     write_file "brightfield.wrapper.sh", <<~SH
       #!/bin/sh
-      exec '{{appdir}}/Brightfield.app/Contents/MacOS/brightfield' "$@"
+      exec '{{appdir}}/Brightfield Studio.app/Contents/MacOS/brightfield' "$@"
     SH
     set_permissions "brightfield.wrapper.sh", "0755"
   end

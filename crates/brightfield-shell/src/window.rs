@@ -161,6 +161,9 @@ pub const RUN_PROTOCOL: &str = "run-protocol";
 /// dispatch, its key, and the editor, which raises it after saving its buffer.
 pub const SAVE_PROTOCOL: &str = "save-protocol";
 
+/// The `save-spec` verb's longname: the YAML editor's save of its own file.
+pub const SAVE_SPEC: &str = "save-spec";
+
 /// The `rename-protocol` verb's longname: the registry's, spelled once here for the window's key.
 pub const RENAME_PROTOCOL: &str = "rename-protocol";
 
@@ -2314,10 +2317,10 @@ impl MeridianApp {
 
     /// What the canvas opens on for `table` when no user choice is held:
     /// `NodeView::Grid` on a raw single-file drop (keeping the generated
-    /// auto-chart ready for Chart and Split), and the table's dashboard
-    /// otherwise.
+    /// auto-chart ready for Chart and Split) and on a table with no chart, and
+    /// the table's dashboard otherwise.
     pub(super) fn default_table_canvas(&self, table: AssetId) -> CanvasHolds {
-        if self.opens_as_raw_single_file() {
+        if self.opens_as_raw_single_file() || self.charts.doc.has_no_charts() {
             CanvasHolds::View {
                 node: table,
                 view: NodeView::Grid,

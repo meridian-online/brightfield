@@ -1056,7 +1056,9 @@ impl Boot {
                     dir.display()
                 ));
             };
-            let finished = crate::run::Run::begin(runner, dir, || {}).wait();
+            let finished =
+                crate::run::Run::begin_first(runner, dir, std::collections::BTreeMap::new(), || {})
+                    .wait();
             crate::starts::settle_run(dir, &finished)?;
         }
         let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
@@ -1101,6 +1103,15 @@ impl Boot {
         self.composed.width != 0 || self.composed.height != 0
     }
 
+    /// Whether this boot opened a table with no chart
+    /// ([`crate::app::ChartDoc::has_no_charts`]).
+    #[must_use]
+    pub fn has_no_charts(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| crate::pipeline::page_has_no_charts(live.spec()))
+    }
+
     /// Whether this boot loaded no document at all.
     ///
     /// The window arithmetic needs this: [`chart_window_size`] read outwards
@@ -1137,8 +1148,8 @@ impl Boot {
     ///
     /// Whatever [`crate::data_file::open`] refuses: a URL rather than a local
     /// path, an extension this build does not read, a path the reader would
-    /// resolve as a glob, a file DuckDB will not read, or a table no column of
-    /// which admits a picture. Each carries the path and the reason.
+    /// resolve as a glob, a file DuckDB will not read, or a table with no
+    /// columns. Each carries the path and the reason.
     pub fn data_file(chosen: &str) -> Result<Self, String> {
         Self::data_file_in_mode(chosen, Mode::Light)
     }
@@ -1830,10 +1841,11 @@ impl Boot {
     /// capture tiers, which have no monitor and must not acquire one, do not.
     #[must_use]
     pub fn window_size(&self) -> (f32, f32) {
-        if self.opens_agent_panels() {
-            // The tiles reflow to whatever canvas they are given, so there is
-            // no natural size to read off them: the window a first launch
-            // opens at, which is the size they are held readable at.
+        if self.opens_agent_panels() || self.has_no_charts() {
+            // The tiles reflow to whatever canvas they are given, and so does
+            // the grid of a table with no chart, so there is no natural size
+            // to read off either: the window a first launch opens at, which is
+            // the size they are held readable at.
             let [w, h] = WindowGeometry::default().size;
             (w, h)
         } else if self.graph_on_canvas() {

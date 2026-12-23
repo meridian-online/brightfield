@@ -552,6 +552,7 @@ fn off_the_pair<'a>(
 ) -> Option<(&'a str, &'a str)> {
     let named = |binding: &'a Binding| match binding {
         Binding::Column(name) => name.as_str(),
+        Binding::Summary { column, .. } => column.as_deref().unwrap_or(crate::shelf::ROWS),
         Binding::Expression => crate::shelf::AN_EXPRESSION,
         Binding::Unset => "none",
     };

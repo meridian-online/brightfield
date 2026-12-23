@@ -662,6 +662,7 @@ impl eframe::App for BrightfieldApp {
                 eprintln!("layout flush failed: {e}");
             }
         }
+        brightfield_shell::data_file::remove_generated_specs();
     }
 }
 
@@ -1617,7 +1618,9 @@ fn main() -> Result<(), String> {
         }
         Invocation::Export(export) => {
             brightfield_shell::rosetta::refuse_if_translated(false);
-            std::process::exit(brightfield_shell::export::run_cli(&export));
+            let code = brightfield_shell::export::run_cli(&export);
+            brightfield_shell::data_file::remove_generated_specs();
+            std::process::exit(code);
         }
         Invocation::ExportUsage(message) => {
             eprintln!("{message}");

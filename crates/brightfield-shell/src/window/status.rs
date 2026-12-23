@@ -908,7 +908,7 @@ mod tests {
     use super::super::{Boot, CanvasHolds, MeridianApp};
     use super::composed_count_words;
 
-    /// AC1: the idle line leads with the row count, comma-grouped, when the
+    /// The idle line leads with the row count, comma-grouped, when the
     /// composed document carries one — a document opened over a ghost/subset
     /// device (every generated dashboard is one; see
     /// `crate::pipeline::ghost_subset_marks`) with nobody having brushed yet,

@@ -230,7 +230,7 @@ fn drawn_extent(id: arrangement::RegionId, rect: egui::Rect) -> f32 {
     }
 }
 
-/// AC7. Every region the frame drew is the extent the arrangement declares.
+/// Every region the frame drew is the extent the arrangement declares.
 ///
 /// The draw path reads the declaration rather than holding the numbers, so
 /// this comparison is between what was declared and what reached the screen —
@@ -279,7 +279,7 @@ fn the_drawn_regions_match_the_declared_arrangement() {
     );
 }
 
-/// AC8. Each rail draws at its declared default and refuses to narrow past its
+/// Each rail draws at its declared default and refuses to narrow past its
 /// floor — measured from the drawn rect.
 ///
 /// The numbers are spelled out here on purpose, and it is the one place they
@@ -314,7 +314,7 @@ fn each_rail_draws_at_its_declared_extent() {
     }
 }
 
-/// AC8's other half: a rail whose content does not claim the space converges to
+/// A rail whose content does not claim the space converges to
 /// its floor, so the floor has to be a real number and the claim has to be
 /// there.
 ///
@@ -443,7 +443,7 @@ fn the_canvas_declares_one_projection_and_draws_no_head_band() {
     );
 }
 
-/// AC4. No numeric binding addresses a surface.
+/// No numeric binding addresses a surface.
 ///
 /// Two claims, and both are enumerable from `brightfield_keys::registry()`:
 ///
@@ -502,7 +502,7 @@ fn no_numeric_binding_addresses_a_surface() {
 // Collapsing a rail
 // ---------------------------------------------------------------------------
 
-/// AC1. The navigator rail goes away from its own strip and comes back, and
+/// The navigator rail goes away from its own strip and comes back, and
 /// the extent it goes to is the one the arrangement declares.
 ///
 /// The comparison is against `Region::collapsed_extent`, not against a number
@@ -641,7 +641,7 @@ fn the_doors_navigator_rail_collapses_from_its_strip_and_reopens() {
     );
 }
 
-/// AC1's numbers, in the one place they are spelled, measured off the drawn
+/// Each rail's size in points, in the one place the numbers are spelled, measured off the drawn
 /// rect.
 ///
 /// The other end of the pair `the_navigator_rail_collapses_from_its_strip_and_reopens`
@@ -690,7 +690,7 @@ fn each_rail_collapses_to_the_measure_it_declares() {
     );
 }
 
-/// AC3. The room a collapsed rail gives up arrives at the canvas, measured
+/// The room a collapsed rail gives up arrives at the canvas, measured
 /// from the drawn rect at both ends.
 ///
 /// The claim is arithmetic rather than "the canvas got wider": a rail that
@@ -820,7 +820,7 @@ fn the_collapsed_ledger_draws_nothing_and_reopens_from_the_foot() {
     );
 }
 
-/// AC4. A rail dragged wider, collapsed and reopened comes back at the width
+/// A rail dragged wider, collapsed and reopened comes back at the width
 /// it was dragged to rather than at its declared default.
 ///
 /// The drag is real — a press on the panel's resize handle, a move and a

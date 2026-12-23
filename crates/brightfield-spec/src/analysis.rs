@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use indexmap::IndexMap;
 
 use crate::ast::{
-    AggregateFunc, BinOperand, Component, Input, Interactor, Mark, ParamNode, ParamRef, Spec,
-    SpecValue, ValueOrParamRef,
+    AggregateFunc, BinOperand, Component, DataSource, DataSourceKind, Input, Interactor, Mark,
+    ParamNode, ParamRef, Spec, SpecValue, ValueOrParamRef,
 };
 use crate::error::ParseError;
 use crate::parse::ParseWarning;
@@ -1827,6 +1827,11 @@ fn collect_brushable_bindings(
             // — and this is what makes it true.
             let curved = crate::layout::resolve_projection(p)
                 .is_some_and(|proj| !proj.axes_invert_separately());
+            // A plot split into small multiples has one pixel for each value in
+            // every panel and the scales of the first, so a sweep or a click
+            // cannot be read back. The parser says so
+            // (`ParseWarning::BrushOnSplitPlot`).
+            let split = crate::layout::plot_is_split(p);
             // A `toggle` on a plot that draws shapes is a click on a shape.
             let draws_shapes = p
                 .items
@@ -1847,6 +1852,9 @@ fn collect_brushable_bindings(
                         else {
                             continue;
                         };
+                        if split {
+                            continue;
+                        }
                         if curved
                             && matches!(
                                 kind,
@@ -2214,13 +2222,115 @@ pub fn non_additive_bar_aggregate(mark: &Mark) -> Option<AggregateFunc> {
     }
 }
 
+/// The columns of a bar that stacks its rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackedBar {
+    /// The column whose values are the bars' categories.
+    pub band: String,
+    /// The column whose values are stacked.
+    pub value: String,
+}
+
+/// The columns of a `barY` or `barX` that draws its rows as they come, one
+/// segment on another, or `None` for any other mark.
+///
+/// Observable Plot stacks a bar's rows when the bar names its value and
+/// neither end of it, so the rows that share a category end at their total. A
+/// bar that aggregates has one row a category and nothing to stack, and one
+/// that writes an end (`y1`, `y2`) has said where each row goes.
+#[must_use]
+pub fn stacked_bar(mark: &Mark) -> Option<StackedBar> {
+    let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
+    let column = |key: &str| match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(SpecValue::String(c))) => Some(c.clone()),
+        _ => None,
+    };
+    let writes_an_end = ["1", "2"]
+        .iter()
+        .any(|end| mark.options.contains_key(&format!("{value_key}{end}")));
+    if writes_an_end {
+        return None;
+    }
+    Some(StackedBar {
+        band: column(band_key)?,
+        value: column(value_key)?,
+    })
+}
+
+/// Whether `mark` could draw a summary on its `value` channel (`x` or `y`) as
+/// its other options stand, whatever that channel holds now.
+///
+/// The conditions are the parser's for lifting `value: {avg: col}`
+/// (`parse::transforms::banded_aggregate`), asked of a parsed mark, so an
+/// editor can tell before it writes one that the file will read back as a
+/// summary (`a_mark_that_could_summarise_is_one_the_parser_lifts`).
+#[must_use]
+pub fn mark_could_summarise(mark: &Mark, value: &str) -> bool {
+    let Some(&(_, group)) = mark.kind.summary_axes().iter().find(|(v, _)| *v == value) else {
+        return false;
+    };
+    let Some(ValueOrParamRef::Value(SpecValue::String(group_column))) = mark.options.get(group)
+    else {
+        return false;
+    };
+    if ["x1", "x2", "y1", "y2"]
+        .iter()
+        .any(|end| mark.options.contains_key(*end))
+    {
+        return false;
+    }
+    let splits = ["z", "fill", "stroke"]
+        .iter()
+        .any(|key| match mark.options.get(*key) {
+            None => false,
+            Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
+                s != group_column && (*key == "z" || !crate::vocab::is_colour_literal(s))
+            }
+            Some(_) => true,
+        });
+    let per_row = mark.kind.band_aggregate_axes().is_none()
+        && crate::parse::PER_ROW_FIELDS
+            .iter()
+            .any(|key| match mark.options.get(*key) {
+                Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
+                    s.trim().parse::<f64>().is_err()
+                }
+                Some(ValueOrParamRef::Value(
+                    SpecValue::Null
+                    | SpecValue::Bool(_)
+                    | SpecValue::Integer(_)
+                    | SpecValue::Float(_)
+                    | SpecValue::Array(_),
+                ))
+                | None => false,
+                Some(_) => true,
+            });
+    !splits && !per_row
+}
+
+/// Whether `mark` is a summary drawn by a mark other than a bar: a `dot`,
+/// `line` or `area` with an aggregate on one axis. Its rows are groups, so it
+/// has no row to dim under a highlight and, unlike a bar, no part to overdraw.
+fn summarises_without_a_part(mark: &Mark) -> bool {
+    mark.kind.band_aggregate_axes().is_none()
+        && mark.kind.summary_axes().iter().any(|(value, _)| {
+            matches!(
+                mark.options.get(*value),
+                Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. }))
+            )
+        })
+}
+
 /// Whether `mark` can honour a plot's `select: highlight`.
 ///
-/// True when the mark's kind is in [`mark_honours_highlight`] and the mark does
-/// not aggregate by a non-additive function ([`non_additive_bar_aggregate`]).
+/// True when the mark's kind is in [`mark_honours_highlight`] and the mark is
+/// neither a bar that aggregates by a non-additive function
+/// ([`non_additive_bar_aggregate`]) nor another mark drawing a summary.
 #[must_use]
 pub fn mark_can_honour_highlight(mark: &Mark) -> bool {
-    mark_honours_highlight(mark.kind) && non_additive_bar_aggregate(mark).is_none()
+    mark_honours_highlight(mark.kind)
+        && non_additive_bar_aggregate(mark).is_none()
+        && !summarises_without_a_part(mark)
 }
 
 /// Mark kinds whose lowering AGGREGATES in SQL (GROUP BY / scalar aggregate),
@@ -2380,7 +2490,7 @@ fn collect_highlight_bindings(
                         // IFF the plot has at least one mark that can honour it.
                         for it in &p.items {
                             if let Component::Mark(m) = it {
-                                if mark_kind_aggregates(m.kind) {
+                                if mark_kind_aggregates(m.kind) || summarises_without_a_part(m) {
                                     warnings.push(ParseWarning::HighlightOnAggregate {
                                         selection: pr.0.clone(),
                                         mark: m.kind.wire_name().to_string(),
@@ -2592,6 +2702,64 @@ fn collect_produced_params(spec: &Spec) -> HashSet<String> {
     produced
 }
 
+/// The rows an empty page stands for: see [`rows_page`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowsPage<'a> {
+    /// The data source the rows are read from.
+    pub source: &'a str,
+    /// The first selection the page declares, which filters those rows.
+    pub filter_by: Option<&'a str>,
+}
+
+/// **The rows of a page with nothing laid out on it**: an empty `vconcat` or
+/// `hconcat` over one table, which is how a table with no column to chart is
+/// written. Its rows are filtered by the first selection the page declares.
+///
+/// A source another source selects from is a step towards that one and not a
+/// table of its own: a file whose text columns are cast is declared as the file
+/// and a query over it, and the rows are the query's. `None` for a page with a
+/// component on it, and for an empty one that leaves no source or several,
+/// which does not say whose rows it is.
+#[must_use]
+pub fn rows_page(spec: &Spec) -> Option<RowsPage<'_>> {
+    match spec.root.as_ref()? {
+        Component::VConcat(page) | Component::HConcat(page) if page.items.is_empty() => {}
+        _ => return None,
+    }
+    let mut sources = spec.data.keys().filter(|name| {
+        !spec
+            .data
+            .iter()
+            .any(|(other, from)| other != *name && selects_from(from, name))
+    });
+    let source = sources.next()?;
+    if sources.next().is_some() {
+        return None;
+    }
+    let filter_by = spec
+        .params
+        .iter()
+        .find(|(_, node)| matches!(node, ParamNode::Selection(_)))
+        .map(|(name, _)| name.as_str());
+    Some(RowsPage { source, filter_by })
+}
+
+/// Whether `source` is a query with `name` straight after a `FROM` or `JOIN`,
+/// bare or quoted. It reads words and not SQL, so it misses a table named any
+/// other way, such as second in a comma list.
+fn selects_from(source: &DataSource, name: &str) -> bool {
+    let (DataSourceKind::Query(sql) | DataSourceKind::Shorthand(sql)) = &source.kind else {
+        return false;
+    };
+    let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+    let words: Vec<&str> = sql.split_whitespace().collect();
+    words.windows(2).any(|pair| {
+        let table = pair[1].trim_end_matches([')', ';', ',']);
+        (pair[0].eq_ignore_ascii_case("from") || pair[0].eq_ignore_ascii_case("join"))
+            && (table == name || table == quoted)
+    })
+}
+
 /// Run all static analyses on a parsed Spec.
 ///
 /// Returns `Err` if a cycle is detected in the param dependency graph
@@ -2605,7 +2773,12 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
     // collect_subscribers, and legends (whose `as:` is deliberately NOT a
     // subscription) are covered by the produced set, keeping the
     // two producer forms symmetric.
-    let produced = collect_produced_params(spec);
+    let mut produced = collect_produced_params(spec);
+    // The selection that filters a page of rows alone has no component to
+    // subscribe it, and is used all the same.
+    if let Some(by) = rows_page(spec).and_then(|page| page.filter_by) {
+        produced.insert(by.to_string());
+    }
     let mut warnings: Vec<ParseWarning> = Vec::new();
     for (name, subscribers) in &subscriber_graph {
         if subscribers.is_empty() && spec.params.contains_key(name) && !produced.contains(name) {
@@ -2984,6 +3157,58 @@ plot:
                 .any(|w| matches!(w, ParseWarning::DeadParam { name } if name == "unused")),
             "should warn about dead param 'unused'"
         );
+    }
+
+    #[test]
+    fn a_page_of_rows_alone_reads_its_one_source_and_uses_its_selection() {
+        let page = |data: &str, root: &str| {
+            let yaml =
+                format!("params:\n  k: 1\n  sel: {{ select: crossfilter }}\ndata:\n{data}{root}");
+            parse_spec(&yaml, Format::Yaml).expect("parses").spec
+        };
+        let one = "  t: { file: t.parquet }\n";
+        let spec = page(one, "vconcat: []\n");
+        assert_eq!(
+            rows_page(&spec),
+            Some(RowsPage {
+                source: "t",
+                filter_by: Some("sel")
+            })
+        );
+        let dead: Vec<String> = analyse_spec(&spec)
+            .expect("analysis succeeds")
+            .warnings
+            .into_iter()
+            .filter_map(|w| match w {
+                ParseWarning::DeadParam { name } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dead, ["k"], "only the parameter nothing reads is unused");
+
+        // A file read through a query over it is one table, the query's,
+        // whether or not a second select wraps the first.
+        for sql in [
+            r#"SELECT * REPLACE (x AS "a") FROM "t""#,
+            r#"SELECT *, b FROM (SELECT * FROM "t")"#,
+            "select * from t",
+        ] {
+            let cast = format!("  t: {{ file: t.csv }}\n  u: '{sql}'\n");
+            assert_eq!(
+                rows_page(&page(&cast, "vconcat: []\n")).map(|p| p.source.to_string()),
+                Some("u".to_string()),
+                "{sql}"
+            );
+        }
+
+        // Two tables do not say whose rows, and a page with a plot has marks.
+        // A name that only starts with another's is a different table.
+        let apart = "  t: { file: t.csv }\n  u: 'SELECT * FROM t_old'\n";
+        assert_eq!(rows_page(&page(apart, "vconcat: []\n")), None);
+        let two = "  t: { file: t.parquet }\n  u: { file: u.parquet }\n";
+        assert_eq!(rows_page(&page(two, "vconcat: []\n")), None);
+        let plot = "vconcat:\n  - plot:\n    - { mark: dot, data: { from: t }, x: a, y: b }\n";
+        assert_eq!(rows_page(&page(one, plot)), None);
     }
 
     #[test]

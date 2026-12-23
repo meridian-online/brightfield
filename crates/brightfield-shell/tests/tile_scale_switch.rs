@@ -332,7 +332,7 @@ fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect, egui
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the control is on every histogram tile, in its own box, and says so.
+// The control is on every histogram tile, in its own box, and says so.
 // ---------------------------------------------------------------------------
 
 /// **A switch only on a histogram that is drawn**, inside the box it occupies.
@@ -571,7 +571,7 @@ fn x_tick_labels(doc: &ChartDoc, plot: usize) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a click rewrites one key, and the page re-queries around it.
+// A click rewrites one key, and the page re-queries around it.
 // ---------------------------------------------------------------------------
 
 /// Clicking `log` on `population` writes `xScale: log` into that plot's node
@@ -832,7 +832,7 @@ fn a_click_to_symlog_reads_symlog_on_the_switchs_own_record() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — a brush elsewhere narrows the log tile without moving its scale.
+// A brush elsewhere narrows the log tile without moving its scale.
 // ---------------------------------------------------------------------------
 
 /// **A brush swept across the log tile selects the rows under the pointer**:

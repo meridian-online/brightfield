@@ -8,7 +8,7 @@
 //! made since the last Save placed into the text on disk on every Save after.
 //!
 //! The tests here drive Save through the gesture a person has — the chart palette
-//! on `space`, `save-spec` typed, enter — because a direct call to
+//! on `space`, `save-protocol` typed, enter — because a direct call to
 //! `save_protocol` proves the method and not the product
 //! (`tests/saved_protocol_working_directory.rs` says why), and reads the
 //! result off the disk and the window title rather than off the flag behind
@@ -247,13 +247,13 @@ impl Session {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "confirming save-spec did not close the palette"
+            "confirming save-protocol did not close the palette"
         );
         self.settle();
     }
@@ -369,11 +369,11 @@ fn type_a_note_into(session: &Session) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the chart file is written, and differs from the generated text by the
+// The chart file is written, and differs from the generated text by the
 // one line the edit changed
 // ---------------------------------------------------------------------------
 
-/// The shared body of the two AC1 tests: the chart is in no file until Save,
+/// The shared body of the `xScale` and `yScale` tests: the chart is in no file until Save,
 /// and after it is in `dashboards/` beside `arcform.yaml`, differing from the text
 /// the generator wrote by the one line `expected`, with every comment kept.
 fn assert_saved_as_the_generated_text_plus(session: &mut Session, expected: &str) {
@@ -413,33 +413,33 @@ fn assert_saved_as_the_generated_text_plus(session: &mut Session, expected: &str
     }
 }
 
-/// **AC1, through the gesture.** A tile's scale switch thrown to log and
+/// **Through the gesture.** A tile's scale switch thrown to log and
 /// Saved writes the chart beside the Protocol with `xScale: log` on its own
 /// line — the key a generated tile's switch writes, its binned axis being x.
 #[test]
 fn a_switch_thrown_before_save_is_written_beside_the_protocol_as_one_line() {
-    let mut session = Session::open("ac1-gesture");
+    let mut session = Session::open("gesture");
     session.throw("population", ScaleType::Log);
 
     assert_saved_as_the_generated_text_plus(&mut session, "xScale: log");
 }
 
-/// **AC1, `yScale`.** The same, through the document's entry point, for the
+/// **`yScale`.** The same, through the document's entry point, for the
 /// key the card names and no generated tile's switch writes.
 #[test]
 fn a_y_scale_written_before_save_is_written_beside_the_protocol_as_one_line() {
-    let mut session = Session::open("ac1-y");
+    let mut session = Session::open("y-scale");
     session.y_log("population");
 
     assert_saved_as_the_generated_text_plus(&mut session, "yScale: log");
 }
 
 // ---------------------------------------------------------------------------
-// AC2, AC3 — a second Save keeps a comment typed into the file, and changes
+// A second Save keeps a comment typed into the file, and changes
 // only the line the second edit is about
 // ---------------------------------------------------------------------------
 
-/// The shared body of AC2 and AC3: one edit and a Save; a note typed into the
+/// The shared body of the two-Save tests: one edit and a Save; a note typed into the
 /// chart file; a second edit on another tile and a Save. The second Save's
 /// chart file is the file as it stood, plus the one line `expected`.
 fn two_saves_with_a_note_between(
@@ -463,12 +463,12 @@ fn two_saves_with_a_note_between(
     assert_eq!(the_one_changed_line(&typed, &after).trim(), expected);
 }
 
-/// **AC2.** A comment typed into the chart file is in it after the next Save,
+/// A comment typed into the chart file is in it after the next Save,
 /// and every byte outside the line the second switch changed is the file as it
 /// stood.
 #[test]
 fn a_note_typed_into_the_chart_file_survives_the_next_save() {
-    let mut session = Session::open("ac2");
+    let mut session = Session::open("note");
     two_saves_with_a_note_between(
         &mut session,
         |s| s.throw("population", ScaleType::Log),
@@ -477,12 +477,12 @@ fn a_note_typed_into_the_chart_file_survives_the_next_save() {
     );
 }
 
-/// **AC3.** The same two steps with `yScale` change the one line that carries
+/// The same two steps with `yScale` change the one line that carries
 /// `yScale`, while throwing the view-only normalise toggle leaves the saved
 /// chart file byte-identical and unmarked.
 #[test]
 fn a_y_scale_edit_changes_one_line_and_normalise_toggle_leaves_file_unchanged() {
-    let mut session = Session::open("ac3");
+    let mut session = Session::open("y-edit");
     two_saves_with_a_note_between(
         &mut session,
         |s| s.y_log("median_income"),
@@ -496,7 +496,9 @@ fn a_y_scale_edit_changes_one_line_and_normalise_toggle_leaves_file_unchanged() 
         !session.marked(),
         "throwing the view-only normalise toggle must not mark the window unsaved"
     );
-    session.save();
+    // With nothing unsaved the Save command is greyed, so the write is asked for directly.
+    let ctx = session.ctx.clone();
+    assert!(matches!(session.app.save_protocol(&ctx), Some(Ok(_))));
     assert_eq!(
         session.chart_text(),
         saved,
@@ -536,14 +538,14 @@ fn a_save_places_only_the_edits_made_since_the_last_one() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a Save with no edit
+// A Save with no edit
 // ---------------------------------------------------------------------------
 
-/// **AC4, no chart file.** A Save with no edit writes the generator's text as
+/// **No chart file.** A Save with no edit writes the generator's text as
 /// it was written at open.
 #[test]
 fn a_save_with_no_edit_writes_the_generators_text_when_no_chart_file_is_there() {
-    let mut session = Session::open("ac4-none");
+    let mut session = Session::open("no-edit-none");
     assert!(!session.marked());
     session.save();
 
@@ -554,11 +556,11 @@ fn a_save_with_no_edit_writes_the_generators_text_when_no_chart_file_is_there() 
     );
 }
 
-/// **AC4, a chart file there.** A Save with no edit leaves a chart file that is
+/// **A chart file there.** A Save with no edit leaves a chart file that is
 /// there byte-identical — and does not put the generator's text over it.
 #[test]
 fn a_save_with_no_edit_leaves_a_chart_file_that_is_there_byte_identical() {
-    let mut session = Session::open("ac4-there");
+    let mut session = Session::open("no-edit-there");
     let theirs = format!("# a chart an analyst kept\n{}", session.generated);
     std::fs::create_dir_all(session.folder.join("dashboards")).expect("dashboards/");
     std::fs::write(session.chart_file(), &theirs).expect("the chart file");
@@ -573,14 +575,14 @@ fn a_save_with_no_edit_leaves_a_chart_file_that_is_there_byte_identical() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — the unsaved mark, and what the window says when it stays
+// The unsaved mark, and what the window says when it stays
 // ---------------------------------------------------------------------------
 
-/// **AC5, a write.** The title carries the mark after a switch and carries none
+/// **A write.** The title carries the mark after a switch and carries none
 /// after the Save that wrote the chart.
 #[test]
 fn a_save_that_wrote_the_chart_clears_the_unsaved_mark() {
-    let mut session = Session::open("ac5-clears");
+    let mut session = Session::open("mark-clears");
     session.throw("population", ScaleType::Log);
     assert!(session.marked(), "the switch left the title unmarked");
 
@@ -594,7 +596,7 @@ fn a_save_that_wrote_the_chart_clears_the_unsaved_mark() {
     assert_eq!(session.chart_banner(), None);
 }
 
-/// **AC5, a failure to read.** A Save that could not write the chart leaves
+/// **A failure to read.** A Save that could not write the chart leaves
 /// the mark and says why, and the next Save that can clears both.
 ///
 /// The failure is a regular file where the `dashboards/` folder belongs, so the
@@ -604,7 +606,7 @@ fn a_save_that_wrote_the_chart_clears_the_unsaved_mark() {
 /// test's.
 #[test]
 fn a_save_that_could_not_write_the_chart_keeps_the_mark_and_says_why() {
-    let mut session = Session::open("ac5-keeps");
+    let mut session = Session::open("mark-keeps");
     session.throw("population", ScaleType::Log);
     let blocker = session.folder.join("dashboards");
     std::fs::write(&blocker, "not a folder").expect("a file where dashboards/ belongs");
@@ -657,7 +659,7 @@ impl Drop for Restore {
     }
 }
 
-/// **AC5, a failure to write.** The edit is read, placed and ready, and the
+/// **A failure to write.** The edit is read, placed and ready, and the
 /// write into `dashboards/` is refused: the mark stays and the window says why.
 ///
 /// The `dashboards/` folder is there and read-only, so no chart file is there to
@@ -672,7 +674,7 @@ impl Drop for Restore {
 fn a_save_whose_write_is_refused_keeps_the_mark_and_says_why() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut session = Session::open("ac5-write");
+    let mut session = Session::open("mark-write");
     session.throw("population", ScaleType::Log);
     let dashboards = session.folder.join("dashboards");
     std::fs::create_dir_all(&dashboards).expect("dashboards/");
@@ -721,10 +723,10 @@ fn a_save_whose_write_is_refused_keeps_the_mark_and_says_why() {
 }
 
 // ---------------------------------------------------------------------------
-// AC6 — a chart file that no longer holds the plot
+// A chart file that no longer holds the plot
 // ---------------------------------------------------------------------------
 
-/// **AC6.** When the chart file on disk no longer holds the plot an edit is
+/// When the chart file on disk no longer holds the plot an edit is
 /// about, Save leaves it byte-identical, keeps the mark, and names the edit it
 /// could not place.
 ///
@@ -735,7 +737,7 @@ fn a_save_whose_write_is_refused_keeps_the_mark_and_says_why() {
 /// edit named, not a leftover.
 #[test]
 fn a_chart_file_that_lost_the_plot_is_left_byte_identical_and_the_edit_is_named() {
-    let mut session = Session::open("ac6");
+    let mut session = Session::open("lost-plot");
     session.throw("population", ScaleType::Log);
     session.save();
     assert!(!session.marked());
@@ -778,15 +780,15 @@ plot:
 }
 
 // ---------------------------------------------------------------------------
-// AC7 — nothing is written without a Save
+// Nothing is written without a Save
 // ---------------------------------------------------------------------------
 
-/// **AC7.** Opening a data file, and even editing its chart, writes nothing
+/// Opening a data file, and even editing its chart, writes nothing
 /// into the data file's folder until a Save: closing the window leaves the
 /// folder with the data file alone.
 #[test]
 fn opening_a_data_file_and_closing_it_without_a_save_writes_nothing_beside_it() {
-    let mut session = Session::open("ac7");
+    let mut session = Session::open("no-save");
     assert_eq!(session.files(), vec![HOUSING_FILE.to_string()]);
 
     session.throw("population", ScaleType::Log);
@@ -800,7 +802,7 @@ fn opening_a_data_file_and_closing_it_without_a_save_writes_nothing_beside_it() 
 }
 
 // ---------------------------------------------------------------------------
-// AC8 — the document names the saved file
+// The document names the saved file
 // ---------------------------------------------------------------------------
 
 /// The absolute spelling of `path`, without resolving links.
@@ -808,13 +810,13 @@ fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// **AC8.** After a Save the chart document names the saved chart file as its
+/// After a Save the chart document names the saved chart file as its
 /// spec, and the editor pane, opened on the ledger rail, shows that file: the
 /// line the edit wrote is in the buffer it draws, which the scratch spec the
 /// window was opened from does not hold.
 #[test]
 fn after_a_save_the_editor_pane_shows_the_saved_chart_file() {
-    let mut session = Session::open("ac8");
+    let mut session = Session::open("editor");
     let scratch = session
         .app
         .chart_doc()

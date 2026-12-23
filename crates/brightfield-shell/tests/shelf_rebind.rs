@@ -364,7 +364,7 @@ fn open_x(win: &mut Window) {
     );
 }
 
-/// **AC1.** Moving x's list cursor to `median_income` draws the hero with it
+/// Moving x's list cursor to `median_income` draws the hero with it
 /// on x before any key keeps it, the x cell says it is a preview, and the
 /// window is not marked unsaved. `Esc` then draws the map as it was, and the
 /// window is still not marked.
@@ -408,7 +408,7 @@ fn moving_xs_cursor_draws_the_column_on_x_and_esc_draws_the_hero_as_it_was() {
     );
 }
 
-/// **AC1, the kept spec survives a preview moved on.** A cursor moved through
+/// **The kept spec survives a preview moved on.** A cursor moved through
 /// two columns draws the second alone — the first is not left on another
 /// layer or channel — and `Esc` still draws the map.
 #[test]
@@ -427,7 +427,7 @@ fn a_cursor_moved_on_previews_the_next_column_on_the_kept_spec() {
     assert!(!win.marked_unsaved());
 }
 
-/// **AC2.** `Enter` on `median_income` keeps it: the hero draws a dot plot of
+/// `Enter` on `median_income` keeps it: the hero draws a dot plot of
 /// it against `latitude`, the x cell names it and no longer as a preview, the
 /// pane's title names a dot plot of the two, and the window is marked
 /// unsaved. The list closes and the band keeps the keys.
@@ -476,7 +476,7 @@ fn enter_on_median_income_keeps_a_dot_plot_of_it_against_latitude() {
     assert!(win.marked_unsaved());
 }
 
-/// **AC3.** By pointer: a click on the x cell opens its list, the pointer
+/// By pointer: a click on the x cell opens its list, the pointer
 /// moving over a row draws the chart for it, and a click on the row keeps it,
 /// leaving the spec the keys leave.
 #[test]
@@ -529,7 +529,7 @@ fn by_pointer_a_row_hovered_previews_and_a_row_clicked_keeps_as_the_keys_do() {
     }
 }
 
-/// **AC4.** `e c` and keeping `median_house_value` paints the hero's points by
+/// `e c` and keeping `median_house_value` paints the hero's points by
 /// it, with a legend beside the plot, and the colour cell names it.
 #[test]
 fn e_c_and_keeping_median_house_value_paints_the_points_with_a_legend_beside_them() {
@@ -587,7 +587,7 @@ fn e_c_and_keeping_median_house_value_paints_the_points_with_a_legend_beside_the
     assert!(win.marked_unsaved());
 }
 
-/// **AC5.** Save writes the column kept and not the column previewed and
+/// Save writes the column kept and not the column previewed and
 /// backed out of. `median_income` is kept on x; `median_house_value` is then
 /// previewed on colour and backed out of with `Esc`. The chart file Save
 /// writes is the generator's text with the x edit alone placed into it — each
@@ -659,7 +659,7 @@ fn save_writes_the_kept_column_and_not_the_one_backed_out_of() {
     );
 }
 
-/// **AC5, the edits a kept column carries are the kept spec's.** The cursor of
+/// **The edits a kept column carries are the kept spec's.** The cursor of
 /// colour's list passes through the columns above `median_house_value`, each
 /// drawn as a preview, before `Enter` keeps it. The chart file Save writes is
 /// the generator's text with the edits `put_colour` makes for that column on

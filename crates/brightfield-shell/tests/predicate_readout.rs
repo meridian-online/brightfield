@@ -539,7 +539,7 @@ fn the_readout_is_rebuilt_from_the_document_and_never_accumulates() {
     }
 }
 
-/// **Clearing the selection clears the readout** (AC2), and brushing again
+/// **Clearing the selection clears the readout**, and brushing again
 /// brings it back. A line left standing over a retracted selection is a claim
 /// about a filter that is no longer in force.
 #[test]
@@ -1297,7 +1297,7 @@ fn bars_drawn(doc: &mut ChartDoc, mark: usize, band: &str, value: &str) -> Vec<(
 }
 
 /// **The clause a ranked category bar grouped under is the clause on the
-/// rail.** AC3 for the shape the lift introduced.
+/// rail**, for the shape the lift introduced.
 ///
 /// Every other case in this file filters a row-level plan, where the selection
 /// wraps the whole query and the readout's identity with the emitted SQL is a

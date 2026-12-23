@@ -18,7 +18,9 @@
 //! as `longitude` is. A column put on either axis that takes the plot off the
 //! pair takes `projectionType` out with it, so the page draws a dot plot with
 //! axes to read that column by; putting the pair back puts the projection
-//! back. A plot whose mapping does not cross that line keeps whatever
+//! back. A saved map over two columns that nothing calls coordinates leaves
+//! the same way, and does not come back. A plot whose mapping does not cross
+//! that line keeps whatever
 //! projection it has, because a projection the edit did not cause is the
 //! analyst's.
 //!
@@ -54,6 +56,8 @@
 //! the axis titles a projected plot does not draw may appear, which is the
 //! reload-from-disk gate's refusal and not this path's.
 
+mod summary;
+
 use std::fmt;
 
 use brightfield_engine::ColumnProfile;
@@ -72,6 +76,10 @@ use brightfield_spec::vocab::{ImplStatus, MarkKind};
 use crate::chart_kinds::{is_binnable_type, type_base, POINT_MAP_PROJECTION};
 use crate::dashboard::coordinate_pair;
 use crate::shelf::{auto_pivot, own_colour_range, ColourScaleWrite};
+pub(crate) use summary::holds_no_numbers;
+pub use summary::{
+    axis_summary, put_summary, summary_word, AxisSummary, NO_SUMMARY, SUMMARY_STEPS,
+};
 
 /// The plot attribute a map is drawn through, as Mosaic spells it.
 const PROJECTION_KEY: &str = "projectionType";
@@ -95,6 +103,13 @@ pub enum ShelfRefusal {
     /// with no `for:`, so moving a colour legend cannot safely know whether a
     /// named chart shares or owns that legend when writing the file back.
     AmbiguousColourLegend,
+    /// The mark draws one figure a group, and the column put on its colour
+    /// would split each group.
+    ColourSplitsSummary {
+        /// Whether the figure is a count of rows, which has no column to go
+        /// back to and so no none to set.
+        counts_rows: bool,
+    },
 }
 
 impl fmt::Display for ShelfRefusal {
@@ -102,6 +117,12 @@ impl fmt::Display for ShelfRefusal {
         match self {
             ShelfRefusal::NoSuchColumn(name) => write!(f, "The table has no column named {name}."),
             ShelfRefusal::Edit(reason) => f.write_str(reason.clone().reason()),
+            ShelfRefusal::ColourSplitsSummary { counts_rows: true } => f.write_str(
+                "This chart counts the rows in each group, so it cannot be split by a colour column.",
+            ),
+            ShelfRefusal::ColourSplitsSummary { counts_rows: false } => f.write_str(
+                "This chart draws one figure for each group, so it cannot be split by a colour column. Set the summary on its x or y to none first.",
+            ),
             ShelfRefusal::AmbiguousColourLegend => f.write_str(
                 "This dashboard shows saved charts beside a colour legend that names no chart, so the chart shelf cannot move the legend. Say which chart the legend belongs to (`for:`) in the dashboard's file.",
             ),
@@ -118,13 +139,17 @@ impl std::error::Error for ShelfRefusal {}
 /// `table` is the profile of the table the chart reads: `column` must be one
 /// of its columns, and its coordinate pair, as the crate-private
 /// `dashboard::coordinate_pair` finds it, decides whether the plot is a map
-/// afterwards.
+/// afterwards. When the table has no pair, a plot that already carries the
+/// generator's projection is a map of the two columns it draws.
 ///
 /// The list holds, in order:
 ///
 /// 1. a [`ChartEdit::SetChannel`] for each mark on the plot that binds the
 ///    channel to a value other than `column`, in the plot's mark order, or
-///    one for the first mark when no mark binds it;
+///    one for the first mark when no mark binds it. A mark that draws the
+///    channel as a summary keeps it over the new column, and a bar that comes
+///    to hold a column on each axis starts on the average, each written as a
+///    [`ChartEdit::SetMarkOption`];
 /// 2. a [`ChartEdit::RemovePlotAttribute`] of `projectionType` when the plot
 ///    held the coordinate pair before and does not after, or a
 ///    [`ChartEdit::SetPlotAttribute`] of it when the plot comes to hold the
@@ -231,17 +256,6 @@ pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
         };
         if let Some(existing) = existing {
             existing.mark_ordinals.push(ordinal);
-            // Prefer the kind of the first mark in the layer that binds x or y
-            // so a rule or auxiliary mark listed first does not mask the
-            // primary mark's kind.
-            let prev_positioned = existing.mark_ordinals[..existing.mark_ordinals.len() - 1]
-                .iter()
-                .any(|&o| marks[o].options.contains_key("x") || marks[o].options.contains_key("y"));
-            if !prev_positioned
-                && (mark.options.contains_key("x") || mark.options.contains_key("y"))
-            {
-                existing.kind = mark.kind;
-            }
             continue;
         }
         layers.push(ShelfLayer {
@@ -249,6 +263,14 @@ pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
             table,
             kind: mark.kind,
         });
+    }
+    // A layer is named by the mark a reader sees, so neither a rule listed first
+    // nor a ghost drawn behind the selected rows names it.
+    for layer in &mut layers {
+        let of_layer: Vec<&Mark> = layer.mark_ordinals.iter().map(|&o| marks[o]).collect();
+        if let Some(mark) = positioned_mark(&of_layer) {
+            layer.kind = mark.kind;
+        }
     }
     if layers.is_empty() && !marks.is_empty() {
         for (ordinal, mark) in marks.iter().enumerate() {
@@ -293,11 +315,11 @@ pub fn put_column_over(
     let channel = channel_key(axis);
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-    let pair = coordinate_pair(table)
-        .map(|(lon, lat, _)| (table[lon].name.as_str(), table[lat].name.as_str()));
+    let marks = marks_of(target);
+    let every_mark: Vec<usize> = (0..marks.len()).collect();
+    let pair = map_pair(target, &every_mark, table);
     let was_map = pair.is_some_and(|(lon, lat)| holds_pair(target, lon, lat));
 
-    let marks = marks_of(target);
     if marks.is_empty() {
         return Err(ShelfRefusal::Edit(RefuseReason::NoSuchMark));
     }
@@ -308,20 +330,31 @@ pub fn put_column_over(
 
     let mut edits: Vec<ChartEdit> = moving
         .into_iter()
-        .filter(|&i| column_of(marks[i], channel) != Some(column))
-        .map(|mark_ordinal| ChartEdit::SetChannel {
-            plot: plot.clone(),
-            mark_ordinal,
-            channel: channel.to_string(),
-            column: column.to_string(),
-        })
+        .filter_map(|i| summary::column_edit(plot, i, marks[i], channel, column, table))
         .collect();
 
     // The edits go onto a copy first, so a refusal part-way leaves the spec
     // as it was.
+    let before: Vec<Mark> = marks.iter().map(|m| (*m).clone()).collect();
     let mut edited = spec.clone();
-    for e in &edits {
-        edit::apply_for_fresh_load(&mut edited, e).map_err(ShelfRefusal::Edit)?;
+    summary::apply_all(&mut edited, &edits)?;
+    if !edits.is_empty() {
+        let all: Vec<usize> = (0..before.len()).collect();
+        let changed = summary::Changed {
+            plot,
+            layer_index: 0,
+            ordinals: &all,
+            before: &before,
+            table,
+        };
+        edits.extend(summary::colour_follows(
+            &mut edited,
+            &changed,
+            channel,
+            column,
+        )?);
+        edits.extend(summary::settle(&mut edited, &changed)?);
+        edits.extend(summary::ranges_to_auto(&mut edited, &changed)?);
     }
     // A new column on the axis puts a range the file set for the old one back to
     // auto, which the same edit list carries so one `u` takes both back.
@@ -400,10 +433,7 @@ pub fn put_column_layer(
         .get(layer_index)
         .ok_or(ShelfRefusal::Edit(RefuseReason::NoSuchMark))?;
     let pair = (layer_index == 0)
-        .then(|| {
-            coordinate_pair(table)
-                .map(|(lon, lat, _)| (table[lon].name.as_str(), table[lat].name.as_str()))
-        })
+        .then(|| map_pair(target, &layer.mark_ordinals, table))
         .flatten();
     let was_map =
         pair.is_some_and(|(lon, lat)| holds_pair_in_layer(target, &layer.mark_ordinals, lon, lat));
@@ -422,18 +452,28 @@ pub fn put_column_layer(
 
     let mut edits: Vec<ChartEdit> = moving
         .into_iter()
-        .filter(|&i| column_of(marks[i], channel) != Some(column))
-        .map(|mark_ordinal| ChartEdit::SetChannel {
-            plot: plot.clone(),
-            mark_ordinal,
-            channel: channel.to_string(),
-            column: column.to_string(),
-        })
+        .filter_map(|i| summary::column_edit(plot, i, marks[i], channel, column, table))
         .collect();
 
+    let before: Vec<Mark> = marks.iter().map(|m| (*m).clone()).collect();
     let mut edited = spec.clone();
-    for e in &edits {
-        edit::apply_for_fresh_load(&mut edited, e).map_err(ShelfRefusal::Edit)?;
+    summary::apply_all(&mut edited, &edits)?;
+    if !edits.is_empty() {
+        let changed = summary::Changed {
+            plot,
+            layer_index,
+            ordinals: &layer.mark_ordinals,
+            before: &before,
+            table,
+        };
+        edits.extend(summary::colour_follows(
+            &mut edited,
+            &changed,
+            channel,
+            column,
+        )?);
+        edits.extend(summary::settle(&mut edited, &changed)?);
+        edits.extend(summary::ranges_to_auto(&mut edited, &changed)?);
     }
     let changed = !edits.is_empty();
     if let Some((lon, lat)) = pair {
@@ -818,8 +858,138 @@ pub fn put_colour_layer(
         }
     };
 
+    if let Some(counts_rows) = painted
+        .iter()
+        .find_map(|&i| summary::colour_splits(marks[i], column))
+    {
+        return Err(ShelfRefusal::ColourSplitsSummary { counts_rows });
+    }
+    paint_marks(spec, plot, &painted, column, table)
+}
+
+/// The edit that takes `key` off the plot at `plot`: its line taken out, or,
+/// where `plotDefaults:` holds the key, a null written on the plot. A default has
+/// no line of the plot's own to take out, and the null, which draws as no key,
+/// stands over it.
+fn unset_key(spec: &Spec, plot: &ComponentPath, key: &str) -> ChartEdit {
+    if spec.plot_defaults.0.contains_key(key) {
+        ChartEdit::SetPlotAttribute {
+            plot: plot.clone(),
+            key: key.to_string(),
+            value: SpecValue::Null,
+        }
+    } else {
+        ChartEdit::RemovePlotAttribute {
+            plot: plot.clone(),
+            key: key.to_string(),
+        }
+    }
+}
+
+/// Whether `plot` gives `key` a value. A null, as [`unset_key`] writes, is not one.
+fn names_key(plot: &PlotNode, key: &str) -> bool {
+    plot.attributes
+        .get(key)
+        .is_some_and(|value| *value != SpecValue::Null)
+}
+
+/// The edits that take out of the plot's colour scale what was set for the column
+/// its colour held, as `column` takes its place.
+///
+/// A domain and a pivot belong to the column they were set against: a new column
+/// takes a set domain out and a diverging scale's pivot is read afresh.
+fn scale_leaves_column(
+    spec: &Spec,
+    plot: &ComponentPath,
+    target: &PlotNode,
+    column: &str,
+    table: &[ColumnProfile],
+) -> Vec<ChartEdit> {
+    let ramp = is_ramp_column(column, table);
+    let diverging = resolve_colour_scale_diverging(target, &spec.params);
+    let unset = |key: &str| unset_key(spec, plot, key);
+    let mut edits = Vec::new();
+    // A domain the domain row writes goes, `Fixed` or two ends, as
+    // `a_column_change_leaves_a_param_domain` holds: a `$param` or a word the
+    // shelf does not offer is the file's own.
+    if matches!(
+        target.attributes.get("colorDomain"),
+        Some(SpecValue::Array(_))
+    ) || matches!(
+        target.attributes.get("colorDomain"),
+        Some(SpecValue::String(word)) if word == "Fixed"
+    ) {
+        edits.push(unset("colorDomain"));
+    }
+    if !ramp {
+        // A column of names paints by category, so the scale brightfield
+        // wrote for a ramp goes with it: its kind where it is the literal
+        // word the scale row writes, the pivot and count written as numbers
+        // beside it, and its own pair. A `$param`, a scale the shelf does not
+        // write, and an analyst's own range stay.
+        let shelfs_scale = matches!(
+            target.attributes.get("colorScale"),
+            Some(SpecValue::String(word)) if matches!(
+                word.as_str(),
+                "diverging" | "quantize" | "quantile" | "log"
+            )
+        );
+        let written_number = |key: &str| {
+            matches!(
+                target.attributes.get(key),
+                Some(SpecValue::Integer(_) | SpecValue::Float(_))
+            )
+        };
+        let keys = ["colorScale", "colorPivot", "colorN"]
+            .into_iter()
+            .filter(|&key| shelfs_scale && (key == "colorScale" || written_number(key)));
+        for key in keys {
+            edits.push(unset(key));
+        }
+        if holds_own_pair(target.attributes.get("colorRange")) {
+            edits.push(unset("colorRange"));
+        }
+    } else if diverging {
+        let moments = table
+            .iter()
+            .find(|c| c.name == column)
+            .and_then(|c| c.moments.as_ref());
+        edits.push(match moments {
+            Some(moments) => ChartEdit::SetPlotAttribute {
+                plot: plot.clone(),
+                key: "colorPivot".to_string(),
+                value: number_value(auto_pivot(moments)),
+            },
+            None => unset("colorPivot"),
+        });
+    }
+    edits
+}
+
+/// Whether `table` holds `column` as one the colour paints along a ramp.
+fn is_ramp_column(column: &str, table: &[ColumnProfile]) -> bool {
+    table
+        .iter()
+        .find(|c| c.name == column)
+        .is_some_and(|c| is_ramp_type(&c.type_name))
+}
+
+/// Put `column` on the colour of the plot's marks `painted`, with what follows
+/// from it on the plot: its scheme, domain, scale and legend, as [`put_colour`]
+/// says.
+fn paint_marks(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    painted: &[usize],
+    column: &str,
+    table: &[ColumnProfile],
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let target =
+        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let marks = marks_of(target);
     let mut edits: Vec<ChartEdit> = painted
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|&i| column_of(marks[i], COLOUR_KEY) != Some(column))
         .map(|mark_ordinal| ChartEdit::SetChannel {
             plot: plot.clone(),
@@ -829,10 +999,7 @@ pub fn put_colour_layer(
         })
         .collect();
 
-    let ramp = table
-        .iter()
-        .find(|c| c.name == column)
-        .is_some_and(|c| is_ramp_type(&c.type_name));
+    let ramp = is_ramp_column(column, table);
     let diverging = resolve_colour_scale_diverging(target, &spec.params);
     // A column already on the colour yields no fill edit, so it names no
     // scheme either: the plot reads as the analyst left it. A diverging scale
@@ -840,8 +1007,8 @@ pub fn put_colour_layer(
     let names_scheme = !edits.is_empty()
         && ramp
         && !diverging
-        && !target.attributes.contains_key(SCHEME_KEY)
-        && !target.attributes.contains_key("colorRange");
+        && !names_key(target, SCHEME_KEY)
+        && !names_key(target, "colorRange");
     if names_scheme {
         edits.push(ChartEdit::SetPlotAttribute {
             plot: plot.clone(),
@@ -850,75 +1017,8 @@ pub fn put_colour_layer(
         });
     }
 
-    // A domain and a pivot belong to the column they were set against: a new
-    // column takes a set domain out and a diverging scale's pivot is read afresh.
     if !edits.is_empty() {
-        // A domain the domain row writes goes, `Fixed` or two ends, as
-        // `a_column_change_leaves_a_param_domain` holds: a `$param` or a word the
-        // shelf does not offer is the file's own.
-        if matches!(
-            target.attributes.get("colorDomain"),
-            Some(SpecValue::Array(_))
-        ) || matches!(
-            target.attributes.get("colorDomain"),
-            Some(SpecValue::String(word)) if word == "Fixed"
-        ) {
-            edits.push(ChartEdit::RemovePlotAttribute {
-                plot: plot.clone(),
-                key: "colorDomain".to_string(),
-            });
-        }
-        if !ramp {
-            // A column of names paints by category, so the scale brightfield
-            // wrote for a ramp goes with it: its kind where it is the literal
-            // word the scale row writes, the pivot and count written as numbers
-            // beside it, and its own pair. A `$param`, a scale the shelf does not
-            // write, and an analyst's own range stay.
-            let shelfs_scale = matches!(
-                target.attributes.get("colorScale"),
-                Some(SpecValue::String(word)) if matches!(
-                    word.as_str(),
-                    "diverging" | "quantize" | "quantile" | "log"
-                )
-            );
-            let written_number = |key: &str| {
-                matches!(
-                    target.attributes.get(key),
-                    Some(SpecValue::Integer(_) | SpecValue::Float(_))
-                )
-            };
-            let keys = ["colorScale", "colorPivot", "colorN"]
-                .into_iter()
-                .filter(|&key| shelfs_scale && (key == "colorScale" || written_number(key)));
-            for key in keys {
-                edits.push(ChartEdit::RemovePlotAttribute {
-                    plot: plot.clone(),
-                    key: key.to_string(),
-                });
-            }
-            if holds_own_pair(target.attributes.get("colorRange")) {
-                edits.push(ChartEdit::RemovePlotAttribute {
-                    plot: plot.clone(),
-                    key: "colorRange".to_string(),
-                });
-            }
-        } else if diverging {
-            let moments = table
-                .iter()
-                .find(|c| c.name == column)
-                .and_then(|c| c.moments.as_ref());
-            edits.push(match moments {
-                Some(moments) => ChartEdit::SetPlotAttribute {
-                    plot: plot.clone(),
-                    key: "colorPivot".to_string(),
-                    value: number_value(auto_pivot(moments)),
-                },
-                None => ChartEdit::RemovePlotAttribute {
-                    plot: plot.clone(),
-                    key: "colorPivot".to_string(),
-                },
-            });
-        }
+        edits.extend(scale_leaves_column(spec, plot, target, column, table));
     }
 
     // The edits go onto a copy first, so a refusal part-way leaves the spec
@@ -969,7 +1069,7 @@ pub fn put_colour_scale(
     let pair = own_pair_value();
     let holds_pair = holds_own_pair(target.attributes.get("colorRange"));
     let own_colours = own_colour_range(spec, target).is_some();
-    let names_scheme = target.attributes.contains_key(SCHEME_KEY);
+    let names_scheme = names_key(target, SCHEME_KEY);
     let viridis = || SpecValue::String(SequentialScheme::default().wire_name().to_string());
     let set = |key: &str, value: SpecValue| ChartEdit::SetPlotAttribute {
         plot: plot.clone(),
@@ -1103,7 +1203,7 @@ pub fn put_scheme_over_range(
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-    let names_scheme = target.attributes.contains_key(SCHEME_KEY);
+    let names_scheme = names_key(target, SCHEME_KEY);
     let mut wanted = Vec::new();
     let named = match scheme {
         Some(scheme) => Some(scheme),
@@ -1125,8 +1225,8 @@ pub fn put_scheme_over_range(
 
 /// Apply each of `wanted` to `spec` through [`edit::apply_for_fresh_load`], and
 /// return those that changed it: a removal of a key the plot lacks is dropped,
-/// and so is a set to the value already held. `spec` is left as it was on a
-/// refusal.
+/// and so is a set to the value already held. A removal of a key `plotDefaults:`
+/// holds is made as [`unset_key`] makes it. `spec` is left as it was on a refusal.
 fn apply_present(
     spec: &mut Spec,
     plot: &ComponentPath,
@@ -1135,6 +1235,10 @@ fn apply_present(
     let mut edited = spec.clone();
     let mut kept = Vec::new();
     for e in wanted {
+        let e = match e {
+            ChartEdit::RemovePlotAttribute { plot, key } => unset_key(&edited, &plot, &key),
+            e => e,
+        };
         let held = plot_at_path(&edited, &plot.0).map(|p| &p.attributes);
         let changes = match &e {
             ChartEdit::SetPlotAttribute { key, value, .. } => {
@@ -1247,7 +1351,26 @@ pub(crate) fn marks_of(plot: &PlotNode) -> Vec<&Mark> {
         .collect()
 }
 
-/// The plot's primary mark: the first mark that binds `x` or `y`, or else the
+/// The one of `marks` a reader sees as the picture: the first that binds `x` or
+/// `y` and reads through a selection, or else the first that binds either.
+///
+/// A plot may draw its whole table behind the rows selected in a different mark,
+/// as the earthquake start does with grey dots under a hexbin. The layer drawn
+/// over the ghost carries the encoding, so it names the mark, as it already
+/// names the colour.
+pub(crate) fn positioned_mark<'a>(marks: &[&'a Mark]) -> Option<&'a Mark> {
+    let positioned = || {
+        marks
+            .iter()
+            .copied()
+            .filter(|m| m.options.contains_key("x") || m.options.contains_key("y"))
+    };
+    positioned()
+        .find(|m| reads_selection(m))
+        .or_else(|| positioned().next())
+}
+
+/// The plot's primary mark: the mark `positioned_mark` finds, or else the
 /// first non-backdrop mark, or the first mark when every mark is a backdrop.
 ///
 /// Shared by [`crate::shelf::ShelfChannels::of_plot`], [`put_mark`] and
@@ -1256,10 +1379,7 @@ pub(crate) fn marks_of(plot: &PlotNode) -> Vec<&Mark> {
 pub(crate) fn primary_mark(plot: &PlotNode) -> Option<&Mark> {
     let marks = marks_of(plot);
     let first = *marks.first()?;
-    marks
-        .iter()
-        .copied()
-        .find(|m| m.options.contains_key("x") || m.options.contains_key("y"))
+    positioned_mark(&marks)
         .or_else(|| marks.iter().copied().find(|m| !is_backdrop(m)))
         .or(Some(first))
 }
@@ -1394,9 +1514,13 @@ pub fn offer_marks_for_layer(
 ///
 /// Each non-backdrop mark on the plot that carries the plot's primary mark
 /// kind (`primary_mark`) is retyped together, so a two-layer plot such as a
-/// ghost-and-highlighted scatter moves both layers in one edit batch. Asking
-/// for the kind the plot already carries yields no edits and leaves `spec`
-/// equal.
+/// ghost-and-highlighted scatter moves both layers in one edit batch. A change
+/// to `hexbin` is the exception: it moves the highlighted layer alone, because a
+/// hexbin draws no literal ink, so a ghost retyped with it would stand as solid
+/// hexagons around the counted ones. A mark that becomes a bar over a number in
+/// `table` starts on the average, a summary or a bar order the new kind cannot
+/// draw comes out, and a summary it can draw stays. Asking for the kind the plot
+/// already carries yields no edits and leaves `spec` equal.
 ///
 /// # Errors
 ///
@@ -1406,8 +1530,9 @@ pub fn put_mark(
     spec: &mut Spec,
     plot: &ComponentPath,
     new_kind: MarkKind,
+    table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
-    put_mark_layer(spec, plot, 0, new_kind)
+    put_mark_layer(spec, plot, 0, new_kind, table)
 }
 
 /// Change the mark kind of the marks in `layer_index` of [`shelf_layers`] to
@@ -1421,26 +1546,57 @@ pub fn put_mark_layer(
     plot: &ComponentPath,
     layer_index: usize,
     new_kind: MarkKind,
+    table: &[ColumnProfile],
 ) -> Result<Vec<ChartEdit>, ShelfRefusal> {
     let target =
         plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
-    let (current, ordinals) =
+    let (current, mut ordinals) =
         mark_cell_marks(target, layer_index).ok_or(ShelfRefusal::Edit(RefuseReason::NoSuchMark))?;
     if current == new_kind {
         return Ok(Vec::new());
     }
-    let edits: Vec<ChartEdit> = ordinals
-        .into_iter()
-        .map(|mark_ordinal| ChartEdit::ChangeMarkType {
+    let marks = marks_of(target);
+    let ghost_stays =
+        new_kind == MarkKind::Hexbin && ordinals.iter().any(|&i| reads_selection(marks[i]));
+    if ghost_stays {
+        ordinals.retain(|&i| reads_selection(marks[i]));
+    }
+    let before: Vec<Mark> = marks.iter().map(|m| (*m).clone()).collect();
+    // What the new kind cannot draw comes out before the mark is retyped, so
+    // each edit in turn leaves a file that reads back as the chart drawn.
+    let mut edits: Vec<ChartEdit> = Vec::new();
+    for &mark_ordinal in &ordinals {
+        let mark = marks[mark_ordinal];
+        edits.extend(summary::undrawable(plot, mark_ordinal, mark, new_kind));
+        if let Some(ValueOrParamRef::Value(SpecValue::Sort { channel, .. })) =
+            mark.options.get("sort")
+        {
+            let band = new_kind.band_aggregate_axes().map(|(_, band)| band);
+            if band != Some(channel.as_str()) {
+                edits.push(ChartEdit::RemoveMarkOption {
+                    plot: plot.clone(),
+                    mark_ordinal,
+                    key: "sort".to_string(),
+                });
+            }
+        }
+        edits.push(ChartEdit::ChangeMarkType {
             plot: plot.clone(),
             mark_ordinal,
             new_kind,
-        })
-        .collect();
-    let mut edited = spec.clone();
-    for e in &edits {
-        edit::apply_for_fresh_load(&mut edited, e).map_err(ShelfRefusal::Edit)?;
+        });
     }
+    let mut edited = spec.clone();
+    summary::apply_all(&mut edited, &edits)?;
+    let changed = summary::Changed {
+        plot,
+        layer_index,
+        ordinals: &ordinals,
+        before: &before,
+        table,
+    };
+    edits.extend(summary::settle(&mut edited, &changed)?);
+    edits.extend(summary::ranges_to_auto(&mut edited, &changed)?);
     *spec = edited;
     Ok(edits)
 }
@@ -1815,11 +1971,7 @@ fn mark_reason_for_layer(
                 .iter()
                 .filter_map(|&ord| marks.get(ord).copied())
                 .collect();
-            layer_marks
-                .iter()
-                .copied()
-                .find(|m| m.options.contains_key("x") || m.options.contains_key("y"))
-                .or_else(|| layer_marks.first().copied())
+            positioned_mark(&layer_marks).or_else(|| layer_marks.first().copied())
         })
     }) else {
         return Some("chart has no mark".to_string());
@@ -1839,23 +1991,10 @@ fn mark_reason_for_layer(
     if y == ChannelState::Bin {
         return (kind != MarkKind::RectX).then(|| "cannot draw a binned y axis".to_string());
     }
-    if y == ChannelState::Aggregate {
-        if kind == MarkKind::BarY && x.is_bandable() {
-            if is_explicit_continuous_scale(plot, "xScale") {
-                return Some("x uses a continuous scale; barY needs a band x".to_string());
-            }
-            return None;
+    for (axis, held, across) in [("y", y, x), ("x", x, y)] {
+        if held == ChannelState::Aggregate {
+            return summarised_reason(kind, plot, primary, axis, across);
         }
-        return Some("cannot draw an aggregated y axis".to_string());
-    }
-    if x == ChannelState::Aggregate {
-        if kind == MarkKind::BarX && y.is_bandable() {
-            if is_explicit_continuous_scale(plot, "yScale") {
-                return Some("y uses a continuous scale; barX needs a band y".to_string());
-            }
-            return None;
-        }
-        return Some("cannot draw an aggregated x axis".to_string());
     }
 
     let has_data_from = matches!(primary.data, Some(MarkData::From { .. }));
@@ -2035,6 +2174,49 @@ fn mark_reason_for_layer(
     }
 }
 
+/// Why `kind` cannot draw `primary`'s summary on `axis`, with `across` the state
+/// of the other axis, or `None` when it can.
+fn summarised_reason(
+    kind: MarkKind,
+    plot: &PlotNode,
+    primary: &Mark,
+    axis: &str,
+    across: ChannelState,
+) -> Option<String> {
+    let retyped = Mark {
+        kind,
+        ..primary.clone()
+    };
+    if !brightfield_spec::analysis::mark_could_summarise(&retyped, axis) {
+        let names_a_column = summary::column_drawn(primary, axis).is_some();
+        return Some(if names_a_column {
+            format!("cannot draw a summary on {axis}; set it to none first")
+        } else {
+            format!("cannot draw a count on {axis}")
+        });
+    }
+    let (across_key, across_scale) = if axis == "y" {
+        ("x", "xScale")
+    } else {
+        ("y", "yScale")
+    };
+    let wire = kind.wire_name();
+    match kind {
+        MarkKind::BarX | MarkKind::BarY => {
+            if is_explicit_continuous_scale(plot, across_scale) {
+                return Some(format!(
+                    "{across_key} uses a continuous scale; {wire} needs a band {across_key}"
+                ));
+            }
+            (!across.is_bandable())
+                .then(|| format!("needs a categorical, date or numeric {across_key} column"))
+        }
+        MarkKind::AreaX | MarkKind::AreaY => (!across.is_f64())
+            .then(|| format!("needs a numeric, date or timestamp {across_key} column")),
+        _ => (!across.is_positionable()).then(|| format!("needs an {across_key} column")),
+    }
+}
+
 /// Whether the mark's data reads through a selection: the highlighted layer of
 /// a ghost-and-subset plot, whose `data:` carries a `filterBy:`.
 pub(crate) fn reads_selection(mark: &Mark) -> bool {
@@ -2178,6 +2360,36 @@ fn leading_backdrop_edits(
     }
 }
 
+/// The two columns, longitude first, that make the plot a map while the marks
+/// in `mark_ordinals` hold them: the table's coordinate pair, or, in a table
+/// without one, the two columns a plot that carries the generator's projection
+/// already draws. The second is a map saved over columns no label or name calls
+/// coordinates, and a column put on either of its axes takes it off the map:
+/// `a_saved_map_over_ordinary_measures_becomes_a_dot_plot_when_an_axis_moves`.
+fn map_pair<'a>(
+    plot: &'a PlotNode,
+    mark_ordinals: &[usize],
+    table: &'a [ColumnProfile],
+) -> Option<(&'a str, &'a str)> {
+    if let Some((lon, lat, _)) = coordinate_pair(table) {
+        return Some((table[lon].name.as_str(), table[lat].name.as_str()));
+    }
+    let projected = matches!(
+        plot.attributes.get(PROJECTION_KEY),
+        Some(SpecValue::String(text)) if text == POINT_MAP_PROJECTION
+    );
+    if !projected {
+        return None;
+    }
+    let marks = marks_of(plot);
+    let (x, y) = mark_ordinals.iter().find_map(|&i| {
+        let mark = marks.get(i)?;
+        Some((column_of(mark, "x")?, column_of(mark, "y")?))
+    })?;
+    let held = |name: &str| table.iter().any(|c| c.name == name);
+    (held(x) && held(y)).then_some((x, y))
+}
+
 /// Whether the marks in `mark_ordinals` draw the coordinate pair (`lon`, `lat`).
 fn holds_pair_in_layer(plot: &PlotNode, mark_ordinals: &[usize], lon: &str, lat: &str) -> bool {
     let marks = marks_of(plot);
@@ -2309,7 +2521,7 @@ mod layer_tests {
         )
         .expect("set y on layer 1");
         put_colour_layer(&mut spec, &plot, 1, "tier", &targets).expect("set fill on layer 1");
-        put_mark_layer(&mut spec, &plot, 1, MarkKind::LineY).expect("retype layer 1");
+        put_mark_layer(&mut spec, &plot, 1, MarkKind::LineY, &targets).expect("retype layer 1");
 
         let p = plot_at_path(&spec, "root").expect("plot");
         let marks = marks_of(p);
@@ -2484,6 +2696,66 @@ mod layer_tests {
         assert_eq!(column_of(marks[3], "x"), Some("w_lon"));
     }
 
+    /// A map saved over two columns that no label or name calls coordinates, as
+    /// releases that paired columns by their range drew it. A column put on its
+    /// x turns it into a dot plot, with and without a second table's layer on
+    /// the plot, and putting the first column back does not make it a map again.
+    #[test]
+    fn a_saved_map_over_ordinary_measures_becomes_a_dot_plot_when_an_axis_moves() {
+        let table = [
+            col("duration_minutes", "DOUBLE"),
+            col("viewer_rating", "DOUBLE"),
+            col("attendance", "DOUBLE"),
+        ];
+        let sibling = "  - mark: dot\n    data: { from: venues }\n    x: v_lon\n    y: v_lat\n";
+        for (others, sibling) in [(0, ""), (1, sibling)] {
+            let mut spec = parse_spec(
+                &format!(
+                    "data:\n  countries: {{ file: countries.parquet }}\nplot:\n  - mark: geo\n    data: {{ from: countries }}\n    stroke: '#ccc'\n  - mark: dot\n    data: {{ from: events }}\n    x: duration_minutes\n    y: viewer_rating\n  - mark: dot\n    data: {{ from: events, filterBy: $brush }}\n    x: duration_minutes\n    y: viewer_rating\n{sibling}projectionType: equirectangular\n"
+                ),
+                Format::Yaml,
+            )
+            .expect("parses")
+            .spec;
+            let plot = ComponentPath("root".to_string());
+            let mut put = |column: &str| {
+                let edits = put_column_layer(
+                    &mut spec,
+                    &plot,
+                    0,
+                    PlotAxis::X,
+                    column,
+                    &table,
+                    &RuleWritten::default(),
+                )
+                .expect("the column goes on x");
+                let p = plot_at_path(&spec, "root").expect("plot");
+                let marks = marks_of(p);
+                (
+                    edits.len(),
+                    p.attributes.contains_key(PROJECTION_KEY),
+                    marks.iter().filter(|m| is_backdrop(m)).count(),
+                    marks.len(),
+                )
+            };
+
+            let (edits, projected, backdrops, marks) = put("duration_minutes");
+            assert_eq!(edits, 0, "the column already on x makes no edit");
+            assert!(projected);
+            assert_eq!((backdrops, marks), (1, 3 + others));
+
+            for column in ["attendance", "duration_minutes"] {
+                let (_, projected, backdrops, marks) = put(column);
+                assert!(!projected, "{column} on x left the plot projected");
+                assert_eq!(
+                    (backdrops, marks),
+                    (0, 2 + others),
+                    "{column} on x left the countries behind the points"
+                );
+            }
+        }
+    }
+
     #[test]
     fn put_mark_layer_on_mixed_kind_layer_retypes_only_primary_kind() {
         let mut spec = parse_spec(
@@ -2494,7 +2766,7 @@ mod layer_tests {
         .spec;
         let plot = ComponentPath("root".to_string());
 
-        put_mark_layer(&mut spec, &plot, 0, MarkKind::BarY).expect("retype layer 0 to barY");
+        put_mark_layer(&mut spec, &plot, 0, MarkKind::BarY, &[]).expect("retype layer 0 to barY");
         let p = plot_at_path(&spec, "root").expect("plot");
         let marks = marks_of(p);
         assert_eq!(marks[0].kind, MarkKind::BarY);
@@ -2519,5 +2791,42 @@ mod layer_tests {
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].table.as_deref(), Some("sales"));
         assert_eq!(layers[0].mark_ordinals, vec![0]);
+    }
+
+    /// A ghost of the whole table in one mark with the selected rows over it in
+    /// another is one layer, named by the mark on top, and a new mark retypes
+    /// that one alone. Both the lone layer and one beside a second table hold it.
+    #[test]
+    fn a_ghost_in_another_mark_neither_names_the_layer_nor_is_retyped() {
+        let plot = ComponentPath("root".to_string());
+        let map = "params:\n  sel: { select: crossfilter }\nplot:\n  - mark: dot\n    data: { from: quakes }\n    x: lon\n    y: lat\n    fill: \"#b7b3ae\"\n  - mark: hexbin\n    data: { from: quakes, filterBy: $sel }\n    x: lon\n    y: lat\n    fill: { count: }\n";
+        let second = "  - mark: line\n    data: { from: faults }\n    x: lon\n    y: lat\n";
+        for source in [map.to_string(), format!("{map}{second}")] {
+            let mut spec = parse_spec(&source, Format::Yaml).expect("parses").spec;
+            let target = plot_at_path(&spec, "root").expect("plot");
+            assert_eq!(shelf_layers(target)[0].kind, MarkKind::Hexbin);
+            let channels =
+                crate::shelf::ShelfChannels::of_plot_layer(target, 0).expect("the channels");
+            assert_eq!(channels.mark, "hexbin");
+            let offered = offer_marks_for_layer(target, 0, &[]);
+            assert!(offered
+                .iter()
+                .any(|m| m.kind == MarkKind::Dot && m.available()));
+
+            let edits = put_mark_layer(&mut spec, &plot, 0, MarkKind::Dot, &[]).expect("retype");
+            assert_eq!(edits.len(), 1, "{edits:?}");
+            assert_eq!(edits[0].mark_ordinal(), 1, "the ghost was retyped");
+
+            put_mark_layer(&mut spec, &plot, 0, MarkKind::Hexbin, &[]).expect("retype back");
+            let kinds: Vec<MarkKind> = marks_of(plot_at_path(&spec, "root").expect("plot"))
+                .iter()
+                .map(|m| m.kind)
+                .collect();
+            assert_eq!(
+                kinds[..2],
+                [MarkKind::Dot, MarkKind::Hexbin],
+                "choosing the hexbin again puts the map back as it was"
+            );
+        }
     }
 }

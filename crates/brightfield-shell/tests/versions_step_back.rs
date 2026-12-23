@@ -258,13 +258,13 @@ impl Session {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "save-spec did not close the palette"
+            "save-protocol did not close the palette"
         );
         self.settle();
     }
@@ -431,16 +431,16 @@ fn two_versions(name: &str) -> Session {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the cursor moves a row, stops at the ends, and draws the version
+// The cursor moves a row, stops at the ends, and draws the version
 // ---------------------------------------------------------------------------
 
-/// **AC1.** `j` and `k` and the arrows move the cursor a row and stop at the
+/// `j` and `k` and the arrows move the cursor a row and stop at the
 /// first and last rows; the hero is drawn as the version under it, its header
 /// ends `as saved 14:02`, and the status band says which version is shown and
 /// names `Enter` and `Esc`.
 #[test]
 fn j_and_k_move_the_cursor_and_draw_the_chart_as_the_version_under_it() {
-    let mut s = two_versions("ac1");
+    let mut s = two_versions("cursor");
     let now = s.drawn();
     s.hold_versions();
     let ids = s.row_ids();
@@ -486,14 +486,14 @@ fn j_and_k_move_the_cursor_and_draw_the_chart_as_the_version_under_it() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — Esc draws the chart as it was, unsaved edit and mark included
+// Esc draws the chart as it was, unsaved edit and mark included
 // ---------------------------------------------------------------------------
 
-/// **AC2.** `Esc` draws the chart as it was before the cursor moved, with the
+/// `Esc` draws the chart as it was before the cursor moved, with the
 /// unsaved edit it held, and the window's unsaved mark as it was.
 #[test]
 fn esc_draws_the_chart_as_it_was_with_its_unsaved_edit_and_mark() {
-    let mut s = two_versions("ac2");
+    let mut s = two_versions("esc");
     s.put("median_house_value", ShelfChannel::Y);
     let now = s.drawn();
     let held = s.app.chart_doc().unsaved_edits().to_vec();
@@ -512,16 +512,16 @@ fn esc_draws_the_chart_as_it_was_with_its_unsaved_edit_and_mark() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 and AC4 — Enter steps back as an unsaved edit; Save writes it
+// Enter steps back as an unsaved edit; Save writes it
 // ---------------------------------------------------------------------------
 
-/// **AC3 and AC4.** `Enter` on an older version leaves it drawn, marks the
+/// `Enter` on an older version leaves it drawn, marks the
 /// window unsaved and leaves the chart file byte-identical; a Save then writes
 /// the version's recorded bytes, clears the mark, and lists a newest row with
 /// the version stepped back to and the one newest before it still listed.
 #[test]
 fn enter_steps_back_as_an_unsaved_edit_and_save_writes_the_versions_bytes() {
-    let mut s = two_versions("ac3");
+    let mut s = two_versions("enter");
     let before = s.chart_bytes();
     s.hold_versions();
     let ids = s.row_ids();
@@ -558,11 +558,11 @@ fn enter_steps_back_as_an_unsaved_edit_and_save_writes_the_versions_bytes() {
     );
 }
 
-/// **AC3, the control.** A click on the Step back control the cursor's row
+/// **The control.** A click on the Step back control the cursor's row
 /// drew does what `Enter` does, and the control carries its name.
 #[test]
 fn a_click_on_the_step_back_control_steps_back() {
-    let mut s = two_versions("ac3-click");
+    let mut s = two_versions("click");
     let before = s.chart_bytes();
     s.hold_versions();
     let ids = s.row_ids();
@@ -592,14 +592,14 @@ fn a_click_on_the_step_back_control_steps_back() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — an edit after the step back goes on its own line of the version
+// An edit after the step back goes on its own line of the version
 // ---------------------------------------------------------------------------
 
-/// **AC5.** A switch thrown after a step back and before Save is written into
+/// A switch thrown after a step back and before Save is written into
 /// the version's text on its own line, every other line byte-identical.
 #[test]
 fn an_edit_after_a_step_back_is_written_into_the_versions_text_on_its_own_line() {
-    let mut s = two_versions("ac5");
+    let mut s = two_versions("edit-after");
     s.hold_versions();
     let ids = s.row_ids();
     s.key(egui::Key::J);
@@ -626,14 +626,14 @@ fn an_edit_after_a_step_back_is_written_into_the_versions_text_on_its_own_line()
 }
 
 // ---------------------------------------------------------------------------
-// AC6 — u after a step back draws the unsaved edit it went over
+// u after a step back draws the unsaved edit it went over
 // ---------------------------------------------------------------------------
 
-/// **AC6.** With an unsaved edit held, `Enter` on an earlier version and then
+/// With an unsaved edit held, `Enter` on an earlier version and then
 /// `u` draws the chart with that edit again, and holds it for Save.
 #[test]
 fn enter_on_an_earlier_version_then_u_draws_the_unsaved_edit_again() {
-    let mut s = two_versions("ac6");
+    let mut s = two_versions("undo");
     s.put("median_house_value", ShelfChannel::Y);
     let edited = s.drawn();
     s.hold_versions();
@@ -659,14 +659,14 @@ fn enter_on_an_earlier_version_then_u_draws_the_unsaved_edit_again() {
 }
 
 // ---------------------------------------------------------------------------
-// AC7 — a close after a step back asks
+// A close after a step back asks
 // ---------------------------------------------------------------------------
 
-/// **AC7.** A close request after a step back and before Save asks the close
+/// A close request after a step back and before Save asks the close
 /// question, and the window is not closed.
 #[test]
 fn a_close_after_a_step_back_asks_the_close_question() {
-    let mut s = two_versions("ac7");
+    let mut s = two_versions("close");
     s.hold_versions();
     s.key(egui::Key::J);
     s.key(egui::Key::J);
@@ -681,14 +681,14 @@ fn a_close_after_a_step_back_asks_the_close_question() {
 }
 
 // ---------------------------------------------------------------------------
-// AC8 — a version that does not load is not drawn
+// A version that does not load is not drawn
 // ---------------------------------------------------------------------------
 
-/// **AC8.** A version whose text does not load as a chart is not drawn: the
+/// A version whose text does not load as a chart is not drawn: the
 /// chart stays as it was, the window says why, and `Enter` does not step back.
 #[test]
 fn a_version_that_does_not_load_is_not_drawn_and_the_window_says_why() {
-    let mut s = two_versions("ac8");
+    let mut s = two_versions("unloadable");
     s.history()
         .record_checkpoint_for_file(&s.chart_file(), "{ this is not: a chart\n")
         .expect("the bad version records");
@@ -720,7 +720,7 @@ fn a_version_that_does_not_load_is_not_drawn_and_the_window_says_why() {
 }
 
 // ---------------------------------------------------------------------------
-// AC9 — the panel with the cursor on a version, as pixels
+// The panel with the cursor on a version, as pixels
 // ---------------------------------------------------------------------------
 
 /// **The panel with the cursor on the older of two versions**, the Step back
@@ -783,14 +783,14 @@ fn capture_the_cursor(mode: Mode, name: &str) -> image::RgbaImage {
     image::open(&out).unwrap().to_rgba8()
 }
 
-/// **AC9, light.**
+/// The panel with the cursor on a version matches its light baseline.
 #[test]
 fn the_versions_cursor_light_baseline() {
     let image = capture_the_cursor(Mode::Light, "versions_step_back_light");
     egui_kittest::image_snapshot(&image, "versions_step_back_light");
 }
 
-/// **AC9, dark:** the same frames, the ink moved.
+/// **The dark baseline:** the same frames, the ink moved.
 #[test]
 fn the_versions_cursor_dark_baseline() {
     let image = capture_the_cursor(Mode::Dark, "versions_step_back_dark");

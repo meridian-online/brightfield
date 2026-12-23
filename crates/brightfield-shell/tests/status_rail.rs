@@ -283,14 +283,14 @@ fn a_chart_window_at_rest_leads_with_what_it_loaded() {
 }
 
 // ---------------------------------------------------------------------------
-// Focus scoping — AC6 and AC7
+// Focus scoping
 // ---------------------------------------------------------------------------
 
-/// AC6: a status entry declared by a pane is drawn without the user first
+/// A status entry declared by a pane is drawn without the user first
 /// clicking inside that pane — this test never calls `focus_chart_pane`,
 /// only `settle`, and the watcher's own notice still reaches the rail.
 ///
-/// AC7: this checks `app.rail().drawn`, populated by
+/// This checks `app.rail().drawn`, populated by
 /// `chrome::status_rail`'s real draw pass through `egui::Context::run_ui`
 /// (see the module doc) — not `ChartItem::new().subject(doc).status`, which
 /// only proves the entry was *declared*. A window that collected entries from

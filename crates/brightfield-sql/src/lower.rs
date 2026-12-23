@@ -7,10 +7,11 @@
 
 use indexmap::IndexMap;
 
+use brightfield_spec::analysis::{stacked_bar, StackedBar};
 use brightfield_spec::ast::{
     AggregateFunc, BinOperand, Mark, MarkData, ParamNode, SelectionNode, SpecValue, ValueOrParamRef,
 };
-use brightfield_spec::layout::{PlotAxis, PlotScales, ScaleType, StackOffset};
+use brightfield_spec::layout::{MarkFacets, PlotAxis, PlotScales, ScaleType, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 
 use crate::error::EmitError;
@@ -49,6 +50,12 @@ pub struct LowerCtx<'a> {
     /// tops off the raster. [`StackOffset::None`] for a plot that named no
     /// offset, which is the reading a spec written before this key had.
     pub stack_offset: StackOffset,
+    /// The columns the mark is split into small multiples by (`fx` / `fy`),
+    /// resolved against its enclosing plot at emit time. A lowerer that groups
+    /// adds them to its keys, so each panel has its own groups; one that
+    /// passes rows through already returns the columns. Empty for a mark that
+    /// is not split.
+    pub facets: MarkFacets,
     /// The tables whose geometry comes from another table through a key,
     /// keyed by the table a mark reads. A `geo` layer over one of these that
     /// aggregates groups its rows by the key and then attaches each shape,
@@ -69,6 +76,19 @@ pub struct GeometryKey {
     pub shapes: String,
     /// The column of `shapes` that `key` matches.
     pub shapes_key: String,
+}
+
+impl LowerCtx<'_> {
+    /// The split's columns as quoted names, without the ones `held` already
+    /// has: a bar split by its own category is grouped by it once.
+    fn facet_keys(&self, held: &[&str]) -> Vec<String> {
+        self.facets
+            .columns()
+            .into_iter()
+            .map(quoted_name)
+            .filter(|key| !held.contains(&key.as_str()))
+            .collect()
+    }
 }
 
 /// Trait for per-mark AST → IR lowering.
@@ -1246,8 +1266,18 @@ impl MarkLower for RectLowerer {
         // GROUP BY output order is unspecified in DuckDB and the renderer draws
         // in row order.
         let mut keys = vec![(binned_value.clone(), SortDir::Asc)];
-        if let Some(fill) = group {
-            let fill_q = quoted_name(fill);
+        // Each panel of a split plot has its own bars, so its columns are group
+        // keys too, and a stack starts again in each panel.
+        let fill_q = group.map(quoted_name);
+        let held: Vec<&str> = [Some(binned_value.as_str()), fill_q.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        for facet in ctx.facet_keys(&held) {
+            group_by.push(facet.clone());
+            keys.push((facet, SortDir::Asc));
+        }
+        if let (Some(fill), Some(fill_q)) = (group, fill_q) {
             group_by.push(fill_q.clone());
             aggregates.extend(stack_exprs(
                 &binned_value,
@@ -1255,6 +1285,7 @@ impl MarkLower for RectLowerer {
                 kind,
                 axis,
                 ctx.stack_offset,
+                &ctx.facet_keys(&[&binned_value]),
             ));
             keys.push((fill_q, SortDir::Asc));
         } else if ctx.stack_offset == StackOffset::Normalize {
@@ -1372,6 +1403,9 @@ fn grouping_fill(options: &IndexMap<String, ValueOrParamRef<SpecValue>>) -> Opti
 /// `an_occupied_bin_reaches_the_full_height_under_normalise` reads the stack
 /// tops off the raster rather than the ratio off a helper.
 ///
+/// `facets` are the split's columns on a plot of small multiples. They join
+/// the partition, so a stack is over one panel's rows and not the plot's.
+///
 /// A bin with no rows produces no row here, so the divisor is positive wherever
 /// it is evaluated and there is no zero to guard.
 fn stack_exprs(
@@ -1380,8 +1414,13 @@ fn stack_exprs(
     kind: ScaleType,
     axis: BinAxis,
     offset: StackOffset,
+    facets: &[String],
 ) -> Vec<AggregateExpr> {
-    let partition = bin_edge(bin_value, BinEdge::Low, kind);
+    let mut partition = bin_edge(bin_value, BinEdge::Low, kind);
+    for facet in facets {
+        partition.push_str(", ");
+        partition.push_str(facet);
+    }
     let count = "CAST(COUNT(*) AS DOUBLE)";
     let running = format!(
         "SUM({count}) OVER (PARTITION BY {partition} ORDER BY {})",
@@ -1578,9 +1617,10 @@ fn bin_spec_query(table: &str, value: &str, steps: i64, kind: ScaleType) -> Stri
 /// warning about, and there is no spec that parses as aggregating and lowers
 /// as `SELECT *`.
 ///
-/// A bar whose value channel is a plain column is pre-aggregated and
-/// delegates to [`SimpleLowerer`] unchanged, which is why `examples/bars.yaml`
-/// and `examples/bars-x.yaml` emit the same bytes as before.
+/// A bar whose value channel is a plain column delegates to [`SimpleLowerer`],
+/// and the renderer stacks the rows that share a category. With a lifted
+/// `sort:` its categories are ranked by the total of their rows, each kept
+/// whole ([`QueryPlan::RankBands`]).
 ///
 /// The aggregate is aliased to its source column (`count` to the reserved
 /// `__bf_count`) by the private `hex_aggregate_expr` — the convention hexbin
@@ -1592,7 +1632,8 @@ fn bin_spec_query(table: &str, value: &str, steps: i64, kind: ScaleType) -> Stri
 /// unspecified in DuckDB and the renderer draws in row order, so an unordered
 /// aggregation is a chart whose bars can move between runs.
 ///
-/// A lifted `sort:` ([`SpecValue::Sort`]) replaces that ordering with one on
+/// On an aggregating bar, and on one over plain rows that writes its own ends,
+/// a lifted `sort:` ([`SpecValue::Sort`]) replaces that ordering with one on
 /// the VALUE — the ranked part of a ranked category bar — and its `limit:`
 /// becomes a [`QueryPlan::Limit`] above it, so the truncation happens after
 /// the ranking rather than to the rows feeding it. The band ordering stays as
@@ -1611,59 +1652,257 @@ impl MarkLower for BarLowerer {
         };
         let sort = opt_sort(&mark.options);
         let Some(agg) = opt_aggregate(&mark.options, value_key) else {
-            // Pre-aggregated bar — the rows pass through as before, ordered by
-            // the value column itself when the spec asked for an order.
+            // A bar over plain rows: they pass through, ordered when the spec
+            // asked for an order.
             let plan = SimpleLowerer.lower(mark, ctx)?;
             let Some((sort, value_col)) = sort.zip(opt_string(&mark.options, value_key)) else {
                 return Ok(plan);
             };
+            // A bar that stacks its rows is ranked by the stacks it draws.
+            if let Some(StackedBar { band, value }) = stacked_bar(mark) {
+                let (descending, limit) = sort;
+                let band = quoted_name(&band);
+                // Rows with no category draw no bar, so they take no place
+                // among the ones a limit keeps.
+                let named = QueryPlan::Filter {
+                    input: Box::new(plan),
+                    predicate: Predicate::Expr(format!("{band} IS NOT NULL")),
+                };
+                let facets = ctx.facet_keys(&[]);
+                if !facets.is_empty() {
+                    return Ok(rank_split_stacks(
+                        named,
+                        &band,
+                        &quoted_name(&value),
+                        sort,
+                        &facets,
+                    ));
+                }
+                return Ok(QueryPlan::RankBands {
+                    input: Box::new(named),
+                    band,
+                    value: quoted_name(&value),
+                    dir: if descending {
+                        SortDir::Desc
+                    } else {
+                        SortDir::Asc
+                    },
+                    limit: limit.map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+                });
+            }
             let tiebreak = opt_string(&mark.options, band_key).map(quoted_name);
-            return Ok(apply_mark_sort(
+            return Ok(apply_split_sort(
                 plan,
                 &quoted_name(value_col),
                 tiebreak.as_deref(),
                 sort,
+                &ctx.facet_keys(&[]),
             ));
         };
-        let Some(band) = opt_string(&mark.options, band_key).map(str::to_string) else {
-            return SimpleLowerer.lower(mark, ctx);
-        };
-        let (source, filter) = match &mark.data {
-            Some(MarkData::From { source, extras, .. }) => {
-                (source.clone(), data_filter_sql(extras))
-            }
-            _ => {
-                return Err(EmitError::UnsupportedMark {
-                    kind: "bar (an aggregating bar requires data: { from: ... })".to_string(),
-                })
-            }
-        };
-
-        // The data filter scopes the aggregated rows, and the band's null
-        // check keeps a NULL category from becoming a nameless bar. There are
-        // no pixel extents to scope, so the row WHERE is the only place either
-        // applies — the same shape `CellLowerer` emits.
-        let band_key = quoted_name(&band);
-        let row_filter = filter.map(|f| format!(" AND ({f})")).unwrap_or_default();
-        let filtered = QueryPlan::Filter {
-            input: Box::new(QueryPlan::Source { table: source }),
-            predicate: Predicate::Expr(format!("{band_key} IS NOT NULL{row_filter}")),
-        };
-        let aggregate = hex_aggregate_expr(&agg);
-        let value_alias = aggregate_output_column(&aggregate);
-        let aggregated = QueryPlan::Aggregation {
-            input: Box::new(filtered),
-            group_by: vec![band_key.clone()],
-            aggregates: vec![aggregate],
-        };
-        Ok(match sort {
-            Some(sort) => apply_mark_sort(aggregated, &value_alias, Some(&band_key), sort),
-            None => QueryPlan::Order {
-                input: Box::new(aggregated),
-                keys: vec![(band_key, SortDir::Asc)],
-            },
-        })
+        match grouped_plan(mark, ctx, &agg, band_key, sort)? {
+            Some(plan) => Ok(plan),
+            None => SimpleLowerer.lower(mark, ctx),
+        }
     }
+}
+
+/// Lowerer for the marks that draw a row each and can draw a summary instead:
+/// `dot`, `line`, `lineX`, `lineY`, `areaX` and `areaY`.
+///
+/// `y: {avg: wind}` with `x: weather` is grouped as [`BarLowerer`] groups it.
+/// With no aggregate on an axis [`MarkKind::summary_axes`] names, the rows pass
+/// through [`SimpleLowerer`] unchanged.
+pub struct SummaryLowerer;
+
+impl MarkLower for SummaryLowerer {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        for &(value_key, group_key) in mark.kind.summary_axes() {
+            let Some(agg) = opt_aggregate(&mark.options, value_key) else {
+                continue;
+            };
+            if let Some(plan) = grouped_plan(mark, ctx, &agg, group_key, None)? {
+                return Ok(plan);
+            }
+        }
+        SimpleLowerer.lower(mark, ctx)
+    }
+}
+
+/// The rows of `mark` grouped by the column on `group_key` with `agg` worked
+/// out for each group, in the order `sort` asks for or else the group's own.
+/// `None` where `group_key` holds no plain column to group by. Each panel of a
+/// split plot has its own groups, so the split's columns are group keys too.
+fn grouped_plan(
+    mark: &Mark,
+    ctx: &LowerCtx<'_>,
+    agg: &(AggregateFunc, Option<String>),
+    group_key: &str,
+    sort: Option<(bool, Option<u64>)>,
+) -> Result<Option<QueryPlan>, EmitError> {
+    let Some(band) = opt_string(&mark.options, group_key) else {
+        return Ok(None);
+    };
+    let (source, filter) = match &mark.data {
+        Some(MarkData::From { source, extras, .. }) => (source.clone(), data_filter_sql(extras)),
+        _ => {
+            return Err(EmitError::UnsupportedMark {
+                kind: format!(
+                    "{} (a summary requires data: {{ from: ... }})",
+                    mark.kind.wire_name()
+                ),
+            })
+        }
+    };
+
+    // The data filter scopes the aggregated rows, and the null check keeps a
+    // NULL category from becoming a nameless group. There are no pixel extents
+    // to scope, so both go in the row WHERE, the same shape `CellLowerer`
+    // emits.
+    let band_key = quoted_name(band);
+    let row_filter = filter.map(|f| format!(" AND ({f})")).unwrap_or_default();
+    let filtered = QueryPlan::Filter {
+        input: Box::new(QueryPlan::Source { table: source }),
+        predicate: Predicate::Expr(format!("{band_key} IS NOT NULL{row_filter}")),
+    };
+    let aggregate = hex_aggregate_expr(agg);
+    let value_alias = aggregate_output_column(&aggregate);
+    let facets = ctx.facet_keys(&[&band_key]);
+    let aggregated = QueryPlan::Aggregation {
+        input: Box::new(filtered),
+        group_by: [vec![band_key.clone()], facets.clone()].concat(),
+        aggregates: vec![aggregate],
+    };
+    Ok(Some(match sort {
+        Some(sort) => apply_split_sort(
+            aggregated,
+            &value_alias,
+            Some(&band_key),
+            sort,
+            &ctx.facet_keys(&[]),
+        ),
+        None => QueryPlan::Order {
+            input: Box::new(aggregated),
+            keys: std::iter::once(band_key)
+                .chain(facets)
+                .map(|key| (key, SortDir::Asc))
+                .collect(),
+        },
+    }))
+}
+
+/// [`apply_mark_sort`] for a bar that may be split into small multiples by
+/// `facets`. An unsplit bar is [`apply_mark_sort`]'s own plan.
+///
+/// The panels share one band axis, so the order and the `limit:` are of the
+/// bands and not of the rows, of which a band has one per panel. A band ranks
+/// by its largest value in any panel (its smallest, ascending), which is how
+/// Observable Plot reduces a band with several bars, and `limit: 10` keeps ten
+/// bands with every panel's bar for each.
+fn apply_split_sort(
+    plan: QueryPlan,
+    by: &str,
+    band: Option<&str>,
+    (descending, limit): (bool, Option<u64>),
+    facets: &[String],
+) -> QueryPlan {
+    let Some(band) = band.filter(|_| !facets.is_empty()) else {
+        return apply_mark_sort(plan, by, band, (descending, limit));
+    };
+    let (reduce, dir) = if descending {
+        ("max", "DESC")
+    } else {
+        ("min", "ASC")
+    };
+    let topped = QueryPlan::Projection {
+        input: Box::new(plan),
+        columns: vec![
+            "*".to_string(),
+            format!("{reduce}({by}) OVER (PARTITION BY {band}) AS {BAND_TOP_COL}"),
+        ],
+    };
+    let ranked = QueryPlan::Projection {
+        input: Box::new(topped),
+        columns: vec![
+            "*".to_string(),
+            format!("dense_rank() OVER (ORDER BY {BAND_TOP_COL} {dir}, {band}) AS {BAND_RANK_COL}"),
+        ],
+    };
+    let kept = match limit {
+        Some(n) => QueryPlan::Filter {
+            input: Box::new(ranked),
+            predicate: Predicate::Expr(format!("{BAND_RANK_COL} <= {n}")),
+        },
+        None => ranked,
+    };
+    QueryPlan::Order {
+        input: Box::new(kept),
+        keys: std::iter::once(BAND_RANK_COL.to_string())
+            .chain(facets.iter().cloned())
+            .map(|key| (key, SortDir::Asc))
+            .collect(),
+    }
+}
+
+/// [`apply_split_sort`] for a bar that stacks its rows: a band's value in a
+/// panel is the total of its rows there. The rows of a stack keep the order
+/// `plan` returns them in, and come back without the columns that rank them, so
+/// that a sample picks rows by what they hold and not by where they rank.
+fn rank_split_stacks(
+    plan: QueryPlan,
+    band: &str,
+    value: &str,
+    sort: (bool, Option<u64>),
+    facets: &[String],
+) -> QueryPlan {
+    let number = format!("TRY_CAST({value} AS DOUBLE)");
+    let totalled = QueryPlan::Projection {
+        input: Box::new(plan),
+        columns: vec![
+            "*".to_string(),
+            format!(
+                "SUM({number}) FILTER (WHERE isfinite({number})) \
+                 OVER (PARTITION BY {band}, {}) AS {BAND_STACK_COL}",
+                facets.join(", ")
+            ),
+            format!("row_number() OVER () AS {BAND_ROW_COL}"),
+        ],
+    };
+    let mut ranked = apply_split_sort(totalled, BAND_STACK_COL, Some(band), sort, facets);
+    if let QueryPlan::Order { keys, .. } = &mut ranked {
+        keys.push((BAND_ROW_COL.to_string(), SortDir::Asc));
+    }
+    QueryPlan::Projection {
+        input: Box::new(ranked),
+        columns: vec![without_ranking_columns()],
+    }
+}
+
+/// The projection that drops the columns [`rank_split_stacks`] adds.
+fn without_ranking_columns() -> String {
+    format!("* EXCLUDE ({BAND_STACK_COL}, {BAND_ROW_COL}, {BAND_TOP_COL}, {BAND_RANK_COL})")
+}
+
+/// The total of a band's rows in one panel, and a row's place in the order the
+/// rows came in ([`rank_split_stacks`]).
+const BAND_STACK_COL: &str = "__bf_band_stack";
+/// See [`BAND_STACK_COL`].
+const BAND_ROW_COL: &str = "__bf_band_row";
+
+/// A band's largest or smallest value over a split plot's panels, and its
+/// place in the order that gives ([`apply_split_sort`]).
+const BAND_TOP_COL: &str = "__bf_band_top";
+/// See [`BAND_TOP_COL`].
+const BAND_RANK_COL: &str = "__bf_band_rank";
+
+/// Whether `columns` are those of one of the projections [`apply_split_sort`]
+/// and [`rank_split_stacks`] rank a split bar's bands with.
+pub(crate) fn ranks_bands(columns: &[String]) -> bool {
+    columns.iter().any(|column| {
+        *column == without_ranking_columns()
+            || [BAND_STACK_COL, BAND_TOP_COL, BAND_RANK_COL]
+                .iter()
+                .any(|name| column.ends_with(&format!(" AS {name}")))
+    })
 }
 
 /// The `(descending, limit)` a parser-lifted [`SpecValue::Sort`] carries, or
@@ -1781,13 +2020,15 @@ impl MarkLower for CellLowerer {
         // GROUP BY the two category columns; aggregate aliased (count →
         // __bf_count, column aggregate → its source column) — the same
         // convention as hexbin, so the renderer's numeric-fill path reads it.
+        let mut group_by = vec![x_q.clone(), y_q.clone()];
+        group_by.extend(ctx.facet_keys(&[&x_q, &y_q]));
         Ok(QueryPlan::Order {
             input: Box::new(QueryPlan::Aggregation {
                 input: Box::new(filtered),
-                group_by: vec![x_q.clone(), y_q.clone()],
+                group_by: group_by.clone(),
                 aggregates: vec![hex_aggregate_expr(&agg)],
             }),
-            keys: vec![(x_q, SortDir::Asc), (y_q, SortDir::Asc)],
+            keys: group_by.into_iter().map(|k| (k, SortDir::Asc)).collect(),
         })
     }
 }
@@ -1809,22 +2050,24 @@ impl MarkLower for HexgridLowerer {
 }
 
 /// The aggregate expression for a hexbin/cell fill aggregate, as a typed
-/// call. `count` folds to the reserved `__bf_count`; a column aggregate
+/// call. `count`, of rows or of a column's values, folds to the reserved
+/// `__bf_count`; a column aggregate
 /// aliases to its source column so the fill channel reads it. A
 /// column-taking aggregate with NO column degrades to count so the query is
 /// still valid (the parser should have caught this).
 fn hex_aggregate_expr(agg: &(AggregateFunc, Option<String>)) -> AggregateExpr {
-    let count = || {
+    let count = |of: Option<&String>| {
         AggregateExpr::Call(AggregateCall {
             func: AggregateFunction::Count,
-            args: vec!["*".to_string()],
+            args: vec![of.map_or_else(|| "*".to_string(), |col| quoted_name(col))],
             filter: None,
             cast: Some("DOUBLE".to_string()),
             alias: Some(HEX_COUNT_COL.to_string()),
         })
     };
     match agg {
-        (AggregateFunc::Count, _) | (_, None) => count(),
+        (AggregateFunc::Count, of) => count(of.as_ref()),
+        (_, None) => count(None),
         (func, Some(col)) => {
             let func = match func {
                 AggregateFunc::Sum => AggregateFunction::Sum,
@@ -1846,18 +2089,19 @@ fn hex_aggregate_expr(agg: &(AggregateFunc, Option<String>)) -> AggregateExpr {
 
 /// Build the registry of mark lowerers.
 ///
-/// Registers SimpleLowerer for Dot, Line; the statistical-mark
+/// Registers SummaryLowerer for dots, lines and areas, which hands a mark with
+/// no summary to SimpleLowerer; the statistical-mark
 /// lowerers (RegressionLowerer, DensityLowerer) for regression and density
 /// kinds.
 /// Marks not listed here fall back to DefaultLowerer (unsupported).
 pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
     vec![
-        (MarkKind::Dot, Box::new(SimpleLowerer)),
-        (MarkKind::Line, Box::new(SimpleLowerer)),
-        (MarkKind::LineY, Box::new(SimpleLowerer)),
-        (MarkKind::LineX, Box::new(SimpleLowerer)),
-        (MarkKind::AreaY, Box::new(SimpleLowerer)),
-        (MarkKind::AreaX, Box::new(SimpleLowerer)),
+        (MarkKind::Dot, Box::new(SummaryLowerer)),
+        (MarkKind::Line, Box::new(SummaryLowerer)),
+        (MarkKind::LineY, Box::new(SummaryLowerer)),
+        (MarkKind::LineX, Box::new(SummaryLowerer)),
+        (MarkKind::AreaY, Box::new(SummaryLowerer)),
+        (MarkKind::AreaX, Box::new(SummaryLowerer)),
         (MarkKind::RuleX, Box::new(SimpleLowerer)),
         (MarkKind::RuleY, Box::new(SimpleLowerer)),
         (MarkKind::Text, Box::new(SimpleLowerer)),
@@ -2032,6 +2276,7 @@ mod tests {
             plot_px: None,
             scales: PlotScales::default(),
             stack_offset: StackOffset::default(),
+            facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
         }
     }
@@ -2078,6 +2323,7 @@ mod tests {
             plot_px: None,
             scales: PlotScales::default(),
             stack_offset: StackOffset::default(),
+            facets: MarkFacets::default(),
             geometry_keys: Box::leak(Box::new(IndexMap::new())),
         }
     }

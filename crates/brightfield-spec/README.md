@@ -113,8 +113,7 @@ The v1 parser is deliberately narrow:
 
 ## Tests
 
-- Unit tests in each module, named `dfspec_acNN_<scenario>` keyed to the
-  spec's acceptance criteria.
+- Unit tests in each module, named for the behaviour they check.
 - `tests/corpus_totality.rs` — corpus gate. Every YAML in
   `vendor/mosaic-specs/yaml/` must parse without `ParseError`.
 - `tests/crossfilter.rs` — crossfilter gate. Structural assertions on the

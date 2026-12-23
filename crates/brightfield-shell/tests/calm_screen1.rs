@@ -341,10 +341,12 @@ fn reloading_csv_after_saving_chart_keeps_grid_and_open_right_rail() {
         .dir
         .clone();
 
-    // Save the generated dashboard so the Protocol now carries a saved chart on disk.
+    // Write the generated dashboard so the Protocol now carries a saved chart on disk. It holds
+    // no change, so the Save command has nothing to save and the write is asked for directly.
     win.app.open_queue().ask_verb("show-chart");
     win.settle();
-    win.app.open_queue().ask_verb("save-spec");
+    let ctx = win.ctx.clone();
+    assert!(matches!(win.app.save_protocol(&ctx), Some(Ok(_))));
     win.settle();
     let dashboards_dir = protocol_dir.join("dashboards");
     assert!(

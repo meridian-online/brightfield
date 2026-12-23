@@ -11,10 +11,14 @@ use std::path::Path;
 
 use duckdb::{AccessMode, Config, Connection};
 
+use crate::preview::JoinStorageFamily;
+
 /// Default maximum entries returned per key list in [`JoinProfile`].
 pub const DEFAULT_TOP_KEY_LIMIT: usize = 50;
 
-/// Maximum unmatched right-side keys considered by the in-process fuzzy matcher.
+/// Maximum right-side keys scored for a near spelling, unmatched ones first. The
+/// word rule behind [`KeySuggestion::one_click`] reads past this cap
+/// (`one_click_reads_right_keys_past_the_near_spelling_cap`).
 pub const FUZZY_RIGHT_CANDIDATE_CAP: usize = 500;
 
 /// Minimum similarity score required for a fuzzy target suggestion.
@@ -331,6 +335,13 @@ impl ProfileScope {
 pub struct KeySuggestion {
     pub target: String,
     pub score: f64,
+    /// Whether the workbench may offer the target in one click. That takes the
+    /// best word match for the unmatched key: the target's words begin it, in
+    /// order, with a word that has a letter in it the same in full. A near
+    /// spelling is `false` whatever its score, and so is a word match that
+    /// ties with a different one
+    /// (`keys_that_fit_an_abbreviation_equally_well_wait_behind_choose`).
+    pub one_click: bool,
 }
 
 /// One distinct non-NULL unmatched key value and its row count.
@@ -863,18 +874,235 @@ pub fn compute_join_profile_on_conn_stoppable(
     if stop.is_stopped() {
         return Err("join profile cancelled".to_owned());
     }
-    if req.kind == JoinKind::Cross {
-        return compute_cross_profile(conn, req, scope);
+    let result = if req.kind == JoinKind::Cross {
+        compute_cross_profile(conn, req, scope)
+    } else if let Some(cond) = req.active_custom_condition() {
+        compute_custom_condition_profile(conn, req, cond, scope)
+    } else if req.clauses.is_empty() {
+        Err("join profile requires at least one equality clause or a custom condition".to_owned())
+    } else {
+        compute_equality_profile(conn, req, scope, stop)
+    };
+    result.map_err(|raw| {
+        if stop.is_stopped() {
+            raw
+        } else {
+            explain_join_error(conn, req, &raw)
+        }
+    })
+}
+
+/// Reword a DuckDB error from a join profile or diagnostic sub-grid query for
+/// the person who drew the join.
+///
+/// When the two sides of an equality clause hold values that cannot be
+/// compared, the message names both columns, what each contains and one value
+/// that does not fit
+/// (`incompatible_join_keys_are_explained_without_internal_names`). Any other
+/// error keeps DuckDB's own reason, with the `__bf_*` names this module makes
+/// up replaced by the tables and columns they stand for.
+#[must_use]
+pub fn explain_join_error(conn: &Connection, req: &JoinProfileRequest, raw: &str) -> String {
+    let may_be_types = raw.contains("Conversion Error") || raw.contains("Binder Error");
+    if may_be_types && req.kind != JoinKind::Cross && req.active_custom_condition().is_none() {
+        if let Some(message) = explain_key_type_mismatch(conn, req) {
+            return message;
+        }
     }
-    if let Some(cond) = req.active_custom_condition() {
-        return compute_custom_condition_profile(conn, req, cond, scope);
+    replace_internal_names(req, raw)
+}
+
+/// The message for the first equality clause whose two sides cannot be
+/// compared, or `None` when it finds no such clause.
+fn explain_key_type_mismatch(conn: &Connection, req: &JoinProfileRequest) -> Option<String> {
+    let left_cols: Vec<String> = req.clauses.iter().map(|c| c.left_column.clone()).collect();
+    let right_cols: Vec<String> = req.clauses.iter().map(|c| c.right_column.clone()).collect();
+    let cleaning = &req.cleaning;
+    let left_cte = build_key_side_cte(
+        &req.left_table,
+        &left_cols,
+        &cleaning.left_mappings,
+        &cleaning.left_exclude_values,
+        cleaning.left_exclude_nulls,
+        cleaning.normalise,
+    );
+    let right_cte = build_key_side_cte(
+        &req.right_table,
+        &right_cols,
+        &cleaning.right_mappings,
+        &cleaning.right_exclude_values,
+        cleaning.right_exclude_nulls,
+        cleaning.normalise,
+    );
+    let left_types = describe_query_columns(conn, &left_cte).ok()?;
+    let right_types = describe_query_columns(conn, &right_cte).ok()?;
+
+    for (idx, clause) in req.clauses.iter().enumerate() {
+        // Each key is projected beside its display value, so clause `idx`'s
+        // key is column `2 * idx`.
+        let left_ty = left_types.get(idx * 2)?.1.as_str();
+        let right_ty = right_types.get(idx * 2)?.1.as_str();
+        let left_text = JoinStorageFamily::from_duckdb_type(left_ty) == JoinStorageFamily::Text;
+        let right_text = JoinStorageFamily::from_duckdb_type(right_ty) == JoinStorageFamily::Text;
+
+        let mut left_holds = key_contents(left_ty);
+        let mut right_holds = key_contents(right_ty);
+        let remedy = match (left_text, right_text) {
+            (true, true) => continue,
+            (true, false) | (false, true) => {
+                // DuckDB casts the text side to the other side's type.
+                let (text_cte, other_ty, holds) = if left_text {
+                    (&left_cte, right_ty, &mut left_holds)
+                } else {
+                    (&right_cte, left_ty, &mut right_holds)
+                };
+                let Some(sample) = value_that_does_not_cast(conn, text_cte, idx, other_ty) else {
+                    continue;
+                };
+                holds.push_str(&format!(" such as '{}'", short_sample(&sample)));
+                "Choose two columns that hold the same kind of value, or turn on Trim spaces to \
+                 compare them as text."
+            }
+            (false, false) => {
+                if keys_compare(conn, &left_cte, &right_cte, idx) {
+                    continue;
+                }
+                "Choose two columns that hold the same kind of value."
+            }
+        };
+        return Some(format!(
+            "Cannot join these columns: `{}.{}` contains {left_holds}, but `{}.{}` contains \
+             {right_holds}. {remedy}",
+            req.left_table, clause.left_column, req.right_table, clause.right_column,
+        ));
     }
-    if req.clauses.is_empty() {
-        return Err(
-            "join profile requires at least one equality clause or a custom condition".to_owned(),
+    None
+}
+
+/// Whether DuckDB can compare one value of clause `idx`'s key from each side.
+/// It accepts some pairs of types when it plans the query and refuses them
+/// only once it has a value to convert, so this reads one from each side.
+fn keys_compare(conn: &Connection, left_cte: &str, right_cte: &str, idx: usize) -> bool {
+    let one = |cte: &str| {
+        format!(
+            "(SELECT \"__bf_jk_{idx}\" FROM ({cte}) WHERE \"__bf_jk_{idx}\" IS NOT NULL LIMIT 1)"
+        )
+    };
+    let (left, right) = (one(left_cte), one(right_cte));
+    // A side that fails alone, such as on a value mapping its column cannot
+    // hold, has another fault than the pair of types.
+    let readable = |side: &str| {
+        conn.query_row(&format!("SELECT {side} IS NULL"), [], |r| {
+            r.get::<_, bool>(0)
+        })
+        .is_ok()
+    };
+    if !readable(&left) || !readable(&right) {
+        return true;
+    }
+    let sql = format!("SELECT {left} = {right}");
+    match conn.query_row(&sql, [], |r| r.get::<_, Option<bool>>(0)) {
+        Ok(_) => true,
+        Err(e) => {
+            let e = e.to_string();
+            !(e.contains("Conversion Error") || e.contains("Binder Error"))
+        }
+    }
+}
+
+/// The first value, in text order, of clause `idx`'s key in `side_cte` that
+/// does not convert to `target_ty`.
+fn value_that_does_not_cast(
+    conn: &Connection,
+    side_cte: &str,
+    idx: usize,
+    target_ty: &str,
+) -> Option<String> {
+    let sql = format!(
+        "SELECT MIN(\"__bf_disp_{idx}\") FROM ({side_cte}) \
+         WHERE \"__bf_jk_{idx}\" IS NOT NULL \
+           AND TRY_CAST(\"__bf_jk_{idx}\" AS {target_ty}) IS NULL"
+    );
+    conn.query_row(&sql, [], |r| r.get::<_, Option<String>>(0))
+        .ok()
+        .flatten()
+}
+
+/// What a column of DuckDB type `ty` contains, in plain words.
+fn key_contents(ty: &str) -> String {
+    match JoinStorageFamily::from_duckdb_type(ty) {
+        JoinStorageFamily::Text => "text".to_owned(),
+        JoinStorageFamily::Integer => "whole numbers".to_owned(),
+        JoinStorageFamily::Numeric => "numbers".to_owned(),
+        JoinStorageFamily::Date => "dates".to_owned(),
+        JoinStorageFamily::Timestamp | JoinStorageFamily::TimestampTz => {
+            "dates with times".to_owned()
+        }
+        JoinStorageFamily::Time | JoinStorageFamily::TimeTz => "times of day".to_owned(),
+        JoinStorageFamily::Uuid => "unique identifiers (UUID)".to_owned(),
+        JoinStorageFamily::Unsupported if ty.eq_ignore_ascii_case("BOOLEAN") => {
+            "true or false values".to_owned()
+        }
+        JoinStorageFamily::Unsupported => format!("{ty} values"),
+    }
+}
+
+/// `value` on one line and cut to a length a notice can hold.
+fn short_sample(value: &str) -> String {
+    const MAX_CHARS: usize = 40;
+    let one_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= MAX_CHARS {
+        return one_line;
+    }
+    let mut cut: String = one_line.chars().take(MAX_CHARS).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// Replace every `__bf_*` name in `raw` with the table or column it stands
+/// for, and drop DuckDB's excerpt of the generated SQL. An error naming none
+/// of them is returned as it is.
+fn replace_internal_names(req: &JoinProfileRequest, raw: &str) -> String {
+    const MARK: &str = "__bf_";
+    if !raw.contains(MARK) {
+        return raw.to_owned();
+    }
+    let reason = raw.split("\nLINE ").next().unwrap_or(raw).trim_end();
+    // The read-only attachment's name qualifies a table and says nothing more.
+    let reason = reason.replace("__bf_ro.", "");
+    let mut out = String::with_capacity(reason.len());
+    let mut rest = reason.as_str();
+    while let Some(at) = rest.find(MARK) {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + MARK.len()..];
+        let end = tail
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(tail.len());
+        out.push_str(&visible_name(req, &tail[..end]));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What the generated name `__bf_<suffix>` stands for on screen.
+fn visible_name(req: &JoinProfileRequest, suffix: &str) -> String {
+    let clause = ["jk_", "disp_", "d_", "n_"]
+        .iter()
+        .find_map(|prefix| suffix.strip_prefix(prefix))
+        .and_then(|idx| idx.parse::<usize>().ok())
+        .and_then(|idx| req.clauses.get(idx));
+    if let Some(c) = clause {
+        return format!(
+            "{}.{} = {}.{}",
+            req.left_table, c.left_column, req.right_table, c.right_column
         );
     }
-    compute_equality_profile(conn, req, scope, stop)
+    match suffix {
+        "l" | "l_nn" | "lg" => req.left_table.clone(),
+        "r" | "r_nn" | "rg" | "rn" => req.right_table.clone(),
+        _ => "this join".to_owned(),
+    }
 }
 
 fn compute_cross_profile(
@@ -1148,17 +1376,11 @@ fn compute_equality_profile(
         right_dups > 0 || left_extra > 0,
     );
 
-    // 2. Right unmatched keys (fetched up to max(top_limit, FUZZY_RIGHT_CANDIDATE_CAP)
-    //    for single-column joins so the fuzzy matcher reuses the same scan).
+    // 2. Right unmatched keys.
     if stop.is_stopped() {
         return Err("join profile cancelled".to_owned());
     }
-    let (right_unmatched, fuzzy_pool) = if right_unmatched_distinct > 0 {
-        let right_fetch_limit = if arity == 1 {
-            top_limit.max(FUZZY_RIGHT_CANDIDATE_CAP)
-        } else {
-            top_limit
-        };
+    let right_unmatched = if right_unmatched_distinct > 0 {
         let right_disp_l = disp_cols("r.", arity);
         let right_unmatched_sql = format!(
             "{base_ctes} \
@@ -1167,25 +1389,14 @@ fn compute_equality_profile(
              ANTI JOIN __bf_lg l ON {join_on} \
              GROUP BY {right_disp_l} \
              ORDER BY cnt DESC, {right_disp_l} ASC \
-             LIMIT {right_fetch_limit}"
+             LIMIT {top_limit}"
         );
-        let mut entries = query_unmatched_entries(conn, &right_unmatched_sql, arity)?;
-        let pool: Vec<String> = if arity == 1 {
-            entries
-                .iter()
-                .take(FUZZY_RIGHT_CANDIDATE_CAP)
-                .map(|e| e.display_value.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        entries.truncate(top_limit);
-        (entries, pool)
+        query_unmatched_entries(conn, &right_unmatched_sql, arity)?
     } else {
-        (Vec::new(), Vec::new())
+        Vec::new()
     };
 
-    // 3. Left unmatched keys (attach in-process fuzzy suggestions for single-column keys).
+    // 3. Left unmatched keys (attach in-process suggestions for single-column keys).
     if stop.is_stopped() {
         return Err("join profile cancelled".to_owned());
     }
@@ -1201,10 +1412,19 @@ fn compute_equality_profile(
              LIMIT {top_limit}"
         );
         let mut entries = query_unmatched_entries(conn, &left_unmatched_sql, arity)?;
-        if arity == 1 && !fuzzy_pool.is_empty() {
-            for entry in &mut entries {
-                entry.suggestions = rank_fuzzy_suggestions(&entry.display_value, &fuzzy_pool);
-            }
+        if arity == 1 {
+            // Every right key, matched or not: "Fiji region" wants the "Fiji"
+            // that "Fiji" has already matched. `__bf_lg` holds one row per key,
+            // so the left join adds no rows.
+            let right_keys_sql = format!(
+                "{base_ctes} \
+                 SELECT r.\"__bf_disp_0\" \
+                 FROM __bf_r_nn r LEFT JOIN __bf_lg l ON {join_on} \
+                 GROUP BY r.\"__bf_disp_0\" \
+                 ORDER BY bool_or(l.\"__bf_jk_0\" IS NULL) DESC, COUNT(*) DESC, \
+                          r.\"__bf_disp_0\" ASC"
+            );
+            attach_suggestions(conn, &right_keys_sql, &mut entries, stop)?;
         }
         entries
     } else {
@@ -1354,6 +1574,77 @@ fn query_unmatched_entries(
     Ok(out)
 }
 
+/// Read the right-side keys `right_keys_sql` returns and give each unmatched
+/// left entry its suggestions: the best key whose words begin it, then near
+/// spellings among the first [`FUZZY_RIGHT_CANDIDATE_CAP`].
+fn attach_suggestions(
+    conn: &Connection,
+    right_keys_sql: &str,
+    entries: &mut [UnmatchedKeyEntry],
+    stop: &crate::PreviewStop,
+) -> Result<(), String> {
+    let left_words: Vec<Vec<KeyWord>> = entries
+        .iter()
+        .map(|e| key_words(&e.display_value))
+        .collect();
+    let mut best: Vec<Option<BestStart>> = vec![None; entries.len()];
+    let mut pool: Vec<String> = Vec::new();
+
+    let mut stmt = conn.prepare(right_keys_sql).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+    let mut read = 0usize;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        if read.is_multiple_of(4096) && stop.is_stopped() {
+            return Err("join profile cancelled".to_owned());
+        }
+        read += 1;
+        let Some(key) = row.get::<_, Option<String>>(0).map_err(|e| e.to_string())? else {
+            continue;
+        };
+        let words = key_words(&key);
+        for (left, best) in left_words.iter().zip(&mut best) {
+            let Some(start) = word_start(left, &words) else {
+                continue;
+            };
+            match best {
+                Some(held) if start < held.start => {}
+                Some(held) if start == held.start => held.tie(&key, &words),
+                _ => {
+                    *best = Some(BestStart {
+                        start,
+                        words: words.clone(),
+                        targets: vec![key.clone()],
+                        ambiguous: false,
+                    });
+                }
+            }
+        }
+        if pool.len() < FUZZY_RIGHT_CANDIDATE_CAP {
+            pool.push(key);
+        }
+    }
+
+    for (entry, best) in entries.iter_mut().zip(best) {
+        let mut suggestions = rank_fuzzy_suggestions(&entry.display_value, &pool);
+        if let Some(best) = best {
+            suggestions.retain(|s| !best.targets.contains(&s.target));
+            let starts = best
+                .targets
+                .into_iter()
+                .enumerate()
+                .map(|(i, target)| KeySuggestion {
+                    score: fuzzy_similarity(&entry.display_value, &target),
+                    target,
+                    one_click: i == 0 && !best.ambiguous,
+                });
+            suggestions.splice(0..0, starts);
+            suggestions.truncate(MAX_FUZZY_SUGGESTIONS);
+        }
+        entry.suggestions = suggestions;
+    }
+    Ok(())
+}
+
 fn query_matched_entries(
     conn: &Connection,
     sql: &str,
@@ -1472,6 +1763,125 @@ fn normalise_for_fuzzy(text: &str) -> (String, Vec<char>, Vec<String>) {
         .map(str::to_string)
         .collect();
     (norm, chars, tokens)
+}
+
+/// One word of a key, lowercased with its accents folded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeyWord {
+    text: String,
+    /// Written with a dot after it, as "Is." is for "Islands".
+    abbreviated: bool,
+}
+
+/// Split a key into its words. Hyphens and other punctuation separate words as
+/// a space does, and a dot after letters marks the word as an abbreviation. A
+/// mark that changes what the word means stays in it: a number's sign and
+/// decimal point, and symbols such as those of "A-", "A+" and "C#"
+/// (`a_symbol_that_changes_a_key_stays_in_its_word`).
+fn key_words(text: &str) -> Vec<KeyWord> {
+    // An accent stored as its own character belongs to the letter before it.
+    let chars: Vec<char> = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|ch| !('\u{300}'..='\u{36f}').contains(ch))
+        .map(fold_latin_diacritic)
+        .collect();
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut end_word = |word: &mut String, dot: bool| {
+        if !word.is_empty() {
+            let abbreviated = dot && word.chars().all(char::is_alphabetic);
+            words.push(KeyWord {
+                text: std::mem::take(word),
+                abbreviated,
+            });
+        }
+    };
+    for (i, &ch) in chars.iter().enumerate() {
+        let next = chars.get(i + 1).copied().unwrap_or(' ');
+        match ch {
+            '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' => {
+                let sign = word.is_empty() && (next.is_numeric() || next == '.');
+                let after_word = !word.is_empty() && !next.is_alphanumeric();
+                if sign || after_word {
+                    word.push('-');
+                } else {
+                    end_word(&mut word, false);
+                }
+            }
+            '.' if next.is_numeric() && !word.ends_with(char::is_alphabetic) => word.push(ch),
+            _ if separates_words(ch) => end_word(&mut word, ch == '.'),
+            _ => word.push(ch),
+        }
+    }
+    end_word(&mut word, false);
+    words
+}
+
+/// Whether a character other than a dash ends the word before it.
+fn separates_words(ch: char) -> bool {
+    ch.is_whitespace()
+        || ".,;:!?/\\()[]{}'\"_|&\u{b7}".contains(ch)
+        || ('\u{2000}'..='\u{206f}').contains(&ch)
+}
+
+/// The right keys that begin one left key best.
+#[derive(Debug, Clone)]
+struct BestStart {
+    start: WordStart,
+    /// The words of the first such key read.
+    words: Vec<KeyWord>,
+    /// Up to [`MAX_FUZZY_SUGGESTIONS`] of the keys, in order.
+    targets: Vec<String>,
+    /// Whether two of the keys differ in their words, as "Jane Smith" and "John
+    /// Smith" do for "J. Smith". Neither is then the one to offer.
+    ambiguous: bool,
+}
+
+impl BestStart {
+    /// Add a key that begins the left key exactly as well.
+    fn tie(&mut self, key: &str, words: &[KeyWord]) {
+        self.ambiguous |= !self
+            .words
+            .iter()
+            .map(|w| &w.text)
+            .eq(words.iter().map(|w| &w.text));
+        let at = self.targets.partition_point(|t| t.as_str() < key);
+        self.targets.insert(at, key.to_string());
+        self.targets.truncate(MAX_FUZZY_SUGGESTIONS);
+    }
+}
+
+/// How well a right key's words begin a left key: more words first, then more
+/// of them spelt in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct WordStart {
+    words: usize,
+    in_full: usize,
+}
+
+/// Whether `right`'s words begin `left`, in order. An abbreviated word on either
+/// side stands for a word it begins. At least one word with a letter in it must
+/// be the same in full, or the left key "S. Korea" would be offered "Sudan", and
+/// "2024-01-02" would be offered "2024".
+fn word_start(left: &[KeyWord], right: &[KeyWord]) -> Option<WordStart> {
+    if right.is_empty() || right.len() > left.len() {
+        return None;
+    }
+    let mut in_full = 0;
+    for (l, r) in left.iter().zip(right) {
+        if l.text == r.text {
+            in_full += usize::from(l.text.chars().any(char::is_alphabetic));
+        } else if !(r.abbreviated && l.text.starts_with(&r.text)
+            || l.abbreviated && r.text.starts_with(&l.text))
+        {
+            return None;
+        }
+    }
+    (in_full > 0).then_some(WordStart {
+        words: right.len(),
+        in_full,
+    })
 }
 
 /// Classic Jaro-Winkler similarity over `&[char]` (UTF-8 safe, in `[0.0, 1.0]`).
@@ -1607,7 +2017,8 @@ fn fuzzy_similarity(source: &str, candidate: &str) -> f64 {
 /// Rank up to [`MAX_FUZZY_SUGGESTIONS`] fuzzy target suggestions from the first
 /// [`FUZZY_RIGHT_CANDIDATE_CAP`] candidates with
 /// `score >= FUZZY_SUGGESTION_THRESHOLD`, sorted deterministically by score
-/// descending then target ascending.
+/// descending then target ascending. These are near spellings to choose from, so
+/// [`KeySuggestion::one_click`] is `false`.
 #[must_use]
 pub fn rank_fuzzy_suggestions(unmatched_key: &str, candidates: &[String]) -> Vec<KeySuggestion> {
     if unmatched_key.trim().is_empty() || candidates.is_empty() {
@@ -1624,6 +2035,7 @@ pub fn rank_fuzzy_suggestions(unmatched_key: &str, candidates: &[String]) -> Vec
             scored.push(KeySuggestion {
                 target: candidate.clone(),
                 score,
+                one_click: false,
             });
         }
     }
@@ -1996,6 +2408,141 @@ mod tests {
         Connection::open_in_memory().expect("in-memory duckdb")
     }
 
+    /// Airports keyed by number beside runways keyed by text, drawn as a join
+    /// on `airports.id = runways.airport_ident`.
+    fn airports_and_runways(conn: &Connection) -> JoinProfileRequest {
+        conn.execute_batch(
+            "CREATE TABLE airports (id BIGINT, opened DATE, open BOOLEAN);
+             INSERT INTO airports VALUES (1, DATE '2020-01-01', true), (2, NULL, false);
+             CREATE TABLE runways (airport_ident VARCHAR, length INTEGER);
+             INSERT INTO runways VALUES ('1', 900), ('1NJ9', 800), ('KJFK', 700), (NULL, 600);",
+        )
+        .expect("seed tables");
+        JoinProfileRequest::new(
+            "airports",
+            "runways",
+            JoinKind::Left,
+            vec![JoinClause::new("id", "airport_ident")],
+        )
+    }
+
+    fn profile_error(conn: &Connection, req: &JoinProfileRequest) -> String {
+        compute_join_profile_on_conn(conn, req, ProfileScope::VerifiedFullData)
+            .expect_err("the keys cannot be compared")
+    }
+
+    #[test]
+    fn incompatible_join_keys_are_explained_without_internal_names() {
+        let conn = mem_conn();
+        let req = airports_and_runways(&conn);
+        assert_eq!(
+            profile_error(&conn, &req),
+            "Cannot join these columns: `airports.id` contains whole numbers, but \
+             `runways.airport_ident` contains text such as '1NJ9'. Choose two columns that hold \
+             the same kind of value, or turn on Trim spaces to compare them as text."
+        );
+
+        // The text key on the left reads the other way round.
+        let flipped = JoinProfileRequest::new(
+            "runways",
+            "airports",
+            JoinKind::Inner,
+            vec![JoinClause::new("airport_ident", "id")],
+        );
+        assert!(profile_error(&conn, &flipped).starts_with(
+            "Cannot join these columns: `runways.airport_ident` contains text such as '1NJ9', \
+             but `airports.id` contains whole numbers."
+        ));
+
+        // The remedy the message gives works.
+        let mut as_text = req;
+        as_text.cleaning.normalise.trim_spaces = true;
+        let profile = compute_join_profile_on_conn(&conn, &as_text, ProfileScope::VerifiedFullData)
+            .expect("text comparison");
+        assert_eq!(profile.left_matched_rows, 1);
+    }
+
+    #[test]
+    fn mismatched_key_message_names_the_clause_at_fault() {
+        let conn = mem_conn();
+        let mut req = airports_and_runways(&conn);
+        // A runway whose length matches an id, so DuckDB reaches the second key.
+        conn.execute_batch("INSERT INTO runways VALUES ('ZZZZ', 1)")
+            .expect("add runway");
+        req.clauses = vec![
+            JoinClause::new("id", "length"),
+            JoinClause::new("id", "airport_ident"),
+        ];
+        let err = profile_error(&conn, &req);
+        assert!(
+            err.contains("`runways.airport_ident` contains text"),
+            "{err}"
+        );
+        assert!(!err.contains("length"), "{err}");
+    }
+
+    #[test]
+    fn keys_duckdb_refuses_to_compare_are_explained() {
+        let conn = mem_conn();
+        let mut req = airports_and_runways(&conn);
+        req.clauses = vec![JoinClause::new("opened", "length")];
+        assert_eq!(
+            profile_error(&conn, &req),
+            "Cannot join these columns: `airports.opened` contains dates, but `runways.length` \
+             contains whole numbers. Choose two columns that hold the same kind of value."
+        );
+    }
+
+    #[test]
+    fn numeric_text_keys_still_join_a_number_column() {
+        let conn = mem_conn();
+        let mut req = airports_and_runways(&conn);
+        conn.execute_batch("DELETE FROM runways WHERE airport_ident IN ('1NJ9', 'KJFK')")
+            .expect("keep numeric text");
+        req.kind = JoinKind::Inner;
+        let profile = compute_join_profile_on_conn(&conn, &req, ProfileScope::VerifiedFullData)
+            .expect("numeric text casts");
+        assert_eq!(profile.output_rows, 1);
+    }
+
+    #[test]
+    fn other_join_errors_keep_their_reason_without_internal_names() {
+        let conn = mem_conn();
+        let req = airports_and_runways(&conn);
+        let shown = explain_join_error(
+            &conn,
+            &JoinProfileRequest {
+                clauses: vec![JoinClause::new("id", "length")],
+                ..req.clone()
+            },
+            "Conversion Error: bad value in source column \"__bf_jk_0\" of __bf_r_nn\n\
+             LINE 1: ... FROM __bf_r_nn r",
+        );
+        assert_eq!(
+            shown,
+            "Conversion Error: bad value in source column \"airports.id = runways.length\" of \
+             runways"
+        );
+
+        // A mapping target that is no number fails before any key is compared.
+        let mut mapped = req;
+        mapped.clauses = vec![JoinClause::new("id", "length")];
+        mapped.cleaning.left_mappings = vec![JoinKeyMapping {
+            column: "id".to_owned(),
+            from: "one".to_owned(),
+            to: "1".to_owned(),
+        }];
+        let err = profile_error(&conn, &mapped);
+        assert!(err.contains("one"), "{err}");
+        assert!(!err.contains("__bf_"), "{err}");
+    }
+
+    #[test]
+    fn long_or_multi_line_samples_are_shortened() {
+        assert_eq!(short_sample("a\n b"), "a b");
+        assert_eq!(short_sample(&"x".repeat(50)).chars().count(), 41);
+    }
+
     #[test]
     fn profile_reports_unmatched_both_sides_and_fuzzy_suggestions() {
         let conn = mem_conn();
@@ -2104,6 +2651,172 @@ mod tests {
             "sentinel string should not spuriously match: {:?}",
             xk.suggestions
         );
+    }
+
+    /// Profile `quakes.region` joined to `countries.name`, and return each
+    /// unmatched region's suggestions.
+    fn region_suggestions(
+        regions: &[&str],
+        countries: &[String],
+    ) -> BTreeMap<String, Vec<KeySuggestion>> {
+        let conn = mem_conn();
+        conn.execute_batch(
+            "CREATE TABLE quakes (region VARCHAR); CREATE TABLE countries (name VARCHAR);",
+        )
+        .expect("create tables");
+        for region in regions {
+            conn.execute("INSERT INTO quakes VALUES (?)", [region])
+                .expect("insert region");
+        }
+        for name in countries {
+            conn.execute("INSERT INTO countries VALUES (?)", [name])
+                .expect("insert country");
+        }
+        let req = JoinProfileRequest::new(
+            "quakes",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("region", "name")],
+        );
+        compute_join_profile_on_conn(&conn, &req, ProfileScope::VerifiedFullData)
+            .expect("profile")
+            .left_unmatched
+            .into_iter()
+            .map(|e| (e.display_value, e.suggestions))
+            .collect()
+    }
+
+    fn one_click(suggestions: &[KeySuggestion]) -> Option<&str> {
+        assert!(
+            suggestions.iter().skip(1).all(|s| !s.one_click),
+            "only the first suggestion may be one click: {suggestions:?}"
+        );
+        suggestions
+            .first()
+            .filter(|s| s.one_click)
+            .map(|s| s.target.as_str())
+    }
+
+    #[test]
+    fn a_country_that_has_matched_is_still_suggested() {
+        let countries = ["Fiji", "Japan", "Togo"].map(String::from);
+        let found = region_suggestions(&["Fiji", "Fiji region", "Japan"], &countries);
+        assert_eq!(found.len(), 1, "only Fiji region is unmatched: {found:?}");
+        assert_eq!(one_click(&found["Fiji region"]), Some("Fiji"));
+
+        // Every right key has matched, so nothing on that side is unmatched.
+        let found = region_suggestions(&["Fiji", "Fiji region"], &["Fiji".to_string()]);
+        assert_eq!(one_click(&found["Fiji region"]), Some("Fiji"));
+    }
+
+    #[test]
+    fn a_near_spelling_is_suggested_but_never_in_one_click() {
+        let countries = ["Togo", "Malaysia", "Greenland"].map(String::from);
+        let found = region_suggestions(&["Tonga", "Alaska", "Greenland Sea"], &countries);
+        for (region, near) in [("Tonga", "Togo"), ("Alaska", "Malaysia")] {
+            let suggestions = &found[region];
+            assert!(
+                suggestions.iter().any(|s| s.target == near),
+                "{near} stays behind Choose for {region}: {suggestions:?}"
+            );
+            assert_eq!(one_click(suggestions), None, "{region}: {suggestions:?}");
+        }
+        // The rule's known limit: a sea named after a country reads as the country.
+        assert_eq!(one_click(&found["Greenland Sea"]), Some("Greenland"));
+    }
+
+    #[test]
+    fn one_click_reads_words_in_order_past_case_accents_hyphens_and_dots() {
+        let countries = [
+            "Solomon Is.",
+            "Timor-Leste",
+            "C\u{f4}te d'Ivoire",
+            "Guinea",
+            "Guinea-Bissau",
+            "Niger",
+            "Fiji",
+            "Sudan",
+            "United States of America",
+        ]
+        .map(String::from);
+        let cases = [
+            ("Solomon Islands", Some("Solomon Is.")),
+            ("Timor Leste", Some("Timor-Leste")),
+            ("COTE D'IVOIRE coast", Some("C\u{f4}te d'Ivoire")),
+            ("Co\u{302}te d'Ivoire coast", Some("C\u{f4}te d'Ivoire")),
+            // The longest start wins over a shorter one.
+            ("Guinea Bissau region", Some("Guinea-Bissau")),
+            // Whole words, from the start, and all of the right key's words.
+            ("Nigeria region", None),
+            ("south of the Fiji Islands", None),
+            ("United States", None),
+            // Initials alone are not enough.
+            ("S. Korea", None),
+        ];
+        let regions: Vec<&str> = cases.iter().map(|(region, _)| *region).collect();
+        let found = region_suggestions(&regions, &countries);
+        for (region, want) in cases {
+            assert_eq!(
+                one_click(&found[region]),
+                want,
+                "{region}: {:?}",
+                found[region]
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_is_never_offered_another_number_in_one_click() {
+        let ids = ["1", "2024", "7 Eleven"].map(String::from);
+        let found = region_suggestions(&["-1", "1.5", "2024-01-02", "7-Eleven store"], &ids);
+        for number in ["-1", "1.5", "2024-01-02"] {
+            assert_eq!(one_click(&found[number]), None, "{:?}", found[number]);
+        }
+        assert_eq!(one_click(&found["7-Eleven store"]), Some("7 Eleven"));
+    }
+
+    #[test]
+    fn a_symbol_that_changes_a_key_stays_in_its_word() {
+        let keys = ["A", "A+", "A-", "C", "C#", "C++", "5 kg", "1e+20"].map(String::from);
+        let left = [
+            "a-",
+            "A- group",
+            "C++ developer",
+            "-5 kg",
+            "-1e+20",
+            "B- group",
+        ];
+        let found = region_suggestions(&left, &keys);
+        assert_eq!(one_click(&found["a-"]), Some("A-"));
+        assert_eq!(one_click(&found["A- group"]), Some("A-"));
+        assert_eq!(one_click(&found["C++ developer"]), Some("C++"));
+        for key in ["-5 kg", "-1e+20", "B- group"] {
+            assert_eq!(one_click(&found[key]), None, "{:?}", found[key]);
+        }
+    }
+
+    #[test]
+    fn keys_that_fit_an_abbreviation_equally_well_wait_behind_choose() {
+        let names = ["John Smith", "Jane Smith", "FIJI", "Fiji"].map(String::from);
+        let found = region_suggestions(&["J. Smith", "Fiji region"], &names);
+        let smith = &found["J. Smith"];
+        assert_eq!(one_click(smith), None, "{smith:?}");
+        for name in ["Jane Smith", "John Smith"] {
+            assert!(smith.iter().any(|s| s.target == name), "{smith:?}");
+        }
+        // Two spellings of the same words are not a choice between two things.
+        assert_eq!(one_click(&found["Fiji region"]), Some("FIJI"));
+    }
+
+    #[test]
+    fn one_click_reads_right_keys_past_the_near_spelling_cap() {
+        let mut countries: Vec<String> = (0..FUZZY_RIGHT_CANDIDATE_CAP + 100)
+            .map(|i| format!("Place {i:04}"))
+            .collect();
+        countries.push("Zambia".to_string());
+        // "Zambia" has matched, so it sorts after every unmatched key.
+        let found = region_suggestions(&["Zambia", "Zambia region"], &countries);
+        assert_eq!(one_click(&found["Zambia region"]), Some("Zambia"));
     }
 
     #[test]

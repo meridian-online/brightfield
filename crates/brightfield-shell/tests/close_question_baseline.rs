@@ -224,14 +224,14 @@ fn capture_the_question(mode: Mode, name: &str) -> image::RgbaImage {
         .to_rgba8()
 }
 
-/// **AC7, light.** The question over a column put on x matches its baseline.
+/// **Light.** The question over a column put on x matches its baseline.
 #[test]
 fn the_close_question_light_baseline() {
     let image = capture_the_question(Mode::Light, "close_question_light");
     egui_kittest::image_snapshot(&image, "close_question_light");
 }
 
-/// **AC7, dark.** The same window and the same script, the ink moved.
+/// **Dark.** The same window and the same script, the ink moved.
 #[test]
 fn the_close_question_dark_baseline() {
     let image = capture_the_question(Mode::Dark, "close_question_dark");

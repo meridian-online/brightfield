@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use brightfield_engine::ColumnProfile;
+use brightfield_engine::{ColumnProfile, SqlPredicate};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::SpecValue;
 use brightfield_spec::edit::{self, ChartEdit, UndoOutcome, UndoStack};
@@ -115,13 +115,17 @@ struct PageLoad {
     region_columns: Vec<crate::regions::KnownColumn>,
     placements: Option<Vec<crate::pipeline::PlotPlacement>>,
     named_chart_paths: Vec<String>,
+    /// The grid's `where`, as the page's selections hold it
+    /// ([`ChartDoc::grid_clauses_for`]).
+    clauses: Vec<(String, ComponentPath, SqlPredicate)>,
 }
 
 /// **Load a page from `load.spec`**, set to what the window decided about the
 /// page it replaces: its viewport, ink mode, the profiled columns the region
 /// names read, the component paths of any named chart entries, and which plots
-/// are composed (`placements`, `None` for each). `dir` is the base the first
-/// load resolved relative `file:` sources against.
+/// are composed (`placements`, `None` for each). It is composed once under
+/// `clauses` where it can be ([`LiveDashboard::present_holding`]). `dir`
+/// is the base the first load resolved relative `file:` sources against.
 fn load_page(load: PageLoad) -> LoadedPage {
     LiveDashboard::load(load.spec, load.dir.as_deref()).and_then(|mut live| {
         live.set_viewport(load.viewport);
@@ -129,7 +133,8 @@ fn load_page(load: PageLoad) -> LoadedPage {
         live.set_region_columns(load.region_columns);
         live.set_named_chart_paths(load.named_chart_paths);
         let _ = live.set_plot_placements(load.placements);
-        live.present().map(|composed| (live, composed))
+        live.present_holding(load.clauses)
+            .map(|composed| (live, composed))
     })
 }
 
@@ -840,6 +845,7 @@ impl ChartDoc {
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         self.activity.begin(Activity::EngineQuery);
         let placements = self.opening_placements_for(&spec);
+        let clauses = self.grid_clauses_for(&spec);
         let rebuilt = load_page(PageLoad {
             spec,
             dir,
@@ -848,6 +854,7 @@ impl ChartDoc {
             region_columns,
             placements,
             named_chart_paths,
+            clauses,
         });
         self.activity.end(Activity::EngineQuery);
         // A page that drew is a new picture, and the fault described the last.
@@ -966,13 +973,24 @@ impl ChartDoc {
     /// across marks previews each mark against the kept chart alone). Asking
     /// for the kind the kept plot already holds drops the preview and restores
     /// the kept page.
-    pub fn preview_shelf_mark(&mut self, plot: usize, kind: MarkKind) -> bool {
-        self.preview_shelf_mark_layer(plot, 0, kind)
+    pub fn preview_shelf_mark(
+        &mut self,
+        plot: usize,
+        kind: MarkKind,
+        table: &[ColumnProfile],
+    ) -> bool {
+        self.preview_shelf_mark_layer(plot, 0, kind, table)
     }
 
     /// As [`Self::preview_shelf_mark`], targeting `layer` in
     /// [`crate::shelf_edit::shelf_layers`].
-    pub fn preview_shelf_mark_layer(&mut self, plot: usize, layer: usize, kind: MarkKind) -> bool {
+    pub fn preview_shelf_mark_layer(
+        &mut self,
+        plot: usize,
+        layer: usize,
+        kind: MarkKind,
+        table: &[ColumnProfile],
+    ) -> bool {
         let wire = kind.wire_name();
         if self.shelf_load.as_ref().is_some_and(|l| {
             l.layer == layer
@@ -1000,7 +1018,7 @@ impl ChartDoc {
             self.drop_shelf_preview();
             return false;
         }
-        let edits = match crate::shelf_edit::put_mark_layer(&mut spec, &path, layer, kind) {
+        let edits = match crate::shelf_edit::put_mark_layer(&mut spec, &path, layer, kind, table) {
             Ok(edits) => edits,
             Err(refusal) => {
                 self.drop_shelf_preview();
@@ -1212,6 +1230,7 @@ impl ChartDoc {
         let named_chart_paths = live.named_chart_paths().to_vec();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         let placements = self.opening_placements_for(&spec);
+        let clauses = self.grid_clauses_for(&spec);
         let (send, answer) = std::sync::mpsc::channel();
         let asked = self.shelf_worker.ask(PageRequest {
             load: PageLoad {
@@ -1222,6 +1241,7 @@ impl ChartDoc {
                 region_columns,
                 placements,
                 named_chart_paths,
+                clauses,
             },
             send,
         });
@@ -1421,18 +1441,29 @@ impl ChartDoc {
     /// [`Self::preview_shelf_mark`] draws it, and its [`ChartEdit::ChangeMarkType`]
     /// edits join the edits Save writes, marking the window
     /// [`Self::has_unsaved_edit`].
-    pub fn keep_shelf_mark(&mut self, plot: usize, kind: MarkKind) -> bool {
-        self.keep_shelf_mark_layer(plot, 0, kind)
+    pub fn keep_shelf_mark(
+        &mut self,
+        plot: usize,
+        kind: MarkKind,
+        table: &[ColumnProfile],
+    ) -> bool {
+        self.keep_shelf_mark_layer(plot, 0, kind, table)
     }
 
     /// As [`Self::keep_shelf_mark`], targeting `layer` in
     /// [`crate::shelf_edit::shelf_layers`].
-    pub fn keep_shelf_mark_layer(&mut self, plot: usize, layer: usize, kind: MarkKind) -> bool {
+    pub fn keep_shelf_mark_layer(
+        &mut self,
+        plot: usize,
+        layer: usize,
+        kind: MarkKind,
+        table: &[ColumnProfile],
+    ) -> bool {
         if self.refuse_edit_on_named_chart_plot(plot) {
             return false;
         }
         let wire = kind.wire_name();
-        self.preview_shelf_mark_layer(plot, layer, kind);
+        self.preview_shelf_mark_layer(plot, layer, kind, table);
         if let Some(load) = self.shelf_load.as_mut().filter(|l| {
             l.layer == layer
                 && l.row.is_none()
@@ -1880,12 +1911,14 @@ impl ChartDoc {
         Vec<String>,
         AxisRowStep,
     )> {
+        let rule = self.row_rule_written(plot, &before, path, edit);
         let (spec, applied) = match Self::axis_row_written(
             &before,
             path,
             layer,
             edit,
             !before_named_chart_paths.is_empty(),
+            &rule,
         ) {
             Ok(Some(written)) => written,
             Ok(None) => return None,
@@ -1908,20 +1941,28 @@ impl ChartDoc {
             .map_or_else(|| path.clone(), |(p, _)| ComponentPath(p.clone()));
         let was = self.setting_text(plot, layer, &before, path, edit.channel, edit.row);
         let now = self.setting_text(plot, layer, &spec, &current_path, edit.channel, edit.row);
-        // Only an axis has a range, and a scale change there is the one write of
-        // more than one edit that takes it out; colour's scale writes several
-        // keys and has no range to name.
+        // Only an axis has a range, which a scale or a summary changed there
+        // puts back to auto; colour's domain is no range. The row is read before
+        // and after, since a range from `plotDefaults:` goes by a null written on
+        // the plot and not by a key taken out.
         let axis = matches!(edit.channel, ShelfChannel::X | ShelfChannel::Y);
-        let range_note = if axis && applied.len() > 1 {
-            let ends = self.setting_text(
+        let range = |spec, path| {
+            self.setting_text(
                 plot,
                 layer,
-                &before,
+                spec,
                 path,
                 edit.channel,
                 crate::shelf::RANGE_ROW,
-            );
-            format!(", and its range {ends} \u{2192} auto")
+            )
+        };
+        let range_note = if axis && edit.row != crate::shelf::RANGE_ROW {
+            let ends = range(&before, path);
+            if !ends.is_empty() && range(&spec, &current_path).is_empty() {
+                format!(", and its range {ends} \u{2192} auto")
+            } else {
+                String::new()
+            }
         } else {
             String::new()
         };
@@ -1955,6 +1996,7 @@ impl ChartDoc {
         let region_columns = live.region_columns().to_vec();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         let placements = self.opening_placements_for(&spec);
+        let clauses = self.grid_clauses_for(&spec);
         let (send, answer) = std::sync::mpsc::channel();
         if let Err(e) = self.shelf_worker.ask(PageRequest {
             load: PageLoad {
@@ -1965,6 +2007,7 @@ impl ChartDoc {
                 region_columns,
                 placements,
                 named_chart_paths,
+                clauses,
             },
             send,
         }) {
@@ -2077,7 +2120,8 @@ impl ChartDoc {
         let has_named_charts = self
             .shelf_kept_page()
             .is_some_and(|(live, _)| live.names_charts());
-        match Self::axis_row_written(&kept_spec, &path, layer, edit, has_named_charts) {
+        let rule = self.row_rule_written(plot, &kept_spec, &path, edit);
+        match Self::axis_row_written(&kept_spec, &path, layer, edit, has_named_charts, &rule) {
             Ok(Some((spec, applied))) => self.install_shelf_preview(
                 spec,
                 layer,
@@ -2110,12 +2154,38 @@ impl ChartDoc {
         layer: usize,
         edit: &RowEdit,
         has_named_charts: bool,
+        rule: &crate::shelf_edit::RuleWritten,
     ) -> Result<
         Option<(brightfield_spec::ast::Spec, Vec<ChartEdit>)>,
         crate::shelf_edit::ShelfRefusal,
     > {
         use crate::shelf::SettingValue;
         use crate::shelf_edit::SettingWrite;
+        if edit.row == crate::shelf::SUMMARY_ROW {
+            let axis = match edit.channel {
+                ShelfChannel::X => PlotAxis::X,
+                ShelfChannel::Y => PlotAxis::Y,
+                ShelfChannel::Mark | ShelfChannel::Colour => return Ok(None),
+            };
+            let func = match &edit.value {
+                SettingValue::Auto => edit::plot_at_path(before, &path.0)
+                    .and_then(|p| crate::shelf_edit::axis_summary(p, layer, axis))
+                    .and_then(|held| held.starts_on()),
+                SettingValue::Word(word) => {
+                    match crate::shelf_edit::SUMMARY_STEPS
+                        .iter()
+                        .find(|(w, _)| w == word)
+                    {
+                        Some((_, func)) => *func,
+                        None => return Ok(None),
+                    }
+                }
+                _ => return Ok(None),
+            };
+            let mut spec = before.clone();
+            let edits = crate::shelf_edit::put_summary(&mut spec, path, layer, axis, func, rule)?;
+            return Ok((!edits.is_empty()).then_some((spec, edits)));
+        }
         if let SettingValue::ColourScale(write) = &edit.value {
             let mut spec = before.clone();
             let edits = crate::shelf_edit::put_colour_scale(&mut spec, path, write)?;
@@ -2347,7 +2417,9 @@ impl ChartDoc {
     }
 
     /// The words that add a range put back to auto to an edit's, from the spec
-    /// `before` it: empty where `edits` take no range out.
+    /// `before` it: empty where `edits` take no range out. The range is the
+    /// edited axis's own, or one named by its axis where the edit, of the other
+    /// axis or of the mark, changed whether or how that axis is summarised.
     fn range_note(
         &self,
         plot: usize,
@@ -2356,28 +2428,36 @@ impl ChartDoc {
         before: &brightfield_spec::ast::Spec,
         edits: &[ChartEdit],
     ) -> String {
-        let cleared = edits.iter().any(|e| match e {
-            ChartEdit::RemovePlotAttribute { key, .. }
-            | ChartEdit::SetPlotAttribute { key, .. } => key.ends_with("Domain"),
-            _ => false,
-        });
         let Some(handle) = composed.plots.get(plot) else {
             return String::new();
         };
         // Only an axis has a range: a column put on colour takes the old
-        // column's domain out, which is no range.
-        if !cleared || !matches!(channel, ShelfChannel::X | ShelfChannel::Y) {
-            return String::new();
+        // column's domain out, which is no range. A mark has neither axis of its
+        // own, so its words name whichever range went.
+        let axes = match channel {
+            ShelfChannel::X => [(ShelfChannel::X, "its"), (ShelfChannel::Y, "the y")],
+            ShelfChannel::Y => [(ShelfChannel::Y, "its"), (ShelfChannel::X, "the x")],
+            ShelfChannel::Mark => [(ShelfChannel::X, "the x"), (ShelfChannel::Y, "the y")],
+            ShelfChannel::Colour => return String::new(),
+        };
+        let path = ComponentPath(handle.path.clone());
+        let mut after = before.clone();
+        for e in edits {
+            if edit::apply_for_fresh_load(&mut after, e).is_err() {
+                return String::new();
+            }
         }
-        let ends = self.setting_text(
-            plot,
-            0,
-            before,
-            &ComponentPath(handle.path.clone()),
-            channel,
-            crate::shelf::RANGE_ROW,
-        );
-        format!(", and its range {ends} \u{2192} auto")
+        let mut note = String::new();
+        for (axis, whose) in axes {
+            let range =
+                |spec| self.setting_text(plot, 0, spec, &path, axis, crate::shelf::RANGE_ROW);
+            // Read with no scales drawn, a range that is not set has no words.
+            let ends = range(before);
+            if !ends.is_empty() && range(&after).is_empty() {
+                note.push_str(&format!(", and {whose} range {ends} \u{2192} auto"));
+            }
+        }
+        note
     }
 
     /// The title brightfield draws on `channel`'s axis of the plot at `path` when
@@ -2394,10 +2474,7 @@ impl ChartDoc {
             ShelfChannel::Y => channels.y,
             ShelfChannel::Colour | ShelfChannel::Mark => return None,
         };
-        match held {
-            Binding::Column(name) => Some(name),
-            Binding::Unset | Binding::Expression => None,
-        }
+        held.derived_title().map(str::to_string)
     }
 
     /// What `channel`'s settings row `row` reads on the plot at `path` in `spec`,
@@ -2419,7 +2496,7 @@ impl ChartDoc {
                 let (x, y) = self.rule_formats(plot, node, &channels);
                 let settings =
                     crate::shelf::ChannelSettings::of_plot(spec, node, &path.0, &channels)
-                        .with_mark_layer(node, layer)
+                        .with_mark_layer(node, layer, &brightfield_render::scale::ScaleSet::new())
                         .with_rule_formats(x.as_deref(), y.as_deref());
                 settings
                     .rows(channel)
@@ -2462,6 +2539,12 @@ impl ChartDoc {
     ) -> Option<&'a str> {
         match binding {
             Binding::Column(name) => Some(name.as_str()),
+            // A count is a number of rows, whatever its column holds.
+            Binding::Summary {
+                func: brightfield_spec::ast::AggregateFunc::Count,
+                ..
+            } => None,
+            Binding::Summary { column, .. } => column.as_deref(),
             Binding::Expression => self
                 .tile_columns()
                 .get(plot)
@@ -2513,6 +2596,31 @@ impl ChartDoc {
         }
     }
 
+    /// What a generated tile wrote on the axis `edit` is of, which a summary that
+    /// comes to count takes out. Empty for any other row, which reads none.
+    fn row_rule_written(
+        &self,
+        plot: usize,
+        spec: &brightfield_spec::ast::Spec,
+        path: &ComponentPath,
+        edit: &RowEdit,
+    ) -> crate::shelf_edit::RuleWritten {
+        let axis = match edit.channel {
+            ShelfChannel::X => PlotAxis::X,
+            ShelfChannel::Y => PlotAxis::Y,
+            ShelfChannel::Mark | ShelfChannel::Colour => {
+                return crate::shelf_edit::RuleWritten::default()
+            }
+        };
+        if edit.row == crate::shelf::SUMMARY_ROW {
+            // No profiles: an axis with a summary row holds no bins, so its
+            // tile never opened on a log axis.
+            self.rule_written(plot, spec, path, axis, &[])
+        } else {
+            crate::shelf_edit::RuleWritten::default()
+        }
+    }
+
     /// **The shelf's words for putting `column` on `channel`**, from the spec
     /// `before` the edit: `x axis: longitude → median_income`. A channel that
     /// held no column reads `none` and one that held an expression reads
@@ -2535,22 +2643,14 @@ impl ChartDoc {
                 .unwrap_or_else(|| "none".to_string());
             return format!("{}: {was} \u{2192} {column}", channel.word());
         }
-        let held = composed
+        let was = composed
             .plots
             .get(plot)
             .and_then(|h| edit::plot_at_path(before, &h.path))
             .and_then(|p| ShelfChannels::of_plot_layer(p, layer))
-            .map(|c| match channel {
-                ShelfChannel::X => c.x,
-                ShelfChannel::Y => c.y,
-                ShelfChannel::Colour => c.colour,
-                ShelfChannel::Mark => Binding::Unset,
-            });
-        let was = match held {
-            Some(Binding::Column(name)) => name,
-            Some(Binding::Expression) => crate::shelf::AN_EXPRESSION.to_string(),
-            Some(Binding::Unset) | None => "none".to_string(),
-        };
+            .map(|c| c.says(channel))
+            .filter(|(_, empty)| !empty)
+            .map_or_else(|| "none".to_string(), |(held, _)| held);
         format!("{}: {was} \u{2192} {column}", channel.word())
     }
 

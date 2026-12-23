@@ -228,7 +228,7 @@ fn assert_domain_is_0_to_100(composed: &Composed, channel: Channel) {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — xTicks on the x axis
+// xTicks on the x axis
 // ---------------------------------------------------------------------------
 
 /// `xTicks: 2` on a 0 to 100 axis draws ticks at 0, 50 and 100.
@@ -261,7 +261,7 @@ fn xticks_10_draws_eleven_ticks_at_the_multiples_of_10() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the same on the y axis
+// The same on the y axis
 // ---------------------------------------------------------------------------
 
 /// `yTicks: 2` on a 0 to 100 axis draws ticks at 0, 50 and 100.
@@ -314,7 +314,7 @@ fn each_key_reaches_only_its_own_axis() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — a spec that sets neither key draws what it drew before
+// A spec that sets neither key draws what it drew before
 // ---------------------------------------------------------------------------
 
 /// **The default arm.** A spec that sets neither key draws the six ticks a
@@ -382,7 +382,7 @@ fn asking_for_five_draws_what_asking_for_nothing_draws() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a count that is not a whole number above zero is named and ignored
+// A count that is not a whole number above zero is named and ignored
 // ---------------------------------------------------------------------------
 
 /// **A bad count draws the default ticks and says why.** `xTicks: -3` is the

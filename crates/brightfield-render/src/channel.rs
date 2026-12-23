@@ -10,8 +10,9 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    plot_scale_key, resolve_fixed_domains, resolve_plot_scales_in, resolve_plot_stack_offset,
-    FixedDomains, PlotAxis, PlotScales, ScaleType, StackOffset,
+    plot_scale_key, resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in,
+    resolve_plot_stack_offset, FixedDomains, MarkFacets, PlotAxis, PlotScales, ScaleType,
+    StackOffset,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -208,6 +209,7 @@ pub struct ChannelMap {
     inset: Option<f64>,
     opacity: Option<f64>,
     opacity_column: Option<String>,
+    opacity_range: Option<(f64, f64)>,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
     projection: MarkProjection,
@@ -216,6 +218,17 @@ pub struct ChannelMap {
     scale_types: PlotScales,
     bands: Vec<Channel>,
     ordered_bands: Vec<Channel>,
+    bar_stack: Option<BarStack>,
+    facets: MarkFacets,
+}
+
+/// The two axes of a bar that stacks the rows sharing a category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BarStack {
+    /// The axis the categories are on.
+    pub band: Channel,
+    /// The axis the rows are stacked along.
+    pub value: Channel,
 }
 
 /// The channels a mark kind draws as bands of categories: a bar's band axis and
@@ -612,6 +625,13 @@ impl ChannelMap {
         self.inset = Some(inset);
     }
 
+    /// The columns the mark's plot is split into small multiples by, `fx`
+    /// across and `fy` down; empty for a mark drawn whole in every panel.
+    #[must_use]
+    pub fn facets(&self) -> &MarkFacets {
+        &self.facets
+    }
+
     /// Rectangle inset in pixels (`inset:`), read by `BarRenderer`,
     /// `RectRenderer` and `CellRenderer`.
     #[must_use]
@@ -643,6 +663,19 @@ impl ChannelMap {
     #[must_use]
     pub fn opacity_column(&self) -> Option<&str> {
         self.opacity_column.as_deref()
+    }
+
+    /// Hold a column's opacities to `range` (clear at its first end, solid at
+    /// its second) in place of the range of the rows drawn. A layer drawn a
+    /// panel at a time sets it, so a value looks the same in each.
+    pub fn set_opacity_range(&mut self, range: (f64, f64)) {
+        self.opacity_range = Some(range);
+    }
+
+    /// The range [`ChannelMap::set_opacity_range`] held, if any.
+    #[must_use]
+    pub fn opacity_range(&self) -> Option<(f64, f64)> {
+        self.opacity_range
     }
 
     /// Set the owning plot's explicit `rDomain: [d0, d1]` for radial scaling.
@@ -1009,6 +1042,17 @@ impl ChannelMap {
                 }
             }
         }
+        cm.bar_stack = match mark.kind {
+            MarkKind::BarY => Some((Channel::X, Channel::Y, [Channel::Y1, Channel::Y2])),
+            MarkKind::BarX => Some((Channel::Y, Channel::X, [Channel::X1, Channel::X2])),
+            _ => None,
+        }
+        .filter(|(_, _, ends)| {
+            !ends
+                .iter()
+                .any(|end| mark.options.contains_key(end.wire_name()))
+        })
+        .map(|(band, value, _)| BarStack { band, value });
         // A lifted `sort:` (`sort: { y: -x }`) orders the band axis in SQL
         // (`BarLowerer`), so scale inference keeps the query's row order
         // instead of re-sorting a numeric or date band by value.
@@ -1022,6 +1066,17 @@ impl ChannelMap {
             }
         }
         cm
+    }
+
+    /// The axes of a bar whose rows are stacked where they share a category,
+    /// or `None` for any other mark and for a bar that writes an end of its
+    /// own (`y1`, `y2`), as Observable Plot stacks a bar that names neither.
+    /// Set by [`ChannelMap::from_mark`]; scale inference and
+    /// [`crate::mark::BarRenderer`] both read it, so the axis reaches the total
+    /// the bar is drawn to.
+    #[must_use]
+    pub fn bar_stack(&self) -> Option<BarStack> {
+        self.bar_stack
     }
 
     /// Whether this mark draws `channel` as bands of categories, so a number
@@ -1198,6 +1253,9 @@ impl ChannelMap {
             }
         }
         cm.set_projection(MarkProjection::of(mark.kind, plot));
+        cm.facets = plot
+            .map(|plot| resolve_mark_facets(mark, plot))
+            .unwrap_or_default();
         cm.set_fixed_domains(plot.map(resolve_fixed_domains).unwrap_or_default());
         if mark.kind == MarkKind::Geo {
             cm.set_beside_cartesian_layers(plot.is_some_and(binds_cartesian_layer));

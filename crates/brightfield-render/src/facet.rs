@@ -1,0 +1,592 @@
+//! Small multiples: the values a plot is split by, and where its panels sit.
+//!
+//! A plot whose marks name `fx` or `fy` is drawn as a grid of panels, one per
+//! value, that share one x scale and one y scale. The scales are inferred over
+//! every panel's rows and place the FIRST panel; every other panel is that
+//! picture moved by a whole number of steps, so two panels cannot disagree
+//! about where a value is. `crate::scene` draws the grid this describes.
+
+use std::collections::BTreeMap;
+
+use arrow::array::{Array, UInt32Array};
+use arrow::compute::take_record_batch;
+use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::{MarkFacets, TickCounts};
+use kurbo::{Rect, Vec2};
+
+use crate::layout::{ChartLayout, Margins};
+use crate::text::{measure_width, LABEL_SIZE};
+
+/// The least width and height a panel is drawn at, in pixels. Below it a panel
+/// has no room for two tick labels or a mark's shape, so the panels past the
+/// ones that fit are left out and counted ([`FacetGrid::left_out`]).
+const MIN_PANEL: (f64, f64) = (40.0, 30.0);
+
+/// The gap between two panels, as a share of a panel's slot, and the pixels it
+/// is held between.
+const GAP_SHARE: f64 = 0.1;
+const GAP_BOUNDS: (f64, f64) = (8.0, 24.0);
+
+/// The top margin a row of panel names needs, and the clearance between a name
+/// and the panels it names.
+const NAME_ROW: f64 = 18.0;
+pub(crate) const NAME_GAP: f64 = 6.0;
+
+/// The most of a plot's width the names beside its rows take. A longer name is
+/// cut short with an ellipsis.
+const NAME_COLUMN_SHARE: f64 = 0.25;
+
+/// The pixels one tick label is given along each axis of a panel, which is
+/// what bounds how many ticks a small panel asks for.
+const TICK_ROOM: (f64, f64) = (45.0, 24.0);
+
+/// One value a plot is split by: what orders it and what names it.
+///
+/// Numbers come first, by value, then everything else by its label, then the
+/// rows with no value: Observable Plot's order for an ordinal axis.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum FacetKey {
+    /// A number, as bits that order as the number does.
+    Number(i64),
+    /// Text, a day or a true/false, by its label.
+    Label(String),
+    /// No value.
+    Missing,
+}
+
+impl FacetKey {
+    fn number(value: f64) -> Self {
+        // The total order of IEEE 754: flip the magnitude of a negative.
+        let bits = (if value == 0.0 { 0.0 } else { value }).to_bits() as i64;
+        Self::Number(bits ^ ((((bits >> 63) as u64) >> 1) as i64))
+    }
+}
+
+/// The values on one side of the split, in the order their panels are drawn.
+type FacetSide = BTreeMap<FacetKey, String>;
+
+/// Each row's value of `column`, or `None` for a batch with no such column.
+fn row_keys(batch: &RecordBatch, column: &str) -> Option<Vec<(FacetKey, String)>> {
+    let col = batch.column(batch.schema().index_of(column).ok()?);
+    let missing = || (FacetKey::Missing, "(no value)".to_string());
+    if let Some(numbers) = crate::mark::number_labels(col.as_ref()) {
+        let values = crate::mark::array_as_f64(col.as_ref())?;
+        return Some(
+            values
+                .into_iter()
+                .zip(numbers)
+                .map(|(value, label)| match (value, label) {
+                    (Some(value), Some(label)) if value.is_finite() => {
+                        (FacetKey::number(value), label)
+                    }
+                    _ => missing(),
+                })
+                .collect(),
+        );
+    }
+    let labels = crate::mark::column_as_labels(batch, column).unwrap_or_else(|| {
+        // A type the marks print no label for, such as a timestamp.
+        (0..col.len())
+            .map(|i| {
+                (!col.is_null(i))
+                    .then(|| arrow::util::display::array_value_to_string(col, i).ok())
+                    .flatten()
+            })
+            .collect()
+    });
+    Some(
+        labels
+            .into_iter()
+            .map(|label| match label {
+                Some(label) if label.is_empty() => (FacetKey::Label(label), "(empty)".to_string()),
+                Some(label) => (FacetKey::Label(label.clone()), label),
+                None => missing(),
+            })
+            .collect(),
+    )
+}
+
+/// Which panel each of `batch`'s rows is in, as a number the rows of one panel
+/// share. A column the batch does not have tells no rows apart.
+pub(crate) fn row_panels(batch: &RecordBatch, facets: &MarkFacets) -> Vec<usize> {
+    let sides: Vec<Vec<(FacetKey, String)>> = facets
+        .columns()
+        .into_iter()
+        .filter_map(|column| row_keys(batch, column))
+        .collect();
+    let mut seen: BTreeMap<Vec<&FacetKey>, usize> = BTreeMap::new();
+    (0..batch.num_rows())
+        .map(|row| {
+            let panel = sides.iter().map(|side| &side[row].0).collect();
+            let next = seen.len();
+            *seen.entry(panel).or_insert(next)
+        })
+        .collect()
+}
+
+/// The first of `facets`' columns that `batch` does not have, with the key that
+/// names it. Such a layer has no panel to go in and is not drawn, so nothing
+/// that reads a layer under the pointer may read it either.
+#[must_use]
+pub fn missing_split_column<'a>(
+    batch: &RecordBatch,
+    facets: &'a MarkFacets,
+) -> Option<(&'static str, &'a str)> {
+    let schema = batch.schema();
+    [("fx", &facets.fx), ("fy", &facets.fy)]
+        .into_iter()
+        .filter_map(|(key, column)| Some((key, column.as_deref()?)))
+        .find(|(_, column)| schema.index_of(column).is_err())
+}
+
+/// The values a plot is split by, measured over the whole table by a plot
+/// drawn from a sample: a value every one of whose rows the sample left out
+/// still has a panel. Each batch is one column of the values in the type the
+/// rows hold them in, so both are named by `row_keys` and spelt alike.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeasuredFacets {
+    /// The `fx` columns' values.
+    pub fx: Vec<RecordBatch>,
+    /// The `fy` columns' values.
+    pub fy: Vec<RecordBatch>,
+}
+
+/// The values a plot is split by: `fx` across, `fy` down.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FacetValues {
+    fx: Option<FacetSide>,
+    fy: Option<FacetSide>,
+}
+
+impl FacetValues {
+    /// The values the layers' rows hold, with the ones a sample left out put
+    /// back from `measured`. `None` for a plot no layer splits.
+    #[must_use]
+    pub fn of<'a>(
+        layers: impl IntoIterator<Item = (&'a RecordBatch, &'a MarkFacets)>,
+        measured: &MeasuredFacets,
+    ) -> Option<Self> {
+        let mut out = Self::default();
+        for (batch, facets) in layers {
+            for (column, side) in [(&facets.fx, &mut out.fx), (&facets.fy, &mut out.fy)] {
+                let Some(keys) = column.as_deref().and_then(|c| row_keys(batch, c)) else {
+                    continue;
+                };
+                let side = side.get_or_insert_with(FacetSide::new);
+                for (key, label) in keys {
+                    side.entry(key).or_insert(label);
+                }
+            }
+        }
+        for (side, measured) in [(&mut out.fx, &measured.fx), (&mut out.fy, &measured.fy)] {
+            let Some(side) = side else { continue };
+            for batch in measured {
+                let schema = batch.schema();
+                let Some(column) = schema.fields().first() else {
+                    continue;
+                };
+                for (key, label) in row_keys(batch, column.name()).unwrap_or_default() {
+                    side.entry(key).or_insert(label);
+                }
+            }
+        }
+        // A side with no value at all (every layer's batch is empty) splits
+        // nothing.
+        out.fx = out.fx.filter(|side| !side.is_empty());
+        out.fy = out.fy.filter(|side| !side.is_empty());
+        (out.fx.is_some() || out.fy.is_some()).then_some(out)
+    }
+
+    /// `margins` with room for the panels' names: a row above the panels for
+    /// `fx` and a column at their right for `fy`. A wider margin the file
+    /// declared is kept.
+    #[must_use]
+    pub fn grow_margins(&self, margins: Margins, width: f64) -> Margins {
+        let names = self.fy.as_ref().map_or(0.0, |side| {
+            side.values()
+                .map(|name| measure_width(name, LABEL_SIZE))
+                .fold(0.0_f64, f64::max)
+                .min(width * NAME_COLUMN_SHARE)
+                + NAME_GAP
+                + 2.0
+        });
+        Margins {
+            top: margins.top.max(self.names_height()),
+            right: margins.right.max(names),
+            ..margins
+        }
+    }
+
+    /// The height the `fx` names take above the panels; 0 for a plot split only
+    /// down the page.
+    #[must_use]
+    pub fn names_height(&self) -> f64 {
+        if self.fx.is_some() {
+            NAME_ROW
+        } else {
+            0.0
+        }
+    }
+
+    /// How many panels the plot is split into, across and down.
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize) {
+        let count = |side: &Option<FacetSide>| side.as_ref().map_or(1, BTreeMap::len);
+        (count(&self.fx), count(&self.fy))
+    }
+}
+
+/// Where a split plot's panels sit: a grid of equal panels inside the plot
+/// area of the plot's own layout.
+#[derive(Debug, Clone)]
+pub struct FacetGrid {
+    values: FacetValues,
+    outer: ChartLayout,
+    drawn: (usize, usize),
+    size: (f64, f64),
+    gap: (f64, f64),
+}
+
+impl FacetGrid {
+    /// Lay `values`' panels out inside `outer`'s plot area. When they do not
+    /// all fit, the first that do are laid out.
+    #[must_use]
+    pub fn new(values: FacetValues, outer: ChartLayout) -> Self {
+        let (across, down) = values.counts();
+        let (nx, w, gx) = divide(outer.plot_width(), across, MIN_PANEL.0);
+        let (ny, h, gy) = divide(outer.plot_height(), down, MIN_PANEL.1);
+        Self {
+            values,
+            outer,
+            drawn: (nx, ny),
+            size: (w, h),
+            gap: (gx, gy),
+        }
+    }
+
+    /// The whole plot's layout, whose margins hold the titles and the names.
+    #[must_use]
+    pub fn outer(&self) -> &ChartLayout {
+        &self.outer
+    }
+
+    /// How many panels are drawn, across and down.
+    #[must_use]
+    pub fn drawn(&self) -> (usize, usize) {
+        self.drawn
+    }
+
+    /// `(drawn, asked for)` when some panels did not fit.
+    #[must_use]
+    pub fn left_out(&self) -> Option<(usize, usize)> {
+        let (across, down) = self.values.counts();
+        let (total, drawn) = (across * down, self.drawn.0 * self.drawn.1);
+        (drawn < total).then_some((drawn, total))
+    }
+
+    /// The gap between two panels, across and down.
+    pub(crate) fn gap(&self) -> (f64, f64) {
+        self.gap
+    }
+
+    /// How far the panel at `column`, `row` is from the first.
+    #[must_use]
+    pub fn offset(&self, column: usize, row: usize) -> Vec2 {
+        Vec2::new(
+            column as f64 * (self.size.0 + self.gap.0),
+            row as f64 * (self.size.1 + self.gap.1),
+        )
+    }
+
+    /// The panel at `column`, `row`, in the plot's own pixels.
+    #[must_use]
+    pub fn panel_rect(&self, column: usize, row: usize) -> Rect {
+        let origin = kurbo::Point::new(self.outer.plot_x_start(), self.outer.plot_y_start())
+            + self.offset(column, row);
+        Rect::from_origin_size(origin, self.size)
+    }
+
+    /// The layout whose plot area is the panel at `column`, `row`.
+    #[must_use]
+    pub fn panel_layout(&self, column: usize, row: usize) -> ChartLayout {
+        let rect = self.panel_rect(column, row);
+        ChartLayout::with_margins_and_insets(
+            self.outer.width,
+            self.outer.height,
+            Margins {
+                top: rect.y0,
+                right: self.outer.width - rect.x1,
+                bottom: self.outer.height - rect.y1,
+                left: rect.x0,
+            },
+            self.outer.insets,
+        )
+    }
+
+    /// The tick counts a panel has room for, no more than the plot asked for.
+    #[must_use]
+    pub fn tick_counts(&self, asked: TickCounts) -> TickCounts {
+        let fit =
+            |len: f64, room: f64, asked: usize| Some(asked.min(((len / room) as usize).max(2)));
+        TickCounts {
+            x: fit(self.size.0, TICK_ROOM.0, asked.x_target()),
+            y: fit(self.size.1, TICK_ROOM.1, asked.y_target()),
+        }
+    }
+
+    /// The names drawn above the columns, left to right; empty when the plot
+    /// is not split across.
+    #[must_use]
+    pub fn column_names(&self) -> Vec<&str> {
+        names(self.values.fx.as_ref(), self.drawn.0)
+    }
+
+    /// The names drawn beside the rows, top to bottom; empty when the plot is
+    /// not split down.
+    #[must_use]
+    pub fn row_names(&self) -> Vec<&str> {
+        names(self.values.fy.as_ref(), self.drawn.1)
+    }
+
+    /// `batch`'s rows by the panel they are drawn in: each panel's column and
+    /// row in the grid, the rows, and their places in `batch`. A layer split
+    /// one way only is in every panel of its column or row.
+    pub(crate) fn split(&self, batch: &RecordBatch, facets: &MarkFacets) -> Vec<PanelRows> {
+        let places = |column: &Option<String>, side: &Option<FacetSide>, drawn: usize| {
+            let keys = row_keys(batch, column.as_deref()?)?;
+            let at: BTreeMap<&FacetKey, usize> = side.as_ref()?.keys().zip(0..drawn).collect();
+            Some(
+                keys.iter()
+                    .map(|(key, _)| at.get(key).copied())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let xs = places(&facets.fx, &self.values.fx, self.drawn.0);
+        let ys = places(&facets.fy, &self.values.fy, self.drawn.1);
+        let mut rows: BTreeMap<(usize, usize), Vec<u32>> = BTreeMap::new();
+        for i in 0..batch.num_rows() {
+            // `None`: the layer names no column here. `Some(None)`: its value's
+            // panel did not fit.
+            let (x, y) = (xs.as_ref().map(|v| v[i]), ys.as_ref().map(|v| v[i]));
+            if x == Some(None) || y == Some(None) {
+                continue;
+            }
+            let at = (x.flatten().unwrap_or(0), y.flatten().unwrap_or(0));
+            rows.entry(at).or_default().push(i as u32);
+        }
+        rows.into_iter()
+            .filter_map(|((column, row), rows)| {
+                let rows = UInt32Array::from(rows);
+                Some(PanelRows {
+                    column: xs.is_some().then_some(column),
+                    row: ys.is_some().then_some(row),
+                    batch: take_record_batch(batch, &rows).ok()?,
+                    rows: rows.values().iter().map(|&r| r as usize).collect(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// One panel's share of a layer's rows ([`FacetGrid::split`]).
+pub(crate) struct PanelRows {
+    /// The grid column the rows are drawn in; `None` when they are not split across.
+    pub column: Option<usize>,
+    /// The grid row the rows are drawn in; `None` when they are not split down.
+    pub row: Option<usize>,
+    /// The rows.
+    pub batch: RecordBatch,
+    /// Where each was in the layer's own batch.
+    pub rows: Vec<usize>,
+}
+
+impl PanelRows {
+    /// Whether these rows are drawn in the panel at `column`, `row`.
+    pub fn drawn_at(&self, column: usize, row: usize) -> bool {
+        self.column.is_none_or(|c| c == column) && self.row.is_none_or(|r| r == row)
+    }
+}
+
+fn names(side: Option<&FacetSide>, drawn: usize) -> Vec<&str> {
+    side.map(|side| side.values().take(drawn).map(String::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// `length` divided among `count` panels: how many fit at `least` pixels or
+/// more, the length of one, and the gap between two.
+fn divide(length: f64, count: usize, least: f64) -> (usize, f64, f64) {
+    let length = length.max(0.0);
+    let fit = ((length + GAP_BOUNDS.0) / (least + GAP_BOUNDS.0)).floor() as usize;
+    let drawn = count.min(fit.max(1));
+    if drawn == 1 {
+        return (1, length, 0.0);
+    }
+    let n = drawn as f64;
+    let gap = (length / n * GAP_SHARE).clamp(GAP_BOUNDS.0, GAP_BOUNDS.1);
+    (drawn, (length - gap * (n - 1.0)) / n, gap)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{Float64Array, Int64Array, StringArray, TimestampMicrosecondArray};
+    use arrow::datatypes::{Field, Schema};
+
+    use super::*;
+
+    fn batch(name: &str, col: Arc<dyn Array>) -> RecordBatch {
+        let field = Field::new(name, col.data_type().clone(), true);
+        RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![col]).expect("a batch")
+    }
+
+    fn across(column: &str) -> MarkFacets {
+        MarkFacets {
+            fx: Some(column.to_string()),
+            fy: None,
+        }
+    }
+
+    fn values(drawn: &RecordBatch, measured: Option<Arc<dyn Array>>) -> FacetValues {
+        let measured = MeasuredFacets {
+            fx: measured
+                .map(|col| batch("measured", col))
+                .into_iter()
+                .collect(),
+            fy: Vec::new(),
+        };
+        FacetValues::of([(drawn, &across("k"))], &measured).expect("a split")
+    }
+
+    fn layout() -> ChartLayout {
+        ChartLayout::new(640.0, 480.0)
+    }
+
+    #[test]
+    fn numbers_order_by_value_and_rows_with_no_value_come_last() {
+        let b = batch(
+            "k",
+            Arc::new(Int64Array::from(vec![
+                Some(10),
+                None,
+                Some(-3),
+                Some(2),
+                Some(10),
+            ])),
+        );
+        let grid = FacetGrid::new(values(&b, None), layout());
+        assert_eq!(grid.column_names(), ["-3", "2", "10", "(no value)"]);
+        assert!(grid.row_names().is_empty());
+        let floats = batch("k", Arc::new(Float64Array::from(vec![0.5, -1.5, -0.5])));
+        let grid = FacetGrid::new(values(&floats, None), layout());
+        assert_eq!(grid.column_names(), ["-1.5", "-0.5", "0.5"]);
+    }
+
+    /// A sample can drop every row of a rare value. Its panel comes back, and
+    /// a value both hold has one panel whatever its type: a time was once spelt
+    /// one way by the rows and another by the measured list.
+    #[test]
+    fn a_value_the_sample_left_out_still_has_a_panel() {
+        let names = |drawn: Arc<dyn Array>, whole: Arc<dyn Array>| {
+            let held = values(&batch("k", drawn), Some(whole));
+            let grid = FacetGrid::new(held, layout());
+            grid.column_names()
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let text = |v: Vec<&str>| Arc::new(StringArray::from(v));
+        assert_eq!(
+            names(text(vec!["b", "a"]), text(vec!["a", "b", "c"])),
+            ["a", "b", "c"]
+        );
+        let numbers = |v: Vec<f64>| Arc::new(Float64Array::from(v));
+        assert_eq!(
+            names(numbers(vec![2.0]), numbers(vec![7.0, 2.0])),
+            ["2", "7"]
+        );
+        let day = 86_400_000_000;
+        let times = |v: Vec<i64>| Arc::new(TimestampMicrosecondArray::from(v));
+        assert_eq!(names(times(vec![0]), times(vec![day, 0])).len(), 2);
+        let zoned = |v: Vec<i64>| Arc::new(TimestampMicrosecondArray::from(v).with_timezone("UTC"));
+        assert_eq!(names(zoned(vec![0]), zoned(vec![day, 0])).len(), 2);
+    }
+
+    #[test]
+    fn each_row_lands_in_its_own_panel_and_no_other() {
+        let b = batch("k", Arc::new(StringArray::from(vec!["b", "a", "b", "c"])));
+        let grid = FacetGrid::new(values(&b, None), layout());
+        let panels: Vec<(Option<usize>, Vec<usize>)> = grid
+            .split(&b, &across("k"))
+            .into_iter()
+            .map(|p| {
+                assert_eq!(p.batch.num_rows(), p.rows.len());
+                assert_eq!(p.row, None, "not split down, so in every row");
+                (p.column, p.rows)
+            })
+            .collect();
+        assert_eq!(
+            panels,
+            [
+                (Some(0), vec![1]),
+                (Some(1), vec![0, 2]),
+                (Some(2), vec![3])
+            ]
+        );
+    }
+
+    #[test]
+    fn panels_are_equal_and_fill_the_plot_area() {
+        let b = batch("k", Arc::new(StringArray::from(vec!["a", "b", "c"])));
+        let outer = layout();
+        let grid = FacetGrid::new(values(&b, None), outer);
+        let rects: Vec<Rect> = (0..3).map(|c| grid.panel_rect(c, 0)).collect();
+        assert!((rects[0].x0 - outer.plot_x_start()).abs() < 1e-9);
+        assert!((rects[2].x1 - outer.plot_x_end()).abs() < 1e-9);
+        for pair in rects.windows(2) {
+            assert!((pair[0].width() - pair[1].width()).abs() < 1e-9);
+            assert!(pair[1].x0 - pair[0].x1 >= GAP_BOUNDS.0 - 1e-9, "{pair:?}");
+        }
+        let panel = grid.panel_layout(1, 0);
+        assert!((panel.plot_x_start() - rects[1].x0).abs() < 1e-9);
+        assert!((panel.plot_x_end() - rects[1].x1).abs() < 1e-9);
+        assert_eq!(grid.left_out(), None);
+    }
+
+    #[test]
+    fn panels_that_do_not_fit_are_counted() {
+        let many: Vec<String> = (0..200).map(|i| format!("v{i:03}")).collect();
+        let b = batch("k", Arc::new(StringArray::from(many)));
+        let grid = FacetGrid::new(values(&b, None), layout());
+        let (drawn, total) = grid.left_out().expect("200 do not fit");
+        assert_eq!((drawn, total), (grid.drawn().0, 200));
+        assert!(grid.panel_rect(0, 0).width() >= MIN_PANEL.0);
+        assert!(grid.panel_rect(drawn - 1, 0).x1 <= layout().plot_x_end() + 1e-9);
+        let shown: usize = grid
+            .split(&b, &across("k"))
+            .iter()
+            .map(|p| p.rows.len())
+            .sum();
+        assert_eq!(
+            shown, drawn,
+            "the rows of the panels left out are not drawn"
+        );
+    }
+
+    #[test]
+    fn names_take_a_margin_and_leave_a_wider_one_alone() {
+        let b = batch("k", Arc::new(StringArray::from(vec!["Chinstrap"])));
+        let down = MarkFacets {
+            fx: None,
+            fy: Some("k".to_string()),
+        };
+        let v = FacetValues::of([(&b, &down)], &MeasuredFacets::default()).expect("a split");
+        let grown = v.grow_margins(Margins::default(), 640.0);
+        assert!(grown.right >= measure_width("Chinstrap", LABEL_SIZE) + NAME_GAP);
+        let wide = Margins {
+            right: 200.0,
+            ..Margins::default()
+        };
+        assert!((v.grow_margins(wide, 640.0).right - 200.0).abs() < 1e-9);
+    }
+}

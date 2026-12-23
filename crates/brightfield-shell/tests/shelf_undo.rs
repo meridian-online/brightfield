@@ -350,7 +350,7 @@ fn with_income_on_x(generated: &str) -> String {
         .replace("      projectionType: equirectangular\n", "")
 }
 
-/// **AC1.** After `median_income` is kept on x and `median_house_value` on
+/// After `median_income` is kept on x and `median_house_value` on
 /// colour, `u` takes back the colour — the hero is drawn without it and still
 /// on x — and a second `u` takes back x, the hero the map again. A third has
 /// nothing to take back and leaves the map as it is.
@@ -388,7 +388,7 @@ fn u_takes_back_the_colour_and_a_second_u_takes_back_x() {
     assert_the_map(&win, "after a third u with nothing to take back");
 }
 
-/// **AC1, the band follows.** The cells name what the spec binds after `u`: x's
+/// **The band follows.** The cells name what the spec binds after `u`: x's
 /// cell reads `longitude` again, and the colour cell reads no column.
 #[test]
 fn the_band_names_the_column_u_took_back_to() {
@@ -409,7 +409,7 @@ fn the_band_names_the_column_u_took_back_to() {
     );
 }
 
-/// **AC2, the list open.** `u` with x's list open takes back the kept column:
+/// **The list open.** `u` with x's list open takes back the kept column:
 /// the hero is the map, the list stays open and its cursor is on the column x
 /// holds again. A column the cursor has moved to, drawn as a preview, is backed
 /// out of, not taken as the edit.
@@ -441,7 +441,7 @@ fn u_acts_with_the_list_open_and_takes_back_the_kept_column_not_the_preview() {
     assert!(!win.marked_unsaved());
 }
 
-/// **AC2, the band at rest.** With the pane holding the keys — `Esc` handed
+/// **The band at rest.** With the pane holding the keys — `Esc` handed
 /// them back from the band — `u` takes the kept column back.
 #[test]
 fn u_acts_with_the_band_at_rest() {
@@ -459,7 +459,7 @@ fn u_acts_with_the_band_at_rest() {
     assert!(!win.marked_unsaved());
 }
 
-/// **AC2, `⌘Z` from the query.** In the query line a `u` is text and takes
+/// **`⌘Z` from the query.** In the query line a `u` is text and takes
 /// nothing back; `⌘Z` does, and the list stays open.
 #[test]
 fn cmd_z_acts_from_the_query_line_where_a_u_is_typed() {
@@ -501,7 +501,7 @@ fn cmd_z_acts_from_the_query_line_where_a_u_is_typed() {
     assert!(!win.marked_unsaved());
 }
 
-/// **AC3.** After `u` takes back the only edit since the last Save the title
+/// After `u` takes back the only edit since the last Save the title
 /// carries no unsaved mark, and a Save writes the chart file the generator's
 /// text makes, with no trace of the edit.
 #[test]
@@ -523,7 +523,7 @@ fn after_the_only_edit_is_taken_back_the_title_is_clean_and_save_writes_no_trace
     );
 }
 
-/// **AC3, only the edit taken back goes.** Colour is kept after x and taken
+/// **Only the edit taken back goes.** Colour is kept after x and taken
 /// back; the title stays marked for x, and a Save writes x's edit alone — no
 /// `fill`, scheme or legend for the colour, which is more than one edit.
 #[test]
@@ -542,7 +542,7 @@ fn save_after_taking_back_the_colour_writes_the_x_edit_alone() {
     );
 }
 
-/// **AC4.** The status band names the last kept column in the shelf's words,
+/// The status band names the last kept column in the shelf's words,
 /// at its leading end, after the row count the band leads with, with the key beside it; a second kept
 /// column is named in place of the first; and a click on the line takes the
 /// column back, which names the one before.
@@ -637,7 +637,7 @@ fn the_status_band_names_the_last_kept_column_and_a_click_takes_it_back() {
     );
 }
 
-/// **AC5.** After a Save, `u` takes back no edit made before it: the column
+/// After a Save, `u` takes back no edit made before it: the column
 /// stays, the title stays clean and the file keeps what it was written with. An
 /// edit kept after the Save is taken back, and a second `u` goes no further.
 #[test]

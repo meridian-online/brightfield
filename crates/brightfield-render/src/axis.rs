@@ -129,6 +129,10 @@ const Y_TITLE_HEADING_GAP: f64 = 4.0;
 /// vertical thinning drops colliding ticks.
 const MIN_Y_LABEL_SIZE: f32 = 7.5;
 
+/// The least distance (px) between two rows of a y axis at which both keep
+/// their labels: the height of one at the smallest size it is drawn at.
+pub const MIN_Y_LABEL_PITCH: f64 = MIN_Y_LABEL_SIZE as f64 * (1.0 + DESCENT);
+
 /// Effective wrap width for a heading inside a tile `tile_width` wide, leaving
 /// [`PLOT_TITLE_RIGHT_GUTTER`] clear on the right edge.
 #[must_use]
@@ -296,7 +300,11 @@ pub fn heading_lines(title: &str, width: f64) -> HeadingLines {
 /// Truncate `text` with a trailing ellipsis so `measure` is at most `avail`,
 /// returning `(text, measured_width)` or `None` when not even an ellipsis fits.
 /// Strings that already fit `avail` are returned unchanged.
-fn ellipsize(text: &str, avail: f64, measure: impl Fn(&str) -> f64) -> Option<(String, f64)> {
+pub(crate) fn ellipsize(
+    text: &str,
+    avail: f64,
+    measure: impl Fn(&str) -> f64,
+) -> Option<(String, f64)> {
     if text.is_empty() {
         return None;
     }
@@ -1277,6 +1285,23 @@ pub(crate) fn render_x_axis_with_reserves(
     title_reserves: (f64, f64),
     ink: ChartInk,
 ) -> AxisTargets {
+    let drawn = render_x_axis_line(scene, layout, ticks, title.is_some(), ink);
+    AxisTargets {
+        title: render_x_title(scene, layout, title, title_reserves, ink),
+        ..drawn
+    }
+}
+
+/// The x axis's line, tick marks and tick labels, with no title: `titled` says
+/// whether the caller draws one below them, which bounds how far a rotated
+/// label may reach.
+pub(crate) fn render_x_axis_line(
+    scene: &mut Scene,
+    layout: &ChartLayout,
+    ticks: &[Tick],
+    titled: bool,
+    ink: ChartInk,
+) -> AxisTargets {
     let y = layout.plot_y_end();
     let tile_width = layout.width;
     let stroke = kurbo::Stroke::new(1.0);
@@ -1346,7 +1371,7 @@ pub(crate) fn render_x_axis_with_reserves(
             .iter()
             .map(|t| measure_width(&t.label, LABEL_SIZE))
             .fold(0.0_f64, f64::max);
-        if widest <= rotated_label_room(layout, title.is_some()) {
+        if widest <= rotated_label_room(layout, titled) {
             // Rotate the full set a quarter turn so each label's OWN
             // footprint is its font size rather than its text width,
             // anchored (`TextAnchor::End`) so the label's last character
@@ -1417,39 +1442,8 @@ pub(crate) fn render_x_axis_with_reserves(
         }
     }
 
-    // Axis title, centred below the tick-label band, bounded away from any
-    // out-of-range counts sharing its baseline.
-    let mut title_box = None;
-    if let Some((drawn_title, centre, width)) = title.and_then(|t| {
-        fit_axis_title(
-            t,
-            layout.plot_x_start(),
-            layout.plot_x_end(),
-            (0.0, layout.width),
-            title_reserves,
-        )
-    }) {
-        let baseline = x_title_baseline(layout);
-        draw_text(
-            scene,
-            &drawn_title,
-            centre,
-            baseline,
-            TITLE_SIZE,
-            ink.title,
-            TextAnchor::Middle,
-        );
-        let half = width / 2.0;
-        title_box = Some(Rect::new(
-            centre - half,
-            baseline - f64::from(TITLE_SIZE),
-            centre + half,
-            baseline + f64::from(TITLE_SIZE) * DESCENT,
-        ));
-    }
-
     AxisTargets {
-        title: title_box,
+        title: None,
         labels,
         line: Rect::new(
             layout.plot_x_start(),
@@ -1458,6 +1452,42 @@ pub(crate) fn render_x_axis_with_reserves(
             y + TICK_LENGTH,
         ),
     }
+}
+
+/// The x axis's title, centred below the tick-label band of `layout`'s plot
+/// area and bounded away from any out-of-range counts sharing its baseline.
+/// Returns the box it was drawn in.
+pub(crate) fn render_x_title(
+    scene: &mut Scene,
+    layout: &ChartLayout,
+    title: Option<&str>,
+    reserves: (f64, f64),
+    ink: ChartInk,
+) -> Option<Rect> {
+    let (drawn_title, centre, width) = fit_axis_title(
+        title?,
+        layout.plot_x_start(),
+        layout.plot_x_end(),
+        (0.0, layout.width),
+        reserves,
+    )?;
+    let baseline = x_title_baseline(layout);
+    draw_text(
+        scene,
+        &drawn_title,
+        centre,
+        baseline,
+        TITLE_SIZE,
+        ink.title,
+        TextAnchor::Middle,
+    );
+    let half = width / 2.0;
+    Some(Rect::new(
+        centre - half,
+        baseline - f64::from(TITLE_SIZE),
+        centre + half,
+        baseline + f64::from(TITLE_SIZE) * DESCENT,
+    ))
 }
 
 /// Render the y-axis into the scene. `title`, when `Some`, is drawn rotated a
@@ -1609,6 +1639,32 @@ pub(crate) fn render_y_axis_with_options(
     opts: YAxisOptions<'_>,
     ink: ChartInk,
 ) -> AxisTargets {
+    let titled = opts.title.is_some();
+    let drawn = render_y_axis_line(scene, layout, ticks, titled, opts.ellipsize_labels, ink);
+    AxisTargets {
+        title: render_y_title(
+            scene,
+            layout,
+            opts.title,
+            opts.title_reserves,
+            opts.title_bounds,
+            ink,
+        ),
+        ..drawn
+    }
+}
+
+/// The y axis's line, tick marks and tick labels, with no title: `titled` says
+/// whether the caller draws one at their left, which bounds how far left a
+/// label may reach.
+pub(crate) fn render_y_axis_line(
+    scene: &mut Scene,
+    layout: &ChartLayout,
+    ticks: &[Tick],
+    titled: bool,
+    ellipsize_labels: bool,
+    ink: ChartInk,
+) -> AxisTargets {
     let x = layout.plot_x_start();
     let stroke = kurbo::Stroke::new(1.0);
     let mut labels: Option<Rect> = None;
@@ -1631,7 +1687,7 @@ pub(crate) fn render_y_axis_with_options(
 
     // Tick labels, right-aligned in the left margin, vertically scaled/thinned
     // so adjacent category labels never stack onto one another.
-    for drawn in plan_y_axis_labels(layout, ticks, opts.title.is_some(), opts.ellipsize_labels) {
+    for drawn in plan_y_axis_labels(layout, ticks, titled, ellipsize_labels) {
         draw_text(
             scene,
             &drawn.label,
@@ -1644,40 +1700,8 @@ pub(crate) fn render_y_axis_with_options(
         cover(&mut labels, drawn.rect);
     }
 
-    // Axis title, rotated bottom-to-top and centred on the plot height,
-    // bounded away from plot headings, x-axis chrome, and out-of-range counts.
-    let mut title_box = None;
-    if let Some((drawn_title, centre, width)) = opts.title.and_then(|t| {
-        fit_axis_title(
-            t,
-            layout.plot_y_start(),
-            layout.plot_y_end(),
-            opts.title_bounds,
-            opts.title_reserves,
-        )
-    }) {
-        draw_text_rotated(
-            scene,
-            &drawn_title,
-            Y_TITLE_X,
-            centre,
-            TITLE_SIZE,
-            ink.title,
-            TextAnchor::Middle,
-        );
-        // The run reads upward from its pivot: ascent to the pivot's left,
-        // descent to its right, the run centred on the plot's height.
-        let half = width / 2.0;
-        title_box = Some(Rect::new(
-            Y_TITLE_X - f64::from(TITLE_SIZE),
-            centre - half,
-            Y_TITLE_X + f64::from(TITLE_SIZE) * DESCENT,
-            centre + half,
-        ));
-    }
-
     AxisTargets {
-        title: title_box,
+        title: None,
         labels,
         line: Rect::new(
             x - TICK_LENGTH - 3.0,
@@ -1686,6 +1710,44 @@ pub(crate) fn render_y_axis_with_options(
             layout.plot_y_end(),
         ),
     }
+}
+
+/// The y axis's title, rotated bottom-to-top and centred on `layout`'s plot
+/// height, inside `bounds` and clear of `reserves`: plot headings, x-axis
+/// chrome and out-of-range counts. Returns the box it was drawn in.
+pub(crate) fn render_y_title(
+    scene: &mut Scene,
+    layout: &ChartLayout,
+    title: Option<&str>,
+    reserves: (f64, f64),
+    bounds: (f64, f64),
+    ink: ChartInk,
+) -> Option<Rect> {
+    let (drawn_title, centre, width) = fit_axis_title(
+        title?,
+        layout.plot_y_start(),
+        layout.plot_y_end(),
+        bounds,
+        reserves,
+    )?;
+    draw_text_rotated(
+        scene,
+        &drawn_title,
+        Y_TITLE_X,
+        centre,
+        TITLE_SIZE,
+        ink.title,
+        TextAnchor::Middle,
+    );
+    // The run reads upward from its pivot: ascent to the pivot's left,
+    // descent to its right, the run centred on the plot's height.
+    let half = width / 2.0;
+    Some(Rect::new(
+        Y_TITLE_X - f64::from(TITLE_SIZE),
+        centre - half,
+        Y_TITLE_X + f64::from(TITLE_SIZE) * DESCENT,
+        centre + half,
+    ))
 }
 
 /// Fit an axis title into `[plot_start + start_reserve, plot_end - end_reserve]`
@@ -2032,7 +2094,7 @@ mod tests {
         );
     }
 
-    /// AC2: with no precision named, the precision follows the tick step. An
+    /// With no precision named, the precision follows the tick step. An
     /// SI axis shares the one prefix its larger end takes, so its zero reads
     /// `0.0k` and not `0`.
     #[test]
@@ -2052,7 +2114,7 @@ mod tests {
         );
     }
 
-    /// AC1: a format that names its precision prints each value as d3-format
+    /// A format that names its precision prints each value as d3-format
     /// does, whatever the step. The one exception is an SI axis, which keeps
     /// the analyst's decimals and still shares the prefix of its largest tick.
     #[test]

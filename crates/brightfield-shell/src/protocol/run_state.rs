@@ -467,8 +467,13 @@ impl ProtocolModel {
             .collect();
         let mut records = crate::run::records_newest_first(dir, &self.protocol);
         let Some(view) = records.by_ref().find(|view| {
-            view.steps.keys().collect::<BTreeSet<_>>() == declared
-                && view.run.protocol == self.protocol
+            view.run.protocol == self.protocol
+                && crate::run::records_these_steps(
+                    dir,
+                    &view.run.run_id,
+                    &declared,
+                    &view.steps.keys().collect(),
+                )
         }) else {
             return false;
         };
@@ -489,7 +494,9 @@ impl ProtocolModel {
             .filter(|row| self.typed.contains_key(&row.name))
             .cloned()
             .collect();
-        let mut rows = StepsSheet::from_view(&view).rows().to_vec();
+        let mut rows = super::spine::sheet_rows_of_run(&view, &self.graph_full, |step| {
+            self.typed.contains_key(step)
+        });
         rows.extend(waiting);
         self.sheet = StepsSheet::from_rows(rows);
         // A record of another run than the one held is newer than the log of

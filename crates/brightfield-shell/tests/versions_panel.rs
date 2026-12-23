@@ -332,13 +332,13 @@ impl Session {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "confirming save-spec did not close the palette"
+            "confirming save-protocol did not close the palette"
         );
         self.settle();
     }
@@ -546,17 +546,17 @@ fn record_texts() -> Texts {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — four names, and a click on Versions opens the rail on it
+// Four names, and a click on Versions opens the rail on it
 // ---------------------------------------------------------------------------
 
-/// **AC1.** The strip names four panels, Run log, Problems, Versions and Editor, in
+/// The strip names four panels, Run log, Problems, Versions and Editor, in
 /// that order, with no Rows among them, since the grid lives on the canvas; and
 /// a click on Versions opens the rail on it at the ledger's own extents, 186 by
 /// default and 126 at least: 180 and 120 for its sheet, and the gap above and
 /// below it.
 #[test]
 fn the_ledger_strip_names_four_panels() {
-    let mut s = Session::open("ac1");
+    let mut s = Session::open("names");
     crate::support::harness::open_console(&mut s, |w| &w.app, |w, e| w.run(e));
     assert!(
         s.app.rail_name_rect(LEDGER_RAIL, 4).is_none(),
@@ -598,15 +598,15 @@ fn the_ledger_strip_names_four_panels() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — two Saves, one edit between: two rows, newest first, under a header
+// Two Saves, one edit between: two rows, newest first, under a header
 // ---------------------------------------------------------------------------
 
-/// **AC2.** After two Saves of a data file's chart with one edit between them,
+/// After two Saves of a data file's chart with one edit between them,
 /// the panel lists two rows, the newer first, under a header row reading *when*,
 /// *kind*, *who* and *what changed*, and each row is 24 high.
 #[test]
 fn after_two_saves_with_an_edit_between_the_panel_lists_two_rows_newest_first_under_a_header() {
-    let mut s = Session::open("ac2");
+    let mut s = Session::open("rows");
     s.save();
     s.throw("population", ScaleType::Log);
     s.save();
@@ -676,16 +676,16 @@ fn after_two_saves_with_an_edit_between_the_panel_lists_two_rows_newest_first_un
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — when, and kind
+// When, and kind
 // ---------------------------------------------------------------------------
 
-/// **AC3, the time.** A row's *when* reads `today` and the time for a version
+/// **The time.** A row's *when* reads `today` and the time for a version
 /// recorded on the current day, and the weekday, day, month and time for an
 /// earlier one.
 #[test]
 fn a_rows_when_reads_today_and_its_time_or_the_weekday_day_month_and_time() {
     let t = recorded_texts();
-    let mut s = Session::open("ac3-when");
+    let mut s = Session::open("row-when");
     s.seed(&[(true, &t.base), (false, &t.x_moved)]);
 
     s.pin_clock(SAME_DAY);
@@ -706,12 +706,12 @@ fn a_rows_when_reads_today_and_its_time_or_the_weekday_day_month_and_time() {
     );
 }
 
-/// **AC3, the kind.** A row's *kind* reads `saved` for a save and `before a
+/// **The kind.** A row's *kind* reads `saved` for a save and `before a
 /// write` for a text recorded before a write.
 #[test]
 fn a_rows_kind_reads_saved_for_a_save_and_before_a_write_for_a_text_recorded_before_one() {
     let t = recorded_texts();
-    let mut s = Session::open("ac3-kind");
+    let mut s = Session::open("row-kind");
     s.seed(&[
         (true, &t.base),
         (false, &t.x_moved),
@@ -728,17 +728,17 @@ fn a_rows_kind_reads_saved_for_a_save_and_before_a_write_for_a_text_recorded_bef
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — what changed
+// What changed
 // ---------------------------------------------------------------------------
 
-/// **AC4, the shelf's words.** A row's *what changed* leads with the tile the
+/// **The shelf's words.** A row's *what changed* leads with the tile the
 /// change was made on and says the change in the shelf's words: `x axis:
 /// longitude → median_income` for a column put on x and `y scale: linear → log`
 /// for a scale switch. The oldest row reads that it is the first version kept.
 #[test]
 fn a_rows_change_leads_with_its_tile_and_is_said_in_the_shelfs_words() {
     let t = recorded_texts();
-    let mut s = Session::open("ac4-words");
+    let mut s = Session::open("words");
     s.seed(&[
         (true, &t.base),
         (false, &t.x_moved),
@@ -761,7 +761,7 @@ fn a_rows_change_leads_with_its_tile_and_is_said_in_the_shelfs_words() {
     );
 }
 
-/// **AC4, the shelf's word for the other axis.** The population tile's scale is
+/// **The shelf's word for the other axis.** The population tile's scale is
 /// on x, so the recording above reads `x scale`; the same switch on y reads
 /// `y scale`, and a scale taken back to the default reads as `linear`.
 #[test]
@@ -772,7 +772,7 @@ fn a_scale_on_y_reads_y_scale_and_a_scale_taken_out_reads_linear() {
         on_y, t.scale_switched,
         "the recording carries no xScale: log"
     );
-    let mut s = Session::open("ac4-y-scale");
+    let mut s = Session::open("y-scale");
     s.seed(&[
         (true, &t.x_moved),
         (false, &t.scale_switched),
@@ -793,7 +793,7 @@ fn a_scale_on_y_reads_y_scale_and_a_scale_taken_out_reads_linear() {
     );
 }
 
-/// **AC4, an edit outside.** A version edited outside reads `edited outside
+/// **An edit outside.** A version edited outside reads `edited outside
 /// brightfield` with its count of lines. A version that differs from the one
 /// before it in line endings alone reads that count as `0 lines`.
 #[test]
@@ -801,7 +801,7 @@ fn a_version_edited_outside_reads_its_lines_and_line_endings_alone_read_none() {
     let t = recorded_texts();
     let noted = format!("{}# a note\n# another\n# a third\n", t.base);
     let crlf = noted.replace('\n', "\r\n");
-    let mut s = Session::open("ac4-outside");
+    let mut s = Session::open("outside");
     s.seed(&[(false, &t.base), (false, &noted), (false, &crlf)]);
     s.pin_clock(SAME_DAY);
     s.show_versions();
@@ -817,7 +817,7 @@ fn a_version_edited_outside_reads_its_lines_and_line_endings_alone_read_none() {
     );
 }
 
-/// **AC4, both kinds.** A version carrying a named change and a change the
+/// **Both kinds.** A version carrying a named change and a change the
 /// chart does not name reads both, the second as a count of lines. The count is
 /// of the lines that differ, the lines of the named changes included: here the
 /// two `x` lines, the five-line countries backdrop removed with the projection,
@@ -833,7 +833,7 @@ fn a_version_carrying_a_named_change_and_one_elsewhere_reads_both() {
         retitled, t.x_moved,
         "the recording carries no title to change"
     );
-    let mut s = Session::open("ac4-both");
+    let mut s = Session::open("both");
     s.seed(&[(false, &t.base), (false, &retitled)]);
     s.pin_clock(SAME_DAY);
     s.show_versions();
@@ -850,14 +850,14 @@ fn a_version_carrying_a_named_change_and_one_elsewhere_reads_both() {
     );
 }
 
-/// **AC4, a row longer than the panel** ends in an ellipsis, and one that fits
+/// **A row longer than the panel** ends in an ellipsis, and one that fits
 /// does not.
 #[test]
 fn a_row_longer_than_the_panel_ends_in_an_ellipsis() {
     let t = recorded_texts();
     let seed = [(true, t.base.as_str()), (false, t.y_moved.as_str())];
 
-    let mut wide = Session::open_as("ac4-wide", Store::Kept, (1800.0, 900.0));
+    let mut wide = Session::open_as("wide", Store::Kept, (1800.0, 900.0));
     wide.seed(&seed);
     wide.pin_clock(SAME_DAY);
     wide.show_versions();
@@ -867,7 +867,7 @@ fn a_row_longer_than_the_panel_ends_in_an_ellipsis() {
         "the row does not fit a wide panel either: {whole:?}"
     );
 
-    let mut narrow = Session::open_as("ac4-narrow", Store::Kept, (760.0, 900.0));
+    let mut narrow = Session::open_as("narrow", Store::Kept, (760.0, 900.0));
     narrow.seed(&seed);
     narrow.pin_clock(SAME_DAY);
     narrow.show_versions();
@@ -891,14 +891,14 @@ fn a_row_longer_than_the_panel_ends_in_an_ellipsis() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — the edits not yet saved
+// The edits not yet saved
 // ---------------------------------------------------------------------------
 
-/// **AC5.** With an unsaved edit held, the first row reads `now` and `unsaved`
+/// With an unsaved edit held, the first row reads `now` and `unsaved`
 /// and names the edits not yet saved. With none held, no such row is drawn.
 #[test]
 fn an_unsaved_edit_is_the_first_row_and_none_held_draws_no_such_row() {
-    let mut s = Session::open("ac5");
+    let mut s = Session::open("unsaved-first");
     s.save();
     s.show_versions();
     assert_eq!(
@@ -1049,13 +1049,13 @@ fn the_rows_after_a_hidden_retake(
 const Y_PUT_READS: &str = "Map \u{b7} projection type: equirectangular removed \u{b7} \
                            y axis: latitude \u{2192} median_house_value";
 
-/// **AC5, on the path where the strip showed another panel.** The row for the
+/// **On the path where the strip showed another panel.** The row for the
 /// edits not yet saved names the edit held when the panel is shown again, not
 /// the one that was held when it was left.
 #[test]
 fn the_unsaved_row_after_the_strip_showed_another_panel_names_the_edit_held_now() {
     let rows = the_rows_after_a_hidden_retake(
-        "ac5-strip",
+        "unsaved-strip",
         |s| {
             let log = s
                 .app
@@ -1079,14 +1079,14 @@ fn the_unsaved_row_after_the_strip_showed_another_panel_names_the_edit_held_now(
     );
 }
 
-/// **AC5, on the path where the rail was collapsed.** A collapsed rail shows no
+/// **On the path where the rail was collapsed.** A collapsed rail shows no
 /// panel, so it takes the same path, and a version recorded beside the window
 /// while it was collapsed is listed when the rail opens again: the collapsed
 /// rail counts as the panel not being shown, for the listing as for the row.
 #[test]
 fn the_unsaved_row_after_the_rail_was_collapsed_names_the_edit_held_now() {
     let rows = the_rows_after_a_hidden_retake(
-        "ac5-collapsed",
+        "unsaved-collapsed",
         |s| {
             let at = s
                 .app
@@ -1204,16 +1204,16 @@ fn the_unsaved_row_updates_its_from_value_when_the_chart_file_is_rewritten_outsi
 }
 
 // ---------------------------------------------------------------------------
-// AC6 — the head line
+// The head line
 // ---------------------------------------------------------------------------
 
-/// **AC6.** The head line names the chart file relative to the Protocol's
+/// The head line names the chart file relative to the Protocol's
 /// folder, the count of versions kept of 50, that the oldest is dropped first,
 /// and the store's folder with the home directory written `~`.
 #[test]
 fn the_head_line_names_the_file_the_count_the_prune_rule_and_the_store() {
     let t = recorded_texts();
-    let mut s = Session::open("ac6");
+    let mut s = Session::open("head");
     s.seed(&[(true, &t.base), (false, &t.x_moved)]);
     s.pin_clock(SAME_DAY);
     s.show_versions();
@@ -1229,7 +1229,7 @@ fn the_head_line_names_the_file_the_count_the_prune_rule_and_the_store() {
 }
 
 // ---------------------------------------------------------------------------
-// AC7 — the empty states
+// The empty states
 // ---------------------------------------------------------------------------
 
 /// What the rail reads, galley by galley, joined.
@@ -1241,11 +1241,11 @@ fn rail_words(s: &Session) -> String {
         .join(" | ")
 }
 
-/// **AC7.** Before the first Save, and in a window with no store, the panel
+/// Before the first Save, and in a window with no store, the panel
 /// draws an empty state that says no version is recorded and names Save.
 #[test]
 fn before_the_first_save_and_with_no_store_the_panel_says_no_version_is_recorded_and_names_save() {
-    for (name, store) in [("ac7-first", Store::Kept), ("ac7-none", Store::None)] {
+    for (name, store) in [("empty-first", Store::Kept), ("empty-none", Store::None)] {
         let mut s = Session::open_as(name, store, (1440.0, 900.0));
         s.show_versions();
         let words = rail_words(&s);
@@ -1260,10 +1260,10 @@ fn before_the_first_save_and_with_no_store_the_panel_says_no_version_is_recorded
     }
 }
 
-/// **AC7, a store that cannot be opened** says why.
+/// **A store that cannot be opened** says why.
 #[test]
 fn a_store_that_cannot_be_opened_says_why() {
-    let mut s = Session::open_as("ac7-blocked", Store::Unopenable, (1440.0, 900.0));
+    let mut s = Session::open_as("unopenable", Store::Unopenable, (1440.0, 900.0));
     s.show_versions();
     let words = rail_words(&s);
     assert!(
@@ -1321,7 +1321,7 @@ fn a_save_lists_its_version_and_a_show_after_a_hide_reads_the_store_again() {
 }
 
 // ---------------------------------------------------------------------------
-// AC8 — the panel, as pixels
+// The panel, as pixels
 // ---------------------------------------------------------------------------
 
 /// The window the baselines are drawn in, the size the dashboard baselines use.
@@ -1416,7 +1416,7 @@ fn capture_the_versions_panel(mode: Mode, name: &str) -> image::RgbaImage {
         .to_rgba8()
 }
 
-/// **AC8, light.** The Versions panel over four versions matches its baseline
+/// **Light.** The Versions panel over four versions matches its baseline
 /// with the rail 236 high.
 #[test]
 fn the_versions_panel_light_baseline() {
@@ -1424,7 +1424,7 @@ fn the_versions_panel_light_baseline() {
     egui_kittest::image_snapshot(&image, "versions_panel_light");
 }
 
-/// **AC8, dark:** the same frame and the same script, the ink moved.
+/// **Dark:** the same frame and the same script, the ink moved.
 #[test]
 fn the_versions_panel_dark_baseline() {
     let image = capture_the_versions_panel(Mode::Dark, "versions_panel_dark");

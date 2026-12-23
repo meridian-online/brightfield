@@ -527,17 +527,6 @@ fn tree_indent(depth: usize) -> f32 {
     depth as f32 * spacing::SPACE_6
 }
 
-/// How many Protocols the door's tree `nodes` holds, in every group.
-pub(super) fn count_protocols(nodes: &[crate::door_tree::Node]) -> usize {
-    nodes
-        .iter()
-        .map(|node| match node {
-            crate::door_tree::Node::Group { children, .. } => count_protocols(children),
-            crate::door_tree::Node::Protocol { .. } => 1,
-        })
-        .sum()
-}
-
 /// The Protocol folder a door row's id names, when it names a Protocol's `arcform.yaml` on disk:
 /// the folder whose run records the row's run state is read from. A shipped start's id names none.
 pub(super) fn protocol_dir_of(id: &str) -> Option<PathBuf> {

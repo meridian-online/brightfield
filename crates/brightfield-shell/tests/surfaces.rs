@@ -459,8 +459,8 @@ fn shell_dark_surface() {
     shell_surface(Mode::Dark, "shell_dark");
 }
 
-/// The command palette, **open**, over a chart — AC5's baseline: the gate
-/// this card removed (the palette opening only where the graph held the
+/// The command palette, **open**, over a chart. A gate
+/// since removed (the palette opening only where the graph held the
 /// canvas) used to make this picture impossible to reach at all. One scripted
 /// `space`, then the settle frame, then capture.
 ///
@@ -1355,7 +1355,7 @@ fn card_padding_bands(card: egui::Rect) -> [Region; 3] {
     ]
 }
 
-/// **AC3, the fill half.** Inside a modal card, what is drawn does not depend
+/// **The fill half.** Inside a modal card, what is drawn does not depend
 /// on what is behind it — which is the whole of what "opaque" means and the
 /// exact property the fade-in defect broke.
 ///
@@ -1432,7 +1432,7 @@ fn uniform_colour(img: &image::RgbaImage, r: Region) -> Option<[u8; 4]> {
     Some(first)
 }
 
-/// **AC3, the backdrop half.** Outside the card, every pixel is the scrim
+/// **The backdrop half.** Outside the card, every pixel is the scrim
 /// token composited over the pixel the closed window had there — exactly, with
 /// no tolerance.
 ///
