@@ -29,7 +29,9 @@ use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{AggregateFunc, PlotNode, Spec};
 use brightfield_spec::edit::{plot_at_path, ChartEdit};
-use brightfield_spec::layout::PlotAxis;
+use brightfield_spec::layout::{
+    resolve_colour_domain, resolve_colour_scale_quantize, resolve_colour_steps, PlotAxis,
+};
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::channel::ShelfChannel;
@@ -583,6 +585,40 @@ fn a_stroke_that_names_the_groups_takes_their_colour_scale_with_it() {
         !saved.contains("colorDomain"),
         "the months are held to the kinds of weather:\n{saved}"
     );
+}
+
+#[test]
+fn a_colour_scale_the_plot_defaults_set_goes_and_the_chart_still_saves() {
+    for key in ["fill", "stroke"] {
+        let text = chart(
+            "plotDefaults:\n  colorDomain: [1, 50]\n  colorScale: quantize\n  colorN: 4\n",
+            &format!(
+                "- mark: dot\n  data: {{ from: days }}\n  x: goal\n  y: {{ avg: wind }}\n  {key}: goal\n"
+            ),
+        );
+        // `after` writes each edit to the text, as Save does, and reads it back.
+        let saved = after(&text, |spec, plot| {
+            put_column_layer(
+                spec,
+                plot,
+                0,
+                PlotAxis::X,
+                "month",
+                &columns(),
+                &RuleWritten::default(),
+            )
+        });
+        assert!(saved.contains(&format!("{key}: month")), "{saved}");
+        let parsed = parse_spec(&saved, Format::Yaml).expect("the saved chart parses");
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let (spec, plot) = (&parsed.spec, plot_of(&parsed.spec));
+        assert_eq!(resolve_colour_domain(plot, &spec.params), None, "{saved}");
+        assert!(
+            !resolve_colour_scale_quantize(plot, &spec.params),
+            "{saved}"
+        );
+        assert_eq!(resolve_colour_steps(plot, &spec.params), None, "{saved}");
+    }
 }
 
 #[test]

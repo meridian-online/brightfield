@@ -881,6 +881,22 @@ fn scale_leaves_column(
 ) -> Vec<ChartEdit> {
     let ramp = is_ramp_column(column, table);
     let diverging = resolve_colour_scale_diverging(target, &spec.params);
+    // A key from `plotDefaults:` has no line of the plot's own to take out, so a
+    // null on the plot, which draws as no key, stands over it.
+    let unset = |key: &str| {
+        if spec.plot_defaults.0.contains_key(key) {
+            ChartEdit::SetPlotAttribute {
+                plot: plot.clone(),
+                key: key.to_string(),
+                value: SpecValue::Null,
+            }
+        } else {
+            ChartEdit::RemovePlotAttribute {
+                plot: plot.clone(),
+                key: key.to_string(),
+            }
+        }
+    };
     let mut edits = Vec::new();
     // A domain the domain row writes goes, `Fixed` or two ends, as
     // `a_column_change_leaves_a_param_domain` holds: a `$param` or a word the
@@ -892,10 +908,7 @@ fn scale_leaves_column(
         target.attributes.get("colorDomain"),
         Some(SpecValue::String(word)) if word == "Fixed"
     ) {
-        edits.push(ChartEdit::RemovePlotAttribute {
-            plot: plot.clone(),
-            key: "colorDomain".to_string(),
-        });
+        edits.push(unset("colorDomain"));
     }
     if !ramp {
         // A column of names paints by category, so the scale brightfield
@@ -920,16 +933,10 @@ fn scale_leaves_column(
             .into_iter()
             .filter(|&key| shelfs_scale && (key == "colorScale" || written_number(key)));
         for key in keys {
-            edits.push(ChartEdit::RemovePlotAttribute {
-                plot: plot.clone(),
-                key: key.to_string(),
-            });
+            edits.push(unset(key));
         }
         if holds_own_pair(target.attributes.get("colorRange")) {
-            edits.push(ChartEdit::RemovePlotAttribute {
-                plot: plot.clone(),
-                key: "colorRange".to_string(),
-            });
+            edits.push(unset("colorRange"));
         }
     } else if diverging {
         let moments = table
@@ -942,10 +949,7 @@ fn scale_leaves_column(
                 key: "colorPivot".to_string(),
                 value: number_value(auto_pivot(moments)),
             },
-            None => ChartEdit::RemovePlotAttribute {
-                plot: plot.clone(),
-                key: "colorPivot".to_string(),
-            },
+            None => unset("colorPivot"),
         });
     }
     edits
