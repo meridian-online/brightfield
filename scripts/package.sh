@@ -761,7 +761,7 @@ case "$TARGET" in
     # do not survive it.
     rm -f "dist/${NAME}.dmg"
     stage_kb=$(du -sk "$APPSTAGE" | awk '{print $1}')
-    hdiutil create -volname Brightfield -srcfolder "$APPSTAGE" \
+    scripts/hdiutil-limited.sh create -volname Brightfield -srcfolder "$APPSTAGE" \
       -size "$((stage_kb + 65536))k" -format ULFO -ov "dist/${NAME}.dmg"
     (cd dist && shasum -a 256 "${NAME}.dmg" > "${NAME}.dmg.sha256")
     rm -rf "$APPSTAGE"

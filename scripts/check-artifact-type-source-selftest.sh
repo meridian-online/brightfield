@@ -464,6 +464,92 @@ expect_fail "a path that is not there" "no such artifact" "$TMP/absent.tar.gz" "
 expect_fail "a target with no DuckDB platform name" "no DuckDB platform name known" \
 	"$good" "x86_64-pc-windows-msvc"
 
+echo "== an hdiutil call that stalls is stopped, with everything under it"
+# A stalled `hdiutil create` once held the nightly for almost five hours, and
+# SIGTERM did not end every helper under it. The stand-in below has the same
+# shape: hdiutil waits on a helper, the helper ends on SIGTERM, and the
+# helper's own child ignores it, so that child is an orphan by the time it has
+# to be killed. The outer run covers this; the inner one has nothing to add.
+if [ -n "${BRIGHTFIELD_ARTIFACT_SELFTEST_INNER:-}" ]; then
+	echo "  --   inner run: the outer run covers these cases"
+else
+	STALL="$TMP/stall"
+	mkdir -p "$STALL"
+	cat >"$STALL/hdiutil" <<SH
+#!/usr/bin/env bash
+case "\$1" in
+info) echo "a line from hdiutil info"; exit 3 ;;
+detach) exit 0 ;;
+esac
+echo "\$1" >>"$STALL/calls"
+echo \$\$ >>"$STALL/pids"
+bash -c 'echo \$\$ >>"$STALL/pids"
+	bash -c "trap \"\" TERM; echo \\\$\\\$ >>\"$STALL/pids\"; while :; do sleep 1; done" &
+	wait' &
+wait
+SH
+	chmod +x "$STALL/hdiutil"
+
+	said="$(PATH="$STALL:$PATH" "$HERE/hdiutil-limited.sh" info 2>&1)"
+	status=$?
+	if [ "$status" -eq 3 ] && [ "$said" = "a line from hdiutil info" ]; then
+		echo "  ok   a call that ends in time keeps its own output and exit status"
+	else
+		echo "  FAIL a call that ended in time came back as exit ${status}: ${said}"
+		failures=$((failures + 1))
+	fi
+
+	# all_stopped — the stand-in started its three processes and none is left.
+	all_stopped() {
+		local pid left=0
+		if [ "$(wc -l <"$STALL/pids")" -ne 3 ]; then
+			echo "  FAIL the stand-in did not start its three processes, so nothing was tested"
+			return 1
+		fi
+		while read -r pid; do
+			if kill -0 "$pid" 2>/dev/null; then
+				echo "  FAIL process ${pid} outlived the stall"
+				kill -KILL "$pid" 2>/dev/null
+				left=1
+			fi
+		done <"$STALL/pids"
+		return "$left"
+	}
+
+	PATH="$STALL:$PATH" BRIGHTFIELD_HDIUTIL_LIMIT_SECONDS=2 \
+		"$HERE/hdiutil-limited.sh" create "$TMP/stalled.dmg" >"$out" 2>&1
+	status=$?
+	if [ "$status" -ne 124 ] || ! grep -qF "STALLED: \`hdiutil create $TMP/stalled.dmg\`" "$out"; then
+		echo "  FAIL a stalled call exited ${status}, not 124 with a message naming it:"
+		sed 's/^/       /' "$out"
+		failures=$((failures + 1))
+	elif ! all_stopped; then
+		failures=$((failures + 1))
+	else
+		echo "  ok   a stalled call exits 124, names itself and leaves no process behind"
+	fi
+
+	# The check itself, over an image whose attach stalls: refused after one
+	# attempt, since the retry is for an attach that fails.
+	if [ "$(uname -s)" = "Darwin" ]; then
+		rm -f "$STALL/pids" "$STALL/calls"
+		printf 'not read: the attach stalls first' >"$TMP/stalled.dmg"
+		if PATH="$STALL:$PATH" BRIGHTFIELD_HDIUTIL_LIMIT_SECONDS=2 \
+			"$CHECK" "$TMP/stalled.dmg" "$TARGET" >"$out" 2>&1; then
+			echo "  FAIL the check passed an image it could not attach"
+			failures=$((failures + 1))
+		elif ! grep -qF 'STALLED: `hdiutil attach' "$out" || [ "$(cat "$STALL/calls")" != "attach" ]; then
+			echo "  FAIL the check did not stop at one stalled attach and say so:"
+			sed 's/^/       /' "$out"
+			failures=$((failures + 1))
+		elif ! all_stopped; then
+			failures=$((failures + 1))
+		else
+			echo "  ok   the check refuses an image whose attach stalls, after one attempt"
+		fi
+	fi
+fi
+
 echo "== the disk image"
 if [ "$(uname -s)" != "Darwin" ]; then
 	echo "  --   not applicable on $(uname -s): hdiutil is macOS-only, and test.yml"
@@ -485,12 +571,15 @@ else
 		local kb
 		kb=$(du -sk "$stage" | awk '{print $1}')
 		rm -f "$TMP/$name.dmg"
-		hdiutil create -volname Brightfield -srcfolder "$stage" \
-			-size "$((kb + 65536))k" -format ULFO -ov "$TMP/$name.dmg" >/dev/null
+		"$HERE/hdiutil-limited.sh" create -volname Brightfield -srcfolder "$stage" \
+			-size "$((kb + 65536))k" -format ULFO -ov "$TMP/$name.dmg" >/dev/null || {
+			echo "selftest: could not make the disk image fixture '${name}'" >&2
+			return 1
+		}
 		printf '%s\n' "$TMP/$name.dmg"
 	}
 
-	img_good="$(make_image good)"
+	img_good="$(make_image good)" || exit 1
 	expect_pass "the app bundle's Contents/Resources/finetype is read and loaded" \
 		"$img_good" "$TARGET"
 	if grep -q 'STUB-RAN-THE-BINARY' "$out"; then
@@ -501,7 +590,7 @@ else
 		failures=$((failures + 1))
 	fi
 
-	img_none="$(make_image none --no-bundle)"
+	img_none="$(make_image none --no-bundle)" || exit 1
 	expect_fail "an image whose app carries no type source" \
 		"carries no type source at Brightfield.app/Contents/Resources/finetype" \
 		"$img_none" "$TARGET"

@@ -65,9 +65,9 @@ cleanup() {
   local rc=$?
   if [ -n "$MOUNT" ]; then
     local n=0
-    until hdiutil detach "$MOUNT" -quiet >/dev/null 2>&1; do
+    until "$HERE/hdiutil-limited.sh" detach "$MOUNT" -quiet >/dev/null 2>&1; do
       n=$((n + 1))
-      [ "$n" -lt 5 ] || { hdiutil detach "$MOUNT" -force -quiet >/dev/null 2>&1 || true; break; }
+      [ "$n" -lt 5 ] || { "$HERE/hdiutil-limited.sh" detach "$MOUNT" -force -quiet >/dev/null 2>&1 || true; break; }
       sleep 1
     done
   fi
@@ -85,14 +85,17 @@ trap cleanup EXIT
 # failed attempt left behind; the same measured flake and the same answer as
 # attach_image in scripts/check-artifact-type-source.sh.
 attach_image() {
-  local n=0 dev img
+  local n=0 rc dev img
   img="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
-  until hdiutil attach -nobrowse -noverify -readonly -mountpoint "$2" "$1" >/dev/null; do
-    for dev in $(hdiutil info | awk -v p="$img" '
+  until "$HERE/hdiutil-limited.sh" attach -nobrowse -noverify -readonly -mountpoint "$2" "$1" >/dev/null; do
+    rc=$?
+    for dev in $("$HERE/hdiutil-limited.sh" info | awk -v p="$img" '
       $1 == "image-path" { hit = (index($0, p) > 0); next }
       hit && $1 ~ /^\/dev\/disk[0-9]+$/ { print $1; hit = 0 }'); do
-      hdiutil detach "$dev" -force -quiet >/dev/null 2>&1 || true
+      "$HERE/hdiutil-limited.sh" detach "$dev" -force -quiet >/dev/null 2>&1 || true
     done
+    # 124 is a stall that ran out its time limit: trying again would wait it out again.
+    [ "$rc" -ne 124 ] || return 1
     n=$((n + 1))
     [ "$n" -lt 4 ] || return 1
     sleep 2
