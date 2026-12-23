@@ -24,9 +24,12 @@
 //! - a step that reads a file one of those would write and that is not on disk
 //!   yet, and each step that reads or changes what such a step makes, since the
 //!   run would stop at it;
-//! - a step that reads such a file once it is there and has run before, with
-//!   each step that has run and reads, makes or changes the same tables, which
-//!   stand as they are until the next Run.
+//! - a step that adds to or changes another step's table with what comes of
+//!   such a file, when a step reading the file has not run before, since the
+//!   next Run would do so again;
+//! - a step that reads such a file and has run before, whether or not the file
+//!   is there, with each step that has run and reads, makes or changes the same
+//!   tables, which stand as they are until the next Run.
 //!
 //! A hook is left out for the same reasons.
 //!
@@ -71,6 +74,10 @@ pub(crate) fn run_in_a_copy(dir: &Path, runner: &Runner) -> Finished {
 }
 
 fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
+    // A refused run ends at once, unrun, saying why, whoever has the turn.
+    if crate::trust::refuses_run(dir) {
+        return Run::begin(runner, dir, || {}).wait();
+    }
     // Held from before arc's record is read, which cannot be done while another
     // process runs the Protocol
     // (`a_preview_waits_its_turn_to_read_what_has_run`), until that record is
@@ -89,8 +96,8 @@ fn run_in(dir: &Path, runner: &Runner, a_copy: bool) -> Finished {
         }
         Err(why) => return held(dir, &why),
     };
-    // The stand-in is at a path no trust record names, so the Protocol's own
-    // folder is asked: a refused run ends at once, unrun, saying why.
+    // Asked again, since trust may have been taken back during the wait: the
+    // stand-in is at a path no trust record names.
     if crate::trust::refuses_run(dir) {
         drop(lock);
         return Run::begin(runner, dir, || {}).wait();
@@ -366,24 +373,36 @@ impl Without {
                     .map(|step| name_of(step).to_string())
                     .collect()
             };
-            let (waiting, mut stand) = (reading(&unwritten), reading(&written));
-            if !waiting.is_empty() {
+            let (mut waiting, mut stand) = (reading(&unwritten), reading(&written));
+            if !waiting.is_empty() || !stand.is_empty() {
+                let ran = crate::own_files::recorded_steps(&db)?;
+                let protocol = reading_of(dir)?;
+                // arc judges a reader by the file in a preview, where no step
+                // makes it, and not in a Run, so the next Run runs again one
+                // that a preview ran, and what follows from it. That does no
+                // harm where their tables are made afresh, and adds rows a
+                // second time to any other
+                // (`a_new_step_that_adds_an_exports_rows_to_a_table_waits_for_run`).
+                let new = stand.difference(&ran).cloned().collect();
+                let (again, remade) = with_what_reads_them(&protocol, new);
+                waiting.extend(
+                    protocol
+                        .steps
+                        .iter()
+                        .filter(|step| again.contains(&step.name))
+                        .filter(|step| step.changes.iter().any(|t| !remade.contains(t)))
+                        .map(|step| step.name.clone()),
+                );
                 let out;
-                (out, unmade) = with_what_reads_them(dir, waiting)?;
+                (out, unmade) = with_what_reads_them(&protocol, waiting);
                 stand.extend(out.iter().cloned());
                 left_out.extend(out);
-            }
-            // arc counts a file no step makes among what the step reading it is
-            // judged by, so without the export that step would run again at each
-            // open, and a match or a model can take hours. One that has run
-            // keeps what it made until the next Run, whether its file is there
-            // or not.
-            if !stand.is_empty() {
-                let ran = crate::own_files::recorded_steps(&db)?;
+                // For the same reason a match or a model over the file, which
+                // can take hours, would run again at each open. One that has
+                // run keeps what it made until the next Run, whether its file
+                // is there or not.
                 stand.retain(|name| ran.contains(name));
-                if !stand.is_empty() {
-                    left_out.extend(with_what_shares_their_tables(dir, stand, &ran)?);
-                }
+                left_out.extend(with_what_shares_their_tables(&protocol, stand, &ran));
             }
             steps.retain(|step| !left_out.contains(name_of(step)));
         }
@@ -457,7 +476,7 @@ fn reading_of(dir: &Path) -> Result<arc::spec::ProtocolReading, String> {
     arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())
 }
 
-/// The steps `stand` of the Protocol in `dir`, with each step of `ran` that
+/// The steps `stand` of the Protocol `reading` is of, with each step of `ran` that
 /// reads, makes or changes a table one of them makes or changes, and so on from
 /// those. They are left together, so their tables stay as the last run left
 /// them: one that ran without the rest would add its rows to a table again, or
@@ -466,11 +485,10 @@ fn reading_of(dir: &Path) -> Result<arc::spec::ProtocolReading, String> {
 ///
 /// A step that has not run is not among them, since the tables it reads are there.
 fn with_what_shares_their_tables(
-    dir: &Path,
+    reading: &arc::spec::ProtocolReading,
     mut stand: BTreeSet<String>,
     ran: &BTreeSet<String>,
-) -> Result<BTreeSet<String>, String> {
-    let reading = reading_of(dir)?;
+) -> BTreeSet<String> {
     loop {
         let tables: BTreeSet<&String> = reading
             .steps
@@ -486,19 +504,18 @@ fn with_what_shares_their_tables(
             }
         }
         if stand.len() == before {
-            return Ok(stand);
+            return stand;
         }
     }
 }
 
-/// The steps `out` of the Protocol in `dir`, with each step that reads or
+/// The steps `out` of the Protocol `reading` is of, with each step that reads or
 /// changes what one of them makes, as arc reads the Protocol; and what those
 /// steps make.
 fn with_what_reads_them(
-    dir: &Path,
+    reading: &arc::spec::ProtocolReading,
     mut out: BTreeSet<String>,
-) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-    let reading = reading_of(dir)?;
+) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut unmade = BTreeSet::new();
     // In run order, so one pass meets each step after what it reads.
     for step in &reading.steps {
@@ -508,7 +525,7 @@ fn with_what_reads_them(
             unmade.extend(step.creates.iter().cloned());
         }
     }
-    Ok((out, unmade))
+    (out, unmade)
 }
 
 /// The folder a preview runs in for the Protocol's own.

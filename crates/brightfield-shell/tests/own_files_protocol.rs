@@ -757,6 +757,67 @@ fn a_preview_keeps_its_turn_until_the_steps_it_left_out_are_forgotten() {
     );
 }
 
+/// A step new to the Protocol that adds an exported file's rows to a table is run once, by Run: a
+/// preview that ran it would have Run add them again, since arc judges it by the file in one and
+/// not in the other. A new step that makes a table of its own from the file is previewed.
+#[test]
+fn a_new_step_that_adds_an_exports_rows_to_a_table_waits_for_run() {
+    let p = own_files::create(&csv_folder("exporting-then-more").join("orders.csv")).unwrap();
+    let manifest = p.dir.join("arcform.yaml");
+    let add = |steps: &[(&str, &str)], op: &str| {
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        for (step, sql) in steps {
+            std::fs::write(p.dir.join(format!("models/{step}.sql")), sql).unwrap();
+            text.push_str(&format!("  - name: {step}\n    sql: models/{step}.sql\n"));
+        }
+        text.push_str(op);
+        std::fs::write(&manifest, text).unwrap();
+    };
+    let run = || {
+        let run = brightfield_shell::run::Run::begin(&runner(), &p.dir, || {}).wait();
+        assert!(run.succeeded, "{}", run.log);
+    };
+    let db = arc::spec::protocol_db_path(&p.dir).unwrap();
+    let rows = |table: &str| query_strings(&db, &format!("SELECT count(*)::VARCHAR FROM {table}"));
+
+    add(
+        &[(
+            "total",
+            "CREATE OR REPLACE TABLE total AS SELECT id FROM raw_orders;\n",
+        )],
+        "  - name: export\n    op: parquet_export@1\n    with:\n      input: raw_orders\n      \
+         dest: out/orders.parquet\n",
+    );
+    run();
+    add(
+        &[
+            (
+                "more",
+                "INSERT INTO total SELECT id FROM read_parquet('out/orders.parquet');\n",
+            ),
+            (
+                "own",
+                "CREATE OR REPLACE TABLE own AS FROM read_parquet('out/orders.parquet');\n",
+            ),
+            ("further", "INSERT INTO total SELECT id FROM own;\n"),
+        ],
+        "",
+    );
+    own_files::reopen_one_source(&p.dir, &runner()).unwrap();
+    assert_eq!(
+        rows("total"),
+        ["2"],
+        "the preview left the new steps to Run"
+    );
+    assert_eq!(
+        rows("own"),
+        ["2"],
+        "the preview ran the step with its own table"
+    );
+    run();
+    assert_eq!(rows("total"), ["6"], "Run added each step's rows once");
+}
+
 #[test]
 fn a_preview_waits_its_turn_to_read_what_has_run() {
     let (p, _outside) = exporting("exporting-waits");
