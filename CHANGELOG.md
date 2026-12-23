@@ -15,6 +15,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - Outcome-first Protocol grouping and folding: the Spine groups steps under uniform collapsible stage headers (`Acquire`, `Shape`, `Join`, `Model`, `Publish`, and custom stages), merges 1:1 `(Step, Asset)` rows, nests optional authored `group:` headers, and tucks mechanical ingest, key-cleaning, and publish-gate scaffolding into collapsible plumbing drawers beneath their outcome nodes with rolled-up warning and quarantine badges.
 - Default stage and group tile folding for large Protocols (`> 8` non-plumbing steps) with explicit neutral-ink stage eyebrows and kind badges on open Graph cards, stacked tiles for collapsed stages and groups, shared fold state across Spine, Graph, and Model view (`Compact` and `Expand all`), and automatic expansion of collapsed folds enclosing failed steps.
 - Non-destructive Workflow Graph filtering and lineage focus: quick-chip filter header (`Find step or table...`, stage chips, contextual kind chips, `Warnings` toggle, and one-click `Upstream` / `Downstream` / `Both` dimmed lineage focus), hidden-match pills on collapsed tiles and drawers, and a compact Spine `Filter` strip when viewing a Protocol's Grid, Chart, or Step pane.
+- The Downloaded assets sheet shows how much space earlier versions of the example Protocols take, under Runtime artefacts, and Clear removes the ones you have not changed.
 - The Credentials sheet has templates for Google Cloud Storage and Azure Blob.
 - Brightfield runs `opendal_fetch` steps, which copy a file from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the Protocol's folder. Earlier releases opened such a Protocol but refused to run it.
 - A saved filter's condition is edited in the Inspector's Step section. The filter's rows preview as you type, and Save writes the condition into the same step.
@@ -33,6 +34,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ### Fixed
 
+- A CSV, TSV, Parquet, JSON or Excel file added from a folder named like `data [2024]` loads its own rows. Before, a folder beside it whose name fitted the brackets, such as `data 2`, could be read in its place without an error. A load step saved before this keeps the path it has.
 - `⌘S` in the YAML editor now saves the text into the Protocol when its chart has never been saved. It wrote only a temporary file, showed nothing left to save, and lost the text when the window closed.
 - Opening a Protocol of your own files, adding a file or a join to it, or looking at a table no run has made no longer runs its `COPY ... TO` and `EXPORT DATABASE` steps. Only Run writes their files.
 - Text that does not parse yet, typed over a step's table, no longer makes the next preview load the data file again.

@@ -3127,15 +3127,16 @@ mod tests {
                 "{folder}: a file the Protocol was not made from was read"
             );
 
-            // A run would read this one for the folder named `data [2024]`.
+            // A path into `data [2024]` that is not written as a pattern reads this one.
             std::fs::create_dir(root.path().join("data 2")).expect("another folder");
             std::fs::write(root.path().join("data 2/orders.csv"), "id\n9\n").expect("others");
-            let now = previewed(&dir, &load);
-            if folder == "data" {
-                assert_previews_three_rows(now, folder);
-            } else {
+            assert_previews_three_rows(previewed(&dir, &load), folder);
+            if folder == "data [2024]" {
+                // As a load step saved before its path was written as a pattern has it.
+                let older = load.replace("[[]2024]", "[2024]");
+                assert_ne!(load, older);
                 assert!(
-                    matches!(now, WorkerOutcome::Error(_)),
+                    matches!(previewed(&dir, &older), WorkerOutcome::Error(_)),
                     "the preview showed other rows than a run would load"
                 );
             }
