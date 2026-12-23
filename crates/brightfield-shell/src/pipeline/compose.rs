@@ -36,7 +36,7 @@ use brightfield_render::scene::{
     UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
-use brightfield_spec::analysis::build_brushable_bindings;
+use brightfield_spec::analysis::{build_brushable_bindings, rows_page};
 use brightfield_spec::ast::{PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
@@ -64,6 +64,15 @@ use super::{
     GestureBinding, MarkFault, TileTiming,
 };
 use crate::design::Mode;
+
+/// **Whether `spec` is a page of rows alone** ([`rows_page`]): the dashboard
+/// written for a table none of whose columns can be charted
+/// ([`crate::dashboard::Dashboard::to_spec`]). It composes as a blank page. A
+/// page that does lay out a plot and draws none of its marks is a failure, and
+/// says so.
+pub(crate) fn page_has_no_charts(spec: &Spec) -> bool {
+    rows_page(spec).is_some()
+}
 
 /// **The rate a session will run at when nobody named one.**
 ///
@@ -1352,7 +1361,8 @@ pub(super) fn compose_from_results(
     };
 
     let any_active = plot_placements.is_none_or(|ps| ps.iter().any(|p| *p != PlotPlacement::Skip));
-    if placements.is_empty() && any_active {
+    let no_charts = page_has_no_charts(spec);
+    if placements.is_empty() && any_active && !no_charts {
         // Carry the reasons out with the failure. When EVERY mark is refused
         // there is no composition to hang [`Composed::mark_faults`] on, and
         // this is exactly the case where the reasons matter most — a bare "No
@@ -1372,7 +1382,7 @@ pub(super) fn compose_from_results(
         });
     }
 
-    let (width, height) = if plot_placements.is_some() {
+    let (width, height) = if plot_placements.is_some() || no_charts {
         let w = plots
             .iter()
             .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)

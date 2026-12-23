@@ -49,6 +49,7 @@ use brightfield_workbench::subject::RunState;
 use vello::Scene;
 
 use crate::design::Mode;
+pub(crate) use compose::page_has_no_charts;
 use compose::{
     compose_from_results, marks_beyond_frame, resolved_sample, unsampled_facts, ComposeInputs,
 };
@@ -249,7 +250,8 @@ pub struct Composed {
     /// The spec's `meta.title`, if declared.
     pub title: Option<String>,
     /// The placed plots, with the scales and gesture bindings each was
-    /// composed against. Empty only for [`Composed::empty`].
+    /// composed against. Empty for [`Composed::empty`], for a page with no
+    /// charts, and where every plot was skipped.
     pub plots: Vec<PlotHandle>,
     /// The spec's slider-backed scalar params, for the controls rail.
     pub params: Vec<ParamControl>,
@@ -944,9 +946,13 @@ pub fn presenting_rows_mark(spec: &Spec) -> usize {
 /// mark itself, an annotation rule say, and its later layers from a table.
 /// That chart still reads the table, so the presenting mark's inline rows
 /// pass it to the next mark rather than answer that there is none. `None`
-/// when no mark reads a source.
+/// when no mark reads a source. A page with no charts reads the table it was
+/// written for ([`brightfield_spec::analysis::rows_page`]).
 #[must_use]
 pub fn reads_source(spec: &Spec) -> Option<(usize, String)> {
+    if let Some(page) = brightfield_spec::analysis::rows_page(spec) {
+        return Some((0, page.source.to_string()));
+    }
     let marks = collect_marks(spec);
     let from = |at: usize| match marks.get(at)?.data.as_ref()? {
         MarkData::From { source, .. } => Some((at, source.clone())),

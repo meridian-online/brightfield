@@ -158,6 +158,63 @@ fn grid_over_a_run_view_lists_its_rows() {
     );
 }
 
+/// The folder of [`ran_folder`], with the second table made again in the shape
+/// of a failed-rows table: lineage columns, and two columns that hold one value
+/// each, so that no column of it gets a chart.
+fn open_with_nothing_to_chart(stem: &str) -> scenes::Window {
+    let dir = ran_folder(stem, &[]);
+    let conn = duckdb::Connection::open(dir.join("local.duckdb")).expect("the database");
+    conn.execute_batch(
+        "CREATE OR REPLACE TABLE price_bands AS
+         SELECT 'prices.csv' AS __source_file, range + 7001 AS __source_row,
+                'beds' AS \"column\", 'NA' AS value
+         FROM range(6);",
+    )
+    .expect("the failed-rows table");
+    drop(conn);
+    let mut win = scenes::Window::open(boot_over(&dir));
+    win.expand_spine();
+    win
+}
+
+#[test]
+fn a_table_with_no_column_to_chart_still_lists_its_rows() {
+    let mut win = open_with_nothing_to_chart("no-chart");
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS),
+        "the window did not move to the table: {}",
+        win.said()
+    );
+    let seen = drawn(&win);
+    // The grid shows lineage columns only of a table named `*__failed`, so
+    // each row reads as its two other cells.
+    for cell in ["beds", "NA"] {
+        let rows = seen.iter().filter(|t| *t == cell).count();
+        assert_eq!(rows, 6, "not every row shows {cell}: {seen:?}");
+    }
+    assert!(
+        !seen.iter().any(|t| t.contains("No rows for")),
+        "the grid still refuses the rows: {seen:?}"
+    );
+    assert_eq!(
+        win.said(),
+        "",
+        "a banner was raised over a table that opened"
+    );
+
+    // And back: the opened table's dashboard is drawn as it was.
+    click_grid_under(&mut win, "prices");
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(OPENED)
+    );
+    assert_eq!(win.app.chart_doc().stacked_tiles(), Some(1));
+}
+
 #[test]
 fn moving_to_another_node_adds_no_dashboard_to_it() {
     let mut win = open("nodash", &[]);

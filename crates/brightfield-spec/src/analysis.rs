@@ -2600,6 +2600,40 @@ fn collect_produced_params(spec: &Spec) -> HashSet<String> {
     produced
 }
 
+/// The rows a page with nothing laid out on it stands for: see [`rows_page`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowsPage<'a> {
+    /// The page's one data source.
+    pub source: &'a str,
+    /// The first selection the page declares, which filters those rows.
+    pub filter_by: Option<&'a str>,
+}
+
+/// **The rows of a page with nothing laid out on it**: an empty `vconcat` or
+/// `hconcat` over exactly one data source, which is how a table none of whose
+/// columns can be charted is written. Its rows are that source's, filtered by
+/// the first selection the page declares. `None` for a page that lays anything
+/// out, and for an empty one over no source or several, which does not say
+/// whose rows it is.
+#[must_use]
+pub fn rows_page(spec: &Spec) -> Option<RowsPage<'_>> {
+    match spec.root.as_ref()? {
+        Component::VConcat(page) | Component::HConcat(page) if page.items.is_empty() => {}
+        _ => return None,
+    }
+    let mut sources = spec.data.keys();
+    let source = sources.next()?;
+    if sources.next().is_some() {
+        return None;
+    }
+    let filter_by = spec
+        .params
+        .iter()
+        .find(|(_, node)| matches!(node, ParamNode::Selection(_)))
+        .map(|(name, _)| name.as_str());
+    Some(RowsPage { source, filter_by })
+}
+
 /// Run all static analyses on a parsed Spec.
 ///
 /// Returns `Err` if a cycle is detected in the param dependency graph
@@ -2613,7 +2647,12 @@ pub fn analyse_spec(spec: &Spec) -> Result<SpecAnalysis, ParseError> {
     // collect_subscribers, and legends (whose `as:` is deliberately NOT a
     // subscription) are covered by the produced set, keeping the
     // two producer forms symmetric.
-    let produced = collect_produced_params(spec);
+    let mut produced = collect_produced_params(spec);
+    // The selection that filters a page of rows alone has no component to
+    // subscribe it, and is used all the same.
+    if let Some(by) = rows_page(spec).and_then(|page| page.filter_by) {
+        produced.insert(by.to_string());
+    }
     let mut warnings: Vec<ParseWarning> = Vec::new();
     for (name, subscribers) in &subscriber_graph {
         if subscribers.is_empty() && spec.params.contains_key(name) && !produced.contains(name) {
@@ -2992,6 +3031,40 @@ plot:
                 .any(|w| matches!(w, ParseWarning::DeadParam { name } if name == "unused")),
             "should warn about dead param 'unused'"
         );
+    }
+
+    #[test]
+    fn a_page_of_rows_alone_reads_its_one_source_and_uses_its_selection() {
+        let page = |data: &str, root: &str| {
+            let yaml =
+                format!("params:\n  k: 1\n  sel: {{ select: crossfilter }}\ndata:\n{data}{root}");
+            parse_spec(&yaml, Format::Yaml).expect("parses").spec
+        };
+        let one = "  t: { file: t.parquet }\n";
+        let spec = page(one, "vconcat: []\n");
+        assert_eq!(
+            rows_page(&spec),
+            Some(RowsPage {
+                source: "t",
+                filter_by: Some("sel")
+            })
+        );
+        let dead: Vec<String> = analyse_spec(&spec)
+            .expect("analysis succeeds")
+            .warnings
+            .into_iter()
+            .filter_map(|w| match w {
+                ParseWarning::DeadParam { name } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dead, ["k"], "only the parameter nothing reads is unused");
+
+        // Two sources do not say whose rows, and a page with a plot has marks.
+        let two = "  t: { file: t.parquet }\n  u: { file: u.parquet }\n";
+        assert_eq!(rows_page(&page(two, "vconcat: []\n")), None);
+        let plot = "vconcat:\n  - plot:\n    - { mark: dot, data: { from: t }, x: a, y: b }\n";
+        assert_eq!(rows_page(&page(one, plot)), None);
     }
 
     #[test]

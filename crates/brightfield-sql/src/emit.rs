@@ -1493,7 +1493,9 @@ impl RowsAudience {
 /// # Errors
 ///
 /// [`EmitError::InvariantViolation`] if `mark_index` is out of bounds, or
-/// [`EmitError::UnsupportedMark`] for a mark without a `from`-source.
+/// [`EmitError::UnsupportedMark`] for a mark without a `from`-source. A page of
+/// rows alone ([`brightfield_spec::analysis::rows_page`]) has no mark, and its
+/// rows are read at index 0.
 pub fn emit_rows_query(
     spec: &Spec,
     mark_index: usize,
@@ -1502,6 +1504,22 @@ pub fn emit_rows_query(
     audience: RowsAudience,
 ) -> Result<EmittedQuery, EmitError> {
     let marks_with_paths = collect_marks_with_paths(spec);
+    // A page of rows alone has no mark to read them at, and is read as though
+    // its one source were mark 0. No plot publishes into its selection, so
+    // both audiences drop nothing.
+    if let Some(page) = brightfield_spec::analysis::rows_page(spec).filter(|_| mark_index == 0) {
+        let plan = QueryPlan::Source {
+            table: page.source.to_string(),
+        };
+        return Ok(emit_rows_plan(
+            spec,
+            plan,
+            page.filter_by,
+            crate::lower::NO_SELF_EXCLUDE,
+            param_values,
+            selection_predicates,
+        ));
+    }
     let (mark, mark_path) =
         marks_with_paths
             .get(mark_index)
@@ -1532,15 +1550,34 @@ pub fn emit_rows_query(
     let base = QueryPlan::Source {
         table: source.clone(),
     };
-    let mut plan = crate::lower::apply_data_filter(extras, base);
+    let plan = crate::lower::apply_data_filter(extras, base);
 
-    // The same live selection filter and the same `compile_selection` the chart
-    // mark receives. What `audience` decides is the self-exclusion identity: a
-    // mark passes its own plot node path and drops the clause that plot
-    // published, a reader passes the sentinel and drops nothing.
-    if let Some(selection_name) = mark_filter_by_name(mark) {
+    // What `audience` decides is the self-exclusion identity: a mark passes its
+    // own plot node path and drops the clause that plot published, a reader
+    // passes the sentinel and drops nothing.
+    Ok(emit_rows_plan(
+        spec,
+        plan,
+        mark_filter_by_name(mark),
+        audience.self_source(mark_path),
+        param_values,
+        selection_predicates,
+    ))
+}
+
+/// [`emit_rows_query`]'s SQL for the rows of `plan` under the selection
+/// `filter_by` names: the same live selection filter and the same
+/// `compile_selection` a chart's mark receives.
+fn emit_rows_plan(
+    spec: &Spec,
+    mut plan: QueryPlan,
+    filter_by: Option<&str>,
+    self_source: &str,
+    param_values: Option<&ParamValues>,
+    selection_predicates: Option<&[SelectionPredicate]>,
+) -> EmittedQuery {
+    if let Some(selection_name) = filter_by {
         if let Some(ParamNode::Selection(sel_node)) = spec.params.get(selection_name) {
-            let self_source = audience.self_source(mark_path);
             let contributors: &[(String, Predicate)] = selection_predicates
                 .and_then(|all| {
                     all.iter()
@@ -1566,11 +1603,11 @@ pub fn emit_rows_query(
         None => rendered,
     };
 
-    Ok(EmittedQuery {
+    EmittedQuery {
         sql,
         bindings,
         plan_hash,
-    })
+    }
 }
 
 /// Substitute `$name` param placeholders in `sql` with escaped literals drawn

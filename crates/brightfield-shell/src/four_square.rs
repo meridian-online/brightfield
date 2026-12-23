@@ -169,6 +169,14 @@ pub fn suggestions(
     if allow_backdrop {
         dashboard = dashboard.with_countries_backdrop();
     }
+    if dashboard.tiles().is_empty() {
+        cells.push(Cell::Reason {
+            line: "A dashboard over every column: none of them can be charted".to_string(),
+        });
+        return cells
+            .try_into()
+            .expect("three chart cells and a dashboard's reason make four");
+    }
     let full = dashboard.to_spec();
     let preview = dashboard.to_preview_spec(PREVIEW_COLUMN_TILES);
     cells.push(
