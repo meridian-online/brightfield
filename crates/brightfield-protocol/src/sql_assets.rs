@@ -327,7 +327,8 @@ pub fn file_writes(sql: &str) -> Option<FileWrites> {
 /// Whether running `sql` a second time leaves the database as the first run did:
 /// a plain `CREATE TABLE` fails on the table it made, and an `INSERT INTO` adds
 /// its rows again. Each is repeatable over a table the same SQL has just made
-/// afresh or dropped. Read by token, and a statement not known to be repeatable
+/// afresh or dropped. A table that SQL reads and then makes afresh is not
+/// repeatable, whichever tables the rows pass through between. Read by token, and a statement not known to be repeatable
 /// is taken not to be. A statement that writes a file is, since it writes the
 /// file over.
 #[must_use]
@@ -336,8 +337,7 @@ pub fn can_repeat(sql: &str) -> bool {
     if Tokenizer::new(&dialect, sql).tokenize().is_err() {
         return false;
     }
-    // What the statements so far made afresh or dropped.
-    let mut afresh = BTreeSet::new();
+    let mut so_far = SoFar::default();
     split_statements(sql).iter().all(|fragment| {
         let tokens: Vec<Token> = Tokenizer::new(&dialect, &fragment.text)
             .tokenize()
@@ -347,7 +347,7 @@ pub fn can_repeat(sql: &str) -> bool {
             .collect();
         tokens.is_empty()
             || file_write_target(&tokens).is_some()
-            || statement_can_repeat(&fragment.text, &tokens, &mut afresh)
+            || so_far.can_repeat(&fragment.text, &tokens)
     })
 }
 
@@ -362,47 +362,84 @@ const CHANGING_WORDS: &[(&str, &[&str])] = &[
     ("copy", &[]),
 ];
 
-/// [`can_repeat`] for the one statement `text`, read as `tokens`, after those
-/// that made or dropped `afresh`.
-fn statement_can_repeat(text: &str, tokens: &[Token], afresh: &mut BTreeSet<String>) -> bool {
-    let first = &tokens[0];
-    let has = |word: &str| tokens.iter().any(|token| is_word(token, word));
-    // The position of the first token from `at` that is none of `words`.
-    let past = |at: usize, words: &[&str]| {
-        at + tokens[at..]
-            .iter()
-            .take_while(|token| words.iter().any(|word| is_word(token, word)))
-            .count()
-    };
-    if is_word(first, "use") {
-        // A bare name means another table from here on.
-        afresh.clear();
-        return true;
-    }
-    if is_word(first, "with") {
-        return !["insert", "update", "delete", "merge"].into_iter().any(has);
-    }
-    if SESSION_WORDS
-        .iter()
-        .chain(&["describe", "show", "summarize", "values", "comment"])
-        .any(|word| is_word(first, word))
-    {
-        return true;
-    }
-    if is_word(first, "truncate") {
-        return true;
-    }
-    if is_word(first, "drop") {
-        // The kind of thing dropped is one word.
-        let at = past(tokens.len().min(2), &["if", "exists"]);
-        let Some(name) = name_at(tokens, at) else {
-            return false;
+/// What the statements of a file before the one being read have done.
+#[derive(Default)]
+struct SoFar {
+    /// The tables they made afresh or dropped.
+    afresh: BTreeSet<String>,
+    /// The tables they read as an earlier run left them.
+    read: BTreeSet<String>,
+}
+
+impl SoFar {
+    /// [`can_repeat`] for the one statement `text`, read as `tokens`.
+    fn can_repeat(&mut self, text: &str, tokens: &[Token]) -> bool {
+        let first = &tokens[0];
+        let is_one_of = |words: &[&str]| words.iter().any(|word| is_word(first, word));
+        // The position of the first token from `at` that is none of `words`.
+        let past = |at: usize, words: &[&str]| {
+            at + tokens[at..]
+                .iter()
+                .take_while(|token| words.iter().any(|word| is_word(token, word)))
+                .count()
         };
-        let known = at > 2 || afresh.contains(&name);
-        afresh.insert(name);
-        return known;
+        if is_word(first, "use") {
+            // A bare name means another table from here on.
+            self.afresh.clear();
+            return true;
+        }
+        if is_word(first, "with") {
+            return !tokens.iter().any(|token| {
+                ["insert", "update", "delete", "merge"]
+                    .iter()
+                    .any(|word| is_word(token, word))
+            });
+        }
+        if is_word(first, "set") {
+            self.note_reads(text, &tokens[1..]);
+            return true;
+        }
+        if is_one_of(SESSION_WORDS)
+            || is_one_of(&[
+                "describe",
+                "show",
+                "summarize",
+                "values",
+                "comment",
+                "truncate",
+            ])
+        {
+            return true;
+        }
+        if is_word(first, "drop") {
+            // The kind of thing dropped is one word.
+            let at = past(tokens.len().min(2), &["if", "exists"]);
+            let Some(name) = name_at(tokens, at) else {
+                return false;
+            };
+            return (at > 2 || self.afresh.contains(&name)) && self.make_afresh(name);
+        }
+        if is_word(first, "create") {
+            return self.create_can_repeat(text, tokens, &past);
+        }
+        let changed = CHANGING_WORDS
+            .iter()
+            .find(|(word, _)| is_word(first, word))
+            .and_then(|(_, before)| name_at(tokens, past(1, before)));
+        let can = changed.is_some_and(|name| self.afresh.contains(&name));
+        if can {
+            self.note_reads(text, &tokens[1..]);
+        }
+        can
     }
-    if is_word(first, "create") {
+
+    /// [`Self::can_repeat`] for a `CREATE`; `past` as it is there.
+    fn create_can_repeat(
+        &mut self,
+        text: &str,
+        tokens: &[Token],
+        past: &dyn Fn(usize, &[&str]) -> usize,
+    ) -> bool {
         let replaces = tokens.get(1).is_some_and(|token| is_word(token, "or"));
         let kind = past(
             if replaces { tokens.len().min(3) } else { 1 },
@@ -416,28 +453,64 @@ fn statement_can_repeat(text: &str, tokens: &[Token], afresh: &mut BTreeSet<Stri
         let Some(name) = name_at(tokens, at) else {
             return false;
         };
-        if guarded {
-            return true;
-        }
         if tokens
             .get(kind)
             .is_some_and(|token| is_word(token, "index"))
         {
             // An index goes with the table it is on.
-            return tokens
-                .iter()
-                .position(|token| is_word(token, "on"))
-                .and_then(|on| name_at(tokens, on + 1))
-                .is_some_and(|table| replaces || afresh.contains(&table));
+            return guarded
+                || tokens
+                    .iter()
+                    .position(|token| is_word(token, "on"))
+                    .and_then(|on| name_at(tokens, on + 1))
+                    .is_some_and(|table| replaces || self.afresh.contains(&table));
         }
-        let was_afresh = !afresh.insert(name.clone());
-        // `CREATE OR REPLACE TABLE t AS FROM t` builds on what is there.
-        return was_afresh || of_the_session || (replaces && !reads(text, &name));
+        self.note_reads(text, &tokens[(at + 1).min(tokens.len())..]);
+        guarded
+            || ((replaces || of_the_session || self.afresh.contains(&name))
+                && self.make_afresh(name))
     }
-    CHANGING_WORDS.iter().any(|(word, before)| {
-        is_word(first, word)
-            && name_at(tokens, past(1, before)).is_some_and(|name| afresh.contains(&name))
-    })
+
+    /// Take `name` as made afresh or dropped, and say whether a second run would
+    /// find what the statements so far read of it unchanged.
+    fn make_afresh(&mut self, name: String) -> bool {
+        // `kept` and `main.kept` may be one table.
+        let same = |read: &String| {
+            *read == name
+                || read.ends_with(&format!(".{name}"))
+                || name.ends_with(&format!(".{read}"))
+        };
+        let can = !self.read.iter().any(same);
+        self.afresh.insert(name);
+        can
+    }
+
+    /// Note the tables the statement `text` reads that this SQL has not made.
+    /// Of one that does not parse, each word of `rest` may be a table.
+    fn note_reads(&mut self, text: &str, rest: &[Token]) {
+        let mut read = BTreeSet::new();
+        for statement in extract_statement_assets(text) {
+            match statement {
+                StatementAssets::Parsed {
+                    changed,
+                    consumed_relations,
+                    ..
+                } => {
+                    read.extend(changed);
+                    read.extend(consumed_relations);
+                }
+                StatementAssets::Opaque { .. } => {
+                    read.extend(rest.iter().filter_map(|token| match token {
+                        Token::Word(w) => Some(w.value.to_lowercase()),
+                        _ => None,
+                    }));
+                }
+            }
+        }
+        let afresh = &self.afresh;
+        self.read
+            .extend(read.into_iter().filter(|name| !afresh.contains(name)));
+    }
 }
 
 /// The dotted name at `tokens[at]`, lowercased.
@@ -453,26 +526,6 @@ fn name_at(tokens: &[Token], at: usize) -> Option<String> {
         at += 2;
     }
     Some(name)
-}
-
-/// Whether the statement `text`, which makes `name`, reads it too. One that
-/// does not parse is taken to when it names it a second time.
-fn reads(text: &str, name: &str) -> bool {
-    extract_statement_assets(text)
-        .iter()
-        .any(|statement| match statement {
-            StatementAssets::Parsed { changed, .. } => changed.contains(name),
-            StatementAssets::Opaque { .. } => {
-                let last = name.rsplit('.').next().unwrap_or(name);
-                Tokenizer::new(&DuckDbDialect {}, text)
-                    .tokenize()
-                    .unwrap_or_default()
-                    .iter()
-                    .filter(|t| matches!(t, Token::Word(w) if w.value.eq_ignore_ascii_case(last)))
-                    .count()
-                    > 1
-            }
-        })
 }
 
 /// The string literals of `sql`, in order, comments left out. Empty when it
@@ -1156,6 +1209,27 @@ mod tests {
                 false,
             ),
             ("CREATE OR REPLACE TABLE a AS SELECT 1 AS a FROM b", true),
+            (
+                "CREATE TEMP TABLE m AS SELECT n FROM a UNION ALL SELECT n FROM b; \
+                 CREATE OR REPLACE TABLE a AS FROM m",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE TABLE m AS FROM a; INSERT INTO m FROM b; \
+                 DROP TABLE IF EXISTS main.a; CREATE TABLE main.a AS FROM m",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE TABLE m (n INT); INSERT INTO m SELECT n FROM a; \
+                 CREATE OR REPLACE TABLE a AS FROM m",
+                false,
+            ),
+            (
+                "CREATE OR REPLACE TABLE a AS FROM b; CREATE OR REPLACE TABLE c AS FROM a; \
+                 CREATE OR REPLACE TABLE a AS FROM c",
+                true,
+            ),
+            ("CREATE OR REPLACE TABLE clean.a AS FROM raw.a", true),
             ("UPDATE a SET n = n + 1", false),
             ("DELETE FROM a WHERE n = 1", false),
             ("COPY a FROM 'a.csv'", false),

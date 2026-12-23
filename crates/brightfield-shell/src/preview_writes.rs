@@ -11,9 +11,10 @@
 //! links to everything in the Protocol's own, an `arcform.yaml` without the
 //! writing, and the Protocol's database named by its path. The tables land where
 //! the Protocol reads them, and the run's record under the Protocol's `build/`.
-//! arc does not record the step as done, and what it recorded of the step in an
-//! earlier run is marked out of date once a preview has run anything, so the next Run
-//! writes the file from the tables as they are and does not skip it as current.
+//! arc does not record a step left out as done. Once a preview has run anything,
+//! what arc recorded in an earlier run is marked out of date for each step left
+//! out that only writes a file, and for each that uses a table the preview remade,
+//! so the next Run does not skip it as current (`Without::to_run_again`).
 //!
 //! What is left out:
 //!

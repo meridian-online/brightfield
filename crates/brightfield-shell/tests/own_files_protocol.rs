@@ -1031,7 +1031,7 @@ fn with_steps(name: &str, steps: &[(&str, &str)]) -> own_files::OwnProtocol {
 
 #[test]
 fn a_step_that_cannot_be_repeated_runs_once_across_opens_and_runs() {
-    let shapes: [(&str, &[(&str, &str)]); 4] = [
+    let shapes: [(&str, &[(&str, &str)]); 5] = [
         (
             "plain-create",
             &[(
@@ -1048,6 +1048,16 @@ fn a_step_that_cannot_be_repeated_runs_once_across_opens_and_runs() {
                     "INSERT INTO kept SELECT id FROM raw_orders;\nCOPY kept TO 'kept.csv';\n",
                 ),
             ],
+        ),
+        (
+            "merge-through-a-table",
+            &[(
+                "both",
+                "CREATE TABLE IF NOT EXISTS kept (id BIGINT);\n\
+                 CREATE TEMP TABLE merged AS SELECT id FROM kept UNION ALL \
+                 SELECT id FROM raw_orders;\n\
+                 CREATE OR REPLACE TABLE kept AS FROM merged;\nCOPY kept TO 'kept.csv';\n",
+            )],
         ),
         (
             "insert-by-a-reader",
