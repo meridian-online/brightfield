@@ -1227,8 +1227,8 @@ fn switching_to_operator_on_a_fresh_open_describes_the_canvas_held_table() {
 /// `a_windows_latched_canvas_agrees_with_the_derived_answer` pins that on one
 /// settled frame of the edgar_gleif fixture, beside a data-file window that
 /// latches a view. Selecting an asset row here is the frame the keystroke
-/// actually reaches on that same fixture; with no chart, the inspector's Step
-/// section is its only one, and open.
+/// actually reaches on that same fixture; with no chart, the inspector draws
+/// the Protocol's Run parameters, since its file declares one, and Step.
 #[test]
 fn a_selected_node_on_a_manifest_window_draws_the_yank_hint() {
     let spec = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1258,8 +1258,11 @@ fn a_selected_node_on_a_manifest_window_draws_the_yank_hint() {
     win.click_row(&asset_row.label);
     assert_eq!(
         win.app.inspector_sections(),
-        [(brightfield_shell::inspector::Section::Step, true)],
-        "a manifest window with no chart draws the Step section alone, open"
+        [
+            (brightfield_shell::inspector::Section::RunParameters, true),
+            (brightfield_shell::inspector::Section::Step, true)
+        ],
+        "a manifest window with no chart draws its parameters and Step, open"
     );
 
     let shapes = win.shapes();

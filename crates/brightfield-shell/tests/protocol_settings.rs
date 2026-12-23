@@ -15,6 +15,7 @@ use brightfield_shell::startup::default_layout;
 use brightfield_shell::step_settings::{SkipWhen, STEP_SETTINGS};
 use brightfield_shell::window::{edit_waits_for_run, Boot, MeridianApp};
 use brightfield_shell::{protocols_dir, run_params, startup, step_settings, trust};
+use brightfield_workbench::arrangement::INSPECTOR_RAIL;
 
 use crate::support::agent_protocol;
 use crate::support::harness::{collect_text, press, runner};
@@ -223,8 +224,13 @@ impl Window {
         self.settle();
     }
 
-    /// Show the Inspector tab with `step` described in the Step section.
+    /// Show the Inspector tab with `step` described in the Step section. A
+    /// Protocol of one step opens with the rail closed.
     fn inspect(&mut self, step: &str) {
+        if self.app.rail_is_collapsed(INSPECTOR_RAIL) {
+            let chevron = self.app.rail_collapse_rect(INSPECTOR_RAIL);
+            self.click(chevron.expect("the closed rail has a chevron").center());
+        }
         self.app.protocol_model_mut().select_step(step.to_string());
         self.settle();
     }
@@ -305,6 +311,7 @@ fn each_run_uses_and_names_the_parameter_value_it_was_given() {
         win.type_into(run_params::field_id("region"), typed);
         win.run_protocol();
         assert_eq!(region_made(&dir), region);
+        win.inspect("picked");
         assert!(win.drew(said), "{said:?}: {:?}", win.all_text());
         assert!(
             win.drew(&format!("The last run used {region}.")),

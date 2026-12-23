@@ -192,6 +192,9 @@ fn seconds(value: f64) -> String {
 /// Whether arc runs `step` every time, whatever conditions it holds: a check, a
 /// measure, or an operator whose effect lies outside the Protocol. arc keeps
 /// the operators' rule to itself, so this repeats it for the pinned arc.
+///
+/// The step alone does not tell of a child Protocol in a folder that arc finds
+/// out of date each time for what the child's own steps do, such as a command.
 fn runs_every_time(step: &arc::spec::Step) -> bool {
     if step.check.is_some() || step.measure.is_some() {
         return true;
@@ -205,7 +208,13 @@ fn runs_every_time(step: &arc::spec::Step) -> bool {
             let gives = with("outputs")
                 .and_then(Value::as_mapping)
                 .is_some_and(|outputs| !outputs.is_empty());
-            !gives || with("allow_publish").and_then(Value::as_bool) == Some(true)
+            // A child from a registry, `namespace/name`, is one arc cannot tell
+            // has changed, so it runs it.
+            let in_a_folder = with("protocol")
+                .and_then(Value::as_str)
+                .is_some_and(|from| from.starts_with("./") || from.starts_with("../"));
+            let publishes = with("allow_publish").and_then(Value::as_bool) == Some(true);
+            !gives || !in_a_folder || publishes
         }
         _ => false,
     }
@@ -1079,7 +1088,7 @@ steps:
         };
         let lines = |op: &str, with: &str| form(&text(op, with), "a").opened.lines();
         let every = ["Runs every time, whatever its conditions"];
-        let write = "{public_base: 'https://lake.example/', catalog: catalog/t.ducklake, data_path: lake/, local_catalog: build/t.ducklake, tables: [{table: demo.t, from: build/t.parquet, descriptor: t.datapackage.json}], credential: {type: r2, bucket: b, env: {key_id: KID, secret: SEC, endpoint: EP}}}";
+        let write = "{public_base: 'https://lake.example/', catalog: catalog/t.ducklake, data_path: lake/, local_catalog: build/t.ducklake, tables: [{table: demo.t, from: build/t.parquet, descriptor: t.datapackage.json}], credential: {type: r2, bucket: b, env: {key_id: KID, secret: SEC, account_id: ACC}}}";
         assert_eq!(lines("ducklake_write@1", write), every);
         let describe =
             "{catalog: 'https://lake.example/t.ducklake', table: demo.t, out: build/t.json}";
@@ -1088,6 +1097,8 @@ steps:
         let publishes =
             "{protocol: ../b, outputs: {build/x.csv: build/x.csv}, allow_publish: true}";
         assert_eq!(lines("run_protocol@1", publishes), every);
+        let registry = "{protocol: acme/child@v1.0.0, outputs: {build/x.csv: build/x.csv}}";
+        assert_eq!(lines("run_protocol@1", registry), every);
         for (op, with) in [
             (
                 "run_protocol@1",
