@@ -1540,9 +1540,9 @@ impl ChartDoc {
     /// version the Versions panel's cursor is drawing
     /// ([`Self::move_version_cursor`]). A column kept while its page loads on a
     /// worker is one from the keep. Text the YAML editor saved into a generated
-    /// file is one too, since no file of the Protocol's holds it
-    /// ([`Self::note_generated_text_saved`]). A Save that wrote the edits clears it
-    /// ([`Self::save_chart_at`]); one that could not leaves it.
+    /// file is one too, since no file of the Protocol's holds it. A Save that
+    /// wrote the edits clears it ([`Self::save_chart_at`]); one that could not
+    /// leaves it.
     #[must_use]
     pub fn has_unsaved_edit(&self) -> bool {
         !self.pending_edits.is_empty()
