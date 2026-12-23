@@ -179,7 +179,7 @@ fn overlaps(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 }
 
-/// **AC1, a number column.** The ramp runs left to right — the low end's colour
+/// **A number column.** The ramp runs left to right — the low end's colour
 /// at its left — at most [`BELOW_RAMP_MAX_WIDTH`] wide, with the column's name at
 /// its left and the domain's two ends under it, the low one under the ramp's
 /// left end and the high one under its right end. All of it inside the band.
@@ -271,7 +271,7 @@ fn a_number_column_draws_a_ramp_running_left_to_right_with_its_ends_under_it() {
     );
 }
 
-/// **AC1, a string column.** The swatches run in a row — one level, in the scale's
+/// **A string column.** The swatches run in a row — one level, in the scale's
 /// own order, each with its label at its right — after the column's name.
 #[test]
 fn a_string_column_draws_its_swatches_in_a_row() {
@@ -325,7 +325,7 @@ fn a_string_column_draws_its_swatches_in_a_row() {
     );
 }
 
-/// **AC2.** In that file no legend is drawn at the plot's right and no band is
+/// In that file no legend is drawn at the plot's right and no band is
 /// given up there: the plot is as wide as the same plot with no legend.
 #[test]
 fn nothing_is_drawn_or_reserved_at_the_right_of_a_plot_whose_legend_is_below() {
@@ -361,7 +361,7 @@ fn nothing_is_drawn_or_reserved_at_the_right_of_a_plot_whose_legend_is_below() {
     }
 }
 
-/// **AC3.** The band is [`BELOW_LEGEND_HEIGHT`] high and carved from the pane's
+/// The band is [`BELOW_LEGEND_HEIGHT`] high and carved from the pane's
 /// height: the plot takes the height above it, the band stands directly under the
 /// raster and inside the pane, the window the shell asks for is the one it asks
 /// for with no legend, and no part of the band is inside a plot's data area.
@@ -418,7 +418,7 @@ fn the_band_is_carved_from_the_panes_height_and_the_window_is_the_one_with_no_le
     );
 }
 
-/// **AC4.** A plot holding a `legend: color` item still draws its legend at the
+/// A plot holding a `legend: color` item still draws its legend at the
 /// right, in a file where another plot's legend is under it: the list at the right
 /// holds the one plot, the list under holds the other, and neither is in both.
 #[test]

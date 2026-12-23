@@ -192,7 +192,7 @@ fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the file becomes a queryable table
+// The file becomes a queryable table
 // ---------------------------------------------------------------------------
 
 /// A CSV the user chose opens as a table the engine can be **queried** for, not
@@ -1931,7 +1931,7 @@ fn a_table_with_nothing_to_draw_says_what_it_is_missing() {
 }
 
 // ---------------------------------------------------------------------------
-// AC1, the other half — the file that opens is the file that was CHOSEN
+// The file that opens is the file that was CHOSEN
 // ---------------------------------------------------------------------------
 
 /// Assert the invariant this section exists for, against a real decoy on a real
@@ -2158,7 +2158,7 @@ fn every_character_this_duckdb_reads_as_a_pattern_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the front door offers it
+// The front door offers it
 // ---------------------------------------------------------------------------
 
 /// The front door draws an open-a-file control, inside the window, and clicking
@@ -2257,7 +2257,7 @@ fn opening_a_file_lands_on_the_charts_view_with_a_live_session() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — a file the engine cannot read fails by name
+// A file the engine cannot read fails by name
 // ---------------------------------------------------------------------------
 
 /// A file DuckDB will not read fails with the path and the engine's own reason,
@@ -2346,7 +2346,7 @@ fn a_path_naming_nothing_fails_by_name() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a URL is refused
+// A URL is refused
 // ---------------------------------------------------------------------------
 
 /// A URL is refused, through the same entry point the door's control reaches,

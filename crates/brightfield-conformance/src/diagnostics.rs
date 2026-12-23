@@ -750,7 +750,7 @@ mod tests {
         );
     }
 
-    /// **AC4 — a bad tick count is named in the warning banner with its
+    /// **A bad tick count is named in the warning banner with its
     /// key.** `xTicks: -3` is the card's own example: advisory (the plot
     /// still draws, at the default count), naming `xTicks` as the wire name
     /// and `plot` as the surface, mirroring

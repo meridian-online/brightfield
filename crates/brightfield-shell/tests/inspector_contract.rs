@@ -12,8 +12,8 @@
 //! `fonts_installed` pointing at the old context and skip installing fonts on
 //! the new one, which is a false economy this file does not need.
 //!
-//! `the_controls_rail_is_drawn_by_the_inspector_pane` is AC4's own standing
-//! witness: `chart_contract.rs`'s assertions about the registry's
+//! `the_controls_rail_is_drawn_by_the_inspector_pane` is the standing
+//! witness that the live rail is `InspectorPane`: `chart_contract.rs`'s assertions about the registry's
 //! `ControlsPane` do not move when `window.rs::assemble`'s swap is reverted —
 //! they read `chart_registry()` directly, never the live app — so this file
 //! carries the one test that does.
@@ -109,7 +109,7 @@ fn settled() -> (MeridianApp, egui::Context) {
     (app, ctx)
 }
 
-/// AC4's own witness: the `CONTROLS` slot in the *live* app is drawn by
+/// The `CONTROLS` slot in the *live* app is drawn by
 /// `InspectorPane`, not the registry's dormant `ControlsPane` — the two
 /// declare different titles ("Inspector" vs "Controls"), and this is the one
 /// test in the suite that asks the running window which one is actually
@@ -309,7 +309,7 @@ fn a_layout_saved_with_three_inspector_panes_opens_on_the_one_inspector() {
     assert_eq!(app.inspector_sections(), CHART_SECTIONS_OPEN);
 }
 
-/// AC2: before the user has clicked on a pane, the inspector reports `None`
+/// Before the user has clicked on a pane, the inspector reports `None`
 /// — not a stale answer from some earlier boot, because there is no earlier
 /// boot.
 #[test]
@@ -322,8 +322,7 @@ fn nothing_is_selected_before_any_pane_has_been_focused() {
     );
 }
 
-/// AC1, the literal claim: select one pane, then another, and the panel's
-/// text is not identical for both.
+/// Select one pane, then another, and the panel's text is not identical for both.
 #[test]
 fn selecting_a_different_pane_changes_what_the_inspector_shows() {
     let (mut app, ctx) = settled();
@@ -353,11 +352,11 @@ fn selecting_a_different_pane_changes_what_the_inspector_shows() {
     assert_ne!(
         chart.title, editor.title,
         "selecting a different pane must change what the panel's rendered \
-         text says — the observable failure AC1 names"
+         text says"
     );
 }
 
-/// AC2's other half: clearing focus reverts the panel to "nothing selected"
+/// Clearing focus reverts the panel to "nothing selected"
 /// rather than holding the last pane it named.
 #[test]
 fn clearing_focus_drops_the_selection_rather_than_holding_it_stale() {
@@ -372,8 +371,8 @@ fn clearing_focus_drops_the_selection_rather_than_holding_it_stale() {
         app.inspector_selection(),
         None,
         "focus was cleared, so the inspector must not go on naming the chart \
-         pane — that would be exactly the stale previous selection AC2 rules \
-         out"
+         pane — that would be exactly a stale previous \
+         selection"
     );
 }
 
@@ -402,7 +401,7 @@ fn focusing_the_inspector_itself_leaves_the_last_real_selection_standing() {
     );
 }
 
-/// AC2's whole-pane gate, over the pane that actually ships rather than over
+/// The whole-pane empty state, over the pane that actually ships rather than over
 /// the registry's dormant `ControlsPane`: no dashboard open means the shell
 /// draws the empty state instead of calling `ui`, and a real dashboard means
 /// it does not.

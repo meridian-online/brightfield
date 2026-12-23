@@ -454,7 +454,7 @@ fn colours_settings_have_the_head_rows_scheme_scale_legend_and_reverse_in_that_o
     }
 }
 
-/// **AC1.** Each row reads *auto* or the value the plot sets, by value and not by
+/// Each row reads *auto* or the value the plot sets, by value and not by
 /// whether the file wrote it: `colorScheme: viridis` is written and reads auto.
 #[test]
 fn each_row_reads_auto_or_its_set_value() {
@@ -498,7 +498,7 @@ fn each_row_reads_auto_or_its_set_value() {
     }
 }
 
-/// **AC1.** A row at brightfield's own value is drawn with the word *auto* and a
+/// A row at brightfield's own value is drawn with the word *auto* and a
 /// hollow ring, one that is set with a filled dot and no *auto*, as an axis's
 /// rows are.
 #[test]
@@ -535,7 +535,7 @@ fn a_row_at_its_own_value_is_drawn_auto_and_a_row_set_is_drawn_set() {
     );
 }
 
-/// **AC1.** The foot prints each row's sentence under the cursor, and a word of
+/// The foot prints each row's sentence under the cursor, and a word of
 /// `auto` in it names the rule for the default.
 #[test]
 fn the_foot_prints_the_sentence_of_the_row_under_the_cursor() {
@@ -574,7 +574,7 @@ fn the_foot_prints_the_sentence_of_the_row_under_the_cursor() {
 // The scheme row's ramp and strip.
 // ---------------------------------------------------------------------------
 
-/// **AC2.** The strip offers the renderer's schemes but the diverging one, in
+/// The strip offers the renderer's schemes but the diverging one, in
 /// the order the renderer visits them: viridis, blues, turbo and meridian.
 #[test]
 fn the_strip_is_the_renderers_schemes_but_the_diverging_one() {
@@ -594,7 +594,7 @@ fn the_strip_is_the_renderers_schemes_but_the_diverging_one() {
     );
 }
 
-/// **AC2.** The scheme row paints a 28 by 10 ramp of its value before the name,
+/// The scheme row paints a 28 by 10 ramp of its value before the name,
 /// strip by strip along the scheme's stops.
 #[test]
 fn the_scheme_row_paints_a_28_by_10_ramp_of_its_value_before_the_name() {
@@ -639,7 +639,7 @@ fn the_scheme_row_paints_a_28_by_10_ramp_of_its_value_before_the_name() {
     );
 }
 
-/// **AC2.** Under the cursor a second line shows viridis, blues, turbo and
+/// Under the cursor a second line shows viridis, blues, turbo and
 /// meridian, each a ramp and its name, the current one ringed in colour's hue.
 #[test]
 fn under_the_cursor_a_second_line_offers_four_ramps_and_rings_the_current_one() {
@@ -724,7 +724,7 @@ fn under_the_cursor_a_second_line_offers_four_ramps_and_rings_the_current_one() 
     }
 }
 
-/// **AC2.** A scheme off the strip (rdbu, which a file may name) rings none, and
+/// A scheme off the strip (rdbu, which a file may name) rings none, and
 /// the strip is only there while the cursor is on the scheme row.
 #[test]
 fn a_scheme_off_the_strip_rings_none_and_the_strip_goes_with_the_cursor() {
@@ -764,7 +764,7 @@ fn a_scheme_off_the_strip_rings_none_and_the_strip_goes_with_the_cursor() {
     );
 }
 
-/// **AC2.** A narrow rail wraps the strip onto more lines: every ramp and name
+/// A narrow rail wraps the strip onto more lines: every ramp and name
 /// stays inside the list, no two collide, and the narrower rail takes more lines
 /// than the default one.
 #[test]
@@ -830,7 +830,7 @@ fn a_narrow_rail_wraps_the_strip_onto_more_lines_and_nothing_leaves_the_list() {
 /// and the scheme the step writes, where it writes one.
 type StepCase = (&'static str, fn() -> Vec<egui::Event>, Option<&'static str>);
 
-/// **AC2.** `h` and `l` step the scheme along the strip and stop at its ends.
+/// `h` and `l` step the scheme along the strip and stop at its ends.
 /// A step back to viridis writes viridis by name, not `auto`.
 #[test]
 fn h_and_l_step_the_scheme_along_the_strip_and_stop_at_its_ends() {
@@ -860,7 +860,7 @@ fn h_and_l_step_the_scheme_along_the_strip_and_stop_at_its_ends() {
     }
 }
 
-/// **AC2.** `⌫` on the scheme row reports a step back to auto, which the window
+/// `⌫` on the scheme row reports a step back to auto, which the window
 /// answers with viridis or no edit.
 #[test]
 fn backspace_on_the_scheme_row_reports_auto() {
@@ -874,7 +874,7 @@ fn backspace_on_the_scheme_row_reports_auto() {
     }
 }
 
-/// **AC2.** A click on a ramp, or on its name, writes that scheme; the ringed one
+/// A click on a ramp, or on its name, writes that scheme; the ringed one
 /// included, whose write the window leaves as no edit.
 #[test]
 fn a_click_on_a_ramp_or_its_name_writes_that_scheme() {
@@ -911,7 +911,7 @@ fn a_click_on_a_ramp_or_its_name_writes_that_scheme() {
     }
 }
 
-/// **AC2.** A click on the scheme row's value, off the strip, steps it as `l`
+/// A click on the scheme row's value, off the strip, steps it as `l`
 /// does, as a click on an axis's value does.
 #[test]
 fn a_click_on_the_scheme_rows_value_steps_it_forward() {
@@ -923,7 +923,7 @@ fn a_click_on_the_scheme_rows_value_steps_it_forward() {
     assert_eq!(reports, [set(SCHEME_ROW, word("turbo"))]);
 }
 
-/// **AC3.** The reverse row switches by `h`, `l` and a click, and `⌫` puts it
+/// The reverse row switches by `h`, `l` and a click, and `⌫` puts it
 /// back to auto.
 #[test]
 fn the_reverse_row_switches_by_h_l_and_a_click() {
@@ -999,7 +999,7 @@ fn the_rows_write_the_plot_attributes_mosaic_spells() {
 // Where a row does not apply.
 // ---------------------------------------------------------------------------
 
-/// **AC4.** Over a colour that paints names, the scheme row is drawn muted with
+/// Over a colour that paints names, the scheme row is drawn muted with
 /// its reason and does nothing, and reverse acts.
 #[test]
 fn on_a_colour_of_names_the_scheme_row_is_muted_with_its_reason_and_reverse_acts() {
@@ -1098,7 +1098,7 @@ fn a_colour_that_draws_no_scale_mutes_neither_row() {
     }
 }
 
-/// **AC3.** Reverse is muted where the render crate's judge says no dot is among
+/// Reverse is muted where the render crate's judge says no dot is among
 /// the marks, and applies where one is or where none has been handed in.
 #[test]
 fn reverse_is_muted_only_where_the_judge_says_no_dot_is_drawn() {

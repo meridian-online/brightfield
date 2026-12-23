@@ -255,7 +255,7 @@ fn grid_key() -> PaneKey {
     PaneKey::new(DATA)
 }
 
-/// **AC1: a press on a cell focuses the grid and puts the cursor there, and
+/// **A press on a cell focuses the grid and puts the cursor there, and
 /// each of the grid's keys then moves it one cell.**
 #[test]
 fn a_press_on_a_cell_focuses_the_grid_and_each_key_moves_the_cursor_a_cell() {
@@ -302,7 +302,7 @@ fn a_press_on_a_cell_focuses_the_grid_and_each_key_moves_the_cursor_a_cell() {
     assert_eq!(win.cursor().at, GridCursor { row: 4, col: 3 });
 }
 
-/// **AC2: the cell ringed in the focus ink, its row and column on the row
+/// **The cell ringed in the focus ink, its row and column on the row
 /// hover ground at 0.7, its column's header with the focus ink along its foot,
 /// and the row under the pointer drawn apart from the cursor's.**
 #[test]
@@ -378,7 +378,7 @@ fn the_cursors_cell_is_ringed_and_its_row_and_column_stand_on_a_quiet_ground() {
 }
 
 /// A row source with a selected row, as the Steps sheet's is: the data grid's
-/// rows never report one, so the selection's half of AC2 is held on the table
+/// rows never report one, so the selection wash under the cursor is held on the table
 /// every grid draws through.
 struct Selecting {
     columns: Vec<GridColumn>,
@@ -404,7 +404,7 @@ impl RowSource for Selecting {
     }
 }
 
-/// **AC2: a selected row keeps its selection wash, and the cursor's ring is
+/// **A selected row keeps its selection wash, and the cursor's ring is
 /// drawn over it; the row under the pointer is drawn apart from the cursor's.**
 #[test]
 fn a_selected_row_keeps_its_wash_and_the_ring_is_drawn_over_it() {
@@ -484,7 +484,7 @@ fn a_selected_row_keeps_its_wash_and_the_ring_is_drawn_over_it() {
     assert!(!column_ground.contains(&2));
 }
 
-/// **AC3: the status band names the cursor's row among the rows shown, its
+/// **The status band names the cursor's row among the rows shown, its
 /// column's name and the cell's value.**
 #[test]
 fn the_status_band_names_the_cursors_row_column_and_value() {
@@ -523,7 +523,7 @@ fn the_status_band_names_the_cursors_row_column_and_value() {
     );
 }
 
-/// **AC4: moving past the last row drawn scrolls the grid so the cursor's row
+/// **Moving past the last row drawn scrolls the grid so the cursor's row
 /// is drawn; a move past the table's last row or column leaves the cursor.**
 #[test]
 fn moving_past_the_last_row_drawn_scrolls_and_the_tables_edge_holds_the_cursor() {
@@ -603,7 +603,7 @@ fn moving_past_the_last_row_drawn_scrolls_and_the_tables_edge_holds_the_cursor()
     }
 }
 
-/// The frame keys AC5 names.
+/// The keys that move or scale the frame, which a focused grid takes for itself.
 const FRAME_KEYS: [egui::Key; 8] = [
     egui::Key::ArrowLeft,
     egui::Key::ArrowRight,
@@ -615,7 +615,7 @@ const FRAME_KEYS: [egui::Key; 8] = [
     egui::Key::Num0,
 ];
 
-/// **AC5: while the grid has focus the arrows, `=`, `-`, `x` and `0` leave the
+/// **While the grid has focus the arrows, `=`, `-`, `x` and `0` leave the
 /// chart's extent as it was; with no pane focused, or another, they move it.**
 #[test]
 fn with_the_grid_focused_the_frame_keys_leave_the_chart_alone() {
