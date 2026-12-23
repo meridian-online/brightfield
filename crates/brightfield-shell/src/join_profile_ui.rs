@@ -331,6 +331,8 @@ pub struct JoinWorkbenchDrawn {
     pub map_buttons: Vec<(String, String, egui::Rect)>,
     pub edit_buttons: Vec<(CleanSide, String, egui::Rect)>,
     pub exclude_nulls_toggles: Vec<(CleanSide, egui::Rect)>,
+    /// The popover's suggestions, by target value.
+    pub popover_suggestions: Vec<(String, egui::Rect)>,
     pub popover_exclude_button: Option<egui::Rect>,
     pub changes_bar_text: Option<String>,
     pub action_buttons: Vec<(String, egui::Rect)>,
@@ -361,6 +363,7 @@ impl Default for JoinWorkbenchDrawn {
             map_buttons: Vec::new(),
             edit_buttons: Vec::new(),
             exclude_nulls_toggles: Vec::new(),
+            popover_suggestions: Vec::new(),
             popover_exclude_button: None,
             changes_bar_text: None,
             action_buttons: Vec::new(),
@@ -2659,7 +2662,7 @@ fn draw_unmatched_key_row(
 
                 if row.single_clause {
                     if row.side == CleanSide::Left {
-                        if let Some(top) = row.entry.suggestions.first() {
+                        if let Some(top) = row.entry.suggestions.iter().find(|s| s.one_click) {
                             let btn_label = format!("Map -> {}", top.target);
                             let resp = ui.add(
                                 egui::Button::new(
@@ -2691,8 +2694,13 @@ fn draw_unmatched_key_row(
                         }
                     }
 
+                    // Near spellings wait in the popover, so a left row says so.
+                    let edit_label = match row.side {
+                        CleanSide::Left => "Choose",
+                        CleanSide::Right => "Edit",
+                    };
                     let edit_resp =
-                        ui.add(egui::Button::new(egui::RichText::new("Edit").small()).small());
+                        ui.add(egui::Button::new(egui::RichText::new(edit_label).small()).small());
                     if let Some(edit_clip) = clipped_rect(ui, edit_resp.rect) {
                         out.drawn.edit_buttons.push((
                             row.side,
@@ -2713,7 +2721,8 @@ fn draw_unmatched_key_row(
                                     custom_target: row
                                         .entry
                                         .suggestions
-                                        .first()
+                                        .iter()
+                                        .find(|s| s.one_click)
                                         .map(|s| s.target.clone())
                                         .unwrap_or_default(),
                                     anchor: edit_clip,
@@ -2963,10 +2972,12 @@ fn draw_mapping_popover(
                         );
                         for s in suggestions.iter().take(3) {
                             let label = format!("Map -> {} ({:.0}%)", s.target, s.score * 100.0);
-                            if ui
-                                .add(egui::Button::new(egui::RichText::new(label).small()).small())
-                                .clicked()
-                            {
+                            let resp = ui
+                                .add(egui::Button::new(egui::RichText::new(label).small()).small());
+                            if let Some(clip) = clipped_rect(ui, resp.rect) {
+                                out.drawn.popover_suggestions.push((s.target.clone(), clip));
+                            }
+                            if resp.clicked() {
                                 let mapping = JoinKeyMapping {
                                     column: pop.column.clone(),
                                     from: pop.from_value.clone(),
@@ -3524,10 +3535,12 @@ mod tests {
                         KeySuggestion {
                             target: "United States".into(),
                             score: 0.91,
+                            one_click: true,
                         },
                         KeySuggestion {
                             target: "USA".into(),
                             score: 0.85,
+                            one_click: false,
                         },
                     ],
                 },
@@ -3538,6 +3551,7 @@ mod tests {
                     suggestions: vec![KeySuggestion {
                         target: "United Kingdom".into(),
                         score: 0.82,
+                        one_click: false,
                     }],
                 },
             ],
@@ -3818,6 +3832,11 @@ mod tests {
                 .iter()
                 .any(|(from, to, _)| from == "U.S.A." && to == "United States"),
             "missing 1-click Map button: {:?}",
+            drawn.map_buttons
+        );
+        assert!(
+            !drawn.map_buttons.iter().any(|(from, _, _)| from == "UK"),
+            "a near spelling must not be offered in one click: {:?}",
             drawn.map_buttons
         );
         assert!(

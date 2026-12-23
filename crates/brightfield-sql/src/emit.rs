@@ -1378,6 +1378,7 @@ fn project_selected_count(plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
 /// value aggregate, or `None` when the aggregate is non-additive.
 ///
 /// * `COUNT(*)` emits `CAST(SUM(CAST((<pred>) AS INT)) AS DOUBLE) AS __bf_selected_count`.
+/// * `COUNT(col)` emits `CAST(COUNT(col) FILTER (WHERE <pred>) AS DOUBLE) AS __bf_selected_count`.
 /// * `sum(col)` emits `CAST(COALESCE(sum(col) FILTER (WHERE <pred>), 0) AS DOUBLE) AS __bf_selected_count`.
 ///   `COALESCE(..., 0)` matches `COUNT`'s zero for groups with no selected rows,
 ///   so an unselected group's label reads `0 / total` rather than dropping the
@@ -1401,6 +1402,15 @@ fn selected_part_aggregate(
             ..
         }) if args.as_slice() == ["*"] => Some(AggregateExpr::Raw(format!(
             "CAST(SUM(CAST(({predicate}) AS INT)) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}"
+        ))),
+        AggregateExpr::Call(AggregateCall {
+            func: AggregateFunction::Count,
+            args,
+            filter: None,
+            ..
+        }) if args.len() == 1 => Some(AggregateExpr::Raw(format!(
+            "CAST(COUNT({}) FILTER (WHERE {predicate}) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}",
+            args[0]
         ))),
         AggregateExpr::Call(AggregateCall {
             func: AggregateFunction::Sum,
@@ -2479,6 +2489,28 @@ plot:
         }
     }
 
+    /// A summary on any mark that draws one is one row a group, `count` of a
+    /// column leaves out its empty values, and the plain axis passes through.
+    #[test]
+    fn a_summary_groups_a_dot_a_line_and_an_area_as_it_groups_a_bar() {
+        for kind in ["barY", "dot", "line", "lineY", "areaY"] {
+            let plan = |y: &str| {
+                let yaml = format!(
+                    "plot:\n  - mark: {kind}\n    data: {{ from: t }}\n    x: weather\n    y: {y}\n"
+                );
+                let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
+                plan_for_mark(&spec, 0, None, None).expect("plan")
+            };
+            let avg = plan("{ avg: wind }");
+            assert!(plan_aggregates(&avg), "{kind}: {avg:?}");
+            assert!(!plan_returns_rows(&avg), "{kind}: {avg:?}");
+            let rendered = |y| format!("{:?}", plan(y));
+            assert!(rendered("{ count: wind }").contains("wind"), "{kind}");
+            assert!(!rendered("{ count: }").contains("wind"), "{kind}");
+            assert!(!plan_aggregates(&plan("wind")), "{kind}");
+        }
+    }
+
     /// reference a grouped-away column and SQL-error.
     #[test]
     fn emit_skips_projection_for_aggregate() {
@@ -2559,6 +2591,42 @@ plot:
             "no per-row membership boolean on a grouped plan: {}",
             emitted.sql
         );
+    }
+
+    /// A bar that counts a column counts the selected rows that hold one, a
+    /// count of rows counts them all, and a summarised dot or line has no
+    /// selected part to draw.
+    #[test]
+    fn a_highlight_over_a_count_of_a_column_counts_that_column() {
+        let sql = |mark: &str, y: &str| {
+            let yaml = format!(
+                "params:\n  brush: {{ select: single }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: weather\n    y: {y}\n  - select: highlight\n    by: $brush\n"
+            );
+            let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
+            let selections = vec![(
+                "brush".to_string(),
+                vec![(
+                    "root/other".to_string(),
+                    Predicate::Expr("temp > 1".to_string()),
+                )],
+            )];
+            emit_query(&spec, 0, None, Some(&selections))
+                .expect("emit")
+                .sql
+        };
+        let column = sql("barY", "{ count: wind }");
+        assert!(
+            column.contains(&format!(
+                "CAST(COUNT(\"wind\") FILTER (WHERE temp > 1) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}"
+            )),
+            "{column}"
+        );
+        let rows = sql("barY", "{ count: }");
+        assert!(rows.contains("SUM(CAST((temp > 1) AS INT))"), "{rows}");
+        for mark in ["dot", "line"] {
+            let drawn = sql(mark, "{ count: wind }");
+            assert!(!drawn.contains(SELECTED_COUNT_COLUMN), "{mark}: {drawn}");
+        }
     }
 
     /// The same binned rect, at rest, emits SQL byte-identical to the plot

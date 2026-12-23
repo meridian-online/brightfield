@@ -770,6 +770,7 @@ steps:
         let allowed = rel_str == "arcform.yaml"
             || rel_str == "build/protected.csv"
             || rel_str == "build/protected.csv.arcmeta"
+            || rel_str == "build/.arcform/brightfield-run.lock"
             || rel_str.starts_with("build/.arcform/runs/");
         assert!(
             allowed,
@@ -779,6 +780,10 @@ steps:
         assert!(
             !content.contains(secret_value),
             "protocol file {rel_str} must not contain raw secret bytes"
+        );
+        assert!(
+            !rel_str.ends_with("brightfield-run.lock") || content.is_empty(),
+            "the file a run locks must hold nothing"
         );
     }
 }

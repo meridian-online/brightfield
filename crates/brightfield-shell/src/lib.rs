@@ -239,6 +239,7 @@ pub mod resample;
 pub mod ribbon;
 pub mod rosetta;
 pub mod run;
+pub mod run_lock;
 pub mod run_params;
 pub mod secret_check;
 pub mod secrets;

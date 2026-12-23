@@ -1042,7 +1042,9 @@ impl Boot {
                     dir.display()
                 ));
             };
-            let finished = crate::run::Run::begin(runner, dir, || {}).wait();
+            let finished =
+                crate::run::Run::begin_first(runner, dir, std::collections::BTreeMap::new(), || {})
+                    .wait();
             crate::starts::settle_run(dir, &finished)?;
         }
         let manifest = dir.join(arc::spec::MANIFEST_FILENAME);

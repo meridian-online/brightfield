@@ -161,8 +161,9 @@ pub enum ChartEdit {
     /// Write `key: value` into the options of one of the plot's marks, as a
     /// number or a word the mark reads for itself (`opacity: 0.5`). Count-stable.
     ///
-    /// A column goes on a channel by [`ChartEdit::SetChannel`]; this edit binds
-    /// none.
+    /// A column goes on a channel by [`ChartEdit::SetChannel`]. A summary of a
+    /// column on `x` or `y` (`y: { avg: wind }`) goes on by this edit, with a
+    /// [`SpecValue::Aggregate`] for its value.
     SetMarkOption {
         /// Plot-node path of the focused plot.
         plot: ComponentPath,
