@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::run::{Finished, Run, Runner};
+use crate::run::Runner;
 use crate::starts::is_fetch_op;
 
 /// How many rows of a fetched source a sample reads.
@@ -320,6 +320,13 @@ fn write_sample(conn: &duckdb::Connection, url: &str, out: &Path) -> Result<(), 
     .map_err(|e| e.to_string())
 }
 
+/// Whether SQL that writes to `to` writes inside the folder it runs in. DuckDB
+/// reads a leading `~` as the home folder, and `file:/` and `s3://` as
+/// addresses, none of which the path's parts show.
+pub(crate) fn writes_inside(to: &str) -> bool {
+    !to.contains(':') && !to.starts_with('~') && stays_inside(to)
+}
+
 /// Whether the relative path `rel` stays inside the folder it is read
 /// against: not absolute, and never climbing above it.
 fn stays_inside(rel: &str) -> bool {
@@ -344,7 +351,12 @@ const NOT_COPIED: &[&str] = &["build", ".git", crate::model_inspector::GRID_DIR]
 
 /// Copy the folder `from` into `to`, leaving out [`NOT_COPIED`] at its top and
 /// each path in `skip`. A link is not followed into a folder.
-fn copy_folder(from: &Path, to: &Path, skip: &[PathBuf], top: bool) -> std::io::Result<()> {
+pub(crate) fn copy_folder(
+    from: &Path,
+    to: &Path,
+    skip: &[PathBuf],
+    top: bool,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -420,11 +432,7 @@ pub fn sample_run(
         let Some(to) = exported_by(dir, step) else {
             continue;
         };
-        // DuckDB reads a leading `~` as the home folder, and `file:/` and
-        // `s3://` as addresses, none of which the path's parts show.
-        let inside = to
-            .as_deref()
-            .is_some_and(|to| !to.contains(':') && !to.starts_with('~') && stays_inside(to));
+        let inside = to.as_deref().is_some_and(writes_inside);
         if !inside && needs.needs(&step.name, to.as_deref()) {
             return Err(format!(
                 "{} writes outside the Protocol's folder, so a preview does not run it. A \
@@ -489,7 +497,9 @@ pub fn sample_run(
             .map_err(|e| format!("Could not take steps out of the sampled copy: {e}"))?;
     }
 
-    let finished: Finished = Run::begin(runner, &folder, || {}).wait();
+    // A step the node needs may write outside the copy, so the copy's run leaves
+    // that writing out (`a_sample_writes_no_file_outside_its_copy`).
+    let finished = crate::preview_writes::run_in_a_copy(&folder, runner);
     if finished.succeeded {
         Ok(folder)
     } else {

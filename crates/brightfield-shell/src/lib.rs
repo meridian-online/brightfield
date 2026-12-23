@@ -225,6 +225,7 @@ pub mod palette_history;
 pub mod panel_tiles;
 pub mod pipeline;
 pub mod preferences;
+pub mod preview_writes;
 pub mod protocol;
 pub mod protocol_archive;
 pub mod protocol_panels;
