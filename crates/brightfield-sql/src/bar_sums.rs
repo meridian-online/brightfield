@@ -9,6 +9,7 @@
 
 use brightfield_spec::analysis::{stacked_bar, StackedBar, SELECTED_COLUMN};
 use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
+use brightfield_spec::layout::MarkFacets;
 use brightfield_spec::vocab::is_colour_literal;
 
 use crate::binding::ParamValues;
@@ -38,14 +39,25 @@ pub struct BarSumPass {
 
 impl BarSumPass {
     /// The pass for `mark`, or `None` when it is not a bar that stacks its
-    /// rows, or when the column it stacks also gives its category or colour.
+    /// rows, or when the column it stacks also gives its category, panel or colour.
     ///
     /// `params` are the values the params hold now: an `opacity: $p` whose
-    /// param names a column keeps that column's values apart.
+    /// param names a column keeps that column's values apart. `facets` are the
+    /// columns the mark is split into small multiples by, since a stack starts
+    /// again in each panel.
     #[must_use]
-    pub fn for_mark(mark: &Mark, params: Option<&ParamValues>) -> Option<Self> {
+    pub fn for_mark(
+        mark: &Mark,
+        params: Option<&ParamValues>,
+        facets: &MarkFacets,
+    ) -> Option<Self> {
         let StackedBar { band, value } = stacked_bar(mark)?;
         let mut keys = vec![band];
+        for facet in facets.columns() {
+            if !keys.iter().any(|key| key == facet) {
+                keys.push(facet.to_string());
+            }
+        }
         for channel in ["fill", "stroke", "opacity"] {
             let written = match mark.options.get(channel) {
                 Some(ValueOrParamRef::Value(value)) => Some(value),

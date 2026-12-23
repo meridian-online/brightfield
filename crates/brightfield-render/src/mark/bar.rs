@@ -117,7 +117,8 @@ fn bar_spans(
 
 /// The lowest and highest ends of the stacks `channel_map`'s bar draws from
 /// `batch`, or `None` for a mark that does not stack or a band axis that is not
-/// a band.
+/// a band. On a plot split into small multiples a stack starts again in each
+/// panel, and the ends are over every panel's stacks.
 pub(crate) fn stacked_extent(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
@@ -126,7 +127,15 @@ pub(crate) fn stacked_extent(
     let stack = channel_map.bar_stack()?;
     let band_scale = scales.get(stack.band)?;
     band_scale.band_width()?;
-    let bands = position_keys(batch, channel_map.get(stack.band)?, band_scale)?;
+    let mut bands = position_keys(batch, channel_map.get(stack.band)?, band_scale)?;
+    if !channel_map.facets().is_empty() {
+        let panels = crate::facet::row_panels(batch, channel_map.facets());
+        for (band, panel) in bands.iter_mut().zip(panels) {
+            if let Some(band) = band {
+                *band = format!("{panel} {band}");
+            }
+        }
+    }
     let values = column_as_f64(batch, channel_map.get(stack.value)?)?;
     bar_spans(&bands, &values, true)
         .into_iter()

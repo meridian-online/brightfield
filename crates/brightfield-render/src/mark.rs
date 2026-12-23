@@ -61,8 +61,7 @@ pub use text::TextRenderer;
 use geo::aspect_fit_domains;
 pub(crate) use geo::geo_projected_bbox;
 use hexgrid::DEFAULT_HEX_BIN_WIDTH;
-use text::column_as_labels;
-pub(crate) use text::number_labels;
+pub(crate) use text::{column_as_labels, number_labels};
 
 /// The `otherwise` override a highlight applies to its NON-matching
 /// (deemphasised) rows — the flat Mosaic `Highlight` surface. Every
@@ -1096,6 +1095,38 @@ fn scale_alpha(colour: Color, factor: f32) -> Color {
     Color::new([r, g, b, a * factor.clamp(0.0, 1.0)])
 }
 
+/// The values `raw` is clear and solid at: 0 to 1 when its values lie there, as
+/// Observable Plot reads them literally, and otherwise 0 (or a negative least
+/// value) to its largest. `None` when it holds no number.
+fn opacity_range(raw: &[Option<f64>]) -> Option<(f64, f64)> {
+    let (min, max) = raw.iter().flatten().filter(|v| v.is_finite()).fold(
+        None,
+        |held: Option<(f64, f64)>, &v| {
+            let (min, max) = held.unwrap_or((v, v));
+            Some((min.min(v), max.max(v)))
+        },
+    )?;
+    Some(if min >= 0.0 && max <= 1.0 {
+        (0.0, 1.0)
+    } else {
+        (min.min(0.0), max)
+    })
+}
+
+/// `channel_map` with the range of its opacity column over `batch` held, for a
+/// layer whose rows are drawn a panel at a time.
+pub(crate) fn hold_opacity_range(channel_map: &ChannelMap, batch: &RecordBatch) -> ChannelMap {
+    let mut held = channel_map.clone();
+    if let Some(range) = channel_map
+        .opacity_column()
+        .and_then(|col| column_as_f64(batch, col))
+        .and_then(|raw| opacity_range(&raw))
+    {
+        held.set_opacity_range(range);
+    }
+    held
+}
+
 /// Resolved mark-level `opacity` option: absent, constant in `[0, 1]`, or a
 /// per-row numeric data column mapped to `[0, 1]`.
 enum MarkOpacity {
@@ -1115,30 +1146,8 @@ impl MarkOpacity {
         let Some(raw) = column_as_f64(batch, col) else {
             return Self::None;
         };
-        let finite: Vec<f64> = raw
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|v| v.is_finite())
-            .collect();
-        if finite.is_empty() {
+        let Some((lo, hi)) = channel_map.opacity_range().or_else(|| opacity_range(&raw)) else {
             return Self::Column(vec![None; raw.len()]);
-        }
-        // Observable Plot: when every channel value lies in [0, 1], interpret
-        // them literally rather than rescaling to the data's max.
-        if finite.iter().all(|&v| (0.0..=1.0).contains(&v)) {
-            return Self::Column(
-                raw.into_iter()
-                    .map(|v| v.filter(|x| x.is_finite()).map(|x| x as f32))
-                    .collect(),
-            );
-        }
-        let min_v = finite.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_v = finite.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let (lo, hi) = if min_v >= 0.0 {
-            (0.0, max_v)
-        } else {
-            (min_v, max_v)
         };
         let span = hi - lo;
         Self::Column(

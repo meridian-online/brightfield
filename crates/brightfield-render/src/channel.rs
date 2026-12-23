@@ -10,8 +10,9 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    plot_scale_key, resolve_fixed_domains, resolve_plot_scales_in, resolve_plot_stack_offset,
-    FixedDomains, PlotAxis, PlotScales, ScaleType, StackOffset,
+    plot_scale_key, resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in,
+    resolve_plot_stack_offset, FixedDomains, MarkFacets, PlotAxis, PlotScales, ScaleType,
+    StackOffset,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -208,6 +209,7 @@ pub struct ChannelMap {
     inset: Option<f64>,
     opacity: Option<f64>,
     opacity_column: Option<String>,
+    opacity_range: Option<(f64, f64)>,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
     projection: MarkProjection,
@@ -217,6 +219,7 @@ pub struct ChannelMap {
     bands: Vec<Channel>,
     ordered_bands: Vec<Channel>,
     bar_stack: Option<BarStack>,
+    facets: MarkFacets,
 }
 
 /// The two axes of a bar that stacks the rows sharing a category.
@@ -622,6 +625,13 @@ impl ChannelMap {
         self.inset = Some(inset);
     }
 
+    /// The columns the mark's plot is split into small multiples by, `fx`
+    /// across and `fy` down; empty for a mark drawn whole in every panel.
+    #[must_use]
+    pub fn facets(&self) -> &MarkFacets {
+        &self.facets
+    }
+
     /// Rectangle inset in pixels (`inset:`), read by `BarRenderer`,
     /// `RectRenderer` and `CellRenderer`.
     #[must_use]
@@ -653,6 +663,19 @@ impl ChannelMap {
     #[must_use]
     pub fn opacity_column(&self) -> Option<&str> {
         self.opacity_column.as_deref()
+    }
+
+    /// Hold a column's opacities to `range` (clear at its first end, solid at
+    /// its second) in place of the range of the rows drawn. A layer drawn a
+    /// panel at a time sets it, so a value looks the same in each.
+    pub fn set_opacity_range(&mut self, range: (f64, f64)) {
+        self.opacity_range = Some(range);
+    }
+
+    /// The range [`ChannelMap::set_opacity_range`] held, if any.
+    #[must_use]
+    pub fn opacity_range(&self) -> Option<(f64, f64)> {
+        self.opacity_range
     }
 
     /// Set the owning plot's explicit `rDomain: [d0, d1]` for radial scaling.
@@ -1230,6 +1253,9 @@ impl ChannelMap {
             }
         }
         cm.set_projection(MarkProjection::of(mark.kind, plot));
+        cm.facets = plot
+            .map(|plot| resolve_mark_facets(mark, plot))
+            .unwrap_or_default();
         cm.set_fixed_domains(plot.map(resolve_fixed_domains).unwrap_or_default());
         if mark.kind == MarkKind::Geo {
             cm.set_beside_cartesian_layers(plot.is_some_and(binds_cartesian_layer));

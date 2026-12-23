@@ -517,6 +517,26 @@ impl ProtocolModel {
         self.generated.as_ref()
     }
 
+    /// The name of the step that `node` stands for, when that step writes a
+    /// file and makes no table ([`crate::generated::writes_file`]): there are
+    /// no rows of its own to chart or save.
+    #[must_use]
+    pub fn exporting_step(&self, node: &AssetId) -> Option<&str> {
+        let label = self.label_of(node)?;
+        if self
+            .source()
+            .is_some_and(|source| source.name.eq_ignore_ascii_case(label))
+        {
+            return None;
+        }
+        let steps = &self.generated()?.steps;
+        crate::generated::find_step_for_label(steps, &label.to_lowercase(), |s| {
+            self.is_typed(&s.name)
+        })
+        .filter(|step| crate::generated::writes_file(step))
+        .map(|step| step.name.as_str())
+    }
+
     /// Why the folder's steps after the load were not laid out, when they
     /// were not. See [`super::ProtocolInputs::folder_refused`].
     #[must_use]
@@ -1215,36 +1235,37 @@ impl ProtocolModel {
         self.manifest_dir.as_deref()
     }
 
-    /// The producing step of the node the Step section describes when that step
-    /// is an operator step (`SeamKind::Op`), or `None` for non-operator steps
-    /// and unselected states.
+    /// The step the Step section describes: the picked step, or the one that
+    /// makes the selected node, or the canvas's where nothing is selected.
+    fn inspected_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
+        let node = match self.pick.as_ref() {
+            Some(super::Pick::Step(step)) => return Some(step.as_str()),
+            Some(super::Pick::Asset(id)) => id,
+            None => canvas_node?,
+        };
+        self.folded
+            .graph
+            .nodes
+            .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))?
+            .step
+            .as_deref()
+    }
+
+    /// The step the Step section describes when it is an operator step
+    /// (`SeamKind::Op`), or `None` for non-operator steps and unselected
+    /// states.
     #[must_use]
     pub fn inspected_operator_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
-        let step = match self.pick.as_ref() {
-            Some(super::Pick::Step(step)) => step.as_str(),
-            Some(super::Pick::Asset(id)) => self
-                .folded
-                .graph
-                .nodes
-                .get(id)
-                .or_else(|| self.graph_full.nodes.get(id))?
-                .step
-                .as_deref()?,
-            None => self
-                .folded
-                .graph
-                .nodes
-                .get(canvas_node?)
-                .or_else(|| self.graph_full.nodes.get(canvas_node?))?
-                .step
-                .as_deref()?,
-        };
-        let seam = self
-            .graph_full
-            .seams
-            .get(step)
-            .or_else(|| self.folded.graph.seams.get(step))?;
-        matches!(seam.kind, SeamKind::Op { .. }).then_some(step)
+        self.inspected_step(canvas_node)
+            .filter(|step| matches!(self.step_seam_kind(step), Some(SeamKind::Op { .. })))
+    }
+
+    /// The step the Step section describes when it is a SQL step.
+    #[must_use]
+    pub fn inspected_sql_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
+        self.inspected_step(canvas_node)
+            .filter(|step| matches!(self.step_seam_kind(step), Some(SeamKind::Sql { .. })))
     }
 
     /// Whether `step` is an operator step (`op:`) the Protocol's manifest
