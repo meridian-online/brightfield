@@ -53,7 +53,7 @@ In a Protocol of the analyst's own files, two writes of the database do not take
 - **Reload data** runs the load steps in a temporary folder and then changes arc's record (`own_files::reload_one_source`).
 - **Dropping the tables a model leaves out** opens the database before the run that follows it (`own_files::drop_unmade_silver`). An open of a Protocol of several tables does this first, whether or not there is a table to drop, so that open can fail while another process runs the Protocol.
 
-Why: some callers make them on the window's thread, where waiting for another process's run would stop the window for as long as that run lasts. A run or preview started on that thread, such as the Model view's, does wait there, so its window does not respond until the other run ends. A shipped start does neither write.
+Why: some callers make them on the window's thread, where waiting for another process's run would stop the window for as long as that run lasts. A caller that already waits on that thread for its run or preview to finish, as the Model view does, waits there for the lock too, so its window does not respond until the other run ends. A shipped start does neither write.
 
 ## A step that writes a file
 
