@@ -2352,6 +2352,80 @@ fn quantile_and_log_are_offered_only_where_a_mark_draws_them() {
     }
 }
 
+/// **A log or quantile scale the chart's marks do not draw warns**: a hexbin or
+/// a cell draws its linear ramp under either name, a `$param` holding one
+/// included, so the row carries the mark and the foot says what is drawn. A dot
+/// or a choropleth draws both and does not warn.
+#[test]
+fn quantile_and_log_warn_where_no_mark_draws_them() {
+    for (mark, drawn) in [
+        (MarkKind::Dot, true),
+        (MarkKind::Geo, true),
+        (MarkKind::Hexbin, false),
+        (MarkKind::Cell, false),
+    ] {
+        for (attrs, word) in [
+            ("colorScale: log", "log"),
+            ("colorScale: quantile", "quantile"),
+            ("params:\n  s: log\ncolorScale: $s", "$s"),
+            ("params:\n  s: quantile\ncolorScale: $s", "$s"),
+        ] {
+            let rows = colour_rows_marked(attrs, &[mark]);
+            let scale = named(&rows, SCALE_ROW);
+            assert_eq!(scale.value, word, "{mark:?} {attrs}");
+            assert_eq!(scale.warns(), !drawn, "{mark:?} {attrs}");
+            assert_eq!(
+                scale.drawn_instead,
+                (!drawn).then_some("linear"),
+                "{mark:?} {attrs}"
+            );
+            if !drawn {
+                assert_eq!(
+                    foot_sentence(&scale),
+                    format!(
+                        "The file sets {word}, which this chart cannot draw, so the chart draws \
+                         linear. How values map onto colours: along one ramp, diverging either \
+                         side of a pivot, or cut into steps. Auto is linear."
+                    ),
+                    "{mark:?} {attrs}"
+                );
+            }
+        }
+        let rows = colour_rows_marked("colorScale: diverging", &[mark]);
+        assert!(!named(&rows, SCALE_ROW).warns(), "{mark:?} diverging");
+    }
+
+    let rows = colour_rows_marked("colorScale: symlog", &[MarkKind::Hexbin]);
+    assert!(
+        foot_sentence(&named(&rows, SCALE_ROW)).contains("which Brightfield cannot draw"),
+        "a word no mark draws is not this chart's alone"
+    );
+}
+
+/// **A log or quantile scale over names is not said to draw linear**: a cell
+/// that paints names draws a colour for each, so the row warns with that reason,
+/// as a dot's does.
+#[test]
+fn quantile_and_log_over_names_warn_that_names_have_no_scale() {
+    for mark in [MarkKind::Dot, MarkKind::Cell] {
+        for word in ["log", "quantile"] {
+            let settings = settings_over(
+                &format!("colorScale: {word}"),
+                &names_scales(),
+                Some(&[mark]),
+            );
+            let scale = named(settings.rows(ShelfChannel::Colour), SCALE_ROW);
+            assert_eq!(scale.drawn_instead, None, "{mark:?} {word}");
+            assert_eq!(
+                scale.reason.as_deref(),
+                Some("Colour by names has no scale to choose"),
+                "{mark:?} {word}"
+            );
+            assert!(scale.warns(), "{mark:?} {word}");
+        }
+    }
+}
+
 /// **The domain row follows the scale**: a quantile scale opens no field for
 /// typed ends and says when the file's are not used, a log one refuses an end at
 /// zero, and both still step to fixed.
