@@ -975,6 +975,8 @@ pub struct MeridianApp {
     /// What answers a grant ask in place of the panel: a test's stand-in. Without one the panel is
     /// raised, where dialogs are allowed.
     grant_asker: Option<Box<crate::ask_grant::Asker>>,
+    /// What the Destination modal keeps while it is not on screen.
+    destination: Box<destination::DestinationHost>,
     /// What raises a grant ask's panel in place of the Mac's, whose answer arrives on a later
     /// frame: a test's stand-in.
     grant_panel: Option<Box<crate::ask_grant::PanelAsker>>,
@@ -1864,6 +1866,7 @@ impl MeridianApp {
             place_move: None,
             grant_ask: None,
             grant_asker: None,
+            destination: Box::default(),
             grant_panel: None,
             protocols_asker: None,
             protocols_panel_asker: None,
@@ -3731,6 +3734,7 @@ mod closing;
 mod column_profiles;
 mod credentials_state;
 mod dashboard_add_sheet;
+mod destination;
 pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;

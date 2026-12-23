@@ -140,6 +140,8 @@ pub struct OperatorFieldCx<'a> {
     pub secret_picks: &'a mut BTreeMap<String, crate::secrets_picker::SecretPick>,
     /// Credentials sheet action raised this frame (`New secret…`, `Manage credentials…`).
     pub picker_action: &'a mut Option<crate::secrets_picker::PickerAction>,
+    /// The Destination modal asked for this frame, with the field it is for.
+    pub destination_ask: &'a mut Option<(String, crate::destination_picker::DestinationAsk)>,
     /// Set to `true` by the widget when it mutates `draft.with`.
     pub changed: bool,
     /// Active theme mode.

@@ -38,6 +38,11 @@ pub struct Making {
     pub form_event: crate::operation_ui::FormEvent,
     /// Interactive grid-editing state while making `patch-rows`.
     pub patch: Option<crate::operation_ui::patch_rows::PatchState>,
+    /// The Protocol's folder, when it has one: what a destination is relative to.
+    pub protocol_dir: Option<std::path::PathBuf>,
+    /// The saved credential set its remote destination was picked with, by its id
+    /// in the vault.
+    pub destination_credential: Option<String>,
 }
 
 impl Making {

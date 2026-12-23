@@ -96,6 +96,9 @@ pub(super) enum Overlay {
     /// A menu rather than a modal, so it draws no scrim, but it holds the
     /// modal slot so no bare key reaches the grammar under it.
     ShareMenu(crate::share_menu::ShareMenu),
+    /// Where a step writes, asked before the form of an operation that writes a file and
+    /// from its destination field ([`crate::destination_picker`]).
+    Destination(Box<super::destination::DestinationSheet>),
     /// The Download confirmation sheet a Run raises when its Protocol needs a large downloaded
     /// pack this machine lacks: the packs the run would download, and Download & run or Cancel
     /// ([`crate::asset_confirm`]).
@@ -623,6 +626,7 @@ impl MeridianApp {
         let mut downloaded_assets_inspect = None;
         let mut credentials_action = None;
         let mut secrets_run_answer = None;
+        let mut destination_effect = crate::destination_picker::DestinationEffect::None;
         let mut preferences_needs_assets = false;
         let mut share_save: Option<(PathBuf, String)> = None;
         let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
@@ -1030,6 +1034,13 @@ impl MeridianApp {
                 credentials_action = act;
                 close = dismissed;
             }
+            Overlay::Destination(sheet) => {
+                (destination_effect, close) = super::destination::draw_destination_overlay(
+                    ctx,
+                    sheet,
+                    &self.credentials_vault,
+                );
+            }
             Overlay::DefaultApp => {
                 // Enter is Make Brightfield the default and Esc is Not now, both read before the
                 // card draws so no button takes Enter and Esc dismisses immediately even on the
@@ -1243,6 +1254,7 @@ impl MeridianApp {
         if let Some(action) = credentials_action {
             self.perform_credentials_action(ctx, action);
         }
+        self.perform_destination_effect(ctx, destination_effect);
         if let Some(answer) = default_app_answer {
             self.answer_default_app(ctx, answer);
         }
@@ -1313,6 +1325,7 @@ impl MeridianApp {
             Overlay::AssetConfirm(_) => "asset-confirm",
             Overlay::DownloadedAssets(_) => "downloaded-assets",
             Overlay::Credentials(_) => "credentials",
+            Overlay::Destination(_) => "destination",
             Overlay::SecretsForRun(_) => "secrets-for-run",
             Overlay::ExportReportConfirm(_) => "export-report-confirm",
         })

@@ -3142,6 +3142,8 @@ impl MeridianApp {
         }
         // An open held back for folders to grant, asked for now the frame is drawn.
         self.answer_grant_ask(&ctx);
+        // The panel a step's destination is picked in, and the modal it was raised from.
+        self.destination_frame(&ctx);
         // The Protocols folder, which the managed edition's first launch and New Protocol ask for.
         self.answer_protocols_folder_ask(&ctx);
         // Refresh the published menu rows when a native folder sheet just opened or closed this

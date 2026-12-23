@@ -156,6 +156,35 @@ pub enum Start {
     FootField(FootField),
     /// The sources browser.
     SourcesBrowser,
+    /// The Destination modal ([`crate::destination_picker`]), for an operation
+    /// that writes a file: it asks where before the operation's form opens.
+    DestinationModal {
+        /// The extension the file is given, without its dot; empty for none.
+        default_ext: &'static str,
+        /// Whether the operation can write a folder.
+        allow_directory: bool,
+        /// Whether the operation can write to an object store.
+        allow_remote: bool,
+    },
+}
+
+impl Start {
+    /// What the operation may write, when it starts from the Destination modal.
+    #[must_use]
+    pub const fn destination(self) -> Option<crate::destination_picker::DestinationOptions> {
+        match self {
+            Self::DestinationModal {
+                default_ext,
+                allow_directory,
+                allow_remote,
+            } => Some(crate::destination_picker::DestinationOptions {
+                default_ext,
+                allow_directory,
+                allow_remote,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// A part of a column's header an operation can start from.
@@ -411,6 +440,8 @@ pub struct FormCx<'a> {
     pub answer: Option<&'a DraftAnswer>,
     /// Other tables in the Protocol, each with its known columns when available.
     pub other_tables: &'a [(String, Vec<String>)],
+    /// The Protocol's folder, when it has one: what a destination is relative to.
+    pub protocol_dir: Option<&'a std::path::Path>,
     /// The theme's mode.
     pub mode: crate::design::Mode,
 }
@@ -426,6 +457,8 @@ pub enum FormEvent {
     Keep,
     /// It asked for the draft to be dropped.
     Cancel,
+    /// It asked for the Destination modal over the value named.
+    BrowseDestination(&'static str, crate::destination_picker::DestinationAsk),
 }
 
 /// How an operation's step is named: `<table>_<word>`, with what
