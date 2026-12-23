@@ -1837,7 +1837,7 @@ fn rank_split_stacks(
     }
 }
 
-/// Every column but the ones [`rank_split_stacks`] adds.
+/// The projection that drops the columns [`rank_split_stacks`] adds.
 fn without_ranking_columns() -> String {
     format!("* EXCLUDE ({BAND_STACK_COL}, {BAND_ROW_COL}, {BAND_TOP_COL}, {BAND_RANK_COL})")
 }
