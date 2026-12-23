@@ -939,10 +939,21 @@ fn find_statement_cursor_for_output(sql: &str, target_label: &str) -> Option<usi
     None
 }
 
+/// What a step's preview may read outside its Protocol folder `dir`: the folders
+/// access is allowed to, and the data files the Protocol was made from, which
+/// its load steps read where they are. Each of those is allowed as that one
+/// file, never the folder it is in. The worker reads nothing for a Protocol that
+/// is not trusted, whatever its record of sources names.
+fn paths_a_preview_may_read(dir: &Path) -> Vec<PathBuf> {
+    let mut paths = crate::grants::store().folders();
+    paths.extend(crate::own_files::source_files(dir).unwrap_or_default());
+    paths
+}
+
 fn extract_local_file_signature(sql: &str) -> String {
     let lower = sql.to_ascii_lowercase();
     let mut parts = Vec::new();
-    for needle in ["read_csv", "read_parquet", "read_json_auto"] {
+    for needle in ["read_csv", "read_parquet", "read_json_auto", "read_xlsx"] {
         let mut from = 0usize;
         while let Some(rel) = lower[from..].find(needle) {
             let start = floor_char_boundary(sql, from + rel);
@@ -1718,6 +1729,7 @@ impl MeridianApp {
             .run()
             .map_or(&[][..], |r| r.params.as_slice());
         let params = load_step_preview_params(&dir, last_run_params);
+        let granted_paths = paths_a_preview_may_read(&dir);
         let req = WorkerRequest {
             seq: 0,
             step: step.to_owned(),
@@ -1727,7 +1739,7 @@ impl MeridianApp {
             protocol_dir: dir,
             upstream_tables,
             later_in_place_tables,
-            granted_paths: crate::grants::store().folders(),
+            granted_paths,
             params,
             snapshot_revision: self.step_pane.snap_revision,
             can_execute,
@@ -2911,6 +2923,57 @@ mod tests {
         assert!(
             warm_covers_reads(&analysis, &empty_loaded, &unpreviewable_extra),
             "unpreviewable view must not force repeated warm connection reopens"
+        );
+    }
+
+    #[test]
+    fn a_load_step_previews_a_data_file_outside_the_protocol_folder_and_not_its_neighbour() {
+        let data = tempfile::tempdir().expect("the data's folder");
+        let made_in = tempfile::tempdir().expect("the Protocol's parent");
+        std::fs::write(data.path().join("orders.csv"), "id\n1\n2\n3\n").expect("orders");
+        let made = crate::own_files::create_scratch_in(made_in.path(), data.path())
+            .expect("a Protocol over the folder");
+        // Beside the data, and in no record of what the Protocol was made from.
+        std::fs::write(data.path().join("private.csv"), "id\n1\n").expect("private");
+
+        let load = std::fs::read_to_string(made.dir.join("models/01_load_orders.sql"))
+            .expect("the load step");
+        let neighbour = load.replace("orders.csv", "private.csv");
+        assert_ne!(load, neighbour);
+        let outcome = |sql: &str| {
+            let conn = duckdb::Connection::open_in_memory().expect("in-memory duckdb");
+            handle_worker_request(
+                &WorkerRequest {
+                    seq: 1,
+                    step: "load_orders".to_owned(),
+                    sql: sql.to_owned(),
+                    cursor_byte: 0,
+                    db_path: None,
+                    protocol_dir: made.dir.clone(),
+                    upstream_tables: Vec::new(),
+                    later_in_place_tables: BTreeSet::new(),
+                    granted_paths: paths_a_preview_may_read(&made.dir),
+                    params: BTreeMap::new(),
+                    snapshot_revision: 0,
+                    can_execute: true,
+                    stop: PreviewStop::default(),
+                },
+                Some(&conn),
+                &mut None,
+                &mut None,
+                &mut None,
+                &Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            )
+            .outcome
+        };
+        match outcome(&load) {
+            WorkerOutcome::Ready { total_rows, .. } => assert_eq!(total_rows, 3),
+            WorkerOutcome::Error(why) => panic!("no rows: {why}"),
+            _ => panic!("no rows"),
+        }
+        assert!(
+            matches!(outcome(&neighbour), WorkerOutcome::Error(_)),
+            "a file the Protocol was not made from was read"
         );
     }
 

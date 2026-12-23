@@ -2156,3 +2156,152 @@ fn upstream_create_view_recreates_post_lock_and_external_view_is_unpreviewable()
         warm_ext.attached_databases()
     );
 }
+
+/// What the step pane does with a script and a cursor: read the script around
+/// the cursor, then preview the statement it found.
+fn preview_at(
+    warm: &mut WarmPreview,
+    sql: &str,
+    cursor: usize,
+) -> Result<brightfield_engine::StepPreviewResult, PreviewRefusal> {
+    let parser = duckdb::Connection::open_in_memory().expect("a parser connection");
+    let at = brightfield_engine::analyse_cursor(&parser, sql, cursor);
+    warm.preview_step_script(
+        &at.prefix_statements,
+        &at.preview_sql,
+        &at.query_read_tables,
+        &at.script_in_place_tables,
+        10,
+        &PreviewStop::default(),
+    )
+}
+
+/// A warm preview of the load step `sql`, over the Protocol folder `dir`.
+fn open_load_step(dir: &Path, sql: &str) -> Result<WarmPreview, PreviewRefusal> {
+    open_protocol(
+        None,
+        &[],
+        &BTreeSet::new(),
+        Some(dir),
+        &BTreeMap::new(),
+        sql,
+        &ProtocolDbGate::new(),
+    )
+}
+
+#[test]
+fn a_load_step_previews_its_rows_wherever_the_cursor_is() {
+    let dir = TempDir::new("load-step");
+    dir.file("comma.csv", "id,item\n1,apple\n2,pear\n3,plum\n");
+    dir.file("tabbed.tsv", "id\titem\n1\tapple\n2\tpear\n3\tplum\n");
+    dir.file(
+        "lines.ndjson",
+        "{\"id\":1,\"item\":\"apple\"}\n{\"id\":2,\"item\":\"pear\"}\n{\"id\":3,\"item\":\"plum\"}\n",
+    );
+    let has_excel = duckdb::Connection::open_in_memory()
+        .expect("a connection")
+        .execute_batch("INSTALL excel; LOAD excel;");
+    match &has_excel {
+        Ok(()) => {
+            std::fs::copy(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/book.xlsx"),
+                dir.path().join("book.xlsx"),
+            )
+            .expect("copy the workbook");
+        }
+        Err(e) => eprintln!("skipping the workbook: the excel extension is not available: {e}"),
+    }
+
+    let set = brightfield_engine::sources::discover(dir.path()).expect("the folder is read");
+    assert_eq!(
+        set.tables.len(),
+        3 + usize::from(has_excel.is_ok()),
+        "{set:?}"
+    );
+    for table in &set.tables {
+        let sql = brightfield_engine::sources::load_sql(table, dir.path());
+        let mut warm = open_load_step(dir.path(), &sql)
+            .unwrap_or_else(|why| panic!("{}: does not open: {why:?}", table.name));
+        for cursor in [
+            0,
+            sql.find("preserve_insertion_order").expect("the setting"),
+            sql.find("CREATE").expect("the statement") + 3,
+            sql.len(),
+        ] {
+            let shown = preview_at(&mut warm, &sql, cursor)
+                .unwrap_or_else(|why| panic!("{} at {cursor}: {why:?}", table.name));
+            assert_eq!(shown.total_rows, 3, "{} at {cursor}", table.name);
+            assert_eq!(
+                col_strings(&shown.page.batches, "item"),
+                ["apple", "pear", "plum"]
+            );
+            assert_eq!(
+                col_strings(&shown.page.batches, "__source_row"),
+                ["1", "2", "3"]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_preview_passes_over_one_setting_and_no_other() {
+    let dir = TempDir::new("one-setting");
+    let query = "CREATE OR REPLACE TABLE t AS SELECT 1 AS x;";
+    let at_query = |lead: &str| {
+        let sql = format!("{lead}; {query}");
+        let mut warm = open_load_step(dir.path(), &sql).expect("opens");
+        let cursor = sql.find("CREATE").expect("the statement");
+        preview_at(&mut warm, &sql, cursor)
+    };
+    at_query("SET preserve_insertion_order = true").expect("the load step's own setting");
+    at_query("set Preserve_Insertion_Order = TRUE").expect("in any case");
+    for lead in [
+        "SET preserve_insertion_order = false",
+        "SET GLOBAL preserve_insertion_order = true",
+        "SET preserve_insertion_order = (SELECT true)",
+        "SET enable_external_access = true",
+        "SET memory_limit = '64GB'",
+        "RESET preserve_insertion_order",
+        "INSTALL excel",
+        "LOAD excel",
+        "INSTALL sqlite",
+        "ATTACH 'other.duckdb' AS other",
+    ] {
+        let why = engine(at_query(lead).expect_err(lead));
+        assert!(
+            why.starts_with("A preview does not run `")
+                && why.ends_with("Run the Protocol to see this step's rows."),
+            "{lead}: {why}"
+        );
+    }
+}
+
+#[test]
+fn a_database_load_step_says_why_it_has_no_preview() {
+    let dir = TempDir::new("database-load");
+    let table = |reader, file: &str| brightfield_engine::sources::SourceTable {
+        name: "orders".to_owned(),
+        file: dir.path().join(file),
+        part: Some("orders".to_owned()),
+        schema: None,
+        reader,
+    };
+    use brightfield_engine::sources::Reader;
+    let sqlite = brightfield_engine::sources::load_sql_for(
+        &table(Reader::SqliteTable, "shop.sqlite"),
+        dir.path(),
+        brightfield_engine::Extensions::Installable,
+    );
+    let duckdb = brightfield_engine::sources::load_sql(
+        &table(Reader::DuckdbTable, "shop.duckdb"),
+        dir.path(),
+    );
+    for (sql, names) in [(sqlite, "`INSTALL sqlite`"), (duckdb, "`DETACH DATABASE`")] {
+        let mut warm = open_load_step(dir.path(), &sql).expect("opens");
+        let why = engine(preview_at(&mut warm, &sql, 0).expect_err("no preview"));
+        assert_eq!(
+            why,
+            format!("A preview does not run {names}. Run the Protocol to see this step's rows.")
+        );
+    }
+}

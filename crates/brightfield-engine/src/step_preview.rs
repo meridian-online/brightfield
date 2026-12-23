@@ -21,8 +21,8 @@ use duckdb::Connection;
 
 use crate::preview::{
     live_relations, load_preview_extensions, lock_preview_connection, make_step, profile_of_table,
-    quote, refusal, warm_page_of, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
-    WarmPage, Watchdog, PREVIEW_DEADLINE, PREVIEW_MEMORY_LIMIT,
+    quote, refusal, warm_page_of, PreviewExtensionRequest, PreviewExtensions, PreviewOp,
+    PreviewRefusal, PreviewStop, WarmPage, Watchdog, PREVIEW_DEADLINE, PREVIEW_MEMORY_LIMIT,
 };
 use crate::ColumnProfile;
 
@@ -225,7 +225,8 @@ pub struct ProtocolPreviewOpen<'a> {
     pub file_limit: u64,
     /// Cancellation switch for this open.
     pub stop: &'a PreviewStop,
-    /// Extensions to verify and load before locking external access.
+    /// Extensions to verify and load before locking external access. `excel` is
+    /// added when `step_sql` reads a workbook.
     pub extensions: PreviewExtensions<'a>,
     /// Coordination gate preventing attaches while a Run is active.
     pub db_gate: &'a ProtocolDbGate,
@@ -787,7 +788,7 @@ fn normalise_options(sql: &str, opt_tokens: &[Tok]) -> String {
         .join("\x1f")
 }
 
-/// A matched literal `read_csv`, `read_parquet`, or `read_json_auto` call.
+/// A matched literal `read_csv`, `read_parquet`, `read_json_auto`, or `read_xlsx` call.
 struct FoundFileCall {
     key: FileCallKey,
     func_raw: String,
@@ -797,7 +798,7 @@ struct FoundFileCall {
 fn is_local_reader_fn(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "read_csv" | "read_parquet" | "read_json_auto"
+        "read_csv" | "read_parquet" | "read_json_auto" | "read_xlsx"
     )
 }
 
@@ -952,8 +953,8 @@ fn parse_literal_option_value(sql: &str, tokens: &[Tok], idx: &mut usize) -> Opt
 }
 
 /// Parse a file-reader call starting at token index `i` if it is a bare
-/// `read_csv`, `read_parquet`, or `read_json_auto` whose first argument is a
-/// single-quoted string literal. Returns `(FoundFileCall, call_start, call_end)`.
+/// `read_csv`, `read_parquet`, `read_json_auto`, or `read_xlsx` whose first
+/// argument is a single-quoted string literal. Returns `(FoundFileCall, call_start, call_end)`.
 fn match_file_call(sql: &str, tokens: &[Tok], i: usize) -> Option<(FoundFileCall, usize, usize)> {
     let tok = tokens.get(i)?;
     if tok.kind != TokKind::Ident {
@@ -1000,6 +1001,16 @@ fn match_file_call(sql: &str, tokens: &[Tok], i: usize) -> Option<(FoundFileCall
     ))
 }
 
+/// Whether `sql` holds a literal `read_xlsx` call, which only DuckDB's `excel`
+/// extension can read, so the preview loads that before it is locked.
+fn reads_a_workbook(sql: &str) -> bool {
+    let tokens = lex_sql(sql);
+    (0..tokens.len()).any(|i| {
+        match_file_call(sql, &tokens, i)
+            .is_some_and(|(call, _, _)| call.key.func_lower == "read_xlsx")
+    })
+}
+
 /// Canonicalise `protocol_dir` and `granted_paths` into allowed reader roots.
 fn canonical_reader_roots(protocol_dir: Option<&Path>, granted_paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut canon_roots: Vec<PathBuf> = Vec::new();
@@ -1042,7 +1053,7 @@ fn split_glob_prefix(resolved: &Path) -> Option<(PathBuf, Vec<Component<'_>>)> {
 }
 
 /// Resolve literal local file-reader calls (`read_csv`, `read_parquet`,
-/// `read_json_auto`) inside `protocol_dir` or `granted_paths` and return
+/// `read_json_auto`, `read_xlsx`) inside `protocol_dir` or `granted_paths` and return
 /// sorted, deduplicated `(canonical_path, mtime_nanos, len)` stamps for matched
 /// files. Globs are expanded via `conn` when provided.
 #[must_use]
@@ -1411,8 +1422,12 @@ struct ValidatedPrefixStmt {
 /// Split `sql` into individual statements on top-level `;` tokens, verify each
 /// is an allowed DDL/session statement (`CREATE [OR REPLACE] [TEMP|TEMPORARY]
 /// {TABLE|VIEW|MACRO|TYPE}` or `SET VARIABLE`), and extract any target table
-/// created or replaced by `CREATE ... TABLE`.
-fn split_and_validate_prefix(sql: &str) -> Result<Vec<ValidatedPrefixStmt>, PreviewRefusal> {
+/// created or replaced by `CREATE ... TABLE`. A statement [`already_so`] says
+/// the preview has no need to run is left out.
+fn split_and_validate_prefix(
+    sql: &str,
+    loaded_extensions: &BTreeSet<String>,
+) -> Result<Vec<ValidatedPrefixStmt>, PreviewRefusal> {
     let tokens = lex_sql(sql);
     let mut chunks: Vec<&[Tok]> = Vec::new();
     let mut chunk_start = 0;
@@ -1429,6 +1444,9 @@ fn split_and_validate_prefix(sql: &str) -> Result<Vec<ValidatedPrefixStmt>, Prev
     }
     let mut out = Vec::with_capacity(chunks.len());
     for chunk in chunks {
+        if already_so(sql, chunk, loaded_extensions) {
+            continue;
+        }
         let target_table = validate_prefix_chunk(sql, chunk)?;
         let stmt_sql = sql[chunk[0].start..chunk[chunk.len() - 1].end].to_owned();
         if crate::sql_gate::probe_statement_count(&stmt_sql, "prefix statement") != Ok(1) {
@@ -1448,16 +1466,60 @@ fn is_kw(sql: &str, tok: &Tok, kw: &str) -> bool {
     tok.kind == TokKind::Ident && sql[tok.start..tok.end].eq_ignore_ascii_case(kw)
 }
 
+/// Whether the preview's connection is already as `chunk` would leave it, so the
+/// statement is passed over rather than run: the connection's configuration is
+/// locked, and it can neither install nor load an extension.
+///
+/// Two statements a load step starts with are so. `SET preserve_insertion_order
+/// = true` is DuckDB's default, which the preview never changes; no other
+/// setting, and no other value of this one, is passed over
+/// (`a_preview_passes_over_one_setting_and_no_other` in `tests/warm_preview.rs`).
+/// `INSTALL` or `LOAD` of an extension in `loaded_extensions` names one that was
+/// loaded before the lock.
+fn already_so(sql: &str, chunk: &[Tok], loaded_extensions: &BTreeSet<String>) -> bool {
+    match chunk {
+        [set, name, equals, value] => {
+            is_kw(sql, set, "set")
+                && is_kw(sql, name, "preserve_insertion_order")
+                && &sql[equals.start..equals.end] == "="
+                && is_kw(sql, value, "true")
+        }
+        [verb, name] => {
+            (is_kw(sql, verb, "install") || is_kw(sql, verb, "load"))
+                && name.kind == TokKind::Ident
+                && loaded_extensions.contains(&sql[name.start..name.end].to_ascii_lowercase())
+        }
+        _ => false,
+    }
+}
+
+/// The refusal of a leading statement the preview does not run, naming it by its
+/// first words.
+fn not_run_in_preview(sql: &str, chunk: &[Tok]) -> PreviewRefusal {
+    // `CREATE OR REPLACE` says nothing until the word after it.
+    let words = if chunk.get(1).is_some_and(|t| is_kw(sql, t, "or")) {
+        4
+    } else {
+        2
+    };
+    let named = chunk
+        .iter()
+        .take(words)
+        .map(|t| &sql[t.start..t.end])
+        .collect::<Vec<_>>()
+        .join(" ");
+    PreviewRefusal::Engine(format!(
+        "A preview does not run `{named}`. Run the Protocol to see this step's rows."
+    ))
+}
+
 fn validate_prefix_chunk(sql: &str, chunk: &[Tok]) -> Result<Option<TableTarget>, PreviewRefusal> {
     let first = &chunk[0];
     if is_kw(sql, first, "set") {
         if chunk.get(1).is_some_and(|t| is_kw(sql, t, "variable")) {
             return Ok(None);
         }
-        let head = &sql[first.start..chunk.get(1).unwrap_or(first).end];
-        return Err(PreviewRefusal::Engine(format!(
-            "prefix statement `{head}` is not allowed in preview; only CREATE TABLE/VIEW/MACRO/TYPE and SET VARIABLE are permitted"
-        )));
+        return Err(not_run_in_preview(sql, chunk));
     }
     if is_kw(sql, first, "create") {
         let mut idx = 1;
@@ -1488,14 +1550,7 @@ fn validate_prefix_chunk(sql: &str, chunk: &[Tok]) -> Result<Option<TableTarget>
             }
         }
     }
-    let lead_end = chunk
-        .get(2)
-        .or_else(|| chunk.last())
-        .map_or(first.end, |t| t.end);
-    let lead = &sql[first.start..lead_end];
-    Err(PreviewRefusal::Engine(format!(
-        "prefix statement `{lead}` is not allowed in preview; only CREATE TABLE/VIEW/MACRO/TYPE and SET VARIABLE are permitted"
-    )))
+    Err(not_run_in_preview(sql, chunk))
 }
 
 /// Extract target table name and `TEMP` / `IF NOT EXISTS` flags following
@@ -1945,6 +2000,18 @@ impl crate::WarmPreview {
             }
         });
 
+        let mut requests = open.extensions.requests.to_vec();
+        if reads_a_workbook(open.step_sql) && !requests.iter().any(|r| r.name == "excel") {
+            requests.push(PreviewExtensionRequest {
+                name: "excel".to_owned(),
+                pin_sha256: None,
+            });
+        }
+        let extensions = PreviewExtensions {
+            requests: &requests,
+            ..open.extensions
+        };
+
         let conn = Connection::open_in_memory().map_err(|e| refusal(&e.to_string(), 0))?;
         let loaded = {
             let watch = Watchdog::start(&conn, PREVIEW_DEADLINE, open.stop.clone());
@@ -1957,7 +2024,7 @@ impl crate::WarmPreview {
                 "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B';"
             ))
             .map_err(&refused)?;
-            let loaded = load_preview_extensions(&conn, open.extensions, &refused, || {
+            let loaded = load_preview_extensions(&conn, extensions, &refused, || {
                 watch.refusal(PREVIEW_DEADLINE)
             })?;
             if let Some(why) = watch.refusal(PREVIEW_DEADLINE) {
@@ -2100,7 +2167,7 @@ impl crate::WarmPreview {
         let mut validated_stmts: Vec<(ValidatedPrefixStmt, Option<String>)> = Vec::new();
         for stmt in prefix_statements {
             let sub_sql = substitute_sql(&stmt.sql, &state.preloaded_files, &state.params);
-            let chunks = split_and_validate_prefix(&sub_sql)?;
+            let chunks = split_and_validate_prefix(&sub_sql, &self.loaded_extensions)?;
             let is_single = chunks.len() == 1;
             for chunk in chunks {
                 let explicit_target = is_single.then(|| stmt.target_table.clone()).flatten();
