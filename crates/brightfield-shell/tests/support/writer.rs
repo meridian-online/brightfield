@@ -18,6 +18,7 @@ pub const EVERYWHERE: DestinationOptions = DestinationOptions {
     default_ext: "csv",
     allow_directory: true,
     allow_remote: true,
+    inside_only: false,
 };
 
 pub const WRITER: &str = "test-write-file";

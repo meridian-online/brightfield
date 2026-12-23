@@ -14,11 +14,14 @@ use brightfield_shell::grants;
 use crate::support::operations::OpWindow;
 use crate::support::writer::{self, start_writer};
 
-#[test]
-fn a_destination_outside_every_allowed_folder_asks_for_its_folder() {
-    let managed = edition::current() == Edition::Managed;
-    let tmp = tempfile::tempdir().expect("a temp folder");
-    let root = tmp.path().canonicalize().expect("its real path");
+/// The folders asked for, each with why.
+type Asked = Arc<Mutex<Vec<(PathBuf, String)>>>;
+
+/// A window with the Destination modal open, whose panel answers `orders.csv` in the
+/// folder also given back, and whose folder asks are answered from `answers`, the last
+/// first.
+fn window(tmp: &Path, answers: Vec<bool>) -> (OpWindow, PathBuf, Asked) {
+    let root = tmp.canonicalize().expect("its real path");
     let outside = root.join("outside");
     for folder in [&root.join("config"), &outside] {
         std::fs::create_dir_all(folder).expect("a folder");
@@ -29,11 +32,10 @@ fn a_destination_outside_every_allowed_folder_asks_for_its_folder() {
         root.join("config"),
     );
 
-    let asked: Arc<Mutex<Vec<(PathBuf, String)>>> = Arc::default();
+    let asked = Asked::default();
     let keep = asked.clone();
-    let answers = Arc::new(Mutex::new(vec![true, false]));
-    let picked = outside.join("orders.csv");
-    let pick = picked.clone();
+    let answers = Mutex::new(answers);
+    let pick = outside.join("orders.csv");
     let mut win = OpWindow::on_copy_of("with_nulls.csv");
     win.app = win
         .app
@@ -48,6 +50,15 @@ fn a_destination_outside_every_allowed_folder_asks_for_its_folder() {
         }));
     win.settle();
     start_writer(&mut win);
+    (win, outside, asked)
+}
+
+#[test]
+fn a_destination_outside_every_allowed_folder_asks_for_its_folder() {
+    let managed = edition::current() == Edition::Managed;
+    let tmp = tempfile::tempdir().expect("a temp folder");
+    let (mut win, outside, asked) = window(tmp.path(), vec![true, false]);
+    let picked = outside.join("orders.csv");
 
     // The first ask is cancelled and the second allowed; the path stays either way.
     for asks in 1..=2 {
@@ -68,4 +79,36 @@ fn a_destination_outside_every_allowed_folder_asks_for_its_folder() {
     // Allowed once, it is not asked for again.
     win.click_text(picker::BROWSE);
     assert_eq!(asked.lock().unwrap().len(), if managed { 2 } else { 0 });
+}
+
+#[test]
+fn a_typed_destination_asks_for_its_folder_on_continue_and_a_picked_one_only_once() {
+    let managed = edition::current() == Edition::Managed;
+    let tmp = tempfile::tempdir().expect("a temp folder");
+    let (mut win, outside, asked) = window(tmp.path(), vec![false, false]);
+    let count = || asked.lock().unwrap().len();
+
+    // Picked, its ask cancelled, then taken: Continue does not ask over again.
+    win.click_text(picker::BROWSE);
+    win.settle();
+    assert_eq!(count(), usize::from(managed));
+    win.click_text(picker::CONTINUE);
+    win.settle();
+    assert_eq!(count(), usize::from(managed), "asked twice for one pick");
+    assert_eq!(win.app.open_overlay(), None);
+
+    // Typed over the path it holds, it is first asked for on Continue.
+    start_writer(&mut win);
+    let typed = outside.join("typed.csv");
+    win.key_with(egui::Key::A, egui::Modifiers::COMMAND);
+    win.type_text(&typed.to_string_lossy());
+    let modal = win.app.destination_modal_mut().expect("the modal");
+    assert_eq!(modal.local_path(), typed.to_string_lossy());
+    assert_eq!(count(), usize::from(managed), "asked while typing");
+    win.click_text(picker::CONTINUE);
+    win.settle();
+    assert_eq!(count(), if managed { 2 } else { 0 });
+    // A cancelled ask keeps the path.
+    let draft = win.making().expect("the form opens");
+    assert_eq!(draft.value("target"), Some(&*typed.to_string_lossy()));
 }

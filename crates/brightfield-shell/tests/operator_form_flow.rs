@@ -431,7 +431,7 @@ fn an_operators_destination_is_browsed_for_and_stays_on_this_computer() {
         win.wait_for_operator_form();
         assert!(
             win.text_pos(destination_picker::BROWSE_REMOTE).is_none(),
-            "arc takes an operator's outputs only inside the Protocol's folder"
+            "an operator writes only inside the Protocol's folder"
         );
 
         let browse = win
@@ -442,6 +442,25 @@ fn an_operators_destination_is_browsed_for_and_stays_on_this_computer() {
         let held = win.app.held_protocol_dir().expect("a Protocol folder");
         let modal = win.app.destination_modal_mut().expect("the modal");
         assert_eq!(modal.local_path(), "build/orders.parquet");
+
+        // Neither a path elsewhere nor one that climbs out can be continued with.
+        for outside in ["elsewhere/all.parquet", "elsewhere/../../all.parquet"] {
+            modal.take_local_pick(&root.join(outside), Some(&held));
+            assert_eq!(
+                modal.destination(Some(&held)),
+                Err(destination_picker::INSIDE_ONLY)
+            );
+            assert_eq!(modal.outside(Some(&held)), None, "no folder is asked for");
+        }
+        win.settle();
+        let go = win
+            .text_pos(destination_picker::CONTINUE)
+            .expect("Continue is drawn");
+        win.click(go);
+        assert_eq!(win.app.open_overlay(), Some("destination"));
+        assert!(win.text_pos(destination_picker::INSIDE_ONLY).is_some());
+
+        let modal = win.app.destination_modal_mut().expect("the modal");
         modal.take_local_pick(&held.join("out/all.parquet"), Some(&held));
         win.settle();
         let go = win

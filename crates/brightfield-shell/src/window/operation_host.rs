@@ -1139,7 +1139,7 @@ impl MeridianApp {
                 form_event: operation_ui::FormEvent::None,
                 patch,
                 protocol_dir: self.held_protocol_dir(),
-                destination_credential: destination.and_then(|chosen| chosen.credential),
+                destination,
             },
         )
     }

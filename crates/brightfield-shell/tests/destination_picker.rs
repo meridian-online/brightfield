@@ -440,6 +440,109 @@ fn a_store_is_offered_only_the_sets_that_can_sign_in_to_it() {
     assert_eq!(offered(RemoteService::Azure), ["azure"]);
 }
 
+/// A lister that refuses every folder, and counts how often it is asked.
+struct Refuses(AtomicUsize);
+
+impl StorageLister for Refuses {
+    fn list(
+        &self,
+        _: &StorageRequest,
+        _: &StorageCancel,
+    ) -> Result<StorageListing, StorageFailure> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(StorageFailure {
+            code: "auth_failed".to_string(),
+            message: "failed to load signing credential".to_string(),
+        })
+    }
+}
+
+#[test]
+fn a_store_that_needs_credentials_says_so_when_none_are_picked() {
+    let refuses = Arc::new(Refuses(AtomicUsize::new(0)));
+    let mut modal = DestinationModal::new(EVERYWHERE, "orders", false, refuses.clone());
+    modal.show_layer(StorageLayer::Remote);
+    let (vault, ctx) = (empty_vault(), egui::Context::default());
+
+    // arc refuses these without a credential, so it is not asked.
+    for address in ["r2://bucket/", "az://box/"] {
+        modal.set_remote(address, "orders.csv");
+        modal.browse_remote(&vault, &ctx);
+        assert!(!modal.is_listing());
+        assert_eq!(modal.failure(), Some((picker::NEEDS_CREDENTIALS, "")));
+        // The address can still be written to unlisted.
+        assert!(modal.destination(None).is_ok());
+    }
+    assert_eq!(refuses.0.load(Ordering::SeqCst), 0);
+
+    // S3 is asked, and its refusal does not speak of credentials no one gave.
+    modal.set_remote("s3://bucket/", "orders.csv");
+    modal.browse_remote(&vault, &ctx);
+    wait_until("the refusal", || {
+        modal.poll();
+        modal.failure().is_some()
+    });
+    assert_eq!(refuses.0.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        modal.failure(),
+        Some((
+            picker::NEEDS_CREDENTIALS,
+            "failed to load signing credential"
+        ))
+    );
+}
+
+#[test]
+fn a_set_that_does_not_fit_the_store_is_let_go() {
+    let mut vault = empty_vault();
+    let slots = BTreeMap::from(["key_id", "secret"].map(|s| (s.to_string(), "value".to_string())));
+    vault
+        .add_group("s3", GroupTemplate::S3R2, &slots)
+        .expect("the set is saved");
+    let id = vault.entries()[0].id.clone();
+    let ctx = egui::Context::default();
+    let held_after = |address: &str, vault: &CredentialsVault| {
+        let mut modal =
+            modal(EVERYWHERE, false).holding(address, Some(id.clone()), StorageLayer::Remote);
+        modal.browse_remote(vault, &ctx);
+        modal.destination(None).expect("a destination").credential
+    };
+    assert_eq!(
+        held_after("s3://bucket/a.csv", &vault),
+        Some(id.clone()),
+        "a set that fits stays picked"
+    );
+    assert_eq!(held_after("az://box/a.csv", &vault), None);
+    assert_eq!(
+        held_after("s3://bucket/a.csv", &empty_vault()),
+        None,
+        "a set no longer saved"
+    );
+}
+
+#[test]
+fn enter_in_the_address_browses_until_it_names_a_file() {
+    let mut win = window();
+    start_writer(&mut win);
+    assert!(win.texts.iter().any(|t| t == "continue"), "{:?}", win.texts);
+    win.click_text("Remote");
+    win.settle();
+    for (address, hint) in [
+        ("s3://bucket/exports/", "browse"),
+        ("s3://bucket/exports/whole.csv", "continue"),
+    ] {
+        win.key_with(egui::Key::A, egui::Modifiers::COMMAND);
+        win.type_text(address);
+        win.settle();
+        assert!(win.texts.iter().any(|t| t == hint), "{:?}", win.texts);
+        win.key(egui::Key::Enter);
+        win.settle();
+    }
+    assert_eq!(win.app.open_overlay(), None);
+    let draft = win.making().expect("Enter took the address");
+    assert_eq!(draft.value("target"), Some("s3://bucket/exports/whole.csv"));
+}
+
 fn window() -> OpWindow {
     let mut win = OpWindow::on_copy_of("with_nulls.csv");
     win.app = win

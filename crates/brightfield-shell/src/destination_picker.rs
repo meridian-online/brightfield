@@ -17,8 +17,8 @@
 //! that open the modal on it. An operation's form draws it with [`draft_field`];
 //! the operator form draws it for a value whose schema says `x-kind: output_path`,
 //! and a slot's `field_widget` with [`operator_field`]. An operator's destination is
-//! always local, because arc takes an operator's outputs only inside the Protocol's
-//! folder.
+//! always inside the Protocol's folder, which arc describes an operator's outputs as
+//! relative to.
 //!
 //! The modal asks its window for what it cannot do itself, a system panel or the
 //! Credentials sheet, through [`DestinationEffect`].
@@ -52,8 +52,15 @@ pub const LIST: &str = "Browse";
 pub const CONTINUE: &str = "Continue";
 /// The button that opens the Credentials sheet.
 pub const ADD_CREDENTIALS: &str = "+ Add credentials\u{2026}";
-/// The choice of no credential.
-pub const ANONYMOUS: &str = "Anonymous / public";
+/// The choice of no saved credential, for a store that arc lists without one.
+pub const NO_SAVED: &str = "No saved credentials";
+/// What listing with no saved credential does. arc signs such a listing with what it
+/// finds on the computer, so it is not called anonymous.
+pub const NO_SAVED_NOTE: &str =
+    "Browsing uses any sign-in this computer already has for this store.";
+/// What a store that needs a credential is said to need before it is listed.
+pub const NEEDS_CREDENTIALS: &str =
+    "This store needs credentials before you can browse it. Pick a saved set, or add one.";
 /// The button that asks for a folder's next page.
 pub const LOAD_MORE: &str = "Load more";
 /// The button that stops a listing.
@@ -62,6 +69,9 @@ pub const STOP_LISTING: &str = "Cancel";
 pub const INSIDE: &str = "Inside the Protocol folder, so it works wherever the Protocol is moved.";
 /// What a path outside it is said to be.
 pub const OUTSIDE: &str = "Outside the Protocol folder, so it may not work on another computer.";
+/// Why a step that writes only inside the Protocol's folder refuses a path.
+pub const INSIDE_ONLY: &str =
+    "This step writes only inside the Protocol folder. Choose a path there.";
 
 /// The most a listing takes of the modal's height; the rest scrolls.
 const LISTING_MAX_HEIGHT: f32 = 180.0;
@@ -93,6 +103,8 @@ pub struct DestinationOptions {
     pub allow_directory: bool,
     /// Whether the step can write to an object store.
     pub allow_remote: bool,
+    /// Whether the step writes only inside the Protocol's folder.
+    pub inside_only: bool,
 }
 
 /// Where a destination is.
@@ -229,6 +241,11 @@ impl RemoteService {
             Self::R2 => has("key_id") && has("secret") && (has("account_id") || has("endpoint")),
             Self::Azure => has("connection_string") || (has("account_name") && has("account_key")),
         }
+    }
+
+    /// Whether arc refuses to list this store without a credential.
+    const fn needs_credential(self) -> bool {
+        matches!(self, Self::R2 | Self::Azure)
     }
 
     /// The saved sets that can sign in to this store, as `(id, label)`: those of its
@@ -520,6 +537,21 @@ impl Remote {
         }
     }
 
+    /// Let go of a set this store does not take, or that is no longer saved.
+    fn keep_fitting_credential(&mut self, vault: &CredentialsVault) {
+        let Some(held) = self.credential.as_deref() else {
+            return;
+        };
+        let fits = self
+            .service
+            .credentials(vault)
+            .iter()
+            .any(|(id, _)| id == held);
+        if !fits {
+            self.pick_credential(None);
+        }
+    }
+
     fn forget_listing(&mut self) {
         self.browser.cancel();
         self.listed = None;
@@ -553,6 +585,11 @@ impl Remote {
                     return;
                 }
             },
+            None if self.service.needs_credential() => {
+                self.browser.cancel();
+                self.failure = Some((NEEDS_CREDENTIALS.to_string(), String::new()));
+                return;
+            }
             None => None,
         };
         let wake = ctx.clone();
@@ -584,14 +621,26 @@ impl Remote {
                     });
                 }
             },
-            Some(Err(failure)) => self.failure = Some(said_of(&failure)),
+            Some(Err(failure)) => {
+                self.failure = Some(said_of(&failure, self.credential.is_some()));
+            }
             None => {}
         }
     }
 }
 
-fn said_of(failure: &StorageFailure) -> (String, String) {
-    (failure.sentence().to_string(), failure.message.clone())
+/// What a failed listing says. One made with no saved credential has none to check.
+fn said_of(failure: &StorageFailure, signed_in: bool) -> (String, String) {
+    let refused = matches!(
+        failure.code.as_str(),
+        "auth_failed" | "missing_secret" | "permission_denied"
+    );
+    let said = if refused && !signed_in {
+        NEEDS_CREDENTIALS
+    } else {
+        failure.sentence()
+    };
+    (said.to_string(), failure.message.clone())
 }
 
 /// **The Destination modal.** See the module's own account.
@@ -728,6 +777,7 @@ impl DestinationModal {
 
     /// List the folder the address names.
     pub fn browse_remote(&mut self, vault: &CredentialsVault, ctx: &egui::Context) {
+        self.remote.keep_fitting_credential(vault);
         let uri = listed_folder(self.remote.service, &self.remote.address);
         if after_scheme(&uri).trim_matches('/').is_empty() {
             self.remote.failure = Some(("Enter a bucket to browse.".to_string(), String::new()));
@@ -753,6 +803,33 @@ impl DestinationModal {
         if let Some(service) = RemoteService::of_address(address) {
             self.remote.turn_to(service);
         }
+    }
+
+    /// What Enter does with the keyboard where it is: the address lists its folder
+    /// until it names a file.
+    #[must_use]
+    pub fn enter_hint(&self, ctx: &egui::Context) -> &'static str {
+        let on_address = ctx.memory(|memory| memory.has_focus(remote_address_id()));
+        if self.layer == StorageLayer::Remote && on_address && !self.names_whole_file() {
+            "browse"
+        } else {
+            "continue"
+        }
+    }
+
+    /// Whether the remote address already names the file, so no name is asked for.
+    fn names_whole_file(&self) -> bool {
+        !self.directory && names_a_file(&self.remote.address)
+    }
+
+    /// The path on this computer that Continue would write to, when it is outside the
+    /// Protocol's folder and the step may write there.
+    #[must_use]
+    pub fn outside(&self, protocol_dir: Option<&Path>) -> Option<PathBuf> {
+        if self.layer == StorageLayer::Remote || self.options.inside_only {
+            return None;
+        }
+        outside_protocol(&self.local, protocol_dir)
     }
 
     /// Take the path the system's panel answered with.
@@ -797,6 +874,9 @@ impl DestinationModal {
                         "This step writes on this computer only. Enter a path."
                     });
                 }
+                if self.options.inside_only && outside_protocol(text, protocol_dir).is_some() {
+                    return Err(INSIDE_ONLY);
+                }
                 let text = text.strip_prefix("file://").unwrap_or(text);
                 let path = if Path::new(text).is_absolute() {
                     normalise_local(Path::new(text), protocol_dir, self.directory)
@@ -833,6 +913,7 @@ impl DestinationModal {
         protocol_dir: Option<&Path>,
     ) -> DestinationEffect {
         self.poll();
+        self.remote.keep_fitting_credential(vault);
         let mut effect = DestinationEffect::None;
         if self.options.allow_remote {
             ui.horizontal(|ui| {
@@ -887,7 +968,11 @@ impl DestinationModal {
         );
         let typed = text_field(ui, local_path_id(), &mut self.local);
         self.focus_once(&typed);
-        note(ui, place_note(&self.local, protocol_dir));
+        let place = place_note(&self.local, protocol_dir);
+        // A step that may not write outside says so beside Continue.
+        if !(self.options.inside_only && place == OUTSIDE) {
+            note(ui, place);
+        }
         ui.add_space(spacing::SPACE_2);
         if button(ui, Button::new(BROWSE)).clicked {
             *effect = DestinationEffect::BrowseLocal;
@@ -895,7 +980,8 @@ impl DestinationModal {
         entered(ui, &typed)
     }
 
-    /// The Remote layer. Whether Enter was pressed in its name field.
+    /// The Remote layer. Whether Enter was pressed in its name field, or in an address
+    /// that names the file.
     fn remote_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -925,7 +1011,9 @@ impl DestinationModal {
         note(ui, "Credentials");
         ui.horizontal_wrapped(|ui| {
             let none = self.remote.credential.is_none();
-            if ui.selectable_label(none, ANONYMOUS).clicked() {
+            if !self.remote.service.needs_credential()
+                && ui.selectable_label(none, NO_SAVED).clicked()
+            {
                 self.remote.pick_credential(None);
             }
             for (id, label) in self.remote.service.credentials(vault) {
@@ -944,6 +1032,10 @@ impl DestinationModal {
             }
         });
 
+        if self.remote.credential.is_none() && !self.remote.service.needs_credential() {
+            note(ui, NO_SAVED_NOTE);
+        }
+
         ui.add_space(spacing::SPACE_4);
         note(ui, "Bucket and folder");
         let mut address = self.remote.address.clone();
@@ -954,15 +1046,19 @@ impl DestinationModal {
         }
         ui.add_space(spacing::SPACE_2);
         let list = button(ui, Button::new(LIST)).clicked;
-        if list || entered(ui, &typed) {
+        let whole = self.names_whole_file();
+        let mut enter = entered(ui, &typed);
+        if list || (enter && !whole) {
             self.browse_remote(vault, ui.ctx());
+            if enter {
+                typed.request_focus();
+            }
+            enter = false;
         }
         self.listing_ui(ui, vault);
 
         ui.add_space(spacing::SPACE_4);
-        let whole = !self.directory && names_a_file(&self.remote.address);
-        let mut enter = false;
-        if !whole {
+        if !self.names_whole_file() {
             note(ui, "Name");
             let typed = text_field(ui, remote_name_id(), &mut self.remote.name);
             enter = entered(ui, &typed);
@@ -1166,7 +1262,13 @@ pub fn field(
         }
     });
     if RemoteService::of_address(text).is_none() && !text.trim().is_empty() {
-        note(ui, place_note(text, protocol_dir));
+        note(
+            ui,
+            match place_note(text, protocol_dir) {
+                OUTSIDE if options.inside_only => INSIDE_ONLY,
+                place => place,
+            },
+        );
     }
     event
 }
@@ -1192,14 +1294,16 @@ pub fn draft_field(
     }
 }
 
-/// What an operator's destination may be: arc takes an operator's outputs only as
-/// paths inside the Protocol's folder.
+/// What an operator's destination may be: a path inside the Protocol's folder. Every
+/// operator arc describes gives its outputs relative to that folder; some refuse any
+/// other path when they run, and some do not.
 #[must_use]
 pub const fn operator_options(default_ext: &'static str, directory: bool) -> DestinationOptions {
     DestinationOptions {
         default_ext,
         allow_directory: directory,
         allow_remote: false,
+        inside_only: true,
     }
 }
 

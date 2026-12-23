@@ -181,6 +181,7 @@ impl Start {
                 default_ext,
                 allow_directory,
                 allow_remote,
+                inside_only: false,
             }),
             _ => None,
         }

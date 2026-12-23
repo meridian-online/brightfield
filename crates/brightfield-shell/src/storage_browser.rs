@@ -3,7 +3,7 @@
 //!
 //! arc holds the storage client. [`ArcStorageLister`] runs `arc storage ls --json`
 //! as a child of this binary, the way [`crate::run`] runs a Protocol, and gives it
-//! the picked credential's values over `--secrets-stdin`: never as an argument, an
+//! the picked credential's values over `--secrets-stdin`, in place of an argument, an
 //! environment variable or a file. The child is told each value's name in
 //! `--credential-json`, which holds no value.
 //!
@@ -70,7 +70,7 @@ pub struct StorageListing {
     /// Whether the folder holds more than this page.
     #[serde(default)]
     pub truncated: bool,
-    /// What the next page is asked for with. `None` when there is none, or when
+    /// What the next page is asked for with. Absent on the last page, or when
     /// arc stopped at the most it will read of one folder.
     #[serde(default)]
     pub next_cursor: Option<String>,
@@ -117,7 +117,8 @@ impl StorageFailure {
 }
 
 /// **A credential for one listing**: the kind of store, and each slot's value.
-/// The values are wiped when it is dropped, and its `Debug` prints none.
+/// The values are wiped when it is dropped, and its `Debug` prints
+/// the slots' names in their place.
 pub struct StorageCredential {
     kind: &'static str,
     slots: Vec<(String, Zeroizing<String>)>,

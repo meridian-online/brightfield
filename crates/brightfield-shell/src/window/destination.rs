@@ -46,6 +46,9 @@ enum DestinationFor {
 pub(super) struct DestinationSheet {
     modal: DestinationModal,
     then: DestinationFor,
+    /// The path outside the Protocol's folder last picked in the system's panel, whose
+    /// folder has been asked for: Continue does not ask for it again.
+    asked_for: Option<PathBuf>,
     /// The Protocol it was opened over: another one's modal answers nothing.
     protocol_dir: Option<PathBuf>,
 }
@@ -98,7 +101,7 @@ pub(super) fn draw_destination_overlay(
 ) -> (DestinationEffect, bool) {
     let chrome = ModalChrome::new()
         .title(destination_picker::TITLE)
-        .enter_hint("continue")
+        .enter_hint(sheet.modal.enter_hint(ctx))
         .esc_hint("cancel");
     let shown = ModalLayer::show(ctx, "bf-overlay-destination", &chrome, |ui| {
         sheet.modal.show(ui, vault, sheet.protocol_dir.as_deref())
@@ -151,6 +154,7 @@ impl MeridianApp {
         self.overlay = Some(Overlay::Destination(Box::new(DestinationSheet {
             modal,
             then,
+            asked_for: None,
             protocol_dir: self.held_protocol_dir(),
         })));
         ctx.request_repaint();
@@ -183,7 +187,7 @@ impl MeridianApp {
         };
         let slug = crate::generated::slug(making.draft.on.as_deref().unwrap_or_default());
         let held = making.draft.value(key).unwrap_or_default().to_string();
-        let credential = making.destination_credential.clone();
+        let credential = making.credential_for(&held).map(str::to_string);
         let modal = DestinationModal::new(ask.options, &slug, ask.directory, self.storage_lister())
             .holding(&held, credential, ask.layer);
         self.open_destination(ctx, modal, DestinationFor::Draft(key));
@@ -232,7 +236,13 @@ impl MeridianApp {
             }
             DestinationEffect::Continue(chosen) => {
                 if let Some(Overlay::Destination(sheet)) = self.overlay.take() {
+                    let outside = sheet.modal.outside(sheet.protocol_dir.as_deref());
                     self.take_destination(ctx, sheet.then, chosen);
+                    if let Some(outside) =
+                        outside.filter(|path| sheet.asked_for.as_ref() != Some(path))
+                    {
+                        self.allow_destination(ctx, &outside, false);
+                    }
                 }
             }
         }
@@ -250,8 +260,8 @@ impl MeridianApp {
             }
             DestinationFor::Draft(key) => {
                 if let Some(making) = self.charts.doc.making_mut() {
-                    making.draft.set(key, chosen.path);
-                    making.destination_credential = chosen.credential;
+                    making.draft.set(key, chosen.path.clone());
+                    making.destination = Some(chosen);
                 }
             }
             DestinationFor::Operator(key) => {
@@ -311,8 +321,12 @@ impl MeridianApp {
         };
         modal.take_local_pick(&picked, protocol_dir);
         let directory = modal.directory();
-        let text = modal.local_path().to_string();
-        if let Some(outside) = destination_picker::outside_protocol(&text, protocol_dir) {
+        let outside = modal.outside(protocol_dir);
+        if let Some(Overlay::Destination(sheet)) = self.overlay.as_mut() {
+            sheet.asked_for.clone_from(&outside);
+        }
+        if let Some(outside) = outside {
+            // Only a folder panel's answer is the folder itself.
             self.allow_destination(ctx, &outside, directory);
         }
     }
@@ -340,15 +354,16 @@ impl MeridianApp {
     }
 
     /// **Keep access to where a step outside the Protocol's folder writes**, in an edition
-    /// that needs it. A folder just picked is kept as it is. A save panel gives access to
-    /// one file, once, and a run writes that file again later, so its folder is asked for.
-    /// A cancel keeps the path: the run is what needs the access.
-    fn allow_destination(&mut self, ctx: &egui::Context, outside: &Path, directory: bool) {
+    /// that needs it. A folder `picked` in the system's panel is kept as it is. A typed
+    /// path brings no access with it, and a save panel gives access to one file, once,
+    /// which a later run writes again, so for those the folder is asked for. A cancel
+    /// keeps the path: the run is what needs the access.
+    fn allow_destination(&mut self, ctx: &egui::Context, outside: &Path, picked: bool) {
         let folders = crate::grants::store().needs(&[outside.to_path_buf()]);
         if folders.is_empty() {
             return;
         }
-        if directory && crate::ask_grant::grant_chosen(outside).is_some() {
+        if picked && crate::ask_grant::grant_chosen(outside).is_some() {
             return;
         }
         if self.grant_ask.is_none() {
