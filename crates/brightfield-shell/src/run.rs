@@ -1358,7 +1358,7 @@ mod tests {
     fn the_staged_engine_is_found_in_either_packaged_layout_and_nowhere_else() {
         let tmp = std::env::temp_dir().join(format!("bf-engine-{}", std::process::id()));
         let tar = tmp.join("tarball");
-        let app = tmp.join("Brightfield.app/Contents");
+        let app = tmp.join("Brightfield Studio.app/Contents");
         std::fs::create_dir_all(tar.join("engine")).unwrap();
         std::fs::create_dir_all(app.join("MacOS")).unwrap();
         std::fs::create_dir_all(app.join("Helpers")).unwrap();
@@ -1384,7 +1384,7 @@ mod tests {
     #[test]
     fn the_runner_is_the_helper_copy_when_the_bundle_carries_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let app = tmp.path().join("Brightfield.app/Contents");
+        let app = tmp.path().join("Brightfield Studio.app/Contents");
         std::fs::create_dir_all(app.join("MacOS")).unwrap();
         std::fs::create_dir_all(app.join("Helpers")).unwrap();
         let exe = app.join("MacOS/brightfield");

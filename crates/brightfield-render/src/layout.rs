@@ -65,6 +65,31 @@ impl Default for Margins {
     }
 }
 
+/// What an axis `extent` long can spend on its two margins once its data area
+/// has kept `share` of it, up to `cap` pixels.
+fn margin_budget(extent: f64, share: f64, cap: f64) -> f64 {
+    (extent - (extent * share).min(cap)).max(0.0)
+}
+
+/// What a plot `height` tall leaves its top and bottom margins between them.
+///
+/// The data area keeps 30% of the height against spare margin, and gives up a
+/// third of that where `floors`, the room the text above and below it is drawn
+/// in, needs it: a flatter picture still reads, and cut text does not.
+fn vertical_margin_budget(height: f64, floors: f64) -> f64 {
+    let kept_for_text = margin_budget(height, 0.20, 36.0);
+    margin_budget(height, 0.30, 36.0).max(floors.min(kept_for_text))
+}
+
+/// Whether a plot `height` tall has room for both `top_floor` and
+/// `bottom_floor` beside its data area, so [`Margins::fit_in`] can keep both
+/// whole. A plot that has not must give something up to be drawn uncut.
+#[must_use]
+pub fn margin_floors_fit(height: f64, top_floor: f64, bottom_floor: f64) -> bool {
+    let floors = top_floor + bottom_floor;
+    !height.is_finite() || height <= 0.0 || floors <= vertical_margin_budget(height, floors)
+}
+
 impl Margins {
     /// These margins with every side the spec declared laid over them, and
     /// every side it left alone kept as it is.
@@ -89,37 +114,50 @@ impl Margins {
     ///
     /// `top_floor` preserves a plot heading's vertical band above the frame
     /// whenever the remaining height can still hold the data-area floor.
+    /// `bottom_floor` does the same for the tick labels and title below it
+    /// ([`crate::axis::x_axis_bottom_floor`]), from what the heading leaves:
+    /// both are drawn at a fixed distance from the frame, so a bottom margin
+    /// scaled below that floor cuts them at the tile's foot. The spare above
+    /// both floors is what a short plot gives up first.
     ///
     /// A plot authored with a generous `marginLeft` for a wider container (such
     /// as a multi-column dashboard reflowed into a half-width split pane) can
     /// otherwise end up with `left + right >= width`, inverting the x-scale and
     /// drawing marks backwards over the axis labels.
     #[must_use]
-    pub fn fit_in(self, width: f64, height: f64, top_floor: f64) -> Self {
-        let fit_axis = |near: f64, far: f64, extent: f64, share: f64, cap: f64, near_floor: f64| {
-            if !extent.is_finite() || extent <= 0.0 {
+    pub fn fit_in(self, width: f64, height: f64, top_floor: f64, bottom_floor: f64) -> Self {
+        let fit_axis = |near: f64, far: f64, extent: f64, max_margins: f64, floors: (f64, f64)| {
+            if !extent.is_finite() || extent <= 0.0 || near + far <= max_margins {
                 return (near, far);
             }
-            let min_data = (extent * share).min(cap).min(extent);
-            let max_margins = (extent - min_data).max(0.0);
-            let sum = near + far;
-            if sum > max_margins && sum > 0.0 {
-                let floor = near_floor.clamp(0.0, near).min(max_margins);
-                let extra_near = (near - floor).max(0.0);
-                let extra_sum = extra_near + far;
-                let extra_budget = (max_margins - floor).max(0.0);
-                if extra_sum > 0.0 {
-                    let scale = extra_budget / extra_sum;
-                    (floor + extra_near * scale, far * scale)
-                } else {
-                    (floor, 0.0)
-                }
-            } else {
-                (near, far)
+            let near_floor = floors.0.clamp(0.0, near).min(max_margins);
+            let far_floor = floors.1.clamp(0.0, far).min(max_margins - near_floor);
+            let spare_near = near - near_floor;
+            let spare_far = far - far_floor;
+            let spare = spare_near + spare_far;
+            if spare <= 0.0 {
+                return (near_floor, far_floor);
             }
+            let scale = (max_margins - near_floor - far_floor) / spare;
+            (
+                near_floor + spare_near * scale,
+                far_floor + spare_far * scale,
+            )
         };
-        let (left, right) = fit_axis(self.left, self.right, width, 0.45, 80.0, 0.0);
-        let (top, bottom) = fit_axis(self.top, self.bottom, height, 0.30, 36.0, top_floor);
+        let (left, right) = fit_axis(
+            self.left,
+            self.right,
+            width,
+            margin_budget(width, 0.45, 80.0),
+            (0.0, 0.0),
+        );
+        let (top, bottom) = fit_axis(
+            self.top,
+            self.bottom,
+            height,
+            vertical_margin_budget(height, top_floor + bottom_floor),
+            (top_floor, bottom_floor),
+        );
         Self {
             top,
             right,
@@ -389,7 +427,7 @@ mod tests {
     #[test]
     fn fit_in_leaves_margins_that_fit_unchanged() {
         let normal = Margins::default();
-        let fitted = normal.fit_in(640.0, 480.0, 0.0);
+        let fitted = normal.fit_in(640.0, 480.0, 0.0, 20.75);
         assert_eq!(fitted.top, normal.top);
         assert_eq!(fitted.right, normal.right);
         assert_eq!(fitted.bottom, normal.bottom);
@@ -401,11 +439,29 @@ mod tests {
             bottom: 50.0,
             left: 210.0,
         };
-        let fitted = generous.fit_in(380.0, 200.0, 37.5);
+        let fitted = generous.fit_in(380.0, 200.0, 37.5, 39.0);
         assert_eq!(fitted.left, 210.0);
         assert_eq!(fitted.right, 20.0);
         assert_eq!(fitted.top, 50.0);
         assert_eq!(fitted.bottom, 50.0);
+    }
+
+    /// The data area gives up some of its share to keep the text beside it
+    /// whole, and no more than that: past it the floors are said not to fit.
+    #[test]
+    fn a_short_plots_data_area_gives_way_to_its_text_down_to_a_fifth() {
+        let titled = Margins {
+            bottom: 50.0,
+            ..Margins::default()
+        };
+        let fitted = titled.fit_in(380.0, 52.0, 0.0, 37.0);
+        assert!((fitted.bottom - 37.0).abs() < 1e-9, "{fitted:?}");
+        assert!(margin_floors_fit(52.0, 0.0, 37.0));
+
+        assert!(!margin_floors_fit(46.0, 0.0, 37.0));
+        let fitted = titled.fit_in(380.0, 46.0, 0.0, 37.0);
+        let data = 46.0 - fitted.top - fitted.bottom;
+        assert!((data - 9.2).abs() < 1e-9, "{fitted:?}");
     }
 
     #[test]
@@ -418,7 +474,7 @@ mod tests {
             bottom: 50.0,
             left: 210.0,
         };
-        let fitted = narrow.fit_in(172.0, 120.0, 37.5);
+        let fitted = narrow.fit_in(172.0, 120.0, 37.5, 39.0);
         let layout = ChartLayout::with_margins(172.0, 120.0, fitted);
         assert!(
             layout.plot_width() >= 70.0,
@@ -434,6 +490,11 @@ mod tests {
             fitted.top >= 37.5 - 1e-9,
             "top margin {} encroached on the heading floor 37.5",
             fitted.top
+        );
+        assert!(
+            fitted.bottom >= 39.0 - 1e-9,
+            "bottom margin {} encroached on the axis title floor 39",
+            fitted.bottom
         );
     }
 

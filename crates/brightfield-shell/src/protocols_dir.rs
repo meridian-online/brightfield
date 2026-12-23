@@ -370,9 +370,10 @@ pub fn adopt(dir: &Path) -> Result<Option<String>, String> {
 
 /// Make `dir` the Protocols folder in Preferences, after checking Brightfield may write in it:
 /// the folder is made if it is missing, and a folder is made and removed in it. A folder inside
-/// the Protocols folder now, or one holding it, is refused, since moving the Protocols across
-/// would move them into or out of themselves. Choosing the folder it is already is accepted and
-/// changes nothing.
+/// the Protocols folder now is refused, since moving the Protocols across would move them into
+/// themselves. A folder holding it is accepted, so a subfolder set by mistake can be put right:
+/// the Protocols are inside the new folder already ([`count_to_move`]). Choosing the folder it is
+/// already is accepted and changes nothing.
 ///
 /// `BRIGHTFIELD_PROTOCOLS_DIR` still wins over the setting while it is set.
 ///
@@ -415,23 +416,13 @@ pub fn set_root_saying(dir: &Path) -> Result<Option<String>, String> {
     std::fs::create_dir_all(&dir).map_err(|e| check(&e))?;
     let canonical = dir.canonicalize().map_err(|e| check(&e))?;
     if let Some((old, Ok(was))) = old.as_ref().map(|o| (o, o.canonicalize())) {
-        if was != canonical {
-            if canonical.starts_with(&was) {
-                return Err(format!(
-                    "{} is inside the Protocols folder now, {}, so its Protocols cannot move \
-                     there. Choose a folder outside it.",
-                    dir.display(),
-                    old.display()
-                ));
-            }
-            if was.starts_with(&canonical) {
-                return Err(format!(
-                    "The Protocols folder now, {}, is inside {}, so its Protocols cannot move \
-                     there. Choose a folder outside it.",
-                    old.display(),
-                    dir.display()
-                ));
-            }
+        if was != canonical && canonical.starts_with(&was) {
+            return Err(format!(
+                "{} is inside the Protocols folder now, {}, so its Protocols cannot move \
+                 there. Choose a folder outside it.",
+                dir.display(),
+                old.display()
+            ));
         }
     }
     // A folder the system lets Brightfield list may still refuse a write, so one is tried.
@@ -687,6 +678,34 @@ pub fn move_all_with(
         }
     }
     report
+}
+
+/// How many Protocols to offer to move when the Protocols folder changes from `from` to `to`: each
+/// one the door's tree reads in `from`, or none when the two are one folder or when `to` holds
+/// `from` and its tree lists them all where they are. That tree leaves some out when `from` is
+/// itself a Protocol, say, since nothing inside one is looked at, and then they are all offered.
+#[must_use]
+pub fn count_to_move(from: &Path, to: &Path) -> usize {
+    if same_folder(from, to) {
+        return 0;
+    }
+    let mut held = Vec::new();
+    protocols_in(&crate::door_tree::read(from), from, &mut held);
+    if held.is_empty() {
+        return 0;
+    }
+    if let (Ok(was), Ok(now)) = (from.canonicalize(), to.canonicalize()) {
+        if was.starts_with(&now) {
+            let mut listed = Vec::new();
+            protocols_in(&crate::door_tree::read(&now), &now, &mut listed);
+            let listed: std::collections::HashSet<PathBuf> = listed.into_iter().collect();
+            let is_listed = |dir: &PathBuf| dir.canonicalize().is_ok_and(|d| listed.contains(&d));
+            if held.iter().all(is_listed) {
+                return 0;
+            }
+        }
+    }
+    held.len()
 }
 
 /// The Protocols' folders in `nodes`, read under `at`, groups first as the door draws them.

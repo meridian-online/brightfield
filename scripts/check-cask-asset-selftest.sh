@@ -222,7 +222,7 @@ cask "brightfield" do
          intel: "$4"
 
   url "$tmpl"
-  name "Brightfield"
+  name "Brightfield Studio"
   homepage "https://example.invalid/"
 
   livecheck do
@@ -233,7 +233,7 @@ cask "brightfield" do
 
   depends_on :macos
 
-  app "Brightfield.app"
+  app "Brightfield Studio.app"
 end
 RB
 }
@@ -253,7 +253,7 @@ cask "brightfield" do
          intel: "$5"
 
   url "$tmpl"
-  name "Brightfield"
+  name "Brightfield Studio"
   homepage "https://example.invalid/"
 
   livecheck do
@@ -264,7 +264,7 @@ cask "brightfield" do
 
   depends_on :macos
 
-  app "Brightfield.app"
+  app "Brightfield Studio.app"
 end
 RB
 }
