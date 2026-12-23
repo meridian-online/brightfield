@@ -43,7 +43,7 @@ fn pair(key: &str, value: &str) -> (String, String) {
     (key.to_string(), value.to_string())
 }
 
-/// **AC1.** A scheme brightfield does not draw is named, key and value as
+/// A scheme brightfield does not draw is named, key and value as
 /// written: a Mosaic scheme it has no ramp for, a wrong-case spelling of one it
 /// has, a number, and a list.
 #[test]
@@ -79,7 +79,7 @@ fn the_warning_sentence_names_the_key_and_the_value() {
     assert!(text.contains("`magma`"), "the value: {text}");
 }
 
-/// **AC3, parser side.** Each name the renderer draws raises nothing.
+/// **Parser side.** Each name the renderer draws raises nothing.
 #[test]
 fn a_scheme_brightfield_draws_raises_no_warning() {
     for name in DRAWN_COLOUR_SCHEMES {
@@ -98,7 +98,7 @@ fn a_scheme_brightfield_draws_raises_no_warning() {
     );
 }
 
-/// **AC2.** A `$param`, and `null`, are deferrals at parse time: no warning,
+/// A `$param`, and `null`, are deferrals at parse time: no warning,
 /// whether or not the param holds a name the renderer draws. A param that holds
 /// a name it does not draw is named when the plot is composed, which the shell's
 /// `colour_vocabulary_scheme_warning` tests hold.
@@ -165,7 +165,7 @@ fn corpus() -> Vec<PathBuf> {
     files
 }
 
-/// **AC4.** Of the vendored Mosaic examples, the ones that name a scheme outside
+/// Of the vendored Mosaic examples, the ones that name a scheme outside
 /// the five brightfield draws raise the warning, one per such value; the ones
 /// that give theirs as a `$param`, and the ones that name a drawn scheme, raise
 /// none.

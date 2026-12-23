@@ -2379,6 +2379,20 @@ impl WarmPreview {
         out
     }
 
+    /// Reword `raw`, DuckDB's error from a query over `req`'s two tables, with
+    /// [`crate::join_profile::explain_join_error`] on this warm connection,
+    /// within [`PREVIEW_DEADLINE`] and until `stop` fires.
+    #[must_use]
+    pub fn explain_join_error(
+        &self,
+        req: &crate::join_profile::JoinProfileRequest,
+        raw: &str,
+        stop: &PreviewStop,
+    ) -> String {
+        let _watch = Watchdog::start(&self.conn, PREVIEW_DEADLINE, stop.clone());
+        crate::join_profile::explain_join_error(&self.conn, req, raw)
+    }
+
     /// Describe the output `(column_name, duckdb_type)` pairs of `sql` against
     /// this warm preview connection.
     ///

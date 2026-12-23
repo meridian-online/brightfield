@@ -84,7 +84,7 @@ fn scratch(test: &str) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the reload reads the edit
+// The reload reads the edit
 // ---------------------------------------------------------------------------
 
 /// A small fixture with a bounded measure, a wide measure, a label category
@@ -120,7 +120,7 @@ fn write_dashboard_fixture(path: &Path, rows: u64, marker: Option<&str>) {
 /// `data_file::open` of the same, now-edited, file.
 #[test]
 fn reloading_reads_the_edit_on_disk_like_a_fresh_open_would() {
-    let dir = scratch("ac1");
+    let dir = scratch("edit");
     let path = dir.join("rows.csv");
     write_dashboard_fixture(&path, 40, None);
     let chosen = path.to_string_lossy().into_owned();
@@ -165,7 +165,7 @@ fn reloading_reads_the_edit_on_disk_like_a_fresh_open_would() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — an edit that crosses the copy threshold falls back to the view
+// An edit that crosses the copy threshold falls back to the view
 // ---------------------------------------------------------------------------
 
 /// A 200-character label padded with `y`, cycling through seven values — the
@@ -199,7 +199,7 @@ fn write_sized_csv(path: &Path, rows: u64) {
 /// nothing in particular.
 #[test]
 fn an_edit_over_the_copy_threshold_falls_back_to_the_view_on_reload() {
-    let dir = scratch("ac2");
+    let dir = scratch("threshold");
     let path = dir.join("data.csv");
     let over_rows = MATERIALISE_UNDER_BYTES.div_ceil(205) + 2_000;
     let under_rows = over_rows / 20;
@@ -261,7 +261,7 @@ fn an_edit_over_the_copy_threshold_falls_back_to_the_view_on_reload() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — a reload does not race an outstanding remote fetch
+// A reload does not race an outstanding remote fetch
 // ---------------------------------------------------------------------------
 
 /// A spec naming one remote `file:` source — `.invalid` per RFC 2606, so it
@@ -292,7 +292,7 @@ fn spec_naming_a_remote_source(url: &str) -> String {
 /// no-op instead of behind the fetch guard this test means to pin.
 #[test]
 fn reload_refuses_while_a_remote_fetch_is_outstanding() {
-    let dir = scratch("ac3");
+    let dir = scratch("fetch");
     let path = dir.join("rows.csv");
     write_dashboard_fixture(&path, 40, None);
     let chosen = path.to_string_lossy().into_owned();

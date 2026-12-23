@@ -282,10 +282,10 @@ fn fixture_stats() -> std::collections::BTreeMap<String, Stats> {
 const EPSILON: f64 = 1e-9;
 
 // ---------------------------------------------------------------------------
-// AC2 — the band at the full density, where the grid is the canvas's view.
+// The band at the full density, where the grid is the canvas's view.
 // ---------------------------------------------------------------------------
 
-/// **AC2 — with the grid as the canvas's view of the table, the band draws at
+/// **With the grid as the canvas's view of the table, the band draws at
 /// the full density.**
 ///
 /// Every row the contract adds over the compact density, read off the drawn
@@ -426,10 +426,10 @@ fn the_grid_as_the_canvas_view_draws_the_full_band() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the values agree with the file.
+// The values agree with the file.
 // ---------------------------------------------------------------------------
 
-/// **AC3 — the band's numbers are the file's numbers.**
+/// **The band's numbers are the file's numbers.**
 ///
 /// `median_income` is the column the contract names, and it has 240 distinct
 /// values in 240 rows — so it exercises the binned branch of the distribution
@@ -593,10 +593,10 @@ fn the_same_table_draws_two_densities_by_where_its_pane_is() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the compact band's own row states the distinct count.
+// The compact band's own row states the distinct count.
 // ---------------------------------------------------------------------------
 
-/// **AC2 — the compact band draws the distinct count, off the file's own
+/// **The compact band draws the distinct count, off the file's own
 /// numbers.**
 ///
 /// `house_age` has 52 distinct values across 240 rows with no nulls, so a
@@ -651,10 +651,10 @@ fn the_compact_bands_own_row_states_the_distinct_count() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — the distinct count draws below the rug, never over it.
+// The distinct count draws below the rug, never over it.
 // ---------------------------------------------------------------------------
 
-/// **AC2 — the compact band's distinct-count row is stacked below the range
+/// **The compact band's distinct-count row is stacked below the range
 /// row and the rug, not painted over the rug's pixel columns.**
 ///
 /// The record above only says a galley carrying the right text exists
@@ -867,7 +867,7 @@ fn band_cell_named(
         .clone()
 }
 
-/// **AC1 and AC2 — the full header names what the column means, not how it is
+/// **The full header names what the column means, not how it is
 /// stored.**
 ///
 /// Read off `ColumnBandDrawn`, which is recorded from the expressions that
@@ -930,7 +930,7 @@ fn the_full_band_names_what_a_varchar_column_means() {
     );
 }
 
-/// **AC3 — with no type source the header still states the storage type.**
+/// **With no type source the header still states the storage type.**
 ///
 /// The behaviour a build with no bundle had before this file named a type
 /// source, held as a test rather than assumed: the row is drawn, both halves
@@ -970,7 +970,7 @@ fn a_varchar_column_with_no_type_source_draws_its_storage_type() {
     );
 }
 
-/// **AC4 — two type sources, one file, one process.**
+/// **Two type sources, one file, one process.**
 ///
 /// The `OnceLock` inside `LoadOptions::packaged` resolves the bundle location
 /// once per process, so a seam that had merely set it would let one case in a

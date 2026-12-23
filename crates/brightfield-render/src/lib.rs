@@ -12,6 +12,7 @@ pub mod axis;
 pub mod canvas_host;
 pub mod channel;
 pub mod contour;
+pub mod facet;
 pub mod frame_ink;
 pub mod grid;
 pub mod ink;

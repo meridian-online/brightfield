@@ -95,7 +95,7 @@ want "the url drops the tag from the base and keeps Ruby's interpolation" \
 want "the shell's \$@ is literal in the shim" 'Contents/MacOS/brightfield'"'"' "$@"'
 want "the shell's \$prefix is literal in the preflight" 'link="$prefix/bin/brightfield"'
 want "the preflight reads the configured prefix when there is one" '[ -n "${HOMEBREW_PREFIX:-}" ] && prefixes="$HOMEBREW_PREFIX $prefixes"'
-want "{{appdir}} is literal in the shim" "exec '{{appdir}}/Brightfield.app"
+want "{{appdir}} is literal in the shim" "exec '{{appdir}}/Brightfield Studio.app"
 
 # Ruby accepts it, when there is a Ruby to ask.
 if command -v ruby >/dev/null 2>&1; then
@@ -122,22 +122,22 @@ expect_usage_error "too few arguments" v0.1.8 "$BASE" "$SHA"
 # else about it differs and a case fails for the reason it names.
 # ---------------------------------------------------------------------------
 echo "== the ways to get the cask wrong"
-sed '/^  app "Brightfield.app"$/d' "$TMP/generated.rb" >"$TMP/noapp.rb"
-expect_fail "no app stanza" 'has no '"'"'app "Brightfield.app"'"'"' stanza' "$TMP/noapp.rb"
+sed '/^  app "Brightfield Studio.app"$/d' "$TMP/generated.rb" >"$TMP/noapp.rb"
+expect_fail "no app stanza" 'has no '"'"'app "Brightfield Studio.app"'"'"' stanza' "$TMP/noapp.rb"
 
 # The trap: every file lands in the right place and the command still cannot
 # find its bundle, because current_exe() on macOS does not resolve the link.
-sed 's|^  binary "brightfield.wrapper.sh".*|  binary "#{appdir}/Brightfield.app/Contents/MacOS/brightfield"|' \
+sed 's|^  binary "brightfield.wrapper.sh".*|  binary "#{appdir}/Brightfield Studio.app/Contents/MacOS/brightfield"|' \
 	"$TMP/generated.rb" >"$TMP/symlink.rb"
 expect_fail "the app's executable linked into bin" \
 	"links the app's executable into bin/" "$TMP/symlink.rb"
 
-sed "s|exec '{{appdir}}/Brightfield.app/Contents/MacOS/brightfield'|exec 'Brightfield.app/Contents/MacOS/brightfield'|" \
+sed "s|exec '{{appdir}}/Brightfield Studio.app/Contents/MacOS/brightfield'|exec 'Brightfield Studio.app/Contents/MacOS/brightfield'|" \
 	"$TMP/generated.rb" >"$TMP/relative.rb"
 expect_fail "a shim that execs a relative path" \
 	"execs something other than the absolute path" "$TMP/relative.rb"
 
-sed "s|exec '{{appdir}}/Brightfield.app/Contents/MacOS/brightfield'|exec brightfield|" \
+sed "s|exec '{{appdir}}/Brightfield Studio.app/Contents/MacOS/brightfield'|exec brightfield|" \
 	"$TMP/generated.rb" >"$TMP/bare.rb"
 expect_fail "a shim that execs the bare name on PATH" \
 	"execs something other than the absolute path" "$TMP/bare.rb"
@@ -145,7 +145,7 @@ expect_fail "a shim that execs the bare name on PATH" \
 # The exec named in a comment and not written: the shape that beat the
 # release-path scan in scripts/check-finetype-pin.sh, checked here before it
 # can happen again.
-sed "s|^      exec '{{appdir}}.*|      # exec '{{appdir}}/Brightfield.app/Contents/MacOS/brightfield' \"\$@\"|" \
+sed "s|^      exec '{{appdir}}.*|      # exec '{{appdir}}/Brightfield Studio.app/Contents/MacOS/brightfield' \"\$@\"|" \
 	"$TMP/generated.rb" >"$TMP/commented.rb"
 expect_fail "the exec named in a comment and never run" \
 	"writes no shim that execs" "$TMP/commented.rb"

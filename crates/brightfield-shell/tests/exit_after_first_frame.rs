@@ -1,7 +1,7 @@
 //! End-to-end exit-safety regression tests for `--exit-after-first-frame`.
 //!
 //! Launches the real `brightfield-shell` executable inside a synthetic
-//! `Brightfield.app` bundle whose FineType manifest includes a FIFO under
+//! `Brightfield Studio.app` bundle whose FineType manifest includes a FIFO under
 //! `model/` held open by the test process. That holds the first-frame
 //! description worker inside `bundled_model_beside` -> `verified_model_dir`
 //! across process exit, proving `--exit-after-first-frame` writes its startup
@@ -41,7 +41,7 @@ fn exits_zero_while_description_worker_is_held_in_model_check() {
     );
 
     let root = tempfile::tempdir().expect("tempdir");
-    let contents = root.path().join("Brightfield.app/Contents");
+    let contents = root.path().join("Brightfield Studio.app/Contents");
     let program = contents.join("MacOS/brightfield");
     stage_bundle_binary(Path::new(env!("CARGO_BIN_EXE_brightfield-shell")), &program);
 
@@ -179,7 +179,7 @@ fn ordinary_window_close_exits_zero_with_bundled_model_and_open_csv() {
     );
 
     let root = tempfile::tempdir().expect("tempdir");
-    let contents = root.path().join("Brightfield.app/Contents");
+    let contents = root.path().join("Brightfield Studio.app/Contents");
     let program = contents.join("MacOS/brightfield");
     stage_bundle_binary(Path::new(env!("CARGO_BIN_EXE_brightfield-shell")), &program);
 

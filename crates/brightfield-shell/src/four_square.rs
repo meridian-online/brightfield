@@ -169,6 +169,14 @@ pub fn suggestions(
     if allow_backdrop {
         dashboard = dashboard.with_countries_backdrop();
     }
+    if dashboard.tiles().is_empty() {
+        cells.push(Cell::Reason {
+            line: "A dashboard over every column: none of them can be charted".to_string(),
+        });
+        return cells
+            .try_into()
+            .expect("three chart cells and a dashboard's reason make four");
+    }
     let full = dashboard.to_spec();
     let preview = dashboard.to_preview_spec(PREVIEW_COLUMN_TILES);
     cells.push(
@@ -1095,8 +1103,8 @@ mod tests {
     #[test]
     fn a_table_with_a_coordinate_pair_offers_the_point_map_bound_to_it() {
         let columns = vec![
-            ranged("easting", "-120.5", "150.2"),
-            ranged("northing", "-40.0", "60.0"),
+            ranged("longitude", "-120.5", "150.2"),
+            ranged("latitude", "-40.0", "60.0"),
             column("region", "VARCHAR", 4),
         ];
         let cells = suggestions(&columns, "Sites", path(), None);
@@ -1105,11 +1113,8 @@ mod tests {
             _ => None,
         });
         let spec = map.expect("the map is among the suggestions");
-        assert!(
-            spec.contains("x: 'easting'") || spec.contains("easting"),
-            "{spec}"
-        );
-        assert!(spec.contains("northing"), "{spec}");
+        assert!(spec.contains("longitude"), "{spec}");
+        assert!(spec.contains("latitude"), "{spec}");
         assert!(spec.contains("Sites"), "{spec}");
     }
 
@@ -1342,6 +1347,30 @@ mod tests {
             dash_vp.height >= f64::from(MIN_DASHBOARD_PREVIEW_HEIGHT) - 1.0,
             "dashboard preview height {} below floor {MIN_DASHBOARD_PREVIEW_HEIGHT}",
             dash_vp.height
+        );
+    }
+
+    /// Over a table with no column to chart, the dashboard's cell gives its
+    /// reason and offers no spec to edit; one chartable column brings it back.
+    #[test]
+    fn a_table_with_no_column_to_chart_is_offered_no_dashboard() {
+        let mut columns = vec![column("status", "VARCHAR", 1), column("code", "BIGINT", 1)];
+        assert!(
+            Dashboard::of(path(), &columns).tiles().is_empty(),
+            "the table has a tile"
+        );
+        let cells = suggestions(&columns, "flags", path(), None);
+        assert!(
+            matches!(&cells[3], Cell::Reason { line } if line.contains("none of them can be charted")),
+            "the dashboard's cell gives no reason"
+        );
+        assert!(cells[3].spec().is_none());
+
+        columns.push(ranged("amount", "1", "90"));
+        let cells = suggestions(&columns, "flags", path(), None);
+        assert!(
+            cells[3].spec().is_some(),
+            "one chartable column is offered no dashboard"
         );
     }
 

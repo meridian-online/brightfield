@@ -275,6 +275,28 @@ impl MarkKind {
         }
     }
 
+    /// The `(value, group)` positional channel pairs this mark draws a summary
+    /// over, or none for a kind that draws no summary on an axis.
+    ///
+    /// `y: {avg: wind}` with `x: weather` is one shape a weather, drawn at that
+    /// weather's average, as Mosaic groups a mark by its other plain channels.
+    /// A bar summarises along its length alone
+    /// ([`Self::band_aggregate_axes`]), and so do the marks that name an
+    /// orientation. A `line` joins its points in x order, so it summarises y alone,
+    /// and `lineX` is the line to summarise x on; a `dot` takes either.
+    ///
+    /// The parser's lift and `brightfield-sql`'s lowerers both read this list,
+    /// so a kind here is one whose rows are grouped before it is drawn.
+    #[must_use]
+    pub fn summary_axes(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::BarY | Self::Line | Self::LineY | Self::AreaY => &[("y", "x")],
+            Self::BarX | Self::LineX | Self::AreaX => &[("x", "y")],
+            Self::Dot => &[("y", "x"), ("x", "y")],
+            _ => &[],
+        }
+    }
+
     /// Whether a mark of this kind places its geometry through the plot's map
     /// projection when the plot names one.
     ///
@@ -556,6 +578,10 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `dot`: `channels` — read by `brightfield_shell::pipeline`'s hover layer
 ///   as additional `(label, column)` pairs included in the hover readout
 ///   alongside the mark's encoded channels.
+///
+/// `fx`, `fy` and `facet` are the same three keys on each of the kinds
+/// [`crate::layout::mark_kind_splits`] names, so [`mark_option_is_consumed_by`]
+/// asks that rather than listing them here kind by kind.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("geo", &["strokeWidth", "tip"]),
     ("text", &["dx", "dy", "fontSize"]),
@@ -578,14 +604,17 @@ pub fn mark_option_is_consumed(key: &str) -> bool {
 }
 
 /// Whether a mark option key reaches a lowerer or a renderer on the mark named
-/// `mark` (`dot`, `geo`): [`mark_option_is_consumed`], or a key that kind
-/// reads of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]).
+/// `mark` (`dot`, `geo`): [`mark_option_is_consumed`], a key that kind reads
+/// of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]), or a key that splits a
+/// kind which can be split ([`crate::layout::mark_kind_splits`]).
 #[must_use]
 pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
     mark_option_is_consumed(key)
         || CONSUMED_MARK_OPTION_KEYS_BY_KIND
             .iter()
             .any(|(kind, keys)| *kind == mark && keys.contains(&key))
+        || (crate::layout::FACET_OPTION_KEYS.contains(&key)
+            && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_splits))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus

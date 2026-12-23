@@ -145,6 +145,15 @@ impl JoinWorkbenchState {
         }
     }
 
+    /// Show why the join could not be profiled. The profile of the join as it
+    /// was before the change goes, since its counts are no longer true and the
+    /// workbench draws a profile ahead of an error
+    /// (`a_profile_error_replaces_the_previous_profile`).
+    pub fn show_profile_error(&mut self, error: String) {
+        self.profile = None;
+        self.error = Some(error);
+    }
+
     /// Whether this join uses DuckDB's `USING` layout (equality clauses with
     /// matching left and right column names, merging the join keys into one
     /// output column).
@@ -307,8 +316,12 @@ pub struct JoinWorkbenchDrawn {
     pub unmatched_pill: Option<String>,
     pub prefix_shown: bool,
     pub venn_kinds: Vec<(JoinKind, egui::Rect)>,
+    /// Each drawn key picker: its side, the column it shows and its rect.
+    pub key_pickers: Vec<(CleanSide, String, egui::Rect)>,
     pub summary_bars: Vec<(BarSlice, String, egui::Rect)>,
     pub fanout_warning: Option<String>,
+    /// The reason drawn when the join could not be profiled.
+    pub profile_error: Option<String>,
     pub normalise_chips: Vec<(String, egui::Rect)>,
     pub normalise_recovery_badge: Option<(String, egui::Rect)>,
     pub left_column_note: Option<String>,
@@ -318,6 +331,8 @@ pub struct JoinWorkbenchDrawn {
     pub map_buttons: Vec<(String, String, egui::Rect)>,
     pub edit_buttons: Vec<(CleanSide, String, egui::Rect)>,
     pub exclude_nulls_toggles: Vec<(CleanSide, egui::Rect)>,
+    /// The popover's suggestions, by target value.
+    pub popover_suggestions: Vec<(String, egui::Rect)>,
     pub popover_exclude_button: Option<egui::Rect>,
     pub changes_bar_text: Option<String>,
     pub action_buttons: Vec<(String, egui::Rect)>,
@@ -335,8 +350,10 @@ impl Default for JoinWorkbenchDrawn {
             unmatched_pill: None,
             prefix_shown: false,
             venn_kinds: Vec::new(),
+            key_pickers: Vec::new(),
             summary_bars: Vec::new(),
             fanout_warning: None,
+            profile_error: None,
             normalise_chips: Vec::new(),
             normalise_recovery_badge: None,
             left_column_note: None,
@@ -346,6 +363,7 @@ impl Default for JoinWorkbenchDrawn {
             map_buttons: Vec::new(),
             edit_buttons: Vec::new(),
             exclude_nulls_toggles: Vec::new(),
+            popover_suggestions: Vec::new(),
             popover_exclude_button: None,
             changes_bar_text: None,
             action_buttons: Vec::new(),
@@ -1459,6 +1477,7 @@ fn draw_column_one(
             }
         }
     } else if let Some(err) = &state.error {
+        out.drawn.profile_error = Some(err.clone());
         egui::Frame::new()
             .fill(pal.danger_wash)
             .stroke(egui::Stroke::new(1.0, pal.danger_border))
@@ -1711,7 +1730,7 @@ fn draw_clause_editor(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = spacing::SPACE_1;
             ui.spacing_mut().item_spacing.y = spacing::SPACE_1;
-            egui::ComboBox::from_id_salt(("bf-join-clause-left", idx))
+            let picker = egui::ComboBox::from_id_salt(("bf-join-clause-left", idx))
                 .width(combo_w)
                 .selected_text(&clause.left_column)
                 .show_ui(ui, |ui| {
@@ -1724,8 +1743,12 @@ fn draw_clause_editor(
                         }
                     }
                 });
+            if let Some(rect) = clipped_rect(ui, picker.response.rect) {
+                let shown = clause.left_column.clone();
+                out.drawn.key_pickers.push((CleanSide::Left, shown, rect));
+            }
             ui.label(egui::RichText::new("=").small().color(pal.text_secondary));
-            egui::ComboBox::from_id_salt(("bf-join-clause-right", idx))
+            let picker = egui::ComboBox::from_id_salt(("bf-join-clause-right", idx))
                 .width(combo_w)
                 .selected_text(&clause.right_column)
                 .show_ui(ui, |ui| {
@@ -1738,6 +1761,10 @@ fn draw_clause_editor(
                         }
                     }
                 });
+            if let Some(rect) = clipped_rect(ui, picker.response.rect) {
+                let shown = clause.right_column.clone();
+                out.drawn.key_pickers.push((CleanSide::Right, shown, rect));
+            }
             if clause_count > 1
                 && ui
                     .add(egui::Button::new(egui::RichText::new("\u{00d7}").small()).small())
@@ -2635,7 +2662,7 @@ fn draw_unmatched_key_row(
 
                 if row.single_clause {
                     if row.side == CleanSide::Left {
-                        if let Some(top) = row.entry.suggestions.first() {
+                        if let Some(top) = row.entry.suggestions.iter().find(|s| s.one_click) {
                             let btn_label = format!("Map -> {}", top.target);
                             let resp = ui.add(
                                 egui::Button::new(
@@ -2667,8 +2694,13 @@ fn draw_unmatched_key_row(
                         }
                     }
 
+                    // Near spellings wait in the popover, so a left row says so.
+                    let edit_label = match row.side {
+                        CleanSide::Left => "Choose",
+                        CleanSide::Right => "Edit",
+                    };
                     let edit_resp =
-                        ui.add(egui::Button::new(egui::RichText::new("Edit").small()).small());
+                        ui.add(egui::Button::new(egui::RichText::new(edit_label).small()).small());
                     if let Some(edit_clip) = clipped_rect(ui, edit_resp.rect) {
                         out.drawn.edit_buttons.push((
                             row.side,
@@ -2689,7 +2721,8 @@ fn draw_unmatched_key_row(
                                     custom_target: row
                                         .entry
                                         .suggestions
-                                        .first()
+                                        .iter()
+                                        .find(|s| s.one_click)
                                         .map(|s| s.target.clone())
                                         .unwrap_or_default(),
                                     anchor: edit_clip,
@@ -2939,10 +2972,12 @@ fn draw_mapping_popover(
                         );
                         for s in suggestions.iter().take(3) {
                             let label = format!("Map -> {} ({:.0}%)", s.target, s.score * 100.0);
-                            if ui
-                                .add(egui::Button::new(egui::RichText::new(label).small()).small())
-                                .clicked()
-                            {
+                            let resp = ui
+                                .add(egui::Button::new(egui::RichText::new(label).small()).small());
+                            if let Some(clip) = clipped_rect(ui, resp.rect) {
+                                out.drawn.popover_suggestions.push((s.target.clone(), clip));
+                            }
+                            if resp.clicked() {
                                 let mapping = JoinKeyMapping {
                                     column: pop.column.clone(),
                                     from: pop.from_value.clone(),
@@ -3500,10 +3535,12 @@ mod tests {
                         KeySuggestion {
                             target: "United States".into(),
                             score: 0.91,
+                            one_click: true,
                         },
                         KeySuggestion {
                             target: "USA".into(),
                             score: 0.85,
+                            one_click: false,
                         },
                     ],
                 },
@@ -3514,6 +3551,7 @@ mod tests {
                     suggestions: vec![KeySuggestion {
                         target: "United Kingdom".into(),
                         score: 0.82,
+                        one_click: false,
                     }],
                 },
             ],
@@ -3571,6 +3609,29 @@ mod tests {
             normalise_recovery_rows: 0,
             is_custom_condition: false,
         }
+    }
+
+    #[test]
+    fn a_profile_error_replaces_the_previous_profile() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+        let mut state = JoinWorkbenchState::new(
+            "airports",
+            "runways",
+            JoinKind::Left,
+            vec![JoinClause::new("id", "airport_ident")],
+        );
+        state.expanded = false;
+        state.profile = Some(clean_profile());
+        state.show_profile_error("Cannot join these columns: reason".to_string());
+        let (_, drawn) = run_frame(&ctx, egui::vec2(1200.0, 200.0), |ui| {
+            draw_collapsed_strip(ui, &mut state, Mode::Light)
+        });
+        let text = drawn.collapsed_strip_text.expect("strip text");
+        assert!(
+            text.contains("Cannot join these columns: reason") && !text.contains("matched"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -3771,6 +3832,11 @@ mod tests {
                 .iter()
                 .any(|(from, to, _)| from == "U.S.A." && to == "United States"),
             "missing 1-click Map button: {:?}",
+            drawn.map_buttons
+        );
+        assert!(
+            !drawn.map_buttons.iter().any(|(from, _, _)| from == "UK"),
+            "a near spelling must not be offered in one click: {:?}",
             drawn.map_buttons
         );
         assert!(

@@ -129,6 +129,20 @@ impl ChartDoc {
         changed
     }
 
+    /// Whether the window holds a Protocol to save, and whether Save can act
+    /// on it now; `None` with no Protocol.
+    #[must_use]
+    pub fn protocol_save(&self) -> Option<bool> {
+        self.protocol_save
+    }
+
+    /// Set what [`Self::protocol_save`] answers. Answers whether it changed.
+    pub(crate) fn set_protocol_save(&mut self, save: Option<bool>) -> bool {
+        let changed = self.protocol_save != save;
+        self.protocol_save = save;
+        changed
+    }
+
     /// The operation being made, while one is.
     #[must_use]
     pub fn making(&self) -> Option<&Making> {
@@ -347,6 +361,22 @@ impl ChartDoc {
     /// Consume the pending editor-saved notice flag.
     pub(crate) fn take_editor_saved(&mut self) -> bool {
         std::mem::take(&mut self.editor_saved_notice)
+    }
+
+    /// Record that the editor saved its text into the generated file this
+    /// document was composed from, which no file of the Protocol's holds yet.
+    /// The text came after any step back still held, so it is what a Save
+    /// writes in place of that version
+    /// (`text_typed_after_a_step_back_over_a_generated_chart_is_what_cmd_s_writes`).
+    pub(crate) fn note_generated_text_saved(&mut self) {
+        self.generated_text_saved = true;
+        self.stepped_back = None;
+    }
+
+    /// Whether text the editor saved is only in a generated file, for the close
+    /// question to name.
+    pub(crate) const fn generated_text_saved(&self) -> bool {
+        self.generated_text_saved
     }
 
     /// Record the YAML editor's unsaved buffer, or that it has none: the
@@ -805,6 +835,31 @@ impl ChartDoc {
             };
             self.apply_interaction(interaction);
         }
+    }
+
+    /// The clauses [`Self::publish_grid_condition`] would publish to a page
+    /// loaded from `spec`. Where the page can be first composed under them
+    /// ([`LiveDashboard::present_holding`](crate::pipeline::LiveDashboard::present_holding)
+    /// says where it cannot), the publish that follows finds them held and
+    /// does not compose it again
+    /// (`a_rebuild_under_a_grid_filter_composes_once`).
+    pub(super) fn grid_clauses_for(
+        &self,
+        spec: &brightfield_spec::ast::Spec,
+    ) -> Vec<(String, ComponentPath, brightfield_engine::SqlPredicate)> {
+        let Some(condition) = self.grid_condition() else {
+            return Vec::new();
+        };
+        conjunctive_selection_names(spec)
+            .into_iter()
+            .map(|name| {
+                (
+                    name,
+                    ComponentPath(GRID_CONTRIBUTOR.to_string()),
+                    brightfield_engine::SqlPredicate::Expr(condition.clone()),
+                )
+            })
+            .collect()
     }
 
     /// The condition the grid shows, trimmed; nothing when it is blank.

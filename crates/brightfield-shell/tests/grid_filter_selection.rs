@@ -271,6 +271,166 @@ fn a_good_pick_with_no_grid_filter_clears_the_last_refusal() {
 }
 
 // ---------------------------------------------------------------------------
+// How many times a rebuilt page composes
+// ---------------------------------------------------------------------------
+
+/// Two linked plots over eight rows, `fixed` a line of the first plot's
+/// attributes.
+fn linked_page(fixed: &str) -> brightfield_shell::app::ChartDoc {
+    let source = format!(
+        r"
+params:
+  sel: {{ select: crossfilter }}
+data:
+  t:
+    - {{ x: 1, y: 10 }}
+    - {{ x: 2, y: 20 }}
+    - {{ x: 3, y: 30 }}
+    - {{ x: 4, y: 40 }}
+    - {{ x: 5, y: 50 }}
+    - {{ x: 6, y: 60 }}
+    - {{ x: 7, y: 70 }}
+    - {{ x: 8, y: 80 }}
+vconcat:
+- plot:
+  - mark: dot
+    data: {{ from: t, filterBy: $sel }}
+    x: x
+    y: y
+  {fixed}
+- plot:
+  - mark: line
+    data: {{ from: t, filterBy: $sel }}
+    x: x
+    y: y
+"
+    );
+    let mut live = brightfield_shell::pipeline::LiveDashboard::load_str(&source, None)
+        .expect("the page loads");
+    let composed = live.present().expect("the page draws");
+    let mut doc = brightfield_shell::app::ChartDoc::headless(composed);
+    doc.attach_live(live);
+    doc
+}
+
+/// How many pages the session behind `doc` has composed, and how many queries
+/// it has run.
+fn work(doc: &brightfield_shell::app::ChartDoc) -> (usize, usize) {
+    let live = doc.live_dashboard().expect("live");
+    (live.composes(), live.executes())
+}
+
+/// The x domain the first plot is held at.
+fn pinned_x(
+    doc: &brightfield_shell::app::ChartDoc,
+) -> Option<brightfield_render::scale::PinnedDomain> {
+    let path = &doc.composed.plots[0].path;
+    doc.live_dashboard()
+        .expect("live")
+        .pins()
+        .get(path)
+        .and_then(|pin| pin.x.clone())
+}
+
+/// A page rebuilt under a typed grid filter composes once, already narrowed,
+/// and runs no more queries than the same rebuild with no filter.
+#[test]
+fn a_rebuild_under_a_grid_filter_composes_once() {
+    let mut plain = linked_page("");
+    assert!(plain.set_plot_scale(0, PlotAxis::Y, ScaleType::Log));
+    let unfiltered = work(&plain);
+    assert_eq!(unfiltered.0, 1, "a rebuild with no filter composes once");
+
+    let mut doc = linked_page("");
+    doc.apply_grid_view(view("x > 5"));
+    assert!(doc.set_plot_scale(0, PlotAxis::Y, ScaleType::Log));
+
+    assert_eq!(mark_rows(&mut doc, 0), 3, "the rebuild dropped the filter");
+    assert!(doc.held_clause(SEL, &grid()).is_some());
+    assert_eq!(
+        doc.live_dashboard().expect("live").composes(),
+        1,
+        "the filter was published over a page already drawn"
+    );
+
+    // Counted again on a page `mark_rows` has not queried.
+    let mut doc = linked_page("");
+    doc.apply_grid_view(view("x > 5"));
+    assert!(doc.set_plot_scale(0, PlotAxis::Y, ScaleType::Log));
+    assert_eq!(work(&doc), unfiltered);
+}
+
+/// The same for a preview whose page loads on the shelf's worker, and a filter
+/// changed while it loads is the one the landed page is drawn under.
+#[test]
+fn a_worker_preview_under_a_grid_filter_composes_once() {
+    let land = |doc: &mut brightfield_shell::app::ChartDoc| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !doc.poll_shelf_load() {
+            assert!(std::time::Instant::now() < deadline, "no page landed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let mut doc = linked_page("");
+    doc.set_shelf_pages_on_a_worker(true);
+    doc.apply_grid_view(view("x > 5"));
+    assert!(doc.preview_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line, &[]));
+    land(&mut doc);
+    assert_eq!(work(&doc).0, 1, "the landed page was composed again");
+    assert_eq!(mark_rows(&mut doc, 0), 3);
+
+    assert!(doc.preview_shelf_mark(0, brightfield_spec::vocab::MarkKind::AreaY, &[]));
+    doc.apply_grid_view(view("x > 6"));
+    land(&mut doc);
+    assert_eq!(
+        mark_rows(&mut doc, 0),
+        2,
+        "the page kept the filter it was asked for under"
+    );
+
+    assert!(doc.preview_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line, &[]));
+    doc.apply_grid_view(RowsView::default());
+    land(&mut doc);
+    assert_eq!(mark_rows(&mut doc, 0), 8, "a cleared filter came back");
+    assert!(doc.held_clause(SEL, &grid()).is_none());
+}
+
+/// `xDomain: Fixed` holds the axis at what the plot's first composite drew. A
+/// rebuild under a filter still takes it from the whole table, so clearing the
+/// filter does not leave the axis cut to the rows it kept.
+#[test]
+fn a_rebuild_under_a_grid_filter_keeps_a_fixed_axis_on_the_whole_table() {
+    let mut plain = linked_page("xDomain: Fixed");
+    assert!(plain.set_plot_scale(0, PlotAxis::Y, ScaleType::Log));
+    let whole = pinned_x(&plain);
+    assert!(whole.is_some(), "a fixed axis is pinned");
+
+    let mut doc = linked_page("xDomain: Fixed");
+    doc.apply_grid_view(view("x > 5"));
+    assert!(doc.set_plot_scale(0, PlotAxis::Y, ScaleType::Log));
+
+    assert_eq!(pinned_x(&doc), whole, "the axis was fixed to the filter");
+    assert_eq!(mark_rows(&mut doc, 0), 3, "the rebuild dropped the filter");
+}
+
+/// A condition the engine refuses does not refuse the edit made under it: the
+/// rebuilt page is drawn whole and the refusal is the filter's.
+#[test]
+fn a_rebuild_under_a_refused_grid_filter_still_draws_the_page() {
+    let mut doc = linked_page("");
+    doc.apply_grid_view(view("no_such_column > 5"));
+    assert!(doc.chart_fault().is_some(), "the condition was not refused");
+
+    assert!(
+        doc.set_plot_scale(0, PlotAxis::Y, ScaleType::Log),
+        "the filter's refusal refused the edit"
+    );
+
+    assert!(doc.chart_fault().is_some(), "the refusal went unsaid");
+    assert!(!doc.composed.plots.is_empty(), "no page is drawn");
+}
+
+// ---------------------------------------------------------------------------
 // The Palmer Penguins panel
 // ---------------------------------------------------------------------------
 

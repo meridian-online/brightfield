@@ -155,7 +155,7 @@ fn strs(items: &[&str]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — the text an axis draws with no format
+// The text an axis draws with no format
 // ---------------------------------------------------------------------------
 
 /// **A spec that sets neither key draws the tick text it drew before.** A whole
@@ -183,14 +183,14 @@ fn a_spec_that_sets_no_tick_format_draws_the_text_it_always_drew() {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — a precision in the format
+// A precision in the format
 // ---------------------------------------------------------------------------
 
 /// **With a precision in the format, tick text reads as d3-format prints it.**
 /// Under `.2s` the ticks of a 0 to 2000000 axis read `0.00M`, `0.50M`, `1.00M`,
 /// `1.50M` and `2.00M`: the analyst's two decimals, and the one prefix the
-/// largest tick takes, as d3-scale shares it. The `s` of AC2 differs only in
-/// where the decimals come from.
+/// largest tick takes, as d3-scale shares it. A bare `s`, with no precision,
+/// differs in where the decimals come from.
 #[test]
 fn a_precision_in_the_format_prints_each_tick_as_d3_format_does() {
     let composed = compose_to(2_000_000.0, "xTickFormat: '.2s'");
@@ -228,7 +228,7 @@ fn a_precision_in_the_format_prints_each_tick_as_d3_format_does() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — no precision in the format
+// No precision in the format
 // ---------------------------------------------------------------------------
 
 /// **With no precision in the format, the precision follows the tick step.**
@@ -280,7 +280,7 @@ fn a_plot_defaults_tick_format_reaches_the_plot() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the corpus's number formats draw with no warning
+// The corpus's number formats draw with no warning
 // ---------------------------------------------------------------------------
 
 /// **Each of the four number formats the vendored corpus carries, `s`, `d`, `%`
@@ -308,7 +308,7 @@ fn each_number_format_the_corpus_carries_draws_with_no_warning() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a format the reader cannot parse
+// A format the reader cannot parse
 // ---------------------------------------------------------------------------
 
 /// **A format the reader cannot parse is named in the warning banner with its

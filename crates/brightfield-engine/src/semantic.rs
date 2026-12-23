@@ -2511,7 +2511,7 @@ mod tests {
     fn bundle_is_found_beside_a_binary_and_under_app_resources() {
         let tmp = std::env::temp_dir().join(format!("bf-bundle-{}", std::process::id()));
         let tar = tmp.join("tarball");
-        let app = tmp.join("Brightfield.app");
+        let app = tmp.join("Brightfield Studio.app");
         std::fs::create_dir_all(tar.join("finetype")).unwrap();
         std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
         std::fs::create_dir_all(app.join("Contents/Resources/finetype")).unwrap();
@@ -2537,7 +2537,7 @@ mod tests {
     #[test]
     fn bundle_beside_finds_a_split_bundle() {
         let tmp = tempfile::tempdir().unwrap();
-        let app = tmp.path().join("Brightfield.app");
+        let app = tmp.path().join("Brightfield Studio.app");
         let res = app.join("Contents/Resources/finetype");
         std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
         std::fs::create_dir_all(&res).unwrap();

@@ -138,7 +138,7 @@ fn assert_square(px_x: f64, px_y: f64, where_: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 + AC2 — a resize after a zoom, no reset
+// A resize after a zoom, no reset
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -173,11 +173,11 @@ fn a_navigated_map_keeps_equal_aspect_through_a_resize() {
     let x = linear(&plot0.scales, Channel::X);
     let y = linear(&plot0.scales, Channel::Y);
 
-    // AC1 — the two scales agree on px-per-unit after the resize.
+    // The two scales agree on px-per-unit after the resize.
     assert_square(
         px_per_unit(x),
         px_per_unit(y),
-        "after the resize that followed the zoom (AC1)",
+        "after the resize that followed the zoom",
     );
 
     // The navigated domain held still rather than being discarded — the
@@ -197,7 +197,7 @@ fn a_navigated_map_keeps_equal_aspect_through_a_resize() {
         "the resize narrowed the navigated y domain: had {zy0}..{zy1}, now {y0}..{y1}"
     );
 
-    // AC2 — the grid drawn behind the map agrees with it: `compute_ticks`
+    // The grid drawn behind the map agrees with it: `compute_ticks`
     // over the SAME drawn scales gives square cells too, not just the raw
     // domain/range fields.
     let x_scale = plot0.scales.get(Channel::X).expect("x scale drawn");
@@ -205,7 +205,7 @@ fn a_navigated_map_keeps_equal_aspect_through_a_resize() {
     assert_square(
         grid_px_per_unit(x_scale),
         grid_px_per_unit(y_scale),
-        "the grid's own tick spacing after the resize (AC2)",
+        "the grid's own tick spacing after the resize",
     );
 
     // And the OTHER dimension too — a fix that only reacted to a narrower
@@ -214,15 +214,11 @@ fn a_navigated_map_keeps_equal_aspect_through_a_resize() {
     let plot0 = &app.chart_doc().composed.plots[0];
     let x = linear(&plot0.scales, Channel::X);
     let y = linear(&plot0.scales, Channel::Y);
-    assert_square(
-        px_per_unit(x),
-        px_per_unit(y),
-        "after resizing back up (AC1, the other direction)",
-    );
+    assert_square(px_per_unit(x), px_per_unit(y), "after resizing back up");
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — reset is not the route to correctness
+// Reset is not the route to correctness
 // ---------------------------------------------------------------------------
 
 #[test]

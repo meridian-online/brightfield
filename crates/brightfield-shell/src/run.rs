@@ -52,7 +52,9 @@
 //! Where `arc run` writes it: `<dir>/build/.arcform/runs/<run_id>.json`, with
 //! `<dir>` the Protocol's own directory — for a data file, the file's
 //! directory, where [`crate::one_step::OneStepProtocol::save_to`] writes the
-//! spec. Brightfield writes nothing under `build/` itself. [`records_newest_first`]
+//! spec. The file a run locks is Brightfield's own,
+//! `<dir>/build/.arcform/brightfield-run.lock` ([`crate::run_lock`]).
+//! [`records_newest_first`]
 //! is the read side, and it is what a launch reads as well as what a finished
 //! run reads, so the strip after a run and the strip on the next launch come
 //! out of one function.
@@ -71,6 +73,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use brightfield_engine::semantic;
@@ -492,6 +495,18 @@ pub const MAX_PREVIEWS: usize = 200;
 /// left no record has nothing to mark, and a file that cannot be written is reported, not fatal:
 /// the run's tables are made either way.
 pub fn mark_preview(dir: &Path, finished: &Finished) {
+    mark_preview_without(dir, finished, &BTreeSet::new());
+}
+
+/// What opens a line of [`PREVIEWS_FILE`] that names the steps a preview left
+/// out: then the run's id, a tab, and the names as a JSON list. A Brightfield
+/// that does not know the line reads it as the id of a run that is not there,
+/// and drops it.
+const LEFT_OUT_LINE: &str = "left-out\t";
+
+/// [`mark_preview`], for a preview that ran without the steps `left_out`
+/// ([`crate::preview_writes`]).
+pub fn mark_preview_without(dir: &Path, finished: &Finished, left_out: &BTreeSet<String>) {
     let Some(id) = finished
         .record
         .as_deref()
@@ -507,14 +522,28 @@ pub fn mark_preview(dir: &Path, finished: &Finished) {
         .collect();
     ids.sort();
     if !ids.contains(&id) {
-        ids.push(id);
+        ids.push(id.clone());
     }
     // Run ids lead with their time, so sorted they run oldest to newest; the oldest go first.
     if ids.len() > MAX_PREVIEWS {
         ids.drain(..ids.len() - MAX_PREVIEWS);
     }
+    let mut lines = ids.clone();
+    for kept in &ids {
+        let names = if *kept == id {
+            left_out.clone()
+        } else {
+            preview_left_out(dir, kept)
+        };
+        if !names.is_empty() {
+            lines.push(format!(
+                "{LEFT_OUT_LINE}{kept}\t{}",
+                serde_json::json!(names)
+            ));
+        }
+    }
     let file = dir.join(PREVIEWS_FILE);
-    if let Err(e) = std::fs::write(&file, ids.join("\n") + "\n") {
+    if let Err(e) = std::fs::write(&file, lines.join("\n") + "\n") {
         eprintln!("could not mark a preview run in {}: {e}", file.display());
     }
 }
@@ -526,11 +555,43 @@ pub fn preview_ids(dir: &Path) -> BTreeSet<String> {
         .map(|text| {
             text.lines()
                 .map(str::trim)
-                .filter(|l| !l.is_empty())
+                .filter(|l| !l.is_empty() && !l.starts_with(LEFT_OUT_LINE))
                 .map(str::to_string)
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The steps the preview run `id` of the Protocol in `dir` left out, as
+/// [`mark_preview_without`] kept them.
+#[must_use]
+pub fn preview_left_out(dir: &Path, id: &str) -> BTreeSet<String> {
+    std::fs::read_to_string(dir.join(PREVIEWS_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.strip_prefix(LEFT_OUT_LINE)?.split_once('\t'))
+        .find(|(run, _)| *run == id)
+        .and_then(|(_, names)| serde_json::from_str(names).ok())
+        .unwrap_or_default()
+}
+
+/// Whether a record of the steps `recorded`, of the run `id` of the Protocol in
+/// `dir`, is one of the steps `declared`: the same steps, or those less the ones
+/// the run left out as a preview.
+#[must_use]
+pub fn records_these_steps(
+    dir: &Path,
+    id: &str,
+    declared: &BTreeSet<&String>,
+    recorded: &BTreeSet<&String>,
+) -> bool {
+    declared == recorded
+        || (recorded.is_subset(declared) && {
+            let left_out = preview_left_out(dir, id);
+            declared
+                .difference(recorded)
+                .all(|step| left_out.contains(*step))
+        })
 }
 
 /// The paths of the records of whole runs under `dir`, newest first: the records less those
@@ -643,6 +704,17 @@ impl Drop for ZeroizingSecrets {
     }
 }
 
+/// How a run comes by its folder's run lock ([`crate::run_lock`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// It waits for the lock.
+    Wait,
+    /// It waits, and does not run when the run it waited for made the tables.
+    WaitForFirst,
+    /// Its caller holds the lock until after the run.
+    Held,
+}
+
 /// A run on a worker thread.
 ///
 /// The shape [`crate::remote::Fetch`] has, for the reason it has it: the
@@ -653,6 +725,7 @@ pub struct Run {
     dir: PathBuf,
     outcome: Receiver<Finished>,
     done: bool,
+    earlier_streams: Arc<OnceLock<BTreeSet<PathBuf>>>,
 }
 
 impl Run {
@@ -679,8 +752,48 @@ impl Run {
         secrets: BTreeMap<String, String>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
+        Self::start(runner, dir, secrets, Turn::Wait, wake)
+    }
+
+    /// [`Self::begin_with_secrets`] for a shipped Protocol that has not run
+    /// ([`crate::starts::needs_run`]), which another Brightfield process may be running for the
+    /// first time too. This waits for that run, and when it succeeded answers with its record
+    /// rather than running the Protocol again: the other window is reading the tables by then,
+    /// and a second run would write them under it
+    /// (`two_first_runs_of_a_shipped_protocol_at_once_run_it_once`).
+    #[must_use]
+    pub fn begin_first(
+        runner: &Runner,
+        dir: &Path,
+        secrets: BTreeMap<String, String>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        Self::start(runner, dir, secrets, Turn::WaitForFirst, wake)
+    }
+
+    /// Run `runner` on the folder `dir` to its end, under the run lock the caller holds: for a
+    /// caller with work of its own to do on the Protocol's database before another process runs
+    /// it ([`crate::preview_writes`]).
+    #[must_use]
+    pub(crate) fn finish_under(
+        _lock: &crate::run_lock::RunLock,
+        runner: &Runner,
+        dir: &Path,
+    ) -> Finished {
+        Self::start(runner, dir, BTreeMap::new(), Turn::Held, || {}).wait()
+    }
+
+    /// Start the worker of a run, which comes by the folder's run lock as `turn` says.
+    fn start(
+        runner: &Runner,
+        dir: &Path,
+        secrets: BTreeMap<String, String>,
+        turn: Turn,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         let secrets = ZeroizingSecrets::new(secrets);
         let (tx, outcome) = mpsc::channel();
+        let earlier_streams = Arc::new(OnceLock::new());
         // A Protocol the analyst stopped trusting while it was open runs nothing, whichever part
         // of the window asks: the run ends at once, unrun, saying why.
         // So does one with a step this edition cannot run, whatever its trust.
@@ -714,27 +827,56 @@ impl Run {
                 dir: dir.to_path_buf(),
                 outcome,
                 done: false,
+                earlier_streams,
             };
         }
         let program = runner.program.clone();
         let worker_dir = dir.to_path_buf();
+        let earlier = Arc::clone(&earlier_streams);
         std::thread::spawn(move || {
+            // One run of a folder at a time, whichever Brightfield process asks.
+            let lock = (turn != Turn::Held).then(|| crate::run_lock::wait(&worker_dir));
+            if turn == Turn::WaitForFirst && !crate::starts::clear_unless_ran(&worker_dir) {
+                let record = record_paths_newest_first(&worker_dir).into_iter().next();
+                drop(lock);
+                tx.send(Finished {
+                    record,
+                    log: "Another Brightfield window ran this Protocol, so it was not run again."
+                        .to_string(),
+                    succeeded: true,
+                })
+                .ok();
+                wake();
+                return;
+            }
+            // Read under the lock, so the stream of a run this one waited for is an earlier one.
+            earlier.set(streams_in(&worker_dir)).ok();
             // Wait off the UI thread for any cancelled panel-reload worker to
             // finish releasing this Protocol's database before `arc run` opens
             // it for writing.
             crate::protocol_panels::wait_for_db_reads(&worker_dir);
+            let finished = run_to_completion(&program, &worker_dir, secrets);
+            // Let go before the window hears, which may take it to remove a failed run's database.
+            drop(lock);
             // A failed send is a window that dropped this `Run` — it went home
             // or opened something else. The child has already finished and its
             // record is on disk for whichever window opens this Protocol next.
-            tx.send(run_to_completion(&program, &worker_dir, secrets))
-                .ok();
+            tx.send(finished).ok();
             wake();
         });
         Self {
             dir: dir.to_path_buf(),
             outcome,
             done: false,
+            earlier_streams,
         }
+    }
+
+    /// The live streams in the runs folder before this run began, for [`live_stream`]; `None`
+    /// while it waits for another run of the folder, when any new stream is that run's.
+    #[must_use]
+    pub fn earlier_streams(&self) -> Option<&BTreeSet<PathBuf>> {
+        self.earlier_streams.get()
     }
 
     /// The directory of the Protocol this run is running.
@@ -1300,7 +1442,7 @@ mod tests {
     fn the_staged_engine_is_found_in_either_packaged_layout_and_nowhere_else() {
         let tmp = std::env::temp_dir().join(format!("bf-engine-{}", std::process::id()));
         let tar = tmp.join("tarball");
-        let app = tmp.join("Brightfield.app/Contents");
+        let app = tmp.join("Brightfield Studio.app/Contents");
         std::fs::create_dir_all(tar.join("engine")).unwrap();
         std::fs::create_dir_all(app.join("MacOS")).unwrap();
         std::fs::create_dir_all(app.join("Helpers")).unwrap();
@@ -1326,7 +1468,7 @@ mod tests {
     #[test]
     fn the_runner_is_the_helper_copy_when_the_bundle_carries_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let app = tmp.path().join("Brightfield.app/Contents");
+        let app = tmp.path().join("Brightfield Studio.app/Contents");
         std::fs::create_dir_all(app.join("MacOS")).unwrap();
         std::fs::create_dir_all(app.join("Helpers")).unwrap();
         let exe = app.join("MacOS/brightfield");

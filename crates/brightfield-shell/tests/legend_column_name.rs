@@ -147,7 +147,7 @@ fn screen(c: [f32; 4]) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(q(c[0]), q(c[1]), q(c[2]), q(c[3]))
 }
 
-/// **AC1.** A number column on colour draws its name, then a ramp running top to
+/// A number column on colour draws its name, then a ramp running top to
 /// bottom with the domain's maximum at the top and its minimum at the foot, each
 /// value beside its end of the ramp.
 #[test]
@@ -217,7 +217,7 @@ fn a_number_column_draws_its_name_over_a_ramp_with_the_maximum_at_the_top() {
     assert!(high.min.y < low.min.y, "the maximum is under the minimum");
 }
 
-/// **AC1, diverging.** A diverging ramp is a number column's too: the maximum at
+/// **Diverging.** A diverging ramp is a number column's too: the maximum at
 /// the top, the minimum at the foot and the pivot level with the middle.
 #[test]
 fn a_diverging_ramp_runs_from_top_to_bottom_with_the_pivot_at_its_middle() {
@@ -261,7 +261,7 @@ fn a_diverging_ramp_runs_from_top_to_bottom_with_the_pivot_at_its_middle() {
     );
 }
 
-/// **AC2.** A string column on colour draws its name, then one swatch row per
+/// A string column on colour draws its name, then one swatch row per
 /// category, each swatch beside its label, in the scale's order.
 #[test]
 fn a_string_column_draws_its_name_over_one_swatch_row_per_category() {
@@ -554,7 +554,7 @@ fn spelled(value: f64) -> String {
     format!("{value:.0}")
 }
 
-/// **AC1.** A domain end of sixteen digits at a plot's right is cut short inside
+/// A domain end of sixteen digits at a plot's right is cut short inside
 /// the label column: its text ends in an ellipsis and its right edge is inside
 /// the column, which ends where the block does. A value of one digit beside it
 /// is spelled whole.
@@ -597,7 +597,7 @@ fn a_domain_end_of_sixteen_digits_is_cut_short_inside_the_label_column() {
 /// ramp is the least it is drawn, so sixteen digits are wider than the ramp.
 const BELOW_BAND_WIDTH: f32 = 190.0;
 
-/// **AC1.** A domain end of sixteen digits under a plot is cut short inside the
+/// A domain end of sixteen digits under a plot is cut short inside the
 /// ramp's width: its text ends in an ellipsis and lies between the ramp's two
 /// ends, so none hangs past the end it names.
 #[test]
@@ -661,7 +661,7 @@ fn a_domain_end_of_sixteen_digits_under_a_plot_is_cut_short_inside_the_ramp() {
     }
 }
 
-/// **AC4.** No part of the legend is inside the plot's data area: everything the
+/// No part of the legend is inside the plot's data area: everything the
 /// legend paints, of either kind of column, lies inside the band, which starts at
 /// or after the raster's right edge.
 #[test]

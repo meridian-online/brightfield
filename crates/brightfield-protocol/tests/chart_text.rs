@@ -6,6 +6,7 @@
 
 use brightfield_protocol::{write_chart_edit, ChartTextRefusal};
 use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::ast::AggregateFunc;
 use brightfield_spec::edit::{
     self, apply, plot_path_after, ChartEdit, LegendPlacement, RefuseReason,
 };
@@ -155,7 +156,7 @@ fn insert_before(text: &str, before: &str, line: &str) -> String {
     format!("{}{line}\n{}", &text[..at], &text[at..])
 }
 
-// ------------------------------------------------------------------ AC1
+// ---- a switch adds one line
 
 /// The y scale switch on one generated tile adds one line inside that tile's
 /// plot, and the rest of the file — the header comment and the comment on
@@ -175,7 +176,7 @@ fn a_scale_switch_on_a_generated_tile_adds_one_line_inside_its_plot() {
     assert!(written.starts_with("# Brightfield wrote this dashboard"));
 }
 
-// ------------------------------------------------------------------ AC2
+// ---- a switch rewrites the line that is there
 
 const WITH_SCALE: &str = "\
 # A hand-kept chart.
@@ -237,7 +238,7 @@ fn a_value_already_on_the_plot_is_replaced_and_its_comment_stays() {
     assert_eq!(written, expected);
 }
 
-// ------------------------------------------------------------------ AC3
+// ---- the written text parses to the same spec
 
 /// Parsing the written text gives the spec `apply` gives, for each key the
 /// switches write, on a plot that lacks the key and on one that carries it.
@@ -265,7 +266,7 @@ fn the_written_text_parses_to_the_spec_apply_makes() {
     }
 }
 
-// ------------------------------------------------------------------ AC4
+// ---- a nested plot is found by its path
 
 const NESTED: &str = "\
 vconcat:
@@ -314,7 +315,7 @@ fn a_plot_two_levels_down_is_changed_in_place() {
     assert_eq!(written, expected);
 }
 
-// ------------------------------------------------------------------ AC5
+// ---- edits refused by kind
 
 /// Add mark is refused with a reason that names the kind, and no text comes
 /// back. Set channel and change mark type each have writers of their own.
@@ -536,7 +537,7 @@ fn removing_a_plots_only_mark_is_refused() {
     );
 }
 
-// ------------------------------------------------------------------ AC6
+// ---- edits naming no plot
 
 /// An edit naming a plot the text does not hold is refused with a reason —
 /// a path past the end of a list, and a path to an item that is not a plot.
@@ -2428,4 +2429,53 @@ width: 300
         key: "opacity".to_string(),
     };
     assert!(write_chart_edit(text, &past).is_err(), "no such mark");
+}
+
+/// **A summary is written in Mosaic's terms on the axis's own line**, its
+/// comment kept, changed in place, and taken out by the bare column.
+#[test]
+fn a_summary_on_an_axis_is_written_in_braces_and_taken_out_by_its_column() {
+    let text = "\
+data:
+  t: { file: weather.csv }
+plot:
+  - mark: barY
+    data: { from: t }
+    x: weather
+    y: wind # in metres a second
+";
+    let summary = |func, column: &str| ChartEdit::SetMarkOption {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 0,
+        key: "y".to_string(),
+        value: SpecValue::Aggregate {
+            func,
+            column: Some(column.to_string()),
+        },
+    };
+    let y = |line: &str| text.replace("y: wind", line);
+
+    let avg = write_chart_edit(text, &summary(AggregateFunc::Avg, "wind")).expect("average");
+    assert_eq!(avg, y("y: { avg: wind }"));
+    let count = write_chart_edit(&avg, &summary(AggregateFunc::Count, "wind")).expect("count");
+    assert_eq!(count, y("y: { count: wind }"));
+    let none = write_chart_edit(&count, &channel("root", 0, "y", "wind")).expect("none");
+    assert_eq!(none, text);
+
+    // A name braces would read as more than a name is quoted.
+    for column in [
+        "wind, max",
+        "wind {kt}",
+        "wind: max",
+        "#wind",
+        "a \"b\"",
+        "12",
+        "wind\nmax",
+        "the highest wind of the day: metres a second, read at the station on the hill, not the airport",
+    ] {
+        let written = write_chart_edit(text, &summary(AggregateFunc::Max, column))
+            .unwrap_or_else(|e| panic!("{column}: {e}"));
+        assert_eq!(written.lines().count(), text.lines().count(), "{written}");
+        assert!(written.contains("y: { max: "), "{written}");
+    }
 }

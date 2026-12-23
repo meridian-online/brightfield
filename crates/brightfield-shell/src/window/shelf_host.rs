@@ -339,7 +339,8 @@ fn page_axis_settings(
             &hero.marks,
             moments,
         )
-        .with_mark_layer(plot, layer)
+        .with_mark_layer(plot, layer, &hero.scales)
+        .with_columns_counted(plot, layer, table)
         .with_rule_formats(x.as_deref(), y.as_deref())
         .with_rows_past(hero.rows_past),
     )
@@ -986,7 +987,7 @@ impl MeridianApp {
                             {
                                 self.charts
                                     .doc
-                                    .keep_shelf_mark_layer(HERO_PLOT, layer, kind);
+                                    .keep_shelf_mark_layer(HERO_PLOT, layer, kind, &table);
                             }
                         } else {
                             self.charts.doc.keep_shelf_column_layer(
@@ -1061,7 +1062,7 @@ impl MeridianApp {
                 if let Some(kind) = brightfield_spec::vocab::MarkKind::from_wire(&column) {
                     self.charts
                         .doc
-                        .preview_shelf_mark_layer(HERO_PLOT, layer, kind);
+                        .preview_shelf_mark_layer(HERO_PLOT, layer, kind, &table);
                 }
             } else {
                 self.charts

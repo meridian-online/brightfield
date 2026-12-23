@@ -13,6 +13,7 @@
 use crate::support::agent_protocol;
 use crate::support::shipped_protocol;
 
+use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -21,7 +22,8 @@ use std::time::{Duration, Instant};
 use crate::support::harness::runner;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
-use brightfield_shell::run::Runner;
+use brightfield_shell::run::{Run, Runner};
+use brightfield_shell::run_lock;
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -604,6 +606,155 @@ fn a_second_click_while_the_run_is_going_lands_on_the_panel() {
     );
 }
 
+/// The records of the runs of the Protocol in `dir`.
+fn records(dir: &Path) -> Vec<PathBuf> {
+    brightfield_shell::run::record_paths_newest_first(dir)
+}
+
+/// **A database another process is writing is left alone**: while the folder's
+/// run lock is held, neither the look that finds no finished run nor the end of
+/// a failed run removes the database, which has no record yet because its run
+/// has not finished.
+#[test]
+fn a_database_another_process_is_writing_is_left_alone() {
+    let _config = datasets_into_scratch("database_in_use");
+    let dir = starts::write_protocol(shipped_protocol::fixture("shipped-sample", 1))
+        .expect("the folder writes");
+    let db = arc::spec::protocol_db_path(&dir).expect("arc says where the database is");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    std::fs::write(&db, "half written").unwrap();
+    let failed = brightfield_shell::run::Finished {
+        record: None,
+        log: "error: stopped".into(),
+        succeeded: false,
+    };
+
+    let other = run_lock::try_take(&dir).expect("nothing else holds the folder");
+    assert_eq!(starts::first_run(&dir), starts::FirstRun::UnderWay);
+    assert!(starts::settle_run(&dir, &failed).is_err());
+    assert!(has_database(&dir), "a run's database was removed under it");
+
+    drop(other);
+    assert!(starts::settle_run(&dir, &failed).is_err());
+    assert!(!has_database(&dir), "a failed run's database was kept");
+    assert_eq!(starts::first_run(&dir), starts::FirstRun::Needed);
+}
+
+/// **Two first runs of a shipped Protocol at once run it once**: the later
+/// waits for the earlier and answers with the record that one made.
+#[test]
+fn two_first_runs_of_a_shipped_protocol_at_once_run_it_once() {
+    let _config = datasets_into_scratch("first_runs_at_once");
+    let dir = starts::write_protocol(shipped_protocol::fixture("shipped-sample", 1))
+        .expect("the folder writes");
+    let begin = || Run::begin_first(&runner(), &dir, BTreeMap::new(), || {});
+    let (one, two) = (begin(), begin());
+    let (one, two) = (one.wait(), two.wait());
+    assert!(one.succeeded && two.succeeded, "{}\n{}", one.log, two.log);
+    assert_eq!(records(&dir).len(), 1, "the Protocol was run twice");
+    assert_eq!(one.record, two.record);
+}
+
+/// **Two runs of one folder take turns**: a run asked for while another holds
+/// the folder starts nothing until that one lets go, and then runs.
+#[test]
+fn a_run_waits_for_the_folder_and_then_runs() {
+    let _config = datasets_into_scratch("runs_take_turns");
+    let dir = starts::write_protocol(shipped_protocol::fixture("shipped-sample", 1))
+        .expect("the folder writes");
+    let other = run_lock::try_take(&dir).expect("nothing else holds the folder");
+    let mut run = Run::begin(&runner(), &dir, || {});
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(run.take().is_none(), "the run did not wait");
+    assert!(run.earlier_streams().is_none(), "the run began");
+    assert!(!has_database(&dir), "the run wrote the database");
+    drop(other);
+    let finished = run.wait();
+    assert!(finished.succeeded, "{}", finished.log);
+    assert_eq!(records(&dir).len(), 1);
+}
+
+/// **A start another process is running lands on what that run makes**: the
+/// window opens none of its database meanwhile, runs nothing itself, and opens
+/// the first panel once the other run has finished.
+#[test]
+fn a_start_another_process_is_running_lands_on_that_run() {
+    let _config = datasets_into_scratch("run_elsewhere");
+    let protocol = shipped_protocol::fixture("shipped-sample", 1);
+    let dir = starts::write_protocol(protocol).expect("the folder writes");
+    let other = run_lock::try_take(&dir).expect("nothing else holds the folder");
+    let mut win = Window::open(runner());
+    let ctx = win.ctx.clone();
+    win.app.open_shipped_protocol(&ctx, ID, protocol);
+    win.frame();
+    assert!(win.app.run_in_progress(), "the window is not waiting");
+
+    // The other process's run, which holds the folder until it has its record.
+    let out = brightfield_shell::run::arc_with_args(&runner(), &dir, &["run"]);
+    assert!(out.succeeded, "{}", out.stderr);
+    win.frame();
+    assert!(win.app.run_in_progress(), "the window did not wait");
+    drop(other);
+
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
+        assert!(Instant::now() < deadline, "the start never landed");
+        std::thread::sleep(Duration::from_millis(50));
+        win.frame();
+    }
+    win.settle();
+    assert!(win.banners().is_empty(), "{:?}", win.banners());
+    assert_eq!(win.app.panel_tiles().and_then(|t| t.selected()), Some(0));
+    assert_eq!(records(&dir).len(), 1, "the window ran the Protocol again");
+}
+
+/// **A start opens no database until its folder has a finished run**: a
+/// database that is there after the look found no finished run, as when
+/// another process begins its run straight after that look, is left unopened,
+/// and the window runs or waits rather than landing on its tables. The folder
+/// refuses the database's removal, which leaves it there for the open to meet.
+#[cfg(unix)]
+#[test]
+fn a_start_does_not_open_a_database_no_finished_run_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let _config = datasets_into_scratch("unfinished_database");
+    let protocol = shipped_protocol::fixture("shipped-sample", 1);
+    let dir = starts::write_protocol(protocol).expect("the folder writes");
+    let out = brightfield_shell::run::arc_with_args(&runner(), &dir, &["run"]);
+    assert!(out.succeeded, "{}", out.stderr);
+    for record in records(&dir) {
+        std::fs::remove_file(record).unwrap();
+    }
+    let db = arc::spec::protocol_db_path(&dir).expect("arc says where the database is");
+    let build = db.parent().unwrap().to_path_buf();
+    let allow = |mode| {
+        std::fs::set_permissions(&build, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o555);
+    let mut win = Window::open(runner());
+    let ctx = win.ctx.clone();
+    win.app.open_shipped_protocol(&ctx, ID, protocol);
+    let kept = has_database(&dir);
+    let opened = win.app.panel_tiles().is_some_and(|t| t.panels().is_some());
+    let running = win.app.run_in_progress();
+    allow(0o755);
+
+    // The run ends, however it ends, while this test still holds the config folder's variable.
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
+        assert!(Instant::now() < deadline, "the run never ended");
+        std::thread::sleep(Duration::from_millis(50));
+        win.frame();
+    }
+
+    assert!(
+        kept,
+        "the database was removed, so this test proves nothing"
+    );
+    assert!(!opened, "the window opened a database no finished run made");
+    assert!(running, "the window neither ran the Protocol nor waited");
+}
+
 /// **A landing does not open the panel over unsaved edits**: a grid order the
 /// reader applied while the run was going is still there when it lands, the
 /// tiles stay, and the panel-unsaved warning says why.
@@ -983,8 +1134,8 @@ const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     ),
     (
         starts::USGS_EARTHQUAKES,
-        6,
-        "37393bacc90d44e85f45e6aaafd0fc28cf116fc4f62f115fe125a2fb64131c1f",
+        7,
+        "b59f8f4d44b1cae3ba84eb8e009e02d6cea1c2fa1cc9bb88c12072ecd819e591",
     ),
     (
         starts::NYC_YELLOW_TAXI,
@@ -1427,8 +1578,7 @@ fn first_plot_layers(panel: &str) -> Vec<serde_yaml::Value> {
 /// **The earthquake start's map draws its points over the world's
 /// countries**: the panel's map plot opens with a `geo` layer over the
 /// bundled `countries` the start's Protocol now reads, drawn before both
-/// layers of points, and the start lands with the `ZeroBaseline` chart check
-/// (one banner and one diagnostic from the log-scaled depth histogram) and no
+/// layers of points, and the start lands with no banner, no diagnostic and no
 /// mark the engine refused. Antarctica is kept, or filtered out, as the
 /// generated point map decides it: by whether the start's own quakes reach
 /// south of 60°S.
@@ -1439,24 +1589,14 @@ fn the_earthquake_map_draws_over_countries() {
     let protocol = start.protocol.as_ref().expect("it is a Protocol start");
     let mut win = Window::open(runner());
     win.take_and_land(protocol);
-    // The shipped earthquake dashboard intentionally uses a log scale on its
-    // depth histogram, which raises the non-blocking `ZeroBaseline` chart check
-    // ("Value axis without zero"). Assert that is the sole banner and diagnostic,
-    // with zero blocking or advisory diagnostics and zero engine mark faults.
+    // One of the first dashboards a newcomer opens, so nothing on it may raise a
+    // banner, a chart check included.
     let banners = win.banners();
-    assert!(
-        banners.len() == 1
-            && banners[0].starts_with(brightfield_conformance::CheckRule::ZeroBaseline.heading()),
-        "expected only the ZeroBaseline banner on earthquake start, got: {banners:?}"
-    );
+    assert!(banners.is_empty(), "the start opened with {banners:?}");
     let composed = &win.app.chart_doc().composed;
     assert!(
-        composed.diagnostics.diagnostics.len() == 1
-            && composed.diagnostics.diagnostics[0].severity
-                == brightfield_conformance::DiagnosticSeverity::Check(
-                    brightfield_conformance::CheckRule::ZeroBaseline,
-                ),
-        "expected only the ZeroBaseline diagnostic, got: {:?}",
+        composed.diagnostics.diagnostics.is_empty(),
+        "{:?}",
         composed.diagnostics.lines()
     );
     assert!(
@@ -1485,6 +1625,47 @@ fn the_earthquake_map_draws_over_countries() {
         backdrop["data"].get("filter").is_none(),
         south < -60.0,
         "the quakes reach {south}°, so Antarctica is kept only when that is south of 60°S"
+    );
+}
+
+/// **The earthquake map's mark cell names the hexbin a reader sees**, not the
+/// grey dots drawn behind it, and the list switches it to points and back: the
+/// hexbin alone is retyped, over the ghost dots and countries it leaves as they
+/// were, and choosing `hexbin` again,
+/// or undoing, puts it back.
+#[test]
+fn the_earthquake_maps_shelf_names_its_hexbin_and_switches_it_to_points() {
+    use brightfield_spec::MarkKind;
+    let _config = datasets_into_scratch("earthquake_shelf_mark");
+    let start = starts::find(starts::USGS_EARTHQUAKES).expect("the shipped set has it");
+    let protocol = start.protocol.as_ref().expect("it is a Protocol start");
+    let mut win = Window::open(runner());
+    win.take_and_land(protocol);
+    assert_eq!(
+        win.app.shelf_band().expect("the shelf").channels().mark,
+        "hexbin"
+    );
+
+    let doc = win.app.chart_doc_mut();
+    assert!(doc.preview_shelf_mark(0, MarkKind::Dot, &[]));
+    assert!(doc.chart_fault().is_none(), "{:?}", doc.chart_fault());
+    assert_eq!(
+        doc.composed.plots[0].marks,
+        [MarkKind::Geo, MarkKind::Dot, MarkKind::Dot]
+    );
+    assert!(doc.composed.mark_faults.is_empty());
+    assert!(doc.keep_shelf_mark(0, MarkKind::Dot, &[]));
+    assert!(doc.keep_shelf_mark(0, MarkKind::Hexbin, &[]));
+    assert_eq!(
+        doc.composed.plots[0].marks,
+        [MarkKind::Geo, MarkKind::Dot, MarkKind::Hexbin],
+        "choosing the hexbin again leaves the grey dots behind it"
+    );
+    assert!(doc.undo_shelf_edit().is_some());
+    assert!(doc.undo_shelf_edit().is_some());
+    assert_eq!(
+        doc.composed.plots[0].marks,
+        [MarkKind::Geo, MarkKind::Dot, MarkKind::Hexbin]
     );
 }
 

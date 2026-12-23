@@ -252,7 +252,7 @@ fn assert_paints(attrs: &str, x: bool, y: bool) {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 and AC2 — one axis
+// One axis
 // ---------------------------------------------------------------------------
 
 /// **`yGrid: true` draws one horizontal rule at each y tick across the data
@@ -273,7 +273,7 @@ fn x_grid_draws_a_vertical_rule_at_each_x_tick_or_none() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the bare key, and the axis key that outranks it
+// The bare key, and the axis key that outranks it
 // ---------------------------------------------------------------------------
 
 /// **`grid: true` draws both sets, and with `xGrid: false` the horizontal rules
@@ -291,7 +291,7 @@ fn the_bare_grid_draws_both_sets_and_the_key_that_names_an_axis_wins() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — under the marks, inside the data area, clear of the labels
+// Under the marks, inside the data area, clear of the labels
 // ---------------------------------------------------------------------------
 
 /// The horizontal, label-sized glyph runs' anchors as `(x, baseline_y)`, in the
@@ -379,7 +379,7 @@ fn the_rules_are_under_the_marks_and_inside_the_data_area_clear_of_the_labels() 
 }
 
 // ---------------------------------------------------------------------------
-// AC5 — a spec that asks for nothing
+// A spec that asks for nothing
 // ---------------------------------------------------------------------------
 
 /// **A spec that sets none of the three draws the gridlines it drew before the

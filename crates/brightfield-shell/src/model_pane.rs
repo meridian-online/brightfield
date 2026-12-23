@@ -96,10 +96,9 @@ const SHOW_VIEW: [(&str, ModelView); 3] = [
     ("show-model-file", ModelView::File),
 ];
 
-/// How long the file view's text must rest after an edit before it is read, in milliseconds: the
-/// shell's typing pause, [`crate::typed_sql::TYPED_PAUSE`].
-#[allow(clippy::cast_possible_truncation)] // 300 ms fits a u64
-pub const FILE_PAUSE_MS: u64 = crate::typed_sql::TYPED_PAUSE.as_millis() as u64;
+/// How long the file view's text must rest after an edit before it is read, in milliseconds.
+/// Longer than [`crate::typed_sql::TYPED_PAUSE`], whose reads run on data already loaded.
+pub const FILE_PAUSE_MS: u64 = 300;
 
 /// The width of the Discard edit control at the end of a refused edit's error line.
 const DISCARD_WIDTH: f32 = 96.0;
@@ -399,7 +398,7 @@ impl ModelPane {
         let set_aside = partition_kept_relationships(&mut model);
         let mut pane = Self {
             protocol,
-            layout: brightfield_ossie::layout(&model),
+            layout: brightfield_render::model_scene::lay_out(&model),
             file_base,
             model,
             view: ModelView::default(),
@@ -1548,7 +1547,7 @@ impl ModelPane {
     fn write_model(&mut self, model: Model, kept: Kept, from_editor: bool) -> Result<(), String> {
         let text = model_file::written(&model, &kept);
         write_model_file(&self.protocol.dir, &text)?;
-        self.layout = brightfield_ossie::layout(&model);
+        self.layout = brightfield_render::model_scene::lay_out(&model);
         self.model = model;
         self.kept = kept;
         self.file_text = text;
@@ -1661,7 +1660,7 @@ impl ModelPane {
         if updated == self.model {
             return false;
         }
-        self.layout = brightfield_ossie::layout(&updated);
+        self.layout = brightfield_render::model_scene::lay_out(&updated);
         self.model = updated;
         self.inspected = None;
         self.generation += 1;
@@ -1685,7 +1684,7 @@ impl ModelPane {
             brightfield_ossie::read(&text).map_err(|e| format!("{}: {e:?}", path.display()))?;
         let file_base = model.clone();
         let set_aside = partition_kept_relationships(&mut model);
-        self.layout = brightfield_ossie::layout(&model);
+        self.layout = brightfield_render::model_scene::lay_out(&model);
         self.model = model;
         self.file_base = file_base;
         self.kept = Kept {

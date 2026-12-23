@@ -53,7 +53,7 @@ fn log_ends(composed: &Composed) -> (f64, f64) {
     }
 }
 
-/// **AC6.** The draw leaves ends through zero on a log axis, so the axis runs over
+/// The draw leaves ends through zero on a log axis, so the axis runs over
 /// its rows, and the load warns, naming the key and the ends it was given.
 #[test]
 fn a_log_axis_over_a_range_through_zero_runs_over_its_rows_and_the_load_warns() {
@@ -77,7 +77,7 @@ fn a_log_axis_over_a_range_through_zero_runs_over_its_rows_and_the_load_warns() 
     );
 }
 
-/// **AC6.** A pair held under `xyDomain` is judged the same way, and the warning
+/// A pair held under `xyDomain` is judged the same way, and the warning
 /// names that key.
 #[test]
 fn a_pair_under_xydomain_through_zero_on_a_log_axis_is_left_and_named() {
@@ -91,7 +91,7 @@ fn a_pair_under_xydomain_through_zero_on_a_log_axis_is_left_and_named() {
     );
 }
 
-/// **AC6.** Ends above zero on a log axis are the analyst's and draw as written,
+/// Ends above zero on a log axis are the analyst's and draw as written,
 /// with no warning, so the refusal above is the zero and not the log.
 #[test]
 fn ends_above_zero_on_a_log_axis_draw_as_written_and_do_not_warn() {

@@ -593,9 +593,8 @@ pub(crate) fn file_label(path: &Path) -> String {
 /// raises this string as a banner and a banner that says only "could not open"
 /// is a blank frame with a sentence on it. The reasons are: the location was
 /// refused (see `accept`); DuckDB would not read the file, in which case its
-/// own words come through; or no column in the table admits a tile — and then
-/// the sentence names each column and why, because "nothing to draw" about a
-/// file the user can see the contents of is not an answer.
+/// own words come through; or the table has no columns. A table none of whose
+/// columns can be charted is not a failure: it opens on its rows.
 pub fn open(chosen: &str) -> Result<OpenedFile, String> {
     open_traced(chosen, &OpenOptions::default()).map(|(opened, _)| opened)
 }
@@ -1013,28 +1012,20 @@ fn with_countries(dashboard: Dashboard, options: &OpenOptions) -> Dashboard {
     }
 }
 
-/// The dashboard [`Dashboard::of`] chooses for `columns`, or, when it has no tile, the sentence
-/// that names each column it left out and why.
+/// The dashboard [`Dashboard::of`] chooses for `columns`.
+///
+/// A table none of whose columns can be charted has a dashboard of no tiles and
+/// opens all the same: its rows are shown in the grid, and the dashboard's
+/// spec names each column left out and why. Only a table with no columns is
+/// refused, since it has neither a chart nor rows to show.
 pub(crate) fn dashboard_for(path: &Path, columns: &[ColumnProfile]) -> Result<Dashboard, String> {
-    let dashboard = Dashboard::of(path, columns);
-    if dashboard.tiles().is_empty() {
-        let left: Vec<String> = dashboard
-            .omitted()
-            .iter()
-            .map(|o| format!("{}: {}", o.column, o.because))
-            .collect();
+    if columns.is_empty() {
         return Err(format!(
-            "{}: opened, but there is nothing here to draw: no column in it \
-             admits a picture this build can make. {}",
-            path.display(),
-            if left.is_empty() {
-                "It declares no columns at all.".to_string()
-            } else {
-                left.join("; ")
-            }
+            "{}: opened, but there is nothing here to show: it declares no columns at all.",
+            path.display()
         ));
     }
-    Ok(dashboard)
+    Ok(Dashboard::of(path, columns))
 }
 
 /// The directory generated specs are written to, per process.
@@ -1059,6 +1050,12 @@ fn spec_scratch_dir() -> PathBuf {
 /// reads it.
 pub fn remove_generated_specs() {
     let _ = std::fs::remove_dir_all(spec_scratch_dir());
+}
+
+/// Whether `path` is a generated spec's temporary file rather than one the
+/// analyst or a Protocol keeps.
+pub(crate) fn is_generated_spec(path: &Path) -> bool {
+    path.starts_with(spec_scratch_dir())
 }
 
 /// Where `data`'s generated spec is written: one path per data file, and the
@@ -1859,6 +1856,24 @@ fn ask_pick_kind() -> Option<PickKind> {
 mod tests {
     use super::*;
     use brightfield_workbench::registry::Field;
+
+    /// A page of no charts composes as a blank page both ways it is asked for:
+    /// with placements, as an open asks, and whole, as a mode change does. The
+    /// second is where a page none of whose marks drew is refused.
+    #[test]
+    fn a_page_of_no_charts_composes_with_placements_and_whole() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("flags.csv");
+        std::fs::write(&path, "status,code\nready,7007\nready,7007\n").expect("the file");
+        let mut opened = open(&path.to_string_lossy()).expect("the file opens on its rows");
+        assert!(opened.dashboard.tiles().is_empty());
+        assert_eq!(opened.dashboard.omitted().len(), 2);
+        assert!(opened.composed.plots.is_empty());
+        let _ = opened.live.set_plot_placements(None);
+        let whole = opened.live.present().expect("the page composes whole");
+        assert!(whole.plots.is_empty());
+        assert_eq!((whole.width, whole.height), (1, 1));
+    }
 
     /// Every URL form a path box realistically receives is refused, and the
     /// refusal says the word — what this defends is that the box opens a file
