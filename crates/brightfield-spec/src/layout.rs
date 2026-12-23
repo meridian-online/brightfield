@@ -1549,7 +1549,7 @@ vconcat:
         );
     }
 
-    /// **AC5 — a spec that declares no `plotDefaults` resolves the same plot
+    /// **A spec that declares no `plotDefaults` resolves the same plot
     /// attributes and the same `FixedDomains` as before this change.** One
     /// line per plot, across the vendored and curated specs whose
     /// `plotDefaults` bag is empty, captured against the tree at

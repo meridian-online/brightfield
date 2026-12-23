@@ -520,7 +520,7 @@ fn lines_of_key(text: &str, key: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// AC1: Tab on colour's cell.
+// Tab on colour's cell.
 // ---------------------------------------------------------------------------
 
 /// **`Tab` on colour's cell turns its list to the settings, whose head rows are
@@ -1058,7 +1058,7 @@ fn on_diverging_the_scheme_row_writes_rdbu_and_the_pair() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2: the scheme row.
+// The scheme row.
 // ---------------------------------------------------------------------------
 
 /// **`l` and `h` on the scheme row write `colorScheme`: the hero's marks are
@@ -1158,7 +1158,7 @@ fn a_click_on_a_ramp_or_its_name_writes_that_scheme_and_the_ring_follows() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3: the reverse row.
+// The reverse row.
 // ---------------------------------------------------------------------------
 
 /// **The reverse row switches `colorReverse` by `h`, `l` or a click, and the
@@ -1214,7 +1214,7 @@ fn reverse_switches_by_h_l_and_a_click_and_the_hero_and_its_legend_run_end_for_e
 }
 
 // ---------------------------------------------------------------------------
-// AC4: a column of names.
+// A column of names.
 // ---------------------------------------------------------------------------
 
 /// **On a string column on colour the scheme row is drawn muted with its reason
@@ -1291,7 +1291,7 @@ fn on_a_column_of_names_the_scheme_row_is_muted_and_reverse_reverses_the_categor
 }
 
 // ---------------------------------------------------------------------------
-// AC5: Save, close and reopen.
+// Save, close and reopen.
 // ---------------------------------------------------------------------------
 
 /// Steps the scheme row of `win` along the strip by `l` until it reads `scheme`.

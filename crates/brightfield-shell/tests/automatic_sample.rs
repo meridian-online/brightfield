@@ -633,7 +633,7 @@ height: {H}
     )
 }
 
-/// **AC1: a settled navigation re-picks the modulus for the narrowed extent.**
+/// **A settled navigation re-picks the modulus for the narrowed extent.**
 ///
 /// Measured before this closed: a navigated 3,892,783-row extent drew 30,265
 /// (1/128 — the rate the FULL 10,000,000-row table needed). A fresh open of a
@@ -724,7 +724,7 @@ fn a_settled_navigation_repicks_the_modulus_for_the_narrowed_extent() {
     let _ = std::fs::remove_dir_all(&narrow_dir);
 }
 
-/// **AC3: zooming out re-coarsens by the same rule.**
+/// **Zooming out re-coarsens by the same rule.**
 ///
 /// A repair that only ever narrows the modulus to match whatever is currently
 /// in view — but never widens it back out — is a one-way ratchet: the picture
@@ -872,7 +872,7 @@ fn the_ten_million_row_example_is_a_band_with_no_stripes_when_zoomed_in() {
     );
 }
 
-/// **AC4: zooming in densifies; it does not reshuffle.**
+/// **Zooming in densifies; it does not reshuffle.**
 ///
 /// [`TEN_MILLION`]'s own `description` states the nesting claim this proves: a
 /// point drawn at a coarser rate is drawn at a finer one too. The mechanism is

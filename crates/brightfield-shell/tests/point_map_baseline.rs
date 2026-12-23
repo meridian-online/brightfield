@@ -1,5 +1,5 @@
 //! **A committed baseline, in both themes, for a table whose columns are a
-//! coordinate pair** — the AC4 half of `point-map-kind`. The structural half
+//! coordinate pair.** The structural half
 //! mirrors `tests/dashboard_baseline.rs`, which explains at length why the
 //! choice table runs ahead of the photograph: an image diff reddens on a font
 //! bump exactly as loudly as on a moved tile choice, and a reviewer holding

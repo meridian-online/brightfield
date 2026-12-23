@@ -181,7 +181,7 @@ fn bar_count(img: &RgbaImage, want: [i32; 3]) -> usize {
     bars
 }
 
-/// **AC4.** The whole gate: the hand-written control inks, the computed chart
+/// The whole gate: the hand-written control inks, the computed chart
 /// inks, and the computed chart's bars ARE the per-category totals.
 #[test]
 fn a_banded_aggregate_bar_draws_the_totals_its_aggregate_describes() {

@@ -444,7 +444,7 @@ fn a_colour_written_as_a_literal_is_no_column_and_reads_as_empty() {
 }
 
 // ---------------------------------------------------------------------------
-// AC1: the band's extents.
+// The band's extents.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -496,7 +496,7 @@ fn drawn_578_wide_over_the_generated_map_the_band_is_44_high_with_four_cells_in_
 }
 
 // ---------------------------------------------------------------------------
-// AC2: what a cell says.
+// What a cell says.
 // ---------------------------------------------------------------------------
 
 /// The key the registry binds, in its Shelf context, to the verb named.
@@ -674,7 +674,7 @@ fn colour_with_no_column_reads_add_a_column_and_with_one_reads_its_name() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3: each channel's hue.
+// Each channel's hue.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -795,7 +795,7 @@ fn every_label_is_in_a_text_ink_and_none_is_in_a_hue() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4: a cell keeps its width, and a long name is cut with an ellipsis.
+// A cell keeps its width, and a long name is cut with an ellipsis.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -887,7 +887,7 @@ fn a_previewed_long_name_leaves_the_word_preview_clear_of_the_channels_word() {
 }
 
 // ---------------------------------------------------------------------------
-// AC5: the keys, and a click.
+// The keys, and a click.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1036,7 +1036,7 @@ fn a_click_on_a_cell_opens_it() {
 }
 
 // ---------------------------------------------------------------------------
-// AC6: the baselines.
+// The baselines.
 // ---------------------------------------------------------------------------
 
 /// `kittest.toml`'s thresholds, unloosened.

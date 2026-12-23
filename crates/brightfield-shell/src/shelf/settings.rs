@@ -543,8 +543,8 @@ const DOMAIN_UNBOUND: &str = "Nothing is on colour, so there are no ends to set"
 
 /// Why the scale row leaves a scale the file writes that the shelf does not
 /// offer, such as a `$param`, or `log` and `quantile` on a chart whose marks do
-/// not draw them. A word no renderer here
-/// draws, such as `symlog`, is left as written too, and the row warns by its
+/// not draw them. A word the chart does not draw, those two there or `symlog`
+/// anywhere, is left as written too, and the row warns by its
 /// [`SettingRow::drawn_instead`].
 const SCALE_THE_FILES: &str =
     "The chart's file sets this scale, and the chart shelf leaves it as written";
@@ -1038,7 +1038,8 @@ impl SettingRow {
     /// A row muted only because the shelf leaves the file's own word as written
     /// (a `$param`) does not warn: the chart draws what the
     /// file asks, and the shelf just does not offer that word. One whose word the
-    /// chart cannot draw (`colorScale: symlog`) warns by its `drawn_instead`.
+    /// chart cannot draw (`colorScale: symlog`, or `log` on a hexbin) warns by its
+    /// `drawn_instead`.
     #[must_use]
     pub fn warns(&self) -> bool {
         self.drawn_instead.is_some()
@@ -1332,6 +1333,9 @@ pub struct ColourScaleFacts {
     /// Whether the chart's marks draw `log` and `quantile`, which the scale row
     /// offers only then.
     pub log_quantile: bool,
+    /// Whether the file's scale is a `log` or `quantile` that Brightfield draws
+    /// and this chart's marks do not, which the foot words as the chart's limit.
+    pub undrawn_here: bool,
     /// Whether the scale is diverging, which the scheme row offers its own two
     /// schemes for.
     pub diverging: bool,
@@ -1799,8 +1803,11 @@ fn colour_rows(
             &coloured
         })
     });
-    let quantile = log_quantile && resolve_colour_scale_quantile(plot, &spec.params);
-    let log = log_quantile && resolve_colour_scale_log(plot, &spec.params);
+    let files_quantile = resolve_colour_scale_quantile(plot, &spec.params);
+    let files_log = resolve_colour_scale_log(plot, &spec.params);
+    let quantile = log_quantile && files_quantile;
+    let log = log_quantile && files_log;
+    let undrawn_here = bound && !log_quantile && (files_quantile || files_log);
     let drawn_pivot = match drawn.get(Channel::Fill) {
         Some(Scale::Diverging { pivot, .. }) => Some(*pivot),
         _ => None,
@@ -1826,6 +1833,7 @@ fn colour_rows(
         },
         quantile,
         log_quantile,
+        undrawn_here,
         diverging,
         range: own_colour_range(spec, plot),
     };
@@ -1873,17 +1881,20 @@ fn colour_rows(
             .is_some_and(|value| read_colour_scale(value) == ColourScaleReading::Unknown);
     let scale = SettingRow {
         colour: Some(facts.clone()),
-        drawn_instead: undrawn.then_some("linear"),
+        // A colour that paints names draws no ramp, so its row gives that reason
+        // and warns by it.
+        drawn_instead: (undrawn || (undrawn_here && !names)).then_some("linear"),
         ..row(
             SCALE_ROW,
             scale_word.to_string(),
             scale_word != "linear",
             match scale_word {
-                "quantile" => SCALE_QUANTILE_SAYS,
-                "log" => SCALE_LOG_SAYS,
+                "quantile" if quantile => SCALE_QUANTILE_SAYS,
+                "log" if log => SCALE_LOG_SAYS,
                 _ => COLOUR_SCALE_SAYS,
             },
             unbound(SCALE_UNBOUND)
+                .or_else(|| (undrawn_here && names).then(|| SCALE_NAMES.to_string()))
                 .or_else(|| files_scale.as_ref().map(|_| SCALE_THE_FILES.to_string()))
                 .or_else(|| names.then(|| SCALE_NAMES.to_string())),
         )

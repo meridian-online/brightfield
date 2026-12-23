@@ -636,7 +636,7 @@ plot:
         }
     }
 
-    /// **AC3.** `xyDomain` carries a `$param` reference the way `fxDomain` and
+    /// `xyDomain` carries a `$param` reference the way `fxDomain` and
     /// `fyDomain` already do. The two parametrised tests above cover this
     /// once `xyDomain` is IN [`LIFT_SURFACE_FIELDS`], but they iterate the
     /// array rather than naming a field, so removing an entry only shrinks

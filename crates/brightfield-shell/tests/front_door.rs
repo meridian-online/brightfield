@@ -1042,7 +1042,7 @@ fn a_fetched_data_start_writes_where_a_second_launch_opens_it_without_fetching()
 
 /// **What the click records is what the next launch restores.**
 ///
-/// The other AC4 tests each start from something handed to them —
+/// The other relaunch tests each start from something handed to them —
 /// `a_launch_restoring_the_data_file_start_lands_on_its_own_document` from the
 /// start's id written by hand, the door's Protocols tests from a seeded layout —
 /// so none of them read what clicking the card actually wrote. A `return;` after
@@ -1128,7 +1128,7 @@ fn the_card_records_what_the_next_launch_restores() {
 /// **A launch that remembers the data-file start reopens it, not the door and
 /// not the crosswalk.**
 ///
-/// The other half of AC4, and the half `a_launch_with_something_to_restore_shows_no_front_door`
+/// This is the half of a relaunch `a_launch_with_something_to_restore_shows_no_front_door`
 /// cannot see: that test restores the crosswalk, whose whole document is in
 /// the binary. This one restores a start whose document is a file on disk, so
 /// it fails if the restore path reaches `starts::load` and then does not know
@@ -1241,7 +1241,7 @@ fn a_launch_restoring_the_data_file_start_with_no_file_opens_the_door() {
 /// **The Datasets row fits the door's column** — every card the door draws is
 /// inside the window, and the six lie on one row.
 ///
-/// AC1's geometry half, and it is a different claim from
+/// This is the row's geometry, and it is a different claim from
 /// `a_first_run_populates_datasets_and_states_what_protocols_will_hold`, which
 /// asks whether the Protocols heading below the gallery landed on screen. That
 /// one catches a wrap by its consequence and only while the section below
