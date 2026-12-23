@@ -4760,6 +4760,7 @@ impl Item<ChartDoc> for DataGridItem {
         if doc
             .live_coordinator()
             .is_some_and(|c| c.session().mark_count() == 0)
+            && !doc.has_no_charts()
         {
             ui.label(
                 egui::RichText::new("This spec declares no marks, so no step to tabulate.")

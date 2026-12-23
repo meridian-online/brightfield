@@ -374,12 +374,12 @@ fn a_worker_preview_under_a_grid_filter_composes_once() {
     let mut doc = linked_page("");
     doc.set_shelf_pages_on_a_worker(true);
     doc.apply_grid_view(view("x > 5"));
-    assert!(doc.preview_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line));
+    assert!(doc.preview_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line, &[]));
     land(&mut doc);
     assert_eq!(work(&doc).0, 1, "the landed page was composed again");
     assert_eq!(mark_rows(&mut doc, 0), 3);
 
-    assert!(doc.preview_shelf_mark(0, brightfield_spec::vocab::MarkKind::AreaY));
+    assert!(doc.preview_shelf_mark(0, brightfield_spec::vocab::MarkKind::AreaY, &[]));
     doc.apply_grid_view(view("x > 6"));
     land(&mut doc);
     assert_eq!(
@@ -388,7 +388,7 @@ fn a_worker_preview_under_a_grid_filter_composes_once() {
         "the page kept the filter it was asked for under"
     );
 
-    assert!(doc.preview_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line));
+    assert!(doc.preview_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line, &[]));
     doc.apply_grid_view(RowsView::default());
     land(&mut doc);
     assert_eq!(mark_rows(&mut doc, 0), 8, "a cleared filter came back");

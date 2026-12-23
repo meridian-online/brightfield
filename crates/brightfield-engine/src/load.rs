@@ -735,6 +735,7 @@ impl Engine {
             sample: None,
             nav_extents: HashMap::new(),
             facts_cache: HashMap::new(),
+            bar_sums: std::cell::RefCell::default(),
             type_source,
             type_source_error,
             given_labels: options.given_labels.clone(),
@@ -842,7 +843,7 @@ plot:
     /// GeoJSON text the renderer parses. This is the hermetic path the inline
     /// example baselines on.
     #[test]
-    fn ac03_inline_geojson_executes_offline_unwrapped() {
+    fn inline_geojson_executes_offline_unwrapped() {
         let yaml = r#"
 data:
   areas:

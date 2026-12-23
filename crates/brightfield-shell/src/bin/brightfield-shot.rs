@@ -165,6 +165,12 @@ struct Args {
 }
 
 fn main() -> ExitCode {
+    let code = run();
+    brightfield_shell::data_file::remove_generated_specs();
+    code
+}
+
+fn run() -> ExitCode {
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {

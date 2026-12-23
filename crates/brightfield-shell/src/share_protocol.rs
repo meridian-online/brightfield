@@ -15,6 +15,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use arc::spec::{MANIFEST_FILENAME, VERSIONS_FILENAME};
+use brightfield_engine::file_pattern::{path_read_by, reader_path};
 use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
 use brightfield_protocol::HistoryStore;
 
@@ -1922,6 +1923,8 @@ fn rewrite_source_ref(
         SourceKind::Local(path) => path,
     };
     let catalog_prefix = &trimmed[..trimmed.len() - local_raw.len()];
+    let one_file = one_file_named(local_raw, canonical_dir, base);
+    let local_raw = one_file.as_deref().unwrap_or(local_raw);
     let candidate = expand_local_path(local_raw, canonical_dir, base);
     if !candidate.exists() && is_glob_pattern(local_raw) {
         return None;
@@ -1944,6 +1947,12 @@ fn rewrite_source_ref(
         }
     };
 
+    // A path written as a pattern is an argument to a file reader, and stays one.
+    let target_rel = if one_file.is_some() {
+        reader_path(&target_rel).unwrap_or(target_rel)
+    } else {
+        target_rel
+    };
     let rewritten = format!("{catalog_prefix}{target_rel}");
     (rewritten != raw).then_some(rewritten)
 }
@@ -2617,6 +2626,8 @@ fn classify_source(
         SourceKind::InMemory => return,
         SourceKind::Local(path) => path,
     };
+    let one_file = one_file_named(local_raw, canonical_dir, base);
+    let local_raw = one_file.as_deref().unwrap_or(local_raw);
 
     let named_outside = absolute_local(local_raw) || escapes(base, local_raw);
     let candidate = expand_local_path(local_raw, canonical_dir, base);
@@ -2928,6 +2939,14 @@ fn strip_file_scheme(raw: &str) -> &str {
     } else {
         raw
     }
+}
+
+/// The plain path of the one file `raw` names when `raw` is a path written as a pattern, as a load
+/// step writes a source in a folder named like `data [2024]`
+/// ([`brightfield_engine::file_pattern`]), and that file is there. `None` otherwise: `raw` is then
+/// a plain path or a pattern as it stands.
+fn one_file_named(raw: &str, canonical_dir: &Path, base: &Path) -> Option<String> {
+    path_read_by(raw).filter(|plain| expand_local_path(plain, canonical_dir, base).is_file())
 }
 
 /// Whether `text` contains any DuckDB glob wildcard characters.
@@ -4665,6 +4684,59 @@ mod tests {
         assert_eq!(result.sources.len(), 1, "sources: {:?}", result.sources);
         assert_eq!(result.sources[0].label, "data/a.parquet");
         assert_eq!(result.sources[0].fate, Fate::Travels);
+    }
+
+    /// A load step's path into a folder named like a pattern is written as one, and Share still
+    /// finds the file: it is offered to bring in, and the step then reads the copy.
+    #[test]
+    fn a_source_in_a_folder_named_like_a_pattern_is_brought_in() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonical tempdir");
+        let outside = root.join("data [2024]/a.csv");
+        write_file(&outside, b"id\n1\n");
+        write_file(&root.join("data 2/a.csv"), b"id\n99\n");
+        let dir = root.join("proto");
+        let inside = dir.join("kept [1]/b.csv");
+        write_file(&inside, b"id\n2\n");
+        let load = |path: &Path| {
+            let plain = path.to_str().expect("utf-8");
+            format!(
+                "SELECT '{plain}' AS __source_file, * FROM read_csv('{}');",
+                reader_path(plain).expect("a pattern")
+            )
+        };
+        make_protocol(
+            &dir,
+            "proto",
+            "",
+            &[
+                ("models/01_load_a.sql", &load(&outside)),
+                ("models/02_load_b.sql", &load(&inside)),
+            ],
+        );
+
+        let before = plan(&dir).expect("plan succeeds");
+        assert_eq!(before.blocker(), None);
+        let to_bring: Vec<PathBuf> = before
+            .to_bring_in()
+            .iter()
+            .filter_map(|s| s.path.clone())
+            .collect();
+        assert!(to_bring.contains(&outside), "{to_bring:?}");
+        bring_in(&dir, &to_bring).expect("the sources are brought in");
+
+        let sql = |name: &str| std::fs::read_to_string(dir.join(name)).expect("the step");
+        assert_eq!(
+            sql("models/01_load_a.sql"),
+            "SELECT 'data/a.csv' AS __source_file, * FROM read_csv('data/a.csv');"
+        );
+        assert_eq!(
+            sql("models/02_load_b.sql"),
+            "SELECT 'kept [1]/b.csv' AS __source_file, * FROM read_csv('kept [[]1]/b.csv');"
+        );
+        let after = plan(&dir).expect("plan succeeds");
+        assert_eq!(after.blocker(), None);
+        assert!(after.to_bring_in().is_empty(), "{:?}", after.sources);
     }
 
     #[test]

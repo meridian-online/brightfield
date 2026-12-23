@@ -7,7 +7,7 @@
 //! suite as its runner, so what arc makes of a statement is arc's own answer.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::support::harness::{collect_text, press, runner};
 use brightfield_shell::data_grid::{use_own_preview_gate_on_this_thread, TYPED_NO_ROWS};
@@ -15,6 +15,7 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::compose_spec_in_mode;
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
+use brightfield_shell::typed_sql::REFUSAL_PAUSE;
 use brightfield_shell::window::{Boot, MeridianApp};
 
 /// A directory of this test's own. The window over it hands back a
@@ -452,6 +453,27 @@ fn an_edit_back_to_answered_text_stops_the_read_in_between() {
     win.settle();
     assert_eq!(win.preview_cells("median_income")[0], "15.0001");
     assert_eq!(win.app.typed_said().as_deref(), Some("a SQL step"));
+}
+
+/// Half-typed text is refused as soon as it is read, and the row under it says
+/// why only once the text has rested, so the reasons do not flicker between
+/// keys.
+#[test]
+fn a_refusal_waits_for_the_text_to_rest_before_the_row_says_it() {
+    let (mut win, _f) = Window::housing(&TempDir::new("refusal-rests"));
+    win.app.set_typed_pause(Duration::ZERO);
+    win.key(egui::Key::Space);
+    let typed = Instant::now();
+    win.type_text("select * from california_housing where");
+    let until = typed + Duration::from_secs(60);
+    while win.app.typed_said().is_none() {
+        assert!(Instant::now() < until, "the row never said why");
+        std::thread::sleep(Duration::from_millis(5));
+        win.settle();
+    }
+    assert!(typed.elapsed() >= REFUSAL_PAUSE, "{:?}", typed.elapsed());
+    let said = win.app.typed_said().expect("the row says why");
+    assert!(said.contains("syntax error"), "{said}");
 }
 
 #[test]

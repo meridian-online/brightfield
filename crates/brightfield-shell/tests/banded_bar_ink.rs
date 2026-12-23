@@ -181,7 +181,7 @@ fn bar_count(img: &RgbaImage, want: [i32; 3]) -> usize {
     bars
 }
 
-/// **AC4.** The whole gate: the hand-written control inks, the computed chart
+/// The whole gate: the hand-written control inks, the computed chart
 /// inks, and the computed chart's bars ARE the per-category totals.
 #[test]
 fn a_banded_aggregate_bar_draws_the_totals_its_aggregate_describes() {
@@ -238,4 +238,54 @@ fn a_banded_aggregate_bar_draws_the_totals_its_aggregate_describes() {
          different amounts of ink: control {control_ink}, computed \
          {computed_ink}"
     );
+}
+
+/// The six rows drawn as they are, with no aggregate written: `mark` over the
+/// region and `v`.
+fn unaggregated_spec(rows: &str, mark: &str) -> String {
+    let (band, value) = if mark == "barY" {
+        ("x", "y")
+    } else {
+        ("y", "x")
+    };
+    format!(
+        "data:\n  t:\n{rows}\nplot:\n- mark: {mark}\n  data: {{ from: t }}\n  \
+         {value}: v\n  {band}: region\nwidth: 480\nheight: 480\n"
+    )
+}
+
+/// `img` turned on its side, so that `barY`'s heights are read as `barX`'s
+/// lengths are.
+fn upright(img: &RgbaImage, mark: &str) -> RgbaImage {
+    match mark {
+        "barY" => image::imageops::rotate90(img),
+        _ => img.clone(),
+    }
+}
+
+/// **A bar over several rows a category ends at their sum.** Each row is worth
+/// one unit, so rows drawn over one another are three bars of one length, and
+/// the totals are one, two and three. The bars written out by hand are the same
+/// picture.
+#[test]
+fn a_bar_over_rows_that_share_a_category_ends_at_their_sum() {
+    let want = default_mark_ink();
+    let totals = "    - { region: c, v: 3 }
+    - { region: b, v: 2 }
+    - { region: a, v: 1 }";
+    for mark in ["barX", "barY"] {
+        let drawn = upright(&raster(&unaggregated_spec(ROWS, mark)), mark);
+        assert_eq!(bar_count(&drawn, want), 3, "{mark}: one bar a region");
+        assert_eq!(
+            bar_lengths_in_units(&drawn, want),
+            vec![1, 2, 3],
+            "{mark}: a, b and c have one, two and three rows of one unit"
+        );
+        let by_hand = upright(&raster(&unaggregated_spec(totals, mark)), mark);
+        assert_eq!(
+            row_lengths(&drawn, want),
+            row_lengths(&by_hand, want),
+            "{mark}: the stacked rows and their totals are one picture"
+        );
+    }
 }

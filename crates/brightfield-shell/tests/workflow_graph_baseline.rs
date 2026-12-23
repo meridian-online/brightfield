@@ -151,7 +151,7 @@ fn driven_graph_window() -> MeridianApp {
     app
 }
 
-/// **AC1's structural half.** The model the frame drew from, read back
+/// The model the frame drew from, read back
 /// without a pixel — proving the chip actually put the graph on the canvas,
 /// with its chips, its seam's run state, the spine head marked, and both
 /// rails closed to their strips, before the photograph is trusted.
@@ -363,7 +363,7 @@ fn workflow_graph_capture(mode: Mode, name: &str) {
     egui_kittest::image_snapshot(&clicked, name);
 }
 
-/// **AC1.** The graph reached through the spine head's chip, committed in
+/// The graph reached through the spine head's chip, committed in
 /// light — the structural guard runs first, on a headless drive of the same
 /// click, for the reason this file's header gives.
 #[test]
@@ -372,7 +372,7 @@ fn the_workflow_graph_light_baseline() {
     workflow_graph_capture(Mode::Light, "workflow_graph_light");
 }
 
-/// **AC1's dark twin.** The model facts the light test above checks are
+/// The dark twin of the light test above. The model facts that test checks are
 /// mode-independent — read off `canvas_holds`, the step map and the locator
 /// band, and ink moves neither — so they are not restated here;
 /// `tests/dashboard_baseline.rs`'s header gives the same reason for its own

@@ -988,7 +988,7 @@ fn inputs_from(
     )
 }
 
-fn inputs_from_graph(
+pub(super) fn inputs_from_graph(
     protocol: String,
     graph_full: AssetGraph,
     sql_by_step: &BTreeMap<StepId, String>,

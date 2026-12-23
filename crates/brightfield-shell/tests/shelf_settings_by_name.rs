@@ -371,7 +371,7 @@ fn drawn_rows(frame: &Frame) -> Vec<&str> {
 }
 
 // ---------------------------------------------------------------------------
-// AC1: found by name, and each reading auto or its set value.
+// Found by name, and each reading auto or its set value.
 // ---------------------------------------------------------------------------
 
 /// **With the query empty an axis's list shows its four head rows and none of
@@ -519,7 +519,7 @@ fn a_value_equal_to_brightfields_own_reads_auto_however_the_file_wrote_it() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2: a row that does not apply is muted, with the reason the judge gives.
+// A row that does not apply is muted, with the reason the judge gives.
 // ---------------------------------------------------------------------------
 
 /// **A row carries a reason exactly where the render crate's judge says the key

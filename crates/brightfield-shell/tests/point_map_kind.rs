@@ -198,7 +198,7 @@ fn emitted_selection(plot: &PlotNode) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — the declaration
+// The declaration
 // ---------------------------------------------------------------------------
 
 /// **Two required quantitative slots, and nothing optional beside them.**
@@ -244,7 +244,7 @@ fn a_table_with_one_measure_admits_no_point_map() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the block: two projected layers, ghosted, brushable
+// The block: two projected layers, ghosted, brushable
 // ---------------------------------------------------------------------------
 
 /// **The kind emits two `dot` layers over the bound columns, on one projected
@@ -364,7 +364,7 @@ fn a_point_maps_axes_are_whichever_columns_bind_names_lon_and_lat() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — the gesture: a two-dimensional brush filters the sibling tile
+// The gesture: a two-dimensional brush filters the sibling tile
 // ---------------------------------------------------------------------------
 
 /// A directory of this test's own, removed when the test ends.

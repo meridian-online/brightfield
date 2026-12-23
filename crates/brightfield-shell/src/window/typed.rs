@@ -234,7 +234,10 @@ impl MeridianApp {
     /// text as it stands was refused; otherwise, once it has been read, the
     /// filter it would be when arc reads it as a filter of the loaded table,
     /// the held step it would take the place of, and a step of its own when
-    /// neither. Nothing while it is being read.
+    /// neither. Nothing while it is being read. A refusal waits until the text
+    /// has rested for [`crate::typed_sql::REFUSAL_PAUSE`], unless Cmd+Enter
+    /// asked for the read (`a_refusal_is_said_once_the_text_rests_or_the_author_asks`
+    /// in `tests/typed_sql_reads.rs`).
     /// `replacing` is the held step the form opened over, when there is one;
     /// the form is out of the overlay slot while it is drawn, so it is handed
     /// in.
@@ -242,7 +245,10 @@ impl MeridianApp {
         use crate::operation::Recognised;
         let typed = self.typed.as_ref()?;
         if let Some(reason) = typed.refusal() {
-            return Some(TypedSaid::Refused(reason.to_owned()));
+            let left = typed.refusal_left(std::time::Instant::now());
+            return left
+                .is_none_or(|left| left.is_zero())
+                .then(|| TypedSaid::Refused(reason.to_owned()));
         }
         let answer = typed.current()?;
         Some(match &answer.recognised {
@@ -940,6 +946,25 @@ impl MeridianApp {
         }
     }
 
+    /// The names listed at the statement form's caret on the last frame, each
+    /// with where its row was drawn — a test hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_names(&self) -> Vec<(String, egui::Rect)> {
+        match self.overlay.as_ref() {
+            Some(Overlay::Statement(card)) => card.names_listed(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether what those names are worked out from is being read — a test
+    /// hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_names_pending(&self) -> bool {
+        self.typed.as_ref().is_some_and(TypedReads::names_pending)
+    }
+
     /// How many reads of the statement form's text were stopped because the
     /// text moved past them, while the form is open — a test hook.
     #[doc(hidden)]
@@ -982,9 +1007,7 @@ impl MeridianApp {
         // landed too.
         let answered =
             |t: &TypedReads| (t.current().is_some() && !t.profiling()) || t.refusal().is_some();
-        if !answered(typed) {
-            typed.read_now();
-        }
+        typed.ask();
         let deadline = std::time::Instant::now() + patience;
         loop {
             typed.poll();

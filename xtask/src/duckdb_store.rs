@@ -368,39 +368,48 @@ fn a_second_build_waits_for_the_first_and_then_finds_its_entry() {
     fs::remove_dir_all(&base).unwrap();
 }
 
+/// Every name in `root` but the lock files', sorted.
+fn names(root: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(root)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().into_string().unwrap())
+        .filter(|name| !name.ends_with(".lock"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A name shaped like an entry's: 64 of one lowercase hex digit.
+fn key_of(digit: &str) -> String {
+    digit.repeat(64)
+}
+
 #[test]
 fn pruning_removes_only_what_no_build_has_linked_for_the_age() {
     let base = scratch("prune");
     let root = base.join("store");
     let libraries = built(&base, "out", "x");
-    for key in ["old", "old-kept", "old-held", "linked-since", "new"] {
+    // Named so that they sort in this order.
+    let [linked_since, new, old, old_held, old_kept] = ["1", "2", "a", "b", "c"].map(key_of);
+    for key in [&linked_since, &new, &old, &old_held, &old_kept] {
         store(&root, key, "", &paths(&libraries)).unwrap();
         drop(lock(&root, key).unwrap());
     }
     fs::create_dir_all(root.join(".staging-1-0")).unwrap();
-    let names = |root: &Path| {
-        let mut names: Vec<_> = fs::read_dir(root)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().into_string().unwrap())
-            .filter(|name| !name.ends_with(".lock"))
-            .collect();
-        names.sort();
-        names
-    };
 
     // Nothing is old yet.
     let now = SystemTime::now();
-    prune(&root, "new", MAX_AGE, now);
+    prune(&root, &new, MAX_AGE, now);
     assert_eq!(
         names(&root),
         [
             ".staging-1-0",
-            "linked-since",
-            "new",
-            "old",
-            "old-held",
-            "old-kept"
+            &linked_since,
+            &new,
+            &old,
+            &old_held,
+            &old_kept
         ]
     );
 
@@ -408,24 +417,71 @@ fn pruning_removes_only_what_no_build_has_linked_for_the_age() {
     let later = now + MAX_AGE + Duration::from_secs(24 * 60 * 60);
     let used = fs::File::options()
         .write(true)
-        .open(root.join("linked-since/.used"))
+        .open(root.join(&linked_since).join(".used"))
         .unwrap();
     used.set_modified(later).unwrap();
     // A build is looking another one up at this moment.
-    let held = lock(&root, "old-held").unwrap();
-    prune(&root, "old-kept", MAX_AGE, later);
-    assert_eq!(names(&root), ["linked-since", "old-held", "old-kept"]);
+    let held = lock(&root, &old_held).unwrap();
+    prune(&root, &old_kept, MAX_AGE, later);
+    assert_eq!(names(&root), [linked_since.as_str(), &old_held, &old_kept]);
     // A lock file is left, so a build waiting on one is still excluded.
-    assert!(root.join("old.lock").is_file());
+    assert!(root.join(format!("{old}.lock")).is_file());
 
     // Once that build is done with it and it is still unused, it goes.
     drop(held);
     let used = fs::File::options()
         .write(true)
-        .open(root.join("old-held/.used"))
+        .open(root.join(&old_held).join(".used"))
         .unwrap();
     used.set_modified(now).unwrap();
-    prune(&root, "old-kept", MAX_AGE, later);
-    assert_eq!(names(&root), ["linked-since", "old-kept"]);
+    prune(&root, &old_kept, MAX_AGE, later);
+    assert_eq!(names(&root), [linked_since.as_str(), &old_kept]);
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn pruning_leaves_what_the_store_did_not_make() {
+    let base = scratch("prune-others");
+    let root = base.join("store");
+    let libraries = built(&base, "out", "x");
+    let [kept, old] = ["1", "a"].map(key_of);
+    for key in [&kept, &old] {
+        store(&root, key, "", &paths(&libraries)).unwrap();
+    }
+    let mut others = vec![
+        "someone-elses".to_owned(),
+        // Near an entry's name, but not one the store gives.
+        "b".repeat(63),
+        "B".repeat(64),
+        "g".repeat(64),
+        // An entry's name, as another content-addressed cache may use, with
+        // none of the store's own files in it.
+        key_of("c"),
+        // Near a staging directory's name.
+        ".staging-area".to_owned(),
+        ".staging-1".to_owned(),
+        ".staging-1-x".to_owned(),
+    ];
+    for other in &others {
+        fs::create_dir_all(root.join(other)).unwrap();
+        fs::write(root.join(other).join("theirs"), other).unwrap();
+    }
+    // A file of the store's in it does not make a folder the store's.
+    fs::write(root.join("someone-elses/.used"), "").unwrap();
+
+    let later = SystemTime::now() + MAX_AGE + Duration::from_secs(24 * 60 * 60);
+    prune(&root, &kept, MAX_AGE, later);
+
+    for other in &others {
+        assert_eq!(
+            fs::read_to_string(root.join(other).join("theirs")).ok(),
+            Some(other.clone())
+        );
+        assert!(!root.join(format!("{other}.lock")).exists(), "{other}");
+    }
+    // The old entry went, so this run did prune.
+    others.push(kept);
+    others.sort();
+    assert_eq!(names(&root), others);
     fs::remove_dir_all(&base).unwrap();
 }

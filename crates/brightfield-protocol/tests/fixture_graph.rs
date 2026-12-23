@@ -1,6 +1,6 @@
 //! Fixture-level assertions against the vendored edgar_gleif
-//! Protocol and the degrade fixture — the acceptance criteria in graph form,
-//! no pixels involved.
+//! Protocol and the degrade fixture, read off the built graph with no pixels
+//! involved.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

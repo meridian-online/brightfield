@@ -139,7 +139,7 @@ fn ramp_at(scales: &ScaleSet, value: f64) -> u32 {
     packed(Color::new(scale.map_continuous(value)))
 }
 
-/// **AC1, the paint.** Each point takes the colour its value maps to along a
+/// **The paint.** Each point takes the colour its value maps to along a
 /// sequential ramp, the ends of the ramp are the scheme's own end stops, and a
 /// point whose value is null draws in the null ink — not in a colour the ramp
 /// could produce, and not in the default ink a number fill drew before.
@@ -226,7 +226,7 @@ fn plot_scales(layers: &[(&RecordBatch, &ChannelMap)]) -> ScaleSet {
     build_multi_mark_scene(&refs, false, &ResolvedTitles::default()).1
 }
 
-/// **AC2.** On a two-layer tile whose first dot carries a literal fill and
+/// On a two-layer tile whose first dot carries a literal fill and
 /// whose second a number column, the first layer's points keep the literal ink
 /// and the second's take the ramp — and the same holds with the layers in the
 /// other order, where the literal layer's `augment_scales` runs *after* the
@@ -284,7 +284,7 @@ fn a_literal_ghost_keeps_its_ink_beside_a_number_fill_that_takes_the_ramp() {
     }
 }
 
-/// **AC3, a string column.** A dot filled by a string column still paints each
+/// **A string column.** A dot filled by a string column still paints each
 /// point by its category, through the categorical scale, and builds no ramp.
 #[test]
 fn a_string_fill_still_paints_by_category_and_builds_no_ramp() {
@@ -315,7 +315,7 @@ fn a_string_fill_still_paints_by_category_and_builds_no_ramp() {
     );
 }
 
-/// **AC3, a literal and no fill.** A literal fill paints the points in that
+/// **A literal and no fill.** A literal fill paints the points in that
 /// literal and leaves the plot with no fill scale; a dot with no fill channel
 /// draws the default ink.
 #[test]
@@ -345,7 +345,7 @@ fn a_literal_fill_and_no_fill_paint_as_they_did() {
     );
 }
 
-/// **AC1, the animated draw.** A transition between two states draws through
+/// **The animated draw.** A transition between two states draws through
 /// `render_interpolated`, a second copy of the per-row loop; it must paint the
 /// same ramp as `render` or a dot would change colour scheme mid-animation.
 #[test]
@@ -412,7 +412,7 @@ fn painted_by(renderer: &dyn MarkRenderer, values: &[Option<f64>]) -> (Vec<[f32;
     (stops, scene.encoding().draw_data.to_vec())
 }
 
-/// **AC1, the paint, at each scheme.** A dot built at a scheme builds its fill
+/// **The paint, at each scheme.** A dot built at a scheme builds its fill
 /// ramp from that scheme's stops and paints the column's minimum and maximum in
 /// the scheme's first and last stop, so the legend, which reads that ramp, is
 /// the same stops. The default and viridis draw what a dot drew before.
@@ -460,7 +460,7 @@ fn a_dot_built_at_a_scheme_paints_along_that_schemes_ramp() {
     }
 }
 
-/// **AC1, the seam.** `configured_renderer` builds a scheme-carrying dot for
+/// **The seam.** `configured_renderer` builds a scheme-carrying dot for
 /// each of the four dot kinds, and `default_renderers_at` hands the scheme to
 /// the registry's dot entries — the registry the shell draws a plot through.
 #[test]

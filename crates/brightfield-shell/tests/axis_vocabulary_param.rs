@@ -278,7 +278,7 @@ const CASES: [Case; 18] = [
     },
 ];
 
-/// **AC1.** A key given through a param that holds a literal draws as that
+/// A key given through a param that holds a literal draws as that
 /// literal would, for each of the six groups and each axis, and the literal moves
 /// the plot from what the plot with no key draws.
 #[test]
@@ -324,7 +324,7 @@ const REFUSED: [(&str, &str, &str, &str); 12] = [
     ("yReverse", "\"true\"", "a", "b"),
 ];
 
-/// **AC1.** A literal that would raise the page's warning raises it through the
+/// A literal that would raise the page's warning raises it through the
 /// param too: the same line, naming the key and the value, and the plot draws as
 /// the literal draws.
 #[test]
@@ -355,7 +355,7 @@ fn a_param_holding_a_bad_literal_raises_the_page_warning_the_literal_raises() {
     }
 }
 
-/// **AC1.** A tick format of the other kind and a gridline switch on a map
+/// A tick format of the other kind and a gridline switch on a map
 /// projection are judged where the draw knows the axis, and they read the param's
 /// value: a date format on a number axis is named with the text the param holds,
 /// and a gridline switch on a projected plot is named as changing nothing there.
@@ -411,7 +411,7 @@ fn the_warnings_that_wait_for_the_scales_read_a_param_too() {
     }
 }
 
-/// **AC2.** A param the file never declares, or that holds a selection, draws as
+/// A param the file never declares, or that holds a selection, draws as
 /// a file without the key and raises no warning.
 #[test]
 fn a_param_nobody_declared_or_that_holds_a_selection_draws_as_the_key_absent() {
@@ -449,7 +449,7 @@ fn a_param_nobody_declared_or_that_holds_a_selection_draws_as_the_key_absent() {
     }
 }
 
-/// **AC3.** After the param is written a new value in the app, the plot redraws
+/// After the param is written a new value in the app, the plot redraws
 /// with it, and the banner follows the value: a count that was refused and is
 /// now a target draws at it and says nothing, and a switch written to something
 /// that is no switch says so.
@@ -576,7 +576,7 @@ fn after_the_param_is_written_a_new_value_the_plot_redraws_with_it() {
     );
 }
 
-/// **AC4.** A plot that sets none of the six through a param draws as it does
+/// A plot that sets none of the six through a param draws as it does
 /// without a `params:` block at all: a block that no axis key names changes
 /// nothing, and the literal form of each key still draws as it did.
 #[test]
@@ -595,7 +595,7 @@ fn a_plot_that_gives_none_of_the_keys_through_a_param_draws_as_it_did() {
     );
 }
 
-/// **AC1.** A param that only a plot attribute reads is read: the banner does not
+/// A param that only a plot attribute reads is read: the banner does not
 /// say it is not used, for each of the six groups and both axes and
 /// for the keys that already read through params, and a declared param nothing
 /// reads still gets the line.
@@ -646,7 +646,7 @@ fn a_param_only_a_plot_attribute_reads_is_not_called_an_orphan() {
     );
 }
 
-/// **AC2.** A param that holds a param is a deferral, so the tick count it is
+/// A param that holds a param is a deferral, so the tick count it is
 /// given through raises no `needs a whole number` line, and the plot draws as
 /// the key absent does.
 #[test]

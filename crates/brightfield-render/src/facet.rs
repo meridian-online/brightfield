@@ -106,6 +106,24 @@ fn row_keys(batch: &RecordBatch, column: &str) -> Option<Vec<(FacetKey, String)>
     )
 }
 
+/// Which panel each of `batch`'s rows is in, as a number the rows of one panel
+/// share. A column the batch does not have tells no rows apart.
+pub(crate) fn row_panels(batch: &RecordBatch, facets: &MarkFacets) -> Vec<usize> {
+    let sides: Vec<Vec<(FacetKey, String)>> = facets
+        .columns()
+        .into_iter()
+        .filter_map(|column| row_keys(batch, column))
+        .collect();
+    let mut seen: BTreeMap<Vec<&FacetKey>, usize> = BTreeMap::new();
+    (0..batch.num_rows())
+        .map(|row| {
+            let panel = sides.iter().map(|side| &side[row].0).collect();
+            let next = seen.len();
+            *seen.entry(panel).or_insert(next)
+        })
+        .collect()
+}
+
 /// The first of `facets`' columns that `batch` does not have, with the key that
 /// names it. Such a layer has no panel to go in and is not drawn, so nothing
 /// that reads a layer under the pointer may read it either.

@@ -228,7 +228,7 @@ fn a_pointer_moved_over_another_row_moves_the_cursor_when_no_field_is_open() {
     assert!(row(&frame, FORMAT_ROW).bar.is_some());
 }
 
-/// **AC1.** With the title field open, a pointer moved over another row leaves
+/// With the title field open, a pointer moved over another row leaves
 /// the cursor and the field on the title row, the foot prints the field's keys,
 /// and a character typed afterwards lands in the field.
 #[test]
@@ -293,7 +293,7 @@ fn a_click_on_the_value_of_a_row_that_steps_steps_it_when_no_field_is_open() {
     );
 }
 
-/// **AC2, the row.** With the title field open, a click on another row, on its
+/// **The row.** With the title field open, a click on another row, on its
 /// name, moves nothing: the cursor and the field stay on the title row.
 #[test]
 fn a_click_on_another_row_with_a_field_open_leaves_the_cursor_and_the_field() {
@@ -319,7 +319,7 @@ fn a_click_on_another_row_with_a_field_open_leaves_the_cursor_and_the_field() {
     }
 }
 
-/// **AC2, the value.** With the title field open, a click on the value of a row
+/// **The value.** With the title field open, a click on the value of a row
 /// that steps steps nothing and moves nothing.
 #[test]
 fn a_click_on_the_value_of_a_row_that_steps_with_a_field_open_steps_nothing() {

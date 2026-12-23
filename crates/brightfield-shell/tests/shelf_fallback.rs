@@ -294,7 +294,7 @@ fn left_after_backing_out(
 }
 
 // ---------------------------------------------------------------------------
-// AC1: the list, hung from the cell.
+// The list, hung from the cell.
 // ---------------------------------------------------------------------------
 
 /// **The rail open.** The list hangs from its cell as a card there too, and
@@ -339,7 +339,7 @@ fn with_the_rail_open_the_list_hangs_as_a_card_and_the_rail_draws_none() {
     );
 }
 
-/// **AC1.** `e x` with the rail shut hangs the list as a card of the designed
+/// `e x` with the rail shut hangs the list as a card of the designed
 /// width, 320 points, whose top left is the x cell's bottom left, over the
 /// hero's plot.
 #[test]
@@ -381,7 +381,7 @@ fn with_the_rail_shut_e_x_hangs_the_list_from_the_x_cell_over_the_plot_as_a_card
     );
 }
 
-/// **AC1, each cell.** The card hangs from the cell that is open: `l` carries
+/// **Each cell.** The card hangs from the cell that is open: `l` carries
 /// the list to y and the card with it. In a window narrow enough that a card
 /// 320 wide hung from the colour cell, the band's last, would run off the right
 /// edge, the card is kept inside the window.
@@ -421,7 +421,7 @@ fn the_card_hangs_from_whichever_cell_is_open_and_stays_inside_the_window() {
     );
 }
 
-/// **AC1, what is in the card.** The same heading and the same columns in the
+/// **What is in the card.** The same heading and the same columns in the
 /// same order whichever way the navigator rail is set, a query line, and the
 /// keys the list answers. Read against a second window whose rail is open.
 #[test]
@@ -470,7 +470,7 @@ fn the_card_holds_the_same_list_with_the_rail_open_and_shut() {
     }
 }
 
-/// **AC1, the keys.** The list's keys act on the card: `j` moves the cursor, `/` types into the query and narrows the
+/// **The keys.** The list's keys act on the card: `j` moves the cursor, `/` types into the query and narrows the
 /// rows, `Esc` clears the query and then backs out, and `Enter` keeps the
 /// column under the cursor on the cell's channel.
 #[test]
@@ -549,7 +549,7 @@ fn the_lists_keys_act_on_the_card() {
     );
 }
 
-/// **AC1, `Esc`.** With the query empty `Esc` backs out of the card and the
+/// **`Esc`.** With the query empty `Esc` backs out of the card and the
 /// band keeps the keys.
 #[test]
 fn esc_backs_out_of_the_card() {
@@ -563,7 +563,7 @@ fn esc_backs_out_of_the_card() {
     assert!(win.app.shelf_holds_keys(), "the band keeps the keys");
 }
 
-/// **AC1, the pointer.** The pointer moves the card's cursor and a click on a
+/// **The pointer.** The pointer moves the card's cursor and a click on a
 /// row keeps the column.
 #[test]
 fn the_pointer_moves_the_cards_cursor_and_a_click_on_a_row_keeps_the_column() {
@@ -725,10 +725,10 @@ fn a_card_taller_than_the_room_under_its_cell_stops_at_the_window_and_scrolls() 
 }
 
 // ---------------------------------------------------------------------------
-// AC2: the floating card's frame.
+// The floating card's frame.
 // ---------------------------------------------------------------------------
 
-/// **AC2.** The card is drawn as the design system's floating card: a rule one
+/// The card is drawn as the design system's floating card: a rule one
 /// pixel wide in the default border ink round the card, and under it the
 /// overlay elevation's shadow, offset as the token says and with no blur. Read
 /// off the shapes the frame painted, against the tokens, in both modes.
@@ -784,10 +784,10 @@ fn the_card_is_drawn_with_a_one_pixel_rule_and_a_shadow_with_no_blur() {
 }
 
 // ---------------------------------------------------------------------------
-// AC3: a click outside backs out.
+// A click outside backs out.
 // ---------------------------------------------------------------------------
 
-/// **AC3.** A click on the plot, off the card, backs out of it as `Esc` does:
+/// A click on the plot, off the card, backs out of it as `Esc` does:
 /// the same open cell, list, keys, card and preview are left as an `Esc` leaves.
 #[test]
 fn a_click_outside_the_card_backs_out_as_esc_does() {
@@ -809,7 +809,7 @@ fn a_click_outside_the_card_backs_out_as_esc_does() {
     );
 }
 
-/// **AC3, the preview.** A column the cursor has drawn on the hero as a
+/// **The preview.** A column the cursor has drawn on the hero as a
 /// preview is dropped by the click, as `Esc` drops it.
 #[test]
 fn a_click_outside_the_card_drops_the_preview_the_cursor_drew() {
@@ -829,7 +829,7 @@ fn a_click_outside_the_card_drops_the_preview_the_cursor_drew() {
     );
 }
 
-/// **AC3, with a query typed.** The click backs out of the list at once; it
+/// **With a query typed.** The click backs out of the list at once; it
 /// does not stop at clearing the query as the first `Esc` does.
 #[test]
 fn a_click_outside_a_card_with_a_query_typed_leaves_the_list_at_once() {
@@ -845,7 +845,7 @@ fn a_click_outside_a_card_with_a_query_typed_leaves_the_list_at_once() {
     assert_eq!(win.list_channel(), None);
 }
 
-/// **AC3, the other side of the line.** A click on the card, on its heading
+/// A click on the card, on its heading
 /// where there is no row, is not outside it and leaves the card hung.
 #[test]
 fn a_click_on_the_card_is_not_a_click_outside_it() {
@@ -860,7 +860,7 @@ fn a_click_on_the_card_is_not_a_click_outside_it() {
     assert_eq!(win.list_channel(), Some(ShelfChannel::X));
 }
 
-/// **AC3, the cells.** The cell the card hangs from is outside it: a click
+/// **The cells.** The cell the card hangs from is outside it: a click
 /// there backs out. A click on another cell is the band's, and the card is
 /// hung from that cell instead.
 #[test]
