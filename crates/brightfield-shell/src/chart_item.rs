@@ -1808,6 +1808,13 @@ impl Item<ChartDoc> for ChartItem {
     /// real keystroke next to its label, so borrowing an unrelated verb would
     /// ship a button that claims a key it does not have.
     fn empty_state(&self, doc: &ChartDoc) -> Option<EmptyState> {
+        if doc.has_no_charts() {
+            return Some(EmptyState::new(
+                mark_icon(None),
+                "No chart for this table",
+                "None of its columns can be charted. Open Grid to see its rows.",
+            ));
+        }
         if !doc.is_empty() {
             // A picture a chart kind chose is drawn by that kind's module, so
             // a build whose registry no longer has the kind has nothing to

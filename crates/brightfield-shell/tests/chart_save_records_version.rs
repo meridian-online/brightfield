@@ -7,7 +7,7 @@
 //! replaces as a checkpoint before it and the text written as a save after it.
 //!
 //! The tests drive Save through the gesture a person has — the chart palette on
-//! `space`, `save-spec` typed, enter — as `tests/chart_save_writes_chart.rs`
+//! `space`, `save-protocol` typed, enter — as `tests/chart_save_writes_chart.rs`
 //! does, and read the history back through arcform's own [`LocalHistory`], not
 //! through anything brightfield wrote, so the list a test reads is the list a
 //! person's `arc history list --file` would print.
@@ -214,13 +214,13 @@ impl Session {
         self.key(egui::Key::Space);
         assert_eq!(self.app.open_overlay(), Some("palette"));
         self.settle();
-        self.run(vec![egui::Event::Text("save-spec".to_owned())]);
+        self.run(vec![egui::Event::Text("save-protocol".to_owned())]);
         self.run(Vec::new());
         self.key(egui::Key::Enter);
         assert_eq!(
             self.app.open_overlay(),
             None,
-            "confirming save-spec did not close the palette"
+            "confirming save-protocol did not close the palette"
         );
         self.settle();
     }

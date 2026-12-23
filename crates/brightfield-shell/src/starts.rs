@@ -1469,7 +1469,9 @@ pub const PROTOCOLS_DIR: &str = "protocols";
 /// `protocols/v{old}/{dir_name}`, and the write leaves the older one: the
 /// folder is an ordinary Protocol on the reader's disk once it is written, and
 /// a reader may have saved edits to its panels or steps there. Deleting it
-/// would delete their work along with the build's.
+/// would delete their work along with the build's. The Downloaded assets sheet
+/// offers to clear the older folders nobody changed
+/// ([`crate::earlier_examples`]).
 #[must_use]
 pub fn protocol_path(protocol: &ShippedProtocol) -> std::path::PathBuf {
     datasets_dir()

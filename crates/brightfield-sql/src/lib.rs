@@ -8,6 +8,7 @@
 //! pure string-generation layer. A later round extends it with per-plot SELECT
 //! emission.
 
+pub mod bar_sums;
 pub mod binding;
 pub mod conform;
 pub mod cube;
