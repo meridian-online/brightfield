@@ -15,7 +15,7 @@ use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, Step
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::panel::{kind_label, outline_rows, OutlineRow};
 use brightfield_protocol::stage::{ClassificationInput, KindBadge, PlumbingDrawer, ResolvedStage};
-use brightfield_protocol::StepRow;
+use brightfield_protocol::{StepRow, StepsSheet};
 use brightfield_workbench::subject::RunState;
 
 use crate::spine::{Lanes, SpineFold, SpineFoldKind, SpineState, StepTimes, Timing};
@@ -611,6 +611,33 @@ pub(super) fn seam_kind_word(graph: &AssetGraph, step: &StepId) -> &'static str 
         Some(SeamKind::Command) => "command",
         Some(SeamKind::Opaque) | None => "?",
     }
+}
+
+/// The Steps sheet's rows for the record `view` of a run of the steps of
+/// `graph`: the record's, and for each step a preview left out
+/// ([`crate::preview_writes`]) the row of a step not run, in the order of
+/// `graph`.
+pub(super) fn sheet_rows_of_run(
+    view: &brightfield_protocol::ContractView,
+    graph: &AssetGraph,
+    typed: impl Fn(&str) -> bool,
+) -> Vec<StepRow> {
+    let recorded = StepsSheet::from_view(view).rows().to_vec();
+    let left_out: Vec<StepRow> = synth_sheet_rows(graph)
+        .into_iter()
+        .filter(|row| !view.steps.contains_key(&row.name) && !typed(&row.name))
+        .collect();
+    if left_out.is_empty() {
+        return recorded;
+    }
+    let mut rows = recorded;
+    for row in &mut rows {
+        if let Some(seam) = graph.seams.get(&row.name) {
+            row.order = seam.index;
+        }
+    }
+    rows.extend(left_out);
+    StepsSheet::from_rows(rows).rows().to_vec()
 }
 
 /// Synthesise the flat run-ordered step rows from the graph's seams — the S

@@ -27,7 +27,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ### Fixed
 
-- The Join Profile offers a match in one click only where the other table's value begins the unmatched one, word for word, such as "Fiji" for "Fiji region" or "Solomon Is." for "Solomon Islands". Near spellings, such as "Togo" for "Tonga", now wait behind Choose. A value that has already matched is still suggested for other spellings of it.
+- Opening a Protocol of your own files, adding a file or a join to it, or looking at a table no run has made no longer runs its `COPY ... TO` and `EXPORT DATABASE` steps. Only Run writes their files.
 - Joining columns that hold different kinds of value, such as a number and text, now names both columns, what each contains and a value that does not fit, in place of DuckDB's error over generated names. The message also shows when a working join is changed to one that cannot run.
 - The USGS earthquakes example opens without a warning: its depth histogram counts on a linear axis, where the bars can be compared.
 - The chart shelf names the mark drawn over a map's or chart's grey background marks, so the earthquake map reads `hexbin` rather than `dot`, and the mark list switches it between hexagons and points.
@@ -35,7 +35,9 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - A Protocol you have not trusted yet now shows the charts in its `charts/` and `dashboards/` folders, drawn from the results it came with. Before, only charts in `panels/` were shown.
 - In the Mac App Store edition, dropping a folder of tables lands on the Model diagram. An empty Add sources sheet no longer opens over it when Brightfield cannot list the folder it sits in.
 - Join labels at the edge of the Model diagram are no longer cut off.
+- The Join Profile offers a match in one click only where the other table's value begins the unmatched one, word for word, such as "Fiji" for "Fiji region" or "Solomon Is." for "Solomon Islands". Near spellings, such as "Togo" for "Tonga", now wait behind Choose. A value that has already matched is still suggested for other spellings of it.
 - A click on `columns`, `settings` or `set` at the top of a chart shelf list turns the list to it, as `Tab` does.
+- Preferences takes a folder that holds the current Protocols folder, so a subfolder chosen by mistake can be set back to its parent. The Protocols already inside it stay where they are.
 - In a short window, a dashboard's tiles keep their column names whole instead of cutting them in half. A tile too short for its name leaves it out.
 - With a filter typed in the grid, changing a chart's scale, column or mark, or showing one of its versions, runs the chart's queries once instead of twice, unless a chart on the page has a fixed domain.
 - The NYC yellow taxi example opens without a warning: its trip-distance histogram counts on a linear axis, where the bars can be compared.
