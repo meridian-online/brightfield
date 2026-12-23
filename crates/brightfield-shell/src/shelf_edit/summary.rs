@@ -288,12 +288,12 @@ pub(super) fn colour_follows(
         .map(|&(i, _)| i)
         .collect();
     // The plot has one colour scale. While another mark still paints by a column
-    // of its own, the scale's domain and kind are that column's and stay.
+    // of its own, the scale's domain and kind are that column's and stay, even
+    // where that column is the one the groups now are.
     let shared = before.iter().enumerate().any(|(i, mark)| {
         [super::COLOUR_KEY, "stroke"].into_iter().any(|key| {
-            column_of(mark, key).is_some_and(|held| {
-                held != column && !is_colour_literal(held) && !named.contains(&(i, held))
-            })
+            column_of(mark, key)
+                .is_some_and(|held| !is_colour_literal(held) && !named.contains(&(i, held)))
         })
     });
     let mut edits = Vec::new();
@@ -306,6 +306,16 @@ pub(super) fn colour_follows(
         );
     } else if !filled.is_empty() {
         edits.extend(super::paint_marks(spec, plot, &filled, column, table)?);
+    } else if named
+        .iter()
+        .any(|&(i, group)| column_of(&before[i], "stroke") == Some(group))
+    {
+        // The plot's colour keys set a stroke's scale as they set a fill's.
+        let target =
+            plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+        rest.extend(super::scale_leaves_column(
+            spec, plot, target, column, table,
+        ));
     }
     for (i, group) in named {
         for key in ["stroke", "z"] {
