@@ -49,8 +49,7 @@ pub struct StepSettings {
     inherited: Option<u32>,
     /// The longest arc waits between attempts, when the retry caps it.
     longest_wait: Option<f64>,
-    /// Whether arc runs the step every time and refuses it conditions: a check
-    /// or a measure.
+    /// Whether arc runs the step every time ([`runs_every_time`]).
     always_runs: bool,
     /// What the settings say, as the form starts from.
     pub(crate) says: Says,
@@ -189,6 +188,28 @@ fn seconds(value: f64) -> String {
     format!("{value}")
 }
 
+/// Whether arc runs `step` every time, whatever conditions it holds: a check, a
+/// measure, or an operator whose effect lies outside the Protocol. arc keeps
+/// the operators' rule to itself, so this repeats it for the pinned arc.
+fn runs_every_time(step: &arc::spec::Step) -> bool {
+    if step.check.is_some() || step.measure.is_some() {
+        return true;
+    }
+    // A step may name its operator with a version: `ducklake_write@1`.
+    let op = step.op.as_deref().and_then(|op| op.split('@').next());
+    match op {
+        Some("ducklake_write" | "lake_descriptor") => true,
+        Some("run_protocol") => {
+            let with = |key: &str| step.with.as_ref().and_then(|with| with.get(key));
+            let gives = with("outputs")
+                .and_then(Value::as_mapping)
+                .is_some_and(|outputs| !outputs.is_empty());
+            !gives || with("allow_publish").and_then(Value::as_bool) == Some(true)
+        }
+        _ => false,
+    }
+}
+
 impl StepSettings {
     /// The settings of `step` in the manifest `text`; `None` when it has no such step.
     ///
@@ -220,7 +241,7 @@ impl StepSettings {
                 .and_then(|defaults| defaults.retry.as_ref())
                 .map(|retry| retry.max_attempts),
             longest_wait: retry.and_then(|r| r.max_backoff_sec),
-            always_runs: held.check.is_some() || held.measure.is_some(),
+            always_runs: runs_every_time(held),
             says: Says {
                 description: one_line(held.description.as_deref().unwrap_or_default()),
                 attempts: retry.map(|r| r.max_attempts),
@@ -253,6 +274,12 @@ impl StepSettings {
         }
         if let Some(limit) = self.says.limit {
             lines.push(format!("Stopped after {} s", seconds(limit)));
+        }
+        if self.always_runs {
+            if !self.says.skip.is_empty() {
+                lines.push("Runs every time, whatever its conditions".to_string());
+            }
+            return lines;
         }
         for (at, skip) in self.says.skip.iter().enumerate() {
             let when = if at == 0 { "Skipped when" } else { "and when" };
@@ -740,11 +767,16 @@ fn draw_skip(making: &mut MakingSettings, ui: &mut egui::Ui, mode: Mode) -> bool
         entry(ui, id, text, hint, primary)
     };
     let mut changed = false;
-    words(
-        ui,
-        "Skip this step when",
-        chrome::colour(sem.text.secondary),
-    );
+    let always = making.opened.always_runs;
+    if always {
+        words(ui, "This step runs every time.", muted);
+        if !making.skip.is_empty() {
+            words(ui, "These conditions have no effect.", muted);
+        }
+    } else {
+        let secondary = chrome::colour(sem.text.secondary);
+        words(ui, "Skip this step when", secondary);
+    }
     let mut removed = None;
     for (at, row) in making.skip.iter_mut().enumerate() {
         let id = |part: &str| egui::Id::new(("step-settings-skip", row.id, part));
@@ -774,6 +806,9 @@ fn draw_skip(making: &mut MakingSettings, ui: &mut egui::Ui, mode: Mode) -> bool
     if let Some(at) = removed {
         making.skip.remove(at);
         changed = true;
+    }
+    if always {
+        return changed;
     }
     if making.skip.len() > 1 {
         words(ui, "It is skipped only when all of these hold.", muted);
@@ -834,18 +869,21 @@ pub fn draw_form(making: &mut MakingSettings, ui: &mut egui::Ui, mode: Mode) -> 
     words(ui, "Wait before trying again, in seconds", secondary);
     let usual = seconds(DEFAULT_WAIT);
     changed |= entry(ui, field_id("wait"), &mut making.wait, &usual);
-    words(ui, "Doubles after each attempt that fails.", muted);
+    let note = match making.opened.longest_wait {
+        Some(most) => format!(
+            "Doubles after each attempt that fails, up to the {} s the Protocol file sets.",
+            seconds(most)
+        ),
+        None => "Doubles after each attempt that fails.".to_string(),
+    };
+    words(ui, &note, muted);
 
     ui.add_space(spacing::SPACE_2);
     words(ui, "Time limit, in seconds", secondary);
     changed |= entry(ui, field_id("limit"), &mut making.limit, "No limit");
 
     ui.add_space(spacing::SPACE_2);
-    if making.opened.always_runs {
-        words(ui, "This step runs every time.", muted);
-    } else {
-        changed |= draw_skip(making, ui, mode);
-    }
+    changed |= draw_skip(making, ui, mode);
 
     ui.add_space(spacing::SPACE_3);
     let fault = making.fault();
@@ -1029,6 +1067,86 @@ steps:
             .unwrap();
         assert_eq!(read.says.attempts, Some(2));
         assert!(!form(&text, "tidy").opened.always_runs);
+    }
+
+    #[test]
+    fn an_operator_arc_always_runs_is_not_said_to_be_skipped() {
+        let text = |op: &str, with: &str| {
+            format!(
+                "name: m\nengine: duckdb\nsteps:\n  - name: a\n    op: {op}\n    with: {with}\n    preconditions:\n      - fresh:\n          path: build/a.csv\n"
+            )
+        };
+        let lines = |op: &str, with: &str| form(&text(op, with), "a").opened.lines();
+        let every = ["Runs every time, whatever its conditions"];
+        let write = "{public_base: 'https://lake.example/', catalog: catalog/t.ducklake, data_path: lake/, local_catalog: build/t.ducklake, tables: [{table: demo.t, from: build/t.parquet, descriptor: t.datapackage.json}], credential: {type: r2, bucket: b, env: {key_id: KID, secret: SEC, endpoint: EP}}}";
+        assert_eq!(lines("ducklake_write@1", write), every);
+        let describe =
+            "{catalog: 'https://lake.example/t.ducklake', table: demo.t, out: build/t.json}";
+        assert_eq!(lines("lake_descriptor@1", describe), every);
+        assert_eq!(lines("run_protocol", "{protocol: ../b}"), every);
+        let publishes =
+            "{protocol: ../b, outputs: {build/x.csv: build/x.csv}, allow_publish: true}";
+        assert_eq!(lines("run_protocol@1", publishes), every);
+        for (op, with) in [
+            (
+                "run_protocol@1",
+                "{protocol: ../b, outputs: {build/x.csv: build/x.csv}}",
+            ),
+            (
+                "http_fetch@1",
+                "{url: 'https://data.example/a.csv', out: raw/a.csv}",
+            ),
+        ] {
+            let said = lines(op, with);
+            assert!(said[0].starts_with("Skipped when"), "{op}: {said:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_run_says_why_it_was_skipped_and_when_it_was_never_tried() {
+        let step = |state, skip_reason: Option<&str>, attempts| StepView {
+            name: "a".to_string(),
+            label: "a".to_string(),
+            kind: brightfield_protocol::contract::StepKind::Sql,
+            state,
+            live_state: None,
+            skip_reason: skip_reason.map(str::to_string),
+            attempts,
+            max_attempts: Some(3),
+            sql_text: None,
+            op: None,
+            gate: false,
+            start_ms: None,
+            duration_ms: None,
+            reads: std::collections::BTreeSet::new(),
+            check: None,
+            measure: None,
+            stage: None,
+            stage_authored: false,
+            group: None,
+            tags: Vec::new(),
+        };
+        use brightfield_protocol::contract::StepState::{Failed, Skipped};
+        for (view, said) in [
+            (
+                step(Failed, None, Some(0)),
+                "Last run: failed before it was tried",
+            ),
+            (
+                step(Failed, None, Some(3)),
+                "Last run: attempt 3 of 3, which failed",
+            ),
+            (
+                step(Skipped, Some("precondition_tool"), None),
+                "Last run: skipped, because its conditions for skipping held",
+            ),
+            (
+                step(Skipped, Some("child_publish_disabled"), None),
+                "Last run: skipped, because the run recorded child_publish_disabled",
+            ),
+        ] {
+            assert_eq!(last_run_lines(&view), [said]);
+        }
     }
 
     #[test]
