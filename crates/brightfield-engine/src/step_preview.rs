@@ -1493,6 +1493,19 @@ fn already_so(sql: &str, chunk: &[Tok], loaded_extensions: &BTreeSet<String>) ->
     }
 }
 
+/// Refuse `sql` when it reads a SQLite file through `sqlite_scan`. The preview
+/// pre-loads no SQLite file, and the read would otherwise end in DuckDB's own
+/// error: a load step made in the managed edition has no leading `INSTALL
+/// sqlite` for [`validate_prefix_chunk`] to refuse first
+/// (`a_database_load_step_says_why_it_has_no_preview` in `tests/warm_preview.rs`).
+fn refuse_sqlite_read(sql: &str) -> Result<(), PreviewRefusal> {
+    let tokens = lex_sql(sql);
+    let call = tokens
+        .windows(2)
+        .find(|pair| is_kw(sql, &pair[0], "sqlite_scan") && pair[1].kind == TokKind::LParen);
+    call.map_or(Ok(()), |pair| Err(not_run_in_preview(sql, &pair[..1])))
+}
+
 /// The refusal of a leading statement the preview does not run, naming it by its
 /// first words.
 fn not_run_in_preview(sql: &str, chunk: &[Tok]) -> PreviewRefusal {
@@ -2168,6 +2181,7 @@ impl crate::WarmPreview {
         for stmt in prefix_statements {
             let sub_sql = substitute_sql(&stmt.sql, &state.preloaded_files, &state.params);
             let chunks = split_and_validate_prefix(&sub_sql, &self.loaded_extensions)?;
+            refuse_sqlite_read(&sub_sql)?;
             let is_single = chunks.len() == 1;
             for chunk in chunks {
                 let explicit_target = is_single.then(|| stmt.target_table.clone()).flatten();
@@ -2176,6 +2190,7 @@ impl crate::WarmPreview {
             substituted_prefix_sqls.push(sub_sql);
         }
         let substituted_query = substitute_sql(query_sql, &state.preloaded_files, &state.params);
+        refuse_sqlite_read(&substituted_query)?;
         if crate::sql_gate::probe_statement_count(&substituted_query, "query") != Ok(1) {
             return Err(PreviewRefusal::Engine(
                 "preview query must be a single statement".to_owned(),

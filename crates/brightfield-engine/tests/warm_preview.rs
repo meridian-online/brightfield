@@ -2198,49 +2198,105 @@ fn a_load_step_previews_its_rows_wherever_the_cursor_is() {
         "lines.ndjson",
         "{\"id\":1,\"item\":\"apple\"}\n{\"id\":2,\"item\":\"pear\"}\n{\"id\":3,\"item\":\"plum\"}\n",
     );
-    let has_excel = duckdb::Connection::open_in_memory()
-        .expect("a connection")
-        .execute_batch("INSTALL excel; LOAD excel;");
-    match &has_excel {
-        Ok(()) => {
-            std::fs::copy(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/book.xlsx"),
-                dir.path().join("book.xlsx"),
-            )
-            .expect("copy the workbook");
-        }
-        Err(e) => eprintln!("skipping the workbook: the excel extension is not available: {e}"),
-    }
-
     let set = brightfield_engine::sources::discover(dir.path()).expect("the folder is read");
-    assert_eq!(
-        set.tables.len(),
-        3 + usize::from(has_excel.is_ok()),
-        "{set:?}"
-    );
+    assert_eq!(set.tables.len(), 3, "{set:?}");
     for table in &set.tables {
-        let sql = brightfield_engine::sources::load_sql(table, dir.path());
-        let mut warm = open_load_step(dir.path(), &sql)
-            .unwrap_or_else(|why| panic!("{}: does not open: {why:?}", table.name));
-        for cursor in [
-            0,
-            sql.find("preserve_insertion_order").expect("the setting"),
-            sql.find("CREATE").expect("the statement") + 3,
-            sql.len(),
-        ] {
-            let shown = preview_at(&mut warm, &sql, cursor)
-                .unwrap_or_else(|why| panic!("{} at {cursor}: {why:?}", table.name));
-            assert_eq!(shown.total_rows, 3, "{} at {cursor}", table.name);
-            assert_eq!(
-                col_strings(&shown.page.batches, "item"),
-                ["apple", "pear", "plum"]
-            );
-            assert_eq!(
-                col_strings(&shown.page.batches, "__source_row"),
-                ["1", "2", "3"]
-            );
-        }
+        previews_the_three_fruits(table, dir.path());
     }
+}
+
+/// The load step of `table`, a file of the three fruits, previews them from each
+/// place the cursor may be.
+fn previews_the_three_fruits(table: &brightfield_engine::sources::SourceTable, dir: &Path) {
+    let sql = brightfield_engine::sources::load_sql(table, dir);
+    let mut warm = open_load_step(dir, &sql)
+        .unwrap_or_else(|why| panic!("{}: does not open: {why:?}", table.name));
+    for cursor in [
+        0,
+        sql.find("preserve_insertion_order").expect("the setting"),
+        sql.find("CREATE").expect("the statement") + 3,
+        sql.len(),
+    ] {
+        let shown = preview_at(&mut warm, &sql, cursor)
+            .unwrap_or_else(|why| panic!("{} at {cursor}: {why:?}", table.name));
+        assert_eq!(shown.total_rows, 3, "{} at {cursor}", table.name);
+        assert_eq!(
+            col_strings(&shown.page.batches, "item"),
+            ["apple", "pear", "plum"]
+        );
+        assert_eq!(
+            col_strings(&shown.page.batches, "__source_row"),
+            ["1", "2", "3"]
+        );
+    }
+}
+
+/// A workbook previews where DuckDB's `excel` extension is on hand, as it always
+/// is in the managed edition, and elsewhere the preview names what is missing.
+#[test]
+fn a_workbooks_load_step_previews_its_rows_or_names_the_missing_extension() {
+    let dir = TempDir::new("workbook-load-step");
+    let book = dir.path().join("book.xlsx");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/book.xlsx"),
+        &book,
+    )
+    .expect("copy the workbook");
+    let table = brightfield_engine::sources::SourceTable {
+        name: "book_orders".to_owned(),
+        file: book,
+        part: Some("Orders".to_owned()),
+        schema: None,
+        reader: brightfield_engine::sources::Reader::XlsxSheet,
+    };
+    let conn = duckdb::Connection::open_in_memory().expect("a connection");
+    let on_hand = if brightfield_engine::Extensions::linked().installs() {
+        conn.execute_batch("INSTALL excel; LOAD excel;").is_ok()
+    } else {
+        conn.execute_batch("LOAD excel;")
+            .expect("excel is built into the managed edition");
+        true
+    };
+    if on_hand {
+        previews_the_three_fruits(&table, dir.path());
+    } else {
+        let sql = brightfield_engine::sources::load_sql(&table, dir.path());
+        assert_eq!(
+            open_load_step(dir.path(), &sql).err(),
+            Some(PreviewRefusal::ExtensionsMissing(vec!["excel".to_owned()]))
+        );
+    }
+}
+
+/// `json` is linked into every build, so this needs no network.
+#[test]
+fn a_preview_passes_over_the_install_and_load_of_an_extension_it_has_loaded() {
+    let sql = "INSTALL json; LOAD json; CREATE OR REPLACE TABLE t AS SELECT 7 AS x;";
+    let requests = [brightfield_engine::PreviewExtensionRequest {
+        name: "json".to_owned(),
+        pin_sha256: None,
+    }];
+    let mut warm = WarmPreview::open_from_protocol_db(ProtocolPreviewOpen {
+        db_path: None,
+        tables: &[],
+        later_in_place_tables: &BTreeSet::new(),
+        protocol_dir: None,
+        granted_paths: &[],
+        params: &BTreeMap::new(),
+        step_sql: sql,
+        upstream: &[],
+        file_limit: PREVIEW_FILE_LIMIT_BYTES,
+        stop: &PreviewStop::default(),
+        extensions: PreviewExtensions {
+            requests: &requests,
+            ..PreviewExtensions::none()
+        },
+        db_gate: &ProtocolDbGate::new(),
+        snapshot_revision: 1,
+    })
+    .expect("opens with json loaded");
+    let shown = preview_at(&mut warm, sql, 0).expect("previews");
+    assert_eq!(col_strings(&shown.page.batches, "x"), ["7"]);
 }
 
 #[test]
@@ -2287,16 +2343,24 @@ fn a_database_load_step_says_why_it_has_no_preview() {
         reader,
     };
     use brightfield_engine::sources::Reader;
-    let sqlite = brightfield_engine::sources::load_sql_for(
-        &table(Reader::SqliteTable, "shop.sqlite"),
-        dir.path(),
-        brightfield_engine::Extensions::Installable,
-    );
+    let sqlite = |extensions| {
+        brightfield_engine::sources::load_sql_for(
+            &table(Reader::SqliteTable, "shop.sqlite"),
+            dir.path(),
+            extensions,
+        )
+    };
+    let installing = sqlite(brightfield_engine::Extensions::Installable);
+    let built_in = sqlite(brightfield_engine::Extensions::BuiltIn);
     let duckdb = brightfield_engine::sources::load_sql(
         &table(Reader::DuckdbTable, "shop.duckdb"),
         dir.path(),
     );
-    for (sql, names) in [(sqlite, "`INSTALL sqlite`"), (duckdb, "`DETACH DATABASE`")] {
+    for (sql, names) in [
+        (installing, "`INSTALL sqlite`"),
+        (built_in, "`sqlite_scan`"),
+        (duckdb, "`DETACH DATABASE`"),
+    ] {
         let mut warm = open_load_step(dir.path(), &sql).expect("opens");
         let why = engine(preview_at(&mut warm, &sql, 0).expect_err("no preview"));
         assert_eq!(
