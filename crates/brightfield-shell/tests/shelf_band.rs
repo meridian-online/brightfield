@@ -38,13 +38,12 @@ use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_shell::data_file::{self, OpenedFile};
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::shelf::{
-    cell_key, BandDrawn, Binding, ChannelSettings, ShelfBand, ShelfChannels, ADD_A_COLUMN,
-    AN_EXPRESSION, PREVIEW,
+    cell_key, BandDrawn, Binding, ChannelSettings, ShelfBand, ShelfChannels, ADD_A_COLUMN, PREVIEW,
 };
 use brightfield_shell::shelf_edit::{put_colour, put_column};
 use brightfield_shell::text_ink::{self, DrawnText};
 use brightfield_spec::analysis::ComponentPath;
-use brightfield_spec::ast::{Component, Spec, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{AggregateFunc, Component, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::{self, plot_at_path, ChartEdit};
 use brightfield_spec::layout::PlotAxis;
 use brightfield_spec::parse::{parse_spec, Format};
@@ -365,17 +364,25 @@ fn the_band_reads_the_same_over_the_map_and_over_the_dot_plot_it_becomes() {
 }
 
 #[test]
-fn a_channel_bound_to_an_aggregate_reads_as_an_expression_and_not_as_empty() {
+fn a_channel_that_counts_rows_says_so_and_does_not_read_as_empty() {
     let opened = open();
     // The generator's histograms count rows in y.
     let histogram = ComponentPath(opened.file.composed.plots[1].path.clone());
     let read = channels_of(&opened.spec, &histogram);
-    assert_eq!(read.y, Binding::Expression, "{read:?}");
+    assert_eq!(
+        read.y,
+        Binding::Summary {
+            func: AggregateFunc::Count,
+            column: None
+        },
+        "{read:?}"
+    );
     assert_ne!(read.x, Binding::Unset, "{read:?}");
 
     let stage = Stage::new(Mode::Light, WIDTH);
     let frame = stage.draw(&mut ShelfBand::new(read));
-    text_in(&frame, ShelfChannel::Y, AN_EXPRESSION);
+    text_in(&frame, ShelfChannel::Y, "rows");
+    text_in(&frame, ShelfChannel::Y, ", count");
     assert!(!has_text(&frame, ShelfChannel::Y, ADD_A_COLUMN));
 }
 
