@@ -14,7 +14,8 @@ use duckdb::{AccessMode, Config, Connection};
 /// Default maximum entries returned per key list in [`JoinProfile`].
 pub const DEFAULT_TOP_KEY_LIMIT: usize = 50;
 
-/// Maximum unmatched right-side keys considered by the in-process fuzzy matcher.
+/// Maximum right-side keys scored for a near spelling, unmatched ones first. The
+/// word rule behind [`KeySuggestion::one_click`] reads every right-side key.
 pub const FUZZY_RIGHT_CANDIDATE_CAP: usize = 500;
 
 /// Minimum similarity score required for a fuzzy target suggestion.
@@ -331,6 +332,11 @@ impl ProfileScope {
 pub struct KeySuggestion {
     pub target: String,
     pub score: f64,
+    /// Whether the target's words begin the unmatched key, in order, which is
+    /// what lets the workbench offer it in one click. A near spelling alone is
+    /// `false` whatever its score. At most one suggestion per key is `true`,
+    /// and it comes first.
+    pub one_click: bool,
 }
 
 /// One distinct non-NULL unmatched key value and its row count.
@@ -1148,17 +1154,11 @@ fn compute_equality_profile(
         right_dups > 0 || left_extra > 0,
     );
 
-    // 2. Right unmatched keys (fetched up to max(top_limit, FUZZY_RIGHT_CANDIDATE_CAP)
-    //    for single-column joins so the fuzzy matcher reuses the same scan).
+    // 2. Right unmatched keys.
     if stop.is_stopped() {
         return Err("join profile cancelled".to_owned());
     }
-    let (right_unmatched, fuzzy_pool) = if right_unmatched_distinct > 0 {
-        let right_fetch_limit = if arity == 1 {
-            top_limit.max(FUZZY_RIGHT_CANDIDATE_CAP)
-        } else {
-            top_limit
-        };
+    let right_unmatched = if right_unmatched_distinct > 0 {
         let right_disp_l = disp_cols("r.", arity);
         let right_unmatched_sql = format!(
             "{base_ctes} \
@@ -1167,25 +1167,14 @@ fn compute_equality_profile(
              ANTI JOIN __bf_lg l ON {join_on} \
              GROUP BY {right_disp_l} \
              ORDER BY cnt DESC, {right_disp_l} ASC \
-             LIMIT {right_fetch_limit}"
+             LIMIT {top_limit}"
         );
-        let mut entries = query_unmatched_entries(conn, &right_unmatched_sql, arity)?;
-        let pool: Vec<String> = if arity == 1 {
-            entries
-                .iter()
-                .take(FUZZY_RIGHT_CANDIDATE_CAP)
-                .map(|e| e.display_value.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        entries.truncate(top_limit);
-        (entries, pool)
+        query_unmatched_entries(conn, &right_unmatched_sql, arity)?
     } else {
-        (Vec::new(), Vec::new())
+        Vec::new()
     };
 
-    // 3. Left unmatched keys (attach in-process fuzzy suggestions for single-column keys).
+    // 3. Left unmatched keys (attach in-process suggestions for single-column keys).
     if stop.is_stopped() {
         return Err("join profile cancelled".to_owned());
     }
@@ -1201,10 +1190,19 @@ fn compute_equality_profile(
              LIMIT {top_limit}"
         );
         let mut entries = query_unmatched_entries(conn, &left_unmatched_sql, arity)?;
-        if arity == 1 && !fuzzy_pool.is_empty() {
-            for entry in &mut entries {
-                entry.suggestions = rank_fuzzy_suggestions(&entry.display_value, &fuzzy_pool);
-            }
+        if arity == 1 {
+            // Every right key, matched or not: "Fiji region" wants the "Fiji"
+            // that "Fiji" has already matched. `__bf_lg` holds one row per key,
+            // so the left join adds no rows.
+            let right_keys_sql = format!(
+                "{base_ctes} \
+                 SELECT r.\"__bf_disp_0\" \
+                 FROM __bf_r_nn r LEFT JOIN __bf_lg l ON {join_on} \
+                 GROUP BY r.\"__bf_disp_0\" \
+                 ORDER BY bool_or(l.\"__bf_jk_0\" IS NULL) DESC, COUNT(*) DESC, \
+                          r.\"__bf_disp_0\" ASC"
+            );
+            attach_suggestions(conn, &right_keys_sql, &mut entries, stop)?;
         }
         entries
     } else {
@@ -1354,6 +1352,70 @@ fn query_unmatched_entries(
     Ok(out)
 }
 
+/// Read the right-side keys `right_keys_sql` returns and give each unmatched
+/// left entry its suggestions: the best key whose words begin it, looked for
+/// among all of them, then near spellings among the first
+/// [`FUZZY_RIGHT_CANDIDATE_CAP`].
+fn attach_suggestions(
+    conn: &Connection,
+    right_keys_sql: &str,
+    entries: &mut [UnmatchedKeyEntry],
+    stop: &crate::PreviewStop,
+) -> Result<(), String> {
+    let left_words: Vec<Vec<KeyWord>> = entries
+        .iter()
+        .map(|e| key_words(&e.display_value))
+        .collect();
+    let mut best: Vec<Option<(WordStart, String)>> = vec![None; entries.len()];
+    let mut pool: Vec<String> = Vec::new();
+
+    let mut stmt = conn.prepare(right_keys_sql).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+    let mut read = 0usize;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        if read.is_multiple_of(4096) && stop.is_stopped() {
+            return Err("join profile cancelled".to_owned());
+        }
+        read += 1;
+        let Some(key) = row.get::<_, Option<String>>(0).map_err(|e| e.to_string())? else {
+            continue;
+        };
+        let words = key_words(&key);
+        for (left, best) in left_words.iter().zip(&mut best) {
+            let Some(start) = word_start(left, &words) else {
+                continue;
+            };
+            let better = best
+                .as_ref()
+                .is_none_or(|(held, target)| start > *held || (start == *held && key < *target));
+            if better {
+                *best = Some((start, key.clone()));
+            }
+        }
+        if pool.len() < FUZZY_RIGHT_CANDIDATE_CAP {
+            pool.push(key);
+        }
+    }
+
+    for (entry, best) in entries.iter_mut().zip(best) {
+        let mut suggestions = rank_fuzzy_suggestions(&entry.display_value, &pool);
+        if let Some((_, target)) = best {
+            suggestions.retain(|s| s.target != target);
+            suggestions.insert(
+                0,
+                KeySuggestion {
+                    score: fuzzy_similarity(&entry.display_value, &target),
+                    target,
+                    one_click: true,
+                },
+            );
+            suggestions.truncate(MAX_FUZZY_SUGGESTIONS);
+        }
+        entry.suggestions = suggestions;
+    }
+    Ok(())
+}
+
 fn query_matched_entries(
     conn: &Connection,
     sql: &str,
@@ -1472,6 +1534,75 @@ fn normalise_for_fuzzy(text: &str) -> (String, Vec<char>, Vec<String>) {
         .map(str::to_string)
         .collect();
     (norm, chars, tokens)
+}
+
+/// One word of a key, lowercased with its accents folded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeyWord {
+    text: String,
+    /// Written with a dot after it, as "Is." is for "Islands".
+    abbreviated: bool,
+}
+
+/// Split a key into its words. Hyphens and other punctuation separate words as
+/// a space does, and a dot after letters marks the word as an abbreviation.
+fn key_words(text: &str) -> Vec<KeyWord> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut end_word = |word: &mut String, dot: bool| {
+        if !word.is_empty() {
+            let abbreviated = dot && word.chars().all(char::is_alphabetic);
+            words.push(KeyWord {
+                text: std::mem::take(word),
+                abbreviated,
+            });
+        }
+    };
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        // An accent stored as its own character belongs to the letter before it.
+        if ('\u{300}'..='\u{36f}').contains(&ch) {
+            continue;
+        }
+        let folded = fold_latin_diacritic(ch);
+        if folded.is_alphanumeric() {
+            word.push(folded);
+        } else {
+            end_word(&mut word, ch == '.');
+        }
+    }
+    end_word(&mut word, false);
+    words
+}
+
+/// How well a right key's words begin a left key: more words first, then more
+/// of them spelt in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct WordStart {
+    words: usize,
+    in_full: usize,
+}
+
+/// Whether `right`'s words begin `left`, in order. An abbreviated word on either
+/// side stands for a word it begins. At least one word must be the same in full,
+/// or the left key "S. Korea" would be offered "Sudan".
+fn word_start(left: &[KeyWord], right: &[KeyWord]) -> Option<WordStart> {
+    if right.is_empty() || right.len() > left.len() {
+        return None;
+    }
+    let mut in_full = 0;
+    for (l, r) in left.iter().zip(right) {
+        if l.text == r.text {
+            in_full += 1;
+        } else if !(r.abbreviated && l.text.starts_with(&r.text)
+            || l.abbreviated && r.text.starts_with(&l.text))
+        {
+            return None;
+        }
+    }
+    (in_full > 0).then_some(WordStart {
+        words: right.len(),
+        in_full,
+    })
 }
 
 /// Classic Jaro-Winkler similarity over `&[char]` (UTF-8 safe, in `[0.0, 1.0]`).
@@ -1607,7 +1738,8 @@ fn fuzzy_similarity(source: &str, candidate: &str) -> f64 {
 /// Rank up to [`MAX_FUZZY_SUGGESTIONS`] fuzzy target suggestions from the first
 /// [`FUZZY_RIGHT_CANDIDATE_CAP`] candidates with
 /// `score >= FUZZY_SUGGESTION_THRESHOLD`, sorted deterministically by score
-/// descending then target ascending.
+/// descending then target ascending. These are near spellings to choose from, so
+/// none is marked [`KeySuggestion::one_click`].
 #[must_use]
 pub fn rank_fuzzy_suggestions(unmatched_key: &str, candidates: &[String]) -> Vec<KeySuggestion> {
     if unmatched_key.trim().is_empty() || candidates.is_empty() {
@@ -1624,6 +1756,7 @@ pub fn rank_fuzzy_suggestions(unmatched_key: &str, candidates: &[String]) -> Vec
             scored.push(KeySuggestion {
                 target: candidate.clone(),
                 score,
+                one_click: false,
             });
         }
     }
@@ -2104,6 +2237,129 @@ mod tests {
             "sentinel string should not spuriously match: {:?}",
             xk.suggestions
         );
+    }
+
+    /// Profile `quakes.region` joined to `countries.name`, and return each
+    /// unmatched region's suggestions.
+    fn region_suggestions(
+        regions: &[&str],
+        countries: &[String],
+    ) -> BTreeMap<String, Vec<KeySuggestion>> {
+        let conn = mem_conn();
+        conn.execute_batch(
+            "CREATE TABLE quakes (region VARCHAR); CREATE TABLE countries (name VARCHAR);",
+        )
+        .expect("create tables");
+        for region in regions {
+            conn.execute("INSERT INTO quakes VALUES (?)", [region])
+                .expect("insert region");
+        }
+        for name in countries {
+            conn.execute("INSERT INTO countries VALUES (?)", [name])
+                .expect("insert country");
+        }
+        let req = JoinProfileRequest::new(
+            "quakes",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("region", "name")],
+        );
+        compute_join_profile_on_conn(&conn, &req, ProfileScope::VerifiedFullData)
+            .expect("profile")
+            .left_unmatched
+            .into_iter()
+            .map(|e| (e.display_value, e.suggestions))
+            .collect()
+    }
+
+    fn one_click(suggestions: &[KeySuggestion]) -> Option<&str> {
+        assert!(
+            suggestions.iter().skip(1).all(|s| !s.one_click),
+            "only the first suggestion may be one click: {suggestions:?}"
+        );
+        suggestions
+            .first()
+            .filter(|s| s.one_click)
+            .map(|s| s.target.as_str())
+    }
+
+    #[test]
+    fn a_country_that_has_matched_is_still_suggested() {
+        let countries = ["Fiji", "Japan", "Togo"].map(String::from);
+        let found = region_suggestions(&["Fiji", "Fiji region", "Japan"], &countries);
+        assert_eq!(found.len(), 1, "only Fiji region is unmatched: {found:?}");
+        assert_eq!(one_click(&found["Fiji region"]), Some("Fiji"));
+
+        // Every right key has matched, so nothing on that side is unmatched.
+        let found = region_suggestions(&["Fiji", "Fiji region"], &["Fiji".to_string()]);
+        assert_eq!(one_click(&found["Fiji region"]), Some("Fiji"));
+    }
+
+    #[test]
+    fn a_near_spelling_is_suggested_but_never_in_one_click() {
+        let countries = ["Togo", "Malaysia", "Greenland"].map(String::from);
+        let found = region_suggestions(&["Tonga", "Alaska", "Greenland Sea"], &countries);
+        for (region, near) in [("Tonga", "Togo"), ("Alaska", "Malaysia")] {
+            let suggestions = &found[region];
+            assert!(
+                suggestions.iter().any(|s| s.target == near),
+                "{near} stays behind Choose for {region}: {suggestions:?}"
+            );
+            assert_eq!(one_click(suggestions), None, "{region}: {suggestions:?}");
+        }
+        // The rule's known limit: a sea named after a country reads as the country.
+        assert_eq!(one_click(&found["Greenland Sea"]), Some("Greenland"));
+    }
+
+    #[test]
+    fn one_click_reads_words_in_order_past_case_accents_hyphens_and_dots() {
+        let countries = [
+            "Solomon Is.",
+            "Timor-Leste",
+            "C\u{f4}te d'Ivoire",
+            "Guinea",
+            "Guinea-Bissau",
+            "Niger",
+            "Fiji",
+            "Sudan",
+            "United States of America",
+        ]
+        .map(String::from);
+        let cases = [
+            ("Solomon Islands", Some("Solomon Is.")),
+            ("Timor Leste", Some("Timor-Leste")),
+            ("COTE D'IVOIRE coast", Some("C\u{f4}te d'Ivoire")),
+            ("Co\u{302}te d'Ivoire coast", Some("C\u{f4}te d'Ivoire")),
+            // The longest start wins over a shorter one.
+            ("Guinea Bissau region", Some("Guinea-Bissau")),
+            // Whole words, from the start, and all of the right key's words.
+            ("Nigeria region", None),
+            ("south of the Fiji Islands", None),
+            ("United States", None),
+            // Initials alone are not enough.
+            ("S. Korea", None),
+        ];
+        let regions: Vec<&str> = cases.iter().map(|(region, _)| *region).collect();
+        let found = region_suggestions(&regions, &countries);
+        for (region, want) in cases {
+            assert_eq!(
+                one_click(&found[region]),
+                want,
+                "{region}: {:?}",
+                found[region]
+            );
+        }
+    }
+
+    #[test]
+    fn one_click_reads_right_keys_past_the_near_spelling_cap() {
+        let mut countries: Vec<String> = (0..FUZZY_RIGHT_CANDIDATE_CAP + 100)
+            .map(|i| format!("Place {i:04}"))
+            .collect();
+        countries.push("Zambia".to_string());
+        // "Zambia" has matched, so it sorts after every unmatched key.
+        let found = region_suggestions(&["Zambia", "Zambia region"], &countries);
+        assert_eq!(one_click(&found["Zambia region"]), Some("Zambia"));
     }
 
     #[test]
