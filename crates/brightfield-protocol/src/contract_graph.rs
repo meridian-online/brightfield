@@ -424,6 +424,34 @@ fn resolve_read(
     nodes.contains_key(&file_id).then_some(file_id)
 }
 
+/// The asset a gate step guards. A gate consumes its schema file as well as the
+/// Parquet file it checks, so the file its recorded `parquet:` value names is
+/// taken first. A record without that value falls back to a consumed `.parquet`
+/// file, then an asset some step produced, then the first id in order.
+fn guarded_asset<'a>(contract: &'a Contract, step: &Step) -> Option<&'a Asset> {
+    let named = step
+        .resolved_with
+        .as_ref()
+        .and_then(|with| with.get("parquet"))
+        .and_then(serde_json::Value::as_str);
+    contract
+        .assets
+        .iter()
+        .filter(|a| a.consumed_by.contains(&step.name))
+        .min_by_key(|a| {
+            let path = flat_tail(&a.id);
+            let is_parquet = std::path::Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("parquet"));
+            (
+                named != Some(path),
+                !is_parquet,
+                a.produced_by.is_none(),
+                a.id.as_str(),
+            )
+        })
+}
+
 /// Build the [`ContractView`] from a parsed contract.
 #[must_use]
 pub fn build_contract_view(contract: &Contract) -> ContractView {
@@ -614,24 +642,19 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         }
     }
 
-    // Gates: shield every edge into a guarded (gate-consumed) asset and record
-    // the resolved target id on the gate seam. Also record the target tabular
-    // asset for nodeless check/measure seams to match the manifest graph path.
+    // Gates: shield every edge into the guarded asset and record its id on the
+    // gate seam. Also record the target tabular asset for nodeless
+    // check/measure seams to match the manifest graph path.
     for step in &contract.steps {
         if seams[&step.name].gate {
-            let guarded: BTreeSet<AssetId> = contract
-                .assets
-                .iter()
-                .filter(|a| a.consumed_by.contains(&step.name))
-                .map(|a| id_of[a.id.as_str()].clone())
-                .collect();
-            if let Some(seam) = seams.get_mut(&step.name) {
-                seam.gate_target = guarded.iter().next().cloned();
-            }
+            let target = guarded_asset(contract, step).map(|a| id_of[a.id.as_str()].clone());
             for edge in &mut edges {
-                if guarded.contains(&edge.to) {
+                if target.as_ref() == Some(&edge.to) {
                     edge.shield = true;
                 }
+            }
+            if let Some(seam) = seams.get_mut(&step.name) {
+                seam.gate_target = target;
             }
         } else if matches!(step.kind, StepKind::Check | StepKind::Measure) {
             let target = step

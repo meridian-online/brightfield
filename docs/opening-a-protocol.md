@@ -48,6 +48,22 @@ A shipped start that has not run needs more than turns:
 
 The system releases the lock when its process ends, so a crash leaves no folder that cannot run. The file itself stays, and means nothing without the lock. A folder that cannot be written, or a file system without locks, runs unlocked. `arc run` in a terminal does not take the lock.
 
+## A step that writes a file
+
+Opening a Protocol of the analyst's own files runs it as a preview, and so does adding a file or a join to it, and moving the canvas to a table no run has made. None of those writes a file for the analyst: a step whose SQL is `COPY ... TO` or `EXPORT DATABASE` is left to their own Run (`crates/brightfield-shell/src/preview_writes.rs`).
+
+- **A step that only writes a file is left out**, and shows as not run. A step that also makes a table runs without its writing statements, so the table is there to look at. A hook is treated as a step is.
+- **A step that reads a file not yet written is left out too**, with each step that reads or changes what it makes, since the run would stop at it. Once the analyst's Run has written the file, a preview runs those steps over it as it stands.
+- **The preview runs in a stand-in folder.** arc runs the whole manifest of the folder it works in, so Brightfield makes a temporary folder of links to everything in the Protocol's, with a manifest less the writing that names the Protocol's database by its path. The tables land in the Protocol's database and the run's record under its `build/`; `arcform.yaml` is not touched. What the run makes at the top of the stand-in is copied into the Protocol's folder. The manifest's `outputs:` and `report:` are left out too, since arc refuses each when it is a link. A Protocol that writes no file is previewed in its own folder.
+- **The next Run writes the file afresh.** arc judges an export by its own SQL and file, not by the tables a preview has remade, so once a preview has run anything, arc's record of the steps it left out is forgotten (`own_files::forget_steps`).
+- **The record is still the Protocol's.** The window takes on a record of the same steps only, so the names of the steps left out are kept in `.previews` beside the run's id (`run::records_these_steps`).
+- **When the writing cannot be left out, the preview does not run**: a remaining step reads a path with `../` in it, which would lead out of the stand-in to another place, the manifest declares `inputs:`, which arc refuses as links, a SQL file that may write does not read as SQL, or the links cannot be made. An open goes on over the tables the last run made; a load or a join says to click Run.
+- **A scratch copy writes the files that stay in it.** A node preview that samples a source, or that leaves out a step arc generated, runs in a copy of the folder (`docs/charts-and-dashboards.md`). A file written inside the copy is not the analyst's, and a table may read it, so only a write that would land outside the copy is left out.
+
+Why not leave the statement in and undo it: arc would record the step as done, and the analyst's Run would then skip it as current and write nothing. Why not hold back the whole preview, as for a step that reads a secret: every Protocol with an export would open over old tables and refuse a new file or join.
+
+An `op:` step that writes a file, such as `parquet_export`, still runs in a preview. Its file is often what a later step reads.
+
 ## The read runs on a worker
 
 An open asked for in a frame, from a door row, the open queue (the picker, a drop, a file the system hands over) or the launch's restore, does its DuckDB work on a worker thread (`MeridianApp::begin_opening`). macOS shows the wait cursor over a window that has not drawn for about two seconds, and an open's length grows with the table and the chart's mark count, so no fixed amount of tuning keeps it under that on every file.

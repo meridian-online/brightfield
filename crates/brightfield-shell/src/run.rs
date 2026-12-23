@@ -494,6 +494,18 @@ pub const MAX_PREVIEWS: usize = 200;
 /// left no record has nothing to mark, and a file that cannot be written is reported, not fatal:
 /// the run's tables are made either way.
 pub fn mark_preview(dir: &Path, finished: &Finished) {
+    mark_preview_without(dir, finished, &BTreeSet::new());
+}
+
+/// What opens a line of [`PREVIEWS_FILE`] that names the steps a preview left
+/// out: then the run's id, a tab, and the names as a JSON list. A Brightfield
+/// that does not know the line reads it as the id of a run that is not there,
+/// and drops it.
+const LEFT_OUT_LINE: &str = "left-out\t";
+
+/// [`mark_preview`], for a preview that ran without the steps `left_out`
+/// ([`crate::preview_writes`]).
+pub fn mark_preview_without(dir: &Path, finished: &Finished, left_out: &BTreeSet<String>) {
     let Some(id) = finished
         .record
         .as_deref()
@@ -509,14 +521,28 @@ pub fn mark_preview(dir: &Path, finished: &Finished) {
         .collect();
     ids.sort();
     if !ids.contains(&id) {
-        ids.push(id);
+        ids.push(id.clone());
     }
     // Run ids lead with their time, so sorted they run oldest to newest; the oldest go first.
     if ids.len() > MAX_PREVIEWS {
         ids.drain(..ids.len() - MAX_PREVIEWS);
     }
+    let mut lines = ids.clone();
+    for kept in &ids {
+        let names = if *kept == id {
+            left_out.clone()
+        } else {
+            preview_left_out(dir, kept)
+        };
+        if !names.is_empty() {
+            lines.push(format!(
+                "{LEFT_OUT_LINE}{kept}\t{}",
+                serde_json::json!(names)
+            ));
+        }
+    }
     let file = dir.join(PREVIEWS_FILE);
-    if let Err(e) = std::fs::write(&file, ids.join("\n") + "\n") {
+    if let Err(e) = std::fs::write(&file, lines.join("\n") + "\n") {
         eprintln!("could not mark a preview run in {}: {e}", file.display());
     }
 }
@@ -528,11 +554,43 @@ pub fn preview_ids(dir: &Path) -> BTreeSet<String> {
         .map(|text| {
             text.lines()
                 .map(str::trim)
-                .filter(|l| !l.is_empty())
+                .filter(|l| !l.is_empty() && !l.starts_with(LEFT_OUT_LINE))
                 .map(str::to_string)
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The steps the preview run `id` of the Protocol in `dir` left out, as
+/// [`mark_preview_without`] kept them.
+#[must_use]
+pub fn preview_left_out(dir: &Path, id: &str) -> BTreeSet<String> {
+    std::fs::read_to_string(dir.join(PREVIEWS_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.strip_prefix(LEFT_OUT_LINE)?.split_once('\t'))
+        .find(|(run, _)| *run == id)
+        .and_then(|(_, names)| serde_json::from_str(names).ok())
+        .unwrap_or_default()
+}
+
+/// Whether a record of the steps `recorded`, of the run `id` of the Protocol in
+/// `dir`, is one of the steps `declared`: the same steps, or those less the ones
+/// the run left out as a preview.
+#[must_use]
+pub fn records_these_steps(
+    dir: &Path,
+    id: &str,
+    declared: &BTreeSet<&String>,
+    recorded: &BTreeSet<&String>,
+) -> bool {
+    declared == recorded
+        || (recorded.is_subset(declared) && {
+            let left_out = preview_left_out(dir, id);
+            declared
+                .difference(recorded)
+                .all(|step| left_out.contains(*step))
+        })
 }
 
 /// The paths of the records of whole runs under `dir`, newest first: the records less those
