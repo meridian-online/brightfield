@@ -1020,6 +1020,13 @@ fn a_first_add_on_a_worker_is_followed_to_its_renamed_folder() {
         if leaves {
             ask_to_close(&mut win);
             assert!(win.app.empty_protocol().is_none(), "on the door");
+            // By its new name too it is not opened again before the add ends.
+            win.app
+                .open_queue()
+                .push(OpenRequest::Path(place.join("quakes")));
+            win.settle();
+            assert!(win.app.front_door_is_live(), "{}", win.said());
+            assert!(win.said().contains("still being added"), "{}", win.said());
         }
         win.app.hold_worker_opens(false);
         win.settle();
@@ -1193,6 +1200,45 @@ fn an_adds_sheet_stays_while_the_window_holds_its_protocol() {
         "the filter is kept before the add lands: {}",
         win.said()
     );
+}
+
+/// An open that takes an add's place lands though the add ends first, and the add's sheet goes
+/// with the Protocol it stood over.
+#[test]
+fn an_open_that_takes_an_adds_place_lands_though_the_add_ends_first() {
+    let (mut win, place) = one_table("worker-add-overtaken");
+    let ctx = win.ctx.clone();
+    let newer = win.app.own_protocol().expect("one table").dir.clone();
+    let csv = place.join("overtaken_second.csv");
+    std::fs::write(&csv, QUAKES).expect("a CSV");
+    win.app.open_queue().push(OpenRequest::Path(csv));
+    win.settle();
+    let added_to = win.app.own_protocol().expect("one table").dir.clone();
+    assert_ne!(added_to, newer);
+    let customers = place.join("customers.csv");
+    std::fs::write(&customers, CUSTOMERS).expect("a CSV");
+    hold_an_add(&mut win, customers);
+
+    win.app
+        .open_protocol_in_an_adds_place(&ctx, &newer.to_string_lossy());
+    win.until("the newer open is read", 120, |w| {
+        w.app.opening_protocol().is_some() && w.app.worker_open_read()
+    });
+    assert_eq!(win.app.own_protocol().map(|p| &p.dir), Some(&added_to));
+    assert_eq!(win.app.open_overlay(), Some("adding-sources"));
+    let said = win.app.toasts().len();
+    win.app.hold_worker_opens(false);
+    win.run(Vec::new());
+    assert_eq!(
+        win.app.own_protocol().map(|p| &p.dir),
+        Some(&newer),
+        "{}",
+        win.said()
+    );
+    assert_eq!(win.app.open_overlay(), None);
+    win.run(Vec::new());
+    assert!(win.app.toasts().len() > said, "the add landed after it");
+    assert_eq!(win.app.own_protocol().map(|p| &p.dir), Some(&newer));
 }
 
 /// An add to one Protocol does not hold off a Save in another.

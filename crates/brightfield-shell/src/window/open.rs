@@ -69,6 +69,9 @@ pub(super) struct OpeningProtocol {
     adding: Option<String>,
     /// The folder of the Protocol they are added to, as it was named when they were asked for.
     adds_to: Option<PathBuf>,
+    /// The folder of that Protocol once the sources are written, which the first of them may have
+    /// renamed: set by the add's worker, which goes on to read the canvas.
+    now_in: std::sync::Arc<std::sync::OnceLock<PathBuf>>,
 }
 
 impl OpeningProtocol {
@@ -1603,6 +1606,7 @@ impl MeridianApp {
             arrived: None,
             adding: None,
             adds_to: None,
+            now_in: std::sync::Arc::default(),
         });
         ctx.request_repaint();
         true
@@ -1610,12 +1614,18 @@ impl MeridianApp {
 
     /// The open just begun on a worker adds `what` to the open Protocol, in `dir`: a sheet says so
     /// until it lands, in place of the banner an open stands under.
-    pub(super) fn opening_adds(&mut self, what: String, dir: PathBuf) {
+    pub(super) fn opening_adds(
+        &mut self,
+        what: String,
+        dir: PathBuf,
+        now_in: std::sync::Arc<std::sync::OnceLock<PathBuf>>,
+    ) {
         self.notifications
             .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
         if let Some(opening) = self.opening.as_mut() {
             opening.adding = Some(what.clone());
             opening.adds_to = Some(dir);
+            opening.now_in = now_in;
             self.overlay = Some(Overlay::Adding(what));
         }
     }
@@ -1637,14 +1647,17 @@ impl MeridianApp {
     }
 
     /// Whether `named`, a Protocol's folder or a file in it, is in a folder sources are being
-    /// added to, however either path is spelt.
+    /// added to, by the name it had before the add or has since, however either path is spelt.
     fn being_added_to(&self, named: &std::path::Path) -> bool {
         let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         self.adds_left
             .iter()
             .chain(&self.opening)
-            .filter_map(|o| o.adds_to.as_deref())
-            .any(|adds_to| real(named).starts_with(real(adds_to)))
+            .filter_map(|o| o.adds_to.as_deref().map(|dir| (dir, o.now_in.get())))
+            .any(|(was, now)| {
+                let named = real(named);
+                named.starts_with(real(was)) || now.is_some_and(|now| named.starts_with(real(now)))
+            })
     }
 
     /// Keep `add`, which another open has taken the place of, to be landed by
@@ -1684,6 +1697,12 @@ impl MeridianApp {
         }
         for mut left in std::mem::take(&mut self.adds_left) {
             left.take_answer();
+            // Its canvas would take the place of the newer open: that one lands first, or fails
+            // (`an_open_that_takes_an_adds_place_lands_though_the_add_ends_first`).
+            if self.opening.is_some() && left.adds_to == self.open_protocol_dir() {
+                self.adds_left.push(left);
+                continue;
+            }
             let Some(read) = left.arrived.take() else {
                 self.adds_left.push(left);
                 continue;
@@ -1808,11 +1827,25 @@ impl MeridianApp {
             return;
         }
         self.land_opened(ctx, &path, telemetry, opened, then);
+        // The window may have let go of a Protocol being added to.
+        self.stand_the_adding_sheet();
     }
 
-    /// Drop the open running on a worker, if one is. An add is kept to be landed without its
-    /// canvas ([`Self::land_adds_left`]). An open's channel goes with it, and the document
-    /// the worker builds is dropped on that thread.
+    /// [`Self::open_protocol_path`] on a worker, over an add under way there: how an open held for
+    /// a folder's grant takes an add's place. A test hook.
+    #[doc(hidden)]
+    pub fn open_protocol_in_an_adds_place(&mut self, ctx: &egui::Context, path: &str) {
+        self.open_protocol_path_then(
+            ctx,
+            path,
+            ProtocolOpenTelemetry::Internal,
+            Some(AfterOpen::Nothing),
+        );
+    }
+
+    /// Drop the open running on a worker, if one is. An add is kept to be landed by
+    /// [`Self::land_adds_left`], on its canvas when the window still holds its Protocol. An
+    /// open's channel goes with it, and the document the worker builds is dropped on that thread.
     pub(super) fn drop_opening(&mut self) {
         if let Some(dropped) = self.opening.take() {
             self.notifications

@@ -96,10 +96,12 @@ fn add_and_open(
     joins: &[crate::own_files::AcceptedJoin],
     runner: crate::run::Runner,
     mode: crate::design::Mode,
+    now_in: &std::sync::OnceLock<PathBuf>,
 ) -> Result<AddedProtocol, String> {
     let discoverer = crate::discovery::Dovetail::new(&runner);
     let added =
         crate::own_files::add_sources_with(&mut protocol, paths, joins, &runner, &discoverer)?;
+    let _ = now_in.set(protocol.dir.clone());
     let canvas = if protocol.sources.tables.len() > 1 {
         crate::model_pane::ModelPane::open(protocol.clone(), runner)
             .map(|pane| AddedCanvas::Model(Box::new(pane)))
@@ -686,8 +688,10 @@ impl MeridianApp {
         let joins = joins.unwrap_or_default().to_vec();
         let mode = self.mode;
         let dir = asked.was.clone();
+        let now_in = std::sync::Arc::new(std::sync::OnceLock::new());
+        let renamed_to = std::sync::Arc::clone(&now_in);
         let read = move || {
-            let added = add_and_open(protocol, &asked.paths, &joins, runner, mode);
+            let added = add_and_open(protocol, &asked.paths, &joins, runner, mode, &renamed_to);
             AddedRead { asked, added }
         };
         if !self.opens_on_a_worker {
@@ -706,7 +710,7 @@ impl MeridianApp {
             ProtocolOpenTelemetry::Internal,
             AfterOpen::Nothing,
         ) {
-            self.opening_adds(what, dir);
+            self.opening_adds(what, dir, now_in);
         }
     }
 
