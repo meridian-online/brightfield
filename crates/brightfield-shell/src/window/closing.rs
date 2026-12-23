@@ -1236,10 +1236,11 @@ impl MeridianApp {
     ///
     /// [`Self::save_protocol`] raises its own banner for a Protocol or a chart
     /// it could not write, so those two say why already. It answers `None` for
-    /// a window with no Protocol behind it — a chart spec, a shipped start —
-    /// where the Save verb writes no file and this cannot write one either;
-    /// that window says so in the chart banner rather than closing over an
-    /// edit it did not keep.
+    /// a window with no Protocol behind it (a chart spec, a shipped start) and
+    /// for a Protocol it may not write to, where the Save verb writes no file
+    /// and this cannot write one either; that window says so in a banner, with
+    /// the greyed Save's own sentence, rather than closing over an edit it did
+    /// not keep.
     fn save_for_close_with_reopen(
         &mut self,
         ctx: &egui::Context,
@@ -1261,13 +1262,18 @@ impl MeridianApp {
             Some(Ok(_)) => !self.has_unsaved_work(),
             Some(Err(_)) => false,
             None => {
+                let title = if self.held_protocol_dir().is_some() {
+                    "Could not save changes"
+                } else {
+                    "Could not save this chart"
+                };
+                let why = match self.availability_of(super::SAVE_PROTOCOL) {
+                    Some(brightfield_keys::Availability::Missing(why)) => why,
+                    _ => super::situation::NO_PROTOCOL_TO_SAVE_INTO.to_string(),
+                };
                 self.notifications.raise(
-                    Notification::new(
-                        NotificationId::new("save-chart"),
-                        Severity::Error,
-                        "Could not save this chart",
-                    )
-                    .body(super::situation::NO_PROTOCOL_TO_SAVE_INTO),
+                    Notification::new(NotificationId::new("save-chart"), Severity::Error, title)
+                        .body(why),
                 );
                 false
             }

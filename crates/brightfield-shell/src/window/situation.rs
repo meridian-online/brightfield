@@ -42,7 +42,8 @@ const NEEDS_NEWER_BRIGHTFIELD: &str =
 pub(super) const NO_PROTOCOL_TO_SAVE_INTO: &str =
     "Open or create a Protocol before saving this chart.";
 
-/// Said by the greyed Save over a Protocol whose folder or file is read-only.
+/// Said over a Protocol whose folder or file is read-only: by the greyed Save,
+/// and by the close question's Save.
 const FOLDER_NOT_WRITABLE: &str = "Brightfield cannot save changes to this Protocol's folder.";
 
 /// Whether `dir` is an existing writable Protocol folder on disk: verifies

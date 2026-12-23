@@ -486,8 +486,10 @@ fn editor_toolbar_verbs(doc: &mut ChartDoc) -> Vec<&'static str> {
 /// `overlay_wiring.rs::every_chart_palette_candidate_actually_dispatches`
 /// uses for the command palette.
 ///
-/// The editor declares two saves over a Protocol, its own file's and the
-/// Protocol's, each under a verb of its own, so both dispatch.
+/// This document has no Protocol behind it, so the editor declares its own
+/// file's save alone here;
+/// `one_step_protocol.rs::the_inspector_rail_offers_each_save_by_name` reads
+/// both saves over a Protocol.
 ///
 /// Proof this sweep can fail: dropping the `"save-spec"` arm below (so it
 /// falls to the `other => panic!` case) reddens this test with "save-spec is

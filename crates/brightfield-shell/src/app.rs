@@ -1273,6 +1273,7 @@ impl ChartDoc {
         self.views_are_steps = true;
         self.unread_chart = None;
         self.generated_text_saved = false;
+        self.protocol_save = None;
         self.pending_settled = false;
         self.typed.clear();
         self.typed_stamps.clear();

@@ -653,18 +653,14 @@ fn untrusted_manifest_protocol_is_not_editable_and_refuses_saving_or_recording()
     assert_eq!(before, after, "untrusted manifest must never be modified");
 }
 
-/// Save is greyed over a Protocol whose file cannot be written, and stays live over one whose
-/// folder is gone, where it says so in a banner.
-#[test]
-fn save_over_unsaved_work_reads_whether_the_protocols_folder_can_be_written() {
-    use brightfield_keys::Availability;
-    let (_held, root) = isolate("manifest_read_only");
-    let dir = root.join("proto_read_only");
-    write_manifest_protocol(&dir, "# read only");
-    trust::Store::current().trust(&dir).expect("trust dir");
+/// A window over a trusted Protocol in `dir` with one kept step no file holds, whose manifest is
+/// then made read-only. `None` where this process ignores file permissions, so it cannot be.
+fn kept_step_over_a_read_only_manifest(root: &Path, dir: &Path) -> Option<Window> {
+    write_manifest_protocol(dir, "# read only");
+    trust::Store::current().trust(dir).expect("trust dir");
     let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
     let mut win = Window::empty(&root.join("history"));
-    win.open_protocol(&dir);
+    win.open_protocol(dir);
     let fetch_op = checked_operator_step(
         "http_fetch@1",
         serde_json::json!({
@@ -679,7 +675,7 @@ fn save_over_unsaved_work_reads_whether_the_protocols_folder_can_be_written() {
         .keep_operator_step("fetch_feed".to_string(), fetch_op, &ctx));
     assert_eq!(
         win.app.availability_of("save-protocol"),
-        Some(Availability::Available)
+        Some(brightfield_keys::Availability::Available)
     );
 
     let mut permissions = std::fs::metadata(&manifest_path).unwrap().permissions();
@@ -691,9 +687,22 @@ fn save_over_unsaved_work_reads_whether_the_protocols_folder_can_be_written() {
         .is_ok()
     {
         eprintln!("this process ignores file permissions; the file cannot be made read-only");
-        return;
+        return None;
     }
     assert!(win.app.has_unsaved_work());
+    Some(win)
+}
+
+/// Save is greyed over a Protocol whose file cannot be written, and stays live over one whose
+/// folder is gone, where it says so in a banner.
+#[test]
+fn save_over_unsaved_work_reads_whether_the_protocols_folder_can_be_written() {
+    use brightfield_keys::Availability;
+    let (_held, root) = isolate("manifest_read_only");
+    let dir = root.join("proto_read_only");
+    let Some(win) = kept_step_over_a_read_only_manifest(&root, &dir) else {
+        return;
+    };
     assert_eq!(
         win.app.availability_of("save-protocol"),
         Some(Availability::Missing(
@@ -705,6 +714,37 @@ fn save_over_unsaved_work_reads_whether_the_protocols_folder_can_be_written() {
     assert_eq!(
         win.app.availability_of("save-protocol"),
         Some(Availability::Available)
+    );
+}
+
+/// The close question's Save, over a Protocol whose file cannot be written, gives the greyed
+/// Save's reason and keeps the window and its step.
+#[test]
+fn save_and_close_over_a_read_only_protocol_says_its_folder_cannot_be_written() {
+    let (_held, root) = isolate("manifest_read_only_close");
+    let dir = root.join("proto_read_only_close");
+    let Some(mut win) = kept_step_over_a_read_only_manifest(&root, &dir) else {
+        return;
+    };
+    win.request_close();
+    assert!(win.app.close_question().is_some());
+    let ctx = win.ctx.clone();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::SaveAndClose);
+    win.settle();
+    assert!(win.app.has_unsaved_work());
+    let said: Vec<_> = win
+        .app
+        .notifications()
+        .iter()
+        .map(|n| (n.title.clone(), n.body.clone()))
+        .collect();
+    assert!(
+        said.iter()
+            .any(|(title, body)| title == "Could not save changes"
+                && body.as_deref()
+                    == Some("Brightfield cannot save changes to this Protocol's folder.")),
+        "the close question's Save says something else: {said:?}"
     );
 }
 
