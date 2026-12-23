@@ -273,7 +273,7 @@ dependencies = [
 [[package]]
 name = "arcform"
 version = "0.3.0"
-source = "git+https://github.com/meridian-online/arcform?rev=06a0a05405289e7bd3be20416426b84ae77b89da#06a0a05405289e7bd3be20416426b84ae77b89da"
+source = "git+https://github.com/meridian-online/arcform?rev=5e2bc2542a268bd71f6d8470ee8e107a079e7edd#5e2bc2542a268bd71f6d8470ee8e107a079e7edd"
 dependencies = [
  "aes-siv",
  "base64 0.22.1",

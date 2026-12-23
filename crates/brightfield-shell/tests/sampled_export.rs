@@ -1332,7 +1332,7 @@ height: {H}
     )
 }
 
-/// **AC2: a navigation that narrows under the ceiling draws complete, with no
+/// **A navigation that narrows under the ceiling draws complete, with no
 /// notice.**
 ///
 /// A settled navigation now re-asks the sampling policy for the row count

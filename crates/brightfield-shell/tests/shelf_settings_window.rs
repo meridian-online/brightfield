@@ -192,7 +192,7 @@ fn left_after_backing_out(
 }
 
 // ---------------------------------------------------------------------------
-// AC1: with the navigator rail open.
+// With the navigator rail open.
 // ---------------------------------------------------------------------------
 
 /// **`Tab`, `Tab`, `Tab`, `j` ends on the columns with the cursor moved, so no
@@ -386,7 +386,7 @@ fn turning_to_the_settings_backs_a_previewed_column_out() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4: the card, with the rail shut.
+// The card, with the rail shut.
 // ---------------------------------------------------------------------------
 
 /// **With the rail shut, `Tab` turns the card hung from the cell to the same

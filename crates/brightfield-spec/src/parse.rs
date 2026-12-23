@@ -25,6 +25,7 @@ mod warnings;
 
 pub use serialise::{serialise_spec, serialise_value, MERIDIAN_COLOR_RANGE_HEX};
 pub use transforms::AGGREGATE_CHANNEL_FIELDS;
+pub(crate) use transforms::PER_ROW_FIELDS;
 use walk::Walker;
 pub use warnings::{ChartRef, ParseWarning};
 
@@ -636,7 +637,7 @@ plot:
         }
     }
 
-    /// **AC3.** `xyDomain` carries a `$param` reference the way `fxDomain` and
+    /// `xyDomain` carries a `$param` reference the way `fxDomain` and
     /// `fyDomain` already do. The two parametrised tests above cover this
     /// once `xyDomain` is IN [`LIFT_SURFACE_FIELDS`], but they iterate the
     /// array rather than naming a field, so removing an entry only shrinks

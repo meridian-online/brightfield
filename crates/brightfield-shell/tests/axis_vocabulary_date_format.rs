@@ -202,7 +202,7 @@ fn default_clock() -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — a date axis
+// A date axis
 // ---------------------------------------------------------------------------
 
 /// **On a date axis, `%b` prints the tick at 2024-03-01 as `Mar`, `%Y-%m-%d`
@@ -248,7 +248,7 @@ fn a_date_format_follows_the_key_of_the_axis_the_dates_are_on() {
 }
 
 // ---------------------------------------------------------------------------
-// AC2 — a timestamp axis
+// A timestamp axis
 // ---------------------------------------------------------------------------
 
 /// **On a timestamp axis, `%H:%M` prints the tick at five past two in the
@@ -299,7 +299,7 @@ ATTRS
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — what the reader does not handle
+// What the reader does not handle
 // ---------------------------------------------------------------------------
 
 /// **A directive the reader does not handle is named in the warning banner with
@@ -394,7 +394,7 @@ fn a_repaint_says_a_crossed_format_once() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — no format
+// No format
 // ---------------------------------------------------------------------------
 
 /// **A date axis whose spec sets no format draws the text it drew before a date

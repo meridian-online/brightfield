@@ -1,6 +1,6 @@
 //! Mark, axis and colour settings rows, parsers, format presets, and row-stepping rules.
 
-use brightfield_engine::ColumnMoments;
+use brightfield_engine::{ColumnMoments, ColumnProfile};
 use brightfield_render::axis::{axis_kind, tick_count_applies, top_tick_text, AxisKind};
 use brightfield_render::channel::Channel;
 use brightfield_render::mark::{zero_baseline_channel_for, DOT_RADIUS};
@@ -20,16 +20,19 @@ use brightfield_spec::layout::{
     resolve_colour_range, resolve_colour_reverse, resolve_colour_scale_diverging,
     resolve_colour_scale_log, resolve_colour_scale_quantile, resolve_colour_scale_quantize,
     resolve_colour_scheme_name, resolve_colour_steps, resolve_grid_lines, resolve_tick_counts,
-    tick_count_target, AxisTitle, ColourDomain, ColourScaleReading, DomainReading, ScaleReading,
-    ScaleType, TickFormatReading, DEFAULT_COLOUR_STEPS, DEFAULT_QUANTILE_STEPS, DEFAULT_TICK_COUNT,
-    MAX_COLOUR_STEPS, MAX_TICK_COUNT,
+    tick_count_target, AxisTitle, ColourDomain, ColourScaleReading, DomainReading, PlotAxis,
+    ScaleReading, ScaleType, TickFormatReading, DEFAULT_COLOUR_STEPS, DEFAULT_QUANTILE_STEPS,
+    DEFAULT_TICK_COUNT, MAX_COLOUR_STEPS, MAX_TICK_COUNT,
 };
 use brightfield_spec::number_format::NumberFormat;
 use brightfield_spec::vocab::{mark_option_is_consumed_by, MarkKind};
 use brightfield_workbench::channel::ShelfChannel;
 
 use super::{binding, Binding, ShelfChannels, AN_EXPRESSION};
-use crate::shelf_edit::{mark_cell_marks, marks_of, number_value, reads_selection};
+use crate::shelf_edit::{
+    axis_summary, holds_no_numbers, mark_cell_marks, marks_of, number_value, reads_selection,
+    summary_word, NO_SUMMARY, SUMMARY_STEPS,
+};
 
 // ---------------------------------------------------------------------------
 // The settings list: the rows of the mark, an axis or colour, read from the plot.
@@ -41,6 +44,22 @@ pub const AUTO: &str = "auto";
 /// What a title row reads where the axis draws no title: the file suppresses
 /// it, or the channel holds no column to name it from.
 pub const NO_TITLE: &str = "none";
+
+/// The name of the summary row, the first on an axis whose mark can draw one
+/// figure a group.
+pub const SUMMARY_ROW: &str = "summary";
+
+/// The foot's sentence for the summary row.
+const SUMMARY_SAYS: &str =
+    "The figure drawn for each group: its average, total, smallest, largest or count. None draws the column's own values.";
+
+/// Why the summary row does not step on a count of rows (`{ count: }`).
+const SUMMARY_COUNTS_ROWS: &str =
+    "This counts rows, so there is no column to summarise. Choose one from the columns first";
+
+/// Why the summary row does not step over a count of a column of names or dates.
+const SUMMARY_NO_NUMBERS: &str =
+    "This column holds no numbers, so it can only be counted. Choose a column of numbers first";
 
 /// The name of the title row.
 pub const TITLE_ROW: &str = "title";
@@ -543,8 +562,8 @@ const DOMAIN_UNBOUND: &str = "Nothing is on colour, so there are no ends to set"
 
 /// Why the scale row leaves a scale the file writes that the shelf does not
 /// offer, such as a `$param`, or `log` and `quantile` on a chart whose marks do
-/// not draw them. A word no renderer here
-/// draws, such as `symlog`, is left as written too, and the row warns by its
+/// not draw them. A word the chart does not draw, those two there or `symlog`
+/// anywhere, is left as written too, and the row warns by its
 /// [`SettingRow::drawn_instead`].
 const SCALE_THE_FILES: &str =
     "The chart's file sets this scale, and the chart shelf leaves it as written";
@@ -558,7 +577,9 @@ const DOMAIN_THE_FILES: &str =
 /// muted, and warns where the chart cannot draw the file's word
 /// ([`SettingRow::warns`]), as
 /// `a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files` holds.
-const LEFT_AS_WRITTEN: [&str; 4] = [
+const LEFT_AS_WRITTEN: [&str; 6] = [
+    SUMMARY_COUNTS_ROWS,
+    SUMMARY_NO_NUMBERS,
     SCALE_THE_FILES,
     DOMAIN_THE_FILES,
     SIZE_THE_FILES,
@@ -1038,7 +1059,8 @@ impl SettingRow {
     /// A row muted only because the shelf leaves the file's own word as written
     /// (a `$param`) does not warn: the chart draws what the
     /// file asks, and the shelf just does not offer that word. One whose word the
-    /// chart cannot draw (`colorScale: symlog`) warns by its `drawn_instead`.
+    /// chart cannot draw (`colorScale: symlog`, or `log` on a hexbin) warns by its
+    /// `drawn_instead`.
     #[must_use]
     pub fn warns(&self) -> bool {
         self.drawn_instead.is_some()
@@ -1070,7 +1092,8 @@ impl SettingRow {
                 SCALE_ROW => {
                     SCALE_STEPS.contains(&self.value.as_str()) || self.drawn_instead.is_some()
                 }
-                FORMAT_ROW | GRID_ROW | ZERO_ROW | REVERSE_ROW | SCHEME_ROW | LEGEND_ROW => true,
+                SUMMARY_ROW | FORMAT_ROW | GRID_ROW | ZERO_ROW | REVERSE_ROW | SCHEME_ROW
+                | LEGEND_ROW => true,
                 DOMAIN_ROW => matches!(self.value.as_str(), AUTO | FIXED_DOMAIN),
                 _ => false,
             }
@@ -1130,6 +1153,11 @@ impl SettingRow {
     pub fn stepped(&self, by: isize) -> Option<SettingValue> {
         if !self.steps() || self.name == FORMAT_ROW {
             return None;
+        }
+        if self.name == SUMMARY_ROW {
+            let at = SUMMARY_STEPS.iter().position(|(w, _)| *w == self.value)?;
+            let (word, _) = SUMMARY_STEPS.get(at.checked_add_signed(by)?)?;
+            return Some(SettingValue::Word((*word).to_string()));
         }
         if self.name == DOMAIN_ROW {
             return match (self.value.as_str(), by.signum()) {
@@ -1332,6 +1360,9 @@ pub struct ColourScaleFacts {
     /// Whether the chart's marks draw `log` and `quantile`, which the scale row
     /// offers only then.
     pub log_quantile: bool,
+    /// Whether the file's scale is a `log` or `quantile` that Brightfield draws
+    /// and this chart's marks do not, which the foot words as the chart's limit.
+    pub undrawn_here: bool,
     /// Whether the scale is diverging, which the scheme row offers its own two
     /// schemes for.
     pub diverging: bool,
@@ -1492,7 +1523,7 @@ impl ChannelSettings {
         let titles = resolve_axis_titles(plot);
         let scales = read_plot_scales_in(plot, &spec.params);
         let domains = read_domains_in(plot, &spec.params);
-        Self {
+        let mut rows = Self {
             mark: mark_rows(plot, 0),
             x: axis_rows(AxisRowInputs {
                 plot,
@@ -1523,16 +1554,55 @@ impl ChannelSettings {
                 marks,
                 moments,
             ),
-        }
+        };
+        rows.put_summary_rows(plot, 0, drawn);
+        rows
     }
 
-    /// These rows with the mark's read from `layer` of `plot`
-    /// ([`shelf_layers`](crate::shelf_edit::shelf_layers)), the layer the mark
-    /// cell names. The constructors read the first.
+    /// These rows with the mark's, and the summary of x and y, read from `layer`
+    /// of `plot` ([`shelf_layers`](crate::shelf_edit::shelf_layers)), the layer
+    /// the cells name, and judged against `drawn`. The constructors read the
+    /// first.
     #[must_use]
-    pub fn with_mark_layer(mut self, plot: &PlotNode, layer: usize) -> Self {
+    pub fn with_mark_layer(mut self, plot: &PlotNode, layer: usize, drawn: &ScaleSet) -> Self {
         self.mark = mark_rows(plot, layer);
+        self.put_summary_rows(plot, layer, drawn);
         self
+    }
+
+    /// These rows with a file's count of a column that `table`, the layer's
+    /// profile, says holds no numbers left as it is: there is no average of a
+    /// station's name for the summary row to step to.
+    #[must_use]
+    pub fn with_columns_counted(
+        mut self,
+        plot: &PlotNode,
+        layer: usize,
+        table: &[ColumnProfile],
+    ) -> Self {
+        for (rows, axis) in [(&mut self.x, PlotAxis::X), (&mut self.y, PlotAxis::Y)] {
+            let names = axis_summary(plot, layer, axis)
+                .and_then(|held| held.column)
+                .is_some_and(|column| holds_no_numbers(&column, table));
+            if let Some(row) = rows.iter_mut().find(|row| names && row.name == SUMMARY_ROW) {
+                row.reason = Some(SUMMARY_NO_NUMBERS.to_string());
+                row.set = false;
+            }
+        }
+        self
+    }
+
+    /// Put the summary row of `layer` at the head of each axis that has one.
+    fn put_summary_rows(&mut self, plot: &PlotNode, layer: usize, drawn: &ScaleSet) {
+        for (rows, axis) in [
+            (&mut self.x, ShelfChannel::X),
+            (&mut self.y, ShelfChannel::Y),
+        ] {
+            rows.retain(|row| row.name != SUMMARY_ROW);
+            if let Some(row) = summary_row(plot, layer, axis, drawn) {
+                rows.insert(0, row);
+            }
+        }
     }
 
     /// These rows with the format each axis's column gets from its type
@@ -1799,8 +1869,11 @@ fn colour_rows(
             &coloured
         })
     });
-    let quantile = log_quantile && resolve_colour_scale_quantile(plot, &spec.params);
-    let log = log_quantile && resolve_colour_scale_log(plot, &spec.params);
+    let files_quantile = resolve_colour_scale_quantile(plot, &spec.params);
+    let files_log = resolve_colour_scale_log(plot, &spec.params);
+    let quantile = log_quantile && files_quantile;
+    let log = log_quantile && files_log;
+    let undrawn_here = bound && !log_quantile && (files_quantile || files_log);
     let drawn_pivot = match drawn.get(Channel::Fill) {
         Some(Scale::Diverging { pivot, .. }) => Some(*pivot),
         _ => None,
@@ -1826,6 +1899,7 @@ fn colour_rows(
         },
         quantile,
         log_quantile,
+        undrawn_here,
         diverging,
         range: own_colour_range(spec, plot),
     };
@@ -1873,17 +1947,20 @@ fn colour_rows(
             .is_some_and(|value| read_colour_scale(value) == ColourScaleReading::Unknown);
     let scale = SettingRow {
         colour: Some(facts.clone()),
-        drawn_instead: undrawn.then_some("linear"),
+        // A colour that paints names draws no ramp, so its row gives that reason
+        // and warns by it.
+        drawn_instead: (undrawn || (undrawn_here && !names)).then_some("linear"),
         ..row(
             SCALE_ROW,
             scale_word.to_string(),
             scale_word != "linear",
             match scale_word {
-                "quantile" => SCALE_QUANTILE_SAYS,
-                "log" => SCALE_LOG_SAYS,
+                "quantile" if quantile => SCALE_QUANTILE_SAYS,
+                "log" if log => SCALE_LOG_SAYS,
                 _ => COLOUR_SCALE_SAYS,
             },
             unbound(SCALE_UNBOUND)
+                .or_else(|| (undrawn_here && names).then(|| SCALE_NAMES.to_string()))
                 .or_else(|| files_scale.as_ref().map(|_| SCALE_THE_FILES.to_string()))
                 .or_else(|| names.then(|| SCALE_NAMES.to_string())),
         )
@@ -2086,11 +2163,9 @@ fn axis_rows(inputs: AxisRowInputs<'_>) -> Vec<SettingRow> {
         domain,
         marks,
     } = inputs;
-    // brightfield's own title is the name of the column the axis holds.
-    let derived = match binding {
-        Binding::Column(name) => Some(name.as_str()),
-        Binding::Unset | Binding::Expression => None,
-    };
+    // brightfield's own title is the name of the column the axis holds, and
+    // `Count` over a count.
+    let derived = binding.derived_title();
     let (title_value, title_set) = match title {
         AxisTitle::Derive => (derived.unwrap_or(NO_TITLE).to_string(), false),
         AxisTitle::Override(text) => (text.clone(), derived != Some(text.as_str())),
@@ -2272,6 +2347,52 @@ fn axis_rows(inputs: AxisRowInputs<'_>) -> Vec<SettingRow> {
     ];
     rows.extend(by_name_rows(plot, axis, drawn));
     rows
+}
+
+/// The summary row of `axis` on `layer` of `plot`, or `None` where the layer's
+/// mark draws no summary there ([`axis_summary`]) or the axis was drawn over
+/// names or dates.
+///
+/// The row is set while the file holds a summary of a column, save the average a
+/// bar starts on, which is brightfield's own.
+fn summary_row(
+    plot: &PlotNode,
+    layer: usize,
+    axis: ShelfChannel,
+    drawn: &ScaleSet,
+) -> Option<SettingRow> {
+    let (along, channel) = if axis == ShelfChannel::X {
+        (PlotAxis::X, Channel::X)
+    } else {
+        (PlotAxis::Y, Channel::Y)
+    };
+    let held = axis_summary(plot, layer, along)?;
+    if held.func.is_none()
+        && matches!(
+            drawn.get(channel),
+            Some(Scale::Band { .. } | Scale::Time { .. })
+        )
+    {
+        return None;
+    }
+    Some(SettingRow {
+        name: SUMMARY_ROW,
+        value: held.func.map_or(NO_SUMMARY, summary_word).to_string(),
+        set: held.column.is_some() && held.func.is_some() && held.func != held.starts_on(),
+        reason: held
+            .column
+            .is_none()
+            .then(|| SUMMARY_COUNTS_ROWS.to_string()),
+        by_name: false,
+        kind: SettingKind::Enumerated,
+        says: SUMMARY_SAYS,
+        from: None,
+        format: None,
+        range: None,
+        colour: None,
+        drawn_instead: None,
+        linear_only_scale: false,
+    })
 }
 
 /// The rows found by name on one axis: ticks, grid, zero and reverse, each

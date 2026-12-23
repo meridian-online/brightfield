@@ -531,7 +531,7 @@ fn the_registrys_numeric_tile_declares_a_ghost_behind_a_filtered_subset() {
     );
 }
 
-/// **AC4's other half — the emitter names a token, it does not spell a colour.**
+/// **The emitter names a token, it does not spell a colour.**
 ///
 /// Two claims, and it takes both. The emitted fill has to be one of the design
 /// system's warm-gray steps, which is what a colour invented for the occasion

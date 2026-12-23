@@ -159,7 +159,7 @@ fn refusal_of(session: &mut Session, condition: &str) -> ConditionRefusal {
     from_count
 }
 
-/// **AC1.** The rows a condition keeps, paged, are the rows the file holds
+/// The rows a condition keeps, paged, are the rows the file holds
 /// under it, and the count agrees.
 #[test]
 fn a_condition_reads_the_rows_it_keeps_across_pages_and_counts_them() {
@@ -190,7 +190,7 @@ fn a_condition_reads_the_rows_it_keeps_across_pages_and_counts_them() {
     }
 }
 
-/// **AC2.** A read under a condition leaves nothing behind: the step read
+/// A read under a condition leaves nothing behind: the step read
 /// without one, and the chart drawn from it, still hold every row.
 #[test]
 fn a_read_without_a_condition_after_one_gives_every_row_and_so_does_the_chart() {
@@ -224,7 +224,7 @@ fn a_read_without_a_condition_after_one_gives_every_row_and_so_does_the_chart() 
     assert_eq!(rows(&chart), ALL_ROWS, "the chart drawn from the step");
 }
 
-/// **AC3.** A condition carrying a second statement is refused, by the probe
+/// A condition carrying a second statement is refused, by the probe
 /// and not by DuckDB failing the composed query, and nothing in it ran.
 #[test]
 fn a_condition_carrying_a_second_statement_is_refused_and_runs_nothing() {
@@ -247,7 +247,7 @@ fn a_condition_carrying_a_second_statement_is_refused_and_runs_nothing() {
     );
 }
 
-/// **AC3, the case only the probe stops.** The two conditions above would
+/// **The case only the probe stops.** The two conditions above would
 /// also fail as composed, because the read puts the condition inside
 /// parentheses and a `;` inside parentheses does not parse. This one closes
 /// those parentheses itself, creates the table as a statement of its own, and
@@ -270,7 +270,7 @@ fn a_condition_that_closes_the_reads_parentheses_is_refused_and_runs_nothing() {
     );
 }
 
-/// **AC3a.** A trailing comment in the condition ends at the condition's own
+/// A trailing comment in the condition ends at the condition's own
 /// line and swallows nothing the read wraps after it.
 #[test]
 fn a_trailing_comment_swallows_neither_the_limit_nor_the_offset() {
@@ -286,7 +286,7 @@ fn a_trailing_comment_swallows_neither_the_limit_nor_the_offset() {
     );
 }
 
-/// **AC4.** A condition DuckDB cannot parse is refused with DuckDB's own
+/// A condition DuckDB cannot parse is refused with DuckDB's own
 /// message, read back here from the duckdb crate's own `prepare` over the
 /// same probe; a condition of two clauses is read as written.
 #[test]
