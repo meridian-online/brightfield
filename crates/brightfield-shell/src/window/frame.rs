@@ -1772,6 +1772,8 @@ impl MeridianApp {
                         && (self.charts.doc.stacked_tiles().is_some() || standalone_split)));
             let had_grid = self.charts.doc.grid_drawn().is_some();
             self.charts.doc.begin_grid_frame();
+            let from_run = self.holds_a_moved_node() || self.run_table_copy.is_some();
+            self.charts.doc.set_rows_from_run(from_run);
             // The panel file of the tile open as the chart document, when one
             // is: the canvas draws the way back to every tile above it.
             let open_tile_file: Option<PathBuf> = self.tiles.as_ref().and_then(|tiles| {

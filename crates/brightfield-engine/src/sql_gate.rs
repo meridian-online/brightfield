@@ -130,6 +130,32 @@ pub(super) fn unordered_window_sql(rows_sql: &str, offset: u64, limit: u64) -> S
     )
 }
 
+/// The window SQL over `rows_sql` in the order `source` holds its rows, for a
+/// `source` that hands them back in one order on every read (a file, or the
+/// session's copy of one).
+///
+/// The row number is taken inside a CTE that takes `source`'s name, so it is
+/// the row's place in the source, before any selection or condition in
+/// `rows_sql` runs. A condition that DuckDB answers with a join can hand rows
+/// back in another order, and the outer sort puts them right.
+pub(super) fn stored_order_window_sql(
+    rows_sql: &str,
+    source: &str,
+    offset: u64,
+    limit: u64,
+) -> String {
+    let source = source.replace('"', "\"\"");
+    format!(
+        "WITH \"{source}\" AS (SELECT *, row_number() OVER () AS \"{STORED_ROW}\" \
+         FROM main.\"{source}\") \
+         SELECT * EXCLUDE (\"{STORED_ROW}\") FROM ({rows_sql}) AS bf_step_rows \
+         ORDER BY \"{STORED_ROW}\" LIMIT {limit} OFFSET {offset}"
+    )
+}
+
+/// The column [`stored_order_window_sql`] numbers a source's rows in.
+const STORED_ROW: &str = "__bf_stored_row";
+
 /// The window SQL over `rows_sql` ordered by `order`, then by each of its
 /// `width` columns by position, so ties between equal keys still fall in one
 /// fixed order. The order sits on lines of its own, so a trailing `--` comment
