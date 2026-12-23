@@ -1062,7 +1062,7 @@ fn surfaces(app: &mut MeridianApp) -> Surfaces {
 /// **The shipped surfaces do not notice a hover.**
 ///
 /// The same scripted brush is run twice — once with a rest over a mark
-/// inserted before it, once without — and everything [`Surfaces`] holds is compared.
+/// inserted before it, once without — and the two [`Surfaces`] are compared.
 /// The hover is asserted to have *happened* in the first run, so a comparison
 /// of two runs that both did nothing cannot pass this.
 #[test]
