@@ -26,11 +26,13 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 - In a generated dashboard, the histogram of a column with a long right tail, no zero or negative values and a maximum at least ten times its minimum now opens on a log axis, so its rows spread across the bars instead of piling into the first few.
 - The downloaded and Homebrew app is now `Brightfield Studio.app`, so it reads apart from the Mac App Store's `Brightfield.app` in Spotlight, Launchpad, the Dock and Open With when both are installed. The `brightfield` command, `brew install meridian-online/tap/brightfield` and your settings are unchanged. Homebrew replaces the old app when it upgrades. If you installed from the disk image, delete the old `Brightfield.app` after you drag the new one in, unless it came from the App Store. A Dock icon kept from the old app needs adding again.
 - Upgraded FineType to `v0.6.71`. Opening a CSV or Parquet file with typed columns is faster, since FineType no longer rebuilds its value checks for every value, and six more timestamp formats are recognised.
+- The rows of a SQL statement typed in the palette follow the typing sooner: it is read once the text rests for 100 ms, down from 300 ms. DuckDB's reason for refusing a statement still waits for 300 ms, so it does not flicker while you type.
 
 ### Fixed
 
 - `⌘S` in the YAML editor now saves the text into the Protocol when its chart has never been saved. It wrote only a temporary file, showed nothing left to save, and lost the text when the window closed.
 - Opening a Protocol of your own files, adding a file or a join to it, or looking at a table no run has made no longer runs its `COPY ... TO` and `EXPORT DATABASE` steps, nor its `parquet_export`, `datapackage_describe`, `ducklake_write`, `ducklake_publish` and `lake_descriptor` steps. Only Run writes or publishes their files.
+- Text that does not parse yet, typed over a step's table, no longer makes the next preview load the data file again.
 - Joining columns that hold different kinds of value, such as a number and text, now names both columns, what each contains and a value that does not fit, in place of DuckDB's error over generated names. The message also shows when a working join is changed to one that cannot run.
 - The USGS earthquakes example opens without a warning: its depth histogram counts on a linear axis, where the bars can be compared.
 - The chart shelf names the mark drawn over a map's or chart's grey background marks, so the earthquake map reads `hexbin` rather than `dot`, and the mark list switches it between hexagons and points.
