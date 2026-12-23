@@ -2239,8 +2239,8 @@ impl ProtocolModel {
     }
 
     /// Whether `mark` is about one thing `step` makes, whose own issue says so.
-    /// The `Warnings` filter finds it there, without matching everything else
-    /// the step makes.
+    /// The `Warnings` filter finds it there, so the step's other tables are left
+    /// out (`the_warnings_filter_keeps_the_table_a_warning_is_about_and_not_its_siblings`).
     pub(super) fn is_on_its_own_node(&self, step: &str, mark: &StepMark) -> bool {
         let about_one = mark.asset().is_some() || matches!(mark, StepMark::UnreadStatement { .. });
         about_one
