@@ -950,7 +950,9 @@ fn find_statement_cursor_for_output(sql: &str, target_label: &str) -> Option<usi
 /// is not trusted, whatever its record of sources names.
 fn paths_a_preview_may_read(dir: &Path) -> Vec<PathBuf> {
     let mut paths = crate::grants::store().folders();
-    paths.extend(crate::own_files::source_files(dir).unwrap_or_default());
+    // A record may name a file from the Protocol's folder.
+    let sources = crate::own_files::source_files(dir).unwrap_or_default();
+    paths.extend(sources.iter().map(|file| dir.join(file)));
     paths
 }
 
@@ -3059,54 +3061,107 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_load_step_previews_a_data_file_outside_the_protocol_folder_and_not_its_neighbour() {
-        let data = tempfile::tempdir().expect("the data's folder");
-        let made_in = tempfile::tempdir().expect("the Protocol's parent");
-        std::fs::write(data.path().join("orders.csv"), "id\n1\n2\n3\n").expect("orders");
-        let made = crate::own_files::create_scratch_in(made_in.path(), data.path())
-            .expect("a Protocol over the folder");
-        // Beside the data, and in no record of what the Protocol was made from.
-        std::fs::write(data.path().join("private.csv"), "id\n1\n").expect("private");
+    /// What the worker answers for the step `sql` of the Protocol in `dir`, the
+    /// cursor where a step opens with it.
+    fn previewed(dir: &Path, sql: &str) -> WorkerOutcome {
+        let conn = duckdb::Connection::open_in_memory().expect("in-memory duckdb");
+        handle_worker_request(
+            &WorkerRequest {
+                seq: 1,
+                step: "load_orders".to_owned(),
+                sql: sql.to_owned(),
+                cursor_byte: 0,
+                db_path: None,
+                protocol_dir: dir.to_path_buf(),
+                upstream_tables: Vec::new(),
+                later_in_place_tables: BTreeSet::new(),
+                granted_paths: paths_a_preview_may_read(dir),
+                params: BTreeMap::new(),
+                snapshot_revision: 0,
+                can_execute: true,
+                stop: PreviewStop::default(),
+            },
+            Some(&conn),
+            &mut None,
+            &mut None,
+            &mut None,
+            &Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+        .outcome
+    }
 
+    fn assert_previews_three_rows(outcome: WorkerOutcome, of: &str) {
+        match outcome {
+            WorkerOutcome::Ready { total_rows, .. } => assert_eq!(total_rows, 3, "{of}"),
+            WorkerOutcome::Error(why) => panic!("{of}: no rows: {why}"),
+            _ => panic!("{of}: no rows"),
+        }
+    }
+
+    /// A folder `data` of three orders in `root`, the Protocol made from it beside
+    /// it, and the text of the Protocol's load step.
+    fn orders_protocol(root: &Path, data: &str) -> (PathBuf, String) {
+        let data = root.join(data);
+        std::fs::create_dir(&data).expect("the data's folder");
+        std::fs::write(data.join("orders.csv"), "id\n1\n2\n3\n").expect("orders");
+        let made = crate::own_files::create_scratch_in(&root.join("made"), &data)
+            .expect("a Protocol over the folder");
         let load = std::fs::read_to_string(made.dir.join("models/01_load_orders.sql"))
             .expect("the load step");
-        let neighbour = load.replace("orders.csv", "private.csv");
-        assert_ne!(load, neighbour);
-        let outcome = |sql: &str| {
-            let conn = duckdb::Connection::open_in_memory().expect("in-memory duckdb");
-            handle_worker_request(
-                &WorkerRequest {
-                    seq: 1,
-                    step: "load_orders".to_owned(),
-                    sql: sql.to_owned(),
-                    cursor_byte: 0,
-                    db_path: None,
-                    protocol_dir: made.dir.clone(),
-                    upstream_tables: Vec::new(),
-                    later_in_place_tables: BTreeSet::new(),
-                    granted_paths: paths_a_preview_may_read(&made.dir),
-                    params: BTreeMap::new(),
-                    snapshot_revision: 0,
-                    can_execute: true,
-                    stop: PreviewStop::default(),
-                },
-                Some(&conn),
-                &mut None,
-                &mut None,
-                &mut None,
-                &Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            )
-            .outcome
-        };
-        match outcome(&load) {
-            WorkerOutcome::Ready { total_rows, .. } => assert_eq!(total_rows, 3),
-            WorkerOutcome::Error(why) => panic!("no rows: {why}"),
-            _ => panic!("no rows"),
+        (made.dir, load)
+    }
+
+    #[test]
+    fn a_load_step_previews_a_data_file_outside_the_protocol_folder_and_not_its_neighbour() {
+        for folder in ["data", "data [2024]"] {
+            let root = tempfile::tempdir().expect("a folder");
+            std::fs::create_dir(root.path().join("made")).expect("the Protocol's parent");
+            let (dir, load) = orders_protocol(root.path(), folder);
+            assert_previews_three_rows(previewed(&dir, &load), folder);
+
+            // Beside the data, and in no record of what the Protocol was made from.
+            std::fs::write(root.path().join(folder).join("private.csv"), "id\n1\n")
+                .expect("private");
+            let neighbour = load.replace("orders.csv", "private.csv");
+            assert_ne!(load, neighbour);
+            assert!(
+                matches!(previewed(&dir, &neighbour), WorkerOutcome::Error(_)),
+                "{folder}: a file the Protocol was not made from was read"
+            );
+
+            // A run would read this one for the folder named `data [2024]`.
+            std::fs::create_dir(root.path().join("data 2")).expect("another folder");
+            std::fs::write(root.path().join("data 2/orders.csv"), "id\n9\n").expect("others");
+            let now = previewed(&dir, &load);
+            if folder == "data" {
+                assert_previews_three_rows(now, folder);
+            } else {
+                assert!(
+                    matches!(now, WorkerOutcome::Error(_)),
+                    "the preview showed other rows than a run would load"
+                );
+            }
         }
-        assert!(
-            matches!(outcome(&neighbour), WorkerOutcome::Error(_)),
-            "a file the Protocol was not made from was read"
+    }
+
+    #[test]
+    fn a_source_recorded_from_the_protocol_folder_is_found_from_there() {
+        let root = tempfile::tempdir().expect("a folder");
+        std::fs::create_dir(root.path().join("made")).expect("the Protocol's parent");
+        let (dir, load) = orders_protocol(root.path(), "data");
+        let [recorded] = &crate::own_files::source_files(&dir).expect("a record")[..] else {
+            panic!("one source file");
+        };
+        let absolute = recorded.to_string_lossy().into_owned();
+        let relative = "../../data/orders.csv";
+        let record = dir.join(crate::own_files::SOURCES_FILE);
+        let text = std::fs::read_to_string(&record).expect("the record");
+        assert!(text.contains(&absolute));
+        std::fs::write(&record, text.replace(&absolute, relative)).expect("rewrite the record");
+        assert!(load.contains(&absolute));
+        assert_previews_three_rows(
+            previewed(&dir, &load.replace(&absolute, relative)),
+            relative,
         );
     }
 

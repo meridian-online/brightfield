@@ -1052,6 +1052,44 @@ fn split_glob_prefix(resolved: &Path) -> Option<(PathBuf, Vec<Component<'_>>)> {
     Some((prefix, suffix_parts))
 }
 
+/// `path` written so DuckDB reads that one file, whatever pattern characters its
+/// folders' names hold.
+fn as_one_file(path: &Path) -> String {
+    let mut out = String::new();
+    for ch in path.to_string_lossy().chars() {
+        if matches!(ch, '*' | '?' | '[') {
+            out.extend(['[', ch, ']']);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// The file at `resolved`, when its name holds pattern characters and DuckDB
+/// would still read that file and no other, as it does a file in a folder named
+/// `data [2024]`. `None` when the name matches another file, which is what a run
+/// would read, or when the file is outside `canon_roots`.
+fn file_named_like_a_pattern(
+    conn: &Connection,
+    resolved: &Path,
+    canon_roots: &[PathBuf],
+) -> Option<PathBuf> {
+    let canon = std::fs::canonicalize(resolved).ok()?;
+    if !canon.is_file() || !canon_roots.iter().any(|root| canon.starts_with(root)) {
+        return None;
+    }
+    let mut stmt = conn.prepare("SELECT file FROM glob(?)").ok()?;
+    let read: Vec<String> = stmt
+        .query_map([resolved.to_string_lossy()], |r| r.get(0))
+        .ok()?
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let is_the_file =
+        |found: &String| std::fs::canonicalize(found).is_ok_and(|found| found == canon);
+    (!read.is_empty() && read.iter().all(is_the_file)).then_some(canon)
+}
+
 /// Resolve literal local file-reader calls (`read_csv`, `read_parquet`,
 /// `read_json_auto`, `read_xlsx`) inside `protocol_dir` or `granted_paths` and return
 /// sorted, deduplicated `(canonical_path, mtime_nanos, len)` stamps for matched
@@ -1113,7 +1151,10 @@ pub fn local_reader_file_stamps(
             i += 1;
             continue;
         };
-        let is_glob = literal.contains(['*', '?', '[']);
+        let is_glob = literal.contains(['*', '?', '['])
+            && conn
+                .and_then(|c| file_named_like_a_pattern(c, &resolved, &canon_roots))
+                .is_none();
         if !is_glob {
             record_file(&resolved, &mut stamps);
         } else if let (Some(c), Some((prefix, suffix_parts))) = (conn, split_glob_prefix(&resolved))
@@ -1175,7 +1216,8 @@ fn check_local_reader_target(
         };
         base.join(raw_path)
     };
-    let is_glob = literal.contains(['*', '?', '[']);
+    let is_glob = literal.contains(['*', '?', '['])
+        && file_named_like_a_pattern(conn, &resolved, canon_roots).is_none();
     if !is_glob {
         let Ok(canon) = std::fs::canonicalize(&resolved) else {
             return Ok(None);
@@ -1193,7 +1235,7 @@ fn check_local_reader_target(
         if total > file_limit {
             return Err(PreviewRefusal::TooLarge { bytes: total });
         }
-        return Ok(Some((canon.to_string_lossy().into_owned(), meta.len())));
+        return Ok(Some((as_one_file(&canon), meta.len())));
     }
 
     let Some((prefix, suffix_parts)) = split_glob_prefix(&resolved) else {
