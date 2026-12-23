@@ -2841,6 +2841,98 @@ steps:
         assert!(!c_class.step_to_drawer_anchor.contains_key("validate_mid"));
     }
 
+    /// arc lists a gate's schema file as consumed beside its Parquet file, and
+    /// `checks/` sorts before `out/`. The gate still guards the Parquet file,
+    /// whether the record carries the step's `with:` values or not, and whether
+    /// or not a step made the schema.
+    #[test]
+    fn a_gate_whose_schema_sorts_before_its_parquet_stays_in_the_publish_drawer() {
+        let dataset = "file.p.out/x.parquet".to_string();
+        let schema = "file.p.checks/x.finetype.json".to_string();
+        for resolved_with in [
+            r#"{ "parquet": "out/x.parquet", "schema": "checks/x.finetype.json" }"#,
+            "null",
+        ] {
+            for schema_producer in ["null", r#""describe""#] {
+                let json = format!(
+                    r#"{{
+          "contract_version": "b5/1",
+          "run": {{ "run_id": "r1", "protocol": {{ "name": "p" }}, "outcome": "success" }},
+          "assets": [
+            {{ "id": "file:checks/x.finetype.json", "kind": "file",
+              "name": "checks/x.finetype.json",
+              "produced_by": {schema_producer}, "consumed_by": ["validate_x"] }},
+            {{ "id": "file:out/x.parquet", "kind": "file", "name": "out/x.parquet",
+              "produced_by": "export_x", "consumed_by": ["validate_x"] }},
+            {{ "id": "table:tbl_x", "kind": "table", "name": "tbl_x",
+              "produced_by": "build_x", "consumed_by": ["export_x", "describe"] }}
+          ],
+          "steps": [
+            {{ "name": "build_x", "kind": "sql", "status": {{ "state": "success" }} }},
+            {{ "name": "describe", "kind": "command", "status": {{ "state": "success" }} }},
+            {{ "name": "export_x", "kind": "op", "op_ref": {{ "name": "parquet_export" }},
+              "status": {{ "state": "success" }} }},
+            {{ "name": "validate_x", "kind": "op", "op_ref": {{ "name": "finetype_validate" }},
+              "resolved_with": {resolved_with}, "status": {{ "state": "success" }} }}
+          ]
+        }}"#
+                );
+                let case = format!("resolved_with {resolved_with}, schema by {schema_producer}");
+                let view = build_contract_view(&parse_contract(json.as_bytes()).expect("parse"));
+                assert_eq!(view.graph.nodes[&dataset].kind, AssetKind::Dataset);
+                assert_eq!(
+                    view.graph.seams["validate_x"].gate_target.as_ref(),
+                    Some(&dataset),
+                    "{case}"
+                );
+                assert_eq!(
+                    view.graph.edges.iter().any(|e| e.to == schema),
+                    schema_producer != "null",
+                    "{case}"
+                );
+                for edge in &view.graph.edges {
+                    assert_eq!(edge.shield, edge.to == dataset, "{case}: {edge:?}");
+                }
+
+                let sql_sources = BTreeMap::new();
+                let source_steps = BTreeSet::new();
+                let class = classify_graph(&view.graph, &empty_input(&sql_sources, &source_steps));
+                let drawer = class.drawers.get(&dataset).expect("publish drawer");
+                assert!(drawer.steps.contains(&"validate_x".to_string()), "{case}");
+                assert_eq!(drawer.label, "1 publish gate", "{case}");
+            }
+        }
+    }
+
+    /// The step's own `parquet:` value names the guarded file even when neither
+    /// file's extension says which one is the data.
+    #[test]
+    fn a_gate_guards_the_file_its_with_names() {
+        let json = r#"{
+          "contract_version": "b5/1",
+          "run": { "run_id": "r1", "protocol": { "name": "p" }, "outcome": "success" },
+          "assets": [
+            { "id": "file:a.schema", "kind": "file", "name": "a.schema",
+              "produced_by": "describe", "consumed_by": ["validate"] },
+            { "id": "file:b.data", "kind": "file", "name": "b.data",
+              "produced_by": "export", "consumed_by": ["validate"] }
+          ],
+          "steps": [
+            { "name": "describe", "kind": "command", "status": { "state": "success" } },
+            { "name": "export", "kind": "op", "op_ref": { "name": "parquet_export" },
+              "status": { "state": "success" } },
+            { "name": "validate", "kind": "op", "op_ref": { "name": "finetype_validate" },
+              "resolved_with": { "parquet": "b.data", "schema": "a.schema" },
+              "status": { "state": "success" } }
+          ]
+        }"#;
+        let view = build_contract_view(&parse_contract(json.as_bytes()).expect("parse"));
+        assert_eq!(
+            view.graph.seams["validate"].gate_target.as_deref(),
+            Some("file.p.b.data")
+        );
+    }
+
     #[test]
     fn source_steps_full_and_load_only_fold_untagged_legacy_chains() {
         let mut nodes = BTreeMap::new();

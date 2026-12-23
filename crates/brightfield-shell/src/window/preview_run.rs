@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use crate::node_preview::{preview_plan, sample_run, PreviewPlan, Upstream};
-use crate::run::{Run, Runner};
+use crate::run::Runner;
 
 use super::{AssetId, MeridianApp};
 
@@ -269,10 +269,10 @@ fn spawn(
                 let db = arc::spec::protocol_db_path(&dir).unwrap_or_else(|_| dir.clone());
                 let _run_guard = brightfield_engine::ProtocolDbGate::for_db(&db).begin_run_guard();
                 let _writing = crate::own_files::protocol_database_lock(&dir);
-                let finished = Run::begin(&runner, &dir, || {}).wait();
-                // Brightfield ran it to show a node, so it is marked as a preview:
-                // the door and the ledger do not read it as the analyst's run.
-                crate::run::mark_preview(&dir, &finished);
+                // Brightfield runs it to show a node, so it is marked as a preview:
+                // the door and the ledger do not read it as the analyst's run, and
+                // no file is written for them.
+                let finished = crate::preview_writes::run(&dir, &runner);
                 if finished.succeeded {
                     Ok(Landed {
                         folder: dir.clone(),
