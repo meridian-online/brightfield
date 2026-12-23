@@ -117,6 +117,14 @@ impl MeridianApp {
         let draft = self.charts.draft.clone().filter(|d| d.picked)?;
         let target = self.draft_target()?;
         let banner = NotificationId::new(DRAFT_SAVE_BANNER);
+        // Saving the draft drops the chart behind it, so text the Protocol's
+        // Save could not write for that chart is kept in Versions first
+        // (`saving_a_picked_new_chart_keeps_text_it_cannot_write_as_a_version`).
+        if let Err(why) = self.keep_text_behind_the_draft() {
+            self.say_unsaved_not_kept(&why);
+            ctx.request_repaint();
+            return Some(Err(why));
+        }
         let has_countries_backdrop = self.charts.doc.live_spec().is_some_and(|spec| {
             brightfield_sql::emit::collect_marks(spec)
                 .into_iter()

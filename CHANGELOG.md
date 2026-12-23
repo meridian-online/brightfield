@@ -36,6 +36,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 - A CSV, TSV, Parquet, JSON or Excel file added from a folder named like `data [2024]` loads its own rows. Before, a folder beside it whose name fitted the brackets, such as `data 2`, could be read in its place without an error. A load step saved before this keeps the path it has.
 - `⌘S` in the YAML editor now saves the text into the Protocol when its chart has never been saved. It wrote only a temporary file, showed nothing left to save, and lost the text when the window closed.
+- Text saved in the YAML editor while a new, unsaved chart is open is no longer lost. `⌘S` writes it into the Protocol, and until then the window stays marked unsaved and closing it keeps the text in Versions.
 - Opening a Protocol of your own files, adding a file or a join to it, or looking at a table no run has made no longer runs its `COPY ... TO` and `EXPORT DATABASE` steps. Only Run writes their files.
 - Text that does not parse yet, typed over a step's table, no longer makes the next preview load the data file again.
 - Joining columns that hold different kinds of value, such as a number and text, now names both columns, what each contains and a value that does not fit, in place of DuckDB's error over generated names. The message also shows when a working join is changed to one that cannot run.
