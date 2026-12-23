@@ -4,8 +4,7 @@
 //!
 //! Which names fit comes from [`brightfield_engine::analyse_cursor`], the
 //! reading the step editor completes from. DuckDB's own `sql_auto_complete` is
-//! not used: it offers the columns of every table it holds, those the
-//! statement does not read among them. Functions and keywords are left out, so
+//! not used: it also offers columns of tables the statement does not read. Functions and keywords are left out, so
 //! Enter and Esc keep their own meaning on the form unless a name fits.
 //!
 //! A table's columns come from the connection the form's reads share, which
@@ -79,8 +78,8 @@ pub(super) struct Names {
 
 impl TypedReads {
     /// **The names that fit the word ending at byte `caret` of `text`**, or
-    /// `None` when there are none, or none yet: a call that needs columns not
-    /// read so far starts reading them, and the form is woken when they land.
+    /// `None` when no name fits yet. A call that needs columns not read so far
+    /// starts reading them, and the form is woken when they land.
     ///
     /// Unless `asked` for, names are offered only once a letter of one is
     /// typed, or the dot after its table, and not for a whole name or a
