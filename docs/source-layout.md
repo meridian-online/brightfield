@@ -64,6 +64,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
 | `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, the re-binning reads its cards ask for, and the filter its cards edit (`ShownRows`, `FilterFeed`). |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |
+| `filled.rs` | Which button the window fills: the rule's four lines as a pure function (`filled` over `Screen`), and the window's reading of itself for it. |
 | `filter_condition.rs` | A saved filter's condition as the Step section's field edits it: read out of the step's SQL buffer, put back into it, and handed to the grid's preview. |
 | `frame.rs` | One frame of the window: `MeridianApp::draw`, with the tab strip set before it renders and read back after. |
 | `front_door.rs` | The front door: what the window draws while nothing is open, its Datasets cards, its Protocols section and its navigator body. |

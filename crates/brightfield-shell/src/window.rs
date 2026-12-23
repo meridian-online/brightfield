@@ -3741,6 +3741,8 @@ pub use explorer_rail::{
     NO_TABLE_TITLE, STATEMENT_READING, UNRUN_NOTICE, WHOLE_TABLE_NOTICE,
 };
 mod export;
+mod filled;
+pub use filled::{filled, Filled, Screen};
 mod filter_condition;
 mod frame;
 mod front_door;
