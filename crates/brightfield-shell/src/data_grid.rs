@@ -3270,6 +3270,10 @@ pub struct GridPreview {
     /// ([`Self::with_statistics`]): `None` for any other preview, which draws
     /// the plain header.
     statistics: Option<PreviewStatistics>,
+    /// The line above a typed statement's rows naming the part of it the
+    /// statement form's caret is in ([`Self::with_part_line`]): `None` while
+    /// the rows are the whole statement's.
+    part_line: Option<String>,
 }
 
 /// What the preview of an operation being made carries beside its page.
@@ -3337,6 +3341,7 @@ impl GridPreview {
             typed: true,
             draft: None,
             statistics: None,
+            part_line: None,
         }
     }
 
@@ -3352,6 +3357,21 @@ impl GridPreview {
     #[must_use]
     pub fn statistics(&self) -> Option<&PreviewStatistics> {
         self.statistics.as_ref()
+    }
+
+    /// This typed statement's preview under `line`, which names the part of
+    /// the statement its rows are, or says why that part's are not shown.
+    #[must_use]
+    pub(crate) fn with_part_line(mut self, line: String) -> Self {
+        self.part_line = Some(line);
+        self
+    }
+
+    /// The line naming the part of a typed statement these rows are: `None`
+    /// for the whole statement's rows and for any other preview.
+    #[must_use]
+    pub fn part_line(&self) -> Option<&str> {
+        self.part_line.as_deref()
     }
 
     /// **The grid's view of an operation being made**: `page`, shown under
@@ -3724,6 +3744,7 @@ impl ChartDoc {
             typed: false,
             draft: None,
             statistics: None,
+            part_line: None,
         });
     }
 
@@ -4183,6 +4204,15 @@ impl DataGridItem {
     ) {
         let mode = cx.mode;
         let sem = semantic(mode.is_dark());
+        // The part of a typed statement the rows are, named first, since it
+        // changes as the caret moves and the label under it does not.
+        if let Some(line) = preview.part_line().filter(|_| preview.page().is_some()) {
+            ui.label(
+                egui::RichText::new(line)
+                    .font(cell_font())
+                    .color(chrome::colour(sem.text.primary)),
+            );
+        }
         if preview.page().is_some() {
             ui.label(
                 egui::RichText::new(PREVIEW_LABEL)
@@ -5605,6 +5635,7 @@ mod tests {
                 typed: false,
                 draft: None,
                 statistics: None,
+                part_line: None,
             };
             if preview.reading_label() == Some("Installing fts\u{2026}") {
                 assert_eq!(
@@ -5637,6 +5668,7 @@ mod tests {
                 typed: false,
                 draft: None,
                 statistics: None,
+                part_line: None,
             };
             if !preview.is_reading() {
                 final_preview = Some(preview);
@@ -5666,6 +5698,7 @@ mod tests {
                 typed: false,
                 draft: None,
                 statistics: None,
+                part_line: None,
             };
             if !preview.is_reading() {
                 second_preview = Some(preview);

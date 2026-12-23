@@ -686,14 +686,16 @@ impl MeridianApp {
                 let place = self.typed_card_place(ctx);
                 let said = self.typed_said_now(card.replacing());
                 let before = card.text().to_owned();
-                let typed = &mut self.typed;
-                let event = card.show(ctx, place, said.as_ref(), &mut |text, caret, asked| {
-                    typed.as_mut()?.names_at(text, caret, asked)
-                });
+                let event = card.show(ctx, place, said.as_ref(), &mut self.typed);
                 if let Some(typed) = self.typed.as_mut() {
                     let now = std::time::Instant::now();
                     if card.text() != before {
                         typed.edit(card.text(), now);
+                    }
+                    // The grid previews the part of the statement the caret
+                    // is in, when it is in one.
+                    if let Some(caret) = card.caret() {
+                        typed.caret_at(card.text(), caret);
                     }
                     typed.tick(now);
                     if typed.poll() {
