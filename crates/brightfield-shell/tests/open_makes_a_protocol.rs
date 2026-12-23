@@ -396,8 +396,8 @@ fn ingest_drawer(win: &Window) -> SpineRow {
 }
 
 /// A file whose values cast opens with neither the step that keeps values that did not cast nor
-/// its `__failed` table on the spine, and nothing on the drawer that holds them. The same Protocol
-/// run with a row in that table says so on the closed drawer, and on the step inside it.
+/// its `__failed` table on the spine, and with no count on the drawer that holds them. The same
+/// Protocol run with a row in that table says so on the closed drawer, and on the step inside it.
 #[test]
 fn the_failed_rows_step_shows_only_when_rows_failed() {
     let clean = input("all-cast").join("all_cast.csv");
