@@ -15,9 +15,8 @@
 //! part is read as its own text. Either is wrapped in the CTEs in reach at
 //! the cursor, one `WITH` for each query around it, so a subquery that names
 //! a CTE reads it, a name an inner CTE shadows resolves as in the statement,
-//! and only a `WITH` written `RECURSIVE` is. A
-//! subquery that
-//! reads a column of the query around it cannot be read on its own; DuckDB's
+//! and a `WITH` is recursive where the statement wrote it so
+//! (`a_recursive_with_stays_recursive`). A subquery that reads a column of the query around it cannot be read on its own; DuckDB's
 //! reason is then said above the grid, and the grid shows the whole statement.
 //!
 //! **What a part is called.** A CTE by its own name, which is the name the
@@ -569,10 +568,10 @@ fn part_at(
         None => text[innermost.clone()].to_string(),
     };
     // Each query's CTEs make a `WITH` of their own around what is inside
-    // it, so a name one shadows resolves as it does in the statement and
-    // only a `WITH` written recursive is. One `WITH` cannot follow another,
-    // so an inner one is read from inside brackets, on a line of its own,
-    // past a comment it may end in.
+    // it, so a name one shadows resolves as it does in the statement and a
+    // `WITH` is recursive where it was written so. One `WITH` cannot follow
+    // another, so an inner one is read from inside brackets, on a line of
+    // its own, past a comment it may end in.
     for (ctes, recursive) in levels.iter().rev() {
         if ctes.is_empty() {
             continue;
