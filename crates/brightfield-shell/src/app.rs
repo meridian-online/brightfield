@@ -2098,7 +2098,8 @@ impl ChartDoc {
     /// A composed dashboard's size is the union of its placed plots' rects, and
     /// [`crate::pipeline::compose_spec`] fails outright when it lays plots out
     /// and draws no mark. A table with no chart composes to a blank page of one
-    /// pixel ([`Self::has_no_charts`]), so zero area means no document is open.
+    /// pixel ([`Self::has_no_charts`]), so zero area means no dashboard is
+    /// loaded here, as while a Protocol is open without a chart.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.composed.width == 0 || self.composed.height == 0
@@ -2106,7 +2107,7 @@ impl ChartDoc {
 
     /// Whether the page is a table's with no chart on it: the table has no
     /// column to chart, and its rows are in the grid. Not [`Self::is_empty`],
-    /// which is a window with no document open.
+    /// which is no dashboard loaded here.
     #[must_use]
     pub fn has_no_charts(&self) -> bool {
         self.live

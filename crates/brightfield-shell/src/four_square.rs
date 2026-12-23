@@ -1353,6 +1353,30 @@ mod tests {
         );
     }
 
+    /// Over a table with no column to chart, the dashboard's cell gives its
+    /// reason and offers no spec to edit; one chartable column brings it back.
+    #[test]
+    fn a_table_with_no_column_to_chart_is_offered_no_dashboard() {
+        let mut columns = vec![column("status", "VARCHAR", 1), column("code", "BIGINT", 1)];
+        assert!(
+            Dashboard::of(path(), &columns).tiles().is_empty(),
+            "the table has a tile"
+        );
+        let cells = suggestions(&columns, "flags", path(), None);
+        assert!(
+            matches!(&cells[3], Cell::Reason { line } if line.contains("none of them can be charted")),
+            "the dashboard's cell gives no reason"
+        );
+        assert!(cells[3].spec().is_none());
+
+        columns.push(ranged("amount", "1", "90"));
+        let cells = suggestions(&columns, "flags", path(), None);
+        assert!(
+            cells[3].spec().is_some(),
+            "one chartable column is offered no dashboard"
+        );
+    }
+
     #[test]
     fn suggestions_and_dashboard_never_plot_internal_lineage_columns() {
         // Simulate a filtered table whose profiles still carry leading internal

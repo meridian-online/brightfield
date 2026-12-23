@@ -250,8 +250,8 @@ pub struct Composed {
     /// The spec's `meta.title`, if declared.
     pub title: Option<String>,
     /// The placed plots, with the scales and gesture bindings each was
-    /// composed against. Empty for [`Composed::empty`], for a page with no
-    /// charts, and where the placements skip the page's plots.
+    /// composed against. Empty for [`Composed::empty`] and for a page with no
+    /// charts. A plot the placements skip stays here as a zero-sized handle.
     pub plots: Vec<PlotHandle>,
     /// The spec's slider-backed scalar params, for the controls rail.
     pub params: Vec<ParamControl>,
@@ -443,9 +443,10 @@ impl std::fmt::Display for MarkFault {
 impl Composed {
     /// A dashboard with no plots on it: an empty scene, no area, no title.
     ///
-    /// [`compose_spec`] never produces this — it returns `Err` when nothing
-    /// rendered, and a dashboard's size is the union of its placed plots' rects,
-    /// so any success has area. This exists for
+    /// [`compose_spec`] does not produce this: it returns `Err` when it lays
+    /// plots out and draws no mark, a dashboard's size is the union of its
+    /// placed plots' rects, and a page with no charts is a blank page of one
+    /// pixel, so a success has area. This exists for
     /// [`brightfield_workbench::audit`], which constructs every pane of a view
     /// and asks it what it shows over a document with nothing in it, and so
     /// needs "nothing in it" to be a value that can be built without a spec, a
